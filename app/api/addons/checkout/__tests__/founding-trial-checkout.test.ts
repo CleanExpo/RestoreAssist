@@ -14,6 +14,7 @@ vi.mock("@/lib/rate-limiter", () => ({
 }));
 vi.mock("@/lib/idempotency", () => ({
   getIdempotencyKey: vi.fn(() => ({ ok: true, key: "click-key-1" })),
+  forgetIdempotentResponse: vi.fn(async () => undefined),
   withIdempotency: vi.fn(
     async (
       req: NextRequest,
@@ -64,7 +65,7 @@ import { prisma } from "@/lib/prisma";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { getRecurringAddon } from "@/lib/billing/addon-registry";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
-import { withIdempotency } from "@/lib/idempotency";
+import { forgetIdempotentResponse, withIdempotency } from "@/lib/idempotency";
 
 function makeRequest(body: unknown) {
   return new NextRequest("http://localhost/api/addons/checkout", {
@@ -174,6 +175,41 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     expect(res.status).toBe(409);
     expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
     expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_saved");
+    // The closed link must not be what the next retry gets.
+    expect(forgetIdempotentResponse).toHaveBeenCalledWith(expect.anything(), "u1");
+  });
+
+  const heldFor = (workspaceId: string) =>
+    vi.mocked(prisma.idempotencyRecord.findFirst).mockImplementation((async (args: {
+      where: { cacheKey: { in: string[] } };
+    }) =>
+      args.where.cacheKey.in.includes(`founding-trial-grant:${workspaceId}`)
+        ? { id: "hold" }
+        : null) as never);
+
+  it("refuses a buyer who is only a member of the business being granted, before the saved reply", async () => {
+    vi.mocked(prisma.workspace.findMany).mockResolvedValueOnce([]);
+    vi.mocked(getWorkspaceForUser).mockResolvedValue({ id: "ws_member_of", name: "Other" });
+    heldFor("ws_member_of");
+    expect((await POST(makeRequest({ addonKey: "VOICE" }))).status).toBe(409);
+    expect(withIdempotency).not.toHaveBeenCalled();
+    vi.mocked(prisma.idempotencyRecord.findFirst).mockImplementation((async () => null) as never);
+  });
+
+  it("withholds a saved link for a business being granted that the buyer has since left", async () => {
+    heldFor("ws_left");
+    vi.mocked(withIdempotency).mockResolvedValueOnce(
+      NextResponse.json({
+        sessionId: "cs_saved",
+        url: "https://checkout.stripe.com/saved",
+        workspaceId: "ws_left",
+      }),
+    );
+    stripeMock.checkout.sessions.expire.mockResolvedValue({});
+    const res = await POST(makeRequest({ addonKey: "VOICE" }));
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
+    vi.mocked(prisma.idempotencyRecord.findFirst).mockImplementation((async () => null) as never);
   });
 
   it("does not raise a paid seat subscription once a grant has started", async () => {

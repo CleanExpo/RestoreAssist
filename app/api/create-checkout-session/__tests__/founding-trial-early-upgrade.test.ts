@@ -20,6 +20,7 @@ vi.mock("@/lib/ios-billing-guard", () => ({
   rejectIfIOSCapacitor: vi.fn(() => null),
 }));
 vi.mock("@/lib/idempotency", () => ({
+  forgetIdempotentResponse: vi.fn(async () => undefined),
   withIdempotency: vi.fn(
     async (
       req: NextRequest,
@@ -52,7 +53,7 @@ vi.mock("@/lib/prisma", () => ({
 import { POST } from "../route";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
-import { withIdempotency } from "@/lib/idempotency";
+import { forgetIdempotentResponse, withIdempotency } from "@/lib/idempotency";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 
@@ -195,6 +196,8 @@ describe("POST /api/create-checkout-session — founding trial early upgrade", (
     );
     await expectWithheld(await POST(makeRequest()));
     expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_saved");
+    // The closed link must not be what the next retry gets.
+    expect(forgetIdempotentResponse).toHaveBeenCalledTimes(1);
   });
 
   it("withholds the link when a plain trial's end date moves while the session is created", async () => {

@@ -208,6 +208,7 @@ export type BillingReader = {
     };
   };
   subscriptions: {
+    retrieve(id: string): Promise<{ status: string }>;
     list(params: { limit: number }): AsyncIterable<{
       id: string;
       status: string;
@@ -345,7 +346,7 @@ async function stripeConflicts(
   });
   const rows = await db.featureEntitlement.findMany({
     where: { workspaceId },
-    select: { stripeSubscriptionId: true },
+    select: { active: true, stripeSubscriptionId: true },
   });
   const linked = new Set(
     rows
@@ -364,10 +365,29 @@ async function stripeConflicts(
     },
     unfinished,
   );
-  return {
-    conflicts,
-    endedSubscriptionIds: [...linked].filter((id) => !unfinished.has(id)),
-  };
+  // An add-on still switched on may be one whose cancellation notice has not
+  // landed. Being missing from the list is not proof enough to stop treating it
+  // as paid, so Stripe is asked for that subscription by name.
+  const switchedOn = new Set(
+    rows.filter((r) => r.active).map((r) => r.stripeSubscriptionId),
+  );
+  const endedSubscriptionIds: string[] = [];
+  for (const id of linked) {
+    if (unfinished.has(id)) continue;
+    if (switchedOn.has(id) && !(await finishedInStripe(stripe, id))) continue;
+    endedSubscriptionIds.push(id);
+  }
+  return { conflicts, endedSubscriptionIds };
+}
+
+/** Only Stripe's own finished status counts; one it does not know stays paid. */
+async function finishedInStripe(stripe: BillingReader, id: string): Promise<boolean> {
+  try {
+    return FINISHED_SUBSCRIPTION.has((await stripe.subscriptions.retrieve(id)).status);
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code === "resource_missing") return false;
+    throw err;
+  }
 }
 
 /**
@@ -538,19 +558,24 @@ export async function foundingTrialAddonBlock(
  * grant is about to change. Read this before the owner's row: the grant ends
  * its hold and moves the trial in one transaction, so a reader that finds no
  * hold afterwards finds the new trial.
+ *
+ * `workspaceIds` adds businesses a purchase is for that the buyer may not own:
+ * an add-on can be bought by a member.
  */
 export async function foundingTrialGrantInProgress(
   db: GrantDb,
   ownerId: string,
+  workspaceIds: readonly string[] = [],
 ): Promise<boolean> {
-  const workspaces = await db.workspace.findMany({
+  const owned = await db.workspace.findMany({
     where: { ownerId },
     select: { id: true },
   });
-  if (workspaces.length === 0) return false;
+  const ids = new Set([...owned.map((w) => w.id), ...workspaceIds]);
+  if (ids.size === 0) return false;
   const hold = await db.idempotencyRecord.findFirst({
     where: {
-      cacheKey: { in: workspaces.map((w) => grantHoldKey(w.id)) },
+      cacheKey: { in: [...ids].map(grantHoldKey) },
       expiresAt: { gt: new Date() },
     },
     select: { id: true },
@@ -1122,8 +1147,9 @@ export async function grantFoundingTrial(
     expectWorkspaceId?: string;
     /**
      * Subscriptions Stripe can no longer charge. An add-on the business once
-     * paid for keeps its old subscription id, switched off; without this the
-     * grant would take it for a paid one and leave it closed.
+     * paid for keeps its old subscription id, and stays switched on until the
+     * cancellation notice lands; without this the grant would take it for a
+     * paid one and leave it to close.
      */
     endedSubscriptionIds?: readonly string[];
   },
@@ -1144,14 +1170,11 @@ export async function grantFoundingTrial(
     where: { workspaceId },
     select: {
       sku: true,
-      active: true,
       stripeSubscriptionId: true,
     },
   });
-  // Switched off here and finished in Stripe: both, or the row is left alone.
   const ended = new Map(
     existing.flatMap((e) =>
-      !e.active &&
       e.stripeSubscriptionId &&
       opts.endedSubscriptionIds?.includes(e.stripeSubscriptionId)
         ? [[e.sku, e.stripeSubscriptionId] as const]
@@ -1182,7 +1205,7 @@ export async function grantFoundingTrial(
     const endedId = ended.get(sku);
     if (endedId) {
       await db.featureEntitlement.updateMany({
-        where: { workspaceId, sku, active: false, stripeSubscriptionId: endedId },
+        where: { workspaceId, sku, stripeSubscriptionId: endedId },
         data: { stripeSubscriptionId: null },
       });
     }

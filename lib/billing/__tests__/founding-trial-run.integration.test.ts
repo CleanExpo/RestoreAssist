@@ -45,7 +45,10 @@ const TRIAL_END = new Date(NOW.getTime() + 90 * DAY);
 /** Stripe with no add-on billing anywhere. */
 const noBilling = {
   checkout: { sessions: { list: () => (async function* () {})() } },
-  subscriptions: { list: () => (async function* () {})() },
+  subscriptions: {
+    list: () => (async function* () {})(),
+    retrieve: async () => ({ status: "active" }),
+  },
 } as unknown as BillingReader;
 
 let seq = 0;
@@ -307,7 +310,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(await prisma.featureEntitlement.count({ where: { workspaceId: b.workspaceId } })).toBe(0);
   }, 30_000);
 
-  it("an add-on the business cancelled earlier is given free; an unpaid or active one is left alone", async () => {
+  it("a cancelled add-on is given free, even before its cancellation notice lands; an unpaid, active or unknown one is left alone", async () => {
     const b = await business();
     const id = (sku: string) => `sub_${b.workspaceId}_${sku}`;
     const row = (sku: AddonSku, active: boolean) => ({
@@ -317,15 +320,21 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
       stripeSubscriptionId: id(sku),
     });
     await prisma.featureEntitlement.createMany({
-      data: [row("VOICE", false), row("PAYMENTS", false), row("BOOKKEEPING", true)],
+      data: [row("VOICE", false), row("PAYMENTS", false), row("BOOKKEEPING", true), row("SERVICE_CRM", true), row("TECHNICIAN_SEATS", true)],
     });
-    // Stripe lists every subscription that is not cancelled, so not VOICE's.
+    // Stripe lists every subscription that is not cancelled, so not VOICE's or
+    // SERVICE_CRM's; asked by name it says SERVICE_CRM's is cancelled and does
+    // not know TECHNICIAN_SEATS's.
     const stripe = {
       ...noBilling,
       subscriptions: {
         list: async function* () {
           yield { id: id("PAYMENTS"), status: "past_due", customer: "cus_1", metadata: {} };
           yield { id: id("BOOKKEEPING"), status: "active", customer: "cus_1", metadata: {} };
+        },
+        retrieve: async (asked: string) => {
+          if (asked === id("SERVICE_CRM")) return { status: "canceled" };
+          throw Object.assign(new Error("No such subscription"), { code: "resource_missing" });
         },
       },
     } as unknown as BillingReader;
@@ -338,18 +347,20 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
         now: NOW,
         sleep: async () => {},
       });
-    const paid = { skippedPaid: expect.arrayContaining(["PAYMENTS", "BOOKKEEPING"]) };
+    const paid = { skippedPaid: expect.arrayContaining(["PAYMENTS", "BOOKKEEPING", "TECHNICIAN_SEATS"]) };
     for (const out of [await run(false), await run(true)]) {
       expect(out).toMatchObject({ result: paid });
-      expect("result" in out && out.result.skippedPaid).toHaveLength(2);
+      expect("result" in out && out.result.skippedPaid).toHaveLength(3);
     }
     const rows = await prisma.featureEntitlement.findMany({ where: { workspaceId: b.workspaceId } });
     const by = (sku: string) => rows.find((r) => r.sku === sku);
-    expect(by("VOICE")).toMatchObject({
-      active: true,
-      stripeSubscriptionId: null,
-      stripePriceId: COMPLIMENTARY_PRICE_ID,
-    });
+    for (const sku of ["VOICE", "SERVICE_CRM"]) {
+      expect(by(sku)).toMatchObject({
+        active: true,
+        stripeSubscriptionId: null,
+        stripePriceId: COMPLIMENTARY_PRICE_ID,
+      });
+    }
     expect(by("PAYMENTS")).toMatchObject({ active: false, stripeSubscriptionId: id("PAYMENTS") });
     expect(by("BOOKKEEPING")).toMatchObject({ active: true, stripeSubscriptionId: id("BOOKKEEPING") });
   });

@@ -408,7 +408,7 @@ export async function POST(request: NextRequest) {
                 }
                 // This charges the card straight away, so there is no link to
                 // withhold afterwards. Ask again just before it.
-                if (await foundingTrialGrantInProgress(prisma, userId)) {
+                if (await foundingTrialGrantInProgress(prisma, userId, [workspace.id])) {
                   return foundingTrialBlocked(request, "grant_in_progress");
                 }
                 const seats = current + quantity;
@@ -616,6 +616,9 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({
             sessionId: checkoutSession.id,
             url: checkoutSession.url,
+            // Which business this link is for, so a saved copy of this reply
+            // can be checked against a grant to that business.
+            workspaceId: workspace.id,
           });
         } catch (stripeError) {
           return fromException(request, stripeError, {
@@ -718,6 +721,7 @@ export async function POST(request: NextRequest) {
     "checkout",
     () => foundingTrialBlocked(request, "grant_in_progress"),
     checkout,
+    async () => (await getWorkspaceForUser(userId))?.id ?? null,
   );
 }
 

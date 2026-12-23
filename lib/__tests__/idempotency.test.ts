@@ -764,3 +764,24 @@ describe("RA-8001 [AC6] workflow create over the real withIdempotency", () => {
     expect(ac6.creates).toBe(1);
   });
 });
+
+describe("forgetIdempotentResponse", () => {
+  it("makes a retry with the same key run again, and leaves another user's answer alone", async () => {
+    const { forgetIdempotentResponse, withIdempotency } = await import("@/lib/idempotency");
+    const request = () =>
+      new NextRequest("http://localhost/api/addons/checkout", {
+        method: "POST",
+        body: "{}",
+        headers: { "idempotency-key": "forget-key-1" },
+      });
+    let runs = 0;
+    const press = async (scope: string) =>
+      (await withIdempotency(request(), scope, async () => NextResponse.json({ run: ++runs }))).json();
+    expect(await press("forget-a")).toEqual({ run: 1 });
+    expect(await press("forget-b")).toEqual({ run: 2 });
+    expect(await press("forget-a")).toEqual({ run: 1 });
+    await forgetIdempotentResponse(request(), "forget-a");
+    expect(await press("forget-a")).toEqual({ run: 3 });
+    expect(await press("forget-b")).toEqual({ run: 2 });
+  });
+});

@@ -238,7 +238,7 @@ function makeStripe(sessions: Session[], subs: Sub[]) {
   return {
     stripe: {
       checkout: { sessions: { list: sessionsList } },
-      subscriptions: { list: subsList },
+      subscriptions: { list: subsList, retrieve: async () => ({ status: "active" }) },
     },
     sessionsList,
     subsList,
@@ -1213,7 +1213,7 @@ describe("runFoundingTrialGrant - Stripe refuses the key (RA-8664b)", () => {
     const sessionsList = vi.fn(fail);
     const subsList = vi.fn(fail);
     return {
-      stripe: { checkout: { sessions: { list: sessionsList } }, subscriptions: { list: subsList } },
+      stripe: { checkout: { sessions: { list: sessionsList } }, subscriptions: { list: subsList, retrieve: async () => ({ status: "active" }) } },
       sessionsList,
       subsList,
     };
