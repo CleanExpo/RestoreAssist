@@ -28,6 +28,7 @@ import {
 } from "@/lib/auth/assert-tenancy";
 import { matchClientForReport } from "@/lib/clients/match-client-for-report";
 import { buildWorkContext } from "@/lib/assistant/grounding";
+import { detectDuplicateJob } from "@/lib/compliance/duplicate-detector";
 import { ownRecords } from "@/lib/auth/own-records";
 
 const HAS_DB = !!process.env.DATABASE_URL;
@@ -331,5 +332,31 @@ describe.skipIf(!HAS_DB)("removed team member tenancy (WP-04)", () => {
     const context = await buildWorkContext(prisma, ids.tech);
     expect(context).toContain(number(ids.inspAfterLeave));
     expect(context).not.toContain(number(ids.inspInside));
+  });
+
+  it("the duplicate check compares a new job only with jobs that are still theirs", async () => {
+    const job = (createdAt: Date, n: string) =>
+      prisma.inspection.create({
+        data: {
+          inspectionNumber: `${S}-dup-${n}`,
+          propertyAddress: "9 Same St",
+          propertyPostcode: "4000",
+          inspectionDate: day(25),
+          userId: ids.tech,
+          createdAt,
+        },
+        select: { id: true },
+      });
+    const kept = await job(day(15), "kept");
+    const mine = await job(day(24), "mine");
+    const current = await job(day(25), "current");
+    try {
+      const { candidates } = await detectDuplicateJob(current.id);
+      expect(candidates.map((c) => c.inspectionId)).toEqual([mine.id]);
+    } finally {
+      await prisma.inspection.deleteMany({
+        where: { id: { in: [kept.id, mine.id, current.id] } },
+      });
+    }
   });
 });

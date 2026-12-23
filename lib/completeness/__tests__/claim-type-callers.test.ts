@@ -2,10 +2,14 @@
  * RA-8337 — the callers of the completeness pack (inbox, Margot prompt)
  * grade each job against its own claim type, not the water pack.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { listCompletenessInboxForOwner } from "../org-inbox";
 import { formatClaimContextForPrompt } from "@/lib/margot/claim-context-prompt";
+
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 
 describe("completeness inbox uses the claim type's pack (RA-8337)", () => {
   const row = (id: string, claimType: string) => ({
