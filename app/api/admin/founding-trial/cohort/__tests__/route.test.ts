@@ -99,6 +99,28 @@ describe("/api/admin/founding-trial/cohort", () => {
     expect(deliverTrialMail).not.toHaveBeenCalled();
   });
 
+  it("looks again before the closed email leaves, and says what it found", async () => {
+    vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
+    const at = (over: object, owner: object = {}) => ({
+      businessName: "Biz",
+      jobs: 0,
+      row: { id: "e1", startedAt: new Date(0), closedAt: new Date(1), emailsStoppedAt: null, organization: { timezone: "Australia/Brisbane", owner: { name: "Sam", email: "s@example.test", trialEndsAt: new Date(1), ...owner } }, ...over },
+      lastFeedbackAt: null,
+      history: { uncertain: new Set(), mailed: new Map() },
+    });
+    deliverTrialMail.mockImplementation(({ send, mail }) => send(mail));
+    for (const [then, said] of [
+      [at({ emailsStoppedAt: new Date(2) }), "emails_off"],
+      [at({ closedAt: null }), "reopened"],
+      [at({ closedAt: new Date(9) }), "reopened"],
+      [at({}, { subscriptionId: "sub_1" }), "subscribed"],
+    ] as const) {
+      trialRecords.mockResolvedValueOnce([at({})]).mockResolvedValueOnce([then]);
+      const res = await post({ organizationId: "o1", action: "close" });
+      expect((await res.json()).data.email).toBe(said);
+    }
+  });
+
   it("says why when a decision cannot stand", async () => {
     applyFounderDecision.mockResolvedValue({ ok: false, reason: "This trial is closed." });
     const res = await post({ organizationId: "o1", action: "pause_feedback" });

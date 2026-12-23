@@ -9,6 +9,7 @@ import {
 } from "@/lib/margot-linear";
 import { reportError } from "@/lib/observability";
 import { UNUSED_TEXT } from "./answers";
+import { trialKey } from "./records";
 
 /**
  * Trial feedback into the founder's planning funnel: one Linear issue per piece
@@ -123,42 +124,50 @@ const feedbackSelect = {
 } as const;
 
 /**
- * Notes a request as owed to planning. Called where feedback is saved, in the
- * same transaction, so nothing that happens later can lose it: not a crash
- * before it is filed, a new trial, or a move to another business.
+ * Notes which trial feedback was given in, and that a request in it is owed to
+ * planning. Called where feedback is saved, in the same transaction, so nothing
+ * that happens later can lose it or change whose it was: not a crash before it
+ * is filed, a new trial, or a move to another business.
  *
  * `organizationIds`: the businesses its author could mean. Closed trials count
  * too: why a business left is worth as much as anything else.
  */
-export async function oweToPlanning(
+export async function noteTrial(
   tx: Prisma.TransactionClient,
   feedback: Pick<PlanningFeedback, "id" | "rating" | "whatDoing" | "whatHappened" | "createdAt">,
   organizationIds: string[],
 ): Promise<void> {
-  if (organizationIds.length === 0 || !belongsInFunnel(feedback)) return;
+  // An empty form says nothing, so no trial has heard from anyone.
+  if (feedback.rating === null && !feedback.whatDoing && !feedback.whatHappened) return;
+  if (organizationIds.length === 0) return;
   const trials = await tx.foundingTrialEnrolment.findMany({
-    where: { organizationId: { in: organizationIds } },
+    where: { organizationId: { in: organizationIds }, startedAt: { lte: feedback.createdAt } },
     orderBy: { startedAt: "desc" },
     take: organizationIds.length,
     select: {
+      id: true,
       organizationId: true,
       startedAt: true,
       closedAt: true,
       organization: { select: { owner: { select: { trialEndsAt: true } } } },
     },
   });
-  const at = feedback.createdAt.getTime();
+  if (trials.length === 0) return;
   const about = trials.find(({ startedAt, closedAt, organization }) => {
     // The owner's date is no guide once their trial has moved to another business.
     const ends = Math.min(
       closedAt?.getTime() ?? Infinity,
       organization.owner.trialEndsAt?.getTime() ?? startedAt.getTime() + TRIAL_DAYS * DAY_MS,
     );
-    return at >= startedAt.getTime() && at <= ends + FILED_FOR_DAYS_AFTER * DAY_MS;
+    return feedback.createdAt.getTime() <= ends + FILED_FOR_DAYS_AFTER * DAY_MS;
   });
-  if (!about) return;
   await tx.feedbackPlanningTicket.create({
-    data: { feedbackId: feedback.id, organizationId: about.organizationId },
+    data: {
+      feedbackId: feedback.id,
+      organizationId: (about ?? trials[0]).organizationId,
+      trials: trials.map((t) => trialKey(t.id, t.startedAt)),
+      toFile: !!about && belongsInFunnel(feedback),
+    },
     select: { id: true },
   });
 }
@@ -172,12 +181,13 @@ export async function fileFeedbackById(
   const ticket = await db.feedbackPlanningTicket.findUnique({
     where: { feedbackId },
     select: {
+      toFile: true,
       filedAt: true,
       organizationId: true,
       feedback: { select: { ...feedbackSelect, organizationId: true } },
     },
   });
-  if (!ticket) return false;
+  if (!ticket?.toFile) return false;
   if (ticket.filedAt) return true;
   const business = await db.organization.findUnique({
     where: { id: ticket.organizationId },
@@ -230,7 +240,7 @@ export async function fileOutstanding(
   stopAt = Infinity,
 ): Promise<{ filed: number; stillWaiting: number }> {
   const waiting = await db.feedbackPlanningTicket.findMany({
-    where: { filedAt: null },
+    where: { toFile: true, filedAt: null },
     orderBy: [{ attempts: "asc" }, { createdAt: "asc" }],
     take: SWEEP,
     select: { feedbackId: true },
@@ -244,5 +254,5 @@ export async function fileOutstanding(
       refusedInARow = 0;
     } else if (++refusedInARow >= GIVE_UP_AFTER) break;
   }
-  return { filed, stillWaiting: await db.feedbackPlanningTicket.count({ where: { filedAt: null } }) };
+  return { filed, stillWaiting: await db.feedbackPlanningTicket.count({ where: { toFile: true, filedAt: null } }) };
 }

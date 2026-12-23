@@ -121,19 +121,10 @@ export async function GET(request: NextRequest) {
         } else if (typeof orgId === "string" && orgId.length > 0) {
           // A non-empty string only: an undefined that reached Prisma would be
           // dropped from the filter and match every business.
-          // The business it was given for decides, not where its author works now.
-          inboxWhere = {
-            OR: [
-              { organizationId: orgId },
-              // No business named: only from someone who has no other business it
-              // could be about.
-              {
-                organizationId: null,
-                planningTicket: { is: null },
-                user: { organizationId: orgId, ownedOrganizations: { none: { id: { not: orgId } } } },
-              },
-            ],
-          };
+          // The business it was given for decides, not where its author works
+          // now. Feedback from before that was kept names no business, so here
+          // only its author sees it; platform staff still see it all.
+          inboxWhere = { OR: [{ organizationId: orgId }, { organizationId: null, userId: session.user.id }] };
         }
       }
     }

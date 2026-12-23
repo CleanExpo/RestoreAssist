@@ -4,6 +4,7 @@ import { verifyAdminFromDb, verifyPlatformSupportOperator } from "@/lib/admin-au
 import { apiError, fromException } from "@/lib/api-errors";
 import { authOptions } from "@/lib/auth";
 import { validateCsrf } from "@/lib/csrf";
+import { EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
 import { cohort, type ClosedEmail } from "@/lib/founding-trial/cohort";
 import { deliverTrialMail, sendThroughProvider } from "@/lib/founding-trial/delivery";
 import { trialClosedEmail } from "@/lib/founding-trial/emails";
@@ -15,7 +16,7 @@ import {
 import { recordTrialFeedback } from "@/lib/founding-trial/feedback";
 import { fileFeedbackById } from "@/lib/founding-trial/planning";
 import { emailContext } from "@/lib/founding-trial/programme";
-import { trialRecords } from "@/lib/founding-trial/records";
+import { hasSubscribed, trialRecords, type TrialRecord } from "@/lib/founding-trial/records";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
 
@@ -107,26 +108,43 @@ export async function POST(request: NextRequest) {
   }
 }
 
+/** Why a business is not to be told its trial closed, or null when it is. */
+function whyNotTold(record: TrialRecord | undefined, closedAt?: Date): ClosedEmail | null {
+  // Reopened already, by someone else: telling them it is closed would be wrong.
+  if (!record?.row.closedAt) return "reopened";
+  if (closedAt && record.row.closedAt.getTime() !== closedAt.getTime()) return "reopened";
+  if (record.row.emailsStoppedAt) return "emails_off";
+  return hasSubscribed(record.row.organization.owner) ? "subscribed" : null;
+}
+
 /** The trial is already closed; a failed email is reported, not undone. */
 async function emailClosed(organizationId: string, early: boolean): Promise<ClosedEmail> {
+  const read = async () => (await trialRecords(prisma, { openOnly: false, organizationId, take: 1 }))[0];
+  let changed: ClosedEmail | null = null;
   try {
-    const [record] = await trialRecords(prisma, { openOnly: false, organizationId, take: 1 });
-    // Reopened already, by someone else: telling them it is closed would be wrong.
-    if (!record?.row.closedAt) return "reopened";
-    if (record.row.emailsStoppedAt) return "emails_off";
+    const record = await read();
+    changed = whyNotTold(record);
+    if (changed) return changed;
+    const closedAt = record.row.closedAt!;
     await deliverTrialMail({
       enrolmentId: record.row.id,
-      key: `closed:${record.row.closedAt.toISOString()}`,
+      key: `closed:${closedAt.toISOString()}`,
       secondAttempt: false,
       mail: {
         ...trialClosedEmail(emailContext(record, new Date()), early),
         to: record.row.organization.owner.email,
         organizationId,
       },
-      send: sendThroughProvider,
+      // The last look before it leaves.
+      send: async (mail) => {
+        changed = whyNotTold(await read(), closedAt);
+        if (changed) throw new EmailDeliveryWithdrawn(`the business is now ${changed}`);
+        return sendThroughProvider(mail);
+      },
     });
     return "sent";
   } catch (err) {
+    if (changed && err instanceof EmailDeliveryWithdrawn) return changed;
     reportError(err, { stage: "admin.founding-trial.closed-email", organizationId });
     return "failed";
   }

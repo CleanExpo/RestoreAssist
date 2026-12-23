@@ -3,6 +3,7 @@ import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
 import {
   EmailDeliveryNotAttempted,
   EmailDeliveryRejected,
+  WITHDRAWN,
 } from "@/lib/email-delivery-errors";
 import type { TrialEmail } from "./emails";
 
@@ -26,6 +27,7 @@ export interface LedgerRow {
   status: string;
   updatedAt: Date;
   leaseExpiresAt: Date | null;
+  lastError: string | null;
 }
 
 /** Being sent right now by another run. Not an unknown outcome, so not ours to repeat. */
@@ -58,6 +60,8 @@ export function mailHistory(enrolmentId: string, rows: LedgerRow[]): MailHistory
   const byKey = new Map<string, { first?: LedgerRow; second?: LedgerRow }>();
   for (const row of rows) {
     if (!row.idempotencyKey.startsWith(prefix)) continue;
+    // Held back by us, not refused by them.
+    if (row.status === "FAILED" && row.lastError?.startsWith(WITHDRAWN)) continue;
     if (row.updatedAt.getTime() >= latestAt) {
       latestAt = row.updatedAt.getTime();
       history.lastRefused = row.status === "FAILED";

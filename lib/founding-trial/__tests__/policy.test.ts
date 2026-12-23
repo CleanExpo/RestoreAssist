@@ -38,8 +38,12 @@ function everyDay(over: Partial<TrialFacts> = {}) {
   let state = facts({ ...over, mailed });
   for (let n = 1; n < 90; n++) {
     const now = day(n);
-    const due = whatIsDue({ ...state, now });
-    if (due.kind === "ready_to_close") state = { ...state, readyToCloseAt: now };
+    let due = whatIsDue({ ...state, now });
+    if (due.kind === "ready_to_close") {
+      log.push(`${n}:ready_to_close`);
+      state = { ...state, readyToCloseAt: now };
+      due = whatIsDue({ ...state, now });
+    }
     if (due.kind === "end_notice" || due.kind === "feedback") {
       mailed.set(due.key, now);
       state = { ...state, lastMailAt: now };
@@ -131,6 +135,22 @@ describe("Founding Trial policy", () => {
     expect(whatIsDue(facts({ now: day(72), mailed, readyToCloseAt: day(70), lastFeedbackAt: day(71) }))).toEqual({
       kind: "back_in_touch",
     });
+  });
+
+  it("asks for a decision whenever the reminder went, even on a notice's own day", () => {
+    for (const reminded of [70, 72, 73, 75, 76, 80, 86]) {
+      const since = day(reminded - 14);
+      const mailed = new Map([[feedbackKey(since, "reminder"), day(reminded)]]);
+      const asked = [...Array(90 - reminded).keys()].some(
+        (n) => whatIsDue(facts({ now: day(reminded + n), lastFeedbackAt: since, mailed })).kind === "ready_to_close",
+      );
+      expect([reminded, asked]).toEqual([reminded, true]);
+    }
+    // Marking it does not cost them that day's notice.
+    const mailed = new Map([[feedbackKey(day(61), "reminder"), day(73)]]);
+    const state = { now: day(87), lastFeedbackAt: day(61), mailed };
+    expect(whatIsDue(facts(state)).kind).toBe("ready_to_close");
+    expect(whatIsDue(facts({ ...state, readyToCloseAt: day(87) }))).toMatchObject({ notice: 3 });
   });
 
   it("goes no further on a reminder we cannot say arrived", () => {

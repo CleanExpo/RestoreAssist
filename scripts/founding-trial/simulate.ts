@@ -260,6 +260,7 @@ class Real implements System {
     await runFoundingTrialProgramme({
       db: prisma as PrismaClient,
       now: at,
+      retryRefusedAfterMs: 0,
       send: async (mail) => {
         const b = this.byEmail.get(mail.to)!;
         const outcome = post(b, now, typeOf(mail.subject), calendarDays(at, new Date(b.endsAt), b.zone));

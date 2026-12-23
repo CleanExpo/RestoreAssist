@@ -358,7 +358,7 @@ model FoundingTrialEnrolment {
   silenceResetAt   DateTime?
   /// Founder paused the feedback emails. End-of-trial notices still go out.
   feedbackPausedAt DateTime?
-  /// The business turned these emails off. Only the business can turn them on.
+  /// The business turned these emails off. They go on again only at its word.
   emailsStoppedAt  DateTime?
   /// Set when the final-week email was delivered, never before.
   finalWeekUntil   DateTime?
@@ -373,13 +373,20 @@ model FoundingTrialEnrolment {
   @@index([closedAt])
 }
 
-/// A trial business's feedback on its way to the planning board in Linear.
-/// Written with the feedback and retried daily until filed.
+/// Which trial a piece of feedback was given in, and its way to the planning
+/// board in Linear. Written with the feedback and never worked out again, so a
+/// later move, sale or new trial cannot change whose it was. Retried daily
+/// until filed.
 model FeedbackPlanningTicket {
   id               String    @id @default(cuid())
   feedbackId       String    @unique
   feedback         Feedback  @relation(fields: [feedbackId], references: [id], onDelete: Cascade)
   organizationId   String
+  /// The trials it counts for (trialKey in lib/founding-trial/records.ts). Two
+  /// only when its author belongs to two trial businesses and did not say which.
+  trials           String[]
+  /// It asks for something, so it goes to the planning board.
+  toFile           Boolean   @default(true)
   linearIdentifier String?
   linearUrl        String?
   filedAt          DateTime?
@@ -389,6 +396,7 @@ model FeedbackPlanningTicket {
 
   @@index([filedAt, attempts])
   @@index([organizationId])
+  @@index([trials], type: Gin)
 }
 
 // Australian restoration documentation (tax invoices, estimates) — specific legal wording

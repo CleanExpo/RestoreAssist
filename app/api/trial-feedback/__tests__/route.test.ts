@@ -37,6 +37,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
   recordTrialFeedback.mockResolvedValue({ ok: true, feedbackId: "f1", repeat: false });
+  setTrialEmails.mockResolvedValue(true);
 });
 
 describe("POST /api/trial-feedback", () => {
@@ -59,23 +60,30 @@ describe("POST /api/trial-feedback", () => {
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toContain("emails=stop&done=1");
     await post(token, {}, "&emails=start");
-    expect(setTrialEmails.mock.calls).toEqual([[{}, "enr1", false], [{}, "enr1", true]]);
+    expect(setTrialEmails.mock.calls).toEqual([[{}, TRIAL, false], [{}, TRIAL, true]]);
     expect((await post("enr1.forged", {}, "&emails=stop")).status).toBe(400);
     expect(setTrialEmails).toHaveBeenCalledTimes(2);
     expect(recordTrialFeedback).not.toHaveBeenCalled();
   });
 
+  it("does not say the emails are on again when an old link was refused", async () => {
+    setTrialEmails.mockResolvedValue(false);
+    const location = (await post(feedbackToken(TRIAL), {}, "&emails=start")).headers.get("location");
+    expect(location).toContain("emails=start");
+    expect(location).not.toContain("done");
+  });
+
   it("answers a mail app's own Unsubscribe button without a redirect", async () => {
     const res = await post(feedbackToken(TRIAL), { "List-Unsubscribe": "One-Click" }, "&emails=stop");
     expect(res.status).toBe(200);
-    expect(setTrialEmails).toHaveBeenCalledWith({}, "enr1", false);
+    expect(setTrialEmails).toHaveBeenCalledWith({}, TRIAL, false);
   });
 
   it("always lets a business stop the emails, whatever the limits or the form", async () => {
     limit.mockResolvedValue(NextResponse.json({}, { status: 429 }));
     const url = `http://localhost/api/trial-feedback?token=${encodeURIComponent(feedbackToken(TRIAL))}&emails=stop`;
     expect((await POST(new NextRequest(url, { method: "POST" }))).status).toBe(303);
-    expect(setTrialEmails).toHaveBeenCalledWith({}, "enr1", false);
+    expect(setTrialEmails).toHaveBeenCalledWith({}, TRIAL, false);
     expect((await post(feedbackToken(TRIAL), { answer: "ok" })).status).toBe(429);
     limit.mockResolvedValue(null);
   });

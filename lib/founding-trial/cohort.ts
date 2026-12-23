@@ -3,7 +3,7 @@ import { COMPLIMENTARY_PRICE_ID, FOUNDING_TRIAL_GRANTED_EVENT } from "@/lib/bill
 import { UNUSED_TEXT } from "./answers";
 import { REMINDER_AFTER_DAYS, calendarDays } from "./policy";
 import {
-  HEARD_FROM_BUSINESS,
+  HEARD_IN_TRIAL,
   awaitingDecision,
   canReopen,
   finalWeekUntilOf,
@@ -70,7 +70,7 @@ export interface CohortRow {
 }
 
 /** What became of the email that tells a business its trial is closed. */
-export type ClosedEmail = "sent" | "failed" | "emails_off" | "reopened";
+export type ClosedEmail = "sent" | "failed" | "emails_off" | "reopened" | "subscribed";
 
 export interface Cohort {
   trials: CohortRow[];
@@ -114,10 +114,12 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
   }
   if (row.feedbackPausedAt) return ["on_track", "Feedback emails paused by you"];
   if (silent >= REMINDER_AFTER_DAYS) return ["quiet", `No feedback for ${silent} days`];
+  // Not the silence count, which also starts again when they or we reset it.
+  const heard = record.lastFeedbackAt ? calendarDays(record.lastFeedbackAt, now, timezone) : 0;
   return [
     "on_track",
     record.lastFeedbackAt
-      ? silent === 0 ? "Gave feedback today" : `Gave feedback ${silent} day${silent === 1 ? "" : "s"} ago`
+      ? heard === 0 ? "Gave feedback today" : `Gave feedback ${heard} day${heard === 1 ? "" : "s"} ago`
       : "No feedback asked for yet",
   ];
 }
@@ -138,9 +140,8 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
       ? db.$queryRaw<Array<{ enrolmentId: string; id: string }>>(Prisma.sql`
           SELECT e."id" AS "enrolmentId", latest."id"
           FROM "FoundingTrialEnrolment" e
-          JOIN "Organization" o ON o."id" = e."organizationId"
           CROSS JOIN LATERAL (
-            SELECT f."id" FROM "Feedback" f WHERE ${HEARD_FROM_BUSINESS} ORDER BY f."createdAt" DESC LIMIT ${SHOWN}
+            SELECT f."id" FROM "Feedback" f WHERE ${HEARD_IN_TRIAL} ORDER BY f."createdAt" DESC LIMIT ${SHOWN}
           ) latest`)
       : [],
     db.organization.findMany({
@@ -199,7 +200,7 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
           whatHappened: true,
           organizationId: true,
           planningTicket: {
-            select: { linearUrl: true, linearIdentifier: true, filedAt: true, lastError: true },
+            select: { toFile: true, linearUrl: true, linearIdentifier: true, filedAt: true, lastError: true },
           },
         },
       })
@@ -239,7 +240,7 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
           unused: f.whatDoing === UNUSED_TEXT,
           unnamed: !f.organizationId,
           text: [f.whatDoing === UNUSED_TEXT ? null : f.whatDoing, f.whatHappened].filter(Boolean).join("\n") || null,
-          ticket: f.planningTicket
+          ticket: f.planningTicket?.toFile
             ? {
                 url: f.planningTicket.linearUrl,
                 identifier: f.planningTicket.linearIdentifier,

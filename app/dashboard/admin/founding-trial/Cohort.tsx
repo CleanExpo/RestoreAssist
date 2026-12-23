@@ -64,6 +64,7 @@ const CLOSED: Record<ClosedEmail, string> = {
   sent: "Trial closed and the business was emailed.",
   failed: "Trial closed, but the email to the business did not go. Contact them yourself.",
   emails_off: "Trial closed. They turned our emails off, so tell them yourself.",
+  subscribed: "Trial closed, but they have since chosen a plan, so no email was sent.",
   reopened: "Someone reopened this trial straight after you closed it. No email was sent.",
 };
 
@@ -190,7 +191,11 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
                 Give an extra week
               </Button>
             )}
-            {row.state !== "emails_off" && (
+            {row.state === "emails_off" ? (
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(row.organizationId, "emails_on")}>
+                They asked for emails again
+              </Button>
+            ) : (
               <Button
                 size="sm"
                 variant="outline"

@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import type { PrismaClient } from "@prisma/client";
 import { escapeHtml } from "@/lib/email";
 import { readEnv } from "@/lib/env";
@@ -9,18 +10,18 @@ import { cohort, type CohortRow } from "./cohort";
 import { DEFAULT_TIMEZONE, localDay } from "./policy";
 
 /**
- * The founder's own email: the day a trial starts waiting on a decision, and a
- * Monday round-up while anyone is on trial. Goes only to SIGNUP_ALERT_EMAIL,
+ * The founder's own email: the day a trial starts waiting on a decision or its
+ * last-chance email is refused, again if another joins it that day, and a Monday round-up while anyone is on trial. Goes only to SIGNUP_ALERT_EMAIL,
  * the address already nominated for alerts; unset means no email, and the
  * Founding Trial page still shows everything.
  */
 export async function emailFounder(
   db: PrismaClient,
-  opts: { now: Date; newlyReady: number; send?: SendMail },
+  opts: { now: Date; needsYou: number; send?: SendMail },
 ): Promise<"sent" | "not_due" | "not_configured"> {
   const day = localDay(opts.now, DEFAULT_TIMEZONE);
   const monday = (day + 4) % 7 === 1;
-  if (!monday && opts.newlyReady === 0) return "not_due";
+  if (!monday && opts.needsYou === 0) return "not_due";
   const to = readEnv("SIGNUP_ALERT_EMAIL")?.trim();
   if (!to) return "not_configured";
 
@@ -42,7 +43,9 @@ export async function emailFounder(
     ? `${waiting.length} trial${waiting.length === 1 ? " needs" : "s need"} your decision`
     : `Founding Trial: ${open.length} business${open.length === 1 ? "" : "es"} on trial`;
 
-  const idempotencyKey = `ft-founder:${day}`;
+  // One email a day for the same businesses. Another one waiting earns another.
+  const who = createHash("sha256").update(waiting.map((t) => t.organizationId).sort().join()).digest("hex");
+  const idempotencyKey = `ft-founder:${day}:${who.slice(0, 16)}`;
   await deliverEmailOnce({
     idempotencyKey,
     kind: "founding-trial-founder",

@@ -43,12 +43,13 @@ export async function POST(request: NextRequest) {
   const emails = request.nextUrl.searchParams.get("emails");
   if (trial && (emails === "stop" || emails === "start")) {
     try {
-      await setTrialEmails(prisma, trial.enrolmentId, emails === "start");
+      const saved = await setTrialEmails(prisma, trial, emails === "start");
       const form = await request.formData().catch(() => null);
       // A mail app's own Unsubscribe button expects a plain yes, not a page.
       return form?.has("List-Unsubscribe")
         ? NextResponse.json({ data: { ok: true } })
-        : to({ token: token!, emails, done: "1" });
+        : // Not saved: the page says the link is from an earlier trial.
+          to({ token: token!, emails, ...(saved ? { done: "1" } : {}) });
     } catch (error) {
       return fromException(request, error, { stage: "trial-feedback.emails" });
     }

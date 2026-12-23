@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Button } from "@/components/ui/button";
 import { BRAND } from "@/lib/brand";
 import { FEEDBACK_ANSWERS, FEEDBACK_TEXT_MAX, findAnswer } from "@/lib/founding-trial/answers";
+import { isLatestTrial } from "@/lib/founding-trial/feedback";
 import { readFeedbackToken, type TrialRef } from "@/lib/founding-trial/feedback-link";
 import { prisma } from "@/lib/prisma";
 
@@ -46,7 +47,16 @@ function trialFrom(token: string | undefined): TrialRef | null {
   }
 }
 
-function EmailChoice(props: { token: string; business: string; choice: "stop" | "start"; done: boolean }) {
+function EmailChoice(props: {
+  token: string;
+  business: string;
+  choice: "stop" | "start";
+  done: boolean;
+  /** The trial is still going, so say that stopping the emails does not end it. */
+  running: boolean;
+  /** Only their latest trial's link turns the emails on again. */
+  mayStart: boolean;
+}) {
   const { business, done } = props;
   const stopped = props.choice === "stop";
   const next = done && stopped ? "start" : props.choice;
@@ -59,9 +69,9 @@ function EmailChoice(props: { token: string; business: string; choice: "stop" | 
       <p className="mt-3 text-base text-slate-700">
         {!stopped
           ? `We ${done ? "will" : "would"} email you again for feedback and before the trial for ${business} ends.`
-          : `We ${done ? "will" : "would"} no longer email you about feedback or when the trial for ${business} ends. The trial itself carries on. You can still see the days left inside RestoreAssist.`}
+          : `We ${done ? "will" : "would"} no longer email you about feedback or when the trial for ${business} ends.${props.running ? " The trial itself carries on. You can still see the days left inside RestoreAssist." : ""}`}
       </p>
-      {(!done || stopped) && (
+      {(!done || (stopped && props.mayStart)) && (
         <form
           method="post"
           action={`/api/trial-feedback?${new URLSearchParams({ token: props.token, emails: next })}`}
@@ -98,7 +108,13 @@ export default async function TrialFeedbackPage({
   const enrolment = trial
     ? await prisma.foundingTrialEnrolment.findUnique({
         where: { id: trial.enrolmentId },
-        select: { startedAt: true, organization: { select: { name: true, tradingName: true } } },
+        select: {
+          startedAt: true,
+          closedAt: true,
+          organization: {
+            select: { name: true, tradingName: true, owner: { select: { trialEndsAt: true } } },
+          },
+        },
       })
     : null;
   if (!enrolment || !trial || !token) {
@@ -112,7 +128,26 @@ export default async function TrialFeedbackPage({
 
   const business = enrolment.organization.tradingName || enrolment.organization.name;
   if (emails === "stop" || emails === "start") {
-    return <EmailChoice token={token} business={business} choice={emails} done={done === "1"} />;
+    const mayStart = await isLatestTrial(prisma, trial);
+    if (emails === "start" && !mayStart) {
+      return (
+        <Message title="This link is from an earlier trial">
+          It cannot turn the emails on again. Use the link in our latest email, or email{" "}
+          {BRAND.company.supportEmail} and we will do it for you.
+        </Message>
+      );
+    }
+    const { trialEndsAt } = enrolment.organization.owner;
+    return (
+      <EmailChoice
+        token={token}
+        business={business}
+        choice={emails}
+        done={done === "1"}
+        running={!enrolment.closedAt && !!trialEndsAt && trialEndsAt > new Date()}
+        mayStart={mayStart}
+      />
+    );
   }
   if (trial.startedAt.getTime() !== enrolment.startedAt.getTime()) {
     return (

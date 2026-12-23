@@ -5,7 +5,15 @@ import {
   type FoundingTrialBasePlanResult,
 } from "@/lib/billing/founding-trial-grant";
 import { finalWeekEnd } from "./policy";
-import { awaitingDecision, grantIsFor, lockBusiness, mayGiveExtraWeek, onTrial, trialRecords } from "./records";
+import {
+  awaitingDecision,
+  grantIsFor,
+  lockBusiness,
+  mayGiveExtraWeek,
+  onTrial,
+  saveEmailChoice,
+  trialRecords,
+} from "./records";
 
 /** Putting a business on the programme, and the founder's decisions about it. */
 
@@ -70,6 +78,8 @@ export type FounderDecision =
   | "pause_feedback"
   | "resume_feedback"
   | "extra_week"
+  /** They asked us to turn the emails they stopped back on. */
+  | "emails_on"
   | "close"
   | "reopen";
 
@@ -78,6 +88,7 @@ export const FOUNDER_DECISIONS: readonly FounderDecision[] = [
   "pause_feedback",
   "resume_feedback",
   "extra_week",
+  "emails_on",
   "close",
   "reopen",
 ];
@@ -140,11 +151,33 @@ export async function applyFounderDecision(
     if (!org) return refuse("That business no longer exists.");
     if (org.ownerId !== locked[0]?.id) return refuse("The account changed a moment ago. Refresh and try again.");
     const { owner, foundingTrial: enrolment } = org;
-    const complimentary = {
-      workspace: { ownerId: org.ownerId },
-      stripePriceId: COMPLIMENTARY_PRICE_ID,
-      stripeSubscriptionId: null,
-    } satisfies Prisma.FeatureEntitlementWhereInput;
+
+    /**
+     * The add-ons this trial holds free: the owner's, and those in the workspace
+     * the grant named even if it has changed hands, unless its new owner has a
+     * Founding Trial of their own.
+     */
+    async function freeAddons(): Promise<Prisma.FeatureEntitlementWhereInput> {
+      const grants = await tx.subscriptionEvent.findMany({
+        where: { userId: org!.ownerId, eventType: FOUNDING_TRIAL_GRANTED_EVENT },
+        select: { payload: true },
+        take: 50,
+      });
+      const named = grants
+        .map(({ payload }) => (payload as { workspaceId?: unknown } | null)?.workspaceId)
+        .filter((id): id is string => typeof id === "string");
+      return {
+        stripePriceId: COMPLIMENTARY_PRICE_ID,
+        stripeSubscriptionId: null,
+        OR: [
+          { workspace: { ownerId: org!.ownerId } },
+          {
+            workspaceId: { in: named },
+            workspace: { owner: { subscriptionEvents: { none: { eventType: FOUNDING_TRIAL_GRANTED_EVENT } } } },
+          },
+        ],
+      };
+    }
 
     /** Two of an owner's businesses cannot both run the one trial. */
     async function openElsewhere(): Promise<boolean> {
@@ -204,6 +237,9 @@ export async function applyFounderDecision(
           return refuse("This business is not waiting on an extra week.");
         }
         return update({ finalWeekUntil: finalWeekEnd(now), readyToCloseAt: null });
+      case "emails_on":
+        await saveEmailChoice(tx, org.ownerId, true, now);
+        return { ok: true, enrolmentId: enrolment.id };
       case "close":
         return close();
     }
@@ -220,7 +256,7 @@ export async function applyFounderDecision(
         return refuse("This business has not had every reminder and the extra week. Check it again before you close the trial.");
       }
       const addons = await tx.featureEntitlement.findMany({
-        where: { ...complimentary, active: true },
+        where: { ...(await freeAddons()), active: true },
         select: { id: true, workspaceId: true, sku: true },
         take: 200,
       });

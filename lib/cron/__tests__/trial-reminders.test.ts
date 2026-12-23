@@ -4,6 +4,7 @@ const userFindMany = vi.fn();
 const userUpdate = vi.fn();
 const enrolmentFindMany = vi.fn().mockResolvedValue([]);
 const grantFindMany = vi.fn().mockResolvedValue([]);
+const freeAddonFindMany = vi.fn().mockResolvedValue([]);
 const sendTrialExpiringEmail = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
@@ -16,6 +17,7 @@ vi.mock("@/lib/prisma", () => ({
       findMany: (...args: unknown[]) => enrolmentFindMany(...args),
     },
     subscriptionEvent: { findMany: (...args: unknown[]) => grantFindMany(...args) },
+    workspace: { findMany: (...args: unknown[]) => freeAddonFindMany(...args) },
   },
 }));
 vi.mock("@/lib/email", () => ({
@@ -73,6 +75,14 @@ describe("sendTrialReminders delivery receipts", () => {
   it("but not to a Founding Trial business, which may have turned these emails off", async () => {
     enrolmentFindMany.mockRejectedValueOnce(new Error("no such table"));
     grantFindMany.mockResolvedValueOnce([{ userId: "trial_1" }]);
+
+    expect((await sendTrialReminders()).itemsProcessed).toBe(0);
+    expect(deliverEmailOnce).not.toHaveBeenCalled();
+  });
+
+  it("nor to one whose grant was never logged, known by its free add-ons", async () => {
+    enrolmentFindMany.mockRejectedValueOnce(new Error("no such table"));
+    freeAddonFindMany.mockResolvedValueOnce([{ ownerId: "trial_1" }]);
 
     expect((await sendTrialReminders()).itemsProcessed).toBe(0);
     expect(deliverEmailOnce).not.toHaveBeenCalled();

@@ -69,12 +69,12 @@ describe.skipIf(!HAS_DB)("feedback inbox tenancy (WP-01)", () => {
       adminA: adminA.id, adminB: adminB.id, memberA: memberA.id,
       soloAdmin: soloAdmin.id, orgA: orgA.id, orgB: orgB.id,
     });
-    for (const [uid, label] of [
-      [adminA.id, "A-owner"], [memberA.id, "A-member"],
-      [adminB.id, "B-owner"], [soloAdmin.id, "solo"],
+    for (const [uid, label, organizationId] of [
+      [adminA.id, "A-owner", orgA.id], [memberA.id, "A-member", orgA.id],
+      [adminB.id, "B-owner", orgB.id], [soloAdmin.id, "solo", null],
     ] as const) {
       await prisma.feedback.create({
-        data: { userId: uid, rating: 4, whatHappened: `${S} ${label}` },
+        data: { userId: uid, organizationId, rating: 4, whatHappened: `${S} ${label}` },
       });
     }
   });
@@ -115,6 +115,26 @@ describe.skipIf(!HAS_DB)("feedback inbox tenancy (WP-01)", () => {
     expect((await inbox(ids.adminB)).texts).toEqual([`${S} B-owner`]);
     expect((await inbox(ids.adminA)).texts).toContain(`${S} about A`);
     await prisma.feedback.delete({ where: { id: made.id } });
+  });
+
+  it("shows feedback that names no business to its author only", async () => {
+    const old = await prisma.feedback.create({ data: { userId: ids.memberA, whatHappened: `${S} from before` } });
+    await prisma.user.update({ where: { id: ids.memberA }, data: { organizationId: ids.orgB } });
+    expect((await inbox(ids.adminB)).texts).toEqual([`${S} B-owner`]);
+    expect((await inbox(ids.memberA, false)).texts).toContain(`${S} from before`);
+    await prisma.user.update({ where: { id: ids.memberA }, data: { organizationId: ids.orgA } });
+    await prisma.feedback.delete({ where: { id: old.id } });
+  });
+
+  it("stores only a whole rating", async () => {
+    getServerSession.mockResolvedValue({ user: { id: ids.memberA, role: "USER" } });
+    const res = await POST(
+      new NextRequest("http://localhost/api/feedback", { method: "POST", body: JSON.stringify({ rating: 2.5, whatHappened: "half" }) }),
+    );
+    expect(res.status).toBe(200);
+    const { id } = await res.json();
+    expect(await prisma.feedback.findUniqueOrThrow({ where: { id } })).toMatchObject({ rating: null });
+    await prisma.feedback.delete({ where: { id } });
   });
 
   it("puts feedback down to the author's one business, and to none when they have two", async () => {

@@ -10,14 +10,16 @@
  * facts and carries out the answer, and the simulation drives this same code.
  *
  * Rules the simulation added to the literal ruling:
- *  - One email per business per day. An end-of-trial notice always wins.
+ *  - One email per business per day. An end-of-trial notice always wins. A
+ *    decision that falls due that day is marked as well, not put off.
  *  - Days are counted on the business's own calendar, so "2 days" means what a
  *    person means by it, and "last chance" always arrives the day before.
  *  - A step counts only once its email was accepted for delivery. A business is
  *    never moved toward closing by a message it was not sent.
  *  - Feedback emails wait for a weekday and leave two days after any other email.
  *  - Nobody is asked to earn an extra week when the trial is about to end anyway.
- *    The founder is asked to decide instead.
+ *    The founder is asked to decide instead, at the latest three days before the
+ *    end, so a silent trial never just runs out unseen.
  *  - A reminder we cannot say arrived leads no further. The founder is told.
  *  - Nothing here closes a trial. It marks it ready and the founder decides.
  */
@@ -142,6 +144,25 @@ function endNoticeDue(facts: TrialFacts): Due | null {
   return facts.mailed.has(key) ? null : { kind: "end_notice", key, notice, daysLeft };
 }
 
+/** The founder's decision is due: silent, reminded, and out of steps or of time. */
+function decisionDue(facts: TrialFacts, since: Date, daysLeft: number): boolean {
+  const { now, timezone } = facts;
+  if (facts.feedbackPaused || facts.readyToCloseAt) return false;
+  if (facts.finalWeekUntil) return now.getTime() >= facts.finalWeekUntil.getTime();
+  const key = feedbackKey(since, "reminder");
+  const remindedAt = facts.mailed.get(key);
+  if (!remindedAt || facts.uncertain.has(key)) return false;
+  return (
+    daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT ||
+    (daysLeft <= NO_FINAL_WEEK_DAYS_LEFT &&
+      calendarDays(remindedAt, now, timezone) >= FINAL_WEEK_AFTER_REMINDER_DAYS)
+  );
+}
+
+/**
+ * "back_in_touch" and "ready_to_close" only change what is on record, and may
+ * fall on the day of an email: the runner saves them, then asks again.
+ */
 export function whatIsDue(facts: TrialFacts): Due {
   const { now, timezone, mailed } = facts;
   if (facts.endsAt.getTime() <= now.getTime()) return NOTHING;
@@ -156,11 +177,13 @@ export function whatIsDue(facts: TrialFacts): Due {
 
   if (facts.emailsStopped) return NOTHING;
 
+  const daysLeft = calendarDays(now, facts.endsAt, timezone);
+  if (decisionDue(facts, since, daysLeft)) return { kind: "ready_to_close" };
+
   const endNotice = endNoticeDue(facts);
   if (endNotice) return endNotice;
 
   if (facts.feedbackPaused || facts.readyToCloseAt) return NOTHING;
-  const daysLeft = calendarDays(now, facts.endsAt, timezone);
   if (daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT) return NOTHING;
 
   const silentDays = calendarDays(since, now, timezone);
@@ -168,7 +191,6 @@ export function whatIsDue(facts: TrialFacts): Due {
     mailed.has(key) ? NOTHING : { kind: "feedback", key, step: name, silentDays };
 
   if (facts.finalWeekUntil) {
-    if (now.getTime() >= facts.finalWeekUntil.getTime()) return { kind: "ready_to_close" };
     if (isWeekend(now, timezone)) return NOTHING;
     return calendarDays(now, facts.finalWeekUntil, timezone) <= FINAL_NUDGE_DAYS_LEFT
       ? step("final_nudge", feedbackKey(since, "final_nudge", facts.finalWeekUntil))
@@ -180,7 +202,6 @@ export function whatIsDue(facts: TrialFacts): Due {
   const sinceReminder = remindedAt ? calendarDays(remindedAt, now, timezone) : 0;
   const finalWeekDue =
     sinceReminder >= FINAL_WEEK_AFTER_REMINDER_DAYS && !facts.uncertain.has(reminderKey);
-  if (finalWeekDue && daysLeft <= NO_FINAL_WEEK_DAYS_LEFT) return { kind: "ready_to_close" };
 
   if (silentDays < WEEKLY_AFTER_DAYS || isWeekend(now, timezone)) return NOTHING;
   if (

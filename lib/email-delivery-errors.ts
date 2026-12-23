@@ -9,10 +9,13 @@ export class EmailDeliveryNotAttempted extends Error {
   }
 }
 
+/** Starts the error kept with a message that we held back, not the provider. */
+export const WITHDRAWN = "Withdrawn: ";
+
 /** Not wanted any more by the time it was to be handed over, so it was not. */
 export class EmailDeliveryWithdrawn extends EmailDeliveryNotAttempted {
   constructor(message: string) {
-    super(message);
+    super(WITHDRAWN + message);
     this.name = "EmailDeliveryWithdrawn";
   }
 }

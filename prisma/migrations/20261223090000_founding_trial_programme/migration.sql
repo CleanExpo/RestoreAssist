@@ -44,6 +44,8 @@ CREATE TABLE "FeedbackPlanningTicket" (
     "id" TEXT NOT NULL,
     "feedbackId" TEXT NOT NULL,
     "organizationId" TEXT NOT NULL,
+    "trials" TEXT[],
+    "toFile" BOOLEAN NOT NULL DEFAULT true,
     "linearIdentifier" TEXT,
     "linearUrl" TEXT,
     "filedAt" TIMESTAMP(3),
@@ -68,6 +70,9 @@ CREATE INDEX "FeedbackPlanningTicket_filedAt_attempts_idx" ON "FeedbackPlanningT
 
 -- CreateIndex
 CREATE INDEX "FeedbackPlanningTicket_organizationId_idx" ON "FeedbackPlanningTicket"("organizationId");
+
+-- CreateIndex
+CREATE INDEX "FeedbackPlanningTicket_trials_idx" ON "FeedbackPlanningTicket" USING GIN ("trials");
 
 -- AddForeignKey
 ALTER TABLE "FoundingTrialEnrolment" ADD CONSTRAINT "FoundingTrialEnrolment_organizationId_fkey" FOREIGN KEY ("organizationId") REFERENCES "Organization"("id") ON DELETE CASCADE ON UPDATE CASCADE;

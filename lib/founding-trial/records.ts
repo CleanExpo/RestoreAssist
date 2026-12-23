@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient, type SubscriptionStatus } from "@prisma/client";
-import { FOUNDING_TRIAL_GRANTED_EVENT } from "@/lib/billing/complimentary";
+import { COMPLIMENTARY_PRICE_ID, FOUNDING_TRIAL_GRANTED_EVENT } from "@/lib/billing/complimentary";
 import { reportError } from "@/lib/observability";
 import { mailHistory, mailKind, type LedgerRow, type MailHistory } from "./delivery";
 import {
@@ -13,23 +13,19 @@ import {
 
 export type Db = PrismaClient | Prisma.TransactionClient;
 
+/** One trial of one business: a new grant restarts the same enrolment. */
+export const trialKey = (enrolmentId: string, startedAt: Date) => `${enrolmentId}@${startedAt.getTime()}`;
+
 /**
- * Feedback "f" heard from the business of enrolment "e", organisation "o", since
- * its trial started. An empty form says nothing, so it does not count.
- *
- * Someone linked to two businesses has not said which they mean, so their
- * feedback names neither and neither's inbox shows it. The programme still hears
- * it: the founder sees it, and the trial business is not chased for silence.
+ * Feedback "f" given in the trial that enrolment "e" is running. Which trial that
+ * was is written down when the feedback is saved (noteTrial), never worked out
+ * from where its author belongs today.
  */
-export const HEARD_FROM_BUSINESS = Prisma.sql`
-  f."createdAt" >= e."startedAt"
-  AND (f."rating" IS NOT NULL OR f."whatDoing" ~ '[^[:space:]]' OR f."whatHappened" ~ '[^[:space:]]')
-  AND (
-    f."organizationId" = o."id"
-    OR (
-      f."organizationId" IS NULL
-      AND f."userId" IN (SELECT m."id" FROM "User" m WHERE m."id" = o."ownerId" OR m."organizationId" = o."id")
-    )
+export const HEARD_IN_TRIAL = Prisma.sql`
+  EXISTS (
+    SELECT 1 FROM "FeedbackPlanningTicket" t
+    WHERE t."feedbackId" = f."id"
+      AND t."trials" @> ARRAY[e."id" || '@' || (extract(epoch FROM e."startedAt") * 1000)::bigint]
   )`;
 
 const enrolmentSelect = {
@@ -116,6 +112,32 @@ export async function lockBusiness(tx: Prisma.TransactionClient, organizationId:
   );
 }
 
+/** After the business, never before it, so no two of these wait on each other. */
+export async function lockUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`);
+}
+
+/**
+ * An owner's choice about these emails, for all their businesses. Turning them on
+ * again starts the silence count again: the quiet was asked for.
+ */
+export async function saveEmailChoice(
+  tx: Prisma.TransactionClient,
+  ownerId: string,
+  on: boolean,
+  now: Date,
+): Promise<void> {
+  await tx.foundingTrialEnrolment.updateMany({
+    where: { organization: { ownerId }, emailsStoppedAt: on ? { not: null } : null },
+    data: {
+      emailsStoppedAt: on ? null : now,
+      ...(on ? { silenceResetAt: now } : {}),
+      finalWeekUntil: null,
+      readyToCloseAt: null,
+    },
+  });
+}
+
 /**
  * Enrolments with everything the policy needs, a page at a time. Four reads per
  * page whatever its size, so the daily run does not slow down as trials grow.
@@ -141,8 +163,7 @@ export async function trialRecords(
     db.$queryRaw<Array<{ id: string; latest: Date }>>(Prisma.sql`
       SELECT e."id", max(f."createdAt") AS "latest"
       FROM "FoundingTrialEnrolment" e
-      JOIN "Organization" o ON o."id" = e."organizationId"
-      JOIN "Feedback" f ON ${HEARD_FROM_BUSINESS}
+      JOIN "Feedback" f ON ${HEARD_IN_TRIAL}
       WHERE e."id" IN (${ids})
       GROUP BY e."id"`),
     // Jobs since each business's own start, by its owner or its staff.
@@ -156,7 +177,7 @@ export async function trialRecords(
       GROUP BY e."id"`),
     db.outboundEmailDelivery.findMany({
       where: { kind: { in: rows.map((r) => mailKind(r.id)) } },
-      select: { idempotencyKey: true, kind: true, status: true, updatedAt: true, leaseExpiresAt: true },
+      select: { idempotencyKey: true, kind: true, status: true, updatedAt: true, leaseExpiresAt: true, lastError: true },
       // About 60 messages is the most one business can receive in a trial.
       take: rows.length * 200,
     }),
@@ -212,12 +233,12 @@ export function finalWeekUntilOf(record: TrialRecord): Date | null {
  * planned. That is the extra week, unless the trial was too near its end for one.
  */
 export function awaitingDecision(record: TrialRecord, now: Date): boolean {
-  // Feedback sent inside the app clears the mark only at the next daily run.
-  return (
-    !!record.row.readyToCloseAt &&
-    calendarDays(silentSinceOf(record), now, record.row.organization.timezone) >= REMINDER_AFTER_DAYS
-  );
+  return !!record.row.readyToCloseAt && stillSilent(record, now);
 }
+
+/** Feedback sent inside the app clears what was marked only at the next daily run. */
+const stillSilent = (record: TrialRecord, now: Date) =>
+  calendarDays(silentSinceOf(record), now, record.row.organization.timezone) >= REMINDER_AFTER_DAYS;
 
 /** A step toward closing went out, but both tries had an unknown outcome. */
 export function stuckOnUnconfirmedMail(record: TrialRecord): boolean {
@@ -235,7 +256,8 @@ export function stuckOnUnconfirmedMail(record: TrialRecord): boolean {
 export function mayGiveExtraWeek(record: TrialRecord, now: Date): boolean {
   const { trialEndsAt } = record.row.organization.owner;
   if (record.row.emailsStoppedAt || !trialEndsAt || finalWeekEnd(now) >= trialEndsAt) return false;
-  return awaitingDecision(record, now) || !!record.row.finalWeekUntil || stuckOnUnconfirmedMail(record);
+  const waiting = !!record.row.readyToCloseAt || !!record.row.finalWeekUntil;
+  return (waiting && stillSilent(record, now)) || stuckOnUnconfirmedMail(record);
 }
 
 export const silentSinceOf = (record: TrialRecord) =>
@@ -264,8 +286,10 @@ export function canReopen(row: Pick<EnrolmentRow, "closedAt" | "closedPrior" | "
 
 /**
  * Owners whose end-of-trial notices this programme sends, so the ordinary trial
- * reminder leaves them alone. If the read fails, everyone ever granted a
+ * reminder leaves them alone. If the read fails, everyone with either sign of a
  * Founding Trial is left alone: one of them may have turned these emails off.
+ * Two signs, because the oldest grants were not logged and a business paying for
+ * every add-on holds no free one.
  */
 export async function ownersInProgramme(db: Db, ownerIds: string[]): Promise<Set<string>> {
   if (ownerIds.length === 0) return new Set();
@@ -278,12 +302,22 @@ export async function ownersInProgramme(db: Db, ownerIds: string[]): Promise<Set
     return new Set(rows.map((r) => r.organization.ownerId));
   } catch (err) {
     reportError(err, { stage: "founding-trial.owners-in-programme" });
-    const granted = await db.subscriptionEvent.findMany({
-      where: { userId: { in: ownerIds }, eventType: FOUNDING_TRIAL_GRANTED_EVENT },
-      distinct: ["userId"],
-      select: { userId: true },
-    });
-    return new Set(granted.map((g) => g.userId));
+    const [logged, holding] = await Promise.all([
+      db.subscriptionEvent.findMany({
+        where: { userId: { in: ownerIds }, eventType: FOUNDING_TRIAL_GRANTED_EVENT },
+        distinct: ["userId"],
+        select: { userId: true },
+      }),
+      db.workspace.findMany({
+        where: {
+          ownerId: { in: ownerIds },
+          featureEntitlements: { some: { stripePriceId: COMPLIMENTARY_PRICE_ID } },
+        },
+        distinct: ["ownerId"],
+        select: { ownerId: true },
+      }),
+    ]);
+    return new Set([...logged.map((g) => g.userId), ...holding.map((w) => w.ownerId)]);
   }
 }
 

@@ -1,8 +1,9 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { FEEDBACK_TEXT_MAX, TRIAL_FEEDBACK_PAGE, UNUSED_TEXT, findAnswer } from "./answers";
-import { oweToPlanning } from "./planning";
+import { noteTrial } from "./planning";
 import { clearExtraWeek } from "./programme";
-import { lockBusiness } from "./records";
+import type { TrialRef } from "./feedback-link";
+import { lockBusiness, lockUser, saveEmailChoice } from "./records";
 
 export type RecordedFeedback =
   | { ok: true; feedbackId: string; repeat: boolean }
@@ -17,7 +18,8 @@ const said = (text: unknown, max: number) =>
 /**
  * Feedback given inside the app. `organizationIds` are the businesses its author
  * is linked to. With two, they have not said which they mean, so it is put down
- * to neither; the trial programme still hears it (HEARD_FROM_BUSINESS).
+ * to neither and neither's inbox shows it. The trial programme still hears it
+ * (noteTrial), so a trial business is not chased for silence.
  */
 export async function saveAppFeedback(
   db: PrismaClient,
@@ -46,7 +48,7 @@ export async function saveAppFeedback(
     return store(tx, organizationIds, {
       userId,
       organizationId: organizationIds.length === 1 ? organizationIds[0] : null,
-      rating: typeof rating === "number" && rating >= 1 && rating <= 5 ? rating : null,
+      rating: Number.isInteger(rating) && typeof rating === "number" && rating >= 1 && rating <= 5 ? rating : null,
       whatDoing: said(input.whatDoing, 2000),
       whatHappened: said(input.whatHappened, 5000),
       page: typeof page === "string" ? page.slice(0, 500) : null,
@@ -64,7 +66,7 @@ async function store(
     data,
     select: { id: true, rating: true, whatDoing: true, whatHappened: true, createdAt: true },
   });
-  await oweToPlanning(tx, made, organizationIds);
+  await noteTrial(tx, made, organizationIds);
   return made;
 }
 
@@ -91,7 +93,6 @@ export async function recordTrialFeedback(
     return { ok: false, reason: "earlier_trial" };
   }
 
-  const now = input.now ?? new Date();
   const data = {
     userId: enrolment.organization.ownerId,
     organizationId: enrolment.organizationId,
@@ -102,6 +103,16 @@ export async function recordTrialFeedback(
   };
   return db.$transaction(async (tx) => {
     await lockBusiness(tx, enrolment.organizationId);
+    // A new trial may have been granted while this waited. The clock is read
+    // here too, so an answer never looks older than the trial it is about.
+    const current = await tx.foundingTrialEnrolment.findUnique({
+      where: { id: enrolment.id },
+      select: { startedAt: true },
+    });
+    if (current?.startedAt.getTime() !== enrolment.startedAt.getTime()) {
+      return { ok: false, reason: "earlier_trial" };
+    }
+    const now = input.now ?? new Date();
     // A double tap on a slow connection is one answer, even at the same moment.
     const same = await tx.feedback.findFirst({
       where: { ...data, createdAt: { gte: new Date(now.getTime() - REPEAT_WINDOW_MS) } },
@@ -115,34 +126,61 @@ export async function recordTrialFeedback(
   });
 }
 
+/** Far more than anyone owns. */
+const MOST_BUSINESSES = 200;
+
+/** Every trial held by the owner of this enrolment's business, newest first. */
+const ownersTrials = (db: Prisma.TransactionClient | PrismaClient, ownerId: string) =>
+  db.foundingTrialEnrolment.findMany({
+    where: { organization: { ownerId } },
+    orderBy: { startedAt: "desc" },
+    take: MOST_BUSINESSES,
+    select: { id: true, startedAt: true },
+  });
+
+const ownerOf = (db: Prisma.TransactionClient | PrismaClient, enrolmentId: string) =>
+  db.organization.findFirst({
+    where: { foundingTrial: { is: { id: enrolmentId } } },
+    select: { ownerId: true },
+  });
+
+const isNewest = (trial: TrialRef, theirs: Array<{ id: string; startedAt: Date }>) =>
+  theirs[0]?.id === trial.enrolmentId && theirs[0].startedAt.getTime() === trial.startedAt.getTime();
+
+/** Whether a link comes from its owner's latest trial, at whichever business. */
+export async function isLatestTrial(db: PrismaClient, trial: TrialRef): Promise<boolean> {
+  const owner = await ownerOf(db, trial.enrolmentId);
+  return !!owner && isNewest(trial, await ownersTrials(db, owner.ownerId));
+}
+
 /**
  * The link at the foot of every programme email. It speaks for the owner, so it
- * covers each of their businesses, whichever holds the trial now. Turning them
- * back on starts the silence count again: the quiet was asked for.
+ * covers each of their businesses, whichever holds the trial now. Any link stops
+ * the emails. Only one from their latest trial starts them again, so an old email
+ * cannot undo a later choice; returns false when it is refused.
  */
 export async function setTrialEmails(
   db: PrismaClient,
-  enrolmentId: string,
+  trial: TrialRef,
   on: boolean,
   now: Date = new Date(),
-): Promise<void> {
-  await db.$transaction(async (tx) => {
-    const theirs = await tx.foundingTrialEnrolment.findMany({
-      where: { organization: { owner: { ownedOrganizations: { some: { foundingTrial: { is: { id: enrolmentId } } } } } } },
-      orderBy: { organizationId: "asc" },
-      take: 100,
-      select: { id: true, organizationId: true },
+): Promise<boolean> {
+  return db.$transaction(async (tx) => {
+    const owner = await ownerOf(tx, trial.enrolmentId);
+    if (!owner) return false;
+    // All their businesses, then the owner: the order a grant takes them in. So
+    // a trial moving to another of them is wholly before this or after it, and
+    // the daily run moves none of them along meanwhile.
+    const businesses = await tx.organization.findMany({
+      where: { ownerId: owner.ownerId },
+      orderBy: { id: "asc" },
+      take: MOST_BUSINESSES,
+      select: { id: true },
     });
-    // The daily run moves a trial along under the same lock.
-    for (const t of theirs) await lockBusiness(tx, t.organizationId);
-    await tx.foundingTrialEnrolment.updateMany({
-      where: { id: { in: theirs.map((t) => t.id) }, emailsStoppedAt: on ? { not: null } : null },
-      data: {
-        emailsStoppedAt: on ? null : now,
-        ...(on ? { silenceResetAt: now } : {}),
-        finalWeekUntil: null,
-        readyToCloseAt: null,
-      },
-    });
+    for (const { id } of businesses) await lockBusiness(tx, id);
+    await lockUser(tx, owner.ownerId);
+    if (on && !isNewest(trial, await ownersTrials(tx, owner.ownerId))) return false;
+    await saveEmailChoice(tx, owner.ownerId, on, now);
+    return true;
   });
 }
