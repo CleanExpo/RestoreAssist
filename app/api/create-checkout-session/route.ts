@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { validateCsrf } from "@/lib/csrf";
+import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -281,14 +282,15 @@ export async function POST(request: NextRequest) {
       }
 
       // R7 / F4 — double-subscription guard. Read Stripe (not the drifted
-      // local subscriptionStatus): if the customer already has a live
-      // active/trialing subscription, do NOT create a second one — route them
-      // to the billing portal to change plans instead. This covers users
+      // local subscriptionStatus): if the customer already has a plan
+      // that can still charge, do NOT create a second one — route them to the
+      // billing portal instead. A past due, unpaid, paused or incomplete plan
+      // counts: it charges again once it is settled. This covers users
       // whose local status is TRIAL/PAST_DUE but who hold a live Stripe sub.
       // A paid add-on (a technician seat, or one bought before a Founding Trial)
       // is its own subscription, and its owner must still be able to buy the plan.
       // Read every page, or enough add-ons could push the plan out of sight.
-      let hasLiveSub = false;
+      let heldPlan: Stripe.Subscription | undefined;
       let after: string | undefined;
       do {
         const page = await stripe.subscriptions.list({
@@ -297,14 +299,15 @@ export async function POST(request: NextRequest) {
           limit: 100,
           ...(after ? { starting_after: after } : {}),
         });
-        hasLiveSub = page.data.some(
+        heldPlan = page.data.find(
           (sub) =>
-            (sub.status === "active" || sub.status === "trialing") &&
+            sub.status !== "canceled" &&
+            sub.status !== "incomplete_expired" &&
             !getRecurringAddonBySubscriptionType(sub.metadata?.type ?? ""),
         );
         after = page.has_more ? page.data.at(-1)?.id : undefined;
-      } while (!hasLiveSub && after);
-      if (hasLiveSub) {
+      } while (!heldPlan && after);
+      if (heldPlan) {
         let portalUrl: string | null = null;
         try {
           const portalSession = await stripe.billingPortal.sessions.create({
@@ -318,13 +321,21 @@ export async function POST(request: NextRequest) {
             portalErr instanceof Error ? portalErr.message : portalErr,
           );
         }
+        const live = heldPlan.status === "active" || heldPlan.status === "trialing";
         return NextResponse.json(
           {
-            error: "You already have an active subscription.",
+            error: live
+              ? "You already have an active subscription."
+              : "Your current plan has a payment to settle. Update it in billing instead of starting a second plan.",
             portalRequired: true,
             url: portalUrl,
           },
-          { status: 409 },
+          {
+            status: 409,
+            // Not saved for retries: the portal link is short-lived, and the
+            // answer changes once the plan is settled.
+            headers: { "X-RestoreAssist-Idempotency-No-Cache": "true" },
+          },
         );
       }
 

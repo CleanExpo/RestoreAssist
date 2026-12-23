@@ -275,6 +275,31 @@ describe("POST /api/create-checkout-session", () => {
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
   });
 
+  const voice = { id: "sub_addon", status: "active", metadata: { type: "voice_addon" } };
+  it.each(
+    ["past_due", "unpaid", "paused", "incomplete"].flatMap((status) => [
+      [status, "alone", [[{ id: "sub_plan", status, metadata: {} }]]],
+      [status, "with an add-on", [[voice, { id: "sub_plan", status, metadata: {} }]]],
+      [status, "on a later page", [[voice], [{ id: "sub_plan", status, metadata: {} }]]],
+    ]) as [string, string, unknown[][]][],
+  )("sends a customer whose plan is %s (%s) to billing, not to a second plan", async (_s, _w, pages) => {
+    stripeMock.subscriptions.list.mockImplementation(async (args: { starting_after?: string }) => {
+      const page = args.starting_after ? 1 : 0;
+      return { data: pages[page], has_more: page + 1 < pages.length };
+    });
+    const res = await POST(makeRequest({ plan: "monthly" }));
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body).toMatchObject({ portalRequired: true, url: "https://stripe.test/portal_123" });
+    expect(body.error).toContain("payment to settle");
+    expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["canceled", "incomplete_expired"])("sells a plan again after one that is %s", async (status) => {
+    stripeMock.subscriptions.list.mockResolvedValue({ data: [{ id: "sub_old", status, metadata: {} }] });
+    expect((await POST(makeRequest({ plan: "monthly" }))).status).toBe(200);
+  });
+
   it("answers in plain words when the grant check itself fails", async () => {
     vi.mocked(prisma.workspace.findMany).mockRejectedValueOnce(new Error("db down"));
     const res = await POST(makeRequest({ plan: "monthly" }));
