@@ -621,6 +621,30 @@ describe("runFoundingTrialGrant — never free while the business is also paying
     expect(rows.size).toBe(0);
   });
 
+  it.each(["first", "second"])(
+    "an old-price monthly plan naming nobody refuses at the %s Stripe check",
+    async (check) => {
+      const { db, rows, owner } = makeRunDb();
+      Object.assign(owner, { stripeCustomerId: "cus_owner" });
+      const old = {
+        id: "sub_old",
+        customer: "cus_owner",
+        status: "active",
+        metadata: {},
+        items: { data: [{ price: { id: "price_2025" } }] },
+      };
+      const subs: Sub[] = check === "first" ? [old] : [];
+      const { stripe, subsList } = makeStripe([], subs);
+      const out = await run(db, stripe, { duringSettle: () => void subs.push(old) });
+      expect(out).toMatchObject({
+        status: "refused",
+        conflicts: [{ kind: "live_subscription", id: "sub_old" }],
+      });
+      expect(subsList).toHaveBeenCalledTimes(check === "first" ? 1 : 2);
+      expect(rows.size).toBe(0);
+    },
+  );
+
   it("P1-DRAIN-WORKSPACE-DRIFT: if the owner's workspace changes after the check, nothing is written", async () => {
     const { db, rows, ws } = makeRunDb();
     ws.mockResolvedValueOnce({ id: "ws_1" }).mockResolvedValue({ id: "ws_2" });
@@ -706,6 +730,8 @@ describe("addonBillingConflicts — what counts as billing in flight", () => {
         { ...live, id: "sub_ended", status: "canceled", metadata: mine },
         { ...live, id: "sub_other", metadata: { userId: "u_other" } },
         { ...live, id: "sub_bare", metadata: {} },
+        { ...live, id: "sub_old_price", status: "past_due", metadata: {}, items: { data: [{ price: { id: "price_2025" } }] } },
+        { ...live, id: "sub_other_ws_seat", metadata: { type: "technician_seats_addon", workspaceId: "ws_2" } },
         { ...live, id: "sub_untagged", metadata: {}, items: basePlan },
         { ...live, id: "sub_stranger", customer: "cus_x", metadata: {}, items: basePlan },
       ] as never,
@@ -719,6 +745,8 @@ describe("addonBillingConflicts — what counts as billing in flight", () => {
       "cs_plan",
       "cs_untagged",
       "sub_plan",
+      "sub_bare",
+      "sub_old_price",
       "sub_untagged",
     ]);
   });

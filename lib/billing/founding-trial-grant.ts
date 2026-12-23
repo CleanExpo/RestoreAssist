@@ -48,10 +48,7 @@ import {
   type SubscriptionStatus,
 } from "@prisma/client";
 import { getRecurringAddonBySubscriptionType } from "./addon-registry";
-import {
-  isProvenHolder,
-  type HolderAccount,
-} from "./live-base-subscription";
+import { ownerAllows, type HolderAccount } from "./live-base-subscription";
 
 type GrantDb = PrismaClient | Prisma.TransactionClient;
 
@@ -214,7 +211,6 @@ export type BillingReader = {
       status: string;
       customer: string | { id: string };
       metadata?: Metadata;
-      items?: { data?: Array<{ price?: { id?: string } | null }> };
     }>;
   };
 };
@@ -238,10 +234,13 @@ const customerId = (c: string | { id: string } | null) =>
  *
  * The monthly plan is matched on `owner` instead: /api/create-checkout-session
  * stamps its session and subscription with the buyer's user id and no `type`,
- * and only the owner may buy it. An older plan may name nobody, so a base
- * plan on the owner's Stripe customer counts too (isProvenHolder). So does any
- * open subscription checkout there that names nobody: the list does not say
- * what it sells, so the grant waits until it is settled.
+ * and only the owner may buy it. An older plan may name nobody and be on an
+ * earlier price, so on the owner's Stripe customer every subscription counts
+ * except a registered add-on or one that names another user: monthly checkout's
+ * own rule for a plan already held. It only stops the grant, so it is wider
+ * than isProvenHolder, which decides what may be ended or refunded. Any open
+ * subscription checkout there that names nobody counts too: the list does not
+ * say what it sells, so the grant waits until it is settled.
  *
  * `unfinished`, when given, is filled with the id of every subscription in the
  * account that can still charge.
@@ -280,12 +279,15 @@ export async function addonBillingConflicts(
     if (FINISHED_SUBSCRIPTION.has(sub.status)) continue;
     unfinished?.add(sub.id);
     const m = sub.metadata;
-    const addon =
-      m?.workspaceId === workspaceId &&
-      !!getRecurringAddonBySubscriptionType(m.type ?? "");
+    const isAddon = !!getRecurringAddonBySubscriptionType(m?.type ?? "");
+    const addon = isAddon && m?.workspaceId === workspaceId;
+    const onOwnersCustomer =
+      !!owner?.stripeCustomerId && customerId(sub.customer) === owner.stripeCustomerId;
     const plan =
-      isOwnersPlan(m) ||
-      (!!owner && isProvenHolder({ ...owner, subscriptionId: null }, sub));
+      !isAddon &&
+      !!owner &&
+      ownerAllows({ metadata: m }, owner.id) &&
+      (m?.userId === owner.id || onOwnersCustomer);
     if (!addon && !plan) continue;
     if (linkedSubscriptionIds.has(sub.id)) continue;
     if (sub.id === owner?.subscriptionId) continue;

@@ -291,8 +291,21 @@ describe("POST /api/create-checkout-session", () => {
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body).toMatchObject({ portalRequired: true, url: "https://stripe.test/portal_123" });
-    expect(body.error).toContain("payment to settle");
+    expect(body.error).toContain("isn't active right now");
+    expect(body.error).not.toContain("payment");
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("gives a next step when billing cannot be opened for a paused plan", async () => {
+    stripeMock.subscriptions.list.mockResolvedValue({
+      data: [{ id: "sub_plan", status: "paused", metadata: {} }],
+    });
+    stripeMock.billingPortal.sessions.create.mockRejectedValueOnce(new Error("portal down"));
+    const res = await POST(makeRequest({ plan: "monthly" }));
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.url).toBeNull();
+    expect(body.error).toContain("try again shortly, or contact support");
   });
 
   it.each(["canceled", "incomplete_expired"])("sells a plan again after one that is %s", async (status) => {

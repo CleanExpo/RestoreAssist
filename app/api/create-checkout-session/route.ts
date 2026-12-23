@@ -326,7 +326,9 @@ export async function POST(request: NextRequest) {
           {
             error: live
               ? "You already have an active subscription."
-              : "Your current plan has a payment to settle. Update it in billing instead of starting a second plan.",
+              : portalUrl
+                ? "You already have a plan that isn't active right now. Update it in billing instead of starting a second one."
+                : "You already have a plan that isn't active right now, and billing couldn't be opened. Please try again shortly, or contact support.",
             portalRequired: true,
             url: portalUrl,
           },
