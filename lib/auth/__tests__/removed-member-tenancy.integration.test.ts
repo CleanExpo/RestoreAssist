@@ -26,6 +26,8 @@ import {
   reportLinkableInTx,
   resolveInspectionReach,
 } from "@/lib/auth/assert-tenancy";
+import { matchClientForReport } from "@/lib/clients/match-client-for-report";
+import { buildWorkContext } from "@/lib/assistant/grounding";
 import { ownRecords } from "@/lib/auth/own-records";
 
 const HAS_DB = !!process.env.DATABASE_URL;
@@ -300,5 +302,34 @@ describe.skipIf(!HAS_DB)("removed team member tenancy (WP-04)", () => {
       await single.$disconnect();
       await pool.end();
     }
+  });
+
+  it("a new report does not attach to or change a client kept by the business", async () => {
+    const email = `${S}-client@test.local`;
+    const client = await prisma.client.create({
+      data: { name: "Client", email, userId: ids.tech, createdAt: day(15) },
+    });
+    try {
+      const match = await prisma.$transaction((tx) =>
+        matchClientForReport(tx, ids.tech, { name: "Client", email, phone: "0400 000 000", address: "" }),
+      );
+      expect(match.clientId).toBeNull();
+      expect(match.warning).toBeTruthy();
+      const after = await prisma.client.findUniqueOrThrow({ where: { id: client.id } });
+      expect(after.phone).toBeNull();
+    } finally {
+      await prisma.client.delete({ where: { id: client.id } });
+    }
+  });
+
+  it("the assistant reads only the jobs that are still theirs", async () => {
+    const jobs = await prisma.inspection.findMany({
+      where: { id: { in: [ids.inspInside, ids.inspAfterLeave] } },
+      select: { id: true, inspectionNumber: true },
+    });
+    const number = (id: string) => jobs.find((j) => j.id === id)!.inspectionNumber;
+    const context = await buildWorkContext(prisma, ids.tech);
+    expect(context).toContain(number(ids.inspAfterLeave));
+    expect(context).not.toContain(number(ids.inspInside));
   });
 });

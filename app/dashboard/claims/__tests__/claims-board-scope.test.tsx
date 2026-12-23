@@ -11,6 +11,9 @@ const viewer = vi.hoisted(() => ({ role: "USER" }));
 const reportReach = vi.hoisted(() => vi.fn());
 const progressFindMany = vi.hoisted(() => vi.fn());
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next-auth", () => ({
   getServerSession: async () => ({ user: { id: "u1", role: viewer.role } }),

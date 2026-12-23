@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { ownLeftWindow } from "@/lib/auth/assert-tenancy";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 
 /**
  * The caller's own records, for a query that must stay on the creator: spread
@@ -45,4 +45,14 @@ export async function ownsRecord(
     record.createdAt < NOT.createdAt.gte ||
     record.createdAt >= NOT.createdAt.lt
   );
+}
+
+/** `ownRecords` as a condition for a raw query on a table with these columns. */
+export async function ownRecordsSql(userId: string): Promise<Prisma.Sql> {
+  const { NOT } = await ownRecords(userId);
+  if (!NOT) return Prisma.sql`"userId" = ${userId}`;
+  const from = NOT.createdAt.gte.toISOString();
+  const until = NOT.createdAt.lt.toISOString();
+  return Prisma.sql`"userId" = ${userId}
+    AND NOT ("createdAt" >= ${from}::timestamp AND "createdAt" < ${until}::timestamp)`;
 }

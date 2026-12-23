@@ -10,7 +10,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { ownRecords } from "@/lib/auth/own-records";
+import { ownRecords, ownsRecord } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import {
   PROVIDER_CONFIG,
@@ -261,8 +261,11 @@ export async function POST(
         // scoped upsert below also protects a collision created after this read.
         const sameEmail = await prisma.client.findFirst({
           where: { userId: session.user.id, email },
-          select: { workspaceId: true },
+          select: { workspaceId: true, userId: true, createdAt: true },
         });
+        if (sameEmail && own.NOT && !(await ownsRecord(session.user.id, sameEmail))) {
+          throw new Error("Client email belongs to another business");
+        }
         if (sameEmail && sameEmail.workspaceId !== workspaceId) {
           throw new Error("Client email belongs to another workspace");
         }

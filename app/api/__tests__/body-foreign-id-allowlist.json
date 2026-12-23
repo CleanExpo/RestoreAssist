@@ -13,7 +13,7 @@
     { "file": "app/api/inspections/[id]/appointments/route.ts", "field": "assignedUserId", "status": "covered", "check": "organizationId: callerOrgId" },
     { "file": "app/api/inspections/[id]/canonical/route.ts", "field": "clientId", "status": "covered", "check": "userOwnsClient" },
     { "file": "app/api/inspections/[id]/canonical/route.ts", "field": "insurerTemplateId", "status": "covered", "check": "isValidInsurerId" },
-    { "file": "app/api/inspections/[id]/canonical/route.ts", "field": "reportId", "status": "covered", "check": "id: args.reportId, userId: args.userId", "checkIn": "lib/canonical/link-report-inspection.ts" },
+    { "file": "app/api/inspections/[id]/canonical/route.ts", "field": "reportId", "status": "covered", "check": "id: args.reportId, ...own", "checkIn": "lib/canonical/link-report-inspection.ts" },
     { "file": "app/api/inspections/[id]/insurer-profile/route.ts", "field": "insurerId", "status": "covered", "check": "isValidInsurerId" },
     { "file": "app/api/inspections/[id]/moisture/[readingId]/invalidate/route.ts", "field": "replacementReadingId", "status": "covered", "check": "resolveInspectionWrite" },
     { "file": "app/api/inspections/[id]/moisture/route.ts", "field": "sketchRoomId", "status": "covered", "check": "assertInspectionCapturable" },

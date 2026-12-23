@@ -9,6 +9,7 @@
  * a failed module rather than a silent zero.
  */
 
+import { ownsRecord } from "@/lib/auth/own-records";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -324,8 +325,10 @@ export class ZohoClient extends BaseIntegrationClient {
         : undefined;
     const existing = await prisma.client.findFirst({
       where: { userId, email },
-      select: { id: true },
+      select: { id: true, userId: true, createdAt: true },
     });
+    // A record that stays with a former business is neither read nor changed.
+    if (existing && !(await ownsRecord(userId, existing))) return null;
     if (existing) {
       await prisma.client.update({
         where: { id: existing.id },

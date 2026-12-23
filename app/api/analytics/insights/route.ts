@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -126,10 +127,11 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true } },
     };
 
+    const own = await ownRecords(targetUserId);
     const [currentReports, previousReports] = await Promise.all([
       prisma.report.findMany({
         where: {
-          userId: targetUserId,
+          ...own,
           createdAt: { gte: startDate, lte: endDate },
         },
         take: 5000, // CLAUDE.md rule 4
@@ -137,7 +139,7 @@ export async function GET(request: NextRequest) {
       }),
       prisma.report.findMany({
         where: {
-          userId: targetUserId,
+          ...own,
           createdAt: { gte: previousStartDate, lt: startDate },
         },
         take: 5000, // CLAUDE.md rule 4

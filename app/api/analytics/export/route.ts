@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -85,7 +86,7 @@ export async function POST(request: NextRequest) {
       // Fetch reports for the date range
       const reports = await prisma.report.findMany({
         where: {
-          userId,
+          ...(await ownRecords(userId)),
           createdAt: {
             gte: fromDate,
             lte: toDate,
