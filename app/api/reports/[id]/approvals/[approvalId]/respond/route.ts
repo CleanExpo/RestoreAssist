@@ -11,6 +11,7 @@ import {
   resolvePriceableReport,
   type PriceableReport,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
@@ -113,7 +114,7 @@ export async function POST(
         });
       } else {
         const approval = await prisma.reportApproval.findFirst({
-          where: { id: approvalId, reportId: id, report: { userId } },
+          where: { id: approvalId, reportId: id, report: { ...(await ownRecords(userId)) } },
         });
         if (!approval) return missing();
         updated = await prisma.reportApproval.update({

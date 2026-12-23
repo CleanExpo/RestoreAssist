@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { PaymentMethod } from "@prisma/client";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
@@ -102,7 +103,7 @@ export async function POST(
       // userId and createdAt never change, so this read can sit outside the
       // payment transaction. A missing invoice falls through to its 404.
       const owned = await prisma.invoice.findUnique({
-        where: { id, userId },
+        where: { id, ...(await ownRecords(userId)) },
         select: { userId: true, createdAt: true },
       });
       if (owned && !(await resourceBillsToCaller(userId, owned))) {
@@ -126,7 +127,7 @@ export async function POST(
           result = await prisma.$transaction(
             async (tx) => {
               const invoice = await tx.invoice.findUnique({
-                where: { id, userId },
+                where: { id, ...(await ownRecords(userId)) },
                 select: {
                   id: true,
                   userId: true,
@@ -165,7 +166,7 @@ export async function POST(
               const updated = await tx.invoice.updateMany({
                 where: {
                   id,
-                  userId,
+                  ...(await ownRecords(userId)),
                   amountPaid: invoice.amountPaid,
                   amountDue: invoice.amountDue,
                 },
@@ -217,7 +218,7 @@ export async function POST(
               });
 
               const updatedInvoice = await tx.invoice.findUnique({
-                where: { id, userId },
+                where: { id, ...(await ownRecords(userId)) },
                 include: {
                   lineItems: {
                     orderBy: { sortOrder: "asc" },

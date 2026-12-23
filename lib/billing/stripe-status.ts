@@ -17,7 +17,7 @@ export type StripeDerivedStatus = "ACTIVE" | "PAST_DUE" | "CANCELED" | "EXPIRED"
  * `null` means "no change": leave the stored status alone.
  *
  * - `trialing` is ACTIVE only for the base $99 plan (a Founding Trial customer
- *   who subscribes early trials until day 15). A trialing subscription to any
+ *   who subscribes early trials until day 90). A trialing subscription to any
  *   other price never grants or revokes the plan.
  * - `unpaid`, `incomplete` (first payment not made) and `paused` are EXPIRED:
  *   the account has no paid plan running (owner ruling, 05/12/2026). A later

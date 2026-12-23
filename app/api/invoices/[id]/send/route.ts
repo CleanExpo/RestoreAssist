@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoiceSentEmail } from "@/lib/invoices/email-templates";
 import { isDraft } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
@@ -59,7 +60,7 @@ export async function POST(
       const invoice = await prisma.invoice.findUnique({
         where: {
           id,
-          userId,
+          ...(await ownRecords(userId)),
         },
         include: {
           // lineItems aren't read below — the email template uses parent
@@ -174,7 +175,7 @@ export async function POST(
         // Update invoice in transaction
         await prisma.$transaction([
           prisma.invoice.update({
-            where: { id, userId },
+            where: { id, ...(await ownRecords(userId)) },
             data: {
               status: "SENT",
               sentDate: new Date(),

@@ -46,6 +46,7 @@ export const AUTHORITY_FORM_RENDER_INCLUDE = {
     select: {
       id: true,
       userId: true,
+      createdAt: true,
       assignedManagerId: true,
       assignedAdminId: true,
       claimReferenceNumber: true,

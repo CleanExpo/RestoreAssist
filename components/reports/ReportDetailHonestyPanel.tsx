@@ -1,5 +1,6 @@
 "use client";
 
+import { planStatusForLocks } from "@/lib/billing/paid-base-plan-copy";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -46,7 +47,7 @@ export function ReportDetailHonestyPanel({ report }: Props) {
         if (!response.ok || cancelled) return;
         const data = await response.json();
         const status =
-          data?.profile?.subscriptionStatus || data?.subscriptionStatus;
+          planStatusForLocks(data?.profile) || data?.subscriptionStatus;
         if (status && !cancelled) setSubscriptionStatus(status);
       } catch {
         // Optional — panel still shows draft vs issued without plan info.

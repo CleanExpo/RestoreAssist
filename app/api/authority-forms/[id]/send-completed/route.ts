@@ -3,6 +3,7 @@ import { completedDeliveryResponse } from "./delivery-response";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownsRecord } from "@/lib/auth/own-records";
 import { generateAuthorityFormPDF } from "@/lib/generate-authority-form-pdf";
 import { sendSignedFormEmail } from "@/lib/email";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
@@ -44,6 +45,7 @@ export async function POST(
             select: {
               id: true,
               userId: true,
+              createdAt: true,
               assignedManagerId: true,
               assignedAdminId: true,
               claimReferenceNumber: true,
@@ -62,7 +64,7 @@ export async function POST(
 
       // Check permissions
       if (
-        form.report.userId !== userId &&
+        !(await ownsRecord(userId, form.report)) &&
         form.report.assignedManagerId !== userId &&
         form.report.assignedAdminId !== userId
       ) {

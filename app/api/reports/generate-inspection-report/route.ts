@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { resolveStateInfo } from "@/lib/state-detection";
 import { getLatestAIIntegration, callAIProvider } from "@/lib/ai-provider";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -142,7 +143,7 @@ export async function POST(request: NextRequest) {
     // previously read only Report scalars + client, so none of it ever
     // reached the deliverable.
     const report = await prisma.report.findUnique({
-      where: { id: reportId, userId: user.id },
+      where: { id: reportId, ...(await ownRecords(user.id)) },
       include: {
         client: {
           select: {

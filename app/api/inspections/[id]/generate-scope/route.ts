@@ -26,6 +26,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   buildScopeUserMessage,
   type MoistureReadingInput,
@@ -156,7 +157,7 @@ export async function POST(
 
     // Load full inspection with all related data
     const inspection = await prisma.inspection.findFirst({
-      where: { id: inspectionId, userId: session.user.id },
+      where: { id: inspectionId, ...(await ownRecords(session.user.id)) },
       include: {
         moistureReadings: {
           orderBy: { createdAt: "desc" },

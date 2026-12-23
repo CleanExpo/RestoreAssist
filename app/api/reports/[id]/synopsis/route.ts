@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { getLatestAIIntegration } from "@/lib/ai-provider";
 import { generateReportSynopsis } from "@/lib/services/ai/report-synopsis";
@@ -68,7 +69,7 @@ export async function POST(
 
     // Ownership check + fetch the fields we'll summarise.
     const report = await prisma.report.findFirst({
-      where: { id, userId },
+      where: { id, ...(await ownRecords(userId)) },
       select: {
         id: true,
         clientName: true,

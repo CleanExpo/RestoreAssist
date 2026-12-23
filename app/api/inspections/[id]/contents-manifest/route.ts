@@ -22,6 +22,7 @@ import {
   assertInspectionAssignedWrite,
   assertInspectionReadable,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { workspaceRouteAiRequest } from "@/lib/ai/workspace-byok-dispatch";
 import { BudgetExceededError } from "@/lib/ai/budget-guard";
 import { budgetExceededResponse } from "@/lib/ai/budget-refusal-response";
@@ -281,7 +282,7 @@ export async function POST(
   return withIdempotency(request, userId, async () => {
     try {
       const inspection = await prisma.inspection.findFirst({
-        where: { id, userId },
+        where: { id, ...(await ownRecords(userId)) },
         include: {
           evidenceItems: {
             where: {
@@ -512,7 +513,7 @@ Rules:
 
       // Persist draft to inspection record
       await prisma.inspection.update({
-        where: { id, userId },
+        where: { id, ...(await ownRecords(userId)) },
         data: { contentsManifestDraft: JSON.stringify(draft) },
       });
 

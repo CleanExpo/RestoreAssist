@@ -7,6 +7,7 @@ import {
   assertInspectionReadable,
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import {
@@ -658,7 +659,7 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
     const { id } = await context.params;
 
     const inspection = await prisma.inspection.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       select: { id: true },
     });
 
@@ -671,7 +672,7 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
     }
 
     await prisma.inspection.delete({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
     });
 
     return NextResponse.json({ success: true });

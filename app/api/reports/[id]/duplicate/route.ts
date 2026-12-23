@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { withCurrentEquipment } from "@/lib/reports/report-equipment-response";
 import { canCreateReport, type ReportCharge } from "@/lib/report-limits";
 import { withIdempotency } from "@/lib/idempotency";
@@ -46,7 +47,7 @@ export async function POST(
       const originalReport = await prisma.report.findFirst({
         where: {
           id: id,
-          userId: userId,
+          ...(await ownRecords(userId)),
         },
       });
 
