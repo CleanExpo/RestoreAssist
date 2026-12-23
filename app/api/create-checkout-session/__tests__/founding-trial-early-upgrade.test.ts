@@ -32,7 +32,7 @@ vi.mock("@/lib/idempotency", () => ({
 
 const stripeMock = vi.hoisted(() => ({
   customers: { create: vi.fn() },
-  checkout: { sessions: { create: vi.fn(), expire: vi.fn() } },
+  checkout: { sessions: { create: vi.fn(), expire: vi.fn(), retrieve: vi.fn() } },
   prices: { create: vi.fn(), retrieve: vi.fn() },
   products: { update: vi.fn() },
   subscriptions: { list: vi.fn() },
@@ -188,6 +188,7 @@ describe("POST /api/create-checkout-session — founding trial early upgrade", (
   });
 
   it("withholds a saved link when a grant starts while the retry is answered", async () => {
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue({ status: "open", metadata: {} });
     vi.mocked(prisma.idempotencyRecord.findFirst)
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(hold);

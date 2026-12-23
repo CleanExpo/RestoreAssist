@@ -396,7 +396,7 @@ export default function FoundingTrialPage() {
               <p className="text-neutral-600 dark:text-neutral-400">
                 {outcome.result?.granted.length ?? 0} add-ons free
                 {outcome.result && outcome.result.skippedPaid.length > 0 &&
-                  ` · ${outcome.result.skippedPaid.length} already paid, left as is`}
+                  ` · ${outcome.result.skippedPaid.length} linked to a Stripe subscription, left as is`}
               </p>
               {outcome.basePlan && (
                 <p className="text-neutral-600 dark:text-neutral-400">

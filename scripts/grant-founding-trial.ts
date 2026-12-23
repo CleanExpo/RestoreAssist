@@ -138,7 +138,7 @@ async function main() {
   console.log(`  add-ons on, uncharged: ${res.granted.join(", ") || "none"}`);
   if (res.skippedPaid.length) {
     console.log(
-      `  left alone (already paid through Stripe): ${res.skippedPaid.join(", ")}`,
+      `  left alone (linked to a Stripe subscription): ${res.skippedPaid.join(", ")}`,
     );
   }
 }

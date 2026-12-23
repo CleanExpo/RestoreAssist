@@ -18,8 +18,8 @@ import {
   foundingTrialGrantInProgress,
 } from "@/lib/billing/founding-trial-grant";
 import {
+  type CheckoutMade,
   checkoutOutsideGrant,
-  closeWithheldCheckout,
 } from "@/lib/billing/founding-trial-checkout-guard";
 import { CHECKOUT_CANCEL_PATH } from "@/lib/billing/checkout-presentation";
 import {
@@ -97,7 +97,7 @@ export async function POST(request: NextRequest) {
   // RA-1266: idempotency prevents duplicate addon purchases + stranded
   // Stripe sessions on client retry.
   const reportPack = await isReportPackRequest(request);
-  const checkout = (scope: string) => withIdempotency(request, scope, async (rawBody) => {
+  const checkout = (made: (checkout: CheckoutMade) => void) => withIdempotency(request, userId, async (rawBody) => {
     try {
       // RA-6967/6968: build success/cancel URLs from a trusted base, never
       // from the attacker-influencable Origin/Host request headers (which
@@ -471,7 +471,6 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        let createdSessionId: string | null = null;
         try {
           if (recurringAddon.perSeat && user.organizationId) {
             quantity = await seatsNeededToBuy(
@@ -551,7 +550,7 @@ export async function POST(request: NextRequest) {
             tax_id_collection: { enabled: true },
             customer_update: { name: "auto", address: "auto" },
           });
-          createdSessionId = checkoutSession.id;
+          made({ id: checkoutSession.id, workspaceId: workspace.id });
 
           // RA-7721 — a Founding Trial grant may have started or landed while
           // this request was between the check above and here. Check again now
@@ -564,7 +563,6 @@ export async function POST(request: NextRequest) {
             recurringAddon.sku,
           );
           if (blockNow) {
-            await closeWithheldCheckout(checkoutSession.id);
             return foundingTrialBlocked(request, blockNow);
           }
 
@@ -590,7 +588,8 @@ export async function POST(request: NextRequest) {
                 ? other
                 : newest,
             );
-            for (const other of [checkoutSession, ...rivals]) {
+            // This request's own session, if it lost, is closed by the guard.
+            for (const other of rivals) {
               if (other.id !== payable.id) {
                 await stripe.checkout.sessions.expire(other.id);
               }
@@ -614,8 +613,6 @@ export async function POST(request: NextRequest) {
             url: checkoutSession.url,
           });
         } catch (stripeError) {
-          // The buyer gets an error, not the link, so do not leave it open.
-          if (createdSessionId) await closeWithheldCheckout(createdSessionId);
           return fromException(request, stripeError, {
             stage: "stripe-checkout-create",
             context: { userId, workspaceId: workspace.id },
@@ -709,24 +706,21 @@ export async function POST(request: NextRequest) {
 
   // While a Founding Trial grant is being checked, no add-on is sold. Report
   // packs are: a grant never gives those, so there is nothing to clash with.
-  if (reportPack) return checkout(userId);
+  if (reportPack) return checkout(() => {});
 
-  // An add-on is bought for one business, which a member may not own. Saved
-  // replies are kept per business: someone who has moved to another one must
-  // not be answered with the old one's payment link.
+  // An add-on is bought for one business, which a member may not own.
   let workspaceId: string | null;
   try {
     workspaceId = (await getWorkspaceForUser(userId))?.id ?? null;
   } catch (err) {
     return fromException(request, err, { stage: "checkout" });
   }
-  const scope = workspaceId ? `${userId}:${workspaceId}` : userId;
   return checkoutOutsideGrant(
     request,
-    { userId, workspaceId, scope },
+    { userId, workspaceId },
     "checkout",
     () => foundingTrialBlocked(request, "grant_in_progress"),
-    () => checkout(scope),
+    checkout,
   );
 }
 
