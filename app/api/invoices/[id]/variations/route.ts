@@ -393,6 +393,8 @@ export async function POST(
             gstAmount: gst,
             totalIncGST: total,
             amountDue: total,
+            // RA-8070: without it an NZD invoice's variation is stored as AUD.
+            currency: originalInvoice.currency,
             discountAmount: discountAmountPersisted,
             discountPercentage: discountPercentagePersisted,
             shippingAmount: shippingAmountPersisted,

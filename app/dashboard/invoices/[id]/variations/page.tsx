@@ -19,7 +19,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { getStatusConfig } from "@/lib/invoice-status";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
-import { inheritGstRate } from "@/lib/invoices/inherit-gst-rate";
+import { formatDate, formatMoney, getCurrency } from "@/lib/locale/format";
 import toast from "react-hot-toast";
 import { useAsyncAction } from "@/lib/client/use-async-action";
 import { apiErrorMessage } from "@/lib/api-error-message";
@@ -35,7 +35,7 @@ interface InvoiceSummary {
   customerEmail: string;
   invoiceDate: string;
   dueDate: string;
-  lineItems?: Array<{ gstRate?: number | null }>;
+  currency?: string | null;
 }
 
 interface VariationInvoice {
@@ -74,20 +74,9 @@ const EMPTY_FORM: VariationForm = {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function formatAUD(cents: number): string {
-  return new Intl.NumberFormat("en-AU", {
-    style: "currency",
-    currency: "AUD",
-  }).format(cents / 100);
-}
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-AU", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
+/** A variation is priced in the original invoice's currency. */
+const countryOf = (invoice: InvoiceSummary) =>
+  invoice.currency === "NZD" ? "NZ" : "AU";
 
 // ─── Loading Skeleton ─────────────────────────────────────────────────────────
 
@@ -150,12 +139,13 @@ export default function InvoiceVariationsPage({
         return;
       }
 
-      const invoiceData = await invoiceRes.json();
+      // The route answers { invoice }. Reading the wrapper itself showed $NaN.
+      const { invoice: original } = await invoiceRes.json();
       const variationsData = variationsRes.ok
         ? await variationsRes.json()
         : { variations: [] };
 
-      setInvoice(invoiceData);
+      setInvoice(original);
       setVariations(variationsData.variations ?? []);
     } catch {
       toast.error("Failed to load invoice data");
@@ -190,7 +180,7 @@ export default function InvoiceVariationsPage({
         description: `[${adjustmentLabel}] ${form.reason.trim()}`,
         quantity: 1,
         unitPrice,
-        gstRate: inheritGstRate(invoice?.lineItems),
+        // No gstRate: the server takes the original invoice's own rate.
       },
     ];
 
@@ -246,6 +236,7 @@ export default function InvoiceVariationsPage({
   if (!invoice) return null;
 
   const statusCfg = getStatusConfig(invoice.status);
+  const country = countryOf(invoice);
 
   return (
     <div className="max-w-9xl mx-auto p-6 space-y-6">
@@ -282,10 +273,10 @@ export default function InvoiceVariationsPage({
           <p>
             Total:{" "}
             <span className="font-semibold text-foreground">
-              {formatAUD(invoice.totalIncGST)}
+              {formatMoney(invoice.totalIncGST, country)}
             </span>
           </p>
-          <p>Due: {formatDate(invoice.dueDate)}</p>
+          <p>Due: {formatDate(new Date(invoice.dueDate), country)}</p>
         </CardContent>
       </Card>
 
@@ -370,7 +361,7 @@ export default function InvoiceVariationsPage({
                   {/* Amount */}
                   <div className="space-y-1.5">
                     <label className="text-sm font-medium">
-                      Amount (AUD, ex GST){" "}
+                      Amount ({getCurrency(country)}, ex GST){" "}
                       <span className="text-destructive">*</span>
                     </label>
                     <Input
@@ -433,7 +424,10 @@ export default function InvoiceVariationsPage({
         <div className="space-y-3">
           {variations.map((v, index) => {
             const vStatusCfg = getStatusConfig(v.status);
-            const delta = getVariationAmountDisplay(v.totalIncGST);
+            const delta = getVariationAmountDisplay(
+              v.totalIncGST,
+              country,
+            );
             const firstLineItem = v.lineItems[0];
 
             return (
@@ -466,7 +460,7 @@ export default function InvoiceVariationsPage({
                       )}
 
                       <p className="text-xs text-muted-foreground">
-                        Created {formatDate(v.createdAt)}
+                        Created {formatDate(new Date(v.createdAt), country)}
                       </p>
                     </div>
 
