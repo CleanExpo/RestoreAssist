@@ -15,7 +15,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
+import { holdCheckCost, recordLateCheckCost, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
 import { prisma } from "@/lib/prisma";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
@@ -354,17 +354,18 @@ export async function runAdjusterAgent(
   }
 
   let aiResponse: Awaited<ReturnType<typeof restoreAssistAiDispatch>>;
+  let reply: typeof aiResponse | undefined;
   try {
     aiResponse = requestedBinding
       ? await withPilotWorkspaceProviderAuthority(
         requestedBinding.actorUserId,
         requestedBinding.workspaceId,
-        () => restoreAssistAiDispatch({
+        async () => (reply = await restoreAssistAiDispatch({
           systemPrompt: ADJUSTER_SYSTEM_PROMPT,
           userPrompt,
           temperature: 0.1,
           maxTokens: 2048,
-        }),
+        })),
       )
       : await restoreAssistAiDispatch({
         systemPrompt: ADJUSTER_SYSTEM_PROMPT,
@@ -380,16 +381,19 @@ export async function runAdjusterAgent(
       );
       throw error;
     }
-    if (pilotReceiptId) await markPilotAdjusterUnresolved(pilotReceiptId, "Adjuster provider outcome is unresolved");
+    // The provider may have answered before the lock's transaction failed.
+    if (pilotReceiptId && reply && provenPilotCost(reply)) {
+      await recordLateCheckCost({
+        kind: "ADJUSTER", receiptId: pilotReceiptId, reservationId: pilotReservationId!, costUsd: Number(reply.estimatedCostUsd),
+        errorMessage: "Adjuster reply was lost after the provider charged for it",
+      });
+    } else if (pilotReceiptId) {
+      await markPilotAdjusterUnresolved(pilotReceiptId, "Adjuster provider outcome is unresolved", reply?.estimatedCostUsd);
+    }
     throw error;
   }
   const pilotCostUsd = requestedBinding ? Number(aiResponse.estimatedCostUsd) : 0;
-  if (requestedBinding && (
-    !aiResponse.usage ||
-    !Number.isInteger(aiResponse.usage.inputTokens) || aiResponse.usage.inputTokens <= 0 ||
-    !Number.isInteger(aiResponse.usage.outputTokens) || aiResponse.usage.outputTokens < 0 ||
-    !Number.isFinite(pilotCostUsd) || pilotCostUsd <= 0
-  )) {
+  if (requestedBinding && !provenPilotCost(aiResponse)) {
     await markPilotAdjusterUnresolved(pilotReceiptId!, "Adjuster provider usage or cost evidence is unresolved", pilotCostUsd);
     throw new Error("Adjuster AI returned missing or invalid usage evidence");
   }
@@ -500,6 +504,13 @@ async function claimPilotAdjuster(input: {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
+/** Whether the reply's usage proves its cost. A missing token count reads as 0. */
+function provenPilotCost({ usage, estimatedCostUsd }: Awaited<ReturnType<typeof restoreAssistAiDispatch>>) {
+  return !!usage && Number.isInteger(usage.inputTokens) && usage.inputTokens > 0 &&
+    Number.isInteger(usage.outputTokens) && usage.outputTokens > 0 &&
+    Number.isFinite(estimatedCostUsd) && Number(estimatedCostUsd) > 0;
+}
+
 async function finalizePilotAdjuster(...args: Parameters<typeof endPilotAdjuster>) {
   try {
     await endPilotAdjuster(...args);
@@ -534,23 +545,16 @@ async function endPilotAdjuster(
       ...(errorMessage ? { errorMessage } : {}),
     } });
     if (updated.count !== 1) throw new Error("Pilot adjuster receipt is no longer pending");
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK });
 }
 
 /** `estimateUsd` is what the request may have cost, without the usage to prove
  * it. If it is over the maximum, that is what the receipt holds. */
 async function markPilotAdjusterUnresolved(receiptId: string, errorMessage: string, estimateUsd = 0) {
-  await prisma.$transaction(async (tx) => {
-    await tx.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
-      status: "UNRESOLVED", leaseExpiresAt: null, errorMessage,
-    } });
-    if (Number.isFinite(estimateUsd)) {
-      // One that a deletion moved is a generation receipt with the same id.
-      const higher = { where: { id: receiptId, status: "UNRESOLVED", costUsd: { lt: estimateUsd } }, data: { costUsd: estimateUsd } };
-      await tx.pilotAdjusterReceipt.updateMany(higher);
-      await tx.pilotGenerationReceipt.updateMany(higher);
-    }
-  });
+  await prisma.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
+    status: "UNRESOLVED", leaseExpiresAt: null, errorMessage,
+  } });
+  await holdCheckCost(receiptId, estimateUsd);
 }
 
 export async function resolveUnresolvedPilotAdjuster(input: {
@@ -605,7 +609,7 @@ export async function resolveUnresolvedPilotAdjuster(input: {
     return { receiptId: row.id, status: input.costUsd > row.authorisedMaxCostUsd + 1e-9 ? "OVERAGE" : "FAILED", resolutionOutcome: input.outcome };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   // Deleting its inspection moves an unfinished check to a generation receipt with the same id.
-  return settled ?? resolveUnresolvedPilotGeneration(input);
+  return settled ?? resolveUnresolvedPilotGeneration({ ...input, movedCheck: "ADJUSTER" });
 }
 
 function stableJson(value: unknown): string {

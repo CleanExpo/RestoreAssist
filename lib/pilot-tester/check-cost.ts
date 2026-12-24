@@ -3,19 +3,20 @@
  * charge arrives late. Pilot budgets are closed from receipts, so neither may
  * lose a charge.
  */
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 /**
- * Options for the transaction that runs `keepPilotCosts`. A pilot's AI request
- * holds the workspace lock for up to two minutes, and the deletion waits for it.
+ * Options for a transaction that must not give up its turn at the workspace
+ * lock. Each AI request holds it for up to two minutes, and several may queue.
  */
-export const KEEP_PILOT_COSTS = { timeout: 150_000 };
+export const WAIT_FOR_PILOT_LOCK = { maxWait: 30_000, timeout: 300_000 };
 
 /**
  * Deleting an inspection deletes its judge and adjuster receipts. Run this
- * first, in the transaction that deletes. A finished check's cost moves to the
- * budget. An unfinished one moves to a generation receipt with the same id,
+ * first, in the transaction that deletes, with `WAIT_FOR_PILOT_LOCK`. A finished
+ * check's cost moves to the budget. An unfinished one moves to a generation receipt with the same id,
  * which outlives the inspection: it holds the money, keeps the budget open and
  * is settled like any other.
  */
@@ -28,7 +29,7 @@ export async function keepPilotCosts(
   // still being written counts too: it could be saved and checked before the
   // deletion. Read those first, so one saved in between is found by the next read.
   const writing = await tx.pilotGenerationReceipt.findMany({
-    where: { assessmentGenerationId: null, reservation: open },
+    where: { assessmentGenerationId: null, reservation: open, workspace: { inspections: { some: inspections } } },
     select: { workspaceId: true, inspectionId: true },
   });
   const deleted = writing.length === 0 ? [] : await tx.inspection.findMany({
@@ -47,6 +48,10 @@ export async function keepPilotCosts(
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${id} FOR UPDATE`);
   }
   if (workspaceIds.size === 0) return;
+  // `holdCheckCost` does not wait for the workspace, so stop it until this ends.
+  const ids = Prisma.join([...workspaceIds]);
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "PilotJudgeReceipt" WHERE "workspaceId" IN (${ids}) FOR UPDATE`);
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "PilotAdjusterReceipt" WHERE "workspaceId" IN (${ids}) FOR UPDATE`);
 
   const rows = { where: { reservation: open, assessmentGeneration: { inspection: inspections } } };
   const checks = [
@@ -68,7 +73,7 @@ export async function keepPilotCosts(
           inspectionId: row.inspectionId,
           assessmentType: `${row.kind}_CHECK`,
           inputSha256: row.id,
-          idempotencyKey: `deleted-check:${row.id}`,
+          idempotencyKey: `deleted-check:${randomUUID()}`,
           status: "UNRESOLVED",
           recoveryRequiredAt: new Date(),
           authorisedMaxCostUsd: row.authorisedMaxCostUsd,
@@ -76,15 +81,37 @@ export async function keepPilotCosts(
           errorMessage: "The inspection was deleted before this check was settled",
         },
       });
+      // One person may already have approved "not charged".
+      await tx.pilotNoChargeApproval.updateMany({
+        where: { receiptKind: row.kind, receiptId: row.id },
+        data: { receiptKind: "GENERATION" },
+      });
     }
   }
+}
+
+/**
+ * Raise what an unsettled check holds to `costUsd`, at once: this does not wait
+ * for the workspace lock. One that a deletion moved is a generation receipt with
+ * the same id.
+ */
+export async function holdCheckCost(receiptId: string, costUsd: number) {
+  if (!Number.isFinite(costUsd)) return;
+  const lower = {
+    where: { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] }, costUsd: { lt: costUsd } },
+    data: { costUsd },
+  };
+  await prisma.pilotJudgeReceipt.updateMany(lower);
+  await prisma.pilotAdjusterReceipt.updateMany(lower);
+  await prisma.pilotGenerationReceipt.updateMany(lower);
 }
 
 /**
  * Record a check's charge when its receipt could not be ended with it: it has
  * been marked, settled or moved by a deletion since the request was sent. A
  * receipt not yet settled is settled at the charge, so nobody can enter less.
- * One settled for less is corrected, with its budget.
+ * One settled for less is corrected, with its budget. This never throws, so that
+ * the caller's own error is the one reported.
  */
 export async function recordLateCheckCost(input: {
   kind: "JUDGE" | "ADJUSTER";
@@ -142,12 +169,14 @@ export async function recordLateCheckCost(input: {
         ...(reconciledAt ? { totalActualCostUsd: more, reconciledSpentUsd: more } : {}),
       },
     });
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  // It may be refused for waiting behind another change. Repeating it is safe,
-  // and giving up would lose the charge.
-  try {
-    await record();
-  } catch {
-    await record();
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK });
+  // Settling it may wait a long time, or be refused for waiting behind another
+  // change. The budget holds the whole charge before that, and repeating is safe.
+  for (const step of [() => holdCheckCost(receiptId, costUsd), record]) {
+    try {
+      await step().catch(step);
+    } catch (error) {
+      console.error("[pilot] check charge was not recorded", { receiptId, costUsd }, error);
+    }
   }
 }

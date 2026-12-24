@@ -22,6 +22,7 @@ const MockPilotContractError = vi.hoisted(() => class extends Error {
 });
 const requireAiTaskPolicy = vi.hoisted(() => vi.fn());
 const recordLateCheckCost = vi.hoisted(() => vi.fn());
+const holdCheckCost = vi.hoisted(() => vi.fn());
 
 // ── Mock Prisma ───────────────────────────────────────────────────────────────
 
@@ -51,7 +52,7 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   withPilotWorkspaceProviderAuthority,
   PilotContractError: MockPilotContractError,
 }));
-vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost }));
+vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost, holdCheckCost, WAIT_FOR_PILOT_LOCK: {} }));
 vi.mock("@/lib/ai/task-policy", () => ({ requireAiTaskPolicy }));
 
 import { prisma } from "@/lib/prisma";
@@ -178,7 +179,6 @@ beforeEach(() => {
   transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn({
     $queryRaw: vi.fn(),
     pilotAdjusterReceipt: { findUnique: receiptFindUnique, findFirst: receiptFindFirst, create: receiptCreate, updateMany: receiptUpdateMany },
-    pilotGenerationReceipt: { updateMany: receiptUpdateMany },
     pilotBudgetReservation: { findFirst: budgetFindFirst, updateMany: budgetUpdateMany },
   }));
   requirePilotWorkspace.mockResolvedValue({ id: "ws-pilot" });

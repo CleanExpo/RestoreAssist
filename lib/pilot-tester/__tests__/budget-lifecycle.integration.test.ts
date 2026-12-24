@@ -11,12 +11,25 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const createMessage = vi.hoisted(() => vi.fn());
 const dispatch = vi.hoisted(() => vi.fn());
 const getServerSession = vi.hoisted(() => vi.fn());
+/** Runs once the lock around a provider request has ended. */
+const afterRequest = vi.hoisted(() => vi.fn(async () => undefined));
 
 vi.mock("@anthropic-ai/sdk", () => ({
   default: class Anthropic {
     messages = { create: createMessage };
   },
 }));
+vi.mock("@/lib/pilot-tester/budget-contract", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/pilot-tester/budget-contract")>();
+  return {
+    ...actual,
+    withPilotWorkspaceProviderAuthority: async (...args: Parameters<typeof actual.withPilotWorkspaceProviderAuthority>) => {
+      const reply = await actual.withPilotWorkspaceProviderAuthority(...args);
+      await afterRequest();
+      return reply;
+    },
+  };
+});
 vi.mock("next-auth", () => ({ getServerSession }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/ai/restoreassist-ai-client", () => ({ restoreAssistAiDispatch: dispatch }));
@@ -228,6 +241,65 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
     expect(closed.totalActualCostUsd).toBeCloseTo(0.015, 10);
   });
 
+  it.each(["judge", "adjuster"])("keeps a %s charge while other requests hold the workspace", async (check) => {
+    const reservationId = await reserve(0.1);
+    const id = await assessment(reservationId);
+    let next: Promise<unknown> | undefined;
+    // Another request queues behind this one and holds the workspace past Prisma's own limit.
+    const queue = async () => {
+      next = prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+        await new Promise((done) => setTimeout(done, 6_000));
+      }, { timeout: 20_000 });
+      await new Promise((done) => setTimeout(done, 300));
+    };
+    const reply = await createMessage();
+    createMessage.mockImplementation(async () => (await queue(), reply));
+    dispatch.mockImplementation(async () => (await queue(), adjusterReply(0.015, USAGE)));
+    await (check === "judge" ? judge(id) : adjust(id));
+    await next;
+    const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    expect(closed.totalActualCostUsd).toBeCloseTo(check === "judge" ? 0.01 : 0.015, 10);
+    expect(closed.failedAttemptCostUsd).toBe(0);
+  }, 20_000);
+
+  it("holds a charge above the maximum without waiting for the workspace", async () => {
+    const reservationId = await reserve(0.1);
+    const { id: receiptId } = await unfinished("JUDGE", inspectionId, await assessment(reservationId), reservationId);
+    let settling: Promise<void> | undefined;
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+      settling = recordLateCheckCost({ kind: "JUDGE", receiptId, reservationId, costUsd: 0.03, errorMessage: "late" });
+      await vi.waitFor(() => expect(prisma.pilotJudgeReceipt.findUnique({ where: { id: receiptId } }))
+        .resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.03 }), { timeout: 3_000 });
+    }, { timeout: 10_000 });
+    await settling;
+    await expect(prisma.pilotJudgeReceipt.findUnique({ where: { id: receiptId } }))
+      .resolves.toMatchObject({ status: "OVERAGE", costUsd: 0.03 });
+  });
+
+  it.each(["judge", "adjuster"])("records a %s charge when the lock fails after the reply", async (check) => {
+    const reservationId = await reserve(0.1);
+    const id = await assessment(reservationId);
+    afterRequest.mockRejectedValueOnce(new Error("connection lost"));
+    await expect(check === "judge" ? judge(id) : adjust(id)).rejects.toThrow(/request failed|connection lost/);
+    const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    expect(closed.failedAttemptCostUsd).toBeCloseTo(check === "judge" ? 0.01 : 0.015, 10);
+  });
+
+  it("holds the maximum when a reply has no output count or no content", async () => {
+    const reservationId = await reserve(0.1);
+    const id = await assessment(reservationId);
+    dispatch.mockResolvedValue(adjusterReply(0.001, { inputTokens: 10, outputTokens: 0 }));
+    await expect(adjust(id)).rejects.toThrow(/usage evidence/);
+    await expect(prisma.pilotAdjusterReceipt.findUnique({ where: { assessmentGenerationId: id } }))
+      .resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.02 });
+    createMessage.mockResolvedValue({ usage: { input_tokens: 9_000, output_tokens: 200 } });
+    await expect(judge(id)).rejects.toThrow(/invalid JSON/);
+    await expect(prisma.pilotJudgeReceipt.findUnique({ where: { assessmentGenerationId: id } }))
+      .resolves.toMatchObject({ status: "FAILED", costUsd: expect.closeTo(0.01, 10) });
+  });
+
   describe("when the inspection is deleted", () => {
     let userId = "";
     let jobId = "";
@@ -339,6 +411,24 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       expect(closed.generationCostUsd).toBeCloseTo(0.03, 10);
       expect(closed.totalActualCostUsd).toBeCloseTo(0.03, 10);
       expect(closed.reconciledSpentUsd).toBeCloseTo(0.03, 10);
+    });
+
+    it("keeps one person's not-charged approval, and settles it as the right kind only", async () => {
+      const reservationId = await reserve(0.1);
+      const { id: receiptId } = await unfinished("JUDGE", jobId, await assess(reservationId), reservationId);
+      const second = await prisma.user.create({ data: { email: `${S}-${run}-second@test.local` } });
+      const evidence = { workspaceId, receiptId, outcome: "CONFIRMED_NOT_CHARGED" as const, costUsd: 0, evidenceReference: "provider ledger has no such request" };
+      await expect(resolveUnresolvedPilotJudge({ ...evidence, actorUserId: ownerId })).resolves.toMatchObject({ approvalCount: 1 });
+      expect((await ways[0][1]()).status).toBe(200);
+
+      await expect(resolveUnresolvedPilotAdjuster({ ...evidence, actorUserId: ownerId })).rejects.toThrow(/not found/);
+      await prisma.workspace.update({ where: { id: workspaceId }, data: { ownerId: second.id } });
+      try {
+        await expect(resolveUnresolvedPilotJudge({ ...evidence, actorUserId: second.id })).resolves.toMatchObject({ status: "NOT_CHARGED" });
+      } finally {
+        await prisma.workspace.update({ where: { id: workspaceId }, data: { ownerId } });
+        await prisma.user.delete({ where: { id: second.id } });
+      }
     });
 
     /** Hold the workspace as a pilot's AI request does, then delete. */

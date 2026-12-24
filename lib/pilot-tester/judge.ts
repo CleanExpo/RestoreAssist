@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
+import { recordLateCheckCost, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
 import { prisma } from "@/lib/prisma";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
@@ -110,17 +110,18 @@ export async function judgePilotAssessment(input: {
   }
   const start = Date.now();
   let response: Awaited<ReturnType<Anthropic["messages"]["create"]>>;
+  let reply: typeof response | undefined;
   try {
     const client = new Anthropic({ apiKey });
     response = await withPilotWorkspaceProviderAuthority(
       input.actorUserId,
       input.workspaceId,
-      () => client.messages.create({
+      async () => (reply = await client.messages.create({
         model: JUDGE_MODEL,
         max_tokens: Math.min(400, policy.maxOutputTokens ?? 400),
         system: JUDGE_SYSTEM_PROMPT,
         messages: [{ role: "user", content: `Grade this exact assessment JSON:\n${exactPayload}` }],
-      }),
+      })),
     );
   } catch (error) {
     if (error instanceof PilotContractError && error.code === "PILOT_SANDBOX_NOT_FOUND") {
@@ -130,6 +131,15 @@ export async function judgePilotAssessment(input: {
         errorMessage: "Pilot judge actor no longer has workspace authority",
       });
       throw new PilotJudgeError(404, "Pilot sandbox workspace not found");
+    }
+    // The provider may have answered before the lock's transaction failed.
+    const repliedCostUsd = reply ? judgeCostUsd(reply) : null;
+    if (repliedCostUsd) {
+      await recordLateCheckCost({
+        kind: "JUDGE", receiptId: attempt.receiptId, reservationId, costUsd: repliedCostUsd,
+        errorMessage: "Pilot judge reply was lost after the provider charged for it",
+      });
+      throw new PilotJudgeError(502, "Pilot judge provider request failed");
     }
     await markJudgeReceiptUnresolved({
       workspaceId: input.workspaceId,
@@ -171,9 +181,9 @@ export async function judgePilotAssessment(input: {
     });
     throw new PilotJudgeError(502, "Pilot judge provider cost exceeded the authorised task policy");
   }
-  const text = response.content.find((part) => part.type === "text");
   let parsed: Record<string, unknown>;
   try {
+    const text = response.content.find((part) => part.type === "text");
     parsed = JSON.parse((text?.type === "text" ? text.text : "").replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim());
     if (parsed === null || typeof parsed !== "object") throw new Error("not an object");
   } catch {
@@ -456,7 +466,7 @@ async function endJudgeReceipt(data: {
     if (receipt.count !== 1) {
       throw new PilotJudgeError(409, "Pilot judge receipt is no longer pending");
     }
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK });
 }
 
 async function markJudgeReceiptUnresolved(data: {
@@ -486,7 +496,7 @@ async function markJudgeReceiptUnresolved(data: {
     if (receipt.count !== 1) {
       throw new PilotJudgeError(409, "Pilot judge receipt is no longer pending");
     }
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK });
 }
 
 /** Explicit operator resolution for an ambiguous provider outcome. This never
@@ -562,7 +572,7 @@ export async function resolveUnresolvedPilotJudge(input: {
     return { receiptId: row.id, status: input.costUsd > row.authorisedMaxCostUsd + 1e-9 ? "OVERAGE" : "FAILED", resolutionOutcome: input.outcome };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   // Deleting its inspection moves an unfinished check to a generation receipt with the same id.
-  return settled ?? resolveUnresolvedPilotGeneration(input);
+  return settled ?? resolveUnresolvedPilotGeneration({ ...input, movedCheck: "JUDGE" });
 }
 
 function parseStoredReceipt(value: unknown): PilotJudgeReceipt {

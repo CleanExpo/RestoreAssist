@@ -442,6 +442,8 @@ export async function markPilotGenerationUnresolved(input: { receiptId: string; 
 export async function resolveUnresolvedPilotGeneration(input: {
   workspaceId: string; receiptId: string; outcome: "CHARGED" | "CONFIRMED_NOT_CHARGED";
   costUsd: number; evidenceReference: string; actorUserId: string;
+  /** Set when only a deleted inspection's check of this kind may be settled. */
+  movedCheck?: "JUDGE" | "ADJUSTER";
 }) {
   if (!input.actorUserId || !["CHARGED", "CONFIRMED_NOT_CHARGED"].includes(input.outcome) || !Number.isFinite(input.costUsd) ||
       (input.outcome === "CHARGED" ? input.costUsd <= 0 : input.costUsd !== 0) ||
@@ -451,7 +453,10 @@ export async function resolveUnresolvedPilotGeneration(input: {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
-    const row = await tx.pilotGenerationReceipt.findFirst({ where: { id: input.receiptId, workspaceId: input.workspaceId } });
+    const row = await tx.pilotGenerationReceipt.findFirst({ where: {
+      id: input.receiptId, workspaceId: input.workspaceId,
+      ...(input.movedCheck ? { assessmentType: `${input.movedCheck}_CHECK` } : {}),
+    } });
     if (!row) throw new PilotContractError(404, "NOT_FOUND", "Pilot generation receipt not found");
     if (["FAILED", "OVERAGE", "NOT_CHARGED"].includes(row.status) && row.resolutionOutcome) {
       if (row.costUsd !== input.costUsd || row.resolutionOutcome !== input.outcome ||
