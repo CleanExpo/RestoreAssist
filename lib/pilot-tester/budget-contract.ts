@@ -65,6 +65,13 @@ export async function approvePilotNoChargeInTransaction(
   return { approved: approvalCount >= 2, approvalCount };
 }
 
+/** The least an unsettled receipt can be settled at: the part of its charge that
+ * is proven. It is kept where the reply goes when the request succeeds. */
+export function provenPilotCostUsd(reply: Prisma.JsonValue): number {
+  const proven = reply && typeof reply === "object" && !Array.isArray(reply) ? reply.provenCostUsd : 0;
+  return typeof proven === "number" ? proven : 0;
+}
+
 export function startOfTodayUtc(now = new Date()): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
@@ -516,11 +523,18 @@ export async function releasePilotGeneration(input: { receiptId: string; workspa
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_WORKSPACE });
 }
 
-/** The least an unresolved receipt can be settled at: the part of its charge that
- * is proven. Its `response` has no other use until it succeeds. */
-function provenPilotCostUsd(response: Prisma.JsonValue): number {
-  const proven = response && typeof response === "object" && !Array.isArray(response) ? response.provenCostUsd : 0;
-  return typeof proven === "number" ? proven : 0;
+/** Keep the cost of a claim's requests in the transaction that already holds the
+ * workspace for them, so that it waits for no lock and no connection. */
+export async function keepPilotGenerationCost(
+  tx: Prisma.TransactionClient,
+  input: { receiptId: string; costUsd: number; uncertainUsd: number },
+) {
+  const { receiptId, costUsd, uncertainUsd } = input;
+  const open = { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] } };
+  await tx.pilotGenerationReceipt.updateMany({ where: open, data: { response: { provenCostUsd: costUsd } } });
+  await tx.pilotGenerationReceipt.updateMany({
+    where: { ...open, costUsd: { lt: costUsd + uncertainUsd } }, data: { costUsd: costUsd + uncertainUsd },
+  });
 }
 
 /** End a claim whose request may have been sent. `costUsd` is the proven charge

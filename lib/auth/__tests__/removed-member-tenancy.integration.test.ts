@@ -33,6 +33,7 @@ import { ownRecords } from "@/lib/auth/own-records";
 import { generateAssessment } from "@/lib/assessments/generate";
 import {
   claimPilotGeneration,
+  keepPilotGenerationCost,
   linkPilotGeneration,
   markPilotGenerationUnresolved,
   reconcilePilotBudget,
@@ -480,7 +481,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
         },
         beforeRequest: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
         requestStarting: () => undefined,
-        costKnown: () => undefined,
+        costKnown: async () => undefined,
         onSave: (tx, assessmentGenerationId) =>
           linkPilotGeneration(tx, { receiptId, workspaceId, assessmentGenerationId }),
       },
@@ -511,7 +512,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
         withAuthority: (operation) => withPilotWorkspaceProviderAuthority(ownerId, workspaceId, operation),
         beforeRequest: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
         requestStarting: () => undefined,
-        costKnown: () => undefined,
+        costKnown: async () => undefined,
         onSave: async () => { throw new Error("connection lost"); },
       },
     })).resolves.toMatchObject({ ok: false, code: "PERSISTENCE_FAILED" });
@@ -565,8 +566,9 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
         });
       }
     }
-    /** `stall` is where the job stops for long enough to be settled. */
-    const assess = (receiptId: string, reservationId: string, stall: { beforeRequest?: () => Promise<void>; beforeSave?: () => Promise<void> }) => {
+    /** `stall` is where the job stops for long enough to be settled. With
+     * `isCostLost` the charge was not kept with the requests. */
+    const assess = (receiptId: string, reservationId: string, stall: { beforeRequest?: () => Promise<void>; beforeSave?: () => Promise<void>; isCostLost?: boolean }) => {
       const steps = [stall.beforeRequest, stall.beforeSave];
       let costUsd: number | undefined;
       const result = generateAssessment({
@@ -578,7 +580,10 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
           },
           beforeRequest: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
           requestStarting: () => undefined,
-          costKnown: (usd) => { costUsd = usd; },
+          costKnown: async (tx, usd, uncertainUsd) => {
+            costUsd = usd;
+            if (!stall.isCostLost) await keepPilotGenerationCost(tx, { receiptId, costUsd: usd, uncertainUsd });
+          },
           onSave: (tx, assessmentGenerationId) => linkPilotGeneration(tx, { receiptId, workspaceId, assessmentGenerationId }),
         },
       });
@@ -621,7 +626,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
 
     it("saves nothing but records the charge when it was settled after the request", async () => {
       const claimed = await claim();
-      await expect(assess(claimed.receiptId, claimed.reservationId, { beforeSave: () => settleAtZero(claimed) }))
+      await expect(assess(claimed.receiptId, claimed.reservationId, { isCostLost: true, beforeSave: () => settleAtZero(claimed) }))
         .rejects.toMatchObject({ code: "PILOT_GENERATION_RACE" });
       await expect(prisma.assessmentGeneration.count({ where: { inspectionId } })).resolves.toBe(0);
       await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "FAILED", costUsd: 0.01, resolutionOutcome: null });
@@ -631,6 +636,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
     it("adds the charge to a budget that closed after the request", async () => {
       const claimed = await claim();
       await expect(assess(claimed.receiptId, claimed.reservationId, {
+        isCostLost: true,
         beforeSave: async () => {
           await settleAtZero(claimed);
           await expect(close(claimed.reservationId)).resolves.toMatchObject({ totalActualCostUsd: 0 });
@@ -639,6 +645,25 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       await expect(close(claimed.reservationId)).resolves.toMatchObject({
         generationCostUsd: 0.01, totalActualCostUsd: 0.01, reconciledSpentUsd: 0.01,
       });
+    });
+
+    it("keeps the charge as the requests end, before anything else can run", async () => {
+      const claimed = await claim();
+      sendRequest.mockResolvedValue({ sections: [], modelUsed: "test", latencyMs: 1, costUsd: 0.035, uncertainUsd: 0.005 });
+      let settled: Promise<void> | undefined;
+      // Whatever stops the rest of the work, the lease runs out and a person settles it.
+      const settleByHand = async () => {
+        await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "PENDING", costUsd: expect.closeTo(0.035, 10) });
+        await prisma.pilotGenerationReceipt.update({ where: { id: claimed.receiptId }, data: { status: "UNRESOLVED" } });
+        const settle = (costUsd: number) => resolveUnresolvedPilotGeneration({
+          workspaceId, receiptId: claimed.receiptId, actorUserId: ownerId, outcome: "CHARGED", costUsd, evidenceReference: "provider-ledger:event",
+        });
+        await expect(settle(0.02)).rejects.toThrow(/below its proven charge/);
+        await expect(settle(0.03)).resolves.toMatchObject({ status: "OVERAGE" });
+      };
+      await expect(assess(claimed.receiptId, claimed.reservationId, { beforeSave: () => (settled = settleByHand()) })).rejects.toThrow();
+      await settled;
+      await expect(close(claimed.reservationId)).resolves.toMatchObject({ generationCostUsd: expect.closeTo(0.03, 10) });
     });
 
     it("does not let an estimate replace a decision, but does let a proven part", async () => {

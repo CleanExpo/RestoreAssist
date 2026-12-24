@@ -109,7 +109,10 @@ function pilot(...held: boolean[]): PilotGeneration {
       return 5_000;
     },
     requestStarting: () => h.log.push("request starting"),
-    costKnown: (usd) => h.log.push(`cost ${usd > 0}`),
+    costKnown: async (db, usd) => {
+      expect(db).toBe(tx);
+      h.log.push(`cost ${usd > 0}`);
+    },
     onSave: async (db, id) => {
       expect(db).toBe(tx);
       h.log.push(`link ${id}`);
@@ -188,7 +191,7 @@ describe("a pilot assessment under its authority lock", () => {
   it("stops when the claim ends between sections, and keeps what it has and what it cost", async () => {
     h.sections = 3;
     const costs: number[][] = [];
-    const out = await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: (...usd) => costs.push(usd) } });
+    const out = await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: async (_tx, ...usd) => { costs.push(usd); } } });
     expect(out.ok && out.result.report.sections.map((section) => section.body)).toEqual(["The floor is wet.", "Wet.", "Wet."]);
     expect(h.timeouts).toHaveLength(1);
     // Ten tokens each way: nothing is added for the sections not sent.
@@ -199,7 +202,7 @@ describe("a pilot assessment under its authority lock", () => {
     h.sections = 2;
     h.replies = [new Error("timed out")];
     const costs: number[][] = [];
-    await generate({ enhanceWithAi: true, pilot: { ...pilot(), costKnown: (...usd) => costs.push(usd) } });
+    await generate({ enhanceWithAi: true, pilot: { ...pilot(), costKnown: async (_tx, ...usd) => { costs.push(usd); } } });
     // The first request may have been charged; the second was ten tokens each way.
     expect(costs).toEqual([[expect.closeTo(0.00006, 10), expect.closeTo(0.004, 10)]]);
   });
@@ -207,7 +210,7 @@ describe("a pilot assessment under its authority lock", () => {
   it("does not repeat a refused request once the claim has ended", async () => {
     h.replies = [Object.assign(new Error("busy"), { status: 429, headers: { "retry-after": "0" } })];
     const costs: number[][] = [];
-    await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: (...usd) => costs.push(usd) } });
+    await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: async (_tx, ...usd) => { costs.push(usd); } } });
     expect(h.timeouts).toHaveLength(1);
     expect(costs).toEqual([[0, 0]]);
   });

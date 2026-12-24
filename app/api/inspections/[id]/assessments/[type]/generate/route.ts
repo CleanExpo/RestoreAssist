@@ -40,6 +40,7 @@ import {
   claimPilotGeneration,
   currentPilotReservation,
   finalizePilotGeneration,
+  keepPilotGenerationCost,
   linkPilotGeneration,
   markPilotGenerationUnresolved,
   PilotContractError,
@@ -227,8 +228,9 @@ export async function POST(
               requestStarting: () => {
                 requestMayBeSent = true;
               },
-              costKnown: (costUsd, uncertainUsd) => {
+              costKnown: async (tx, costUsd, uncertainUsd) => {
                 cost = { costUsd, uncertainUsd };
+                await keepPilotGenerationCost(tx, { receiptId: claim.receiptId, ...cost });
               },
               onSave: (tx, assessmentGenerationId) =>
                 linkPilotGeneration(tx, { ...claim, assessmentGenerationId }),

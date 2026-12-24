@@ -45,9 +45,10 @@ export interface PilotGeneration {
   requestStarting: () => void;
   /**
    * What the requests cost, told as soon as they end: the proven charge, and
-   * the most that requests with an unknown cost may add to it.
+   * the most that requests with an unknown cost may add to it. Runs in the lock
+   * that covers them.
    */
-  costKnown: (costUsd: number, uncertainUsd: number) => void;
+  costKnown: (tx: Prisma.TransactionClient, costUsd: number, uncertainUsd: number) => Promise<void>;
   /** Runs in the transaction that saves the assessment. */
   onSave: (tx: Prisma.TransactionClient, assessmentGenerationId: string) => Promise<void>;
 }
@@ -149,7 +150,7 @@ export async function generateAssessment(
         const sent = await request(tx);
         if (sent.costUsd !== null) {
           const uncertainUsd = sent.uncertainUsd ?? 0;
-          pilot.costKnown((proseCostUsd ?? 0) + sent.costUsd - uncertainUsd, uncertainUsd);
+          await pilot.costKnown(tx, (proseCostUsd ?? 0) + sent.costUsd - uncertainUsd, uncertainUsd);
         }
         return sent;
       })

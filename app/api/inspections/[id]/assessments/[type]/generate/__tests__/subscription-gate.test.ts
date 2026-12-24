@@ -22,6 +22,7 @@ const requirePilotWorkspace = vi.hoisted(() => vi.fn());
 const claimPilotGeneration = vi.hoisted(() => vi.fn());
 const finalizePilotGeneration = vi.hoisted(() => vi.fn());
 const markPilotGenerationUnresolved = vi.hoisted(() => vi.fn());
+const keepPilotGenerationCost = vi.hoisted(() => vi.fn());
 const requireOpenPilotGeneration = vi.hoisted(() => vi.fn());
 const linkPilotGeneration = vi.hoisted(() => vi.fn());
 const releasePilotGeneration = vi.hoisted(() => vi.fn());
@@ -62,6 +63,7 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   requireOpenPilotGeneration: (...a: unknown[]) => requireOpenPilotGeneration(...a),
   linkPilotGeneration: (...a: unknown[]) => linkPilotGeneration(...a),
   releasePilotGeneration: (...a: unknown[]) => releasePilotGeneration(...a),
+  keepPilotGenerationCost: (...a: unknown[]) => keepPilotGenerationCost(...a),
   markPilotGenerationUnresolved: (...a: unknown[]) => markPilotGenerationUnresolved(...a),
   withPilotWorkspaceProviderAuthority: (...a: [string, string, () => unknown]) => withPilotWorkspaceProviderAuthority(...a),
   PilotContractError: class PilotContractError extends Error {
@@ -234,7 +236,7 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
     ])("keeps its hold when a request was sent and it %s", async (_name, costUsd, after) => {
       generateAssessment.mockImplementation(async ({ pilot }) => {
         pilot.requestStarting();
-        if (costUsd) pilot.costKnown(costUsd, 0.004);
+        if (costUsd) await pilot.costKnown("tx", costUsd, 0.004);
         return after();
       });
       expect((await POST(pilotReq(true), { params })).status).toBe(500);
