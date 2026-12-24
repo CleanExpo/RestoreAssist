@@ -201,7 +201,8 @@ export function NirSyncStatusBadge() {
             ? STATUS_CONFIG.PENDING_SYNC
             : STATUS_CONFIG[syncStatus];
 
-  // The header has no room for the full label below desktop width (RA-9198).
+  // The header has no room for the full label below desktop width, and the
+  // label shortens with an ellipsis when even the short one does not fit (RA-9198).
   // Screen readers always get the full one, from the aria-label.
   const visibleLabel = (
     <>
@@ -215,21 +216,21 @@ export function NirSyncStatusBadge() {
       role="status"
       aria-live="polite"
       aria-label={`Sync status: ${config.label}`}
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium ${config.className}`}
+      className={`inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium ${config.className}`}
     >
       <span
-        className={`h-1.5 w-1.5 rounded-full ${config.dot}`}
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${config.dot}`}
         aria-hidden="true"
       />
       {draftHref ? (
-        <Link href={draftHref} aria-label={config.label} className="underline underline-offset-2">
+        <Link href={draftHref} aria-label={config.label} className="min-w-0 truncate underline underline-offset-2">
           {visibleLabel}
         </Link>
       ) : (
-        visibleLabel
+        <span className="min-w-0 truncate">{visibleLabel}</span>
       )}
       {totalPending > 0 && (
-        <span className="ml-0.5 tabular-nums">({totalPending})</span>
+        <span className="ml-0.5 shrink-0 tabular-nums">({totalPending})</span>
       )}
     </div>
   );

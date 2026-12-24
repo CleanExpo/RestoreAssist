@@ -900,20 +900,21 @@ export default function DashboardShell({
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            {/* The sync badge is the only part that gives way; the buttons keep their size (RA-9198). */}
+            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
               <button
                 type="button"
                 aria-label="Search help"
                 title="Search help"
                 onClick={() => window.dispatchEvent(new CustomEvent("open-help-search"))}
-                className="inline-flex size-11 items-center justify-center rounded-lg text-neutral-700 hover:bg-neutral-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-neutral-700 hover:bg-neutral-100 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <HelpCircle size={20} aria-hidden />
               </button>
               <NirSyncStatusBadge />
               <div
                 className={cn(
-                  "flex items-center gap-2 border-l pl-2 sm:gap-3 sm:pl-4",
+                  "flex shrink-0 items-center gap-2 border-l pl-2 sm:gap-3 sm:pl-4",
                   "border-neutral-200 dark:border-slate-700",
                 )}
               >

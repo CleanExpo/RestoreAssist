@@ -35,45 +35,80 @@ async function open(page: Page, context: BrowserContext, ownerVerified: boolean,
   await page.goto("/dashboard/clients");
 }
 
-/** Every way the header can be broken at the current width, in words. */
-async function problems(page: Page) {
-  return page.evaluate(() => {
+/** Report failed saves the way the inspection form does, so the badge shows its longest label. */
+async function failDrafts(page: Page, count: number) {
+  await page.evaluate(({ total, userId }) => {
+    for (let i = 0; i < total; i++) {
+      window.dispatchEvent(new CustomEvent("restoreassist-draft-save-status", { detail: { ok: false, inspectionId: `synthetic-${i}`, formKey: `form-${i}`, userId } }));
+    }
+  }, { total: count, userId: owner.userId });
+}
+
+/**
+ * Every way the header can be broken at this width, in words. The width is passed in because a
+ * mobile page that overflows zooms out, and window.innerWidth then grows with the overflow.
+ */
+async function problems(page: Page, technician: boolean, width: number) {
+  return page.evaluate(({ tech, screen }) => {
     const header = document.querySelector("header:has([aria-label='Account and workspace'])");
     if (!header) return ["header not found"];
     const out: string[] = [];
-    const boxes = ["[aria-label='Open menu']", "[aria-label='Open search'], a[aria-label='Field Mode']", "[aria-label='Search help']", "[role='status']", "[aria-label='Account and workspace']"]
+    const action = tech ? "a[aria-label='Field Mode']" : "[aria-label='Open search']";
+    const boxes = ["[aria-label='Open menu']", action, "[aria-label='Search help']", "[role='status']", "[aria-label='Account and workspace']"]
       .flatMap((selector) => {
         const el = header.querySelector<HTMLElement>(selector);
         const box = el?.getBoundingClientRect();
         // The menu button is hidden on desktop; everything else must be there.
-        if (!el || !box || box.width === 0) return selector.includes("menu") ? [] : (out.push(`${selector} is not visible`), []);
+        if (!el || !box || box.width === 0 || !box.height || getComputedStyle(el).visibility !== "visible") return selector.includes("menu") && window.matchMedia("(min-width: 48rem)").matches ? [] : (out.push(`${selector} is not visible`), []);
         if (el.scrollWidth > el.clientWidth + 1) out.push(`${selector} text spills out`);
-        if (box.left < 0 || box.right > window.innerWidth) out.push(`${selector} is off the screen`);
+        if (box.left < 0 || box.right > screen) out.push(`${selector} is off the screen`);
         return [{ selector, box }];
       });
-    const search = boxes.find((b) => b.selector.includes("Open search"));
+    const search = boxes.find((b) => b.selector === action);
     if (search && search.box.width < 44) out.push(`search is only ${Math.round(search.box.width)} px wide`);
     for (let i = 1; i < boxes.length; i++) {
       if (boxes[i - 1].box.right > boxes[i].box.left) out.push(`${boxes[i - 1].selector} overlaps ${boxes[i].selector}`);
     }
-    if (document.documentElement.scrollWidth > window.innerWidth) out.push("the page scrolls sideways");
+    if (document.documentElement.scrollWidth > screen) out.push("the page scrolls sideways");
     return out;
-  });
+  }, { tech: technician, screen: width });
 }
 
-for (const [label, ownerVerified, role] of [["Sync status unavailable", false, "ADMIN"], ["Synced", true, "ADMIN"], ["Sync status unavailable", false, "USER"]] as const) {
+for (const [label, ownerVerified, role] of [["Sync status unavailable", false, "ADMIN"], ["Synced", true, "ADMIN"], ["128 drafts not saved", true, "ADMIN"], ["Sync status unavailable", false, "USER"], ["128 drafts not saved", true, "USER"]] as const) {
   test(`the ${role} header fits at every width while the badge says "${label}"`, async ({ page, context }, info) => {
     await open(page, context, ownerVerified, role);
+    if (label.includes("drafts")) {
+      await expect(page.getByRole("status", { name: "Sync status: Synced", exact: true })).toBeVisible();
+      await failDrafts(page, 128);
+    }
     await expect(page.getByRole("status", { name: `Sync status: ${label}`, exact: true })).toBeVisible();
     const found: Record<string, string[]> = {};
-    for (const width of [360, 390, 640, 768, 1024, 1280]) {
+    for (const width of [320, 360, 390, 640, 767, 768, 1023, 1024, 1280]) {
       await page.setViewportSize({ width, height: 844 });
-      // Poll: the sidebar margin animates when the width crosses a breakpoint.
-      let now: string[] = [];
-      await expect.poll(async () => (now = await problems(page)).length, { timeout: 3_000 }).toBe(0).catch(() => {});
+      // Wait for responsive layout and its finite transitions before measuring.
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        await frame();
+        await frame();
+        const header = document.querySelector("header:has([aria-label='Account and workspace'])");
+        if (!header) throw new Error("Dashboard header missing");
+        const active = document.getAnimations().filter(a => {
+          const target = (a.effect as KeyframeEffect | null)?.target;
+          return target instanceof Element && (target.contains(header) || header.contains(target))
+            && a.playState === "running" && Number.isFinite(a.effect?.getComputedTiming().endTime);
+        });
+        await Promise.all(active.map(a => a.finished));
+        await frame();
+      });
+      const now = await problems(page, role === "USER", width);
       if (now.length) found[width] = now;
       await page.locator("header").first().screenshot({ path: info.outputPath(`header-${width}.png`) });
     }
     expect(found).toEqual({});
+    // At the last, widest size there is room, so the control must show its words, not only its icon.
+    const header = page.locator("header").first();
+    const words = role === "USER" ? header.getByRole("link", { name: "Field Mode" }).getByText("Field Mode") : header.getByRole("button", { name: "Open search" }).getByText("Search reports, clients...");
+    await expect(words).toBeVisible();
   });
 }
