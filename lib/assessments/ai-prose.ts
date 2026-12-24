@@ -56,8 +56,13 @@ export interface EnhanceProseArgs {
   userId: string;
   /** A server-owned pilot receipt already holds this operation's maximum. */
   pilotAccounting?: boolean;
-  /** Called just before each request to the provider. */
-  onRequest?: () => void;
+  /**
+   * Runs before every request to the provider, repeats included, and returns
+   * how many milliseconds the request may take. If it throws, nothing more is
+   * sent: the other sections keep their original text, or if nothing was sent
+   * at all the error is thrown on.
+   */
+  beforeRequest?: () => Promise<number>;
   /** The key from `resolveProseKey`, or null for none. Left out: looked up here. */
   key?: ProseKey | null;
 }
@@ -223,20 +228,36 @@ export async function enhanceReportProse(
   // billed, or a reply whose usage cannot prove what it cost.
   let uncertainUsd = 0;
 
+  let sent = false;
+  let stopped = false;
+
   for (const { section, userPrompt, holdUsd } of calls) {
+    if (stopped) {
+      enhanced.push(section);
+      continue;
+    }
     try {
-      args.onRequest?.();
-      const message = await retryUnbilledRefusals(() => client.messages.create({
-        model: PROSE_MODEL,
-        max_tokens: PROSE_MAX_OUTPUT_TOKENS,
-        system: systemPrompt,
-        messages: [
-          {
-            role: "user",
-            content: userPrompt,
-          },
-        ],
-      }));
+      const message = await retryUnbilledRefusals(async () => {
+        let timeout: number | undefined;
+        try {
+          timeout = await args.beforeRequest?.();
+        } catch (err) {
+          stopped = true;
+          throw err;
+        }
+        sent = true;
+        return client.messages.create({
+          model: PROSE_MODEL,
+          max_tokens: PROSE_MAX_OUTPUT_TOKENS,
+          system: systemPrompt,
+          messages: [
+            {
+              role: "user",
+              content: userPrompt,
+            },
+          ],
+        }, timeout === undefined ? undefined : { timeout });
+      });
       const billed = billedUsage(message.usage);
       if (billed) {
         totalInputTokens += billed.inputTokens;
@@ -257,7 +278,9 @@ export async function enhanceReportProse(
         allOk = false;
       }
     } catch (err) {
-      if (!refusedWithoutBilling(err)) uncertainUsd += holdUsd;
+      if (stopped && !sent) throw err;
+      // Stopped here, this section's request was not sent, or was refused.
+      if (!stopped && !refusedWithoutBilling(err)) uncertainUsd += holdUsd;
       console.error("[ai-prose] section enhancement failed", err);
       enhanced.push(section);
       allOk = false;

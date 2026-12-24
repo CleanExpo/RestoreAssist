@@ -57,7 +57,10 @@ vi.mock("@/lib/assessments/registry", () => ({
 }));
 vi.mock("@/lib/assessments/ai-prose", () => ({
   resolveProseKey: async () => ({ workspaceId: "ws", apiKey: "test" }),
-  enhanceReportProse: sendRequest,
+  enhanceReportProse: async (args: { beforeRequest: () => Promise<number> }) => {
+    await args.beforeRequest();
+    return sendRequest(args);
+  },
 }));
 
 const HAS_DB = !!process.env.DATABASE_URL;
@@ -475,7 +478,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
           await removal;
           return withPilotWorkspaceProviderAuthority(userId, workspaceId, operation);
         },
-        beforeRequests: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
+        beforeRequest: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
         requestStarting: () => undefined,
         costKnown: () => undefined,
         onSave: (tx, assessmentGenerationId) =>
@@ -494,7 +497,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       .resolves.toMatchObject({ status: "PENDING", assessmentGenerationId: saved[0]?.id ?? null });
   });
 
-  it("keeps neither the assessment nor less than the known charge when the save fails", async () => {
+  it("keeps no assessment and settles at the known charge when the save fails", async () => {
     await prisma.assessmentGeneration.deleteMany({ where: { inspectionId } });
     const claimed = await claimPilotGeneration({
       actorUserId: ownerId, workspaceId, reservationId: pilotBudgetReservationId, inspectionId,
@@ -506,7 +509,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       inspectionId, domain: "WATER", workspaceId, userId: ownerId, pilotBudgetReservationId,
       pilot: {
         withAuthority: (operation) => withPilotWorkspaceProviderAuthority(ownerId, workspaceId, operation),
-        beforeRequests: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
+        beforeRequest: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
         requestStarting: () => undefined,
         costKnown: () => undefined,
         onSave: async () => { throw new Error("connection lost"); },
@@ -515,10 +518,16 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
     await expect(prisma.assessmentGeneration.count({ where: { inspectionId } })).resolves.toBe(0);
 
     const receipt = () => prisma.pilotGenerationReceipt.findUniqueOrThrow({ where: { id: receiptId } });
-    await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved", costUsd: 0.01 });
+    const settle = (costUsd: number) => resolveUnresolvedPilotGeneration({
+      workspaceId, receiptId, actorUserId: ownerId, outcome: "CHARGED", costUsd, evidenceReference: "provider-ledger:one-section",
+    });
+    // While the charge is unknown the maximum is held.
+    await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved" });
     await expect(receipt()).resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.02 });
+    // Once it is known, nobody can enter less.
     await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved", costUsd: 0.09 });
-    await expect(receipt()).resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.09 });
+    await expect(settle(0.01)).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(receipt()).resolves.toMatchObject({ status: "OVERAGE", costUsd: 0.09 });
   });
 
   describe("whose job stalls", () => {
@@ -559,7 +568,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
             await steps.shift()?.();
             return withPilotWorkspaceProviderAuthority(ownerId, workspaceId, operation);
           },
-          beforeRequests: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
+          beforeRequest: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
           requestStarting: () => undefined,
           costKnown: (usd) => { costUsd = usd; },
           onSave: (tx, assessmentGenerationId) => linkPilotGeneration(tx, { receiptId, workspaceId, assessmentGenerationId }),
@@ -607,7 +616,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       await expect(assess(claimed.receiptId, claimed.reservationId, { beforeSave: () => settleAtZero(claimed) }))
         .rejects.toMatchObject({ code: "PILOT_GENERATION_RACE" });
       await expect(prisma.assessmentGeneration.count({ where: { inspectionId } })).resolves.toBe(0);
-      await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "FAILED", costUsd: 0.01 });
+      await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "FAILED", costUsd: 0.01, resolutionOutcome: null });
       await expect(close(claimed.reservationId)).resolves.toMatchObject({ generationCostUsd: 0.01, totalActualCostUsd: 0.01 });
     });
 
@@ -622,6 +631,14 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       await expect(close(claimed.reservationId)).resolves.toMatchObject({
         generationCostUsd: 0.01, totalActualCostUsd: 0.01, reconciledSpentUsd: 0.01,
       });
+    });
+
+    it("says how long its requests may take", async () => {
+      const { receiptId } = await claim();
+      const leftMs = await withPilotWorkspaceProviderAuthority(ownerId, workspaceId, (tx) =>
+        requireOpenPilotGeneration(tx, { receiptId, workspaceId }));
+      expect(leftMs).toBeGreaterThan(60_000);
+      expect(leftMs).toBeLessThanOrEqual(120_000);
     });
 
     it("saves nothing against a closed budget", async () => {

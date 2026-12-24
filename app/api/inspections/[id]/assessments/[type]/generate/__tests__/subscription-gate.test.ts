@@ -175,7 +175,7 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
     const { pilot } = generateAssessment.mock.calls[0][0];
     await expect(pilot.withAuthority(async () => "sent")).resolves.toBe("sent");
     expect(withPilotWorkspaceProviderAuthority).toHaveBeenCalledWith("user-1", "ws-inspection", expect.any(Function));
-    await pilot.beforeRequests("tx");
+    await pilot.beforeRequest("tx");
     expect(requireOpenPilotGeneration).toHaveBeenCalledWith("tx", { receiptId: "generation-receipt-1", workspaceId: "ws-inspection" });
     await pilot.onSave("tx", "gen1");
     expect(linkPilotGeneration).toHaveBeenCalledWith("tx", {
@@ -240,6 +240,13 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
       expect((await POST(pilotReq(true), { params })).status).toBe(500);
       expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, costUsd }));
       expect(releasePilotGeneration).not.toHaveBeenCalled();
+    });
+
+    it("reports what went wrong first when its claim cannot be ended", async () => {
+      const { PilotContractError } = await import("@/lib/pilot-tester/budget-contract");
+      generateAssessment.mockRejectedValue(new PilotContractError(409, "PILOT_GENERATION_RACE", "no longer open"));
+      releasePilotGeneration.mockRejectedValueOnce(new Error("connection lost"));
+      expect((await POST(pilotReq(true), { params })).status).toBe(409);
     });
 
     it.each([true, false])("gives its claim back when it sends nothing and is not saved (AI: %s)", async (enhanceWithAi) => {

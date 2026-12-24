@@ -36,8 +36,11 @@ export interface PilotGeneration {
    * alone or database work that uses `tx`.
    */
   withAuthority: <T>(operation: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>;
-  /** Runs in the request's lock, and throws if the request may not be sent. */
-  beforeRequests: (tx: Prisma.TransactionClient) => Promise<void>;
+  /**
+   * Runs before every request, in the lock that covers them all. Returns how
+   * many milliseconds the request may take, and throws if it may not be sent.
+   */
+  beforeRequest: (tx: Prisma.TransactionClient) => Promise<number>;
   /** A request is about to be sent, so from here on there may be a charge. */
   requestStarting: () => void;
   /** What the requests cost, told as soon as they end. */
@@ -122,20 +125,25 @@ export async function generateAssessment(
 
   const { pilot } = args;
   const key = args.enhanceWithAi ? await resolveProseKey(args.userId) : null;
-  const request = () =>
+  const request = (tx?: Prisma.TransactionClient) =>
     enhanceReportProse({
       domain: args.domain,
       sections: reportSections,
       workspaceId: args.workspaceId,
       userId: args.userId,
       pilotAccounting: !!pilot,
-      onRequest: pilot?.requestStarting,
+      beforeRequest: pilot && tx
+        ? async () => {
+            const timeoutMs = await pilot.beforeRequest(tx);
+            pilot.requestStarting();
+            return timeoutMs;
+          }
+        : undefined,
       key,
     });
   const proseResult = !key ? null : pilot
     ? await pilot.withAuthority(async (tx) => {
-        await pilot.beforeRequests(tx);
-        const sent = await request();
+        const sent = await request(tx);
         if (sent.costUsd !== null) pilot.costKnown((proseCostUsd ?? 0) + sent.costUsd);
         return sent;
       })

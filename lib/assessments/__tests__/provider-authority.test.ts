@@ -8,6 +8,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   open: false,
   hasKey: true,
+  sections: 1,
+  replies: [] as Error[],
+  timeouts: [] as unknown[],
   log: [] as string[],
   use(what: string) {
     if (h.open) throw new Error(`${what} used the database under the lock`);
@@ -37,7 +40,7 @@ vi.mock("../registry", () => ({
       return {
         ok: true,
         data: {
-          report: { sections: [{ heading: "Situation", body: "Wet." }] },
+          report: { sections: Array.from({ length: h.sections }, () => ({ heading: "Situation", body: "Wet." })) },
           scope: { items: [] },
           estimate: { lines: [] },
           citations: [],
@@ -61,8 +64,11 @@ vi.mock("@/lib/usage/log-usage", () => ({ settleAiUsage: async () => h.use("sett
 vi.mock("@anthropic-ai/sdk", () => ({
   default: class {
     messages = {
-      create: async () => {
+      create: async (_body: unknown, options?: { timeout: number }) => {
         h.log.push(h.open ? "request under lock" : "request without lock");
+        h.timeouts.push(options?.timeout);
+        const refused = h.replies.shift();
+        if (refused) throw refused;
         return {
           content: [{ type: "text", text: '{"body":"The floor is wet."}' }],
           usage: { input_tokens: 10, output_tokens: 10 },
@@ -97,9 +103,10 @@ function pilot(...held: boolean[]): PilotGeneration {
         h.log.push("unlock");
       }
     },
-    beforeRequests: async (db) => {
+    beforeRequest: async (db) => {
       expect(db).toBe(tx);
       h.log.push("claim open");
+      return 5_000;
     },
     requestStarting: () => h.log.push("request starting"),
     costKnown: (usd) => h.log.push(`cost ${usd > 0}`),
@@ -118,6 +125,9 @@ const SAVED = ["lock", "save in lock", "save payload in lock", "link gen-1", "un
 beforeEach(() => {
   h.open = false;
   h.hasKey = true;
+  h.sections = 1;
+  h.replies = [];
+  h.timeouts = [];
   h.log.length = 0;
 });
 
@@ -150,9 +160,47 @@ describe("a pilot assessment under its authority lock", () => {
   });
 
   it("sends and saves nothing when the claim is no longer open", async () => {
-    const closed = { ...pilot(), beforeRequests: async () => { throw lost(); } };
+    const closed = { ...pilot(), beforeRequest: async () => { throw lost(); } };
     await expect(generate({ enhanceWithAi: true, pilot: closed })).rejects.toThrow("no authority");
     expect(h.log).toEqual(["read job", "read key", "lock", "unlock"]);
+  });
+
+  /** A claim that is open for only `requests` requests. */
+  const openFor = (requests: number): PilotGeneration => {
+    const open = pilot();
+    return {
+      ...open,
+      beforeRequest: async (db) => {
+        if (requests-- === 0) throw lost();
+        return open.beforeRequest(db);
+      },
+    };
+  };
+  const REQUEST = ["claim open", "request starting", "request under lock"];
+
+  it("checks the claim before each section and gives the request the time it has left", async () => {
+    h.sections = 3;
+    await generate({ enhanceWithAi: true, pilot: pilot() });
+    expect(h.log).toEqual(["read job", "read key", "lock", ...REQUEST, ...REQUEST, ...REQUEST, "cost true", "unlock", ...SAVED]);
+    expect(h.timeouts).toEqual([5_000, 5_000, 5_000]);
+  });
+
+  it("stops when the claim ends between sections, and keeps what it has and what it cost", async () => {
+    h.sections = 3;
+    const costs: number[] = [];
+    const out = await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: (usd) => costs.push(usd) } });
+    expect(out.ok && out.result.report.sections.map((section) => section.body)).toEqual(["The floor is wet.", "Wet.", "Wet."]);
+    expect(h.timeouts).toHaveLength(1);
+    // Ten tokens each way: nothing is added for the sections not sent.
+    expect(costs).toEqual([expect.closeTo(0.00006, 10)]);
+  });
+
+  it("does not repeat a refused request once the claim has ended", async () => {
+    h.replies = [Object.assign(new Error("busy"), { status: 429, headers: { "retry-after": "0" } })];
+    const costs: number[] = [];
+    await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: (usd) => costs.push(usd) } });
+    expect(h.timeouts).toHaveLength(1);
+    expect(costs).toEqual([0]);
   });
 
   it("reports a save that fails for another reason", async () => {
@@ -165,5 +213,6 @@ describe("a pilot assessment under its authority lock", () => {
     expect(h.log).toEqual([
       "read job", "read key", "hold budget", "request without lock", "settle", "save", "save payload",
     ]);
+    expect(h.timeouts).toEqual([undefined]);
   });
 });

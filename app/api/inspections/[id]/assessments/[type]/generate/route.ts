@@ -194,13 +194,19 @@ export async function POST(
 
     const claim = pilotClaim && { receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId! };
     // Until a request may have reached the provider, a failure gives the claim
-    // back. After that the charge is unknown, so the claim keeps its hold.
+    // back. After that the claim ends with the charge, or keeps its hold while
+    // the charge is unknown.
     let requestMayBeSent = false;
     let knownCostUsd: number | undefined;
     const endFailedClaim = async (errorMessage: string) => {
       if (!claim) return;
-      if (requestMayBeSent) await markPilotGenerationUnresolved({ ...claim, errorMessage, costUsd: knownCostUsd });
-      else await releasePilotGeneration(claim);
+      try {
+        if (requestMayBeSent) await markPilotGenerationUnresolved({ ...claim, errorMessage, costUsd: knownCostUsd });
+        else await releasePilotGeneration(claim);
+      } catch (error) {
+        // The claim still holds its maximum. What went wrong first is reported.
+        console.error("[assessments.generate] pilot claim was not ended", error);
+      }
     };
 
     let result: Awaited<ReturnType<typeof generateAssessment>>;
@@ -217,7 +223,7 @@ export async function POST(
           ? {
               withAuthority: (operation) =>
                 withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, operation),
-              beforeRequests: (tx) => requireOpenPilotGeneration(tx, claim),
+              beforeRequest: (tx) => requireOpenPilotGeneration(tx, claim),
               requestStarting: () => {
                 requestMayBeSent = true;
               },
@@ -257,11 +263,7 @@ export async function POST(
           assessmentGenerationId: result.persistedId, costUsd: Number(result.result.meta.costEstimateUsd ?? 0), response,
         });
       } catch (error) {
-        await markPilotGenerationUnresolved({
-          receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!,
-          errorMessage: "Pilot assessment generation terminal cost evidence is unresolved",
-          costUsd: knownCostUsd,
-        });
+        await endFailedClaim("Pilot assessment generation could not be completed");
         throw error;
       }
     }
