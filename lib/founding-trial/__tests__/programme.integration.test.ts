@@ -1211,15 +1211,13 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     // Everyone else is left out, and this one is given 90 days once the list is read.
     const spy = vi.spyOn(prisma.user, "findMany").mockImplementation((async (args: never) => {
       const rows = (await real(args)).filter((u) => u.id === b.owner.id);
-      await prisma.foundingTrialEnrolment.upsert({
-        where: { organizationId: b.org.id },
-        create: { organizationId: b.org.id, startedAt: new Date() },
-        update: {},
-      });
+      if (rows.length) await prisma.foundingTrialEnrolment.create({ data: { organizationId: b.org.id, startedAt: new Date() } });
       return rows;
     }) as never);
     const result = await sendTrialReminders();
     spy.mockRestore();
+    // It was on the list, and only then given the trial.
+    expect((await enrolmentOf((await prisma.foundingTrialEnrolment.findUniqueOrThrow({ where: { organizationId: b.org.id } })).id)).closedAt).toBeNull();
     expect(result.itemsProcessed).toBe(0);
     expect(await prisma.outboundEmailDelivery.count({ where: { idempotencyKey: { startsWith: `trial:${b.owner.id}:` } } })).toBe(0);
   });
