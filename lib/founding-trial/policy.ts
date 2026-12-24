@@ -34,7 +34,7 @@ export const REMINDER_AFTER_DAYS = 14;
 /** Counted from the reminder actually going out, not from the calendar. */
 export const FINAL_WEEK_AFTER_REMINDER_DAYS = 14;
 export const FINAL_WEEK_DAYS = 7;
-/** The nudge goes on the first weekday with this many days or fewer left. */
+/** The nudge goes with this many days left, or on the Friday when that is a weekend. */
 export const FINAL_NUDGE_DAYS_LEFT = 3;
 /** Days clear between any email and the next feedback email. */
 export const FEEDBACK_EMAIL_GAP_DAYS = 2;
@@ -75,11 +75,10 @@ export function calendarDays(from: Date, to: Date, timezone: string): number {
   return localDay(to, timezone) - localDay(from, timezone);
 }
 
-function isWeekend(at: Date, timezone: string): boolean {
-  // Day 0 is 1 January 1970, a Thursday.
-  const weekday = (localDay(at, timezone) + 4) % 7;
-  return weekday === 0 || weekday === 6;
-}
+/** 0 is Sunday. Day 0 is 1 January 1970, a Thursday. */
+const weekdayOf = (at: Date, timezone: string) => (localDay(at, timezone) + 4) % 7;
+
+const isWeekend = (at: Date, timezone: string) => [0, 6].includes(weekdayOf(at, timezone));
 
 export interface TrialFacts {
   now: Date;
@@ -147,8 +146,10 @@ function endNoticeDue(facts: TrialFacts): Due | null {
 }
 
 /**
- * Whether a silent business has had all the time it was promised: its extra
- * week, or two weeks from a reminder that arrived when no extra week fits.
+ * Whether a silent business has had all the time it was promised: two weeks from
+ * the first request that we know arrived, and its extra week if it was given one.
+ * Staff may give that week after a reminder we cannot confirm, so the week being
+ * over does not by itself mean they were ever asked.
  */
 export function hadTheirTime(
   facts: Pick<
@@ -157,22 +158,27 @@ export function hadTheirTime(
   >,
 ): boolean {
   const { now, timezone, finalWeekUntil } = facts;
-  if (finalWeekUntil) return now.getTime() >= finalWeekUntil.getTime();
-  const key = feedbackKey(silentSince(facts), "reminder");
-  const remindedAt = facts.uncertain.has(key) ? undefined : facts.mailed.get(key);
-  return !!remindedAt && calendarDays(remindedAt, now, timezone) >= FINAL_WEEK_AFTER_REMINDER_DAYS;
+  if (finalWeekUntil && now.getTime() < finalWeekUntil.getTime()) return false;
+  const since = silentSince(facts);
+  const asked = [
+    feedbackKey(since, "reminder"),
+    ...(finalWeekUntil ? [feedbackKey(since, "final_week"), feedbackKey(since, "final_nudge", finalWeekUntil)] : []),
+  ];
+  return asked.some((key) => {
+    const at = facts.uncertain.has(key) ? undefined : facts.mailed.get(key);
+    return !!at && calendarDays(at, now, timezone) >= FINAL_WEEK_AFTER_REMINDER_DAYS;
+  });
 }
 
 /** The founder is to be told: silent, and out of steps or of time. */
 function decisionDue(facts: TrialFacts, since: Date, daysLeft: number): boolean {
   if (facts.feedbackPaused || facts.readyToCloseAt) return false;
-  if (facts.finalWeekUntil) return hadTheirTime(facts);
   // No reminder goes this late. After two full weeks of silence the founder
     // rings, even if theirs never arrived.
   if (daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT) {
     return calendarDays(since, facts.now, facts.timezone) > REMINDER_AFTER_DAYS;
   }
-  return daysLeft <= NO_FINAL_WEEK_DAYS_LEFT && hadTheirTime(facts);
+  return (!!facts.finalWeekUntil || daysLeft <= NO_FINAL_WEEK_DAYS_LEFT) && hadTheirTime(facts);
 }
 
 /**
@@ -207,8 +213,10 @@ export function whatIsDue(facts: TrialFacts): Due {
     mailed.has(key) ? NOTHING : { kind: "feedback", key, step: name, silentDays };
 
   if (facts.finalWeekUntil) {
-    if (isWeekend(now, timezone)) return NOTHING;
-    return calendarDays(now, facts.finalWeekUntil, timezone) <= FINAL_NUDGE_DAYS_LEFT
+    // Its text says when the week ends, so it is no use once it has.
+    if (isWeekend(now, timezone) || now >= facts.finalWeekUntil) return NOTHING;
+    const early = weekdayOf(now, timezone) === 5 ? 2 : 0;
+    return calendarDays(now, facts.finalWeekUntil, timezone) <= FINAL_NUDGE_DAYS_LEFT + early
       ? step("final_nudge", feedbackKey(since, "final_nudge", facts.finalWeekUntil))
       : NOTHING;
   }

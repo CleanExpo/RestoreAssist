@@ -169,7 +169,7 @@ export async function noteTrial(
       feedbackId: feedback.id,
       organizationId: heardIn[0].organizationId,
       trials: heardIn.map((t) => trialKey(t.id, t.startedAt)),
-      toFile: about.length > 0 && belongsInFunnel(feedback),
+      toFile: belongsInFunnel(feedback),
     },
     select: { id: true },
   });

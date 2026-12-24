@@ -136,7 +136,7 @@ function endNotice(ctx: EmailContext, daysLeft: number): Body {
       // Checkout moves the first charge to the trial's end only while the end is
       // more than 48 hours off, so the promise stops well before that.
       ...(daysLeft >= 5
-        ? ["If you choose now, you keep every free day. Your first payment is not taken until the trial ends."]
+        ? ["If you choose at least three days before then, you keep every free day, and your first payment is not taken until the trial ends."]
         : []),
       "If you do nothing, you will not be put on a paid plan. Your jobs and reports stay saved, and you can still sign in to see them.",
     ],
@@ -214,7 +214,7 @@ export function trialClosedEmail(ctx: EmailContext, early: boolean): TrialEmail 
     over: true,
     paragraphs: [
       `We have closed the free trial for ${ctx.businessName}${early ? "" : " because we had not heard from you"}.`,
-      "Your jobs and reports are still saved, and no payment has been taken.",
+      "Your jobs and reports are still saved, and you have not been charged for the trial.",
       `If you want to keep going, choose a plan, or email ${BRAND.company.supportEmail} and we will look at reopening the trial.`,
     ],
     button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },

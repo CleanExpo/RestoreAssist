@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { apiErrorMessage } from "@/lib/api-error-message";
-import { FEEDBACK_ANSWERS } from "@/lib/founding-trial/answers";
+import { FEEDBACK_ANSWERS, FEEDBACK_TEXT_MAX } from "@/lib/founding-trial/answers";
 import type { ClosedEmail, Cohort as CohortData, CohortRow } from "@/lib/founding-trial/cohort";
 
 const URL = "/api/admin/founding-trial/cohort";
@@ -86,8 +86,9 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
       onSubmit={async (e) => {
         e.preventDefault();
         if (await act(row.organizationId, "add_feedback", { startedAt: row.startedAt, answer, text })) {
-          setAnswer("");
-          setText("");
+          // They may have typed more while it was saving.
+          setAnswer((is) => (is === answer ? "" : is));
+          setText((is) => (is === text ? "" : is));
           setAbout(null);
         }
       }}
@@ -121,6 +122,7 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
         }}
         placeholder="In their words: what to fix, change or add"
         rows={3}
+        maxLength={FEEDBACK_TEXT_MAX}
       />
       {newTrial && (
         <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
@@ -137,6 +139,7 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
 function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean }) {
   const [adding, setAdding] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [turningOn, setTurningOn] = useState(false);
   const open = !["subscribed", "ended", "closed"].includes(row.state);
   const badge = BADGE[row.state];
   /** With what is on this page, so an old page cannot undo something newer. */
@@ -212,7 +215,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
               </Button>
             )}
             {row.state === "emails_off" ? (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("emails_on")}>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => setTurningOn(true)}>
                 They asked for emails again
               </Button>
             ) : (
@@ -237,6 +240,21 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
         )}
       </div>
       {adding && open && <AddFeedback row={row} act={act} busy={busy} />}
+
+      <AlertDialog open={turningOn} onOpenChange={setTurningOn}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Email {row.businessName} again?</AlertDialogTitle>
+            <AlertDialogDescription>
+              They turned these emails off. Only turn them on if they asked you to.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Leave them off</AlertDialogCancel>
+            <AlertDialogAction onClick={() => decide("emails_on")}>Yes, they asked</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={closing} onOpenChange={setClosing}>
         <AlertDialogContent>
@@ -320,7 +338,7 @@ export default function Cohort({ refreshKey }: { refreshKey: number }) {
         action === "close"
           ? CLOSED[body.data?.email as ClosedEmail] ?? CLOSED.failed
           : action === "extra_week"
-            ? "Extra week started. They get one reminder, three days before it ends, so tell them about it yourself."
+            ? "Extra week started. They get one reminder, a few days before it ends, so tell them about it yourself."
             : "Saved.",
       );
       await load();

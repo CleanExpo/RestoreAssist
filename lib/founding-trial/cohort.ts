@@ -117,7 +117,9 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
     const advice = `${jobs}${record.jobs ? ", so ring before you close it" : ""}${doubt ? ". Our last-chance email may not have reached them" : ""}`;
     const why = finalWeekUntilOf(record)
       ? "the extra week is over"
-      : "there is no time left for an extra week, so close it or let it end by itself";
+      : mayGiveExtraWeek(record, now)
+        ? "their two weeks to answer our reminder are over. You can still give the extra week, close it or let it end by itself"
+        : "there is no time left for an extra week, so close it or let it end by itself";
     return ["decide", `No feedback for ${silent} days and ${why}. ${advice}`];
   }
   if (doubt) {
@@ -125,6 +127,9 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
   }
   const finalWeekUntil = finalWeekUntilOf(record);
   if (finalWeekUntil && silent >= REMINDER_AFTER_DAYS) {
+    if (finalWeekUntil <= now) {
+      return ["email_problem", `The extra week is over, but we cannot confirm they had two weeks to answer our emails. Ring them`];
+    }
     const left = Math.max(0, calendarDays(now, finalWeekUntil, timezone));
     return ["extra_week", `In the extra week, ${left} day${left === 1 ? "" : "s"} to go`];
   }

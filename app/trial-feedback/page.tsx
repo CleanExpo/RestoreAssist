@@ -63,14 +63,19 @@ function EmailChoice(props: {
   const title = done
     ? stopped ? "These emails are off" : "These emails are back on"
     : stopped ? "Stop the trial emails?" : "Turn the trial emails back on?";
+  const we = `We ${done ? "will" : "would"}`;
+  let what: string;
+  if (!props.running) {
+    what = `The trial for ${business} has ended. ${stopped ? `${we} not email you about it again.` : `${we} only email you again if you are given another one.`}`;
+  } else if (stopped) {
+    what = `${we} no longer email you about feedback or when the trial for ${business} ends. The trial itself carries on. You can still see the days left inside RestoreAssist.`;
+  } else {
+    what = `${we} email you again for feedback and before the trial for ${business} ends.`;
+  }
   return (
     <Shell>
       <h1 className="mt-6 text-2xl font-semibold">{title}</h1>
-      <p className="mt-3 text-base text-slate-700">
-        {!stopped
-          ? `We ${done ? "will" : "would"} email you again for feedback and before the trial for ${business} ends.`
-          : `We ${done ? "will" : "would"} no longer email you about feedback or when the trial for ${business} ends.${props.running ? " The trial itself carries on. You can still see the days left inside RestoreAssist." : ""}`}
-      </p>
+      <p className="mt-3 text-base text-slate-700">{what}</p>
       {(!done || (stopped && props.mayStart)) && (
         <form
           method="post"

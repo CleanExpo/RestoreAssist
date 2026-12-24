@@ -31,10 +31,18 @@ async function job(): Promise<CronJobResult> {
  * that cannot wait for tomorrow's. That is a business's last-chance notice and the
  * founder's own email. The scheduler does not repeat a daily job that failed, so
  * this does not depend on it. Nothing owed means nothing is sent.
+ * ?dryRun=1 counts the last chances still owed and writes nothing.
  */
 export async function GET(request: NextRequest) {
   const authError = verifyCronAuth(request);
   if (authError) return authError;
+
+  const dryRun = request.nextUrl.searchParams.get("dryRun");
+  if (dryRun === "1" || dryRun === "true") {
+    const owedSince = dailyRunSlot("founding-trial", new Date());
+    const run = await runFoundingTrialProgramme({ db: prisma, dryRun: true, owedSince });
+    return NextResponse.json({ ...run, status: "dry-run" });
+  }
 
   const refused = await gateScheduledCall(request, "founding-trial-owed");
   if (refused) return refused;

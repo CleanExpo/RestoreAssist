@@ -165,6 +165,17 @@ describe("Founding Trial policy", () => {
     }
   });
 
+  it("nudges three days before the extra week ends, or on the Friday when that is a weekend", () => {
+    for (let ends = 35; ends < 42; ends++) {
+      const finalWeekUntil = day(ends);
+      const sent = [...Array(8).keys()]
+        .map((n) => day(ends - 7 + n))
+        .find((now) => whatIsDue(facts({ now, finalWeekUntil })).kind === "feedback")!;
+      const left = calendarDays(sent, finalWeekUntil, TZ);
+      expect([ends, left >= 3 && left <= 5]).toEqual([ends, true]);
+    }
+  });
+
   it("goes no further on a reminder we cannot say arrived", () => {
     const key = feedbackKey(START, "reminder");
     const state = { mailed: new Map([[key, day(22)]]), uncertain: new Set([key]) };

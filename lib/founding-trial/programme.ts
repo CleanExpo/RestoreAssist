@@ -113,11 +113,13 @@ export async function runFoundingTrialProgramme(deps: {
   }
 
   /** One business's failure never stops the others. */
-  async function one(record: TrialRecord): Promise<void> {
+  async function one(record: TrialRecord, again = false): Promise<void> {
     try {
       await handle(record);
     } catch (err) {
-      if (err instanceof EmailDeliveryWithdrawn) return;
+      // Something changed as it was about to leave. Look once more: a new address
+      // or a moved end date still has an email due today.
+      if (err instanceof EmailDeliveryWithdrawn) return again ? undefined : one(record, true);
       result.failed++;
       if (err instanceof EmailDeliveryNotAttempted) result.mailUnavailable = true;
       if (!(err instanceof EmailDeliveryPending)) {
@@ -193,7 +195,7 @@ export async function runFoundingTrialProgramme(deps: {
       // The last look before it leaves.
       send: async (mail) => {
         if (!(await stillDue(db, record, due.kind, clock()))) {
-          throw new EmailDeliveryWithdrawn("they paid, answered, turned these emails off or were closed");
+          throw new EmailDeliveryWithdrawn("they paid, answered, changed address, turned these emails off or were closed");
         }
         return send(mail);
       },
@@ -222,11 +224,13 @@ async function stillDue(
 ): Promise<boolean> {
   const current = await openTrial(db, record.row.organizationId, now);
   const endsAt = (r: TrialRecord) => r.row.organization.owner.trialEndsAt?.getTime();
+  const address = (r: TrialRecord) => r.row.organization.owner.email;
   return (
     !!current &&
     !current.row.emailsStoppedAt &&
     current.row.startedAt.getTime() === record.row.startedAt.getTime() &&
     endsAt(current) === endsAt(record) &&
+    address(current) === address(record) &&
     (kind === "end_notice" ||
       (!current.row.feedbackPausedAt &&
         silentSinceOf(current).getTime() === silentSinceOf(record).getTime() &&

@@ -126,6 +126,23 @@ describe("/api/admin/founding-trial/cohort", () => {
     }
   });
 
+  it("sends the closed email to a new address that arrived as it was leaving", async () => {
+    vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
+    const at = (email: string) => ({
+      businessName: "Biz",
+      jobs: 0,
+      row: { id: "e1", startedAt: new Date(0), closedAt: new Date(1), emailsStoppedAt: null, organization: { timezone: "Australia/Brisbane", owner: { name: "Sam", email, trialEndsAt: new Date(1) } } },
+      lastFeedbackAt: null,
+      history: { uncertain: new Set(), mailed: new Map() },
+    });
+    const [old, moved] = [at("old@example.test"), at("new@example.test")];
+    trialRecords.mockResolvedValueOnce([old]).mockResolvedValue([moved]);
+    deliverTrialMail.mockImplementationOnce(({ send, mail }) => send(mail)).mockResolvedValueOnce(undefined);
+    const res = await post({ organizationId: "o1", action: "close" });
+    expect((await res.json()).data.email).toBe("sent");
+    expect(deliverTrialMail.mock.calls.map(([d]) => d.mail.to)).toEqual(["old@example.test", "new@example.test"]);
+  });
+
   it("ties what a business said on the phone to the trial on the page", async () => {
     recordTrialFeedback.mockResolvedValue({ ok: false, reason: "earlier_trial" });
     const startedAt = "2026-12-01T00:00:00.000Z";

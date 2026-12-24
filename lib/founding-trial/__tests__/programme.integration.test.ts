@@ -168,6 +168,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
 
   it("marks a silent business ready but leaves its trial running, until feedback clears it", async () => {
     const b = await business({ started: 36 });
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(36), "reminder"), ago(22));
     await mailedEarlier(b.enrolmentId, feedbackKey(ago(36), "final_week"), ago(8));
     await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { finalWeekUntil: ago(1) } });
     await run(b.owner.email);
@@ -242,6 +243,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
 
   it("closes a business that is past its extra week without a second warning", async () => {
     const b = await business({ started: 40 });
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(40), "reminder"), ago(26));
     await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { finalWeekUntil: ago(1), readyToCloseAt: ago(1) } });
     expect(
       await applyFounderDecision(prisma, b.org.id, "close", NOW, await view(b.org.id, false)),
@@ -315,6 +317,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
 
   it("still reaches a decision when a run died before saving the extra week", async () => {
     const b = await business({ started: 40 });
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(40), "reminder"), ago(26));
     await mailedEarlier(b.enrolmentId, feedbackKey(ago(40), "final_week"), ago(8));
     await run(b.owner.email);
     expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toEqual(NOW);
@@ -698,7 +701,11 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toEqual(NOW);
     const row = await rowOf(b.org.id);
     expect(row.state).toBe("decide");
-    expect(row.stateText).toContain("no time left for an extra week");
+    expect(row.stateText).toContain("You can still give the extra week");
+    expect(row.mayGiveExtraWeek).toBe(true);
+    const late = await rowOf(b.org.id, new Date(NOW.getTime() + 10 * DAY));
+    expect(late.stateText).toContain("no time left for an extra week");
+    expect(late.mayGiveExtraWeek).toBe(false);
     // It stays marked, and only their own answer clears it.
     const tomorrow = new Date(NOW.getTime() + DAY);
     await run(b.owner.email, tomorrow);
@@ -959,6 +966,50 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     spy.mockRestore();
     expect(chosen).toContain(off.owner.id);
     expect(chosen).not.toContain(on.owner.id);
+  });
+
+  it("sends to the address they have when it leaves, not the one the run read", async () => {
+    const b = await business({ endsIn: 15 });
+    const moved = `new-${b.owner.email}`;
+    const ledger = prisma.outboundEmailDelivery;
+    const create = ledger.create.bind(ledger);
+    const spy = vi.spyOn(ledger, "create").mockImplementation((async (args: Parameters<typeof create>[0]) => {
+      if (args.data.kind === mailKind(b.enrolmentId)) {
+        await prisma.user.update({ where: { id: b.owner.id }, data: { email: moved } });
+      }
+      return create(args);
+    }) as never);
+    const to: string[] = [];
+    await runFoundingTrialProgramme({
+      db: prisma,
+      now: NOW,
+      send: async (mail) => {
+        if (mail.to.endsWith(b.owner.email)) to.push(mail.to);
+        return { data: { id: `m-${Math.random()}` } };
+      },
+    });
+    spy.mockRestore();
+    expect(to).toEqual([moved]);
+  });
+
+  it("an extra week given after a reminder of unknown fate still leaves two weeks from the first email that arrived", async () => {
+    const b = await business({ started: 16 });
+    const key = feedbackKey(ago(16), "reminder");
+    for (const k of [key, `${key}#2`]) await mailedEarlier(b.enrolmentId, k, ago(1));
+    await prisma.outboundEmailDelivery.updateMany({ where: { kind: mailKind(b.enrolmentId) }, data: { status: "AMBIGUOUS" } });
+    expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW, await view(b.org.id))).toMatchObject({ ok: true });
+    const on = (days: number) => new Date(NOW.getTime() + days * DAY);
+    const until = (await enrolmentOf(b.enrolmentId)).finalWeekUntil!;
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(16), "final_nudge", until), on(5));
+    await run(b.owner.email, on(8));
+    expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toBeNull();
+    expect((await rowOf(b.org.id, on(8))).stateText).toContain("cannot confirm they had two weeks");
+    const row = await rowOf(b.org.id);
+    expect(
+      await applyFounderDecision(prisma, b.org.id, "close", on(8), { early: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt }),
+    ).toMatchObject({ ok: false });
+    await run(b.owner.email, on(19));
+    expect((await rowOf(b.org.id, on(19))).state).toBe("decide");
   });
 
   describe("the founder's own email", () => {

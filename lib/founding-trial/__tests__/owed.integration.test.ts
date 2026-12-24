@@ -126,6 +126,13 @@ describe.skipIf(!process.env.DATABASE_URL)("Founding Trial emails still owed", (
   it("holds back everything when email is not set up, and says so", async () => {
     await prisma.outboundEmailDelivery.deleteMany({ where: { kind: mailKind(enrolmentId) } });
     sendTransactionalEmail.mockResolvedValue({ data: null, error: { name: "not_configured", message: "no key" } });
+    const dry = await owed(
+      new NextRequest("https://app.test/api/cron/founding-trial-owed?dryRun=1", {
+        headers: { authorization: "Bearer test-cron-secret" },
+      }),
+    );
+    expect(await dry.json()).toMatchObject({ status: "dry-run", byMessage: { end_1: 1 } });
+    expect(await prisma.outboundEmailDelivery.count({ where: { kind: mailKind(enrolmentId) } })).toBe(0);
     expect(await pass(245)).toContain("Last chance: your RestoreAssist trial ends tomorrow");
     expect(answers).toEqual({ "founding-trial-owed": 500 });
   });

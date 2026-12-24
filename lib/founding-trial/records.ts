@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient, type SubscriptionStatus } from "@prisma/client";
 import { mailHistory, mailKind, type LedgerRow, type MailHistory } from "./delivery";
 import {
+  FINAL_WEEK_DAYS,
   REMINDER_AFTER_DAYS,
   calendarDays,
   endNoticeKey,
@@ -282,11 +283,13 @@ export function stuckOnUnconfirmedMail(record: TrialRecord): boolean {
 /**
  * Whether staff may give the extra week themselves. Also when we cannot say the
  * reminders arrived: the daily run goes no further on that, so without this the
- * business would have no next step. Never past the end of the trial.
+ * business would have no next step. Never so late that the reminder it earns would
+ * fall in the last three days, when only end-of-trial notices go.
  */
 export function mayGiveExtraWeek(record: TrialRecord, now: Date): boolean {
   const { trialEndsAt } = record.row.organization.owner;
-  if (record.row.emailsStoppedAt || !trialEndsAt || finalWeekEnd(now) >= trialEndsAt) return false;
+  if (record.row.emailsStoppedAt || !trialEndsAt) return false;
+  if (calendarDays(now, trialEndsAt, record.row.organization.timezone) <= FINAL_WEEK_DAYS) return false;
   const waiting = !!record.row.readyToCloseAt || !!record.row.finalWeekUntil;
   return (waiting && stillSilent(record, now)) || stuckOnUnconfirmedMail(record);
 }

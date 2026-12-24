@@ -130,30 +130,38 @@ function whyNotTold(record: TrialRecord | undefined, closedAt?: Date): ClosedEma
 async function emailClosed(organizationId: string, early: boolean): Promise<ClosedEmail> {
   const read = async () => (await trialRecords(prisma, { openOnly: false, organizationId, take: 1 }))[0];
   let changed: ClosedEmail | null = null;
+  let newAddress = false;
   try {
     const record = await read();
     changed = whyNotTold(record);
     if (changed) return changed;
     const closedAt = record.row.closedAt!;
+    const to = record.row.organization.owner.email;
     await deliverTrialMail({
       enrolmentId: record.row.id,
       key: `closed:${closedAt.toISOString()}`,
       secondAttempt: false,
       mail: {
         ...trialClosedEmail(emailContext(record, new Date()), early),
-        to: record.row.organization.owner.email,
+        to,
         organizationId,
       },
       // The last look before it leaves.
       send: async (mail) => {
-        changed = whyNotTold(await read(), closedAt);
+        const current = await read();
+        changed = whyNotTold(current, closedAt);
+        newAddress = !changed && current.row.organization.owner.email !== to;
+        if (newAddress) throw new EmailDeliveryWithdrawn("their address has changed");
         if (changed) throw new EmailDeliveryWithdrawn(`the business is now ${changed}`);
         return sendThroughProvider(mail);
       },
     });
     return "sent";
   } catch (err) {
-    if (changed && err instanceof EmailDeliveryWithdrawn) return changed;
+    if (err instanceof EmailDeliveryWithdrawn) {
+      if (newAddress) return emailClosed(organizationId, early);
+      if (changed) return changed;
+    }
     reportError(err, { stage: "admin.founding-trial.closed-email", organizationId });
     return "failed";
   }

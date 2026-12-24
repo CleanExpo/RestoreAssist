@@ -58,8 +58,8 @@ export async function emailFounder(
   }
   if (summaryDue) {
     const waiting = open.filter((t) => ["decide", "ending", "email_problem"].includes(t.state));
-    // One a day for the same businesses. Another one waiting earns another.
-    const who = createHash("sha256").update(waiting.map((t) => t.organizationId).sort().join()).digest("hex");
+    // One a day for the same businesses and reasons. Anything new earns another.
+    const who = createHash("sha256").update(waiting.map((t) => `${t.organizationId}:${t.state}`).sort().join()).digest("hex");
     await deliver(prefix + who.slice(0, 16), {
       subject: waiting.length
         ? `${waiting.length} trial${waiting.length === 1 ? " needs" : "s need"} you`

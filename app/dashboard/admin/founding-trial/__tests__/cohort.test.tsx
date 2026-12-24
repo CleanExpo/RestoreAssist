@@ -92,7 +92,6 @@ describe("Businesses on trial", () => {
   };
 
   it.each([
-    [{ state: "emails_off" }, "They asked for emails again", "emails_on"],
     [{ mayGiveExtraWeek: true }, "Give an extra week", "extra_week"],
     [{}, "Pause feedback emails", "pause_feedback"],
     [{ feedbackPaused: true }, "Resume feedback emails", "resume_feedback"],
@@ -106,6 +105,35 @@ describe("Businesses on trial", () => {
       action,
       seenUpdatedAt: "2027-01-01T00:00:00.000Z",
     });
+  });
+
+  it("turns emails on only once staff confirm that the business asked", async () => {
+    serve([row({ state: "emails_off" })]);
+    render(<Cohort refreshKey={0} />);
+    fetchMock.mockClear();
+    fireEvent.click(await screen.findByRole("button", { name: "They asked for emails again" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await sentBy(() => fireEvent.click(within(dialog).getByRole("button", { name: "Yes, they asked" })))).toEqual({
+      organizationId: "o1",
+      action: "emails_on",
+      seenUpdatedAt: "2027-01-01T00:00:00.000Z",
+    });
+  });
+
+  it("keeps what is typed while an earlier note is saving", async () => {
+    serve([row({})]);
+    render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add feedback" }));
+    const box = screen.getByLabelText("What they said");
+    fireEvent.change(box, { target: { value: "First" } });
+    let answer = (_: Response) => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("button", { name: "Save feedback" }));
+    fireEvent.change(box, { target: { value: "First, and a second" } });
+    answer(Response.json({ data: { ok: true } }));
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(box).toHaveValue("First, and a second");
   });
 
   it("offers to turn emails on, and nothing about feedback emails, once a business has turned them off", async () => {
