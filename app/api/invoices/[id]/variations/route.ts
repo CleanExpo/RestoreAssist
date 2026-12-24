@@ -7,11 +7,11 @@ import {
   dollarsToCents,
   lineSubtotalCents,
 } from "@/lib/invoices/calc";
-import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
 import {
-  inheritGstRate,
-  resolveLineGstRate,
-} from "@/lib/invoices/inherit-gst-rate";
+  getGstTreatmentForCurrency,
+  resolveLineGstRatePercent,
+} from "@/lib/gst-rules";
+import { inheritGstRate } from "@/lib/invoices/inherit-gst-rate";
 import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -270,21 +270,24 @@ export async function POST(
         }
       }
 
-      // Get original invoice. Only parent scalars are read downstream;
-      // lineItems are minimally selected (id only) — kept in case future
-      // logic decides to clone or diff them.
-      const originalInvoice = await prisma.invoice.findUnique({
-        where: {
-          id,
-          ...(await ownRecords(userId)),
-        },
-        include: {
-          lineItems: {
-            orderBy: { sortOrder: "asc" },
-            select: { id: true, gstRate: true },
+      // RA-9280: a variation always belongs to the original invoice. Opened from
+      // another variation, it is still priced, addressed and logged against the
+      // original, never against the variation it was opened from.
+      const records = await ownRecords(userId);
+      const readInvoice = (invoiceId: string) =>
+        prisma.invoice.findUnique({
+          where: { id: invoiceId, ...records },
+          include: {
+            lineItems: {
+              orderBy: { sortOrder: "asc" },
+              select: { id: true, gstRate: true },
+            },
           },
-        },
-      });
+        });
+      const opened = await readInvoice(id);
+      const originalInvoice = opened?.originalInvoiceId
+        ? await readInvoice(opened.originalInvoiceId)
+        : opened;
 
       if (!originalInvoice) {
         return apiError(request, {
@@ -294,17 +297,37 @@ export async function POST(
         });
       }
 
-      // If the original invoice is itself a variation, use its original
-      const baseInvoiceId = originalInvoice.originalInvoiceId || id;
+      // The rate comes from the original invoice's own currency, not from the
+      // tenant's current country: that document's jurisdiction is fixed at
+      // issue. A tenant who moved AU -> NZ must not have last year's AUD
+      // invoice re-taxed at 15%.
+      const { currency } = originalInvoice;
+      if (currency !== "AUD" && currency !== "NZD") {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "The original invoice must be in AUD or NZD",
+          status: 400,
+        });
+      }
+      const gstTreatment = getGstTreatmentForCurrency(currency);
 
-      // RA-7096 — when the client omits gstRate, inherit the parent's modal
-      // rate so a GST-free parent does not mint a 10% variation by default.
-      const inheritedGstRate = inheritGstRate(originalInvoice.lineItems);
+      // RA-7096: with no gstRate, take the original's most common rate, so a
+      // GST-free original does not get a taxed variation. A named rate follows
+      // the rule every invoice save uses: the document's rate, or GST-free.
+      const inheritedGstRate = inheritGstRate(
+        originalInvoice.lineItems,
+        gstTreatment.ratePercent,
+      );
+      const lineGstRate = (item: { gstRate?: unknown }) =>
+        resolveLineGstRatePercent(
+          item.gstRate ?? inheritedGstRate,
+          gstTreatment,
+        );
 
       const lineItemsForCalc = lineItems.map((item: any) => ({
         quantity: item.quantity,
         unitPrice: dollarsToCents(Number(item.unitPrice)),
-        gstRate: resolveLineGstRate(item.gstRate, inheritedGstRate),
+        gstRate: lineGstRate(item),
       }));
       const discountAmountCents = discountAmount
         ? dollarsToCents(parseFloat(discountAmount))
@@ -334,21 +357,12 @@ export async function POST(
       if (adjustmentError) return adjustmentError;
 
       // RA-7096 — use the existing single source of truth (lib/invoices/calc.ts).
-      //
-      // The rate comes from the parent invoice's own currency, not from the
-      // tenant's current country: a variation belongs to an already-issued
-      // document, and that document's jurisdiction is fixed at issue. A tenant
-      // who moved AU -> NZ must not have last year's AUD invoice re-taxed at
-      // 15%. Omitting this argument previously fell back to a hardcoded 10%,
-      // which taxed shipping on every NZ variation at the Australian rate.
       const totals = calculateInvoiceTotals({
         lineItems: lineItemsForCalc,
         discountAmount: discountAmountCents,
         discountPercentage: discountPercentageNum,
         shippingAmount: shippingAmountCents,
-        defaultGstRatePercent: getGstTreatmentForCurrency(
-          originalInvoice.currency,
-        ).ratePercent,
+        defaultGstRatePercent: gstTreatment.ratePercent,
       });
       const subtotal = totals.subtotalExGST;
       const gst = totals.gstAmount;
@@ -394,7 +408,7 @@ export async function POST(
             totalIncGST: total,
             amountDue: total,
             // RA-8070: without it an NZD invoice's variation is stored as AUD.
-            currency: originalInvoice.currency,
+            currency,
             discountAmount: discountAmountPersisted,
             discountPercentage: discountPercentagePersisted,
             shippingAmount: shippingAmountPersisted,
@@ -402,7 +416,7 @@ export async function POST(
               notes || `Variation of invoice ${originalInvoice.invoiceNumber}`,
             terms: terms || originalInvoice.terms,
             footer: originalInvoice.footer,
-            originalInvoiceId: baseInvoiceId,
+            originalInvoiceId: originalInvoice.id,
             reportId: originalInvoice.reportId,
             estimateId: originalInvoice.estimateId,
             clientId: originalInvoice.clientId,
@@ -421,10 +435,7 @@ export async function POST(
                   Number(item.quantity),
                   unitPriceCents,
                 );
-                const gstRate = resolveLineGstRate(
-                  item.gstRate,
-                  inheritedGstRate,
-                );
+                const gstRate = lineGstRate(item);
                 const lineGst = Math.round(lineSubtotal * (gstRate / 100));
 
                 return {
@@ -472,7 +483,7 @@ export async function POST(
             action: "variation_created",
             description: `Created variation from invoice ${originalInvoice.invoiceNumber}`,
             metadata: {
-              originalInvoiceId: id,
+              originalInvoiceId: originalInvoice.id,
               originalInvoiceNumber: originalInvoice.invoiceNumber,
             },
           },
@@ -480,7 +491,7 @@ export async function POST(
 
         await tx.invoiceAuditLog.create({
           data: {
-            invoiceId: id,
+            invoiceId: originalInvoice.id,
             userId: userId,
             action: "variation_created",
             description: `Variation ${created.invoiceNumber} created`,

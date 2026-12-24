@@ -43,6 +43,7 @@ interface VariationInvoice {
   invoiceNumber: string;
   status: string;
   totalIncGST: number;
+  currency?: string | null;
   subtotalExGST: number;
   notes?: string;
   createdAt: string;
@@ -74,9 +75,8 @@ const EMPTY_FORM: VariationForm = {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/** A variation is priced in the original invoice's currency. */
-const countryOf = (invoice: InvoiceSummary) =>
-  invoice.currency === "NZD" ? "NZ" : "AU";
+const countryOf = (document: { currency?: string | null }) =>
+  document.currency === "NZD" ? "NZ" : "AU";
 
 // ─── Loading Skeleton ─────────────────────────────────────────────────────────
 
@@ -128,25 +128,19 @@ export default function InvoiceVariationsPage({
 
   const fetchData = async () => {
     try {
-      const [invoiceRes, variationsRes] = await Promise.all([
-        fetch(`/api/invoices/${id}`),
-        fetch(`/api/invoices/${id}/variations`),
-      ]);
-
-      if (!invoiceRes.ok) {
+      // One answer holds the original invoice and all its variations, whichever
+      // of them this page was opened from.
+      const res = await fetch(`/api/invoices/${id}/variations`);
+      if (res.status === 404) {
         toast.error("Invoice not found");
         router.push("/dashboard/invoices");
         return;
       }
-
-      // The route answers { invoice }. Reading the wrapper itself showed $NaN.
-      const { invoice: original } = await invoiceRes.json();
-      const variationsData = variationsRes.ok
-        ? await variationsRes.json()
-        : { variations: [] };
+      const { original, variations: family } = res.ok ? await res.json() : {};
+      if (!original) throw new Error("not loaded");
 
       setInvoice(original);
-      setVariations(variationsData.variations ?? []);
+      setVariations(family ?? []);
     } catch {
       toast.error("Failed to load invoice data");
     } finally {
@@ -426,7 +420,7 @@ export default function InvoiceVariationsPage({
             const vStatusCfg = getStatusConfig(v.status);
             const delta = getVariationAmountDisplay(
               v.totalIncGST,
-              country,
+              countryOf(v),
             );
             const firstLineItem = v.lineItems[0];
 

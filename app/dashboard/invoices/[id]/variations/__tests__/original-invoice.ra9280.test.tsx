@@ -2,9 +2,9 @@
  * @vitest-environment jsdom
  */
 /**
- * RA-9280 — GET /api/invoices/[id] answers `{ invoice }`. The page kept the
- * wrapper, so it showed $NaN and an invalid date, and with no line rates to
- * read it sent every variation at 10%, on New Zealand and GST-free invoices too.
+ * RA-9280 — the page kept the { invoice } wrapper as the invoice, so it showed
+ * $NaN and an invalid date, and with no line rates to read it sent every
+ * variation at 10%, on New Zealand and GST-free invoices too.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -16,11 +16,17 @@ import {
   waitFor,
 } from "@testing-library/react";
 
+vi.mock("@/lib/locale/format", async (actual) => {
+  const real = await actual<typeof import("@/lib/locale/format")>();
+  return { ...real, formatMoney: vi.fn(real.formatMoney) };
+});
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("react-hot-toast", () => ({
   default: { success: vi.fn(), error: vi.fn() },
 }));
 
+import toast from "react-hot-toast";
+import { formatMoney } from "@/lib/locale/format";
 import InvoiceVariationsPage from "../page";
 
 const invoice = (currency: string, gstRate: number, totalIncGST: number) => ({
@@ -35,11 +41,22 @@ const invoice = (currency: string, gstRate: number, totalIncGST: number) => ({
   lineItems: [{ gstRate }],
 });
 
+const variation = (currency: string, totalIncGST: number) => ({
+  ...invoice(currency, 0, totalIncGST),
+  id: `variation-${currency}`,
+  invoiceNumber: `RA-2026-0001-V-${currency}`,
+  createdAt: "2027-01-02T00:00:00.000Z",
+});
+
 async function open(original: object, variations: object[] = []) {
+  // Both routes answer as they really do.
   const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => ({
     ok: true,
+    status: 200,
     json: async () =>
-      url.endsWith("/variations") ? { variations } : { invoice: original },
+      url.endsWith("/variations")
+        ? { original, variations }
+        : { invoice: original },
   }));
   vi.stubGlobal("fetch", fetchMock);
   await act(async () => {
@@ -85,5 +102,36 @@ describe("invoice variations page", () => {
     const [line] = JSON.parse(String(post()![1]!.body)).lineItems;
     expect(line).toMatchObject({ quantity: 1, unitPrice: 100 });
     expect(line).not.toHaveProperty("gstRate");
+  });
+
+  it("shows each variation in its own currency", async () => {
+    // Both print a bare "$", so the text alone cannot show which was used.
+    await open(invoice("NZD", 15, 115_000), [
+      variation("NZD", 11_500),
+      variation("AUD", 11_000),
+    ]);
+    expect(vi.mocked(formatMoney).mock.calls).toEqual(
+      expect.arrayContaining([
+        [115_000, "NZ"],
+        [11_500, "NZ"],
+        [11_000, "AU"],
+      ]),
+    );
+  });
+
+  it("does not call a failed load an empty history", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) })),
+    );
+    await act(async () => {
+      render(
+        <InvoiceVariationsPage params={Promise.resolve({ id: "inv-1" })} />,
+      );
+    });
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Failed to load invoice data"),
+    );
+    expect(document.body.textContent).not.toContain("No variations yet");
   });
 });

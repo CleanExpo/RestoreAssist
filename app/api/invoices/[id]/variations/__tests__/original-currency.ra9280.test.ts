@@ -17,7 +17,8 @@ vi.mock("@/lib/idempotency", () => ({
   ) => handler(await req.text()),
 }));
 
-const { invoiceCreate, findInvoice } = vi.hoisted(() => ({
+const { invoiceCreate, findInvoice, auditCreate } = vi.hoisted(() => ({
+  auditCreate: vi.fn(async (_: { data: { invoiceId: string } }) => ({})),
   invoiceCreate: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
     id: "var_1",
     ...data,
@@ -31,7 +32,7 @@ vi.mock("@/lib/prisma", () => {
       upsert: vi.fn().mockResolvedValue({ prefix: "RA", lastNumber: 2 }),
     },
     invoice: { create: invoiceCreate },
-    invoiceAuditLog: { create: vi.fn().mockResolvedValue({}) },
+    invoiceAuditLog: { create: auditCreate },
   };
   return {
     prisma: {
@@ -49,42 +50,90 @@ import { POST } from "../route";
 // Braces: a function returned from beforeEach would be run as a cleanup.
 beforeEach(() => {
   invoiceCreate.mockClear();
+  auditCreate.mockClear();
 });
+
+const original = (currency: string, gstRates: number[]) => ({
+  id: "inv_1",
+  invoiceNumber: "RA-2026-0001",
+  originalInvoiceId: null,
+  currency,
+  customerName: "Client",
+  customerEmail: "client@example.com",
+  lineItems: gstRates.map((gstRate, n) => ({ id: `line_${n}`, gstRate })),
+});
+/** An older variation of it: GST-free, stored as AUD, sent to someone else. */
+const olderVariation = {
+  ...original("AUD", [0]),
+  id: "var_0",
+  invoiceNumber: "RA-2026-0001-V",
+  originalInvoiceId: "inv_1",
+  customerEmail: "someone.else@example.com",
+};
+
+async function create(id: string, invoice: object, line: object = {}) {
+  const records: Record<string, object> = {
+    inv_1: invoice,
+    var_0: olderVariation,
+  };
+  findInvoice.mockImplementation(
+    async ({ where }: { where: { id: string } }) => records[where.id] ?? null,
+  );
+  const res = await POST(
+    new NextRequest(`http://localhost/api/invoices/${id}/variations`, {
+      method: "POST",
+      body: JSON.stringify({
+        lineItems: [
+          { description: "Extra room", quantity: 1, unitPrice: 100, ...line },
+        ],
+      }),
+      headers: { "content-type": "application/json" },
+    }),
+    { params: Promise.resolve({ id }) },
+  );
+  return { status: res.status, data: invoiceCreate.mock.calls[0]?.[0].data };
+}
 
 describe("POST /api/invoices/[id]/variations", () => {
   it.each([
-    ["NZD", 15, 11_500],
-    ["AUD", 10, 11_000],
-    ["AUD", 0, 10_000],
-  ])("keeps a %s invoice at %i% GST", async (currency, gstRate, total) => {
-    findInvoice.mockResolvedValue({
-      id: "inv_1",
-      invoiceNumber: "RA-2026-0001",
-      originalInvoiceId: null,
-      currency,
-      customerName: "Client",
+    ["NZD", [15], 11_500],
+    ["AUD", [10], 11_000],
+    ["AUD", [0], 10_000],
+    ["NZD", [], 11_500], // an original with no lines: its currency's rate
+  ])("keeps a %s invoice with rates %j", async (currency, rates, total) => {
+    const { status, data } = await create("inv_1", original(currency, rates));
+    expect(status).toBe(201);
+    expect(data).toMatchObject({ currency, totalIncGST: total, amountDue: total });
+  });
+
+  it("belongs to the original when opened from another variation", async () => {
+    const { status, data } = await create("var_0", original("NZD", [15]));
+    expect(status).toBe(201);
+    expect(data).toMatchObject({
+      originalInvoiceId: "inv_1",
+      currency: "NZD",
+      totalIncGST: 11_500,
       customerEmail: "client@example.com",
-      lineItems: [{ id: "line_1", gstRate }],
     });
+    expect(auditCreate.mock.calls.map(([a]) => a.data.invoiceId)).toEqual([
+      "var_1",
+      "inv_1",
+    ]);
+  });
 
-    const res = await POST(
-      new NextRequest("http://localhost/api/invoices/inv_1/variations", {
-        method: "POST",
-        body: JSON.stringify({
-          lineItems: [
-            { description: "Extra room", quantity: 1, unitPrice: 100 },
-          ],
-        }),
-        headers: { "content-type": "application/json" },
-      }),
-      { params: Promise.resolve({ id: "inv_1" }) },
-    );
+  // A page opened before this release still sends 10. Saving that draft again
+  // uses the document's rate, so the variation must start on it.
+  it.each([
+    [10, 11_500],
+    [0, 10_000],
+  ])("takes a named rate of %i as an edit would", async (gstRate, total) => {
+    const { data } = await create("inv_1", original("NZD", [15]), { gstRate });
+    expect(data).toMatchObject({ currency: "NZD", totalIncGST: total });
+  });
 
-    expect(res.status).toBe(201);
-    expect(invoiceCreate.mock.calls[0][0].data).toMatchObject({
-      currency,
-      totalIncGST: total,
-      amountDue: total,
-    });
+  it("refuses an original in another currency", async () => {
+    const { status } = await create("inv_1", original("USD", [10]));
+    expect(status).toBe(400);
+    expect(invoiceCreate).not.toHaveBeenCalled();
   });
 });
