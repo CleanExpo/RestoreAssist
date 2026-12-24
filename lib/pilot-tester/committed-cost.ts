@@ -4,9 +4,10 @@
  * one sum.
  *
  * A finished generation receipt carries its own cost, whether or not its
- * assessment was saved, and reconciliation adds up the same receipts. A saved
- * assessment is counted only while no finished receipt is linked to it. That
- * can count a charge twice and refuse early; it never misses one.
+ * assessment was saved, and reconciliation adds up the same receipts. An
+ * unfinished one linked to a saved assessment holds at least what that cost. A
+ * saved assessment with no receipt linked to it is counted by itself. That can
+ * count a charge twice and refuse early; it never misses one.
  *
  * Judge and adjuster costs also come from their receipts. A failed one was added
  * to `failedAttemptCostUsd` when it ended.
@@ -53,13 +54,13 @@ const sum = (amounts: number[]) => amounts.reduce((total, amount) => total + amo
 export function pilotCommittedUsd(reservation: CommittedReservation): number {
   const finished = reservation.generationReceipts.filter((row) => FINISHED.has(row.status));
   const unfinished = reservation.generationReceipts.filter((row) => !FINISHED.has(row.status));
-  const accountedFor = new Set(finished.map((row) => row.assessmentGenerationId));
-  const saved = reservation.assessmentGenerations.filter((row) => !accountedFor.has(row.id));
+  const savedUsd = new Map(reservation.assessmentGenerations.map((row) => [row.id, Number(row.costEstimateUsd ?? 0)]));
+  const linked = new Set(reservation.generationReceipts.map((row) => row.assessmentGenerationId));
   return sum([
     Number(reservation.failedAttemptCostUsd ?? 0),
     ...finished.map((row) => Number(row.costUsd)),
-    ...saved.map((row) => Number(row.costEstimateUsd ?? 0)),
-    ...unfinished.map(held),
+    ...[...savedUsd].filter(([id]) => !linked.has(id)).map(([, usd]) => usd),
+    ...unfinished.map((row) => Math.max(held(row), savedUsd.get(row.assessmentGenerationId ?? "") ?? 0)),
     ...reservation.judgeReceipts.map(checkCost),
     ...reservation.adjusterReceipts.map(checkCost),
   ]);

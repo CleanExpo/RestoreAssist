@@ -58,7 +58,20 @@ describe("pilotCommittedUsd", () => {
     expect(committed({ adjusterReceipts: [receipt(status, costUsd)] })).toBeCloseTo(total, 10);
   });
 
-  it("counts a saved assessment as well as the hold until then", () => {
+  it.each([
+    ["PENDING", 0.02, 0.05],
+    ["UNRESOLVED", 0.02, 0.05],
+    ["UNRESOLVED", 0.09, 0.09],
+  ])("counts a saved assessment and its %s receipt once, at the larger", (status, costEstimateUsd, total) => {
+    expect(
+      committed({
+        assessmentGenerations: [{ id: "a", costEstimateUsd }],
+        generationReceipts: [receipt(status, 0.01, "a")],
+      }),
+    ).toBeCloseTo(total, 10);
+  });
+
+  it("counts a saved assessment as well as the hold until they are linked", () => {
     expect(
       committed({
         assessmentGenerations: [{ id: "a", costEstimateUsd: 0.07 }],

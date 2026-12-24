@@ -45,7 +45,7 @@ async function pilotWorkspaces(db: Prisma.TransactionClient, inspections: Prisma
 /**
  * Run `remove`, which deletes these inspections, in a transaction that first
  * keeps what their pilot checks cost. With pilot work it waits for its turn and
- * for the workspace. Without, it is an ordinary transaction.
+ * for the workspace. Without, it waits for neither.
  */
 export async function deleteKeepingPilotCosts<T>(
   inspections: Prisma.InspectionWhereInput,
@@ -56,7 +56,8 @@ export async function deleteKeepingPilotCosts<T>(
     return remove(tx);
   };
   const { size } = await pilotWorkspaces(prisma, inspections);
-  return size > 0 ? pilotPrisma.$transaction(work, WAIT_FOR_PILOT_LOCK) : prisma.$transaction(work);
+  // Both have the long limit: a large job takes as long to delete as it needs.
+  return (size > 0 ? pilotPrisma : prisma).$transaction(work, WAIT_FOR_PILOT_LOCK);
 }
 
 /**

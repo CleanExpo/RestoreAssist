@@ -56,7 +56,7 @@ import { DELETE as deleteMany } from "@/app/api/inspections/bulk-delete/route";
 import { resolveUnresolvedPilotAdjuster, runAdjusterAgent } from "@/lib/ai/adjuster-agent";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
 import { reconcilePilotBudget, reservePilotBudget } from "@/lib/pilot-tester/budget-contract";
-import { holdCheckCost, recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
+import { deleteKeepingPilotCosts, holdCheckCost, recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
 import { judgePilotAssessment, resolveUnresolvedPilotJudge } from "@/lib/pilot-tester/judge";
 import { prisma } from "@/lib/prisma";
 
@@ -488,6 +488,10 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       // Nothing was sent, so nothing is held and nobody has to settle it.
       await expect(reconcilePilotBudget(reservationId, workspaceId, ownerId)).resolves.toMatchObject({ totalActualCostUsd: 0 });
     });
+
+    it("gives an ordinary job as long as it needs to delete", async () => {
+      await expect(deleteKeepingPilotCosts({ id: "no-pilot-work" }, (tx) => tx.$executeRaw`SELECT pg_sleep(5.5)`)).resolves.toBeDefined();
+    }, 15_000);
 
     it("leaves connections free while many pilot deletions wait", async () => {
       await assess(await reserve(0.1));
