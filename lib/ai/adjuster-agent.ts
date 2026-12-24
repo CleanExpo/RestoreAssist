@@ -15,7 +15,8 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { holdCheckCost, keepCheckCost, recordLateCheckCost, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
+import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
+import { pilotPrisma } from "@/lib/pilot-tester/turns";
 import { prisma } from "@/lib/prisma";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
@@ -355,6 +356,7 @@ export async function runAdjusterAgent(
   }
 
   let aiResponse: Awaited<ReturnType<typeof restoreAssistAiDispatch>>;
+  let isSent = false;
   let reply: typeof aiResponse | undefined;
   try {
     aiResponse = requestedBinding
@@ -362,6 +364,8 @@ export async function runAdjusterAgent(
         requestedBinding.actorUserId,
         requestedBinding.workspaceId,
         async (tx) => {
+          await requireOpenCheck(tx, "ADJUSTER", pilotReceiptId!);
+          isSent = true;
           reply = await restoreAssistAiDispatch({
             systemPrompt: ADJUSTER_SYSTEM_PROMPT,
             userPrompt,
@@ -385,6 +389,10 @@ export async function runAdjusterAgent(
         "Pilot adjuster actor no longer has workspace authority",
       );
       throw error;
+    }
+    if (pilotReceiptId && !isSent) {
+      await endUnsentCheck("ADJUSTER", pilotReceiptId);
+      throw new Error("Pilot adjuster check is no longer open");
     }
     // The provider may have answered before the lock's transaction failed.
     if (pilotReceiptId && reply && provenPilotCost(reply)) {
@@ -463,7 +471,7 @@ async function claimPilotAdjuster(input: {
   workspaceId: string; reservationId: string; inspectionId: string;
   assessmentGenerationId: string; assessmentSha256: string;
 }): Promise<{ kind: "claim"; receiptId: string; authorisedMaxCostUsd: number } | { kind: "replay"; result: PilotBoundAdjusterRecommendation }> {
-  return prisma.$transaction(async (tx) => {
+  return pilotPrisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
     const existing = await tx.pilotAdjusterReceipt.findUnique({ where: { assessmentGenerationId: input.assessmentGenerationId } });
@@ -533,7 +541,7 @@ async function endPilotAdjuster(
   receiptId: string, reservationId: string, status: "SUCCEEDED" | "FAILED", costUsd: number,
   result?: PilotBoundAdjusterRecommendation, errorMessage?: string,
 ) {
-  await prisma.$transaction(async (tx) => {
+  await pilotPrisma.$transaction(async (tx) => {
     const receipt = await tx.pilotAdjusterReceipt.findUnique({ where: { id: receiptId }, select: { workspaceId: true, costUsd: true } });
     if (!receipt) throw new Error("Pilot adjuster receipt not found");
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${receipt.workspaceId} FOR UPDATE`);
@@ -572,7 +580,7 @@ export async function resolveUnresolvedPilotAdjuster(input: {
       (input.outcome === "CHARGED" ? input.costUsd <= 0 : input.costUsd !== 0)) {
     throw new Error("Invalid unresolved adjuster resolution evidence");
   }
-  const settled = await prisma.$transaction(async (tx) => {
+  const settled = await pilotPrisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
     const row = await tx.pilotAdjusterReceipt.findFirst({ where: { id: input.receiptId, workspaceId: input.workspaceId } });

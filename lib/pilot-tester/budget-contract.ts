@@ -7,7 +7,7 @@
  */
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { prisma } from "@/lib/prisma";
+import { pilotPrisma as prisma } from "@/lib/pilot-tester/turns";
 import { hasPermission } from "@/lib/workspace/permissions";
 
 export const PILOT_SANDBOX_MARKER = "RESTOREASSIST_PILOT_SANDBOX_V1";

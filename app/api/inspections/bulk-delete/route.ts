@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
-import { WAIT_FOR_PILOT_LOCK, keepPilotCosts } from "@/lib/pilot-tester/check-cost";
+import { deleteKeepingPilotCosts } from "@/lib/pilot-tester/check-cost";
 import { apiError, fromException } from "@/lib/api-errors";
 
 // Delete multiple inspections (user must own all).
@@ -44,10 +44,7 @@ async function handleBulkDelete(request: NextRequest) {
       id: { in: ids },
       ...(await ownRecords(session.user.id)),
     };
-    const deleted = await prisma.$transaction(async (tx) => {
-      await keepPilotCosts(tx, where);
-      return tx.inspection.deleteMany({ where });
-    }, WAIT_FOR_PILOT_LOCK);
+    const deleted = await deleteKeepingPilotCosts(where, (tx) => tx.inspection.deleteMany({ where }));
 
     return NextResponse.json({
       success: true,

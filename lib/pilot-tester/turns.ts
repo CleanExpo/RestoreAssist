@@ -1,0 +1,32 @@
+/**
+ * Pilot work waits for its workspace, and an AI request can hold that for two
+ * minutes. Each waiting transaction keeps a database connection, and the whole
+ * app shares five, so pilot transactions take turns before they ask for one.
+ */
+import { prisma } from "@/lib/prisma";
+
+const MAX_AT_ONCE = 2;
+let running = 0;
+const waiting: (() => void)[] = [];
+
+/** Runs `work` in its turn. `work` must not ask for another turn. */
+async function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  if (running < MAX_AT_ONCE) running += 1;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+  try {
+    return await work();
+  } finally {
+    // The next in line takes over this turn, so `running` stays the same.
+    const next = waiting.shift();
+    if (next) next();
+    else running -= 1;
+  }
+}
+
+const transaction = (...args: unknown[]) =>
+  inTurn(() => (prisma.$transaction as (...args: unknown[]) => Promise<unknown>)(...args));
+
+/** The database client for pilot code: its transactions take turns. */
+export const pilotPrisma = new Proxy({} as typeof prisma, {
+  get: (_target, key) => (key === "$transaction" ? transaction : Reflect.get(prisma, key)),
+});

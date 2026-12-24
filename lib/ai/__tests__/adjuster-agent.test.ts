@@ -53,7 +53,7 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   provenPilotCostUsd: () => 0,
   PilotContractError: MockPilotContractError,
 }));
-vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost, holdCheckCost, keepCheckCost: vi.fn(), WAIT_FOR_PILOT_LOCK: {} }));
+vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost, holdCheckCost, keepCheckCost: vi.fn(), requireOpenCheck: vi.fn(), endUnsentCheck: vi.fn(), WAIT_FOR_PILOT_LOCK: {} }));
 vi.mock("@/lib/ai/task-policy", () => ({ requireAiTaskPolicy }));
 
 import { prisma } from "@/lib/prisma";

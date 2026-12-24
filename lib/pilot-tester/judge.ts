@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { keepCheckCost, recordLateCheckCost, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
-import { prisma } from "@/lib/prisma";
+import { endUnsentCheck, keepCheckCost, recordLateCheckCost, requireOpenCheck, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
+import { pilotPrisma as prisma } from "@/lib/pilot-tester/turns";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
   approvePilotNoChargeInTransaction,
@@ -111,6 +111,7 @@ export async function judgePilotAssessment(input: {
   }
   const start = Date.now();
   let response: Awaited<ReturnType<Anthropic["messages"]["create"]>>;
+  let isSent = false;
   let reply: typeof response | undefined;
   try {
     const client = new Anthropic({ apiKey });
@@ -118,6 +119,8 @@ export async function judgePilotAssessment(input: {
       input.actorUserId,
       input.workspaceId,
       async (tx) => {
+        await requireOpenCheck(tx, "JUDGE", attempt.receiptId);
+        isSent = true;
         reply = await client.messages.create({
           model: JUDGE_MODEL,
           max_tokens: Math.min(400, policy.maxOutputTokens ?? 400),
@@ -137,6 +140,10 @@ export async function judgePilotAssessment(input: {
         errorMessage: "Pilot judge actor no longer has workspace authority",
       });
       throw new PilotJudgeError(404, "Pilot sandbox workspace not found");
+    }
+    if (!isSent) {
+      await endUnsentCheck("JUDGE", attempt.receiptId);
+      throw new PilotJudgeError(409, "Pilot judge check is no longer open");
     }
     // The provider may have answered before the lock's transaction failed.
     const repliedCostUsd = reply ? judgeCostUsd(reply) : null;
@@ -633,7 +640,7 @@ function sha256Json(value: unknown) {
 }
 
 function judgeCostUsd(response: Awaited<ReturnType<Anthropic["messages"]["create"]>>): number | null {
-  if (!("usage" in response) || !response.usage) return null;
+  if (typeof response !== "object" || !("usage" in response) || !response.usage) return null;
   const inputTokens = response.usage.input_tokens;
   const outputTokens = response.usage.output_tokens;
   if (!Number.isInteger(inputTokens) || inputTokens <= 0 || !Number.isInteger(outputTokens) || outputTokens < 0) return null;

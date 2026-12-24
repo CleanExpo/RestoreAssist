@@ -5,7 +5,8 @@
  */
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { provenPilotCostUsd } from "@/lib/pilot-tester/budget-contract";
+import { PilotContractError, provenPilotCostUsd } from "@/lib/pilot-tester/budget-contract";
+import { pilotPrisma } from "@/lib/pilot-tester/turns";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -14,37 +15,58 @@ import { prisma } from "@/lib/prisma";
  */
 export const WAIT_FOR_PILOT_LOCK = { maxWait: 30_000, timeout: 300_000 };
 
+const open = { reconciledAt: null };
+
 /**
- * Deleting an inspection deletes its judge and adjuster receipts. Run this
- * first, in the transaction that deletes, with `WAIT_FOR_PILOT_LOCK`. A finished
- * check's cost moves to the budget. An unfinished one moves to a generation receipt with the same id,
- * which outlives the inspection: it holds the money, keeps the budget open and
- * is settled like any other.
+ * The workspaces to lock before these inspections are deleted. Only a pilot
+ * assessment can have checks, so other jobs wait for nothing. One still being
+ * written counts too: it could be saved and checked before the deletion. Those
+ * are read first, so one saved in between is found by the next read.
  */
-export async function keepPilotCosts(
-  tx: Prisma.TransactionClient,
-  inspections: Prisma.InspectionWhereInput,
-) {
-  const open = { reconciledAt: null };
-  // Only a pilot assessment can have checks, so other jobs wait for nothing. One
-  // still being written counts too: it could be saved and checked before the
-  // deletion. Read those first, so one saved in between is found by the next read.
-  const writing = await tx.pilotGenerationReceipt.findMany({
+async function pilotWorkspaces(db: Prisma.TransactionClient, inspections: Prisma.InspectionWhereInput) {
+  const writing = await db.pilotGenerationReceipt.findMany({
     where: { assessmentGenerationId: null, reservation: open, workspace: { inspections: { some: inspections } } },
     select: { workspaceId: true, inspectionId: true },
   });
-  const deleted = writing.length === 0 ? [] : await tx.inspection.findMany({
+  const deleted = writing.length === 0 ? [] : await db.inspection.findMany({
     where: { AND: [inspections, { id: { in: writing.map((row) => row.inspectionId) } }] },
     select: { id: true },
   });
-  const assessments = await tx.assessmentGeneration.findMany({
+  const assessments = await db.assessmentGeneration.findMany({
     where: { inspection: inspections, pilotBudgetReservation: open },
     select: { pilotBudgetReservation: { select: { workspaceId: true } } },
   });
-  const workspaceIds = new Set([
+  return new Set([
     ...writing.filter((row) => deleted.some(({ id }) => id === row.inspectionId)).map((row) => row.workspaceId),
     ...assessments.map((row) => row.pilotBudgetReservation!.workspaceId),
   ]);
+}
+
+/**
+ * Run `remove`, which deletes these inspections, in a transaction that first
+ * keeps what their pilot checks cost. With pilot work it waits for its turn and
+ * for the workspace. Without, it is an ordinary transaction.
+ */
+export async function deleteKeepingPilotCosts<T>(
+  inspections: Prisma.InspectionWhereInput,
+  remove: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  const work = async (tx: Prisma.TransactionClient) => {
+    await keepPilotCosts(tx, inspections);
+    return remove(tx);
+  };
+  const { size } = await pilotWorkspaces(prisma, inspections);
+  return size > 0 ? pilotPrisma.$transaction(work, WAIT_FOR_PILOT_LOCK) : prisma.$transaction(work);
+}
+
+/**
+ * Deleting an inspection deletes its judge and adjuster receipts. A finished
+ * check's cost moves to the budget. An unfinished one moves to a generation
+ * receipt with the same id, which outlives the inspection: it holds the money,
+ * keeps the budget open and is settled like any other.
+ */
+async function keepPilotCosts(tx: Prisma.TransactionClient, inspections: Prisma.InspectionWhereInput) {
+  const workspaceIds = await pilotWorkspaces(tx, inspections);
   for (const id of [...workspaceIds].sort()) {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${id} FOR UPDATE`);
   }
@@ -92,15 +114,27 @@ export async function keepPilotCosts(
   }
 }
 
-/** An unsettled check, holding a charge that its provider's reply proves. */
-const proven = (receiptId: string, costUsd: number) => {
-  const open = { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] } };
-  return {
-    raise: { where: { ...open, costUsd: { lt: costUsd } }, data: { costUsd } },
-    // The least it can be settled at by hand: see `provenPilotCostUsd`.
-    floor: { where: open, data: { provenCostUsd: costUsd } },
-  };
-};
+const CHECK_TABLE = { JUDGE: "PilotJudgeReceipt", ADJUSTER: "PilotAdjusterReceipt" } as const;
+type CheckKind = keyof typeof CHECK_TABLE;
+
+/** Raise what an unsettled receipt holds. A proven charge is also the least it
+ * can be settled at by hand (see `provenPilotCostUsd`). Neither ever goes down. */
+function raiseHold(
+  db: Prisma.TransactionClient,
+  table: "PilotJudgeReceipt" | "PilotAdjusterReceipt" | "PilotGenerationReceipt",
+  receiptId: string,
+  costUsd: number,
+  isProven: boolean,
+) {
+  const reply = Prisma.raw({ PilotJudgeReceipt: `"receipt"`, PilotAdjusterReceipt: `"result"`, PilotGenerationReceipt: `"response"` }[table]);
+  const floor = Prisma.sql`, ${reply} = jsonb_build_object('provenCostUsd',
+    GREATEST(${costUsd}::float8, COALESCE((${reply}->>'provenCostUsd')::float8, 0)))`;
+  return db.$executeRaw(Prisma.sql`
+    UPDATE ${Prisma.raw(`"${table}"`)}
+    SET "costUsd" = GREATEST("costUsd", ${costUsd}::float8), "updatedAt" = clock_timestamp() AT TIME ZONE 'UTC' ${isProven ? floor : Prisma.empty}
+    WHERE "id" = ${receiptId} AND "status" IN ('PENDING', 'UNRESOLVED')
+  `);
+}
 
 /**
  * Keep a check's proven charge in the transaction that already holds the
@@ -108,18 +142,43 @@ const proven = (receiptId: string, costUsd: number) => {
  */
 export async function keepCheckCost(
   tx: Prisma.TransactionClient,
-  kind: "JUDGE" | "ADJUSTER",
+  kind: CheckKind,
   receiptId: string,
   costUsd: number,
 ) {
-  const { raise, floor } = proven(receiptId, costUsd);
-  if (kind === "JUDGE") {
-    await tx.pilotJudgeReceipt.updateMany(raise);
-    await tx.pilotJudgeReceipt.updateMany({ where: floor.where, data: { receipt: floor.data } });
-  } else {
-    await tx.pilotAdjusterReceipt.updateMany(raise);
-    await tx.pilotAdjusterReceipt.updateMany({ where: floor.where, data: { result: floor.data } });
-  }
+  await raiseHold(tx, CHECK_TABLE[kind], receiptId, costUsd, true);
+}
+
+/**
+ * Refuse a check's request unless its claim is still open. Run in the
+ * transaction that holds the workspace for the request: a deletion, a settlement
+ * or a close may have gone first.
+ */
+export async function requireOpenCheck(tx: Prisma.TransactionClient, kind: CheckKind, receiptId: string) {
+  // Fails, rather than read an old copy, if either changed during the wait.
+  const rows = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    SELECT r."id"
+    FROM ${Prisma.raw(`"${CHECK_TABLE[kind]}"`)} r
+    JOIN "PilotBudgetReservation" b ON b."id" = r."reservationId"
+    WHERE r."id" = ${receiptId} AND r."status" = 'PENDING' AND r."leaseExpiresAt" > clock_timestamp() AT TIME ZONE 'UTC'
+      AND b."reconciledAt" IS NULL AND b."expiresAt" > clock_timestamp() AT TIME ZONE 'UTC'
+    FOR UPDATE OF r, b
+  `);
+  if (rows.length === 0) throw new PilotContractError(409, "PILOT_CHECK_CLOSED", "Pilot check is no longer open");
+}
+
+/** End a check whose request was never sent, wherever a deletion left it. */
+export async function endUnsentCheck(kind: CheckKind, receiptId: string) {
+  const unsent = {
+    where: { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] } },
+    data: {
+      status: "FAILED", costUsd: 0, leaseExpiresAt: null, terminalAt: new Date(),
+      errorMessage: "Pilot check was no longer open, so nothing was sent",
+    },
+  };
+  if (kind === "JUDGE") await prisma.pilotJudgeReceipt.updateMany(unsent);
+  else await prisma.pilotAdjusterReceipt.updateMany(unsent);
+  await prisma.pilotGenerationReceipt.updateMany(unsent);
 }
 
 /**
@@ -129,16 +188,8 @@ export async function keepCheckCost(
  */
 export async function holdCheckCost(receiptId: string, costUsd: number, isProven = false) {
   if (!Number.isFinite(costUsd)) return;
-  const { raise, floor } = proven(receiptId, costUsd);
-  await prisma.pilotJudgeReceipt.updateMany(raise);
-  await prisma.pilotAdjusterReceipt.updateMany(raise);
-  if (isProven) {
-    await prisma.pilotJudgeReceipt.updateMany({ where: floor.where, data: { receipt: floor.data } });
-    await prisma.pilotAdjusterReceipt.updateMany({ where: floor.where, data: { result: floor.data } });
-  }
-  await prisma.pilotGenerationReceipt.updateMany(raise);
-  if (isProven) {
-    await prisma.pilotGenerationReceipt.updateMany({ where: floor.where, data: { response: floor.data } });
+  for (const table of ["PilotJudgeReceipt", "PilotAdjusterReceipt", "PilotGenerationReceipt"] as const) {
+    await raiseHold(prisma, table, receiptId, costUsd, isProven);
   }
 }
 
@@ -150,7 +201,7 @@ export async function holdCheckCost(receiptId: string, costUsd: number, isProven
  * the caller's own error is the one reported.
  */
 export async function recordLateCheckCost(input: {
-  kind: "JUDGE" | "ADJUSTER";
+  kind: CheckKind;
   receiptId: string;
   reservationId: string;
   costUsd: number;
@@ -158,7 +209,7 @@ export async function recordLateCheckCost(input: {
 }) {
   const { receiptId, reservationId, costUsd, errorMessage } = input;
   if (!Number.isFinite(costUsd) || costUsd <= 0) return;
-  const record = () => prisma.$transaction(async (tx) => {
+  const record = () => pilotPrisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`
       SELECT w."id" FROM "Workspace" w
       JOIN "PilotBudgetReservation" b ON b."workspaceId" = w."id"

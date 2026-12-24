@@ -67,6 +67,7 @@ beforeEach(() => {
   transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
     fn({
       $queryRaw: txQueryRaw,
+      $executeRaw: vi.fn(),
       workspace: { findFirst: txWorkspaceFindFirst },
       workspaceMember: { findFirst: txWorkspaceMemberFindFirst },
     pilotBudgetReservation: {
@@ -85,6 +86,7 @@ beforeEach(() => {
       pilotNoChargeApproval: { findUnique: noChargeFindUnique, create: noChargeCreate, findMany: noChargeFindMany },
     }),
   );
+  txQueryRaw.mockResolvedValue([{ id: "row" }]);
   receiptFindUnique.mockResolvedValue(null);
   receiptFindFirst.mockResolvedValue({ costUsd: 2 });
   budgetFindFirst.mockResolvedValue({

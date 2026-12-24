@@ -11,6 +11,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const createMessage = vi.hoisted(() => vi.fn());
 const dispatch = vi.hoisted(() => vi.fn());
 const getServerSession = vi.hoisted(() => vi.fn());
+/** Runs before the lock around a provider request is taken. */
+const beforeRequest = vi.hoisted(() => vi.fn(async () => undefined));
 /** Runs once the lock around a provider request has ended. */
 const afterRequest = vi.hoisted(() => vi.fn(async () => undefined));
 
@@ -24,6 +26,7 @@ vi.mock("@/lib/pilot-tester/budget-contract", async (importOriginal) => {
   return {
     ...actual,
     withPilotWorkspaceProviderAuthority: async (...args: Parameters<typeof actual.withPilotWorkspaceProviderAuthority>) => {
+      await beforeRequest();
       const reply = await actual.withPilotWorkspaceProviderAuthority(...args);
       await afterRequest();
       return reply;
@@ -195,18 +198,44 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
     ["holds", "with no usage figures and a cost under the maximum", undefined, false, 0.001, 0.02, "UNRESOLVED"],
   ])("%s an adjuster charge that arrives %s", async (_does, _when, usage, expired, cost, costUsd, status) => {
     const id = await assessment(await reserve(0.05));
-    dispatch.mockImplementation(async () => {
-      if (expired) {
-        // The provider call holds the workspace lock, not the receipt.
+    dispatch.mockResolvedValue(adjusterReply(cost, usage));
+    if (expired) {
+      afterRequest.mockImplementationOnce(async () => {
         await prisma.pilotAdjusterReceipt.update({
           where: { assessmentGenerationId: id }, data: { status: "UNRESOLVED", leaseExpiresAt: null },
         });
-      }
-      return adjusterReply(cost, usage);
-    });
+        return undefined;
+      });
+    }
     await expect(adjust(id)).rejects.toThrow();
     await expect(prisma.pilotAdjusterReceipt.findUnique({ where: { assessmentGenerationId: id } }))
       .resolves.toMatchObject({ status, costUsd });
+  });
+
+  it.each(["judge", "adjuster"])("sends no %s request once its lease or budget has ended", async (check) => {
+    for (const end of ["lease", "budget"]) {
+      const reservationId = await reserve(0.1);
+      const id = await assessment(reservationId);
+      beforeRequest.mockImplementationOnce(async () => {
+        const over = { expiresAt: new Date(0) };
+        if (end === "budget") await prisma.pilotBudgetReservation.update({ where: { id: reservationId }, data: over });
+        else if (check === "judge") await prisma.pilotJudgeReceipt.update({ where: { assessmentGenerationId: id }, data: { leaseExpiresAt: new Date(0) } });
+        else await prisma.pilotAdjusterReceipt.update({ where: { assessmentGenerationId: id }, data: { leaseExpiresAt: new Date(0) } });
+        return undefined;
+      });
+      await expect(check === "judge" ? judge(id) : adjust(id)).rejects.toThrow(/no longer open/);
+      await expect(reconcilePilotBudget(reservationId, workspaceId, ownerId)).resolves.toMatchObject({ totalActualCostUsd: 0 });
+    }
+    expect(createMessage).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("never lowers the least a check can be settled at", async () => {
+    const reservationId = await reserve(0.1);
+    const { id: receiptId } = await unfinished("JUDGE", inspectionId, await assessment(reservationId), reservationId);
+    await holdCheckCost(receiptId, 0.018, true);
+    await holdCheckCost(receiptId, 0.012, true);
+    await expect(resolve("JUDGE", receiptId, 0.015)).rejects.toThrow(/below its proven charge/);
   });
 
   it.each([
@@ -442,6 +471,38 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       expect(closed.reconciledSpentUsd).toBeCloseTo(0.03, 10);
     });
 
+    it.each(["judge", "adjuster"])("sends no %s request once the job is gone", async (check) => {
+      const reservationId = await reserve(0.1);
+      const id = await assess(reservationId);
+      const binding = { actorUserId: ownerId, workspaceId, assessmentGenerationId: id, assessmentSha256 };
+      // The deletion takes the workspace between the claim and the request.
+      beforeRequest.mockImplementationOnce(async () => {
+        expect((await ways[0][1]()).status).toBe(200);
+        return undefined;
+      });
+      await expect(check === "judge"
+        ? judgePilotAssessment({ ...binding, inspectionId: jobId, idempotencyKey: `judge-${id}` })
+        : runAdjusterAgent(jobId, binding)).rejects.toThrow(/no longer open/);
+      expect(createMessage).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      // Nothing was sent, so nothing is held and nobody has to settle it.
+      await expect(reconcilePilotBudget(reservationId, workspaceId, ownerId)).resolves.toMatchObject({ totalActualCostUsd: 0 });
+    });
+
+    it("leaves connections free while many pilot deletions wait", async () => {
+      await assess(await reserve(0.1));
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+        const deletions = Array.from({ length: 6 }, () => ways[1][1]());
+        await new Promise((done) => setTimeout(done, 500));
+        const started = Date.now();
+        await Promise.all([prisma.user.count(), prisma.user.count()]);
+        expect(Date.now() - started).toBeLessThan(2_000);
+        waitingDeletions = deletions;
+      }, { timeout: 10_000 });
+      expect((await Promise.all(waitingDeletions)).map((response) => response.status)).toEqual(Array(6).fill(200));
+    }, 20_000);
+
     it.each(["JUDGE", "ADJUSTER"] as const)("keeps the least a %s check can be settled at", async (kind) => {
       const reservationId = await reserve(0.1);
       const { id: receiptId } = await unfinished(kind, jobId, await assess(reservationId), reservationId);
@@ -471,6 +532,8 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
         await prisma.user.delete({ where: { id: second.id } });
       }
     });
+
+    let waitingDeletions: Promise<Response>[] = [];
 
     /** Hold the workspace as a pilot's AI request does, then delete. */
     async function deleteWhileHeld(heldMs: number) {
