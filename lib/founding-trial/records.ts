@@ -261,7 +261,7 @@ export function lastChanceInDoubt(record: TrialRecord): boolean {
   const { emailsStoppedAt, organization } = record.row;
   const { trialEndsAt } = organization.owner;
   if (emailsStoppedAt || !trialEndsAt) return false;
-  const key = endNoticeKey(trialEndsAt, 1, organization.timezone);
+  const key = endNoticeKey(trialEndsAt, 1);
   return record.history.refused.has(key) || inDoubt(record, key);
 }
 

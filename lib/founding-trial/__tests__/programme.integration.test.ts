@@ -1321,7 +1321,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
 
   it("does not doubt a last-chance email whose second try is leaving right now", async () => {
     const b = await business({ endsIn: 1 });
-    await unconfirmed(b.enrolmentId, endNoticeKey(b.owner.trialEndsAt!, 1, "Australia/Brisbane"), NOW);
+    await unconfirmed(b.enrolmentId, endNoticeKey(b.owner.trialEndsAt!, 1), NOW);
     expect((await rowOf(b.org.id)).lastChanceInDoubt).toBe(true);
     await prisma.outboundEmailDelivery.updateMany({
       where: { kind: mailKind(b.enrolmentId), idempotencyKey: { endsWith: "#2" } },
@@ -1330,6 +1330,28 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await rowOf(b.org.id)).lastChanceInDoubt).toBe(false);
     // Nor is it sent a third time.
     expect((await run(b.owner.email)).sent).toEqual([]);
+  });
+
+  it("sends an end notice once, though the business then changes its time zone", async () => {
+    // Ends at half past midnight in Sydney, still the evening before in Perth.
+    const endsAt = new Date("2027-02-17T13:30:00Z");
+    for (const [from, to, morning] of [
+      ["Australia/Sydney", "Australia/Perth", "2027-02-02T22:11:00Z"], // 15 days left
+      ["Australia/Sydney", "Australia/Perth", "2027-02-16T22:11:00Z"], // its last chance
+      ["Australia/Perth", "Australia/Sydney", "2027-02-01T22:11:00Z"], // 15 days left
+    ] as const) {
+      const b = await business();
+      await prisma.user.update({ where: { id: b.owner.id }, data: { trialEndsAt: endsAt } });
+      const zone = (timezone: string) => prisma.organization.update({ where: { id: b.org.id }, data: { timezone } });
+      await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { feedbackPausedAt: NOW } });
+      await zone(from);
+      const first = new Date(morning);
+      expect((await run(b.owner.email, first)).sent).toHaveLength(1);
+      await zone(to);
+      expect((await run(b.owner.email, new Date(first.getTime() + 60 * 60 * 1000))).sent).toEqual([]);
+      const nextDay = new Date(first.getTime() + DAY);
+      if (nextDay < endsAt) expect((await run(b.owner.email, nextDay)).sent).toEqual([]);
+    }
   });
 
   it("writes the notice again when the business's time zone changes as it leaves", async () => {
@@ -1448,7 +1470,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       const doubtful = await waiting(now);
       const endsAt = new Date(now.getTime() + DAY);
       await prisma.user.update({ where: { id: doubtful.owner.id }, data: { trialEndsAt: endsAt } });
-      await mailedEarlier(doubtful.enrolmentId, endNoticeKey(endsAt, 1, "Australia/Brisbane"), now);
+      await mailedEarlier(doubtful.enrolmentId, endNoticeKey(endsAt, 1), now);
       await prisma.outboundEmailDelivery.updateMany({ where: { kind: mailKind(doubtful.enrolmentId) }, data: { status: "FAILED" } });
       const before = (await enrolmentOf(b.enrolmentId)).updatedAt;
       const send = vi.fn(async (mail: OutgoingMail) => {

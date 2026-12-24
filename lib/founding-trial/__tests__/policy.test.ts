@@ -95,10 +95,32 @@ describe("Founding Trial policy", () => {
 
   it("catches up a missed notice with the true days left, and only the tightest one", () => {
     expect(whatIsDue(facts({ now: day(86) }))).toMatchObject({ notice: 5, daysLeft: 4 });
-    const sent = new Map([[endNoticeKey(END, 5, TZ), day(85)]]);
+    const sent = new Map([[endNoticeKey(END, 5), day(85)]]);
     expect(whatIsDue(facts({ now: day(86), mailed: sent, feedbackPaused: true }))).toEqual({
       kind: "nothing",
     });
+  });
+
+  it("never repeats an end notice when the business changes its time zone, whatever hour the trial ends", () => {
+    const HOUR = 60 * 60 * 1000;
+    const zones = ["Australia/Sydney", "Australia/Perth", "Australia/Brisbane", "Pacific/Auckland"];
+    for (const from of zones) {
+      for (const to of zones.filter((z) => z !== from)) {
+        for (let hour = 0; hour < 24; hour++) {
+          const endsAt = new Date(END.getTime() + hour * HOUR);
+          for (const sentWith of [15, 10, 5, 3, 2, 1]) {
+            const now = new Date(START.getTime() + (90 - sentWith) * 24 * HOUR);
+            const base = { endsAt, feedbackPaused: true };
+            const first = whatIsDue(facts({ ...base, now, timezone: from }));
+            if (first.kind !== "end_notice") continue;
+            const mailed = new Map([[first.key, now]]);
+            const next = whatIsDue(facts({ ...base, now: new Date(now.getTime() + HOUR), timezone: to, mailed }));
+            // Only a closer notice may follow, never the same one or an earlier one.
+            if (next.kind === "end_notice") expect(next.notice).toBeLessThan(first.notice);
+          }
+        }
+      }
+    }
   });
 
   it("restarts the clock on feedback", () => {
@@ -170,7 +192,7 @@ describe("Founding Trial policy", () => {
     for (let starts = 28; starts <= 79; starts++) {
       const finalWeekUntil = finalWeekEnd(day(starts));
       const mailed = new Map(
-        ([15, 10, 5] as const).filter((d) => 90 - d < starts).map((d) => [endNoticeKey(END, d, TZ), day(90 - d)]),
+        ([15, 10, 5] as const).filter((d) => 90 - d < starts).map((d) => [endNoticeKey(END, d), day(90 - d)]),
       );
       const went: Array<{ kind: string; left: number; weekend: boolean }> = [];
       for (let n = starts; n <= starts + 7; n++) {
@@ -217,7 +239,7 @@ describe("Founding Trial policy", () => {
   });
 
   it("does not repeat a notice when only the time of day it ends has changed", () => {
-    const mailed = new Map([[endNoticeKey(END, 15, TZ), day(75)]]);
+    const mailed = new Map([[endNoticeKey(END, 15), day(75)]]);
     const endsAt = new Date(END.getTime() + 60 * 60 * 1000);
     expect(whatIsDue(facts({ now: day(75), mailed, endsAt, feedbackPaused: true }))).toEqual({ kind: "nothing" });
   });

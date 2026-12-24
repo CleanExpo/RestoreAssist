@@ -127,9 +127,13 @@ export function silentSince(
   );
 }
 
-/** By the day it ends, so a change of time on that day does not repeat a notice. */
-export const endNoticeKey = (endsAt: Date, notice: EndNoticeDay, timezone: string) =>
-  `end:${new Date(localDay(endsAt, timezone) * DAY_MS).toISOString().slice(0, 10)}:${notice}`;
+/**
+ * By the day it ends, so a change of time on that day does not repeat a notice.
+ * Always our own day, never theirs: that would be another day, and so another
+ * notice, once a business changed its time zone.
+ */
+export const endNoticeKey = (endsAt: Date, notice: EndNoticeDay) =>
+  `end:${new Date(localDay(endsAt, DEFAULT_TIMEZONE) * DAY_MS).toISOString().slice(0, 10)}:${notice}`;
 
 export function feedbackKey(since: Date, step: FeedbackStep, finalWeekUntil?: Date | null): string {
   // Tied to the week it is about.
@@ -143,8 +147,9 @@ function endNoticeDue(facts: TrialFacts): Due | null {
   // by the next one, with the true number of days left in the email.
   const notice = [...END_NOTICE_DAYS].reverse().find((d) => d >= daysLeft);
   if (!notice) return null;
-  const key = endNoticeKey(facts.endsAt, notice, facts.timezone);
-  return facts.mailed.has(key) ? null : { kind: "end_notice", key, notice, daysLeft };
+  // A later notice counts too: a move to a zone further west can add a day.
+  const had = END_NOTICE_DAYS.some((d) => d <= notice && facts.mailed.has(endNoticeKey(facts.endsAt, d)));
+  return had ? null : { kind: "end_notice", key: endNoticeKey(facts.endsAt, notice), notice, daysLeft };
 }
 
 /**
