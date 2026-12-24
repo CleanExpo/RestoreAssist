@@ -238,6 +238,7 @@ export async function enhanceReportProse(
       enhanced.push(section);
       continue;
     }
+    let counted = false;
     try {
       const message = await retryUnbilledRefusals(async () => {
         let timeout: number | undefined;
@@ -271,6 +272,7 @@ export async function enhanceReportProse(
       } else {
         uncertainUsd += holdUsd;
       }
+      counted = true;
       const textBlock = message.content.find((b) => b.type === "text");
       const raw = textBlock && textBlock.type === "text" ? textBlock.text : "";
       const parsed = tryParseBody(raw);
@@ -284,8 +286,9 @@ export async function enhanceReportProse(
       }
     } catch (err) {
       if (stopped && !sent) throw err;
-      // Stopped here, this section's request was not sent, or was refused.
-      if (!stopped && !refusedWithoutBilling(err)) uncertainUsd += holdUsd;
+      // Stopped here, this section's request was not sent, or was refused. A
+      // reply that cannot be read has its cost already.
+      if (!counted && !stopped && !refusedWithoutBilling(err)) uncertainUsd += holdUsd;
       console.error("[ai-prose] section enhancement failed", err);
       enhanced.push(section);
       allOk = false;

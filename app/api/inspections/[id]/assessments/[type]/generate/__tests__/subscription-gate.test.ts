@@ -207,7 +207,7 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
     expect(generateAssessment).not.toHaveBeenCalled();
   });
 
-  describe("a pilot assessment that fails", () => {
+  describe("how a pilot assessment ends its claim", () => {
     const pilotReq = (enhanceWithAi: boolean) =>
       new NextRequest("http://localhost/api/inspections/i1/assessments/MOULD/generate", {
         method: "POST",
@@ -241,6 +241,21 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
       });
       expect((await POST(pilotReq(true), { params })).status).toBe(500);
       expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, ...(costUsd && { costUsd, uncertainUsd: 0.004 }) }));
+      expect(releasePilotGeneration).not.toHaveBeenCalled();
+    });
+
+    it.each([[0.004, false], [0, true]])("with %s of its cost unknown is finished: %s", async (uncertainUsd, finished) => {
+      generateAssessment.mockImplementation(async ({ pilot }) => {
+        pilot.requestStarting();
+        await pilot.costKnown("tx", 0.006, uncertainUsd);
+        return { ok: true, persistedId: "gen1", result: { report: {}, meta: { costEstimateUsd: 0.006 + uncertainUsd } } };
+      });
+      const res = await POST(pilotReq(true), { params });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ assessmentGenerationId: "gen1" });
+      expect(finalizePilotGeneration).toHaveBeenCalledTimes(finished ? 1 : 0);
+      if (finished) expect(markPilotGenerationUnresolved).not.toHaveBeenCalled();
+      else expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, costUsd: 0.006, uncertainUsd }));
       expect(releasePilotGeneration).not.toHaveBeenCalled();
     });
 

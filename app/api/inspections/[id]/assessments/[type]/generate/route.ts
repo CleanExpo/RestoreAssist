@@ -199,7 +199,7 @@ export async function POST(
     // the charge is unknown.
     let requestMayBeSent = false;
     let cost: { costUsd: number; uncertainUsd: number } | undefined;
-    const endFailedClaim = async (errorMessage: string) => {
+    const endUnfinishedClaim = async (errorMessage: string) => {
       if (!claim) return;
       try {
         if (requestMayBeSent) await markPilotGenerationUnresolved({ ...claim, errorMessage, ...cost });
@@ -238,12 +238,12 @@ export async function POST(
           : undefined,
       });
     } catch (error) {
-      await endFailedClaim("Pilot assessment generation provider outcome is unresolved");
+      await endUnfinishedClaim("Pilot assessment generation provider outcome is unresolved");
       throw error;
     }
 
     if (!result.ok) {
-      await endFailedClaim(`Pilot assessment generation failed before terminal cost evidence: ${result.code}`);
+      await endUnfinishedClaim(`Pilot assessment generation failed before terminal cost evidence: ${result.code}`);
       return NextResponse.json(
         {
           error:
@@ -258,7 +258,11 @@ export async function POST(
       assessmentGenerationId: result.persistedId,
       ...result.result,
     };
-    if (pilotClaim && pilotReservation) {
+    if (claim && cost?.uncertainUsd) {
+      // Saved, but what a request cost is unknown. An estimate is not a final
+      // charge, so the claim waits to be settled like any other unknown one.
+      await endUnfinishedClaim("Pilot assessment was saved, but the cost of a request is unknown");
+    } else if (pilotClaim && pilotReservation) {
       try {
         await finalizePilotGeneration({
           receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!, reservationId: pilotReservation.id,
@@ -268,7 +272,7 @@ export async function POST(
         // It is saved, so the claim stays. With nothing sent it cost nothing.
         if (!requestMayBeSent) cost = { costUsd: 0, uncertainUsd: 0 };
         requestMayBeSent = true;
-        await endFailedClaim("Pilot assessment generation could not be completed");
+        await endUnfinishedClaim("Pilot assessment generation could not be completed");
         throw error;
       }
     }

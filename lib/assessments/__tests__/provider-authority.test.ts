@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
   open: false,
   hasKey: true,
   sections: 1,
-  replies: [] as Error[],
+  replies: [] as unknown[],
   timeouts: [] as unknown[],
   log: [] as string[],
   use(what: string) {
@@ -67,8 +67,9 @@ vi.mock("@anthropic-ai/sdk", () => ({
       create: async (_body: unknown, options?: { timeout: number; signal: AbortSignal }) => {
         h.log.push(h.open ? "request under lock" : "request without lock");
         h.timeouts.push(options?.signal && options.timeout);
-        const refused = h.replies.shift();
-        if (refused) throw refused;
+        const next = h.replies.shift();
+        if (next instanceof Error) throw next;
+        if (next) return next;
         return {
           content: [{ type: "text", text: '{"body":"The floor is wet."}' }],
           usage: { input_tokens: 10, output_tokens: 10 },
@@ -205,6 +206,16 @@ describe("a pilot assessment under its authority lock", () => {
     await generate({ enhanceWithAi: true, pilot: { ...pilot(), costKnown: async (_tx, ...usd) => { costs.push(usd); } } });
     // The first request may have been charged; the second was ten tokens each way.
     expect(costs).toEqual([[expect.closeTo(0.00006, 10), expect.closeTo(0.004, 10)]]);
+  });
+
+  it.each([
+    ["billed", { input_tokens: 10, output_tokens: 10 }, 0.00006, 0],
+    ["unknown", undefined, 0, 0.004],
+  ])("counts a reply it cannot read once, with its cost %s", async (_cost, usage, proven, uncertain) => {
+    h.replies = [{ usage }];
+    const costs: number[][] = [];
+    await generate({ enhanceWithAi: true, pilot: { ...pilot(), costKnown: async (_tx, ...usd) => { costs.push(usd); } } });
+    expect(costs).toEqual([[expect.closeTo(proven, 10), expect.closeTo(uncertain, 10)]]);
   });
 
   it("does not repeat a refused request once the claim has ended", async () => {
