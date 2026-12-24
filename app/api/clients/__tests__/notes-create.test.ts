@@ -4,6 +4,9 @@ import { NextRequest } from "next/server";
 const session = vi.hoisted(() => vi.fn());
 const findFirst = vi.hoisted(() => vi.fn());
 const create = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({ getServerSession: session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: { client: { findFirst, create } } }));

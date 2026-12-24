@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { Link2, Send, CheckCircle, Info, Loader2, RefreshCw } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { notifyError, notifySuccess } from "@/lib/notify";
+import { CLIENT_LINK_MANAGERS_ONLY } from "@/lib/portal/client-link-permission";
 import { cn } from "@/lib/utils";
 
 interface Client {
@@ -22,6 +23,8 @@ interface PendingInvitation {
 interface PortalInvitePanelProps {
   inspectionId: string;
   preselectedClientId?: string | null;
+  /** The job was sent without prices: this caller may not send an invite. */
+  moneyWithheld?: boolean;
 }
 
 function isActivePending(inv: {
@@ -32,9 +35,29 @@ function isActivePending(inv: {
 }
 
 export default function PortalInvitePanel({
+  moneyWithheld = false,
+  ...props
+}: PortalInvitePanelProps) {
+  if (moneyWithheld) {
+    return (
+      <div className="p-4 sm:p-5 rounded-xl border border-neutral-200/80 dark:border-slate-700/60 bg-white dark:bg-slate-900/40 shadow-sm">
+        <div className="flex items-center gap-2 mb-3">
+          <Link2 size={16} className="text-brand-harbour-500" />
+          <h4 className="font-semibold text-sm">Share Job Status with Client</h4>
+        </div>
+        <p className="text-xs text-neutral-600 dark:text-slate-400">
+          {CLIENT_LINK_MANAGERS_ONLY}
+        </p>
+      </div>
+    );
+  }
+  return <SendPortalInvite {...props} />;
+}
+
+function SendPortalInvite({
   inspectionId: _inspectionId,
   preselectedClientId,
-}: PortalInvitePanelProps) {
+}: Omit<PortalInvitePanelProps, "moneyWithheld">) {
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedClientId, setSelectedClientId] = useState(
     preselectedClientId ?? "",

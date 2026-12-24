@@ -11,9 +11,15 @@
  */
 
 import type { VisionInput, AllowedModel } from "./byok-client";
-import type { RouterConfig, RoutedAiResponse } from "./model-router";
-import { routeAiRequest } from "./model-router";
+import type {
+  RoutedAiRequest,
+  RoutedAiResponse,
+} from "./model-router";
 import { toCsv } from "@/lib/csv/csv-cell";
+import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
+import { estimateImageTokens } from "./workspace-byok-dispatch";
+
+const MANIFEST_MAX_TOKENS = 8192;
 
 // ━━━ Types ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -200,19 +206,22 @@ RULES:
  *
  * @param inspectionId - The inspection this manifest belongs to
  * @param photos - Base64-encoded field photos
- * @param config - Router config with BYOK model + API key
  * @param context - Optional context (job type, rooms, known damage)
+ * @param dispatch - How the request is sent. Required, so every call goes
+ *   through the workspace dispatcher (daily budget enforced, usage logged).
  * @returns Complete ContentsManifest with all identified items
  */
 export async function generateContentsManifest(
   inspectionId: string,
   photos: VisionInput[],
-  config: RouterConfig,
-  context?: {
-    jobType?: string;
-    rooms?: string[];
-    knownDamageType?: string;
-  },
+  context:
+    | {
+        jobType?: string;
+        rooms?: string[];
+        knownDamageType?: string;
+      }
+    | undefined,
+  dispatch: (req: RoutedAiRequest) => Promise<RoutedAiResponse>,
 ): Promise<ContentsManifest> {
   if (!photos.length) {
     throw new Error("At least one photo is required for contents manifest");
@@ -238,17 +247,16 @@ export async function generateContentsManifest(
   userPrompt +=
     "\nIdentify every visible item of personal property and assess its condition.";
 
-  const response: RoutedAiResponse = await routeAiRequest(
+  const response: RoutedAiResponse = await dispatch(
     {
       taskType: "contents_manifest",
       systemPrompt: CONTENTS_MANIFEST_SYSTEM_PROMPT,
       userPrompt,
       visionInputs: photos,
       temperature: 0.2,
-      maxTokens: 8192,
+      maxTokens: MANIFEST_MAX_TOKENS,
       timeoutMs: 120000, // 2 min — large photo sets need time
     },
-    config,
   );
 
   // Parse the AI response
@@ -635,26 +643,12 @@ export function estimateManifestCost(
   photoCount: number,
   model: AllowedModel,
 ): { estimatedCostUsd: number; estimatedDurationSec: number } {
-  // Token estimates: ~1500 tokens per photo input, ~200 tokens per output item
-  // Assume ~5 items identified per photo
-  const inputTokens = photoCount * 1500 + 800; // photos + system prompt
-  const outputTokens = photoCount * 5 * 200 + 500; // items + summary
+  const inputTokens = estimateImageTokens(model, photoCount) + 800; // photos + system prompt
+  // Allow five items per photo at 200 tokens each, plus a summary.
+  const outputTokens = Math.min(MANIFEST_MAX_TOKENS, photoCount * 5 * 200 + 500);
 
-  // Pricing per million tokens (approximate)
-  const rates: Record<string, { input: number; output: number }> = {
-    "claude-opus-4-6": { input: 15.0, output: 75.0 },
-    "claude-sonnet-4-6": { input: 3.0, output: 15.0 },
-    "gemini-3.1-pro": { input: 1.25, output: 5.0 },
-    "gemini-3.1-flash": { input: 0.15, output: 0.6 },
-    "gpt-5.4": { input: 5.0, output: 15.0 },
-    "gpt-5.4-mini": { input: 0.5, output: 1.5 },
-  };
-
-  const rate = rates[model] ?? rates["claude-sonnet-4-6"];
-
-  const costUsd =
-    (inputTokens * rate.input) / 1_000_000 +
-    (outputTokens * rate.output) / 1_000_000;
+  // The same rates usage logs and budget checks use (one table).
+  const costUsd = estimateModelCostUsd(model, inputTokens, outputTokens);
 
   // Duration estimate: ~2-4 sec per photo
   const durationSec = Math.max(5, photoCount * 3);

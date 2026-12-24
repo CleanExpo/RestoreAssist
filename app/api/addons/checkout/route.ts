@@ -13,7 +13,11 @@ import { getAppUrl } from "@/lib/app-url";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { getRecurringAddon } from "@/lib/billing/addon-registry";
 import { TECHNICIAN_SEATS_MAX_PER_CHECKOUT } from "@/lib/billing/technician-seats-addon";
-import { isComplimentaryEntitlement } from "@/lib/billing/founding-trial-grant";
+import {
+  foundingTrialAddonBlock,
+  foundingTrialGrantInProgress,
+} from "@/lib/billing/founding-trial-grant";
+import { checkoutOutsideGrant } from "@/lib/billing/founding-trial-checkout-guard";
 import { CHECKOUT_CANCEL_PATH } from "@/lib/billing/checkout-presentation";
 import {
   parseAddonCheckoutReturn,
@@ -35,6 +39,30 @@ import { syncRecurringAddonsFromStripe } from "@/lib/billing/fulfill-recurring-a
 import { ensureWorkspaceForUser } from "@/lib/workspace/provision";
 import { reportError } from "@/lib/observability";
 import { track } from "@/lib/analytics/track";
+
+const FOUNDING_TRIAL_BLOCK_MESSAGE = {
+  held_free:
+    "This add-on is included free in your Founding Trial, so there is nothing to buy.",
+  grant_in_progress:
+    "Your Founding Trial is being set up, and add-ons are included free. Check again in a few minutes. Nothing was charged.",
+} as const;
+
+function foundingTrialBlocked(
+  request: NextRequest,
+  block: keyof typeof FOUNDING_TRIAL_BLOCK_MESSAGE,
+) {
+  const response = apiError(request, {
+    code: "CONFLICT",
+    message: FOUNDING_TRIAL_BLOCK_MESSAGE[block],
+    status: 409,
+  });
+  // A grant in progress ends within minutes, so a retry with the same key must
+  // be checked again rather than answered from the saved reply.
+  if (block === "grant_in_progress") {
+    response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  }
+  return response;
+}
 
 export async function POST(request: NextRequest) {
   // RA-1842 Path B — fail-closed for iOS Capacitor.
@@ -65,7 +93,8 @@ export async function POST(request: NextRequest) {
 
   // RA-1266: idempotency prevents duplicate addon purchases + stranded
   // Stripe sessions on client retry.
-  return withIdempotency(request, userId, async (rawBody) => {
+  const reportPack = await isReportPackRequest(request);
+  const checkout = (made: (sessionId: string) => void) => withIdempotency(request, userId, async (rawBody) => {
     try {
       // RA-6967/6968: build success/cancel URLs from a trusted base, never
       // from the attacker-influencable Origin/Host request headers (which
@@ -80,7 +109,15 @@ export async function POST(request: NextRequest) {
         addingTechnician?: unknown;
       } = {};
       try {
-        parsedBody = rawBody ? JSON.parse(rawBody) : {};
+        const raw: unknown = rawBody ? JSON.parse(rawBody) : {};
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: "Request body must be a JSON object",
+            status: 400,
+          });
+        }
+        parsedBody = raw as typeof parsedBody;
       } catch {
         return apiError(request, {
           code: "VALIDATION",
@@ -99,7 +136,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      if (!addonKey) {
+      if (!addonKey || typeof addonKey !== "string") {
         return apiError(request, {
           code: "VALIDATION",
           message: "Add-on key is required",
@@ -116,7 +153,7 @@ export async function POST(request: NextRequest) {
         expectedSeats !== undefined &&
         !(
           typeof expectedSeats === "number" &&
-          Number.isInteger(expectedSeats) &&
+          Number.isSafeInteger(expectedSeats) &&
           expectedSeats >= 0
         )
       ) {
@@ -135,9 +172,10 @@ export async function POST(request: NextRequest) {
       const recurringAddon = getRecurringAddon(addonKey);
 
       // Validate the one-time add-on key (recurring add-ons are priced below).
-      const addon = recurringAddon
-        ? undefined
-        : PRICING_CONFIG.addons[addonKey as keyof typeof PRICING_CONFIG.addons];
+      const addon =
+        recurringAddon || !Object.hasOwn(PRICING_CONFIG.addons, addonKey)
+          ? undefined
+          : PRICING_CONFIG.addons[addonKey as keyof typeof PRICING_CONFIG.addons];
       if (!recurringAddon && !addon) {
         return apiError(request, {
           code: "VALIDATION",
@@ -224,10 +262,9 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      let customerId = user.stripeCustomerId;
-
-      // If no Stripe customer ID exists, create one
-      if (!customerId) {
+      // The buyer's Stripe customer, created only once nothing is left to refuse.
+      const ensureCustomer = async (): Promise<string | NextResponse> => {
+        if (user.stripeCustomerId) return user.stripeCustomerId;
         try {
           const stripeCustomer = await stripe.customers.create({
             email: session.user.email!,
@@ -236,18 +273,17 @@ export async function POST(request: NextRequest) {
               userId: userId,
             },
           });
-          customerId = stripeCustomer.id;
-
           await prisma.user.update({
             where: { id: userId },
-            data: { stripeCustomerId: customerId },
+            data: { stripeCustomerId: stripeCustomer.id },
           });
+          return stripeCustomer.id;
         } catch (stripeError) {
           return fromException(request, stripeError, {
             stage: "stripe-customer-create",
           });
         }
-      }
+      };
 
       // RA-6920 B0 — recurring subscription checkout, built entirely from the
       // registry descriptor (no per-SKU branch). Priced inline (subscription
@@ -277,22 +313,14 @@ export async function POST(request: NextRequest) {
         // RA-7721 — a Founding Trial business already has this add-on free.
         // Selling it would bill for something included, and the resulting
         // subscription is kept off the complimentary row anyway.
-        const heldFree = await prisma.featureEntitlement.findUnique({
-          where: {
-            workspaceId_sku: {
-              workspaceId: workspace.id,
-              sku: recurringAddon.sku,
-            },
-          },
-          select: { stripePriceId: true },
-        });
-        if (isComplimentaryEntitlement(heldFree)) {
-          return apiError(request, {
-            code: "CONFLICT",
-            message:
-              "This add-on is included free in your Founding Trial, so there is nothing to buy.",
-            status: 409,
-          });
+        // While a grant is being checked, nothing is sold either.
+        const block = await foundingTrialAddonBlock(
+          prisma,
+          workspace.id,
+          recurringAddon.sku,
+        );
+        if (block) {
+          return foundingTrialBlocked(request, block);
         }
 
         // RA-6920 B6 — quantity-based (per-seat) add-ons accept a buyer-supplied
@@ -300,7 +328,8 @@ export async function POST(request: NextRequest) {
         // count at this system boundary before it reaches Stripe.
         let quantity = 1;
         if (recurringAddon.perSeat) {
-          const requested = parsedBody.quantity ?? 1;
+          const requested =
+            parsedBody.quantity === undefined ? 1 : parsedBody.quantity;
           if (
             !Number.isInteger(requested) ||
             requested < 1 ||
@@ -314,6 +343,9 @@ export async function POST(request: NextRequest) {
           }
           quantity = requested;
         }
+
+        const customerId = await ensureCustomer();
+        if (typeof customerId !== "string") return customerId;
 
         // J-09: one seat subscription per business. The entitlement row holds
         // a single subscription id and seat count, so a second checkout would
@@ -373,6 +405,11 @@ export async function POST(request: NextRequest) {
                     message: `Your business already has ${current} field technician seat${current === 1 ? "" : "s"}. Nothing was charged. Check the count, then add another seat if you still need one.`,
                     status: 409,
                   });
+                }
+                // This charges the card straight away, so there is no link to
+                // withhold afterwards. Ask again just before it.
+                if (await foundingTrialGrantInProgress(prisma, userId, [workspace.id])) {
+                  return foundingTrialBlocked(request, "grant_in_progress");
                 }
                 const seats = current + quantity;
                 const requestKey = getIdempotencyKey(request);
@@ -510,38 +547,20 @@ export async function POST(request: NextRequest) {
             tax_id_collection: { enabled: true },
             customer_update: { name: "auto", address: "auto" },
           });
+          made(checkoutSession.id);
 
-          // RA-7721 — a Founding Trial grant may have committed while this
-          // request was between the check above and here. Check again now the
-          // session exists: if the add-on has become free, the link is never
-          // handed out, so nobody can pay it. A session created before the
-          // grant committed is found by the grant's own second check instead.
-          const nowFree = await prisma.featureEntitlement.findUnique({
-            where: {
-              workspaceId_sku: {
-                workspaceId: workspace.id,
-                sku: recurringAddon.sku,
-              },
-            },
-            select: { stripePriceId: true },
-          });
-          if (isComplimentaryEntitlement(nowFree)) {
-            // Tidy-up only: the withheld link is what keeps it unpaid.
-            await stripe.checkout.sessions
-              .expire(checkoutSession.id)
-              .catch((err: unknown) =>
-                console.error(
-                  "[addons/checkout] could not expire withheld session",
-                  checkoutSession.id,
-                  err,
-                ),
-              );
-            return apiError(request, {
-              code: "CONFLICT",
-              message:
-                "This add-on is included free in your Founding Trial, so there is nothing to buy.",
-              status: 409,
-            });
+          // RA-7721 — a Founding Trial grant may have started or landed while
+          // this request was between the check above and here. Check again now
+          // the session exists: if so, the link is never handed out, so nobody
+          // can pay it. A session created before the grant took its hold is
+          // found by the grant's own second Stripe check instead.
+          const blockNow = await foundingTrialAddonBlock(
+            prisma,
+            workspace.id,
+            recurringAddon.sku,
+          );
+          if (blockNow) {
+            return foundingTrialBlocked(request, blockNow);
           }
 
           if (recurringAddon.perSeat) {
@@ -566,7 +585,8 @@ export async function POST(request: NextRequest) {
                 ? other
                 : newest,
             );
-            for (const other of [checkoutSession, ...rivals]) {
+            // This request's own session, if it lost, is closed by the guard.
+            for (const other of rivals) {
               if (other.id !== payable.id) {
                 await stripe.checkout.sessions.expire(other.id);
               }
@@ -606,6 +626,9 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
+
+      const customerId = await ensureCustomer();
+      if (typeof customerId !== "string") return customerId;
 
       // Create one-time payment checkout session for add-on
       try {
@@ -677,4 +700,37 @@ export async function POST(request: NextRequest) {
       return fromException(request, err, { stage: "checkout" });
     }
   });
+
+  // While a Founding Trial grant is being checked, no add-on is sold. Report
+  // packs are: a grant never gives those, so there is nothing to clash with.
+  if (reportPack) return checkout(() => {});
+
+  // An add-on is bought for one business, which a member may not own.
+  let workspaceId: string | null;
+  try {
+    workspaceId = (await getWorkspaceForUser(userId))?.id ?? null;
+  } catch (err) {
+    return fromException(request, err, { stage: "checkout" });
+  }
+  return checkoutOutsideGrant(
+    request,
+    { userId, workspaceId },
+    "checkout",
+    () => foundingTrialBlocked(request, "grant_in_progress"),
+    checkout,
+  );
+}
+
+/** Reads a copy of the body: the checkout itself still reads the original. */
+async function isReportPackRequest(request: NextRequest): Promise<boolean> {
+  const body: unknown = await request
+    .clone()
+    .json()
+    .catch(() => null);
+  const addonKey = (body as { addonKey?: unknown } | null)?.addonKey;
+  return (
+    typeof addonKey === "string" &&
+    !getRecurringAddon(addonKey) &&
+    Object.hasOwn(PRICING_CONFIG.addons, addonKey)
+  );
 }

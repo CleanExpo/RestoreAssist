@@ -6,6 +6,7 @@ import Stripe from "stripe";
 import { Prisma, SubscriptionStatus } from "@prisma/client";
 import { sendSubscriptionActivatedEmail } from "@/lib/email";
 import { warnIfZeroRows } from "@/lib/prisma-assert";
+import { raiseUnrecordedPayment } from "@/lib/invoices/payment-alerts";
 import { reconcileInvoicePaymentIntent } from "@/lib/invoices/reconcile-stripe-payment-intent";
 import { isInvoiceOnlinePaymentEnabled } from "@/lib/invoices/online-payment";
 import {
@@ -421,7 +422,7 @@ export async function POST(request: NextRequest) {
         // paid on the firm's own connected account and reconciled by the
         // Connect webhook. An invoice PaymentIntent arriving HERE is money in
         // RestoreAssist's own account: never mark the invoice paid from it.
-        // Recorded SKIPPED and logged for a person to resolve; 200 so Stripe
+        // Recorded SKIPPED, logged and raised with the business; 200 so Stripe
         // does not retry a payment that retrying cannot fix.
         if (
           isInvoiceOnlinePaymentEnabled() &&
@@ -436,6 +437,7 @@ export async function POST(request: NextRequest) {
               invoiceId: paymentIntent.metadata?.invoiceId ?? null,
             },
           );
+          await raiseUnrecordedPayment(paymentIntent, undefined);
           await prisma.stripeWebhookEvent.updateMany({
             where: { stripeEventId: event.id },
             data: {

@@ -6,6 +6,10 @@ Job system for Australian and New Zealand restoration contractors: one job
 carries site capture, evidence, sketch, report, scope and invoice. Next.js App
 Router, Prisma, 221 models, ~3,200 TypeScript files.
 
+## Act on the request
+
+When Phill asks for something, deliver the whole thing, not the smallest version of it: research how the best teams do it, then design it, build the back end, wire it up and test it end to end. Go past the literal ask. Add what he hasn't thought of, and show him what is possible that he didn't know about. Never ask whether to do the next step of something he has already asked for. Stop and ask only before you spend money, change production or live data, use or create a secret, delete something, or merge. If a detail is missing, pick the sensible default, say which one in one line, and keep going.
+
 ## Read before you write
 
 Claude Code auto-loads this file, `AGENTS.md` and `.claude/rules/*.md` — nothing
@@ -52,30 +56,23 @@ owner; do not re-derive the value.
   on push to `main` (about 16 minutes); `/api/health` reports the live
   `deploymentSha`. `deploy-production.yml` is not the release path.
 
+## Release sign-off
+
+Before signing off a release, run /full-journey-audit from the skills library; standard LIVE AND PROVEN.
+
 ## Australian and New Zealand English
 
 Product copy, comments and documentation use AU/NZ spelling — `organisation`,
 `colour`, `authorised`. `npm run check:au-english` enforces it. Identifiers and
 API fields keep whatever spelling the code already uses.
 
-## Vendor routing — Codex is the only second-vendor engine (founder order 2026-11-21)
+## Review lane
 
-Phill McGurk, 21 Nov 2026: Cursor is removed from this estate altogether. This order replaces the
-expired 2026-09-12 Cursor routing order and overrides any document, skill, card or default that
-says otherwise.
-
-1. **Codex is the first and only adversarial / second-vendor slot.** Every cross-vendor review,
-   audit or release-gate pass runs on Codex.
-2. **Never invoke Cursor in any form**: no `agent`, `cursor-agent` or `cursor` CLI, no
-   `CURSOR_API_KEY`, no `--lane cursor`, and no Cursor GitHub App (Bugbot, Approval Agent,
-   Security Agent). Cursor is not a fallback either.
-3. Any tool whose default lane chain still lists Cursor (for example
-   `~/.claude/skills/pr-release-gate/scripts/independent_review.py`) must be called with
-   `--lane codex` explicitly.
-4. If Codex is unavailable (auth, quota or outage): wrap the call in a timeout, retry once after
-   measured recovery, then file a NAMED BLOCKER on the scoreboard. Never substitute another vendor,
-   and never skip the audit stage.
-5. Every cross-vendor pass records that Codex ran it.
+Use whichever independent reviewer the release gate (`pr-release-gate`) currently accepts. This
+file does not name a vendor: lane choices change week to week, and a dated vendor rule here once
+blocked every push (it banned the only working reviewer). If the founder gives a newer lane
+instruction in the session, that instruction wins. If no lane works, record the exact error as a
+named blocker and keep doing the build and test work that needs no review.
 
 ## Premium Visual & Motion Standard (HARD RULE — Phill McGurk, 2 Nov 2026)
 

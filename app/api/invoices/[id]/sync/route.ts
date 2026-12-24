@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import type { Integration } from "@prisma/client";
 import { isDraft } from "@/lib/invoice-status";
@@ -84,7 +85,7 @@ export async function POST(
       const invoice = await prisma.invoice.findUnique({
         where: {
           id,
-          userId: userId,
+          ...(await ownRecords(userId)),
         },
         include: {
           lineItems: {
@@ -166,7 +167,7 @@ export async function POST(
 
       // Update invoice sync status to PENDING
       await prisma.invoice.update({
-        where: { id, userId },
+        where: { id, ...(await ownRecords(userId)) },
         data: {
           externalSyncStatus: "PENDING",
           externalSyncProvider: provider.toUpperCase(),
@@ -228,7 +229,7 @@ export async function POST(
 
         // Update invoice with external reference and success status
         await prisma.invoice.update({
-          where: { id, userId },
+          where: { id, ...(await ownRecords(userId)) },
           data: {
             externalInvoiceId,
             externalSyncStatus: "SYNCED",
@@ -285,7 +286,7 @@ export async function POST(
 
         // Update invoice with error status
         await prisma.invoice.update({
-          where: { id, userId },
+          where: { id, ...(await ownRecords(userId)) },
           data: {
             externalSyncStatus: "FAILED",
             externalSyncError: INVOICE_SYNC_FAILURE_MESSAGE,
@@ -371,7 +372,7 @@ export async function GET(
     const invoice = await prisma.invoice.findUnique({
       where: {
         id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
       select: {
         externalInvoiceId: true,

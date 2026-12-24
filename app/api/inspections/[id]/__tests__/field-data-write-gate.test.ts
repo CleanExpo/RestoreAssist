@@ -880,8 +880,8 @@ describe("D-028 guard analyser: positive and negative controls", () => {
       original
         .slice(i)
         .replace(
-          "where: { id, userId: session.user.id },",
-          "where: { id, userId: session.user.id, gate: await assertInspectionAssignedWrite(session, id) },",
+          "where: { id, ...(await ownRecords(session.user.id)) },",
+          "where: { id, ...(await ownRecords(session.user.id)), gate: await assertInspectionAssignedWrite(session, id) },",
         );
     expect(planted).not.toEqual(original);
     expect(handlerAdmitsAssignee(planted, "DELETE")).toEqual(["assertInspectionAssignedWrite"]);

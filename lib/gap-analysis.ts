@@ -13,6 +13,7 @@ import {
   extractCacheMetrics,
   logCacheMetrics,
 } from "./anthropic/features/prompt-cache";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 export interface GapAnalysisResult {
   fileName: string;
@@ -318,8 +319,8 @@ Return JSON with this exact structure:
       throw new Error("Claude returned empty response");
     }
 
-    const content = response.content[0];
-    if (content.type !== "text") {
+    const content = firstTextBlock(response);
+    if (content?.type !== "text") {
       throw new Error("Unexpected response format from Claude");
     }
 

@@ -205,6 +205,7 @@ import {
   writeEditorMode,
   type SketchEditorMode,
 } from "@/lib/sketch/editor-mode";
+import { roomListFromSeeds } from "@/lib/sketch/room-list-parser";
 import {
   derivePlanLifecyclePhase,
   shouldDefaultToQuickEdit,
@@ -314,6 +315,11 @@ export interface SketchEditorV2Props {
    * quarantined work. Only used with captureToken + mode guided.
    */
   captureInitialFloors?: import("@/lib/sketch/capture-floor-hydration").CaptureHydrationFloor[];
+  /**
+   * Rooms already recorded on the job (affected areas). Pre-fills "Build from
+   * a room list" so a technician never types a room twice.
+   */
+  roomSeeds?: import("@/lib/sketch/room-list-parser").RoomSeed[];
 }
 
 // ─── Helpers ───────────────────────────────────────────────
@@ -365,6 +371,7 @@ export function SketchEditorV2({
   mapMoistureForRoom = false,
   embedMode = "fullscreen",
   captureInitialFloors,
+  roomSeeds,
 }: SketchEditorV2Props) {
   const hubEmbed = embedMode === "hub";
   const guided = mode === "guided";
@@ -3279,6 +3286,45 @@ export function SketchEditorV2({
     }
   }, []);
 
+  // ── Auto floor plan: place a laid-out room list on the active floor ─
+  const roomListSeed = useMemo(() => {
+    if (!roomSeeds?.length) return { text: "", count: 0 };
+    const text = roomListFromSeeds(roomSeeds);
+    return { text, count: text ? text.split("\n").length : 0 };
+  }, [roomSeeds]);
+
+  const handleBuildFromRoomList = useCallback(
+    async (layout: import("@/lib/sketch/auto-layout").AutoLayoutResult) => {
+      const handle = activeFloor?.canvasRef.current;
+      if (!handle?.placeAutoPlan) {
+        toast.error("The canvas is still loading. Try again in a moment.");
+        return;
+      }
+      const { autoPlanSpec } = await import("@/lib/sketch/auto-plan-canvas");
+      const placed = handle.placeAutoPlan(autoPlanSpec(layout));
+      if (placed.rooms === 0) {
+        toast.error("No rooms could be placed. Check the sizes and try again.");
+        return;
+      }
+      if (placed.viewport) setOverlayVpt(placed.viewport);
+      handle.saveState();
+      scheduleSave();
+      setStartOverlayDismissed(true);
+      setCreateCoachDismissed(true);
+      editorModeUserSetRef.current = true;
+      setEditorMode("advanced");
+      writeEditorMode("advanced");
+      setToolMode("select");
+      const assumed = layout.heightsAssumed;
+      toast.success(
+        `${placed.rooms} room${placed.rooms === 1 ? "" : "s"} and ${placed.openings} door${placed.openings === 1 ? "" : "s"} or openings placed. Drag rooms to match the house.` +
+          (assumed > 0 ? ` ${assumed} ceiling height${assumed === 1 ? " uses" : "s use"} the default.` : ""),
+        { duration: 6000 },
+      );
+    },
+    [activeFloor, scheduleSave],
+  );
+
   // ── RA-7091: Scan room (LiDAR) via native RoomPlan ───────
   const handleScanRoom = useCallback(async () => {
     if (!inspectionId) {
@@ -4099,6 +4145,11 @@ export function SketchEditorV2({
             }}
             inspectionId={inspectionId}
             floorNumber={activeFloor?.floor.floorNumber ?? 0}
+            onBuildFromRoomList={
+              guided ? undefined : (layout) => handleBuildFromRoomList(layout)
+            }
+            roomListSeed={roomListSeed.text}
+            roomListSeedCount={roomListSeed.count}
             onImportUnderlay={() => {
               setStartOverlayDismissed(true);
               underlayPanelRef.current?.scrollIntoView({

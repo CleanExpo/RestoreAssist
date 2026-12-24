@@ -46,7 +46,7 @@ export async function POST(request: NextRequest) {
     const auth = await verifyAdminFromDb(session);
     if (auth.response) return auth.response;
     // Every firm owner is an ADMIN; voice spend is RestoreAssist staff only.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
     const userId = auth.user!.id;
 

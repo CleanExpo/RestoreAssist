@@ -28,6 +28,7 @@
 import { callAnthropic } from "./anthropic-gateway";
 import type { AnthropicReason } from "./anthropic-gateway";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 export const CLIENT_SUMMARY_MODEL = "claude-haiku-4-5-20251001";
 
@@ -183,7 +184,7 @@ async function callHaiku(
     return gatewayResult;
   }
 
-  const first = gatewayResult.data.content[0];
+  const first = firstTextBlock(gatewayResult.data);
   if (!first || first.type !== "text") {
     // Treat empty-content as an API error — the gateway succeeded but the
     // payload is unusable.

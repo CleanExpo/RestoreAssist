@@ -5,12 +5,15 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertFinancialWriter } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   getGstTreatmentForCurrency,
   resolveLineGstRatePercent,
 } from "@/lib/gst-rules";
 import { lineAmountsCents } from "@/lib/invoices/calc";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { invoiceSequenceScope } from "@/lib/invoices/invoice-number";
+import { createWithFreeCreditNoteNumber } from "@/lib/invoices/credit-note-number";
 
 export async function GET(request: NextRequest) {
   try {
@@ -33,7 +36,7 @@ export async function GET(request: NextRequest) {
     }
 
     const creditNotes = await prisma.creditNote.findMany({
-      where: { userId: session.user.id },
+      where: await ownRecords(session.user.id),
       include: {
         invoice: {
           select: { invoiceNumber: true, customerName: true },
@@ -128,7 +131,7 @@ export async function POST(request: NextRequest) {
 
       // Verify the invoice belongs to this user
       const invoice = await prisma.invoice.findFirst({
-        where: { id: invoiceId, userId },
+        where: { id: invoiceId, ...(await ownRecords(userId)) },
         select: { id: true, currency: true },
       });
 
@@ -141,12 +144,10 @@ export async function POST(request: NextRequest) {
       }
       const gstTreatment = getGstTreatmentForCurrency(invoice.currency);
 
-      // Generate credit note number
-      const count = await prisma.creditNote.count({
-        where: { userId },
-      });
+      // One credit-note sequence per business; never a number another
+      // business holds (the number is unique across the whole database).
       const year = new Date().getFullYear();
-      const creditNoteNumber = `CN-${year}-${String(count + 1).padStart(4, "0")}`;
+      const sequenceScope = await invoiceSequenceScope(userId);
 
       // Calculate totals from line items
       const items: Array<{
@@ -185,51 +186,57 @@ export async function POST(request: NextRequest) {
       const gstAmount = lines.reduce((sum, l) => sum + l.gstAmount, 0);
       const totalIncGST = subtotalExGST + gstAmount;
 
-      const creditNote = await prisma.creditNote.create({
-        data: {
-          creditNoteNumber,
-          invoiceId,
-          userId,
-          reason,
-          reasonNotes: reasonNotes || null,
-          creditDate: creditDate ? new Date(creditDate) : new Date(),
-          subtotalExGST,
-          gstAmount,
-          totalIncGST,
-          refundMethod: refundMethod || null,
-          refundReference: refundReference || null,
-          status: "DRAFT",
-          lineItems: {
-            create: lines.map((l, idx) => ({
-              description: l.item.description,
-              quantity: l.item.quantity,
-              unitPrice: l.unitPrice,
-              gstRate: l.gstRate,
-              subtotal: l.subtotal,
-              gstAmount: l.gstAmount,
-              total: l.total,
-              sortOrder: idx,
-            })),
-          },
-        },
-        include: {
-          lineItems: {
-            select: {
-              id: true,
-              description: true,
-              quantity: true,
-              unitPrice: true,
-              subtotal: true,
-              gstRate: true,
-              gstAmount: true,
-              total: true,
-              sortOrder: true,
-              creditNoteId: true,
-              createdAt: true,
+      const creditNote = await createWithFreeCreditNoteNumber(
+        prisma,
+        sequenceScope,
+        year,
+        (creditNoteNumber) =>
+          prisma.creditNote.create({
+            data: {
+              creditNoteNumber,
+              invoiceId,
+              userId,
+              reason,
+              reasonNotes: reasonNotes || null,
+              creditDate: creditDate ? new Date(creditDate) : new Date(),
+              subtotalExGST,
+              gstAmount,
+              totalIncGST,
+              refundMethod: refundMethod || null,
+              refundReference: refundReference || null,
+              status: "DRAFT",
+              lineItems: {
+                create: lines.map((l, idx) => ({
+                  description: l.item.description,
+                  quantity: l.item.quantity,
+                  unitPrice: l.unitPrice,
+                  gstRate: l.gstRate,
+                  subtotal: l.subtotal,
+                  gstAmount: l.gstAmount,
+                  total: l.total,
+                  sortOrder: idx,
+                })),
+              },
             },
-          },
-        },
-      });
+            include: {
+              lineItems: {
+                select: {
+                  id: true,
+                  description: true,
+                  quantity: true,
+                  unitPrice: true,
+                  subtotal: true,
+                  gstRate: true,
+                  gstAmount: true,
+                  total: true,
+                  sortOrder: true,
+                  creditNoteId: true,
+                  createdAt: true,
+                },
+              },
+            },
+          }),
+      );
 
       return NextResponse.json({ creditNote }, { status: 201 });
     } catch (error) {

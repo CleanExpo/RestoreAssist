@@ -90,8 +90,12 @@ const MAX_REMOVED_MEMBERS = 50;
  * sufficient authority. Operators must be explicitly allowlisted by stable
  * User.id in server configuration. Missing or empty configuration deliberately
  * fails closed."
+ *
+ * Both forms return a promise, so the rule can come to depend on the database.
+ * Always `await` them: a promise is truthy and would let everyone in
+ * (support-gate-awaited.guard.test.ts).
  */
-export function isPlatformSupportOperator(userId: string): boolean {
+export async function isPlatformSupportOperator(userId: string): Promise<boolean> {
   const allowlist = platformSupportAllowlist();
   if (allowlist.includes(userId)) return true;
   // Local dev only: empty allowlist + explicit opt-in lets Margot/Mission Control
@@ -123,7 +127,9 @@ function platformSupportAllowlist(): string[] {
  * business owner on a reachable development deployment: the staff page gate
  * (`requirePlatformSupportPage`) and the dashboard nav flag.
  */
-export function isAllowlistedPlatformSupportOperator(userId: string): boolean {
+export async function isAllowlistedPlatformSupportOperator(
+  userId: string,
+): Promise<boolean> {
   return platformSupportAllowlist().includes(userId);
 }
 
@@ -179,7 +185,7 @@ async function resolveTenantScope(
 
   // Cross-tenant support is an ADMIN-only allowlist, for reads and writes
   // alike. The allowlist widens an admin's scope; it is not a role of its own.
-  if (user.role === "ADMIN" && isPlatformSupportOperator(sessionUserId)) {
+  if (user.role === "ADMIN" && (await isPlatformSupportOperator(sessionUserId))) {
     if (!singleTenant) return { kind: "platform" };
     // Falls through as the ADMIN of their own organisation. With none, the
     // check below leaves them `self`, never every tenant.
@@ -229,7 +235,8 @@ async function resolveTenantScope(
   };
 }
 
-async function ownLeftWindow(
+/** The window a removed member spent in the business they left, if any. */
+export async function ownLeftWindow(
   userId: string,
   user: {
     email: string;
@@ -353,13 +360,13 @@ function ownershipClauses(
  */
 const REPORT_LINK_ROLES: readonly string[] = ["ADMIN", "MANAGER"];
 
-function canLinkColleagueReport(
+async function canLinkColleagueReport(
   userId: string,
   role: string,
   organizationId: string | null,
   reportOrganizationId: string | null | undefined,
-): boolean {
-  if (role === "ADMIN" && isPlatformSupportOperator(userId)) return true;
+): Promise<boolean> {
+  if (role === "ADMIN" && (await isPlatformSupportOperator(userId))) return true;
   if (!REPORT_LINK_ROLES.includes(role)) return false;
   // Compared against a non-null organisationId, so two org-less accounts
   // never match each other.
@@ -397,12 +404,12 @@ export async function assertReportLinkable(
   const reachable =
     report.userId === userId ||
     (actor !== null &&
-      canLinkColleagueReport(
+      (await canLinkColleagueReport(
         userId,
         String(actor.role),
         actor.organizationId,
         report.user?.organizationId,
-      ));
+      )));
   if (!reachable) return { ok: false, status: 404, reason: "Report not found" };
   return { ok: true, data: { id: report.id, userId: report.userId } };
 }
@@ -431,7 +438,7 @@ export async function reportLinkableInTx(
   if (actor.length !== 1 || !report) return false;
   if (report.userId === userId) return true;
   const { role, organizationId } = actor[0];
-  return canLinkColleagueReport(userId, role, organizationId, report.user?.organizationId);
+  return await canLinkColleagueReport(userId, role, organizationId, report.user?.organizationId);
 }
 
 export async function assertReportTenancy(
@@ -449,6 +456,7 @@ export async function assertReportTenancy(
     select: {
       id: true,
       userId: true,
+      createdAt: true,
       user: { select: { organizationId: true } },
     },
   });
@@ -456,13 +464,20 @@ export async function assertReportTenancy(
     return { ok: false, status: 404, reason: "Report not found" };
   }
 
+  const madeDuring = (w: MembershipWindow) =>
+    report.createdAt >= w.from && report.createdAt < w.until;
   const reachable =
     scope.kind === "platform" ||
-    report.userId === userId ||
+    // WP-04: a report made for a business the caller has since left is not theirs.
+    (report.userId === userId &&
+      !(scope.leftWindow && madeDuring(scope.leftWindow))) ||
     (scope.kind === "org" &&
       // Compared against a non-null organisationId from the scope, so two
       // org-less accounts never match each other.
-      report.user?.organizationId === scope.organizationId);
+      (report.user?.organizationId === scope.organizationId ||
+        scope.removedMembers.some(
+          (m) => m.userId === report.userId && madeDuring(m),
+        )));
 
   if (!reachable) {
     return { ok: false, status: 404, reason: "Report not found" };

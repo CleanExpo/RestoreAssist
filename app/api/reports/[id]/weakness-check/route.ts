@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
@@ -102,7 +103,7 @@ export async function POST(
 
     // Ownership-scoped fetch — only the fields the checks read.
     const report = await prisma.report.findFirst({
-      where: { id, userId },
+      where: { id, ...(await ownRecords(userId)) },
       select: {
         id: true,
         incidentDate: true,

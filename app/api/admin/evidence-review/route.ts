@@ -20,7 +20,7 @@ function forbidden() {
  * inspection. If a foreign row still reaches this handler (Prisma where
  * missed, search OR overwrite, take-window race), fail closed with 403 and
  * no row payload. Platform-support operators are the only cross-tenant
- * exception, and that allowlist fails closed when unset.
+ * exception, decided once by the caller; that allowlist fails closed when unset.
  */
 function isForeignTenantInspection(
   caller: { id: string; organizationId: string | null },
@@ -30,7 +30,6 @@ function isForeignTenantInspection(
     workspace: { members: Array<{ userId: string }> } | null;
   },
 ): boolean {
-  if (isPlatformSupportOperator(caller.id)) return false;
   // Same clauses as resolveInspectionReach / ownershipClauses — owner,
   // active workspace member, or same organisation. A workspace-reachable
   // job must not 403 the whole evidence-review list.
@@ -191,6 +190,7 @@ export async function GET(request: NextRequest) {
     });
 
     if (
+      !(await isPlatformSupportOperator(adminUser.id)) &&
       inspections.some((row) => isForeignTenantInspection(adminUser, row))
     ) {
       return forbidden();

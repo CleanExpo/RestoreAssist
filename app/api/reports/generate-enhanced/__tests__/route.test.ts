@@ -51,6 +51,8 @@ vi.mock("@/lib/services/ai/generate-enhanced-report", async () => {
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: (...args: unknown[]) => userFindUnique(...args) },
+    // No Founding Trial grant event: only the complimentary row decides here.
+    subscriptionEvent: { findFirst: async () => null },
     featureEntitlement: {
       findFirst: (...args: unknown[]) => featureEntitlementFindFirst(...args),
     },

@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // RA-8494: the caller here may see money; the money rule is proven in
 // technician-no-money.test.ts (see lib/auth/__mocks__/redact-money.ts).
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("@/lib/auth/redact-money");
 import { NextRequest } from "next/server";
 const mock = vi.hoisted(() => ({ session: vi.fn(), find: vi.fn(), text: [] as string[], rectangles: vi.fn() }));

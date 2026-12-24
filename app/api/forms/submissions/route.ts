@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export async function GET(request: NextRequest) {
@@ -21,7 +22,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const where: Prisma.FormSubmissionWhereInput = {
-      userId: session.user.id,
+      ...(await ownRecords(session.user.id)),
     };
     if (status) {
       where.status = status as Prisma.EnumFormSubmissionStatusFilter["equals"];

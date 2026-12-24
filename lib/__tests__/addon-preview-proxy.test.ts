@@ -61,7 +61,11 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
     "verifiedAbrEntity",
     "standingFounderOverride",
     "foundingTrialCurrentState",
+    "foundingTrialGrantInProgress",
+    "ownerHasFoundingTrial",
   ],
+  // Closes a Checkout session it withholds, for both checkout routes.
+  "lib/billing/founding-trial-checkout-guard.ts": [],
   "lib/billing/fulfill-recurring-addon.ts": [],
   "lib/billing/technician-seats.ts": [
     "seatWorkspaceFor",
@@ -69,6 +73,8 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
     "isTrialSeatLocked",
     "seatsNeededToBuy",
   ],
+  // Opens and closes the Checkout session for both invoice checkout routes.
+  "lib/invoices/checkout-session.ts": [],
   "lib/v1/reference-claim-exit-spine.ts": [],
 };
 
@@ -80,8 +86,18 @@ const PLAN_FIELD =
 const writesPlan = (src: string) => PLAN_TABLE_WRITE.test(src) && PLAN_FIELD.test(src);
 const STRIPE_CLIENT = /["']@\/lib\/stripe["']|["']stripe["']|\bgetStripe\b/;
 
-/** Lib files that call a writer, and are only reached from exempt routes. */
-const LIB_CALLERS: readonly string[] = ["lib/v1/reference-claim-fixture.ts"];
+/**
+ * Lib files that call a writer. A route that imports one counts as a billing
+ * writer too (LIB_CALLER_IMPORT). The accounting and Stripe processors close an
+ * invoice's stale Checkout session after recording a payment.
+ */
+const LIB_CALLERS: readonly string[] = [
+  "lib/integrations/webhook-processor.ts",
+  "lib/integrations/xero/webhook-processor.ts",
+  "lib/invoices/left-open-checkouts.ts",
+  "lib/invoices/reconcile-stripe-payment-intent.ts",
+  "lib/v1/reference-claim-fixture.ts",
+];
 
 /** Routes no signed-in browser reaches, or that do not exist in production. */
 const EXEMPT: readonly { path: RegExp; reason: string }[] = [
@@ -102,6 +118,10 @@ const READS: Record<string, string> = {
     "Can reset the monthly report counter. No checkout, customer or entitlement.",
   "/api/workspace/status":
     "Can give an owner without a workspace one. No checkout, customer or entitlement.",
+  "/api/integrations/metrics":
+    "Shares a file with the webhook queue, but only counts queued events. Writes nothing.",
+  "/api/webhooks/process":
+    "Its GET only counts queued events; the POST that processes them is refused. Writes nothing.",
 };
 
 const routePath = (file: string) =>
@@ -125,7 +145,9 @@ const writerNames = Object.entries(LIB_WRITER_FILES).flatMap(([file, readers]) =
     .filter((name) => !readers.includes(name)),
 );
 const WRITER_CALL = new RegExp(`\\b(?:${writerNames.join("|")})\\b`);
-const LIB_CALLER_IMPORT = /lib\/v1\/reference-claim-fixture["']/;
+const LIB_CALLER_IMPORT = new RegExp(
+  `(?:${LIB_CALLERS.map((f) => f.replace(/\.ts$/, "")).join("|")}|lib/jobs/webhook-queue)["']`,
+);
 
 const routes = sources("app/api")
   .filter((f) => /\/route\.tsx?$/.test(f))

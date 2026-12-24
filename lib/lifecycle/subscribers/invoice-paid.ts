@@ -10,10 +10,8 @@
  *      `Inspection?` as a reverse 1-1 relation through
  *      `Inspection.reportId @unique`).
  *   2. Write a `Notification` row for the inspection's owner (the
- *      tradie / technician on `Inspection.userId`). When the invoice sits
- *      under another account and that owner may not see money (RA-8066: the
- *      business billed a technician's job), the invoice's account is told
- *      instead.
+ *      tradie / technician on `Inspection.userId`), or someone else in the
+ *      invoice's business when that person must not be told (recipientOf).
  *   3. Append an `AuditLog` row with action `INVOICE_PAID_OBSERVED`.
  *
  * Deliberately does **NOT** advance `Inspection.status`. SP-A §5.3
@@ -35,12 +33,36 @@
  */
 
 import { canSeeMoney } from "@/lib/auth/redact-money";
+import { invoiceContactId, invoiceOwnerId, worksFor } from "@/lib/invoices/invoice-business";
+import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
 
 export type InvoicePaidResult =
   | { ok: true; notified: true }
-  | { ok: true; notified: false; reason: "already_observed" | "no_inspection_linked" }
+  | {
+      ok: true;
+      notified: false;
+      reason: "already_observed" | "no_inspection_linked" | "no_recipient";
+    }
   | { ok: false; reason: "invoice_not_found" | "internal_error" };
+
+/**
+ * Whoever runs the job, if they still work for the invoice's business and may
+ * hear about this money. RA-8066 / RA-8494: payment state never goes to a
+ * technician about an invoice that is the business's. Otherwise the invoice's
+ * own contact. Null when no business can be proven.
+ */
+async function recipientOf(
+  invoice: { id: string; userId: string; workspace: { ownerId: string } | null },
+  jobUserId: string,
+): Promise<string | null> {
+  const ownerId = await invoiceOwnerId(invoice);
+  if (!ownerId) return null;
+  const mayHear =
+    jobUserId === invoice.userId || (await canSeeMoney({ user: { id: jobUserId } }));
+  if (mayHear && (await worksFor(jobUserId, ownerId))) return jobUserId;
+  return invoiceContactId(invoice);
+}
 
 export async function onInvoicePaid(invoiceId: string): Promise<InvoicePaidResult> {
   try {
@@ -50,6 +72,7 @@ export async function onInvoicePaid(invoiceId: string): Promise<InvoicePaidResul
         id: true,
         userId: true,
         invoiceNumber: true,
+        workspace: { select: { ownerId: true } },
         report: {
           select: {
             inspection: {
@@ -89,13 +112,14 @@ export async function onInvoicePaid(invoiceId: string): Promise<InvoicePaidResul
       return { ok: true, notified: false, reason: "already_observed" };
     }
 
-    // RA-8066 / RA-8494: payment state never goes to a technician about an
-    // invoice that is the business's.
-    const recipient =
-      invoice.userId !== inspection.userId &&
-      !(await canSeeMoney({ user: { id: inspection.userId } }))
-        ? invoice.userId
-        : inspection.userId;
+    const recipient = await recipientOf(invoice, inspection.userId);
+    if (!recipient) {
+      reportError(new Error("No one in the business could be told an invoice was paid"), {
+        stage: "invoice-paid:no-recipient",
+        invoiceId,
+      });
+      return { ok: true, notified: false, reason: "no_recipient" };
+    }
 
     await prisma.notification.create({
       data: {

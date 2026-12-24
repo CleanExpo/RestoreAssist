@@ -14,6 +14,7 @@ import {
   resolveInvoiceReach,
   resolveReportFinancialReach,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { EXCLUDED_FROM_REVENUE } from "@/lib/invoice-status";
 import { scheduleZohoCustomerPush } from "@/lib/integrations/zoho/queue";
 import {
@@ -227,7 +228,7 @@ export async function PUT(
     const existingClient = await prisma.client.findFirst({
       where: {
         id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -246,7 +247,7 @@ export async function PUT(
       const emailConflict = await prisma.client.findFirst({
         where: {
           email: { equals: email, mode: "insensitive" },
-          userId: session.user.id,
+          ...(await ownRecords(session.user.id)),
           id: { not: id },
         },
       });
@@ -278,9 +279,10 @@ export async function PUT(
       ...(brandLogoUrl !== undefined ? { brandLogoUrl } : {}),
       ...(brandPrimaryColor !== undefined ? { brandPrimaryColor } : {}),
     };
+    const own = await ownRecords(session.user.id);
     const writeClient = (db: Pick<typeof prisma, "client">) =>
       db.client.update({
-        where: { id, userId: session.user.id },
+        where: { id, ...own },
         data: clientData,
         include: {
           _count: {
@@ -374,7 +376,7 @@ export async function DELETE(
     const existingClient = await prisma.client.findFirst({
       where: {
         id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -401,7 +403,7 @@ export async function DELETE(
     }
 
     await prisma.client.delete({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
     });
 
     return NextResponse.json({ success: true });

@@ -1,3 +1,4 @@
+import { invoiceContactId } from "@/lib/invoices/invoice-business";
 import { prisma } from "@/lib/prisma";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import { Integration, IntegrationProvider, Prisma } from "@prisma/client";
@@ -231,12 +232,18 @@ async function _processJob(
       try {
         const invoice = await prisma.invoice.findUnique({
           where: { id: job.invoiceId },
-          select: { userId: true, invoiceNumber: true },
+          select: {
+            id: true,
+            userId: true,
+            invoiceNumber: true,
+            workspace: { select: { ownerId: true } },
+          },
         });
-        if (invoice?.userId) {
+        const contactId = invoice && (await invoiceContactId(invoice));
+        if (invoice && contactId) {
           await prisma.notification.create({
             data: {
-              userId: invoice.userId,
+              userId: contactId,
               type: "ERROR",
               title: `${job.provider} sync failed`,
               message: `Invoice ${invoice.invoiceNumber ?? job.invoiceId} could not be synced to ${job.provider} after ${newRetryCount} attempts. Last error: ${message.slice(0, 200)}. Check the integration status and retry from Settings → Integrations.`,

@@ -181,6 +181,25 @@ describe("POST /api/inspections/[id]/moisture — vision-extracted reading", () 
     expect(JSON.parse(audit.changes)).toMatchObject({ moistureLevel: 18.5 });
   });
 
+  it("keeps the meter identity and unit the photo showed (Finishing Engine PHO-02/PHO-04)", async () => {
+    await POST(
+      postRequest(
+        ocrBody({ unit: "WME", deviceVendor: "Protimeter", deviceModel: "Surveymaster" }),
+      ),
+      { params },
+    );
+    expect(moistureCreate.mock.calls[0][0].data).toMatchObject({
+      unit: "WME",
+      deviceVendor: "Protimeter",
+      deviceModel: "Surveymaster",
+    });
+  });
+
+  it("drops a unit that is not on the allow-list", async () => {
+    await POST(postRequest(ocrBody({ unit: "furlongs" })), { params });
+    expect(moistureCreate.mock.calls[0][0].data.unit).toBeUndefined();
+  });
+
   it("falls back to manual for a source it does not recognise", async () => {
     await POST(postRequest(ocrBody({ source: "definitely-not-a-source" })), {
       params,

@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const h = vi.hoisted(() => ({
   urls: [] as (string | null)[],
@@ -86,7 +86,10 @@ beforeEach(() => {
   h.loading = false;
   h.replace.mockReset();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 it("loads unique search matches for the selected status until the last page", async () => {
   h.query = "status=DRAFT";
@@ -191,7 +194,12 @@ describe("the status pill lives in the URL (RA-8146)", () => {
     expect(h.urls.at(-1)).toBe("/api/inspections?status=CLOSED&limit=100");
   });
 
-  it("keeps the status filter and its pills when the search is cleared", async () => {
+  // RA-9192: the page hides "Load more" from the render that changes the request
+  // until its effects have run. act() runs them, so the test never looks between.
+  const settleSearch = () => act(() => vi.advanceTimersByTime(300));
+
+  it("keeps the status filter and its pills when the search is cleared", () => {
+    vi.useFakeTimers();
     // The newest page holds only drafts; the closed job is older.
     h.query = "status=CLOSED";
     h.rows = [row("JOB-DRAFT", "DRAFT")];
@@ -199,9 +207,10 @@ describe("the status pill lives in the URL (RA-8146)", () => {
     render(<InspectionsPage />);
     const box = screen.getByLabelText("Search inspections");
     fireEvent.change(box, { target: { value: "JOB" } });
-    await waitFor(() => expect(h.urls.at(-1)).toContain("search=JOB"));
+    settleSearch();
+    expect(h.urls.at(-1)).toContain("search=JOB");
     fireEvent.change(box, { target: { value: "" } });
-    await waitFor(() => expect(h.urls.at(-1)).not.toContain("search="));
+    settleSearch();
     expect(h.urls.at(-1)).toBe("/api/inspections?status=CLOSED&limit=100");
     expect(screen.getByRole("button", { name: "Closed" })).toBeInTheDocument();
     expect(screen.getByText("Load more")).toBeInTheDocument();

@@ -95,6 +95,11 @@ const EXCLUDE_ROOTS: readonly ClassifiedRoot[] = [
   },
   { path: "e2e", reason: "Playwright end-to-end tests." },
   {
+    path: "audit",
+    reason:
+      "Full journey audit records and owner-gated Playwright specs (RA_AUDIT_* are test-runner switches). The Next.js server does not import it.",
+  },
+  {
     path: "packages",
     reason:
       "Standalone pilot-tester harness (npm --prefix packages/pilot-tester test). The Next.js server does not import it.",
