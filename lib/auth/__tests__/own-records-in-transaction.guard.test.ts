@@ -35,6 +35,14 @@ function sourceFiles(dir: string): Source[] {
 const isInline = (n?: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
   !!n && (ts.isArrowFunction(n) || ts.isFunctionExpression(n));
 
+const isObject = (n?: ts.Node): n is ts.ObjectLiteralExpression => !!n && ts.isObjectLiteralExpression(n);
+
+/** `client ?? prisma` passes `client`. */
+const clientText = (n: ts.Node) =>
+  ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+    ? n.left.getText()
+    : n.getText();
+
 /**
  * Every call in a file, with imports under their original names. `runners` are
  * the functions that run a callback inside a transaction, and `handedOver` the
@@ -54,6 +62,9 @@ function callsIn(
   const list = (node: ts.Node) => {
     if (ts.isExportSpecifier(node)) exported.add((node.propertyName ?? node.name).text);
     if (ts.isClassDeclaration(node) && node.name) classes.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isObject(node.initializer)) {
+      classes.add(node.name.text);
+    }
     const isFunction =
       ts.isFunctionDeclaration(node) ||
       (ts.isVariableDeclaration(node) && isInline(node.initializer));
@@ -143,6 +154,15 @@ function callsIn(
       fn = node;
       className = node.parent.name?.text ?? "";
       fnName = `${className}.${node.name.getText()}`;
+    } else if (
+      // `const reports = { save() {}, load: () => {} }` is called like a class.
+      isObject(node.parent) &&
+      ts.isVariableDeclaration(node.parent.parent) &&
+      (ts.isMethodDeclaration(node) || (ts.isPropertyAssignment(node) && isInline(node.initializer)))
+    ) {
+      fn = ts.isMethodDeclaration(node) ? node : (node.initializer as ts.ArrowFunction);
+      className = node.parent.parent.name.getText();
+      fnName = `${className}.${node.name.getText()}`;
     }
     if (fn) {
       known.add(nameOf(fnName));
@@ -181,7 +201,7 @@ function callsIn(
       if (callee) {
         calls.push({
           callee,
-          args: node.arguments.map((a) => a.getText()),
+          args: node.arguments.map(clientText),
           line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1,
           client,
           within,
@@ -202,7 +222,7 @@ function callsIn(
   };
   visit(file, null, null);
   for (const call of calls) {
-    if (!call.client) call.args = call.args.map((arg) => standsFor.get(arg) ?? arg);
+    call.args = call.args.map((arg) => standsFor.get(arg) ?? arg);
   }
   return { calls, known };
 }
@@ -398,6 +418,32 @@ it("finds one behind a class method", () => {
       { name: "x.ts", text },
     ]),
   ).toEqual(["service.ts:8", "x.ts:4"]);
+});
+
+it("finds one behind an object's function", () => {
+  const text = `${IMPORT}
+    const jobs = {
+      read: () => ownRecords(id),
+      all() { return this.read(); },
+      within: (db: Tx) => ownRecords(id, db),
+    };
+    await prisma.$transaction(async (db) => {
+      await jobs.read();
+      await jobs.all();
+      await jobs.within(db);
+    });`;
+  expect(callsOutsideTheirTransaction([{ name: "x.ts", text }])).toEqual(["x.ts:9", "x.ts:10"]);
+});
+
+it("accepts the client with the shared one as a fallback", () => {
+  const text = `${IMPORT}
+    await prisma.$transaction(async (tx) => {
+      const db = tx ?? prisma;
+      await ownRecords(id, tx ?? prisma);
+      await ownRecords(id, db);
+      await ownRecords(id, other ?? tx);
+    });`;
+  expect(callsOutsideTheirTransaction([{ name: "x.ts", text }])).toEqual(["x.ts:7"]);
 });
 
 it("follows a client that falls back to the shared one", () => {
