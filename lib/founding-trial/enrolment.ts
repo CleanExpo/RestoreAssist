@@ -6,6 +6,7 @@ import {
 } from "@/lib/billing/founding-trial-grant";
 import { FOUNDING_TRIAL_DECISION_EVENT } from "@/lib/security-audit";
 import { ASKED_BY, type AskedBy } from "./answers";
+import { addressMark } from "./feedback-link";
 import { finalWeekEnd } from "./policy";
 import {
   awaitingDecision,
@@ -114,6 +115,8 @@ export interface StaffView {
    *  a trial that has since been reopened, granted again or moved along, or undo
    *  what the business has since asked for. */
   seenUpdatedAt: string;
+  /** Close and emails on only: the address on their screen, which will be written to. */
+  seenOwnerEmail: string | null;
 }
 
 /** Who pressed the button, kept with what they did. */
@@ -145,7 +148,10 @@ export async function applyFounderDecision(
           details: JSON.stringify({
             organizationId,
             decision,
-            ...(decision === "emails_on" ? { askedBy: by?.askedBy } : {}),
+            // The address it was asked for, as a mark and not in full.
+            ...(decision === "emails_on"
+              ? { askedBy: by?.askedBy, sentTo: addressMark(seen?.seenOwnerEmail ?? "") }
+              : {}),
             ...(decision === "close" ? { early: !!seen?.early } : {}),
           }),
         },
@@ -169,6 +175,7 @@ export async function applyFounderDecision(
         ownerId: true,
         owner: {
           select: {
+            email: true,
             subscriptionStatus: true,
             subscriptionId: true,
             lifetimeAccess: true,
@@ -268,6 +275,10 @@ export async function applyFounderDecision(
     if (enrolment.closedAt) return refuse("This trial is closed.");
     if (!onTrial(owner, now)) {
       return refuse("This business is paying, or its trial has already ended. Nothing was changed.");
+    }
+    // A new address does not change the trial's row, so it is compared by itself.
+    if ((decision === "emails_on" || decision === "close") && seen?.seenOwnerEmail !== owner.email) {
+      return refuse("Their email address has changed since you opened the page. Check it, then try again.");
     }
     const [record] = await trialRecords(tx, { openOnly: true, organizationId, take: 1 });
 

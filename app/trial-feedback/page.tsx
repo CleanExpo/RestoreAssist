@@ -66,7 +66,7 @@ function EmailChoice(props: {
   const we = `We ${done ? "will" : "would"}`;
   let what: string;
   if (!props.running) {
-    what = `The trial for ${business} has ended. ${stopped ? `${we} not email you about it again.` : `${we} only email you again if you are given another one.`}`;
+    what = `The trial for ${business} has ended. ${stopped ? `${we} not email you again about this trial or a newer one.` : `${we} only email you again if you are given another one.`}`;
   } else if (stopped) {
     what = `${we} no longer email you about feedback or when the trial for ${business} ends. The trial itself carries on. You can still see the days left inside RestoreAssist.`;
   } else {

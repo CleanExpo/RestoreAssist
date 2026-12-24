@@ -294,6 +294,7 @@ class Real implements System {
           early: false,
           seenFeedbackAt: b.answersAt.length ? new Date(b.answersAt.at(-1)!).toISOString() : null,
           seenUpdatedAt: seen.toISOString(),
+          seenOwnerEmail: `sim-${b.i}@sim.test`,
         });
         if (closed.ok) b.closedAt = now;
       }

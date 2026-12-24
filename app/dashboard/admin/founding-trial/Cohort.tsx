@@ -152,15 +152,19 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
   const [closing, setClosing] = useState<CohortRow | null>(null);
   const [turningOn, setTurningOn] = useState<CohortRow | null>(null);
   const changed = (was: CohortRow | null) =>
-    was !== null && (was.updatedAt !== row.updatedAt || was.lastFeedbackAt !== row.lastFeedbackAt);
+    was !== null &&
+    (was.updatedAt !== row.updatedAt || was.lastFeedbackAt !== row.lastFeedbackAt || was.ownerEmail !== row.ownerEmail);
+  const shutBoxes = () => {
+    setClosing(null);
+    setTurningOn(null);
+  };
   const [askedBy, setAskedBy] = useState("");
   const seen = closing ?? row;
   const open = !["subscribed", "ended", "closed"].includes(row.state);
   const badge = BADGE[row.state];
   /** With what they were looking at, so an old page or box cannot undo something newer. */
   const decide = (action: string, extra?: Record<string, string | boolean | null>, seen: CohortRow = row) => {
-    setClosing(null);
-    setTurningOn(null);
+    shutBoxes();
     void act(row.organizationId, action, { seenUpdatedAt: seen.updatedAt, ...extra });
   };
   return (
@@ -265,14 +269,24 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           This trial changed while the box was open, so nothing was done. Check it, then try again.
         </p>
       )}
-      {adding && open && <AddFeedback row={row} act={act} busy={busy} />}
+      {adding && open && (
+        <AddFeedback
+          row={row}
+          act={(...asked) => {
+            shutBoxes();
+            return act(...asked);
+          }}
+          busy={busy}
+        />
+      )}
 
       <AlertDialog open={!!turningOn && !changed(turningOn)} onOpenChange={(is) => !is && setTurningOn(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Email {row.businessName} again?</AlertDialogTitle>
             <AlertDialogDescription>
-              They turned these emails off. Only turn them on if they asked you to. We keep a record of
+              They turned these emails off. Only turn them on if they asked you to. They will go to{" "}
+              {(turningOn ?? row).ownerEmail}. We keep a record of
               who turned them on, when, and how they asked.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -292,7 +306,10 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           </fieldset>
           <AlertDialogFooter>
             <AlertDialogCancel>Leave them off</AlertDialogCancel>
-            <AlertDialogAction disabled={!askedBy} onClick={() => decide("emails_on", { askedBy }, turningOn ?? row)}>
+            <AlertDialogAction disabled={!askedBy} onClick={() => {
+                const was = turningOn ?? row;
+                decide("emails_on", { askedBy, seenOwnerEmail: was.ownerEmail }, was);
+              }}>
               Yes, they asked
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -324,7 +341,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
             <AlertDialogCancel>Keep the trial</AlertDialogCancel>
             <AlertDialogAction
               onClick={() =>
-                decide("close", { early: seen.state !== "decide", seenFeedbackAt: seen.lastFeedbackAt }, seen)
+                decide("close", { early: seen.state !== "decide", seenFeedbackAt: seen.lastFeedbackAt, seenOwnerEmail: seen.ownerEmail }, seen)
               }
             >
               {seen.state === "emails_off" ? "Close trial" : "Close trial and email them"}

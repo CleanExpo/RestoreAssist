@@ -163,6 +163,8 @@ export async function runFoundingTrialProgramme(deps: {
       due = whatIsDue(factsOf(record, now));
     }
     if (due.kind !== "end_notice" && due.kind !== "feedback") return;
+    // The hourly job owes nobody anything else, whatever has changed meanwhile.
+    if (owedSince && !(due.kind === "end_notice" && due.notice === 1)) return;
 
     const name = messageName(due);
     if (!dryRun) {

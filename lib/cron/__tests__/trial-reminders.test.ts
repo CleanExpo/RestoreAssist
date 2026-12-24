@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const userFindMany = vi.fn();
 const userUpdate = vi.fn();
+/** Unchanged since the list was read, unless a test says otherwise. */
+const userFindFirst = vi.fn();
 const sendTrialExpiringEmail = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
@@ -9,6 +11,7 @@ vi.mock("@/lib/prisma", () => ({
     user: {
       findMany: (...args: unknown[]) => userFindMany(...args),
       update: (...args: unknown[]) => userUpdate(...args),
+      findFirst: (...args: unknown[]) => userFindFirst(...args),
     },
   },
 }));
@@ -30,6 +33,8 @@ vi.mock("@/lib/email-delivery-ledger", () => ({
 }));
 
 import { sendTrialReminders } from "../trial-reminders";
+
+beforeEach(() => userFindFirst.mockReset().mockResolvedValue({ email: "owner@realco.com", name: "Owner" }));
 
 describe("sendTrialReminders delivery receipts", () => {
   beforeEach(() => {
@@ -65,6 +70,20 @@ describe("sendTrialReminders delivery receipts", () => {
 
     expect(result.itemsProcessed).toBe(0);
     expect(userUpdate).not.toHaveBeenCalled();
+  });
+
+  it("writes to the address they have now, and not at all once the trial has changed", async () => {
+    userFindFirst.mockResolvedValueOnce({ email: "new@realco.com", name: "Owner" });
+    await sendTrialReminders();
+    expect(deliverEmailOnce.mock.calls[0][0].recipient).toBe("new@realco.com");
+    const { where } = userFindFirst.mock.calls[0][0];
+    const listed = (await userFindMany.mock.results[0].value)[0];
+    expect(where).toMatchObject({ id: "trial_1", subscriptionStatus: "TRIAL", trialEndsAt: listed.trialEndsAt });
+    deliverEmailOnce.mockClear();
+    userFindMany.mockResolvedValueOnce([listed]).mockResolvedValueOnce([]);
+    userFindFirst.mockResolvedValueOnce(null);
+    expect((await sendTrialReminders()).itemsProcessed).toBe(0);
+    expect(deliverEmailOnce).not.toHaveBeenCalled();
   });
 
   it("dry-run counts candidates without sending or stamping", async () => {

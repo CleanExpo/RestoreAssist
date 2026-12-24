@@ -117,6 +117,7 @@ export async function POST(request: NextRequest) {
         early,
         seenFeedbackAt: text(body?.seenFeedbackAt),
         seenUpdatedAt: text(body?.seenUpdatedAt) ?? "",
+        seenOwnerEmail: text(body?.seenOwnerEmail),
       },
       { staffUserId: staff.userId, askedBy },
     );

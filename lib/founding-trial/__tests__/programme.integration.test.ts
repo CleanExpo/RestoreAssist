@@ -4,7 +4,9 @@
  * Runs only when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
 import { AddonSku } from "@prisma/client";
+import TrialFeedbackPage from "@/app/trial-feedback/page";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 import { EmailDeliveryNotAttempted, EmailDeliveryRejected, EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
@@ -109,7 +111,7 @@ const STAFF = { staffUserId: "staff-1", askedBy: "phone" } as const;
 /** What the founder would see now, closing before every reminder has gone. */
 async function view(organizationId: string, early = true) {
   const row = (await cohort(prisma, NOW)).trials.find((t) => t.organizationId === organizationId)!;
-  return { early, seenFeedbackAt: row.lastFeedbackAt, seenUpdatedAt: row.updatedAt };
+  return { early, seenFeedbackAt: row.lastFeedbackAt, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail };
 }
 
 /** Feedback given on the app's own Feedback page. */
@@ -1027,7 +1029,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await rowOf(b.org.id, on(8))).stateText).toContain("cannot confirm they had two weeks");
     const row = await rowOf(b.org.id);
     expect(
-      await applyFounderDecision(prisma, b.org.id, "close", on(8), { early: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt }),
+      await applyFounderDecision(prisma, b.org.id, "close", on(8), { early: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail }),
     ).toMatchObject({ ok: false });
     await run(b.owner.email, on(19));
     expect((await rowOf(b.org.id, on(19))).state).toBe("decide");
@@ -1093,7 +1095,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const [event, ...others] = await kept();
     expect(others).toEqual([]);
     expect(event).toMatchObject({ userId: "staff-1", createdAt: NOW });
-    expect(JSON.parse(event.details!)).toEqual({ organizationId: b.org.id, decision: "emails_on", askedBy: "phone" });
+    expect(JSON.parse(event.details!)).toEqual({ organizationId: b.org.id, decision: "emails_on", askedBy: "phone", sentTo: addressMark(b.owner.email) });
   });
 
   it("keeps a record when a business turns its own emails off and on, once for each change", async () => {
@@ -1105,8 +1107,8 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       orderBy: { createdAt: "asc" },
     });
     expect(kept.map((k) => [k.userId, k.createdAt, JSON.parse(k.details!)])).toEqual([
-      [b.owner.id, ago(4), { organizationId: b.org.id, decision: "emails_off", askedBy: "email_link" }],
-      [b.owner.id, ago(2), { organizationId: b.org.id, decision: "emails_on", askedBy: "email_link" }],
+      [b.owner.id, ago(4), { organizationId: b.org.id, decision: "emails_off", askedBy: "email_link", sentTo: link.sentTo }],
+      [b.owner.id, ago(2), { organizationId: b.org.id, decision: "emails_on", askedBy: "email_link", sentTo: link.sentTo }],
     ]);
   });
 
@@ -1120,7 +1122,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       await run(b.owner.email, now);
       const row = await rowOf(b.org.id, now);
       expect([days, row.mayGiveExtraWeek]).toEqual([days, false]);
-      const seen = { early: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt };
+      const seen = { early: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail };
       expect(await applyFounderDecision(prisma, b.org.id, "extra_week", now, seen)).toMatchObject({ ok: false });
     }
   });
@@ -1156,6 +1158,70 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     } finally {
       await prisma.$executeRawUnsafe(`ALTER TABLE "SecurityEvent" DROP CONSTRAINT ft_no_record`);
     }
+  });
+
+  it("turns emails on, or closes, only for the address staff were looking at", async () => {
+    const b = await business();
+    await setTrialEmails(prisma, await linkOf(b.enrolmentId), false, ago(1));
+    const seen = await view(b.org.id);
+    await prisma.user.update({ where: { id: b.owner.id }, data: { email: `${S}-elsewhere@test.local` } });
+    for (const decision of ["emails_on", "close"] as const) {
+      expect(await applyFounderDecision(prisma, b.org.id, decision, NOW, seen, STAFF)).toMatchObject({
+        ok: false,
+        reason: expect.stringContaining("email address has changed"),
+      });
+    }
+    expect(await enrolmentOf(b.enrolmentId)).toMatchObject({ emailsStoppedAt: ago(1), closedAt: null });
+    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id), STAFF)).toMatchObject({ ok: true });
+  });
+
+  it("tries the record of a stop twice, then reports it", async () => {
+    const b = await business();
+    const link = await linkOf(b.enrolmentId);
+    const kept = () => prisma.securityEvent.count({ where: { userId: b.owner.id } });
+    const spy = vi.spyOn(prisma.securityEvent, "create").mockRejectedValueOnce(new Error("down"));
+    vi.mocked(console.error).mockClear();
+    await setTrialEmails(prisma, link, false, NOW);
+    expect(await kept()).toBe(1);
+    expect(console.error).not.toHaveBeenCalled();
+    await setTrialEmails(prisma, link, true, NOW);
+    spy.mockRejectedValueOnce(new Error("down")).mockRejectedValueOnce(new Error("still down"));
+    expect(await setTrialEmails(prisma, link, false, NOW)).toBe(true);
+    spy.mockRestore();
+    expect(await kept()).toBe(2);
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it("shows the feedback form only to the address in use now", async () => {
+    const b = await business();
+    const token = feedbackToken(await linkOf(b.enrolmentId));
+    const page = async (query: Record<string, string> = {}) =>
+      renderToStaticMarkup(await TrialFeedbackPage({ searchParams: Promise.resolve({ token, ...query }) }));
+    expect(await page()).toContain("How did RestoreAssist go this week?");
+    await prisma.user.update({ where: { id: b.owner.id }, data: { email: `${S}-new-box@test.local` } });
+    expect(await page()).toContain("This link is out of date");
+    expect(await page({ emails: "start" })).toContain("This link is out of date");
+    expect(await page({ emails: "stop" })).toContain("Stop these emails");
+  });
+
+  it("the ordinary trial reminder looks again before each email leaves", async () => {
+    const b = await business({ enrol: false });
+    await prisma.user.update({ where: { id: b.owner.id }, data: { trialEndsAt: new Date(Date.now() + 12 * 60 * 60 * 1000) } });
+    const real = prisma.user.findMany.bind(prisma.user);
+    // Everyone else is left out, and this one is given 90 days once the list is read.
+    const spy = vi.spyOn(prisma.user, "findMany").mockImplementation((async (args: never) => {
+      const rows = (await real(args)).filter((u) => u.id === b.owner.id);
+      await prisma.foundingTrialEnrolment.upsert({
+        where: { organizationId: b.org.id },
+        create: { organizationId: b.org.id, startedAt: new Date() },
+        update: {},
+      });
+      return rows;
+    }) as never);
+    const result = await sendTrialReminders();
+    spy.mockRestore();
+    expect(result.itemsProcessed).toBe(0);
+    expect(await prisma.outboundEmailDelivery.count({ where: { idempotencyKey: { startsWith: `trial:${b.owner.id}:` } } })).toBe(0);
   });
 
   it("does not resume or turn on what is not paused or stopped", async () => {

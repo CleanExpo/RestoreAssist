@@ -212,6 +212,7 @@ export async function setTrialEmails(
         organizationId: owner.id,
         decision: on ? "emails_on" : "emails_off",
         askedBy: "email_link",
+        sentTo: trial.sentTo,
       }),
     };
     if (on && changes > 0) await tx.securityEvent.create({ data: record, select: { id: true } });

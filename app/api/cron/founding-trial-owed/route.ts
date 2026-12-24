@@ -23,6 +23,7 @@ async function job(): Promise<CronJobResult> {
   // Fails the job when it is refused: nobody else would then hear of it.
   const founder = await emailFounder(prisma, { now: new Date() });
   if (run.mailUnavailable) throw new Error("Founding Trial emails could not be sent: email is not configured");
+  if (run.outOfTime) throw new Error(`Founding Trial hourly run out of time after ${run.checked} businesses`);
   return { itemsProcessed: run.sent, metadata: { ...run, founder } };
 }
 

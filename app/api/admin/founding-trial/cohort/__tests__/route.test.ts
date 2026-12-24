@@ -68,12 +68,12 @@ describe("/api/admin/founding-trial/cohort", () => {
   it("passes on what the founder saw when closing", async () => {
     const seenFeedbackAt = "2027-01-01T00:00:00.000Z";
     const seenUpdatedAt = "2026-12-01T00:00:00.000Z";
-    await post({ organizationId: "o1", action: "close", early: true, seenFeedbackAt, seenUpdatedAt });
+    await post({ organizationId: "o1", action: "close", early: true, seenFeedbackAt, seenUpdatedAt, seenOwnerEmail: "s@example.test" });
     await post({ organizationId: "o1", action: "close" });
     expect(applyFounderDecision.mock.calls.map((c) => c[4])).toEqual([
-      { early: true, seenFeedbackAt, seenUpdatedAt },
+      { early: true, seenFeedbackAt, seenUpdatedAt, seenOwnerEmail: "s@example.test" },
       // No time of change matches no trial, so nothing is closed.
-      { early: false, seenFeedbackAt: null, seenUpdatedAt: "" },
+      { early: false, seenFeedbackAt: null, seenUpdatedAt: "", seenOwnerEmail: null },
     ]);
   });
 

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { sendTrialExpiringEmail } from "@/lib/email";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
@@ -114,17 +115,20 @@ export async function sendTrialReminders(
         : now.getTime() + win.daysEnd * dayMs,
     );
 
+    const inThisTrial = {
+      subscriptionStatus: "TRIAL",
+      // Founding Trial businesses get their own notices (lib/founding-trial),
+      // and may have turned those off. Asked in this same query, so there is
+      // no second read that could fail and hold everyone's reminders.
+      ownedOrganizations: { none: { foundingTrial: { is: { closedAt: null } } } },
+    } satisfies Prisma.UserWhereInput;
     const candidates = await prisma.user.findMany({
       where: {
-        subscriptionStatus: "TRIAL",
+        ...inThisTrial,
         // RA-8215: half-open [from, to). Windows that touch (the one-day
         // window's end and the three-day window's start, or one run's end
         // and the next run's start) can then never both select a trial.
         trialEndsAt: { gte: from, lt: to },
-        // Founding Trial businesses get their own notices (lib/founding-trial),
-        // and may have turned those off. Asked in this same query, so there is
-        // no second read that could fail and hold everyone's reminders.
-        ownedOrganizations: { none: { foundingTrial: { is: { closedAt: null } } } },
       },
       select: {
         id: true,
@@ -164,15 +168,23 @@ export async function sendTrialReminders(
       );
 
       try {
+        // The list was read before every email ahead of this one was sent. Since
+        // then they may have paid, been given a longer trial or changed address.
+        const current = await prisma.user.findFirst({
+          where: { ...inThisTrial, id: user.id, trialEndsAt: user.trialEndsAt },
+          select: { email: true, name: true },
+        });
+        if (!current?.email) continue;
+
         await deliverEmailOnce({
           idempotencyKey: `trial:${user.id}:${user.trialEndsAt.toISOString()}:${win.label}`,
           kind: `TRIAL_${win.label}`,
-          recipient: user.email,
+          recipient: current.email,
           payloadIdentity: `${user.id}|${user.trialEndsAt.toISOString()}|${win.label}|${subscribeUrl}`,
           send: () =>
             sendTrialExpiringEmail({
-              recipientEmail: user.email,
-              recipientName: user.name ?? "there",
+              recipientEmail: current.email,
+              recipientName: current.name ?? "there",
               daysRemaining,
               subscribeUrl,
             }),

@@ -61,6 +61,7 @@ describe("Businesses on trial", () => {
       action: "close",
       early: true,
       seenFeedbackAt: "2027-01-20T02:00:00.000Z",
+      seenOwnerEmail: "sam@example.test",
       seenUpdatedAt: "2027-01-01T00:00:00.000Z",
     });
     expect(await screen.findByText("Trial closed and the business was emailed.")).toBeInTheDocument();
@@ -114,6 +115,7 @@ describe("Businesses on trial", () => {
     fireEvent.click(await screen.findByRole("button", { name: "They asked for emails again" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(within(dialog).getByText(/They will go to sam@example.test/)).toBeInTheDocument();
     const yes = within(dialog).getByRole("button", { name: "Yes, they asked" });
     expect(yes).toBeDisabled();
     fireEvent.click(within(dialog).getByLabelText("On the phone"));
@@ -121,6 +123,7 @@ describe("Businesses on trial", () => {
       organizationId: "o1",
       action: "emails_on",
       askedBy: "phone",
+      seenOwnerEmail: "sam@example.test",
       seenUpdatedAt: "2027-01-01T00:00:00.000Z",
     });
   });
@@ -173,7 +176,7 @@ describe("Businesses on trial", () => {
     rerender(<Cohort refreshKey={1} />);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-    serve([row({ ...over, updatedAt: "2027-02-01T00:00:00.000Z" })]);
+    serve([row({ ...over, ownerEmail: "new@example.test" })]);
     rerender(<Cohort refreshKey={2} />);
     expect(await screen.findByText(/changed while the box was open, so nothing was done/)).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -186,7 +189,9 @@ describe("Businesses on trial", () => {
     serve([row({ ...over, updatedAt: "2027-02-02T00:00:00.000Z", mayGiveExtraWeek: true })]);
     rerender(<Cohort refreshKey={3} />);
     expect(await screen.findByText(/changed while the box was open/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Give an extra week" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add feedback" }));
+    fireEvent.change(screen.getByLabelText("What they said"), { target: { value: "Rang them" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save feedback" }));
     expect(screen.queryByText(/changed while the box was open/)).toBeNull();
   });
 
