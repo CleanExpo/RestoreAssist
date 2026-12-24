@@ -24,6 +24,13 @@ import { runFoundingTrialProgramme, saveIfStillSilent } from "../programme";
 import { FOUNDING_TRIAL_DECISION_EVENT } from "@/lib/security-audit";
 import { lockBusiness, lockUser, trialKey, trialRecords } from "../records";
 
+/** The ordinary trial reminder, kept here instead of being sent. */
+const ordinary = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/email", async (original) => ({
+  ...(await original<typeof import("@/lib/email")>()),
+  sendTrialExpiringEmail: ordinary,
+}));
+
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `ft-${Date.now().toString(36)}`;
 const DAY = 24 * 60 * 60 * 1000;
@@ -1220,6 +1227,88 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await enrolmentOf((await prisma.foundingTrialEnrolment.findUniqueOrThrow({ where: { organizationId: b.org.id } })).id)).closedAt).toBeNull();
     expect(result.itemsProcessed).toBe(0);
     expect(await prisma.outboundEmailDelivery.count({ where: { idempotencyKey: { startsWith: `trial:${b.owner.id}:` } } })).toBe(0);
+  });
+
+  describe("an ordinary reminder whose business changes while the ledger is written", () => {
+    async function whileClaiming(change: (b: Awaited<ReturnType<typeof business>>) => Promise<unknown>) {
+      const b = await business({ enrol: false });
+      await prisma.user.update({ where: { id: b.owner.id }, data: { trialEndsAt: new Date(Date.now() + 12 * 60 * 60 * 1000) } });
+      ordinary.mockReset().mockImplementation(async () => ({ data: { id: `m-${Math.random()}` } }));
+      const list = prisma.user.findMany.bind(prisma.user);
+      const claim = prisma.outboundEmailDelivery.create.bind(prisma.outboundEmailDelivery);
+      const lists = vi.spyOn(prisma.user, "findMany").mockImplementation((async (args: never) =>
+        (await list(args)).filter((u) => u.id === b.owner.id)) as never);
+      const claims = vi.spyOn(prisma.outboundEmailDelivery, "create").mockImplementationOnce((async (args: never) => {
+        const row = await claim(args);
+        await change(b);
+        return row;
+      }) as never);
+      const result = await sendTrialReminders();
+      lists.mockRestore();
+      claims.mockRestore();
+      const rows = await prisma.outboundEmailDelivery.findMany({ where: { idempotencyKey: { startsWith: `trial:${b.owner.id}:` } } });
+      const { trialReminderSentAt } = await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } });
+      return { b, result, rows, stamped: trialReminderSentAt !== null, to: ordinary.mock.calls.map(([mail]) => mail.recipientEmail) };
+    }
+
+    it("sends as usual when nothing changes", async () => {
+      const { b, result, rows, stamped, to } = await whileClaiming(async () => {});
+      expect(to).toEqual([b.owner.email]);
+      expect(result.itemsProcessed).toBe(1);
+      expect(rows).toMatchObject([{ status: "SENT", recipient: b.owner.email }]);
+      expect(stamped).toBe(true);
+    });
+
+    it("sends nothing once they are given the Founding Trial", async () => {
+      const { result, rows, stamped, to } = await whileClaiming((b) =>
+        prisma.foundingTrialEnrolment.create({ data: { organizationId: b.org.id, startedAt: new Date() } }),
+      );
+      expect(to).toEqual([]);
+      expect(result.itemsProcessed).toBe(0);
+      expect(rows).toMatchObject([{ status: "FAILED", lastError: expect.stringMatching(/^Withdrawn: /) }]);
+      expect(stamped).toBe(false);
+    });
+
+    it("sends to the new address, once, when only that changed", async () => {
+      const moved = `${S}-moved@test.local`;
+      const { result, rows, stamped, to } = await whileClaiming((b) =>
+        prisma.user.update({ where: { id: b.owner.id }, data: { email: moved } }),
+      );
+      expect(to).toEqual([moved]);
+      expect(result.itemsProcessed).toBe(1);
+      expect(rows).toMatchObject([{ status: "SENT", recipient: moved }]);
+      expect(stamped).toBe(true);
+    });
+
+    it("leaves it to be tried again when that last look fails", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const { result, rows, to } = await whileClaiming(async () => {
+        vi.spyOn(prisma.user, "findFirst").mockRejectedValueOnce(new Error("database away"));
+      });
+      expect(to).toEqual([]);
+      expect(result.itemsProcessed).toBe(0);
+      expect(rows).toMatchObject([{ status: "FAILED" }]);
+    });
+
+    it("stops looking after three changes in a row", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      let n = 0;
+      const move = (id: string) => prisma.user.update({ where: { id }, data: { email: `${S}-hop-${n++}@test.local` } });
+      const { result, rows, to } = await whileClaiming(async (b) => {
+        await move(b.owner.id);
+        const claimAgain = prisma.outboundEmailDelivery.updateMany.bind(prisma.outboundEmailDelivery);
+        vi.spyOn(prisma.outboundEmailDelivery, "updateMany").mockImplementation((async (args: { data: { status?: string } }) => {
+          const done = await claimAgain(args as never);
+          if (args.data.status === "PENDING") await move(b.owner.id);
+          return done;
+        }) as never);
+      });
+      vi.mocked(prisma.outboundEmailDelivery.updateMany).mockRestore();
+      expect(n).toBe(3);
+      expect(to).toEqual([]);
+      expect(result.itemsProcessed).toBe(0);
+      expect(rows).toMatchObject([{ status: "FAILED", attemptCount: 3 }]);
+    });
   });
 
   it("does not resume or turn on what is not paused or stopped", async () => {
