@@ -27,7 +27,7 @@ export default defineConfig({
     command: "node node_modules/next/dist/bin/next dev -p 3101 -H 127.0.0.1",
     url: "http://127.0.0.1:3101/login",
     cwd: repoRoot,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     timeout: 180_000,
     env: {
       NEXTAUTH_SECRET: "synthetic-local-browser-secret",

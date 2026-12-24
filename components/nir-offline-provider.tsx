@@ -203,6 +203,7 @@ export function NirSyncStatusBadge() {
 
   // The header has no room for the full label below desktop width, and the
   // label shortens with an ellipsis when even the short one does not fit (RA-9198).
+  // The label gives way before the count.
   // Screen readers always get the full one, from the aria-label.
   const visibleLabel = (
     <>
@@ -223,14 +224,19 @@ export function NirSyncStatusBadge() {
         aria-hidden="true"
       />
       {draftHref ? (
-        <Link href={draftHref} aria-label={config.label} className="min-w-0 truncate underline underline-offset-2">
+        <Link href={draftHref} aria-label={config.label} className="min-w-0 shrink-[99] truncate underline underline-offset-2">
           {visibleLabel}
         </Link>
       ) : (
-        <span className="min-w-0 truncate">{visibleLabel}</span>
+        <span className="min-w-0 shrink-[99] truncate">{visibleLabel}</span>
       )}
       {totalPending > 0 && (
-        <span className="ml-0.5 shrink-0 tabular-nums">({totalPending})</span>
+        // On small screens an unsaved draft matters more than the count, and its link needs the room.
+        // A cut number reads as a different one, so small screens stop at 99+ instead.
+        <span className={`ml-0.5 shrink-0 tabular-nums ${draftLabel ? "max-lg:hidden" : ""}`}>
+          {totalPending > 99 && <span className="lg:hidden">(99+)</span>}
+          <span className={totalPending > 99 ? "hidden lg:inline" : ""}>({totalPending})</span>
+        </span>
       )}
     </div>
   );

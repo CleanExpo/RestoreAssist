@@ -44,6 +44,26 @@ async function failDrafts(page: Page, count: number) {
   }, { total: count, userId: owner.userId });
 }
 
+/** Put synthetic pending writes in the app's own offline queue, so the badge shows a long count. */
+async function queueWrites(page: Page, count: number) {
+  await page.evaluate(async ({ total, rowOwner }) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("nir-offline-queue");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("sync-queue", "readwrite");
+      for (let i = 0; i < total; i++) tx.objectStore("sync-queue").put({ id: `synthetic-${i}`, owner: rowOwner, type: "scope-item", endpoint: "/api/synthetic", method: "POST", payload: {}, inspectionId: "synthetic", queuedAt: "2026-01-01T00:00:00.000Z", retryCount: 0, status: "pending" });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    window.dispatchEvent(new Event("restoreassist-sync-queue-changed"));
+  }, { total: count, rowOwner: owner });
+  await expect(page.getByRole("status").getByText(`(${count})`)).toBeAttached();
+}
+
 /**
  * Every way the header can be broken at this width, in words. The width is passed in because a
  * mobile page that overflows zooms out, and window.innerWidth then grows with the overflow.
@@ -64,6 +84,12 @@ async function problems(page: Page, technician: boolean, width: number) {
         if (box.left < 0 || box.right > screen) out.push(`${selector} is off the screen`);
         return [{ selector, box }];
       });
+    const draftLink = header.querySelector("[role='status'] a")?.getBoundingClientRect();
+    if (draftLink && draftLink.width < 24) out.push(`the unsaved draft link is only ${Math.round(draftLink.width)} px wide`);
+    // "(1200)" cut to "(120..." reads as a different number, so a count that shows must show whole.
+    const count = header.querySelector("[role='status'] .tabular-nums");
+    const badgeBox = header.querySelector("[role='status']")?.getBoundingClientRect();
+    if (count && badgeBox && count.getClientRects().length && (count.scrollWidth > count.clientWidth + 1 || count.getBoundingClientRect().right > badgeBox.right)) out.push("the pending count is cut off");
     const search = boxes.find((b) => b.selector === action);
     if (search && search.box.width < 44) out.push(`search is only ${Math.round(search.box.width)} px wide`);
     for (let i = 1; i < boxes.length; i++) {
@@ -74,14 +100,21 @@ async function problems(page: Page, technician: boolean, width: number) {
   }, { tech: technician, screen: width });
 }
 
-for (const [label, ownerVerified, role] of [["Sync status unavailable", false, "ADMIN"], ["Synced", true, "ADMIN"], ["128 drafts not saved", true, "ADMIN"], ["Sync status unavailable", false, "USER"], ["128 drafts not saved", true, "USER"]] as const) {
+const cases = [
+  { label: "Sync status unavailable", ownerVerified: false, drafts: 0, queued: 0 },
+  { label: "Synced", ownerVerified: true, drafts: 0, queued: 0 },
+  { label: "Pending sync", ownerVerified: true, drafts: 0, queued: 1200 },
+  { label: "1 draft not saved", ownerVerified: true, drafts: 1, queued: 1200 },
+  { label: "128 drafts not saved", ownerVerified: true, drafts: 128, queued: 0 },
+];
+for (const role of ["ADMIN", "USER"] as const) for (const { label, ownerVerified, drafts, queued } of cases) {
   test(`the ${role} header fits at every width while the badge says "${label}"`, async ({ page, context }, info) => {
     await open(page, context, ownerVerified, role);
-    if (label.includes("drafts")) {
-      await expect(page.getByRole("status", { name: "Sync status: Synced", exact: true })).toBeVisible();
-      await failDrafts(page, 128);
-    }
-    await expect(page.getByRole("status", { name: `Sync status: ${label}`, exact: true })).toBeVisible();
+    if (drafts || queued) await expect(page.getByRole("status", { name: "Sync status: Synced", exact: true })).toBeVisible();
+    if (queued) await queueWrites(page, queued);
+    if (drafts) await failDrafts(page, drafts);
+    const badge = page.getByRole("status", { name: `Sync status: ${label}`, exact: true });
+    await expect(badge).toBeVisible();
     const found: Record<string, string[]> = {};
     for (const width of [320, 360, 390, 640, 767, 768, 1023, 1024, 1280]) {
       await page.setViewportSize({ width, height: 844 });
@@ -93,15 +126,19 @@ for (const [label, ownerVerified, role] of [["Sync status unavailable", false, "
         await frame();
         const header = document.querySelector("header:has([aria-label='Account and workspace'])");
         if (!header) throw new Error("Dashboard header missing");
-        const active = document.getAnimations().filter(a => {
+        const running = () => document.getAnimations().filter(a => {
           const target = (a.effect as KeyframeEffect | null)?.target;
           return target instanceof Element && (target.contains(header) || header.contains(target))
             && a.playState === "running" && Number.isFinite(a.effect?.getComputedTiming().endTime);
         });
-        await Promise.all(active.map(a => a.finished));
-        await frame();
+        // A cancelled animation rejects, and one can start another, so look again until none is left.
+        for (let active = running(); active.length; active = running()) {
+          await Promise.allSettled(active.map(a => a.finished));
+          await frame();
+        }
       });
       const now = await problems(page, role === "USER", width);
+      await expect(badge, "the badge still says what this test is measuring").toBeVisible();
       if (now.length) found[width] = now;
       await page.locator("header").first().screenshot({ path: info.outputPath(`header-${width}.png`) });
     }
