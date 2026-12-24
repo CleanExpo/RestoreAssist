@@ -64,6 +64,7 @@ const ratingText = (f: CohortRow["feedback"][number]) =>
 const CLOSED: Record<ClosedEmail, string> = {
   sent: "Trial closed and the business was emailed.",
   failed: "Trial closed, but the email to the business did not go. Contact them yourself.",
+  unconfirmed: "Trial closed, but we cannot tell whether the email to the business arrived. Contact them yourself.",
   emails_off: "Trial closed. They turned our emails off, so tell them yourself.",
   subscribed: "Trial closed, but they have since chosen a plan, so no email was sent.",
   reopened: "Someone reopened this trial straight after you closed it. No email was sent.",
@@ -147,14 +148,18 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
 
 function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean }) {
   const [adding, setAdding] = useState(false);
-  const [closing, setClosing] = useState(false);
-  const [turningOn, setTurningOn] = useState(false);
+  /** The row as it was when the box was opened. The list can refresh under it. */
+  const [closing, setClosing] = useState<CohortRow | null>(null);
+  const [turningOn, setTurningOn] = useState<CohortRow | null>(null);
+  const changed = (was: CohortRow | null) =>
+    was !== null && (was.updatedAt !== row.updatedAt || was.lastFeedbackAt !== row.lastFeedbackAt);
   const [askedBy, setAskedBy] = useState("");
+  const seen = closing ?? row;
   const open = !["subscribed", "ended", "closed"].includes(row.state);
   const badge = BADGE[row.state];
-  /** With what is on this page, so an old page cannot undo something newer. */
-  const decide = (action: string, extra?: Record<string, string | boolean | null>) =>
-    void act(row.organizationId, action, { seenUpdatedAt: row.updatedAt, ...extra });
+  /** With what they were looking at, so an old page or box cannot undo something newer. */
+  const decide = (action: string, extra?: Record<string, string | boolean | null>, seen: CohortRow = row) =>
+    void act(row.organizationId, action, { seenUpdatedAt: seen.updatedAt, ...extra });
   return (
     <li className="space-y-3 py-5 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -227,7 +232,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
             {row.state === "emails_off" ? (
               <Button size="sm" variant="outline" disabled={busy} onClick={() => {
                 setAskedBy("");
-                setTurningOn(true);
+                setTurningOn(row);
               }}>
                 They asked for emails again
               </Button>
@@ -241,7 +246,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
                 {row.feedbackPaused ? "Resume feedback emails" : "Pause feedback emails"}
               </Button>
             )}
-            <Button size="sm" variant="destructive" disabled={busy} onClick={() => setClosing(true)}>
+            <Button size="sm" variant="destructive" disabled={busy} onClick={() => setClosing(row)}>
               Close trial
             </Button>
           </>
@@ -252,9 +257,14 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           </Button>
         )}
       </div>
+      {(changed(closing) || changed(turningOn)) && (
+        <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
+          This trial changed while the box was open, so nothing was done. Check it, then try again.
+        </p>
+      )}
       {adding && open && <AddFeedback row={row} act={act} busy={busy} />}
 
-      <AlertDialog open={turningOn} onOpenChange={setTurningOn}>
+      <AlertDialog open={!!turningOn && !changed(turningOn)} onOpenChange={(is) => !is && setTurningOn(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Email {row.businessName} again?</AlertDialogTitle>
@@ -279,31 +289,31 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           </fieldset>
           <AlertDialogFooter>
             <AlertDialogCancel>Leave them off</AlertDialogCancel>
-            <AlertDialogAction disabled={!askedBy} onClick={() => decide("emails_on", { askedBy })}>
+            <AlertDialogAction disabled={!askedBy} onClick={() => decide("emails_on", { askedBy }, turningOn ?? row)}>
               Yes, they asked
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
-      <AlertDialog open={closing} onOpenChange={setClosing}>
+      <AlertDialog open={!!closing && !changed(closing)} onOpenChange={(is) => !is && setClosing(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Close the trial for {row.businessName}?</AlertDialogTitle>
+            <AlertDialogTitle>Close the trial for {seen.businessName}?</AlertDialogTitle>
             <AlertDialogDescription>
-              {row.state !== "decide" && (
+              {seen.state !== "decide" && (
                 <strong className="mb-2 block font-medium text-neutral-900 dark:text-white">
-                  {row.state === "ending"
+                  {seen.state === "ending"
                     ? "They have not had their full two weeks to answer a reminder."
-                    : row.lastFeedbackAt
-                    ? `They last gave feedback on ${shortDate(row.lastFeedbackAt, row.timezone)}, and are not due to be closed.`
+                    : seen.lastFeedbackAt
+                    ? `They last gave feedback on ${shortDate(seen.lastFeedbackAt, seen.timezone)}, and are not due to be closed.`
                     : "They have not had every reminder and the extra week yet."}
                 </strong>
               )}
               Their free access ends now.{" "}
-              {row.state === "emails_off"
+              {seen.state === "emails_off"
                 ? "They turned our emails off, so tell them yourself."
-                : `We email ${row.ownerEmail} to say so.`}{" "}
+                : `We email ${seen.ownerEmail} to say so.`}{" "}
               Their jobs and reports stay saved, and you can reopen the trial later.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -311,13 +321,10 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
             <AlertDialogCancel>Keep the trial</AlertDialogCancel>
             <AlertDialogAction
               onClick={() =>
-                decide("close", {
-                  early: row.state !== "decide",
-                  seenFeedbackAt: row.lastFeedbackAt,
-                })
+                decide("close", { early: seen.state !== "decide", seenFeedbackAt: seen.lastFeedbackAt }, seen)
               }
             >
-              {row.state === "emails_off" ? "Close trial" : "Close trial and email them"}
+              {seen.state === "emails_off" ? "Close trial" : "Close trial and email them"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

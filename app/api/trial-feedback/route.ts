@@ -39,8 +39,18 @@ export async function POST(request: NextRequest) {
   const trial = trialFrom(token);
 
   // Before the limits below, and whatever the form holds: asking us to stop
-  // always works. The signature is the guard.
+  // always works. The signature is the guard. Turning them on again can wait, and
+  // each time is kept on record, so that has a limit.
   const emails = request.nextUrl.searchParams.get("emails");
+  if (trial && emails === "start") {
+    const often = await applyRateLimit(request, {
+      maxRequests: 10,
+      windowMs: RATE_WINDOW_MS,
+      prefix: "trial-emails-start",
+      key: trial.enrolmentId,
+    });
+    if (often) return often;
+  }
   if (trial && (emails === "stop" || emails === "start")) {
     try {
       const saved = await setTrialEmails(prisma, trial, emails === "start");

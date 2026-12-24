@@ -9,8 +9,8 @@ import { prisma } from "@/lib/prisma";
 import { NextRequest } from "next/server";
 
 /**
- * What staff did to a Founding Trial, by whom and when, such as turning a
- * business's emails back on at its request. Kept: the 90-day clean-up leaves it.
+ * What staff did to a Founding Trial, by whom and when, and each time a business
+ * turned its trial emails off or on from an email's own link. Kept: the 90-day clean-up leaves it.
  */
 export const FOUNDING_TRIAL_DECISION_EVENT = "FOUNDING_TRIAL_DECISION";
 

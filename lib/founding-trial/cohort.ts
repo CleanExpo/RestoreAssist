@@ -81,7 +81,7 @@ export interface CohortRow {
 }
 
 /** What became of the email that tells a business its trial is closed. */
-export type ClosedEmail = "sent" | "failed" | "emails_off" | "reopened" | "subscribed";
+export type ClosedEmail = "sent" | "failed" | "unconfirmed" | "emails_off" | "reopened" | "subscribed";
 
 export interface Cohort {
   trials: CohortRow[];

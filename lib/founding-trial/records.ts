@@ -253,13 +253,16 @@ export function endingInSilence(record: TrialRecord, now: Date): boolean {
   return !!record.row.readyToCloseAt && stillSilent(record, now) && !hadTheirTime(factsOf(record, now));
 }
 
+/** We cannot say it arrived, and no second try is on its way out this moment. */
+const inDoubt = ({ history }: TrialRecord, key: string) => history.uncertain.has(key) && !history.sending.has(key);
+
 /** Their last-chance email was refused, or went twice with an unknown outcome. */
 export function lastChanceInDoubt(record: TrialRecord): boolean {
   const { emailsStoppedAt, organization } = record.row;
   const { trialEndsAt } = organization.owner;
   if (emailsStoppedAt || !trialEndsAt) return false;
   const key = endNoticeKey(trialEndsAt, 1, organization.timezone);
-  return record.history.refused.has(key) || record.history.uncertain.has(key);
+  return record.history.refused.has(key) || inDoubt(record, key);
 }
 
 /** The founder has not been emailed since this business began to wait on them. */
@@ -280,7 +283,7 @@ const stillSilent = (record: TrialRecord, now: Date) =>
 export function stuckOnUnconfirmedMail(record: TrialRecord): boolean {
   const since = silentSinceOf(record);
   return (["reminder", "final_week"] as const).some((step) =>
-    record.history.uncertain.has(feedbackKey(since, step)),
+    inDoubt(record, feedbackKey(since, step)),
   );
 }
 

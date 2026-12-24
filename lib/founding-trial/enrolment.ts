@@ -177,7 +177,9 @@ export async function applyFounderDecision(
           },
         },
         foundingTrial: {
-          select: { id: true, updatedAt: true, closedAt: true, closedPrior: true },
+          select: {
+            id: true, updatedAt: true, closedAt: true, closedPrior: true, feedbackPausedAt: true, emailsStoppedAt: true,
+          },
         },
       },
     });
@@ -273,6 +275,7 @@ export async function applyFounderDecision(
       case "pause_feedback":
         return update({ feedbackPausedAt: now });
       case "resume_feedback":
+        if (!enrolment.feedbackPausedAt) return refuse("Feedback emails are not paused.");
         // The pause was ours, so its days do not count as their silence.
         return update({ feedbackPausedAt: null, silenceResetAt: now, finalWeekUntil: null, readyToCloseAt: null });
       case "extra_week":
@@ -281,6 +284,7 @@ export async function applyFounderDecision(
         }
         return update({ finalWeekUntil: finalWeekEnd(now), readyToCloseAt: null });
       case "emails_on":
+        if (!enrolment.emailsStoppedAt) return refuse("Their emails are already on.");
         // Turning emails back on needs their say-so, and a record of it.
         if (!by?.staffUserId || !ASKED_BY.some((a) => a.value === by.askedBy)) {
           return refuse("Say how they asked for the emails again.");

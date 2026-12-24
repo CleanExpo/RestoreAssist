@@ -35,6 +35,7 @@ vi.mock("@/lib/founding-trial/feedback", async (original) => ({
   recordTrialFeedback: (...a: unknown[]) => recordTrialFeedback(...a),
 }));
 
+import { EmailDeliveryRejected } from "@/lib/email-delivery-errors";
 import { GET, POST } from "../route";
 
 const post = (body: unknown) =>
@@ -96,8 +97,10 @@ describe("/api/admin/founding-trial/cohort", () => {
     trialRecords.mockResolvedValue([closed({})]);
     expect(await close()).toBe("sent");
     vi.spyOn(console, "error").mockImplementation(() => {});
-    deliverTrialMail.mockRejectedValueOnce(new Error("550"));
+    deliverTrialMail.mockRejectedValueOnce(new EmailDeliveryRejected("550"));
     expect(await close()).toBe("failed");
+    deliverTrialMail.mockRejectedValueOnce(new Error("timeout"));
+    expect(await close()).toBe("unconfirmed");
     deliverTrialMail.mockClear();
     trialRecords.mockResolvedValue([closed({ emailsStoppedAt: new Date(0) })]);
     expect(await close()).toBe("emails_off");

@@ -161,6 +161,29 @@ describe("Businesses on trial", () => {
     expect(screen.queryByText(/A new trial started/)).toBeNull();
   });
 
+  it.each([
+    ["Close trial", { state: "decide" }],
+    ["They asked for emails again", { state: "emails_off" }],
+  ] as Array<[string, Partial<CohortRow>]>)("shuts an open %s box when the trial changes under it", async (name, over) => {
+    serve([row(over)]);
+    const { rerender } = render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name }));
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    // The same trial read again changes nothing.
+    rerender(<Cohort refreshKey={1} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    serve([row({ ...over, updatedAt: "2027-02-01T00:00:00.000Z" })]);
+    rerender(<Cohort refreshKey={2} />);
+    expect(await screen.findByText(/changed while the box was open, so nothing was done/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(fetchMock.mock.calls.some(([, init]) => init)).toBe(false);
+    // Opened again, it speaks for the trial as it is now.
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    expect(screen.queryByText(/changed while the box was open/)).toBeNull();
+  });
+
   it("offers to turn emails on, and nothing about feedback emails, once a business has turned them off", async () => {
     serve([row({ state: "emails_off" })]);
     render(<Cohort refreshKey={0} />);

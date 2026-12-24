@@ -4,7 +4,7 @@ import { verifyAdminFromDb, verifyPlatformSupportOperator } from "@/lib/admin-au
 import { apiError, fromException } from "@/lib/api-errors";
 import { authOptions } from "@/lib/auth";
 import { validateCsrf } from "@/lib/csrf";
-import { EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
+import { EmailDeliveryNotAttempted, EmailDeliveryRejected, EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
 import { ASKED_BY } from "@/lib/founding-trial/answers";
 import { cohort, type ClosedEmail } from "@/lib/founding-trial/cohort";
 import { deliverTrialMail, sendThroughProvider } from "@/lib/founding-trial/delivery";
@@ -176,6 +176,7 @@ async function emailClosed(organizationId: string, early: boolean, tries = 1): P
       if (changed) return changed;
     }
     reportError(err, { stage: "admin.founding-trial.closed-email", organizationId });
-    return "failed";
+    // Anything else, a timeout say, may have gone.
+    return err instanceof EmailDeliveryRejected || err instanceof EmailDeliveryNotAttempted ? "failed" : "unconfirmed";
   }
 }

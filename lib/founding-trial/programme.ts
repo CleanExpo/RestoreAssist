@@ -121,7 +121,7 @@ export async function runFoundingTrialProgramme(deps: {
       // moved end date still has an email due today. If it never settles, say so.
       if (err instanceof EmailDeliveryWithdrawn && tries < 3) return one(record, tries + 1);
       result.failed++;
-      if (err instanceof EmailDeliveryNotAttempted) result.mailUnavailable = true;
+      if (err instanceof EmailDeliveryNotAttempted && !(err instanceof EmailDeliveryWithdrawn)) result.mailUnavailable = true;
       if (!(err instanceof EmailDeliveryPending)) {
         reportError(err, {
           stage: "founding-trial.run",
@@ -195,7 +195,7 @@ export async function runFoundingTrialProgramme(deps: {
       // The last look before it leaves.
       send: async (mail) => {
         if (!(await stillDue(db, record, due.kind, clock()))) {
-          throw new EmailDeliveryWithdrawn("they paid, answered, changed address, turned these emails off or were closed");
+          throw new EmailDeliveryWithdrawn("they paid, answered, changed address or time zone, turned these emails off or were closed");
         }
         return send(mail);
       },
@@ -231,6 +231,7 @@ async function stillDue(
     current.row.startedAt.getTime() === record.row.startedAt.getTime() &&
     endsAt(current) === endsAt(record) &&
     address(current) === address(record) &&
+    current.row.organization.timezone === record.row.organization.timezone &&
     (kind === "end_notice" ||
       (!current.row.feedbackPausedAt &&
         silentSinceOf(current).getTime() === silentSinceOf(record).getTime() &&

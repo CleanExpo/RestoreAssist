@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { dailyRunSlot } from "@/lib/cron/production-schedule";
 import { escapeHtml } from "@/lib/email";
+import { sanitiseEmailField } from "@/lib/email/sanitise-header";
 import { readEnv } from "@/lib/env";
 import { EmailDeliveryPending, deliverEmailOnce } from "@/lib/email-delivery-ledger";
 import type { SendMail } from "./delivery";
@@ -52,7 +53,7 @@ export async function emailFounder(
   const refused = (err: unknown) => void refusals.push(err);
   for (const t of inDoubt) {
     await deliver(`ft-founder:last-chance:${t.organizationId}:${t.endsAt}`, {
-      subject: `Ring ${t.businessName}: their trial is about to end`,
+      subject: `Ring ${sanitiseEmailField(t.businessName)}: their trial is about to end`,
       sections: [["Their last-chance email may not have reached them", [line(t), ...(t.phone ? [`Phone: ${t.phone}`] : [])]]],
     }).then((outcome) => outcomes.push(outcome), refused);
   }

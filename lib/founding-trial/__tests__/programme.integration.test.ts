@@ -92,7 +92,7 @@ async function run(to: string, now = NOW, reply?: () => { data: { id: string } }
     },
   });
   // The ledger stamps the real time. Put what this run wrote on the day it pretends to be.
-  await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "updatedAt" = ${now} WHERE "updatedAt" BETWEEN ${began} AND ${new Date()}`;
+  await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "updatedAt" = ${now} WHERE "kind" LIKE 'founding-trial%' AND "updatedAt" BETWEEN ${began} AND ${new Date()}`;
   return { sent, result };
 }
 
@@ -1080,7 +1080,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id), by)).toMatchObject({ ok: false });
     }
     const kept = () =>
-      prisma.securityEvent.findMany({ where: { eventType: FOUNDING_TRIAL_DECISION_EVENT, details: { contains: b.org.id } } });
+      prisma.securityEvent.findMany({ where: { eventType: FOUNDING_TRIAL_DECISION_EVENT, userId: "staff-1", details: { contains: b.org.id } } });
     expect((await enrolmentOf(b.enrolmentId)).emailsStoppedAt).not.toBeNull();
     expect(await kept()).toEqual([]);
     expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id), STAFF)).toMatchObject({ ok: true });
@@ -1088,6 +1088,58 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(others).toEqual([]);
     expect(event).toMatchObject({ userId: "staff-1", createdAt: NOW });
     expect(JSON.parse(event.details!)).toEqual({ organizationId: b.org.id, decision: "emails_on", askedBy: "phone" });
+  });
+
+  it("keeps a record when a business turns its own emails off and on, once for each change", async () => {
+    const b = await business();
+    const link = await linkOf(b.enrolmentId);
+    for (const [on, at] of [[true, 5], [false, 4], [false, 3], [true, 2], [true, 1]] as const) await setTrialEmails(prisma, link, on, ago(at));
+    const kept = await prisma.securityEvent.findMany({
+      where: { eventType: FOUNDING_TRIAL_DECISION_EVENT, details: { contains: b.org.id } },
+      orderBy: { createdAt: "asc" },
+    });
+    expect(kept.map((k) => [k.userId, k.createdAt, JSON.parse(k.details!)])).toEqual([
+      [b.owner.id, ago(4), { organizationId: b.org.id, decision: "emails_off", askedBy: "email_link" }],
+      [b.owner.id, ago(2), { organizationId: b.org.id, decision: "emails_on", askedBy: "email_link" }],
+    ]);
+  });
+
+  it("does not resume or turn on what is not paused or stopped", async () => {
+    const b = await business();
+    for (const decision of ["resume_feedback", "emails_on"] as const) {
+      expect(await applyFounderDecision(prisma, b.org.id, decision, NOW, await view(b.org.id), STAFF)).toMatchObject({ ok: false });
+    }
+    expect((await enrolmentOf(b.enrolmentId)).silenceResetAt).toBeNull();
+  });
+
+  it("does not doubt a last-chance email whose second try is leaving right now", async () => {
+    const b = await business({ endsIn: 1 });
+    await unconfirmed(b.enrolmentId, endNoticeKey(b.owner.trialEndsAt!, 1, "Australia/Brisbane"), NOW);
+    expect((await rowOf(b.org.id)).lastChanceInDoubt).toBe(true);
+    await prisma.outboundEmailDelivery.updateMany({
+      where: { kind: mailKind(b.enrolmentId), idempotencyKey: { endsWith: "#2" } },
+      data: { status: "PENDING", leaseExpiresAt: new Date(Date.now() + 60_000) },
+    });
+    expect((await rowOf(b.org.id)).lastChanceInDoubt).toBe(false);
+    // Nor is it sent a third time.
+    expect((await run(b.owner.email)).sent).toEqual([]);
+  });
+
+  it("writes the notice again when the business's time zone changes as it leaves", async () => {
+    const b = await business({ endsIn: 15 });
+    const read = prisma.foundingTrialEnrolment.findMany.bind(prisma.foundingTrialEnrolment);
+    let reads = 0;
+    const spy = vi.spyOn(prisma.foundingTrialEnrolment, "findMany").mockImplementation((async (args: { where: { organizationId?: string } }) => {
+      // Its second look on its own is the last one before the email leaves.
+      if (args.where.organizationId === b.org.id && ++reads === 2) {
+        await prisma.organization.update({ where: { id: b.org.id }, data: { timezone: "Pacific/Auckland" } });
+      }
+      return read(args as never);
+    }) as never);
+    const { sent } = await run(b.owner.email);
+    spy.mockRestore();
+    expect(reads).toBeGreaterThan(2);
+    expect(sent).toHaveLength(1);
   });
 
   it("says so when a business keeps changing as its email leaves", async () => {
@@ -1102,6 +1154,8 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     spy.mockRestore();
     expect(sent).toEqual([]);
     expect(result.failed).toBeGreaterThan(0);
+    // Held back by us, which says nothing about whether email works.
+    expect(result.mailUnavailable).toBe(false);
   });
 
   describe("the founder's own email", () => {

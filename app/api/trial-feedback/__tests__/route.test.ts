@@ -85,6 +85,9 @@ describe("POST /api/trial-feedback", () => {
     expect((await POST(new NextRequest(url, { method: "POST" }))).status).toBe(303);
     expect(setTrialEmails).toHaveBeenCalledWith({}, TRIAL, false);
     expect((await post(feedbackToken(TRIAL), { answer: "ok" })).status).toBe(429);
+    // Turning them on again can wait.
+    expect((await post(feedbackToken(TRIAL), {}, "&emails=start")).status).toBe(429);
+    expect(setTrialEmails).toHaveBeenCalledTimes(1);
     limit.mockResolvedValue(null);
   });
 

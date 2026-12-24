@@ -39,6 +39,8 @@ export interface MailHistory {
   mailed: Map<string, Date>;
   /** Of those, the ones we cannot say arrived. */
   uncertain: Set<string>;
+  /** Of those, the ones whose second try is leaving right now: too soon to doubt. */
+  sending: Set<string>;
   /** The latest message was refused outright, so it is still owed. */
   lastRefused: boolean;
   /** Messages whose latest try was refused. */
@@ -54,6 +56,7 @@ export function mailHistory(enrolmentId: string, rows: LedgerRow[]): MailHistory
   const history: MailHistory = {
     mailed: new Map(),
     uncertain: new Set(),
+    sending: new Set(),
     lastRefused: false,
     refused: new Set(),
     lastMailAt: null,
@@ -88,6 +91,7 @@ export function mailHistory(enrolmentId: string, rows: LedgerRow[]): MailHistory
     } else if (second) {
       history.mailed.set(key, latest.updatedAt);
       history.uncertain.add(key);
+      if (inFlight(latest)) history.sending.add(key);
     } else if (!inFlight(latest)) history.retry.add(key);
   }
   return history;

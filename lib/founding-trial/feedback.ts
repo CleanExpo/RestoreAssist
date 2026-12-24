@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { FOUNDING_TRIAL_DECISION_EVENT } from "@/lib/security-audit";
 import { FEEDBACK_TEXT_MAX, TRIAL_FEEDBACK_PAGE, UNUSED_TEXT, findAnswer } from "./answers";
 import { noteTrial } from "./planning";
 import { clearExtraWeek } from "./programme";
@@ -147,7 +148,7 @@ const ownersTrials = (db: Prisma.TransactionClient | PrismaClient, ownerId: stri
 const ownerOf = (db: Prisma.TransactionClient | PrismaClient, enrolmentId: string) =>
   db.organization.findFirst({
     where: { foundingTrial: { is: { id: enrolmentId } } },
-    select: { ownerId: true },
+    select: { id: true, ownerId: true },
   });
 
 const isNewest = (trial: TrialRef, theirs: Array<{ id: string; startedAt: Date }>) =>
@@ -186,6 +187,26 @@ export async function setTrialEmails(
     for (const { id } of businesses) await lockBusiness(tx, id);
     await lockUser(tx, owner.ownerId);
     if (on && !isNewest(trial, await ownersTrials(tx, owner.ownerId))) return false;
+    // On record with what staff do, see applyFounderDecision. Only a change: asking
+    // again to stop is kept as the date on the trial.
+    const changes = await tx.foundingTrialEnrolment.count({
+      where: { organization: { ownerId: owner.ownerId }, emailsStoppedAt: on ? { not: null } : null },
+    });
+    if (changes > 0) {
+      await tx.securityEvent.create({
+        data: {
+          eventType: FOUNDING_TRIAL_DECISION_EVENT,
+          userId: owner.ownerId,
+          createdAt: now,
+          details: JSON.stringify({
+            organizationId: owner.id,
+            decision: on ? "emails_on" : "emails_off",
+            askedBy: "email_link",
+          }),
+        },
+        select: { id: true },
+      });
+    }
     await saveEmailChoice(tx, owner.ownerId, on, now);
     return true;
   });
