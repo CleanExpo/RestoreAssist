@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
+import { recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
 import { prisma } from "@/lib/prisma";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
   approvePilotNoChargeInTransaction,
   PilotContractError,
   requirePilotWorkspaceActorInTransaction,
+  resolveUnresolvedPilotGeneration,
   withPilotWorkspaceProviderAuthority,
 } from "@/lib/pilot-tester/budget-contract";
 
@@ -381,7 +383,23 @@ function resolveExistingReceipt(
   throw new PilotJudgeError(409, "Pilot judge request is already in progress; retry shortly");
 }
 
-async function finalizeJudgeReceiptTerminal(data: {
+type JudgeOutcome = Parameters<typeof endJudgeReceipt>[0];
+
+async function finalizeJudgeReceiptTerminal(data: JudgeOutcome) {
+  try {
+    await endJudgeReceipt(data);
+  } catch (error) {
+    if (data.costUsd !== undefined) {
+      await recordLateCheckCost({
+        kind: "JUDGE", receiptId: data.receiptId, reservationId: data.reservationId,
+        costUsd: data.costUsd, errorMessage: "Pilot judge charge arrived after its receipt had changed",
+      });
+    }
+    throw error;
+  }
+}
+
+async function endJudgeReceipt(data: {
     workspaceId: string;
     reservationId: string;
     receiptId: string;
@@ -489,7 +507,7 @@ export async function resolveUnresolvedPilotJudge(input: {
     (input.outcome === "CHARGED" ? input.costUsd <= 0 : input.costUsd !== 0)
   ) throw new PilotJudgeError(400, "Invalid unresolved judge resolution evidence");
 
-  return prisma.$transaction(async (tx) => {
+  const settled = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
     const row = await tx.pilotJudgeReceipt.findFirst({
@@ -499,7 +517,7 @@ export async function resolveUnresolvedPilotJudge(input: {
         resolutionEvidence: true, costUsd: true, authorisedMaxCostUsd: true, resolvedById: true,
       },
     });
-    if (!row) throw new PilotJudgeError(404, "Pilot judge receipt not found");
+    if (!row) return null;
     if (["FAILED", "OVERAGE", "NOT_CHARGED"].includes(row.status) && row.resolutionOutcome) {
       if (
         row.resolutionOutcome !== input.outcome || row.costUsd !== input.costUsd ||
@@ -543,6 +561,8 @@ export async function resolveUnresolvedPilotJudge(input: {
     if (updated.count !== 1) throw new PilotJudgeError(409, "Pilot judge resolution raced with another operator");
     return { receiptId: row.id, status: input.costUsd > row.authorisedMaxCostUsd + 1e-9 ? "OVERAGE" : "FAILED", resolutionOutcome: input.outcome };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  // Deleting its inspection moves an unfinished check to a generation receipt with the same id.
+  return settled ?? resolveUnresolvedPilotGeneration(input);
 }
 
 function parseStoredReceipt(value: unknown): PilotJudgeReceipt {

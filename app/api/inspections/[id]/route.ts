@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { keepPilotCosts } from "@/lib/pilot-tester/committed-cost";
+import { KEEP_PILOT_COSTS, keepPilotCosts } from "@/lib/pilot-tester/check-cost";
 import { prisma } from "@/lib/prisma";
 import { sanitizeString } from "@/lib/sanitize";
 import {
@@ -676,7 +676,7 @@ export async function DELETE(request: NextRequest, context: RouteContext) {
     await prisma.$transaction(async (tx) => {
       await keepPilotCosts(tx, where);
       await tx.inspection.delete({ where });
-    });
+    }, KEEP_PILOT_COSTS);
 
     return NextResponse.json({ success: true });
   } catch (error) {

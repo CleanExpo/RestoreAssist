@@ -21,6 +21,7 @@ const MockPilotContractError = vi.hoisted(() => class extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
 });
 const requireAiTaskPolicy = vi.hoisted(() => vi.fn());
+const recordLateCheckCost = vi.hoisted(() => vi.fn());
 
 // ── Mock Prisma ───────────────────────────────────────────────────────────────
 
@@ -50,6 +51,7 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   withPilotWorkspaceProviderAuthority,
   PilotContractError: MockPilotContractError,
 }));
+vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost }));
 vi.mock("@/lib/ai/task-policy", () => ({ requireAiTaskPolicy }));
 
 import { prisma } from "@/lib/prisma";
@@ -176,6 +178,7 @@ beforeEach(() => {
   transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn({
     $queryRaw: vi.fn(),
     pilotAdjusterReceipt: { findUnique: receiptFindUnique, findFirst: receiptFindFirst, create: receiptCreate, updateMany: receiptUpdateMany },
+    pilotGenerationReceipt: { updateMany: receiptUpdateMany },
     pilotBudgetReservation: { findFirst: budgetFindFirst, updateMany: budgetUpdateMany },
   }));
   requirePilotWorkspace.mockResolvedValue({ id: "ws-pilot" });
@@ -406,7 +409,7 @@ describe("runAdjusterAgent", () => {
     }));
   });
 
-  it("keeps the real cost on hold when it is over the maximum", async () => {
+  it("settles the receipt at the real cost when it is over the maximum", async () => {
     const payload = { assessmentGenerationId: "gen-1" };
     requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
     mockFindGeneration.mockResolvedValueOnce({
@@ -423,9 +426,8 @@ describe("runAdjusterAgent", () => {
       assessmentSha256: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
       workspaceId: "ws-pilot", actorUserId: "pilot-owner",
     })).rejects.toThrow(/exceeded the reserved maximum/);
-    expect(prisma.pilotAdjusterReceipt.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "adjuster-receipt-1", status: "UNRESOLVED", costUsd: { lt: 0.5 } },
-      data: { costUsd: 0.5 },
+    expect(recordLateCheckCost).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "ADJUSTER", receiptId: "adjuster-receipt-1", costUsd: 0.5,
     }));
   });
 

@@ -15,6 +15,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
+import { recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
 import { prisma } from "@/lib/prisma";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
@@ -24,6 +25,7 @@ import {
   PilotContractError,
   requirePilotWorkspace,
   requirePilotWorkspaceActorInTransaction,
+  resolveUnresolvedPilotGeneration,
   withPilotWorkspaceProviderAuthority,
 } from "@/lib/pilot-tester/budget-contract";
 
@@ -392,7 +394,10 @@ export async function runAdjusterAgent(
     throw new Error("Adjuster AI returned missing or invalid usage evidence");
   }
   if (requestedBinding && (pilotAuthorisedMaxCostUsd === null || pilotCostUsd > pilotAuthorisedMaxCostUsd)) {
-    await markPilotAdjusterUnresolved(pilotReceiptId!, "Adjuster provider cost exceeded the reserved maximum", pilotCostUsd);
+    await recordLateCheckCost({
+      kind: "ADJUSTER", receiptId: pilotReceiptId!, reservationId: pilotReservationId!, costUsd: pilotCostUsd,
+      errorMessage: "Adjuster provider cost exceeded the reserved maximum",
+    });
     throw new Error("Adjuster provider cost exceeded the reserved maximum");
   }
 
@@ -495,7 +500,20 @@ async function claimPilotAdjuster(input: {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-async function finalizePilotAdjuster(
+async function finalizePilotAdjuster(...args: Parameters<typeof endPilotAdjuster>) {
+  try {
+    await endPilotAdjuster(...args);
+  } catch (error) {
+    const [receiptId, reservationId, , costUsd] = args;
+    await recordLateCheckCost({
+      kind: "ADJUSTER", receiptId, reservationId, costUsd,
+      errorMessage: "Pilot adjuster charge arrived after its receipt had changed",
+    });
+    throw error;
+  }
+}
+
+async function endPilotAdjuster(
   receiptId: string, reservationId: string, status: "SUCCEEDED" | "FAILED", costUsd: number,
   result?: PilotBoundAdjusterRecommendation, errorMessage?: string,
 ) {
@@ -519,18 +537,18 @@ async function finalizePilotAdjuster(
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-/** `costUsd` is the charge when it is known, so that the budget holds all of it.
- * It is recorded even if the request outlived its lease and was already marked. */
-async function markPilotAdjusterUnresolved(receiptId: string, errorMessage: string, costUsd?: number) {
+/** `estimateUsd` is what the request may have cost, without the usage to prove
+ * it. If it is over the maximum, that is what the receipt holds. */
+async function markPilotAdjusterUnresolved(receiptId: string, errorMessage: string, estimateUsd = 0) {
   await prisma.$transaction(async (tx) => {
     await tx.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
       status: "UNRESOLVED", leaseExpiresAt: null, errorMessage,
     } });
-    if (costUsd !== undefined && Number.isFinite(costUsd) && costUsd > 0) {
-      await tx.pilotAdjusterReceipt.updateMany({
-        where: { id: receiptId, status: "UNRESOLVED", costUsd: { lt: costUsd } },
-        data: { costUsd },
-      });
+    if (Number.isFinite(estimateUsd)) {
+      // One that a deletion moved is a generation receipt with the same id.
+      const higher = { where: { id: receiptId, status: "UNRESOLVED", costUsd: { lt: estimateUsd } }, data: { costUsd: estimateUsd } };
+      await tx.pilotAdjusterReceipt.updateMany(higher);
+      await tx.pilotGenerationReceipt.updateMany(higher);
     }
   });
 }
@@ -545,11 +563,11 @@ export async function resolveUnresolvedPilotAdjuster(input: {
       (input.outcome === "CHARGED" ? input.costUsd <= 0 : input.costUsd !== 0)) {
     throw new Error("Invalid unresolved adjuster resolution evidence");
   }
-  return prisma.$transaction(async (tx) => {
+  const settled = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
     const row = await tx.pilotAdjusterReceipt.findFirst({ where: { id: input.receiptId, workspaceId: input.workspaceId } });
-    if (!row) throw new Error("Pilot adjuster receipt not found");
+    if (!row) return null;
     if (["FAILED", "OVERAGE", "NOT_CHARGED"].includes(row.status) && row.resolutionOutcome) {
       if (row.resolutionOutcome !== input.outcome || row.costUsd !== input.costUsd ||
           row.resolutionEvidence !== input.evidenceReference.trim() || row.resolvedById !== input.actorUserId) {
@@ -586,6 +604,8 @@ export async function resolveUnresolvedPilotAdjuster(input: {
     if (updated.count !== 1) throw new Error("Pilot adjuster resolution raced with another operator");
     return { receiptId: row.id, status: input.costUsd > row.authorisedMaxCostUsd + 1e-9 ? "OVERAGE" : "FAILED", resolutionOutcome: input.outcome };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  // Deleting its inspection moves an unfinished check to a generation receipt with the same id.
+  return settled ?? resolveUnresolvedPilotGeneration(input);
 }
 
 function stableJson(value: unknown): string {

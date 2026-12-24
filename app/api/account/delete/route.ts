@@ -22,7 +22,7 @@
  */
 
 import { businessWorkBlocksDeletion } from "@/lib/account/business-work-guard";
-import { keepPilotCosts } from "@/lib/pilot-tester/committed-cost";
+import { KEEP_PILOT_COSTS, keepPilotCosts } from "@/lib/pilot-tester/check-cost";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -245,7 +245,7 @@ export async function POST(request: NextRequest) {
           });
         }
         await tx.user.delete({ where: { id: user.id } });
-      });
+      }, KEEP_PILOT_COSTS);
 
       return NextResponse.json({ success: true });
     } catch (error) {

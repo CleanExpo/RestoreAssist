@@ -37,9 +37,11 @@ vi.mock("@/lib/ai/task-policy", () => ({
 import { POST as deleteAccount } from "@/app/api/account/delete/route";
 import { DELETE as deleteOne } from "@/app/api/inspections/[id]/route";
 import { DELETE as deleteMany } from "@/app/api/inspections/bulk-delete/route";
-import { runAdjusterAgent } from "@/lib/ai/adjuster-agent";
+import { resolveUnresolvedPilotAdjuster, runAdjusterAgent } from "@/lib/ai/adjuster-agent";
+import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
 import { reconcilePilotBudget, reservePilotBudget } from "@/lib/pilot-tester/budget-contract";
-import { judgePilotAssessment } from "@/lib/pilot-tester/judge";
+import { recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
+import { judgePilotAssessment, resolveUnresolvedPilotJudge } from "@/lib/pilot-tester/judge";
 import { prisma } from "@/lib/prisma";
 
 const HAS_DB = !!process.env.DATABASE_URL;
@@ -117,6 +119,22 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
     actorUserId: ownerId, workspaceId, assessmentGenerationId, assessmentSha256,
   });
 
+  const confirmed = (costUsd: number) => ({
+    workspaceId, outcome: "CHARGED" as const, costUsd, evidenceReference: "provider invoice 1234", actorUserId: ownerId,
+  });
+
+  const resolve = (kind: "JUDGE" | "ADJUSTER", receiptId: string, costUsd: number) =>
+    (kind === "JUDGE" ? resolveUnresolvedPilotJudge : resolveUnresolvedPilotAdjuster)({ ...confirmed(costUsd), receiptId });
+  const unfinished = (kind: "JUDGE" | "ADJUSTER", job: string, assessmentGenerationId: string, reservationId: string) => {
+    const data = {
+      workspaceId, reservationId, inspectionId: job, assessmentGenerationId, assessmentSha256,
+      status: "UNRESOLVED", authorisedMaxCostUsd: 0.02, costUsd: 0.02,
+    };
+    return kind === "JUDGE"
+      ? prisma.pilotJudgeReceipt.create({ data: { ...data, idempotencyKey: `judge-${assessmentGenerationId}` } })
+      : prisma.pilotAdjusterReceipt.create({ data });
+  };
+
   it("counts successful judge and adjuster costs in the next check and at the close", async () => {
     const reservationId = await reserve(0.04);
     const first = await assessment(reservationId);
@@ -159,10 +177,10 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
   });
 
   it.each([
-    ["with no usage figures", undefined, false, 0.5, 0.5],
-    ["after its lease was cleaned up", USAGE, true, 0.5, 0.5],
-    ["with no usage figures and a cost under the maximum", undefined, false, 0.001, 0.02],
-  ])("holds an adjuster charge that arrives %s", async (_when, usage, expired, cost, heldUsd) => {
+    ["holds", "with no usage figures", undefined, false, 0.5, 0.5, "UNRESOLVED"],
+    ["settles", "after its lease was cleaned up", USAGE, true, 0.5, 0.5, "OVERAGE"],
+    ["holds", "with no usage figures and a cost under the maximum", undefined, false, 0.001, 0.02, "UNRESOLVED"],
+  ])("%s an adjuster charge that arrives %s", async (_does, _when, usage, expired, cost, costUsd, status) => {
     const id = await assessment(await reserve(0.05));
     dispatch.mockImplementation(async () => {
       if (expired) {
@@ -175,7 +193,39 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
     });
     await expect(adjust(id)).rejects.toThrow(/usage evidence|exceeded the reserved maximum/);
     await expect(prisma.pilotAdjusterReceipt.findUnique({ where: { assessmentGenerationId: id } }))
-      .resolves.toMatchObject({ status: "UNRESOLVED", costUsd: heldUsd });
+      .resolves.toMatchObject({ status, costUsd });
+  });
+
+  it.each([
+    ["was not settled, to an open budget", undefined, false],
+    ["was settled for less, to an open budget", 0.005, false],
+    ["was settled for less, to a closed budget", 0.005, true],
+  ])("adds the charge of a check that %s", async (_when, settledUsd, close) => {
+    const reservationId = await reserve(0.1);
+    for (const kind of ["JUDGE", "ADJUSTER"] as const) {
+      const { id: receiptId } = await unfinished(kind, inspectionId, await assessment(reservationId), reservationId);
+      if (settledUsd) await resolve(kind, receiptId, settledUsd);
+      if (close && kind === "ADJUSTER") await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+      const late = { kind, receiptId, reservationId, costUsd: 0.015, errorMessage: "late" };
+      await recordLateCheckCost(late);
+      await recordLateCheckCost(late);
+      // Nobody can now enter less.
+      await expect(resolve(kind, receiptId, 0.001)).rejects.toThrow(/Conflicting|not unresolved/);
+    }
+    const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    expect(closed.failedAttemptCostUsd).toBeCloseTo(0.03, 10);
+    expect(closed.totalActualCostUsd).toBeCloseTo(0.03, 10);
+    expect(closed.reconciledSpentUsd).toBeCloseTo(0.03, 10);
+  });
+
+  it("does not count a successful check's charge again", async () => {
+    const reservationId = await reserve(0.05);
+    const id = await assessment(reservationId);
+    await adjust(id);
+    const receipt = await prisma.pilotAdjusterReceipt.findUniqueOrThrow({ where: { assessmentGenerationId: id } });
+    await recordLateCheckCost({ kind: "ADJUSTER", receiptId: receipt.id, reservationId, costUsd: 0.03, errorMessage: "late" });
+    const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    expect(closed.totalActualCostUsd).toBeCloseTo(0.015, 10);
   });
 
   describe("when the inspection is deleted", () => {
@@ -223,12 +273,7 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       });
       await runAdjusterAgent(jobId, { actorUserId: ownerId, workspaceId, assessmentGenerationId: id, assessmentSha256 });
       // One unfinished request, held at its maximum, and one failure already counted.
-      await prisma.pilotJudgeReceipt.create({
-        data: {
-          workspaceId, reservationId, inspectionId: jobId, assessmentGenerationId: inFlight, assessmentSha256,
-          idempotencyKey: `judge-${inFlight}`, authorisedMaxCostUsd: 0.02, costUsd: 0.02,
-        },
-      });
+      const { id: receiptId } = await unfinished("JUDGE", jobId, inFlight, reservationId);
       await prisma.pilotAdjusterReceipt.create({
         data: {
           workspaceId, reservationId, inspectionId: jobId, assessmentGenerationId: inFlight, assessmentSha256,
@@ -239,9 +284,99 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
 
       expect((await remove()).status).toBe(200);
       await expect(prisma.inspection.count({ where: { id: jobId } })).resolves.toBe(0);
+      // The unfinished one still holds its maximum and keeps the budget open.
+      const budget = await prisma.pilotBudgetReservation.findUniqueOrThrow({
+        where: { id: reservationId }, include: PILOT_COMMITTED_ROWS,
+      });
+      expect(pilotCommittedUsd(budget)).toBeCloseTo(0.01 + 0.015 + 0.02 + 0.005, 10);
+      await expect(reconcilePilotBudget(reservationId, workspaceId, ownerId)).rejects.toThrow(/unresolved/);
+
+      // It is settled as before, here for more than its maximum.
+      await expect(resolve("JUDGE", receiptId, 0.03))
+        .resolves.toMatchObject({ receiptId, status: "OVERAGE" });
       const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
-      expect(closed.totalActualCostUsd).toBeCloseTo(0.01 + 0.015 + 0.02 + 0.005, 10);
+      expect(closed.totalActualCostUsd).toBeCloseTo(0.01 + 0.015 + 0.03 + 0.005, 10);
     });
+
+    it.each(["judge", "adjuster"])("records a %s charge that arrives after it", async (check) => {
+      const reservationId = await reserve(0.1);
+      const id = await assess(reservationId);
+      const binding = { actorUserId: ownerId, workspaceId, assessmentGenerationId: id, assessmentSha256 };
+      // The request holds the workspace, so the deletion queues behind it and
+      // goes before the reply is recorded.
+      let deleted: Promise<Response> | undefined;
+      const deleteNext = async () => {
+        deleted = ways[0][1]();
+        await new Promise((done) => setTimeout(done, 500));
+      };
+      createMessage.mockImplementation(async () => {
+        await deleteNext();
+        return { content: [{ type: "text", text: "not JSON" }], usage: { input_tokens: 27_000, output_tokens: 600 } };
+      });
+      dispatch.mockImplementation(async () => {
+        await deleteNext();
+        return adjusterReply(0.03, USAGE);
+      });
+      await expect(check === "judge"
+        ? judgePilotAssessment({ ...binding, inspectionId: jobId, idempotencyKey: `judge-${id}` })
+        : runAdjusterAgent(jobId, binding)).rejects.toThrow();
+      expect((await deleted!).status).toBe(200);
+
+      const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+      expect(closed.generationCostUsd).toBeCloseTo(0.03, 10);
+      expect(closed.totalActualCostUsd).toBeCloseTo(0.03, 10);
+    });
+
+    it.each(["JUDGE", "ADJUSTER"] as const)("adds the rest of a %s charge to a closed budget", async (kind) => {
+      const reservationId = await reserve(0.1);
+      const { id: receiptId } = await unfinished(kind, jobId, await assess(reservationId), reservationId);
+      expect((await ways[0][1]()).status).toBe(200);
+      await resolve(kind, receiptId, 0.005);
+      await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+
+      await recordLateCheckCost({ kind, receiptId, reservationId, costUsd: 0.03, errorMessage: "late" });
+      const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+      expect(closed.generationCostUsd).toBeCloseTo(0.03, 10);
+      expect(closed.totalActualCostUsd).toBeCloseTo(0.03, 10);
+      expect(closed.reconciledSpentUsd).toBeCloseTo(0.03, 10);
+    });
+
+    /** Hold the workspace as a pilot's AI request does, then delete. */
+    async function deleteWhileHeld(heldMs: number) {
+      let deleted: Promise<Response> | undefined;
+      let waited = false;
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+        deleted = ways[0][1]();
+        waited = await Promise.race([
+          deleted.then(() => false),
+          new Promise<true>((resolve) => setTimeout(() => resolve(true), heldMs)),
+        ]);
+      }, { timeout: 20_000 });
+      expect((await deleted!).status).toBe(200);
+      return waited;
+    }
+
+    it("waits out a pilot request that holds the workspace", async () => {
+      await assess(await reserve(0.1));
+      await expect(deleteWhileHeld(6_000)).resolves.toBe(true);
+    }, 20_000);
+
+    it("waits while its own pilot assessment is still being written", async () => {
+      const reservationId = await reserve(0.1);
+      await prisma.pilotGenerationReceipt.create({
+        data: {
+          workspaceId, reservationId, inspectionId: jobId, assessmentType: "MOULD", inputSha256: "x",
+          idempotencyKey: `writing-${run}`, authorisedMaxCostUsd: 0.02, costUsd: 0.02,
+        },
+      });
+      await expect(deleteWhileHeld(1_000)).resolves.toBe(true);
+    }, 20_000);
+
+    it("does not wait when it has no pilot work", async () => {
+      await assessment(await reserve(0.1));
+      await expect(deleteWhileHeld(5_000)).resolves.toBe(false);
+    }, 20_000);
 
     it("leaves a closed budget as it is", async () => {
       const reservationId = await reserve(0.1);
