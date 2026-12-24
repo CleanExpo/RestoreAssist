@@ -4,6 +4,8 @@ import {
   ownerHasFoundingTrial,
   type FoundingTrialBasePlanResult,
 } from "@/lib/billing/founding-trial-grant";
+import { FOUNDING_TRIAL_DECISION_EVENT } from "@/lib/security-audit";
+import { ASKED_BY, type AskedBy } from "./answers";
 import { finalWeekEnd } from "./policy";
 import {
   awaitingDecision,
@@ -114,6 +116,13 @@ export interface StaffView {
   seenUpdatedAt: string;
 }
 
+/** Who pressed the button, kept with what they did. */
+export interface DecidedBy {
+  staffUserId: string;
+  /** Emails on only: how the business asked for it. */
+  askedBy?: AskedBy | null;
+}
+
 const refuse = (reason: string): DecisionResult => ({ ok: false, reason });
 
 export async function applyFounderDecision(
@@ -122,8 +131,31 @@ export async function applyFounderDecision(
   decision: FounderDecision,
   now: Date = new Date(),
   seen?: StaffView,
+  by?: DecidedBy,
 ): Promise<DecisionResult> {
   return db.$transaction(async (tx) => {
+    const result = await decide(tx);
+    // In the same transaction: nothing is changed that is not on record.
+    if (result.ok) {
+      await tx.securityEvent.create({
+        data: {
+          eventType: FOUNDING_TRIAL_DECISION_EVENT,
+          userId: by?.staffUserId ?? null,
+          createdAt: now,
+          details: JSON.stringify({
+            organizationId,
+            decision,
+            ...(decision === "emails_on" ? { askedBy: by?.askedBy } : {}),
+            ...(decision === "close" ? { early: !!seen?.early } : {}),
+          }),
+        },
+        select: { id: true },
+      });
+    }
+    return result;
+  });
+
+  async function decide(tx: Prisma.TransactionClient): Promise<DecisionResult> {
     // One decision at a time per business, so two clicks cannot interleave.
     await lockBusiness(tx, organizationId);
     // The trial is the owner's, so they are locked too, before anything is read:
@@ -249,6 +281,10 @@ export async function applyFounderDecision(
         }
         return update({ finalWeekUntil: finalWeekEnd(now), readyToCloseAt: null });
       case "emails_on":
+        // Turning emails back on needs their say-so, and a record of it.
+        if (!by?.staffUserId || !ASKED_BY.some((a) => a.value === by.askedBy)) {
+          return refuse("Say how they asked for the emails again.");
+        }
         await saveEmailChoice(tx, org.ownerId, true, now);
         return { ok: true, enrolmentId: enrolment.id };
       case "close":
@@ -345,5 +381,5 @@ export async function applyFounderDecision(
         readyToCloseAt: null,
       });
     }
-  });
+  }
 }

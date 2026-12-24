@@ -6,7 +6,7 @@
  * the buttons to act on it.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { apiErrorMessage } from "@/lib/api-error-message";
-import { FEEDBACK_ANSWERS, FEEDBACK_TEXT_MAX } from "@/lib/founding-trial/answers";
+import { ASKED_BY, FEEDBACK_ANSWERS, FEEDBACK_TEXT_MAX } from "@/lib/founding-trial/answers";
 import type { ClosedEmail, Cohort as CohortData, CohortRow } from "@/lib/founding-trial/cohort";
 
 const URL = "/api/admin/founding-trial/cohort";
@@ -76,6 +76,9 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
   const [text, setText] = useState("");
   /** The trial that was running when they began to type. The list can refresh under them. */
   const [about, setAbout] = useState<string | null>(null);
+  /** What is in the form now, for a save that finishes after more was typed. */
+  const typed = useRef({ answer, text });
+  typed.current = { answer, text };
   const newTrial = about !== null && about !== row.startedAt;
   const began = () => setAbout((was) => was ?? row.startedAt);
   const id = `said-${row.organizationId}`;
@@ -85,11 +88,17 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
       className="space-y-3 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800"
       onSubmit={async (e) => {
         e.preventDefault();
-        if (await act(row.organizationId, "add_feedback", { startedAt: row.startedAt, answer, text })) {
-          // They may have typed more while it was saving.
-          setAnswer((is) => (is === answer ? "" : is));
-          setText((is) => (is === text ? "" : is));
-          setAbout(null);
+        const { startedAt } = row;
+        if (await act(row.organizationId, "add_feedback", { startedAt, answer, text })) {
+          // They may have typed more while it was saving. That is still about the
+          // trial it was typed for, whichever one is running by now.
+          const kept = {
+            answer: typed.current.answer === answer ? "" : typed.current.answer,
+            text: typed.current.text === text ? "" : typed.current.text,
+          };
+          setAnswer(kept.answer);
+          setText(kept.text);
+          setAbout(kept.answer || kept.text ? startedAt : null);
         }
       }}
     >
@@ -140,6 +149,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
   const [adding, setAdding] = useState(false);
   const [closing, setClosing] = useState(false);
   const [turningOn, setTurningOn] = useState(false);
+  const [askedBy, setAskedBy] = useState("");
   const open = !["subscribed", "ended", "closed"].includes(row.state);
   const badge = BADGE[row.state];
   /** With what is on this page, so an old page cannot undo something newer. */
@@ -215,7 +225,10 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
               </Button>
             )}
             {row.state === "emails_off" ? (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => setTurningOn(true)}>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => {
+                setAskedBy("");
+                setTurningOn(true);
+              }}>
                 They asked for emails again
               </Button>
             ) : (
@@ -246,12 +259,29 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           <AlertDialogHeader>
             <AlertDialogTitle>Email {row.businessName} again?</AlertDialogTitle>
             <AlertDialogDescription>
-              They turned these emails off. Only turn them on if they asked you to.
+              They turned these emails off. Only turn them on if they asked you to. We keep a record of
+              who turned them on, when, and how they asked.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <fieldset className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+            <legend className="mb-2 font-medium">How did they ask?</legend>
+            {ASKED_BY.map((a) => (
+              <label key={a.value} className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name={`asked-${row.organizationId}`}
+                  checked={askedBy === a.value}
+                  onChange={() => setAskedBy(a.value)}
+                />
+                {a.label}
+              </label>
+            ))}
+          </fieldset>
           <AlertDialogFooter>
             <AlertDialogCancel>Leave them off</AlertDialogCancel>
-            <AlertDialogAction onClick={() => decide("emails_on")}>Yes, they asked</AlertDialogAction>
+            <AlertDialogAction disabled={!askedBy} onClick={() => decide("emails_on", { askedBy })}>
+              Yes, they asked
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -264,7 +294,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
               {row.state !== "decide" && (
                 <strong className="mb-2 block font-medium text-neutral-900 dark:text-white">
                   {row.state === "ending"
-                    ? "They have not had their full two weeks to answer our reminder."
+                    ? "They have not had their full two weeks to answer a reminder."
                     : row.lastFeedbackAt
                     ? `They last gave feedback on ${shortDate(row.lastFeedbackAt, row.timezone)}, and are not due to be closed.`
                     : "They have not had every reminder and the extra week yet."}

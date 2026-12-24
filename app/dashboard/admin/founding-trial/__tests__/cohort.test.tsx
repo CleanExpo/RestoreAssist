@@ -114,9 +114,13 @@ describe("Businesses on trial", () => {
     fireEvent.click(await screen.findByRole("button", { name: "They asked for emails again" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(await sentBy(() => fireEvent.click(within(dialog).getByRole("button", { name: "Yes, they asked" })))).toEqual({
+    const yes = within(dialog).getByRole("button", { name: "Yes, they asked" });
+    expect(yes).toBeDisabled();
+    fireEvent.click(within(dialog).getByLabelText("On the phone"));
+    expect(await sentBy(() => fireEvent.click(yes))).toEqual({
       organizationId: "o1",
       action: "emails_on",
+      askedBy: "phone",
       seenUpdatedAt: "2027-01-01T00:00:00.000Z",
     });
   });
@@ -134,6 +138,27 @@ describe("Businesses on trial", () => {
     answer(Response.json({ data: { ok: true } }));
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     expect(box).toHaveValue("First, and a second");
+  });
+
+  it("still warns about a note typed while saving, when a new trial starts meanwhile", async () => {
+    serve([row({})]);
+    render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add feedback" }));
+    const box = screen.getByLabelText("What they said");
+    fireEvent.change(box, { target: { value: "First" } });
+    let answer = (_: Response) => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("button", { name: "Save feedback" }));
+    fireEvent.change(box, { target: { value: "First, and a second" } });
+    serve([row({ startedAt: "2027-02-01T00:00:00.000Z" })]);
+    answer(Response.json({ data: { ok: true } }));
+    expect(await screen.findByText(/A new trial started while you were typing/)).toBeInTheDocument();
+    expect(box).toHaveValue("First, and a second");
+    // Once it is saved, the next note is simply about the trial that is running.
+    fireEvent.click(screen.getByRole("button", { name: "Save for the new trial" }));
+    await waitFor(() => expect(box).toHaveValue(""));
+    fireEvent.change(box, { target: { value: "Third" } });
+    expect(screen.queryByText(/A new trial started/)).toBeNull();
   });
 
   it("offers to turn emails on, and nothing about feedback emails, once a business has turned them off", async () => {

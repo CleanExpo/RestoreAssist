@@ -295,6 +295,7 @@ describe("triggerProductionCrons", () => {
     expect(probed).toEqual([
       `${PRODUCTION_ORIGIN}/api/cron/trial-reminders?dryRun=1`,
       `${PRODUCTION_ORIGIN}/api/cron/founding-trial?dryRun=1`,
+      `${PRODUCTION_ORIGIN}/api/cron/founding-trial-owed?dryRun=1`,
     ]);
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(probed);
   });

@@ -35,6 +35,7 @@ Where multiple retention rules apply, **the longest window governs**. Documented
 | **Password reset tokens**                 | 24 hours past expiry                                              | security                                     | purged (already)                                                                      |
 | **Scheduled emails** (terminal state)     | 30 days from `updatedAt`                                          | operational debug                            | purged (already)                                                                      |
 | **Security events**                       | 90 days from `createdAt`                                          | SOC-2 / audit                                | purged (already)                                                                      |
+| **Staff decisions on a Founding Trial** | No end date. Security events of type `FOUNDING_TRIAL_DECISION` | Shows who turned a business's emails back on, when and how it asked. Holds ids only, no names or addresses | not purged |
 | **Soft-deleted users**                    | 30 days from `deletedAt` grace window, then hard-purge            | APP 11.2 destruction                         | **follow-up** — needs `User.deletedAt` column + purge job (tracked as RA-1354 part 2) |
 | **Organization-level deletion**           | 30 days grace, then cascade hard-delete                           | APP 11.2 + customer self-service             | follow-up                                                                             |
 

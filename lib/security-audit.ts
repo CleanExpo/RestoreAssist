@@ -8,6 +8,12 @@
 import { prisma } from "@/lib/prisma";
 import { NextRequest } from "next/server";
 
+/**
+ * What staff did to a Founding Trial, by whom and when, such as turning a
+ * business's emails back on at its request. Kept: the 90-day clean-up leaves it.
+ */
+export const FOUNDING_TRIAL_DECISION_EVENT = "FOUNDING_TRIAL_DECISION";
+
 export type SecurityEventType =
   | "LOGIN_SUCCESS"
   | "LOGIN_FAILED"
@@ -31,7 +37,8 @@ export type SecurityEventType =
   | "TWO_FACTOR_ENABLED"
   | "TWO_FACTOR_DISABLED"
   | "TWO_FACTOR_RECOVERY_CODES_REPLACED"
-  | "TWO_FACTOR_REFUSED";
+  | "TWO_FACTOR_REFUSED"
+  | typeof FOUNDING_TRIAL_DECISION_EVENT;
 
 export type SecuritySeverity = "INFO" | "WARNING" | "CRITICAL";
 

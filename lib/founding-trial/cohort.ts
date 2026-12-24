@@ -109,13 +109,15 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
   if (endingInSilence(record, now)) {
     return [
       "ending",
-      `No feedback for ${silent} days, and the trial ends before they have had two weeks to answer a reminder. ${jobs}. ${doubt ? "Our last-chance email may not have reached them, so ring them today" : "Ring them, or let it end by itself"}`,
+      `No feedback for ${silent} days, and the trial is about to end. They have not had two full weeks to answer a reminder. ${jobs}. ${doubt ? "Our last-chance email may not have reached them, so ring them today" : "Ring them, or let it end by itself"}`,
     ];
   }
   if (awaitingDecision(record, now)) {
     // Silent is not the same as gone: a firm running jobs is a likely customer.
     const advice = `${jobs}${record.jobs ? ", so ring before you close it" : ""}${doubt ? ". Our last-chance email may not have reached them" : ""}`;
-    const why = finalWeekUntilOf(record)
+    const why = row.feedbackPausedAt
+      ? "their time to answer is over. You paused their feedback emails, so close it or let it end by itself"
+      : finalWeekUntilOf(record)
       ? "the extra week is over"
       : mayGiveExtraWeek(record, now)
         ? "their two weeks to answer our reminder are over. You can still give the extra week, close it or let it end by itself"
@@ -126,12 +128,14 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
     return ["email_problem", "Our last-chance email may not have reached them. Ring them before the trial ends"];
   }
   const finalWeekUntil = finalWeekUntilOf(record);
-  if (finalWeekUntil && silent >= REMINDER_AFTER_DAYS) {
+  // Paused once the week is over, it is simply paused: nothing more goes until resumed.
+  if (finalWeekUntil && silent >= REMINDER_AFTER_DAYS && (finalWeekUntil > now || !row.feedbackPausedAt)) {
     if (finalWeekUntil <= now) {
       return ["email_problem", `The extra week is over, but we cannot confirm they had two weeks to answer our emails. Ring them`];
     }
     const left = Math.max(0, calendarDays(now, finalWeekUntil, timezone));
-    return ["extra_week", `In the extra week, ${left} day${left === 1 ? "" : "s"} to go`];
+    const paused = row.feedbackPausedAt ? ". You paused their feedback emails, so no reminder will go" : "";
+    return ["extra_week", `In the extra week, ${left} day${left === 1 ? "" : "s"} to go${paused}`];
   }
   if (stuckOnUnconfirmedMail(record)) {
     return ["email_problem", `No feedback for ${silent} days, and we cannot confirm our emails arrive. Try calling`];

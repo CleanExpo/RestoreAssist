@@ -1,7 +1,7 @@
 import { Prisma, type PrismaClient, type SubscriptionStatus } from "@prisma/client";
 import { mailHistory, mailKind, type LedgerRow, type MailHistory } from "./delivery";
 import {
-  FINAL_WEEK_DAYS,
+  LAST_EXTRA_WEEK_DAYS_LEFT,
   REMINDER_AFTER_DAYS,
   calendarDays,
   endNoticeKey,
@@ -236,9 +236,13 @@ export function finalWeekUntilOf(record: TrialRecord): Date | null {
 /**
  * Silent through every step there was time for: the founder may close it as
  * planned. That is the extra week, unless the trial was too near its end for one.
+ * Once the week is over this does not wait for the next morning's run to mark it.
  */
 export function awaitingDecision(record: TrialRecord, now: Date): boolean {
-  return !!record.row.readyToCloseAt && stillSilent(record, now) && hadTheirTime(factsOf(record, now));
+  const { readyToCloseAt, feedbackPausedAt, emailsStoppedAt } = record.row;
+  const weekOver = !feedbackPausedAt && !emailsStoppedAt && !!finalWeekUntilOf(record);
+  // hadTheirTime is never true while an extra week is still running.
+  return (!!readyToCloseAt || weekOver) && stillSilent(record, now) && hadTheirTime(factsOf(record, now));
 }
 
 /**
@@ -283,13 +287,14 @@ export function stuckOnUnconfirmedMail(record: TrialRecord): boolean {
 /**
  * Whether staff may give the extra week themselves. Also when we cannot say the
  * reminders arrived: the daily run goes no further on that, so without this the
- * business would have no next step. Never so late that the reminder it earns would
- * fall in the last three days, when only end-of-trial notices go.
+ * business would have no next step. Never so late that the week would run into the
+ * last three days, when only end-of-trial notices go and the founder is told the
+ * trial is ending. Nor while feedback emails are paused: its reminder would not go.
  */
 export function mayGiveExtraWeek(record: TrialRecord, now: Date): boolean {
   const { trialEndsAt } = record.row.organization.owner;
-  if (record.row.emailsStoppedAt || !trialEndsAt) return false;
-  if (calendarDays(now, trialEndsAt, record.row.organization.timezone) <= FINAL_WEEK_DAYS) return false;
+  if (record.row.emailsStoppedAt || record.row.feedbackPausedAt || !trialEndsAt) return false;
+  if (calendarDays(now, trialEndsAt, record.row.organization.timezone) < LAST_EXTRA_WEEK_DAYS_LEFT) return false;
   const waiting = !!record.row.readyToCloseAt || !!record.row.finalWeekUntil;
   return (waiting && stillSilent(record, now)) || stuckOnUnconfirmedMail(record);
 }

@@ -54,7 +54,7 @@ on:
           - founding-trial
           - winback
       probe_production:
-        description: "With dry_run: call only the routes that honour ?dryRun=1 (trial-reminders, founding-trial), to prove the secret reaches the live host"
+        description: "With dry_run: call only the routes that honour ?dryRun=1 (trial-reminders, founding-trial, founding-trial-owed), to prove the secret reaches the live host"
         type: boolean
         default: false
 

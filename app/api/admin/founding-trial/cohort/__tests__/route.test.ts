@@ -143,6 +143,31 @@ describe("/api/admin/founding-trial/cohort", () => {
     expect(deliverTrialMail.mock.calls.map(([d]) => d.mail.to)).toEqual(["old@example.test", "new@example.test"]);
   });
 
+  it("gives up on an address that never stops changing, and says the email did not go", async () => {
+    vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let n = 0;
+    trialRecords.mockImplementation(async () => [{
+      businessName: "Biz",
+      jobs: 0,
+      row: { id: "e1", startedAt: new Date(0), closedAt: new Date(1), emailsStoppedAt: null, organization: { timezone: "Australia/Brisbane", owner: { name: "Sam", email: `${n++}@example.test`, trialEndsAt: new Date(1) } } },
+      lastFeedbackAt: null,
+      history: { uncertain: new Set(), mailed: new Map() },
+    }]);
+    deliverTrialMail.mockImplementation(({ send, mail }) => send(mail));
+    const res = await post({ organizationId: "o1", action: "close" });
+    expect((await res.json()).data.email).toBe("failed");
+    expect(deliverTrialMail).toHaveBeenCalledTimes(3);
+  });
+
+  it("turns emails on only with how they asked, and passes on who pressed it", async () => {
+    expect((await post({ organizationId: "o1", action: "emails_on" })).status).toBe(400);
+    expect((await post({ organizationId: "o1", action: "emails_on", askedBy: "hunch" })).status).toBe(400);
+    expect(applyFounderDecision).not.toHaveBeenCalled();
+    expect((await post({ organizationId: "o1", action: "emails_on", askedBy: "phone" })).status).toBe(200);
+    expect(applyFounderDecision.mock.calls[0][5]).toEqual({ staffUserId: "u1", askedBy: "phone" });
+  });
+
   it("ties what a business said on the phone to the trial on the page", async () => {
     recordTrialFeedback.mockResolvedValue({ ok: false, reason: "earlier_trial" });
     const startedAt = "2026-12-01T00:00:00.000Z";

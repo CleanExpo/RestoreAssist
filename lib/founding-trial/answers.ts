@@ -15,3 +15,11 @@ export const FEEDBACK_TEXT_MAX = 5000;
 export function findAnswer(value: unknown) {
   return FEEDBACK_ANSWERS.find((a) => a.value === value) ?? null;
 }
+
+/** How a business asked for emails it had turned off. Kept on record. */
+export const ASKED_BY = [
+  { value: "phone", label: "On the phone" },
+  { value: "email", label: "By email" },
+  { value: "in_person", label: "In person" },
+] as const;
+export type AskedBy = (typeof ASKED_BY)[number]["value"];

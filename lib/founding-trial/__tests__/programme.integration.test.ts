@@ -19,6 +19,7 @@ import { emailFounder } from "../founder-digest";
 import { endNoticeKey, feedbackKey } from "../policy";
 import { fileFeedbackById, fileOutstanding, noteTrial } from "../planning";
 import { runFoundingTrialProgramme, saveIfStillSilent } from "../programme";
+import { FOUNDING_TRIAL_DECISION_EVENT } from "@/lib/security-audit";
 import { lockBusiness, lockUser, trialKey, trialRecords } from "../records";
 
 const HAS_DB = !!process.env.DATABASE_URL;
@@ -77,6 +78,7 @@ async function mailedEarlier(enrolmentId: string, key: string, at: Date) {
 /** Runs the day and returns what went to one business. */
 async function run(to: string, now = NOW, reply?: () => { data: { id: string } }, owedSince?: Date) {
   const sent: OutgoingMail[] = [];
+  const began = new Date();
   const result = await runFoundingTrialProgramme({
     db: prisma,
     now,
@@ -89,8 +91,20 @@ async function run(to: string, now = NOW, reply?: () => { data: { id: string } }
       return { data: { id: `m-${Math.random()}` } };
     },
   });
+  // The ledger stamps the real time. Put what this run wrote on the day it pretends to be.
+  await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "updatedAt" = ${now} WHERE "updatedAt" BETWEEN ${began} AND ${new Date()}`;
   return { sent, result };
 }
+
+/** Both tries of this email went, and we cannot say whether either arrived. */
+async function unconfirmed(enrolmentId: string, key: string, at: Date) {
+  for (const k of [key, `${key}#2`]) {
+    await mailedEarlier(enrolmentId, k, at);
+    await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "status" = 'AMBIGUOUS' WHERE "idempotencyKey" = ${`ft:${enrolmentId}:${k}`}`;
+  }
+}
+/** Platform staff, and how the business asked for its emails again. */
+const STAFF = { staffUserId: "staff-1", askedBy: "phone" } as const;
 
 /** What the founder would see now, closing before every reminder has gone. */
 async function view(organizationId: string, early = true) {
@@ -123,6 +137,9 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await prisma.outboundEmailDelivery.deleteMany({
       where: { OR: [{ kind: { in: enrolments.map((e) => mailKind(e.id)) } }, { recipient: "founder@test.local" }] },
     });
+    for (const { id } of await prisma.organization.findMany({ where: { ownerId: { in: made } }, select: { id: true } })) {
+      await prisma.securityEvent.deleteMany({ where: { eventType: FOUNDING_TRIAL_DECISION_EVENT, details: { contains: id } } });
+    }
     await prisma.workspace.deleteMany({ where: { ownerId: { in: made } } });
     await prisma.organization.deleteMany({ where: { ownerId: { in: made } } });
     await prisma.user.deleteMany({ where: { id: { in: made } } });
@@ -431,8 +448,8 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
   it("lets staff give the extra week when we cannot say its email arrived", async () => {
     const b = await business({ started: 40 });
     const key = feedbackKey(ago(40), "final_week");
-    for (const k of [key, `${key}#2`]) await mailedEarlier(b.enrolmentId, k, ago(5));
-    await prisma.outboundEmailDelivery.updateMany({ where: { kind: mailKind(b.enrolmentId) }, data: { status: "AMBIGUOUS" } });
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(40), "reminder"), ago(20));
+    await unconfirmed(b.enrolmentId, key, ago(5));
     await run(b.owner.email);
     expect(await enrolmentOf(b.enrolmentId)).toMatchObject({ finalWeekUntil: null, readyToCloseAt: null });
     expect((await cohort(prisma, NOW)).trials.find((t) => t.organizationId === b.org.id)).toMatchObject({
@@ -663,7 +680,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const old = await linkOf(b.enrolmentId);
     expect(await setTrialEmails(prisma, old, true, NOW)).toBe(false);
     expect((await run(b.owner.email)).sent).toEqual([]);
-    expect(await applyFounderDecision(prisma, second.id, "emails_on", NOW, await view(second.id))).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, second.id, "emails_on", NOW, await view(second.id), STAFF)).toMatchObject({ ok: true });
     expect((await run(b.owner.email)).sent).toHaveLength(1);
     expect(await setTrialEmails(prisma, old, false, NOW)).toBe(true);
     expect(await prisma.foundingTrialEnrolment.findUniqueOrThrow({ where: { organizationId: second.id } })).toMatchObject({
@@ -684,8 +701,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
   it("goes no further on a reminder we cannot say arrived", async () => {
     const b = await business({ started: 40 });
     const key = feedbackKey(ago(40), "reminder");
-    for (const k of [key, `${key}#2`]) await mailedEarlier(b.enrolmentId, k, ago(20));
-    await prisma.outboundEmailDelivery.updateMany({ where: { kind: mailKind(b.enrolmentId) }, data: { status: "AMBIGUOUS" } });
+    await unconfirmed(b.enrolmentId, key, ago(20));
     expect((await run(b.owner.email)).sent.map((m) => m.subject)).not.toContain("Do you want to keep your RestoreAssist trial?");
     expect(await rowOf(b.org.id)).toMatchObject({ state: "email_problem", mayGiveExtraWeek: true });
     expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW, await view(b.org.id))).toMatchObject({ ok: true });
@@ -850,7 +866,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       expect(await applyFounderDecision(prisma, b.org.id, decision, NOW)).toMatchObject({ ok: false });
     }
     expect((await enrolmentOf(b.enrolmentId)).emailsStoppedAt).toEqual(ago(1));
-    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id))).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id), STAFF)).toMatchObject({ ok: true });
   });
 
   it("hears the same short answer again in a new trial, but once for a double tap", async () => {
@@ -922,9 +938,9 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const seen = await view(b.org.id);
     await new Promise((done) => setTimeout(done, 5));
     await setTrialEmails(prisma, await linkOf(b.enrolmentId), false, NOW);
-    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, seen)).toMatchObject({ ok: false });
+    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, seen, STAFF)).toMatchObject({ ok: false });
     expect((await run(b.owner.email)).sent).toEqual([]);
-    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id))).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id), STAFF)).toMatchObject({ ok: true });
   });
 
   it("the hourly catch-up sends no other notice to a trial that was extended while it ran", async () => {
@@ -995,8 +1011,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
   it("an extra week given after a reminder of unknown fate still leaves two weeks from the first email that arrived", async () => {
     const b = await business({ started: 16 });
     const key = feedbackKey(ago(16), "reminder");
-    for (const k of [key, `${key}#2`]) await mailedEarlier(b.enrolmentId, k, ago(1));
-    await prisma.outboundEmailDelivery.updateMany({ where: { kind: mailKind(b.enrolmentId) }, data: { status: "AMBIGUOUS" } });
+    await unconfirmed(b.enrolmentId, key, ago(1));
     expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW, await view(b.org.id))).toMatchObject({ ok: true });
     const on = (days: number) => new Date(NOW.getTime() + days * DAY);
     const until = (await enrolmentOf(b.enrolmentId)).finalWeekUntil!;
@@ -1010,6 +1025,83 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     ).toMatchObject({ ok: false });
     await run(b.owner.email, on(19));
     expect((await rowOf(b.org.id, on(19))).state).toBe("decide");
+  });
+
+  it("gives an extra week only when it can finish before the last three days, and not while feedback emails are paused", async () => {
+    for (const [endsIn, may] of [[11, true], [10, false], [8, false]] as const) {
+      const b = await business({ started: 60, endsIn });
+      await mailedEarlier(b.enrolmentId, feedbackKey(ago(60), "reminder"), ago(20));
+      await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { readyToCloseAt: ago(5) } });
+      expect([endsIn, (await rowOf(b.org.id)).mayGiveExtraWeek]).toEqual([endsIn, may]);
+      if (!may) {
+        expect((await rowOf(b.org.id)).stateText).toContain("no time left for an extra week");
+        expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW, await view(b.org.id))).toMatchObject({ ok: false });
+        continue;
+      }
+      await applyFounderDecision(prisma, b.org.id, "pause_feedback", NOW, await view(b.org.id));
+      expect(await rowOf(b.org.id)).toMatchObject({ mayGiveExtraWeek: false, state: "decide" });
+      expect((await rowOf(b.org.id)).stateText).toContain("You paused their feedback emails");
+      expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW, await view(b.org.id))).toMatchObject({ ok: false });
+      await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { feedbackPausedAt: null } });
+      expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW, await view(b.org.id))).toMatchObject({ ok: true });
+      // Every morning of the week it reads as an extra week, and the founder hears when it is over.
+      for (let n = 0; n < 7; n++) {
+        const now = new Date(NOW.getTime() + n * DAY + 60_000);
+        await run(b.owner.email, now);
+        expect([n, (await rowOf(b.org.id, now)).state]).toEqual([n, "extra_week"]);
+      }
+      expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toBeNull();
+      // Over since that afternoon, before the next morning's run has marked it.
+      const over = new Date(NOW.getTime() + 7 * DAY + 60_000);
+      expect(await rowOf(b.org.id, over)).toMatchObject({ state: "decide", founderOwed: false });
+      expect((await rowOf(b.org.id, over)).stateText).toContain("the extra week is over");
+      await run(b.owner.email, over);
+      expect(await rowOf(b.org.id, over)).toMatchObject({ state: "decide", founderOwed: true });
+    }
+  });
+
+  it("says that no reminder will go while an extra week is paused, and just paused once it is over", async () => {
+    const b = await business({ started: 40 });
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(40), "reminder"), ago(20));
+    await prisma.foundingTrialEnrolment.update({
+      where: { id: b.enrolmentId },
+      data: { feedbackPausedAt: NOW, finalWeekUntil: new Date(NOW.getTime() + 4 * DAY) },
+    });
+    const row = await rowOf(b.org.id);
+    expect(row.state).toBe("extra_week");
+    expect(row.stateText).toContain("no reminder will go");
+    expect((await rowOf(b.org.id, new Date(NOW.getTime() + 5 * DAY))).stateText).toBe("Feedback emails paused by you");
+  });
+
+  it("keeps a record of who turned the emails on, when and how they were asked", async () => {
+    const b = await business();
+    await setTrialEmails(prisma, await linkOf(b.enrolmentId), false, ago(1));
+    for (const by of [undefined, { staffUserId: "staff-1" }, { staffUserId: "", askedBy: "phone" as const }]) {
+      expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id), by)).toMatchObject({ ok: false });
+    }
+    const kept = () =>
+      prisma.securityEvent.findMany({ where: { eventType: FOUNDING_TRIAL_DECISION_EVENT, details: { contains: b.org.id } } });
+    expect((await enrolmentOf(b.enrolmentId)).emailsStoppedAt).not.toBeNull();
+    expect(await kept()).toEqual([]);
+    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id), STAFF)).toMatchObject({ ok: true });
+    const [event, ...others] = await kept();
+    expect(others).toEqual([]);
+    expect(event).toMatchObject({ userId: "staff-1", createdAt: NOW });
+    expect(JSON.parse(event.details!)).toEqual({ organizationId: b.org.id, decision: "emails_on", askedBy: "phone" });
+  });
+
+  it("says so when a business keeps changing as its email leaves", async () => {
+    const b = await business({ endsIn: 15 });
+    const read = prisma.foundingTrialEnrolment.findMany.bind(prisma.foundingTrialEnrolment);
+    let n = 0;
+    const spy = vi.spyOn(prisma.foundingTrialEnrolment, "findMany").mockImplementation(((args: object) => {
+      const moved = prisma.user.update({ where: { id: b.owner.id }, data: { email: `${S}-m${n++}@test.local` } });
+      return moved.then(() => read(args as never));
+    }) as never);
+    const { result, sent } = await run(b.owner.email);
+    spy.mockRestore();
+    expect(sent).toEqual([]);
+    expect(result.failed).toBeGreaterThan(0);
   });
 
   describe("the founder's own email", () => {

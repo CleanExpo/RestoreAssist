@@ -113,13 +113,13 @@ export async function runFoundingTrialProgramme(deps: {
   }
 
   /** One business's failure never stops the others. */
-  async function one(record: TrialRecord, again = false): Promise<void> {
+  async function one(record: TrialRecord, tries = 1): Promise<void> {
     try {
       await handle(record);
     } catch (err) {
-      // Something changed as it was about to leave. Look once more: a new address
-      // or a moved end date still has an email due today.
-      if (err instanceof EmailDeliveryWithdrawn) return again ? undefined : one(record, true);
+      // Something changed as it was about to leave. Look again: a new address or a
+      // moved end date still has an email due today. If it never settles, say so.
+      if (err instanceof EmailDeliveryWithdrawn && tries < 3) return one(record, tries + 1);
       result.failed++;
       if (err instanceof EmailDeliveryNotAttempted) result.mailUnavailable = true;
       if (!(err instanceof EmailDeliveryPending)) {

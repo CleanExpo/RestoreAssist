@@ -5,6 +5,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { authOptions } from "@/lib/auth";
 import { validateCsrf } from "@/lib/csrf";
 import { EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
+import { ASKED_BY } from "@/lib/founding-trial/answers";
 import { cohort, type ClosedEmail } from "@/lib/founding-trial/cohort";
 import { deliverTrialMail, sendThroughProvider } from "@/lib/founding-trial/delivery";
 import { trialClosedEmail } from "@/lib/founding-trial/emails";
@@ -23,16 +24,17 @@ import { prisma } from "@/lib/prisma";
 export const dynamic = "force-dynamic";
 
 /** Platform staff only, exactly as the grant itself (../route.ts). */
-async function refuseUnlessStaff(): Promise<NextResponse | null> {
+async function requireStaff(): Promise<{ response: NextResponse } | { userId: string }> {
   const auth = await verifyAdminFromDb(await getServerSession(authOptions));
-  if (auth.response) return auth.response;
-  return (await verifyPlatformSupportOperator(auth)).response ?? null;
+  if (auth.response) return { response: auth.response };
+  const refused = (await verifyPlatformSupportOperator(auth)).response;
+  return refused ? { response: refused } : { userId: auth.user!.id };
 }
 
 export async function GET(request: NextRequest) {
   try {
-    const refused = await refuseUnlessStaff();
-    if (refused) return refused;
+    const staff = await requireStaff();
+    if ("response" in staff) return staff.response;
     return NextResponse.json({ data: await cohort(prisma, new Date()) });
   } catch (err) {
     return fromException(request, err, { stage: "admin.founding-trial.cohort" });
@@ -48,8 +50,8 @@ export async function POST(request: NextRequest) {
   const csrfErr = validateCsrf(request);
   if (csrfErr) return csrfErr;
   try {
-    const refused = await refuseUnlessStaff();
-    if (refused) return refused;
+    const staff = await requireStaff();
+    if ("response" in staff) return staff.response;
 
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const organizationId = body?.organizationId;
@@ -102,11 +104,22 @@ export async function POST(request: NextRequest) {
     const action = body!.action as FounderDecision;
     const early = body?.early === true;
     const text = (value: unknown) => (typeof value === "string" ? value : null);
-    const result = await applyFounderDecision(prisma, organizationId, action, new Date(), {
-      early,
-      seenFeedbackAt: text(body?.seenFeedbackAt),
-      seenUpdatedAt: text(body?.seenUpdatedAt) ?? "",
-    });
+    const askedBy = ASKED_BY.find((a) => a.value === body?.askedBy)?.value ?? null;
+    if (action === "emails_on" && !askedBy) {
+      return apiError(request, { code: "VALIDATION", message: "Say how they asked for the emails again.", status: 400 });
+    }
+    const result = await applyFounderDecision(
+      prisma,
+      organizationId,
+      action,
+      new Date(),
+      {
+        early,
+        seenFeedbackAt: text(body?.seenFeedbackAt),
+        seenUpdatedAt: text(body?.seenUpdatedAt) ?? "",
+      },
+      { staffUserId: staff.userId, askedBy },
+    );
     if (!result.ok) {
       return apiError(request, { code: "CONFLICT", message: result.reason, status: 409 });
     }
@@ -127,7 +140,7 @@ function whyNotTold(record: TrialRecord | undefined, closedAt?: Date): ClosedEma
 }
 
 /** The trial is already closed; a failed email is reported, not undone. */
-async function emailClosed(organizationId: string, early: boolean): Promise<ClosedEmail> {
+async function emailClosed(organizationId: string, early: boolean, tries = 1): Promise<ClosedEmail> {
   const read = async () => (await trialRecords(prisma, { openOnly: false, organizationId, take: 1 }))[0];
   let changed: ClosedEmail | null = null;
   let newAddress = false;
@@ -159,7 +172,7 @@ async function emailClosed(organizationId: string, early: boolean): Promise<Clos
     return "sent";
   } catch (err) {
     if (err instanceof EmailDeliveryWithdrawn) {
-      if (newAddress) return emailClosed(organizationId, early);
+      if (newAddress && tries < 3) return emailClosed(organizationId, early, tries + 1);
       if (changed) return changed;
     }
     reportError(err, { stage: "admin.founding-trial.closed-email", organizationId });

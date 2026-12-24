@@ -34,12 +34,14 @@ export const REMINDER_AFTER_DAYS = 14;
 /** Counted from the reminder actually going out, not from the calendar. */
 export const FINAL_WEEK_AFTER_REMINDER_DAYS = 14;
 export const FINAL_WEEK_DAYS = 7;
-/** The nudge goes with this many days left, or on the Friday when that is a weekend. */
+/** The nudge goes with this many days left, or sooner when no later day can carry it. */
 export const FINAL_NUDGE_DAYS_LEFT = 3;
 /** Days clear between any email and the next feedback email. */
 export const FEEDBACK_EMAIL_GAP_DAYS = 2;
 /** With this many days or fewer left, only end-of-trial notices go. */
 export const NO_FEEDBACK_EMAIL_DAYS_LEFT = 3;
+/** Staff may give an extra week down to here, so that it is over before those last days. */
+export const LAST_EXTRA_WEEK_DAYS_LEFT = FINAL_WEEK_DAYS + NO_FEEDBACK_EMAIL_DAYS_LEFT + 1;
 /** No extra week starts unless it can finish before the 15-day notice. */
 export const NO_FINAL_WEEK_DAYS_LEFT = 15 + FINAL_WEEK_DAYS;
 
@@ -76,9 +78,9 @@ export function calendarDays(from: Date, to: Date, timezone: string): number {
 }
 
 /** 0 is Sunday. Day 0 is 1 January 1970, a Thursday. */
-const weekdayOf = (at: Date, timezone: string) => (localDay(at, timezone) + 4) % 7;
+const isWeekendDay = (day: number) => [0, 6].includes((day + 4) % 7);
 
-const isWeekend = (at: Date, timezone: string) => [0, 6].includes(weekdayOf(at, timezone));
+const isWeekend = (at: Date, timezone: string) => isWeekendDay(localDay(at, timezone));
 
 export interface TrialFacts {
   now: Date;
@@ -170,11 +172,27 @@ export function hadTheirTime(
   });
 }
 
+/**
+ * Whether today is the day for the extra week's one reminder: three days before
+ * the week ends, or the last day before that which is neither a weekend nor taken
+ * by an end-of-trial notice. If that is missed, any later day will do.
+ */
+function nudgeDue(facts: TrialFacts, weekEnds: Date): boolean {
+  const { now, timezone } = facts;
+  const today = localDay(now, timezone);
+  const planned = localDay(weekEnds, timezone) - FINAL_NUDGE_DAYS_LEFT;
+  const trialEnds = localDay(facts.endsAt, timezone);
+  const taken = (day: number) =>
+    isWeekendDay(day) || END_NOTICE_DAYS.some((notice) => trialEnds - day === notice);
+  for (let day = today + 1; day <= planned; day++) if (!taken(day)) return false;
+  return true;
+}
+
 /** The founder is to be told: silent, and out of steps or of time. */
 function decisionDue(facts: TrialFacts, since: Date, daysLeft: number): boolean {
   if (facts.feedbackPaused || facts.readyToCloseAt) return false;
   // No reminder goes this late. After two full weeks of silence the founder
-    // rings, even if theirs never arrived.
+  // rings, even if theirs never arrived.
   if (daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT) {
     return calendarDays(since, facts.now, facts.timezone) > REMINDER_AFTER_DAYS;
   }
@@ -215,8 +233,7 @@ export function whatIsDue(facts: TrialFacts): Due {
   if (facts.finalWeekUntil) {
     // Its text says when the week ends, so it is no use once it has.
     if (isWeekend(now, timezone) || now >= facts.finalWeekUntil) return NOTHING;
-    const early = weekdayOf(now, timezone) === 5 ? 2 : 0;
-    return calendarDays(now, facts.finalWeekUntil, timezone) <= FINAL_NUDGE_DAYS_LEFT + early
+    return nudgeDue(facts, facts.finalWeekUntil)
       ? step("final_nudge", feedbackKey(since, "final_nudge", facts.finalWeekUntil))
       : NOTHING;
   }

@@ -165,15 +165,34 @@ describe("Founding Trial policy", () => {
     }
   });
 
-  it("nudges three days before the extra week ends, or on the Friday when that is a weekend", () => {
-    for (let ends = 35; ends < 42; ends++) {
-      const finalWeekUntil = day(ends);
-      const sent = [...Array(8).keys()]
-        .map((n) => day(ends - 7 + n))
-        .find((now) => whatIsDue(facts({ now, finalWeekUntil })).kind === "feedback")!;
-      const left = calendarDays(sent, finalWeekUntil, TZ);
-      expect([ends, left >= 3 && left <= 5]).toEqual([ends, true]);
+  it("reminds a business once in every extra week, whatever weekday it starts and whatever is left of the trial", () => {
+    // Staff may start one with 11 days left, when its last days meet the end notices.
+    for (let starts = 28; starts <= 79; starts++) {
+      const finalWeekUntil = finalWeekEnd(day(starts));
+      const mailed = new Map(
+        ([15, 10, 5] as const).filter((d) => 90 - d < starts).map((d) => [endNoticeKey(END, d, TZ), day(90 - d)]),
+      );
+      const went: Array<{ kind: string; left: number; weekend: boolean }> = [];
+      for (let n = starts; n <= starts + 7; n++) {
+        const due = whatIsDue(facts({ now: day(n), finalWeekUntil, mailed }));
+        if (due.kind !== "end_notice" && due.kind !== "feedback") continue;
+        mailed.set(due.key, day(n));
+        went.push({ kind: due.kind, left: starts + 7 - n, weekend: [5, 6].includes(n % 7) });
+      }
+      const nudges = went.filter((w) => w.kind === "feedback");
+      expect([starts, nudges.length]).toEqual([starts, 1]);
+      expect([starts, nudges[0].left >= 3 && nudges[0].left <= 6, nudges[0].weekend]).toEqual([starts, true, false]);
+      // It cost them no end notice.
+      expect([starts, went.length - 1]).toEqual([starts, [15, 10, 5].filter((d) => 90 - d >= starts && 90 - d <= starts + 7).length]);
     }
+  });
+
+  it("still reminds them later in the week when the planned day was missed", () => {
+    // The week ends on a Friday, so the plan is Tuesday.
+    const finalWeekUntil = day(39);
+    expect(whatIsDue(facts({ now: day(35), finalWeekUntil }))).toEqual({ kind: "nothing" });
+    for (const n of [36, 37, 38]) expect(whatIsDue(facts({ now: day(n), finalWeekUntil }))).toMatchObject({ step: "final_nudge" });
+    expect(whatIsDue(facts({ now: day(39), finalWeekUntil }))).toEqual({ kind: "nothing" });
   });
 
   it("goes no further on a reminder we cannot say arrived", () => {
