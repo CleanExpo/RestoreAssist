@@ -522,15 +522,17 @@ async function finalizePilotAdjuster(
 /** `costUsd` is the charge when it is known, so that the budget holds all of it.
  * It is recorded even if the request outlived its lease and was already marked. */
 async function markPilotAdjusterUnresolved(receiptId: string, errorMessage: string, costUsd?: number) {
-  await prisma.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
-    status: "UNRESOLVED", leaseExpiresAt: null, errorMessage,
-  } });
-  if (costUsd !== undefined && Number.isFinite(costUsd) && costUsd > 0) {
-    await prisma.pilotAdjusterReceipt.updateMany({
-      where: { id: receiptId, status: "UNRESOLVED", costUsd: { lt: costUsd } },
-      data: { costUsd },
-    });
-  }
+  await prisma.$transaction(async (tx) => {
+    await tx.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
+      status: "UNRESOLVED", leaseExpiresAt: null, errorMessage,
+    } });
+    if (costUsd !== undefined && Number.isFinite(costUsd) && costUsd > 0) {
+      await tx.pilotAdjusterReceipt.updateMany({
+        where: { id: receiptId, status: "UNRESOLVED", costUsd: { lt: costUsd } },
+        data: { costUsd },
+      });
+    }
+  });
 }
 
 export async function resolveUnresolvedPilotAdjuster(input: {

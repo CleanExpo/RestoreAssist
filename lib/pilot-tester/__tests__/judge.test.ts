@@ -271,14 +271,14 @@ describe("judgePilotAssessment", () => {
     expect(createMessage).not.toHaveBeenCalled();
   });
 
-  it("records failed-attempt provider cost before rejecting invalid JSON", async () => {
+  it.each(["not json", "null"])("records failed-attempt provider cost before rejecting invalid JSON: %s", async (text) => {
     const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
     assessmentGenerationFindFirst.mockResolvedValue({
       pilotArtefactPayload: payload,
       pilotBudgetReservationId: "reservation-1",
     });
     createMessage.mockResolvedValue({
-      content: [{ type: "text", text: "not json" }],
+      content: [{ type: "text", text }],
       usage: { input_tokens: 1_000, output_tokens: 200 },
     });
 

@@ -173,6 +173,7 @@ export async function judgePilotAssessment(input: {
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse((text?.type === "text" ? text.text : "").replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim());
+    if (parsed === null || typeof parsed !== "object") throw new Error("not an object");
   } catch {
     await finalizeJudgeReceiptTerminal({
       workspaceId: input.workspaceId,

@@ -5,16 +5,20 @@
  * Runs only when DATABASE_URL is set, as in CI.
  */
 import { createHash } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const createMessage = vi.hoisted(() => vi.fn());
 const dispatch = vi.hoisted(() => vi.fn());
+const getServerSession = vi.hoisted(() => vi.fn());
 
 vi.mock("@anthropic-ai/sdk", () => ({
   default: class Anthropic {
     messages = { create: createMessage };
   },
 }));
+vi.mock("next-auth", () => ({ getServerSession }));
+vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/ai/restoreassist-ai-client", () => ({ restoreAssistAiDispatch: dispatch }));
 vi.mock("@/lib/workspace/permissions", () => ({ hasPermission: async () => true }));
 vi.mock("@/lib/ai/task-policy", () => ({
@@ -30,6 +34,9 @@ vi.mock("@/lib/ai/task-policy", () => ({
   }),
 }));
 
+import { POST as deleteAccount } from "@/app/api/account/delete/route";
+import { DELETE as deleteOne } from "@/app/api/inspections/[id]/route";
+import { DELETE as deleteMany } from "@/app/api/inspections/bulk-delete/route";
 import { runAdjusterAgent } from "@/lib/ai/adjuster-agent";
 import { reconcilePilotBudget, reservePilotBudget } from "@/lib/pilot-tester/budget-contract";
 import { judgePilotAssessment } from "@/lib/pilot-tester/judge";
@@ -169,5 +176,82 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
     await expect(adjust(id)).rejects.toThrow(/usage evidence|exceeded the reserved maximum/);
     await expect(prisma.pilotAdjusterReceipt.findUnique({ where: { assessmentGenerationId: id } }))
       .resolves.toMatchObject({ status: "UNRESOLVED", costUsd: heldUsd });
+  });
+
+  describe("when the inspection is deleted", () => {
+    let userId = "";
+    let jobId = "";
+
+    beforeEach(async () => {
+      userId = (await prisma.user.create({ data: { email: `${S}-${run}-author@test.local` } })).id;
+      jobId = (await prisma.inspection.create({
+        data: { inspectionNumber: `${S}-${run}-job`, propertyAddress: "1 St", propertyPostcode: "4000", userId, workspaceId },
+      })).id;
+      getServerSession.mockResolvedValue({ user: { id: userId } });
+    });
+    afterEach(() => prisma.user.deleteMany({ where: { id: userId } }));
+
+    const request = (path: string, method: string, body?: object) =>
+      new NextRequest(`http://localhost${path}`, {
+        method,
+        body: body && JSON.stringify(body),
+        headers: {
+          "content-type": "application/json", host: "localhost", origin: "http://localhost",
+          "idempotency-key": `${S}-delete-${run}`,
+        },
+      });
+    const assess = async (reservationId: string) => (await prisma.assessmentGeneration.create({
+      data: {
+        inspectionId: jobId, workspaceId, assessmentType: "MOULD", latencyMs: 1, costEstimateUsd: 0,
+        reportSections: [], scopeItems: [], estimateLines: [], citations: [],
+        pilotArtefactPayload: PAYLOAD, pilotBudgetReservationId: reservationId,
+      },
+    })).id;
+    const ways: [string, () => Promise<Response>][] = [
+      ["by itself", () => deleteOne(request(`/api/inspections/${jobId}`, "DELETE"), { params: Promise.resolve({ id: jobId }) })],
+      ["with others", () => deleteMany(request("/api/inspections/bulk-delete", "DELETE", { ids: [jobId] }))],
+      ["with its author's account", () => deleteAccount(request("/api/account/delete", "POST", { confirmation: "DELETE MY ACCOUNT" }))],
+    ];
+
+    it.each(ways)("%s, keeps what its checks cost", async (_way, remove) => {
+      const reservationId = await reserve(0.1);
+      const id = await assess(reservationId);
+      const inFlight = await assess(reservationId);
+      await judgePilotAssessment({
+        actorUserId: ownerId, workspaceId, inspectionId: jobId, assessmentGenerationId: id, assessmentSha256,
+        idempotencyKey: `judge-${id}`,
+      });
+      await runAdjusterAgent(jobId, { actorUserId: ownerId, workspaceId, assessmentGenerationId: id, assessmentSha256 });
+      // One unfinished request, held at its maximum, and one failure already counted.
+      await prisma.pilotJudgeReceipt.create({
+        data: {
+          workspaceId, reservationId, inspectionId: jobId, assessmentGenerationId: inFlight, assessmentSha256,
+          idempotencyKey: `judge-${inFlight}`, authorisedMaxCostUsd: 0.02, costUsd: 0.02,
+        },
+      });
+      await prisma.pilotAdjusterReceipt.create({
+        data: {
+          workspaceId, reservationId, inspectionId: jobId, assessmentGenerationId: inFlight, assessmentSha256,
+          status: "FAILED", authorisedMaxCostUsd: 0.02, costUsd: 0.005,
+        },
+      });
+      await prisma.pilotBudgetReservation.update({ where: { id: reservationId }, data: { failedAttemptCostUsd: 0.005 } });
+
+      expect((await remove()).status).toBe(200);
+      await expect(prisma.inspection.count({ where: { id: jobId } })).resolves.toBe(0);
+      const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+      expect(closed.totalActualCostUsd).toBeCloseTo(0.01 + 0.015 + 0.02 + 0.005, 10);
+    });
+
+    it("leaves a closed budget as it is", async () => {
+      const reservationId = await reserve(0.1);
+      const id = await assess(reservationId);
+      await runAdjusterAgent(jobId, { actorUserId: ownerId, workspaceId, assessmentGenerationId: id, assessmentSha256 });
+      const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+      // Another open budget in the workspace, so the closed one is looked at.
+      await reserve(0.1);
+      expect((await ways[0][1]()).status).toBe(200);
+      await expect(reconcilePilotBudget(reservationId, workspaceId, ownerId)).resolves.toEqual(closed);
+    });
   });
 });
