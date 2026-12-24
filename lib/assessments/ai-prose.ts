@@ -91,6 +91,8 @@ export interface EnhanceProseResult {
    * call ran.
    */
   costUsd: number | null;
+  /** The part of `costUsd` that is only held, because its cost is unknown. */
+  uncertainUsd?: number;
   /** Wall-clock ms for the AI call; null when no call ran. */
   latencyMs: number | null;
   modelUsed: string | null;
@@ -256,7 +258,10 @@ export async function enhanceReportProse(
               content: userPrompt,
             },
           ],
-        }, timeout === undefined ? undefined : { timeout });
+        }, timeout === undefined
+          ? undefined
+          // `timeout` ends when the reply starts; the signal covers all of it.
+          : { timeout, signal: AbortSignal.timeout(timeout) });
       });
       const billed = billedUsage(message.usage);
       if (billed) {
@@ -311,6 +316,7 @@ export async function enhanceReportProse(
     enhanced: allOk,
     degradedReason: allOk ? undefined : "PARTIAL_PARSE_FAIL",
     costUsd,
+    uncertainUsd,
     latencyMs,
     modelUsed: PROSE_MODEL,
   };

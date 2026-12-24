@@ -234,11 +234,18 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
     ])("keeps its hold when a request was sent and it %s", async (_name, costUsd, after) => {
       generateAssessment.mockImplementation(async ({ pilot }) => {
         pilot.requestStarting();
-        if (costUsd) pilot.costKnown(costUsd);
+        if (costUsd) pilot.costKnown(costUsd, 0.004);
         return after();
       });
       expect((await POST(pilotReq(true), { params })).status).toBe(500);
-      expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, costUsd }));
+      expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, ...(costUsd && { costUsd, uncertainUsd: 0.004 }) }));
+      expect(releasePilotGeneration).not.toHaveBeenCalled();
+    });
+
+    it("settles its claim at nothing when it is saved without a request but not finished", async () => {
+      finalizePilotGeneration.mockRejectedValueOnce(new Error("connection lost"));
+      expect((await POST(pilotReq(false), { params })).status).toBe(500);
+      expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, costUsd: 0, uncertainUsd: 0 }));
       expect(releasePilotGeneration).not.toHaveBeenCalled();
     });
 

@@ -524,7 +524,15 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
     // While the charge is unknown the maximum is held.
     await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved" });
     await expect(receipt()).resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.02 });
-    // Once it is known, nobody can enter less.
+    // Once part of it is proven, that is the least anyone can enter.
+    await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved", costUsd: 0.015, uncertainUsd: 0.01 });
+    await expect(receipt()).resolves.toMatchObject({ status: "UNRESOLVED", costUsd: expect.closeTo(0.025, 10) });
+    await expect(settle(0.01)).rejects.toThrow(/below its proven charge/);
+    await expect(resolveUnresolvedPilotGeneration({
+      workspaceId, receiptId, actorUserId: ownerId, outcome: "CONFIRMED_NOT_CHARGED", costUsd: 0,
+      evidenceReference: "provider-ledger:no-event",
+    })).rejects.toThrow(/below its proven charge/);
+    // Once all of it is known, it is settled.
     await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved", costUsd: 0.09 });
     await expect(settle(0.01)).rejects.toMatchObject({ code: "CONFLICT" });
     await expect(receipt()).resolves.toMatchObject({ status: "OVERAGE", costUsd: 0.09 });
@@ -631,6 +639,18 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       await expect(close(claimed.reservationId)).resolves.toMatchObject({
         generationCostUsd: 0.01, totalActualCostUsd: 0.01, reconciledSpentUsd: 0.01,
       });
+    });
+
+    it("does not let an estimate replace a decision, but does let a proven part", async () => {
+      const claimed = await claim();
+      await settleAtZero(claimed);
+      const late = (costUsd: number) => markPilotGenerationUnresolved({
+        receiptId: claimed.receiptId, workspaceId, errorMessage: "late", costUsd, uncertainUsd: 0.004,
+      });
+      await late(0);
+      await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "NOT_CHARGED", costUsd: 0 });
+      await late(0.001);
+      await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "FAILED", costUsd: 0.001 });
     });
 
     it("says how long its requests may take", async () => {

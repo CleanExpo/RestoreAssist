@@ -197,11 +197,11 @@ export async function POST(
     // back. After that the claim ends with the charge, or keeps its hold while
     // the charge is unknown.
     let requestMayBeSent = false;
-    let knownCostUsd: number | undefined;
+    let cost: { costUsd: number; uncertainUsd: number } | undefined;
     const endFailedClaim = async (errorMessage: string) => {
       if (!claim) return;
       try {
-        if (requestMayBeSent) await markPilotGenerationUnresolved({ ...claim, errorMessage, costUsd: knownCostUsd });
+        if (requestMayBeSent) await markPilotGenerationUnresolved({ ...claim, errorMessage, ...cost });
         else await releasePilotGeneration(claim);
       } catch (error) {
         // The claim still holds its maximum. What went wrong first is reported.
@@ -227,8 +227,8 @@ export async function POST(
               requestStarting: () => {
                 requestMayBeSent = true;
               },
-              costKnown: (costUsd) => {
-                knownCostUsd = costUsd;
+              costKnown: (costUsd, uncertainUsd) => {
+                cost = { costUsd, uncertainUsd };
               },
               onSave: (tx, assessmentGenerationId) =>
                 linkPilotGeneration(tx, { ...claim, assessmentGenerationId }),
@@ -263,6 +263,9 @@ export async function POST(
           assessmentGenerationId: result.persistedId, costUsd: Number(result.result.meta.costEstimateUsd ?? 0), response,
         });
       } catch (error) {
+        // It is saved, so the claim stays. With nothing sent it cost nothing.
+        if (!requestMayBeSent) cost = { costUsd: 0, uncertainUsd: 0 };
+        requestMayBeSent = true;
         await endFailedClaim("Pilot assessment generation could not be completed");
         throw error;
       }

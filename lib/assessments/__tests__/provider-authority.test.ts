@@ -64,9 +64,9 @@ vi.mock("@/lib/usage/log-usage", () => ({ settleAiUsage: async () => h.use("sett
 vi.mock("@anthropic-ai/sdk", () => ({
   default: class {
     messages = {
-      create: async (_body: unknown, options?: { timeout: number }) => {
+      create: async (_body: unknown, options?: { timeout: number; signal: AbortSignal }) => {
         h.log.push(h.open ? "request under lock" : "request without lock");
-        h.timeouts.push(options?.timeout);
+        h.timeouts.push(options?.signal && options.timeout);
         const refused = h.replies.shift();
         if (refused) throw refused;
         return {
@@ -187,20 +187,29 @@ describe("a pilot assessment under its authority lock", () => {
 
   it("stops when the claim ends between sections, and keeps what it has and what it cost", async () => {
     h.sections = 3;
-    const costs: number[] = [];
-    const out = await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: (usd) => costs.push(usd) } });
+    const costs: number[][] = [];
+    const out = await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: (...usd) => costs.push(usd) } });
     expect(out.ok && out.result.report.sections.map((section) => section.body)).toEqual(["The floor is wet.", "Wet.", "Wet."]);
     expect(h.timeouts).toHaveLength(1);
     // Ten tokens each way: nothing is added for the sections not sent.
-    expect(costs).toEqual([expect.closeTo(0.00006, 10)]);
+    expect(costs).toEqual([[expect.closeTo(0.00006, 10), 0]]);
+  });
+
+  it("tells what is proven apart from what is only held", async () => {
+    h.sections = 2;
+    h.replies = [new Error("timed out")];
+    const costs: number[][] = [];
+    await generate({ enhanceWithAi: true, pilot: { ...pilot(), costKnown: (...usd) => costs.push(usd) } });
+    // The first request may have been charged; the second was ten tokens each way.
+    expect(costs).toEqual([[expect.closeTo(0.00006, 10), expect.closeTo(0.004, 10)]]);
   });
 
   it("does not repeat a refused request once the claim has ended", async () => {
     h.replies = [Object.assign(new Error("busy"), { status: 429, headers: { "retry-after": "0" } })];
-    const costs: number[] = [];
-    await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: (usd) => costs.push(usd) } });
+    const costs: number[][] = [];
+    await generate({ enhanceWithAi: true, pilot: { ...openFor(1), costKnown: (...usd) => costs.push(usd) } });
     expect(h.timeouts).toHaveLength(1);
-    expect(costs).toEqual([0]);
+    expect(costs).toEqual([[0, 0]]);
   });
 
   it("reports a save that fails for another reason", async () => {
