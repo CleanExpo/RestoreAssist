@@ -13,7 +13,7 @@
  * belongs to the business. A record made before joining or after leaving is
  * the person's own.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import { Pool } from "pg";
@@ -35,7 +35,11 @@ import {
   claimPilotGeneration,
   linkPilotGeneration,
   markPilotGenerationUnresolved,
+  reconcilePilotBudget,
+  releasePilotGeneration,
+  requireOpenPilotGeneration,
   reservePilotBudget,
+  resolveUnresolvedPilotGeneration,
   withPilotWorkspaceProviderAuthority,
 } from "@/lib/pilot-tester/budget-contract";
 
@@ -471,6 +475,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
           await removal;
           return withPilotWorkspaceProviderAuthority(userId, workspaceId, operation);
         },
+        beforeRequests: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
         requestStarting: () => undefined,
         costKnown: () => undefined,
         onSave: (tx, assessmentGenerationId) =>
@@ -501,6 +506,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       inspectionId, domain: "WATER", workspaceId, userId: ownerId, pilotBudgetReservationId,
       pilot: {
         withAuthority: (operation) => withPilotWorkspaceProviderAuthority(ownerId, workspaceId, operation),
+        beforeRequests: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
         requestStarting: () => undefined,
         costKnown: () => undefined,
         onSave: async () => { throw new Error("connection lost"); },
@@ -513,5 +519,164 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
     await expect(receipt()).resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.02 });
     await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved", costUsd: 0.09 });
     await expect(receipt()).resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.09 });
+  });
+
+  describe("whose job stalls", () => {
+    let run = 0;
+    async function claim() {
+      run += 1;
+      const { reservationId } = await reservePilotBudget({
+        actorUserId: ownerId, workspaceId, runId: `${P}-stall-${run}`, companyKey: "company", jobKey: "job",
+        idempotencyKey: `${P}-stall-key-${run}`, ceilingUsd: 5,
+      });
+      const claimed = await claimPilotGeneration({
+        actorUserId: ownerId, workspaceId, reservationId, inspectionId,
+        assessmentType: "WATER", inputSha256: "a".repeat(64), idempotencyKey: `${P}-stall-claim-${run}`, authorisedMaxCostUsd: 0.02,
+      });
+      if (claimed.kind !== "claim") throw new Error("expected a new claim");
+      return { receiptId: claimed.receiptId, reservationId };
+    }
+    const close = (reservationId: string) => reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    /** The lease runs out, a close is refused, and two people confirm no charge. */
+    async function settleAtZero({ receiptId, reservationId }: Awaited<ReturnType<typeof claim>>) {
+      await prisma.pilotGenerationReceipt.update({ where: { id: receiptId }, data: { leaseExpiresAt: new Date(0) } });
+      await expect(close(reservationId)).rejects.toMatchObject({ code: "PILOT_PROVIDER_OUTCOME_UNRESOLVED" });
+      for (const actorUserId of [ownerId, userId]) {
+        await resolveUnresolvedPilotGeneration({
+          workspaceId, receiptId, actorUserId, outcome: "CONFIRMED_NOT_CHARGED", costUsd: 0,
+          evidenceReference: "provider-ledger:no-event",
+        });
+      }
+    }
+    /** `stall` is where the job stops for long enough to be settled. */
+    const assess = (receiptId: string, reservationId: string, stall: { beforeRequest?: () => Promise<void>; beforeSave?: () => Promise<void> }) => {
+      const steps = [stall.beforeRequest, stall.beforeSave];
+      let costUsd: number | undefined;
+      const result = generateAssessment({
+        inspectionId, domain: "WATER", workspaceId, userId: ownerId, enhanceWithAi: true, pilotBudgetReservationId: reservationId,
+        pilot: {
+          withAuthority: async (operation) => {
+            await steps.shift()?.();
+            return withPilotWorkspaceProviderAuthority(ownerId, workspaceId, operation);
+          },
+          beforeRequests: (tx) => requireOpenPilotGeneration(tx, { receiptId, workspaceId }),
+          requestStarting: () => undefined,
+          costKnown: (usd) => { costUsd = usd; },
+          onSave: (tx, assessmentGenerationId) => linkPilotGeneration(tx, { receiptId, workspaceId, assessmentGenerationId }),
+        },
+      });
+      return result.catch(async (error) => {
+        await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "stopped", costUsd });
+        throw error;
+      });
+    };
+    const receipt = (id: string) => prisma.pilotGenerationReceipt.findUniqueOrThrow({ where: { id } });
+
+    beforeEach(async () => {
+      await prisma.pilotBudgetReservation.deleteMany({ where: { workspaceId } });
+      await prisma.assessmentGeneration.deleteMany({ where: { inspectionId } });
+      await prisma.workspaceMember.deleteMany({ where: { workspaceId } });
+      await prisma.workspaceMember.create({
+        data: { workspaceId, userId, status: "ACTIVE", roleBindings: { create: { roleId } } },
+      });
+      sendRequest.mockReset().mockResolvedValue({ sections: [], modelUsed: "test", latencyMs: 1, costUsd: 0.01 });
+    });
+
+    it("sends nothing once its claim was settled", async () => {
+      const claimed = await claim();
+      await expect(assess(claimed.receiptId, claimed.reservationId, { beforeRequest: () => settleAtZero(claimed) }))
+        .rejects.toMatchObject({ code: "PILOT_GENERATION_RACE" });
+      expect(sendRequest).not.toHaveBeenCalled();
+      await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "NOT_CHARGED", costUsd: 0 });
+    });
+
+    it.each([
+      ["its claim was settled early", (c: { receiptId: string }) => prisma.pilotGenerationReceipt.update({ where: { id: c.receiptId }, data: { status: "NOT_CHARGED" } })],
+      ["its lease ran out", (c: { receiptId: string }) => prisma.pilotGenerationReceipt.update({ where: { id: c.receiptId }, data: { leaseExpiresAt: new Date(0) } })],
+      ["its budget expired", (c: { reservationId: string }) => prisma.pilotBudgetReservation.update({ where: { id: c.reservationId }, data: { expiresAt: new Date(0) } })],
+      ["its budget closed", (c: { reservationId: string }) => prisma.pilotBudgetReservation.update({ where: { id: c.reservationId }, data: { reconciledAt: new Date() } })],
+    ])("sends nothing once %s", async (_why, change) => {
+      const claimed = await claim();
+      await expect(assess(claimed.receiptId, claimed.reservationId, { beforeRequest: async () => { await change(claimed); } }))
+        .rejects.toMatchObject({ code: "PILOT_GENERATION_RACE" });
+      expect(sendRequest).not.toHaveBeenCalled();
+    });
+
+    it("saves nothing but records the charge when it was settled after the request", async () => {
+      const claimed = await claim();
+      await expect(assess(claimed.receiptId, claimed.reservationId, { beforeSave: () => settleAtZero(claimed) }))
+        .rejects.toMatchObject({ code: "PILOT_GENERATION_RACE" });
+      await expect(prisma.assessmentGeneration.count({ where: { inspectionId } })).resolves.toBe(0);
+      await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "FAILED", costUsd: 0.01 });
+      await expect(close(claimed.reservationId)).resolves.toMatchObject({ generationCostUsd: 0.01, totalActualCostUsd: 0.01 });
+    });
+
+    it("adds the charge to a budget that closed after the request", async () => {
+      const claimed = await claim();
+      await expect(assess(claimed.receiptId, claimed.reservationId, {
+        beforeSave: async () => {
+          await settleAtZero(claimed);
+          await expect(close(claimed.reservationId)).resolves.toMatchObject({ totalActualCostUsd: 0 });
+        },
+      })).rejects.toMatchObject({ code: "PILOT_GENERATION_RACE" });
+      await expect(close(claimed.reservationId)).resolves.toMatchObject({
+        generationCostUsd: 0.01, totalActualCostUsd: 0.01, reconciledSpentUsd: 0.01,
+      });
+    });
+
+    it("saves nothing against a closed budget", async () => {
+      const claimed = await claim();
+      await expect(assess(claimed.receiptId, claimed.reservationId, {
+        beforeSave: async () => {
+          await prisma.pilotBudgetReservation.update({ where: { id: claimed.reservationId }, data: { reconciledAt: new Date() } });
+        },
+      })).rejects.toMatchObject({ code: "PILOT_GENERATION_RACE" });
+      await expect(prisma.assessmentGeneration.count({ where: { inspectionId } })).resolves.toBe(0);
+    });
+
+    /** Runs `work` while a settlement at zero holds the lock, then lets the settlement finish. */
+    async function duringSettlement(receiptId: string, work: () => Promise<unknown>) {
+      const gate = () => {
+        let open: () => void = () => undefined;
+        return { opened: new Promise<void>((resolve) => { open = resolve; }), open: () => open() };
+      };
+      const locked = gate();
+      const finish = gate();
+      const settling = prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+        locked.open();
+        await finish.opened;
+        await tx.pilotGenerationReceipt.update({ where: { id: receiptId }, data: { status: "NOT_CHARGED", costUsd: 0 } });
+      });
+      await locked.opened;
+      const waiting = work();
+      // Long enough for it to be waiting on the workspace lock.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      finish.open();
+      await settling;
+      await waiting;
+    }
+
+    it("waits for a settlement in progress and then sends nothing", async () => {
+      const { receiptId, reservationId } = await claim();
+      await duringSettlement(receiptId, () => expect(assess(receiptId, reservationId, {})).rejects.toThrow());
+      expect(sendRequest).not.toHaveBeenCalled();
+      await expect(receipt(receiptId)).resolves.toMatchObject({ status: "NOT_CHARGED", costUsd: 0 });
+    });
+
+    it("records a charge that waits behind a settlement", async () => {
+      const { receiptId } = await claim();
+      await duringSettlement(receiptId, () =>
+        markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "stopped", costUsd: 0.09 }),
+      );
+      await expect(receipt(receiptId)).resolves.toMatchObject({ status: "OVERAGE", costUsd: 0.09 });
+    });
+
+    it("keeps its receipt when the save went through but was reported as failed", async () => {
+      const claimed = await claim();
+      await expect(assess(claimed.receiptId, claimed.reservationId, {})).resolves.toMatchObject({ ok: true });
+      await releasePilotGeneration({ receiptId: claimed.receiptId, workspaceId });
+      await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "PENDING", assessmentGenerationId: expect.any(String) });
+    });
   });
 });

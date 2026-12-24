@@ -22,6 +22,7 @@ const requirePilotWorkspace = vi.hoisted(() => vi.fn());
 const claimPilotGeneration = vi.hoisted(() => vi.fn());
 const finalizePilotGeneration = vi.hoisted(() => vi.fn());
 const markPilotGenerationUnresolved = vi.hoisted(() => vi.fn());
+const requireOpenPilotGeneration = vi.hoisted(() => vi.fn());
 const linkPilotGeneration = vi.hoisted(() => vi.fn());
 const releasePilotGeneration = vi.hoisted(() => vi.fn());
 const withPilotWorkspaceProviderAuthority = vi.hoisted(() => vi.fn((_u: string, _w: string, operation: () => unknown) => operation()));
@@ -58,6 +59,7 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   requirePilotWorkspace: (...a: unknown[]) => requirePilotWorkspace(...a),
   claimPilotGeneration: (...a: unknown[]) => claimPilotGeneration(...a),
   finalizePilotGeneration: (...a: unknown[]) => finalizePilotGeneration(...a),
+  requireOpenPilotGeneration: (...a: unknown[]) => requireOpenPilotGeneration(...a),
   linkPilotGeneration: (...a: unknown[]) => linkPilotGeneration(...a),
   releasePilotGeneration: (...a: unknown[]) => releasePilotGeneration(...a),
   markPilotGenerationUnresolved: (...a: unknown[]) => markPilotGenerationUnresolved(...a),
@@ -173,6 +175,8 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
     const { pilot } = generateAssessment.mock.calls[0][0];
     await expect(pilot.withAuthority(async () => "sent")).resolves.toBe("sent");
     expect(withPilotWorkspaceProviderAuthority).toHaveBeenCalledWith("user-1", "ws-inspection", expect.any(Function));
+    await pilot.beforeRequests("tx");
+    expect(requireOpenPilotGeneration).toHaveBeenCalledWith("tx", { receiptId: "generation-receipt-1", workspaceId: "ws-inspection" });
     await pilot.onSave("tx", "gen1");
     expect(linkPilotGeneration).toHaveBeenCalledWith("tx", {
       receiptId: "generation-receipt-1", workspaceId: "ws-inspection", assessmentGenerationId: "gen1",

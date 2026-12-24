@@ -44,6 +44,7 @@ import {
   markPilotGenerationUnresolved,
   PilotContractError,
   releasePilotGeneration,
+  requireOpenPilotGeneration,
   requirePilotWorkspace,
   withPilotWorkspaceProviderAuthority,
 } from "@/lib/pilot-tester/budget-contract";
@@ -216,6 +217,7 @@ export async function POST(
           ? {
               withAuthority: (operation) =>
                 withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, operation),
+              beforeRequests: (tx) => requireOpenPilotGeneration(tx, claim),
               requestStarting: () => {
                 requestMayBeSent = true;
               },

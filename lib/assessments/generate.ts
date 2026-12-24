@@ -36,9 +36,11 @@ export interface PilotGeneration {
    * alone or database work that uses `tx`.
    */
   withAuthority: <T>(operation: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>;
+  /** Runs in the request's lock, and throws if the request may not be sent. */
+  beforeRequests: (tx: Prisma.TransactionClient) => Promise<void>;
   /** A request is about to be sent, so from here on there may be a charge. */
   requestStarting: () => void;
-  /** What the requests cost. */
+  /** What the requests cost, told as soon as they end. */
   costKnown: (costUsd: number) => void;
   /** Runs in the transaction that saves the assessment. */
   onSave: (tx: Prisma.TransactionClient, assessmentGenerationId: string) => Promise<void>;
@@ -130,7 +132,14 @@ export async function generateAssessment(
       onRequest: pilot?.requestStarting,
       key,
     });
-  const proseResult = !key ? null : pilot ? await pilot.withAuthority(request) : await request();
+  const proseResult = !key ? null : pilot
+    ? await pilot.withAuthority(async (tx) => {
+        await pilot.beforeRequests(tx);
+        const sent = await request();
+        if (sent.costUsd !== null) pilot.costKnown((proseCostUsd ?? 0) + sent.costUsd);
+        return sent;
+      })
+    : await request();
 
   if (proseResult) {
     reportSections = proseResult.sections;
@@ -144,7 +153,6 @@ export async function generateAssessment(
     }
     if (proseResult.costUsd !== null) {
       proseCostUsd = (proseCostUsd ?? 0) + proseResult.costUsd;
-      pilot?.costKnown(proseCostUsd);
     }
   }
 

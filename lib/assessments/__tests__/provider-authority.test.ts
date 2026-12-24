@@ -23,7 +23,7 @@ vi.mock("@/lib/prisma", () => ({
     },
   },
 }));
-vi.mock("@/lib/pilot-tester/budget-contract", () => ({ 
+vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   PilotContractError: class extends Error {
     constructor(_status: number, _code: string, message: string) {
       super(message);
@@ -97,6 +97,10 @@ function pilot(...held: boolean[]): PilotGeneration {
         h.log.push("unlock");
       }
     },
+    beforeRequests: async (db) => {
+      expect(db).toBe(tx);
+      h.log.push("claim open");
+    },
     requestStarting: () => h.log.push("request starting"),
     costKnown: (usd) => h.log.push(`cost ${usd > 0}`),
     onSave: async (db, id) => {
@@ -108,7 +112,7 @@ function pilot(...held: boolean[]): PilotGeneration {
 const generate = (over: Partial<Parameters<typeof generateAssessment>[0]>) =>
   generateAssessment({ inspectionId: "job", domain: "WATER", workspaceId: "ws", userId: "user", ...over });
 
-const SENT = ["lock", "request starting", "request under lock", "unlock", "cost true"];
+const SENT = ["lock", "claim open", "request starting", "request under lock", "cost true", "unlock"];
 const SAVED = ["lock", "save in lock", "save payload in lock", "link gen-1", "unlock"];
 
 beforeEach(() => {
@@ -143,6 +147,12 @@ describe("a pilot assessment under its authority lock", () => {
   ])("saves nothing when authority goes %s", async (_when, enhanceWithAi, held, log) => {
     await expect(generate({ enhanceWithAi, pilot: pilot(...held) })).rejects.toThrow("no authority");
     expect(h.log).toEqual(log);
+  });
+
+  it("sends and saves nothing when the claim is no longer open", async () => {
+    const closed = { ...pilot(), beforeRequests: async () => { throw lost(); } };
+    await expect(generate({ enhanceWithAi: true, pilot: closed })).rejects.toThrow("no authority");
+    expect(h.log).toEqual(["read job", "read key", "lock", "unlock"]);
   });
 
   it("reports a save that fails for another reason", async () => {
