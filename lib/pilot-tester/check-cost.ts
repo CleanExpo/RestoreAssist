@@ -5,6 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { provenPilotCostUsd } from "@/lib/pilot-tester/budget-contract";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -55,8 +56,8 @@ export async function keepPilotCosts(
 
   const rows = { where: { reservation: open, assessmentGeneration: { inspection: inspections } } };
   const checks = [
-    ...(await tx.pilotJudgeReceipt.findMany(rows)).map((row) => ({ ...row, kind: "JUDGE" })),
-    ...(await tx.pilotAdjusterReceipt.findMany(rows)).map((row) => ({ ...row, kind: "ADJUSTER" })),
+    ...(await tx.pilotJudgeReceipt.findMany(rows)).map((row) => ({ ...row, kind: "JUDGE", reply: row.receipt })),
+    ...(await tx.pilotAdjusterReceipt.findMany(rows)).map((row) => ({ ...row, kind: "ADJUSTER", reply: row.result })),
   ];
   for (const row of checks) {
     if (row.status === "SUCCEEDED") {
@@ -78,6 +79,7 @@ export async function keepPilotCosts(
           recoveryRequiredAt: new Date(),
           authorisedMaxCostUsd: row.authorisedMaxCostUsd,
           costUsd: Math.max(row.costUsd, row.authorisedMaxCostUsd),
+          response: { provenCostUsd: provenPilotCostUsd(row.reply) },
           errorMessage: "The inspection was deleted before this check was settled",
         },
       });
@@ -90,20 +92,54 @@ export async function keepPilotCosts(
   }
 }
 
+/** An unsettled check, holding a charge that its provider's reply proves. */
+const proven = (receiptId: string, costUsd: number) => {
+  const open = { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] } };
+  return {
+    raise: { where: { ...open, costUsd: { lt: costUsd } }, data: { costUsd } },
+    // The least it can be settled at by hand: see `provenPilotCostUsd`.
+    floor: { where: open, data: { provenCostUsd: costUsd } },
+  };
+};
+
+/**
+ * Keep a check's proven charge in the transaction that already holds the
+ * workspace for its request, so that it waits for no lock and no connection.
+ */
+export async function keepCheckCost(
+  tx: Prisma.TransactionClient,
+  kind: "JUDGE" | "ADJUSTER",
+  receiptId: string,
+  costUsd: number,
+) {
+  const { raise, floor } = proven(receiptId, costUsd);
+  if (kind === "JUDGE") {
+    await tx.pilotJudgeReceipt.updateMany(raise);
+    await tx.pilotJudgeReceipt.updateMany({ where: floor.where, data: { receipt: floor.data } });
+  } else {
+    await tx.pilotAdjusterReceipt.updateMany(raise);
+    await tx.pilotAdjusterReceipt.updateMany({ where: floor.where, data: { result: floor.data } });
+  }
+}
+
 /**
  * Raise what an unsettled check holds to `costUsd`, at once: this does not wait
  * for the workspace lock. One that a deletion moved is a generation receipt with
  * the same id.
  */
-export async function holdCheckCost(receiptId: string, costUsd: number) {
+export async function holdCheckCost(receiptId: string, costUsd: number, isProven = false) {
   if (!Number.isFinite(costUsd)) return;
-  const lower = {
-    where: { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] }, costUsd: { lt: costUsd } },
-    data: { costUsd },
-  };
-  await prisma.pilotJudgeReceipt.updateMany(lower);
-  await prisma.pilotAdjusterReceipt.updateMany(lower);
-  await prisma.pilotGenerationReceipt.updateMany(lower);
+  const { raise, floor } = proven(receiptId, costUsd);
+  await prisma.pilotJudgeReceipt.updateMany(raise);
+  await prisma.pilotAdjusterReceipt.updateMany(raise);
+  if (isProven) {
+    await prisma.pilotJudgeReceipt.updateMany({ where: floor.where, data: { receipt: floor.data } });
+    await prisma.pilotAdjusterReceipt.updateMany({ where: floor.where, data: { result: floor.data } });
+  }
+  await prisma.pilotGenerationReceipt.updateMany(raise);
+  if (isProven) {
+    await prisma.pilotGenerationReceipt.updateMany({ where: floor.where, data: { response: floor.data } });
+  }
 }
 
 /**
@@ -172,7 +208,7 @@ export async function recordLateCheckCost(input: {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK });
   // Settling it may wait a long time, or be refused for waiting behind another
   // change. The budget holds the whole charge before that, and repeating is safe.
-  for (const step of [() => holdCheckCost(receiptId, costUsd), record]) {
+  for (const step of [() => holdCheckCost(receiptId, costUsd, true), record]) {
     try {
       await step().catch(step);
     } catch (error) {

@@ -63,6 +63,13 @@ export async function approvePilotNoChargeInTransaction(
   return { approved: approvalCount >= 2, approvalCount };
 }
 
+/** The least an unsettled receipt can be settled at: the part of its charge that
+ * is proven. It is kept where the reply goes when the request succeeds. */
+export function provenPilotCostUsd(reply: Prisma.JsonValue): number {
+  const proven = reply && typeof reply === "object" && !Array.isArray(reply) ? reply.provenCostUsd : 0;
+  return typeof proven === "number" ? proven : 0;
+}
+
 export function startOfTodayUtc(now = new Date()): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
@@ -134,11 +141,13 @@ export async function requirePilotWorkspaceActorInTransaction(
 /** Keep the mutable workspace/RBAC rows locked for the complete provider
  * operation. Revocation writers must update/delete one of these rows and will
  * therefore serialize after the provider request. Re-check after acquiring
- * the RBAC locks so a revocation racing the first read cannot slip through. */
+ * the RBAC locks so a revocation racing the first read cannot slip through.
+ * This holds a connection until the operation ends, so the operation must be
+ * the provider request alone, or database work that uses its `tx`. */
 export async function withPilotWorkspaceProviderAuthority<T>(
   actorUserId: string,
   workspaceId: string,
-  operation: () => Promise<T>,
+  operation: (tx: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T> {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`);
@@ -157,7 +166,7 @@ export async function withPilotWorkspaceProviderAuthority<T>(
       FOR UPDATE OF wm, mrb, wr, rp, p
     `);
     await requirePilotWorkspaceActorInTransaction(tx, actorUserId, workspaceId);
-    return operation();
+    return operation(tx);
   }, {
     isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     maxWait: 5_000,
@@ -466,6 +475,9 @@ export async function resolveUnresolvedPilotGeneration(input: {
       return { receiptId: row.id, status: row.status };
     }
     if (row.status !== "UNRESOLVED") throw new PilotContractError(409, "CONFLICT", "Pilot generation receipt is not unresolved");
+    if (input.costUsd < provenPilotCostUsd(row.response) - 1e-9) {
+      throw new PilotContractError(409, "CONFLICT", "Pilot generation cost is below its proven charge");
+    }
     if (input.outcome === "CONFIRMED_NOT_CHARGED") {
       const approval = await approvePilotNoChargeInTransaction(tx, {
         workspaceId: input.workspaceId, receiptKind: "GENERATION", receiptId: row.id,

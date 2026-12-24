@@ -15,7 +15,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { holdCheckCost, recordLateCheckCost, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
+import { holdCheckCost, keepCheckCost, recordLateCheckCost, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
 import { prisma } from "@/lib/prisma";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
@@ -24,6 +24,7 @@ import {
   approvePilotNoChargeInTransaction,
   PilotContractError,
   requirePilotWorkspace,
+  provenPilotCostUsd,
   requirePilotWorkspaceActorInTransaction,
   resolveUnresolvedPilotGeneration,
   withPilotWorkspaceProviderAuthority,
@@ -360,12 +361,16 @@ export async function runAdjusterAgent(
       ? await withPilotWorkspaceProviderAuthority(
         requestedBinding.actorUserId,
         requestedBinding.workspaceId,
-        async () => (reply = await restoreAssistAiDispatch({
-          systemPrompt: ADJUSTER_SYSTEM_PROMPT,
-          userPrompt,
-          temperature: 0.1,
-          maxTokens: 2048,
-        })),
+        async (tx) => {
+          reply = await restoreAssistAiDispatch({
+            systemPrompt: ADJUSTER_SYSTEM_PROMPT,
+            userPrompt,
+            temperature: 0.1,
+            maxTokens: 2048,
+          });
+          if (provenPilotCost(reply)) await keepCheckCost(tx, "ADJUSTER", pilotReceiptId!, Number(reply.estimatedCostUsd));
+          return reply;
+        },
       )
       : await restoreAssistAiDispatch({
         systemPrompt: ADJUSTER_SYSTEM_PROMPT,
@@ -580,6 +585,9 @@ export async function resolveUnresolvedPilotAdjuster(input: {
       return { receiptId: row.id, status: row.status, resolutionOutcome: row.resolutionOutcome };
     }
     if (row.status !== "UNRESOLVED") throw new Error("Pilot adjuster receipt is not unresolved");
+    if (input.costUsd < provenPilotCostUsd(row.result) - 1e-9) {
+      throw new Error("Pilot adjuster cost is below its proven charge; it cannot be reconciled");
+    }
     if (input.outcome === "CONFIRMED_NOT_CHARGED") {
       const approval = await approvePilotNoChargeInTransaction(tx, {
         workspaceId: input.workspaceId, receiptKind: "ADJUSTER", receiptId: row.id,

@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { recordLateCheckCost, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
+import { keepCheckCost, recordLateCheckCost, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
 import { prisma } from "@/lib/prisma";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
   approvePilotNoChargeInTransaction,
   PilotContractError,
+  provenPilotCostUsd,
   requirePilotWorkspaceActorInTransaction,
   resolveUnresolvedPilotGeneration,
   withPilotWorkspaceProviderAuthority,
@@ -116,12 +117,17 @@ export async function judgePilotAssessment(input: {
     response = await withPilotWorkspaceProviderAuthority(
       input.actorUserId,
       input.workspaceId,
-      async () => (reply = await client.messages.create({
-        model: JUDGE_MODEL,
-        max_tokens: Math.min(400, policy.maxOutputTokens ?? 400),
-        system: JUDGE_SYSTEM_PROMPT,
-        messages: [{ role: "user", content: `Grade this exact assessment JSON:\n${exactPayload}` }],
-      })),
+      async (tx) => {
+        reply = await client.messages.create({
+          model: JUDGE_MODEL,
+          max_tokens: Math.min(400, policy.maxOutputTokens ?? 400),
+          system: JUDGE_SYSTEM_PROMPT,
+          messages: [{ role: "user", content: `Grade this exact assessment JSON:\n${exactPayload}` }],
+        });
+        const repliedCostUsd = judgeCostUsd(reply);
+        if (repliedCostUsd) await keepCheckCost(tx, "JUDGE", attempt.receiptId, repliedCostUsd);
+        return reply;
+      },
     );
   } catch (error) {
     if (error instanceof PilotContractError && error.code === "PILOT_SANDBOX_NOT_FOUND") {
@@ -524,7 +530,7 @@ export async function resolveUnresolvedPilotJudge(input: {
       where: { id: input.receiptId, workspaceId: input.workspaceId },
       select: {
         id: true, reservationId: true, status: true, resolutionOutcome: true,
-        resolutionEvidence: true, costUsd: true, authorisedMaxCostUsd: true, resolvedById: true,
+        resolutionEvidence: true, costUsd: true, authorisedMaxCostUsd: true, resolvedById: true, receipt: true,
       },
     });
     if (!row) return null;
@@ -536,6 +542,9 @@ export async function resolveUnresolvedPilotJudge(input: {
       return { receiptId: row.id, status: row.status, resolutionOutcome: row.resolutionOutcome };
     }
     if (row.status !== "UNRESOLVED") throw new PilotJudgeError(409, "Pilot judge receipt is not unresolved");
+    if (input.costUsd < provenPilotCostUsd(row.receipt) - 1e-9) {
+      throw new PilotJudgeError(409, "Pilot judge cost is below its proven charge");
+    }
     if (input.outcome === "CONFIRMED_NOT_CHARGED") {
       const approval = await approvePilotNoChargeInTransaction(tx, {
         workspaceId: input.workspaceId, receiptKind: "JUDGE", receiptId: row.id,

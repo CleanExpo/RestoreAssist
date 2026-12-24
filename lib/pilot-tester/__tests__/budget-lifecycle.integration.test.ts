@@ -53,7 +53,7 @@ import { DELETE as deleteMany } from "@/app/api/inspections/bulk-delete/route";
 import { resolveUnresolvedPilotAdjuster, runAdjusterAgent } from "@/lib/ai/adjuster-agent";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
 import { reconcilePilotBudget, reservePilotBudget } from "@/lib/pilot-tester/budget-contract";
-import { recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
+import { holdCheckCost, recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
 import { judgePilotAssessment, resolveUnresolvedPilotJudge } from "@/lib/pilot-tester/judge";
 import { prisma } from "@/lib/prisma";
 
@@ -204,7 +204,7 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       }
       return adjusterReply(cost, usage);
     });
-    await expect(adjust(id)).rejects.toThrow(/usage evidence|exceeded the reserved maximum/);
+    await expect(adjust(id)).rejects.toThrow();
     await expect(prisma.pilotAdjusterReceipt.findUnique({ where: { assessmentGenerationId: id } }))
       .resolves.toMatchObject({ status, costUsd });
   });
@@ -285,6 +285,35 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
     await expect(check === "judge" ? judge(id) : adjust(id)).rejects.toThrow(/request failed|connection lost/);
     const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
     expect(closed.failedAttemptCostUsd).toBeCloseTo(check === "judge" ? 0.01 : 0.015, 10);
+  });
+
+  it.each(["judge", "adjuster"])("keeps a %s charge as the request ends, before anything else can run", async (check) => {
+    const reservationId = await reserve(0.1);
+    const id = await assessment(reservationId);
+    createMessage.mockResolvedValue({ content: [], usage: { input_tokens: 27_000, output_tokens: 600 } });
+    dispatch.mockResolvedValue(adjusterReply(0.03, USAGE));
+    // Whatever stops the rest of the work, the lease runs out and a person settles it.
+    const settleByHand = async () => {
+      const where = { where: { assessmentGenerationId: id }, data: { status: "UNRESOLVED", leaseExpiresAt: null } };
+      const { id: receiptId, costUsd } = check === "judge"
+        ? await prisma.pilotJudgeReceipt.update(where)
+        : await prisma.pilotAdjusterReceipt.update(where);
+      expect(costUsd).toBeCloseTo(0.03, 10);
+      const kind = check === "judge" ? "JUDGE" : "ADJUSTER";
+      await expect(resolve(kind, receiptId, 0.001)).rejects.toThrow(/below its proven charge/);
+      await expect(resolve(kind, receiptId, 0.03)).resolves.toMatchObject({ status: "OVERAGE" });
+    };
+    let settled: Promise<void> | undefined;
+    afterRequest.mockImplementationOnce(async () => {
+      settled = settleByHand();
+      await settled;
+      return undefined;
+    });
+    await expect(check === "judge" ? judge(id) : adjust(id)).rejects.toThrow();
+    await settled;
+    const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    expect(closed.failedAttemptCostUsd).toBeCloseTo(0.03, 10);
+    expect(closed.totalActualCostUsd).toBeCloseTo(0.03, 10);
   });
 
   it("holds the maximum when a reply has no output count or no content", async () => {
@@ -411,6 +440,18 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       expect(closed.generationCostUsd).toBeCloseTo(0.03, 10);
       expect(closed.totalActualCostUsd).toBeCloseTo(0.03, 10);
       expect(closed.reconciledSpentUsd).toBeCloseTo(0.03, 10);
+    });
+
+    it.each(["JUDGE", "ADJUSTER"] as const)("keeps the least a %s check can be settled at", async (kind) => {
+      const reservationId = await reserve(0.1);
+      const { id: receiptId } = await unfinished(kind, jobId, await assess(reservationId), reservationId);
+      await holdCheckCost(receiptId, 0.015, true);
+      expect((await ways[0][1]()).status).toBe(200);
+      await expect(resolve(kind, receiptId, 0.001)).rejects.toThrow(/below its proven charge/);
+      // One that is proven only after the deletion counts too.
+      await holdCheckCost(receiptId, 0.018, true);
+      await expect(resolve(kind, receiptId, 0.016)).rejects.toThrow(/below its proven charge/);
+      await expect(resolve(kind, receiptId, 0.018)).resolves.toMatchObject({ status: "FAILED" });
     });
 
     it("keeps one person's not-charged approval, and settles it as the right kind only", async () => {

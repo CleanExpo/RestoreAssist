@@ -50,9 +50,10 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   requirePilotWorkspace,
   requirePilotWorkspaceActorInTransaction,
   withPilotWorkspaceProviderAuthority,
+  provenPilotCostUsd: () => 0,
   PilotContractError: MockPilotContractError,
 }));
-vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost, holdCheckCost, WAIT_FOR_PILOT_LOCK: {} }));
+vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost, holdCheckCost, keepCheckCost: vi.fn(), WAIT_FOR_PILOT_LOCK: {} }));
 vi.mock("@/lib/ai/task-policy", () => ({ requireAiTaskPolicy }));
 
 import { prisma } from "@/lib/prisma";

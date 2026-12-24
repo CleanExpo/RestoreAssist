@@ -592,7 +592,8 @@ describe("judgePilotAssessment", () => {
 
     expect(createMessage).toHaveBeenCalledTimes(1);
     expect(budgetUpdateMany).toHaveBeenCalledTimes(1);
-    expect(receiptUpdateMany).toHaveBeenCalledTimes(1);
+    const ended = receiptUpdateMany.mock.calls.filter(([{ data }]) => data.status);
+    expect(ended).toHaveLength(1);
   });
 
   it("keeps unresolved provider outcomes non-retryable by the same key before provider or cost work", async () => {
