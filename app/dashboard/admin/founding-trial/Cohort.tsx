@@ -158,8 +158,11 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
   const open = !["subscribed", "ended", "closed"].includes(row.state);
   const badge = BADGE[row.state];
   /** With what they were looking at, so an old page or box cannot undo something newer. */
-  const decide = (action: string, extra?: Record<string, string | boolean | null>, seen: CohortRow = row) =>
+  const decide = (action: string, extra?: Record<string, string | boolean | null>, seen: CohortRow = row) => {
+    setClosing(null);
+    setTurningOn(null);
     void act(row.organizationId, action, { seenUpdatedAt: seen.updatedAt, ...extra });
+  };
   return (
     <li className="space-y-3 py-5 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-start justify-between gap-2">

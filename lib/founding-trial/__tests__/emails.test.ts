@@ -10,7 +10,7 @@ beforeAll(() => {
 });
 
 const ctx: EmailContext = {
-  trial: { enrolmentId: "enr1", startedAt: new Date("2027-01-04T00:00:00Z") },
+  trial: { enrolmentId: "enr1", startedAt: new Date("2027-01-04T00:00:00Z"), sentTo: "mark" },
   firstName: "Sam",
   businessName: "Dry & <Sons>",
   timezone: "Australia/Brisbane",
@@ -87,6 +87,7 @@ describe("feedback link", () => {
     const later = String(ctx.trial.startedAt.getTime() + 1);
     expect(readFeedbackToken(token.replace(String(ctx.trial.startedAt.getTime()), later))).toBeNull();
     expect(readFeedbackToken(token.replace("enr1", "enr2"))).toBeNull();
+    expect(readFeedbackToken(token.replace("mark", "park"))).toBeNull();
     expect(readFeedbackToken(`${token}x`)).toBeNull();
     expect(readFeedbackToken(null)).toBeNull();
   });

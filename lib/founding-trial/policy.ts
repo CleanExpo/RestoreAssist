@@ -132,7 +132,7 @@ export const endNoticeKey = (endsAt: Date, notice: EndNoticeDay, timezone: strin
   `end:${new Date(localDay(endsAt, timezone) * DAY_MS).toISOString().slice(0, 10)}:${notice}`;
 
 export function feedbackKey(since: Date, step: FeedbackStep, finalWeekUntil?: Date | null): string {
-  // A second extra week given by the founder earns its own nudge.
+  // Tied to the week it is about.
   const suffix = step === "final_nudge" && finalWeekUntil ? `:${finalWeekUntil.toISOString()}` : "";
   return `feedback:${since.toISOString()}:${step}${suffix}`;
 }

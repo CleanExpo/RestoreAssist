@@ -20,7 +20,7 @@ import { feedbackToken } from "@/lib/founding-trial/feedback-link";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { POST } from "../route";
 
-const TRIAL = { enrolmentId: "enr1", startedAt: new Date("2027-01-04T00:00:00Z") };
+const TRIAL = { enrolmentId: "enr1", startedAt: new Date("2027-01-04T00:00:00Z"), sentTo: "mark" };
 const limit = vi.mocked(applyRateLimit);
 
 function post(token: string, fields: Record<string, string>, query = "") {

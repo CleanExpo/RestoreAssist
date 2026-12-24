@@ -290,7 +290,7 @@ export function stuckOnUnconfirmedMail(record: TrialRecord): boolean {
 /**
  * Whether staff may give the extra week themselves. Also when we cannot say the
  * reminders arrived: the daily run goes no further on that, so without this the
- * business would have no next step. Never so late that the week would run into the
+ * business would have no next step. One for each silence, whoever gave it. Never so late that the week would run into the
  * last three days, when only end-of-trial notices go and the founder is told the
  * trial is ending. Nor while feedback emails are paused: its reminder would not go.
  */
@@ -298,8 +298,8 @@ export function mayGiveExtraWeek(record: TrialRecord, now: Date): boolean {
   const { trialEndsAt } = record.row.organization.owner;
   if (record.row.emailsStoppedAt || record.row.feedbackPausedAt || !trialEndsAt) return false;
   if (calendarDays(now, trialEndsAt, record.row.organization.timezone) < LAST_EXTRA_WEEK_DAYS_LEFT) return false;
-  const waiting = !!record.row.readyToCloseAt || !!record.row.finalWeekUntil;
-  return (waiting && stillSilent(record, now)) || stuckOnUnconfirmedMail(record);
+  if (finalWeekUntilOf(record)) return false;
+  return (!!record.row.readyToCloseAt && stillSilent(record, now)) || stuckOnUnconfirmedMail(record);
 }
 
 export const silentSinceOf = (record: TrialRecord) =>

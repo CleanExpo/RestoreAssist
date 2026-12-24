@@ -3,12 +3,13 @@ import { FOUNDING_TRIAL_DECISION_EVENT } from "@/lib/security-audit";
 import { FEEDBACK_TEXT_MAX, TRIAL_FEEDBACK_PAGE, UNUSED_TEXT, findAnswer } from "./answers";
 import { noteTrial } from "./planning";
 import { clearExtraWeek } from "./programme";
-import type { TrialRef } from "./feedback-link";
+import { reportError } from "@/lib/observability";
+import { addressMark, type LinkRef, type TrialRef } from "./feedback-link";
 import { lockBusiness, lockUser, saveEmailChoice, trialKey } from "./records";
 
 export type RecordedFeedback =
   | { ok: true; feedbackId: string; repeat: boolean }
-  | { ok: false; reason: "empty" | "not_enrolled" | "earlier_trial" };
+  | { ok: false; reason: "empty" | "not_enrolled" | "earlier_trial" | "earlier_address" };
 
 const REPEAT_WINDOW_MS = 10 * 60 * 1000;
 
@@ -77,10 +78,11 @@ async function store(
  * founder after a phone call. Stored as ordinary Feedback from the owner, so it
  * shows wherever feedback already does. `startedAt`: the trial the emailed link was
  * sent in, or the founder's page was showing. It must still be the one running.
+ * `sentTo`: the address the emailed link went to. It must still be the owner's.
  */
 export async function recordTrialFeedback(
   db: PrismaClient,
-  input: { enrolmentId: string; startedAt?: Date; answer: unknown; text: unknown; now?: Date },
+  input: { enrolmentId: string; startedAt?: Date; sentTo?: string; answer: unknown; text: unknown; now?: Date },
 ): Promise<RecordedFeedback> {
   const answer = findAnswer(input.answer);
   const text = said(input.text, FEEDBACK_TEXT_MAX);
@@ -109,10 +111,13 @@ export async function recordTrialFeedback(
     // here too, so an answer never looks older than the trial it is about.
     const current = await tx.foundingTrialEnrolment.findUnique({
       where: { id: enrolment.id },
-      select: { startedAt: true },
+      select: { startedAt: true, organization: { select: { owner: { select: { email: true } } } } },
     });
     if (current?.startedAt.getTime() !== enrolment.startedAt.getTime()) {
       return { ok: false, reason: "earlier_trial" };
+    }
+    if (input.sentTo !== undefined && input.sentTo !== addressMark(current.organization.owner.email)) {
+      return { ok: false, reason: "earlier_address" };
     }
     const now = input.now ?? new Date();
     // A double tap on a slow connection is one answer, even at the same moment.
@@ -148,33 +153,40 @@ const ownersTrials = (db: Prisma.TransactionClient | PrismaClient, ownerId: stri
 const ownerOf = (db: Prisma.TransactionClient | PrismaClient, enrolmentId: string) =>
   db.organization.findFirst({
     where: { foundingTrial: { is: { id: enrolmentId } } },
-    select: { id: true, ownerId: true },
+    select: { id: true, ownerId: true, owner: { select: { email: true } } },
   });
 
 const isNewest = (trial: TrialRef, theirs: Array<{ id: string; startedAt: Date }>) =>
   theirs[0]?.id === trial.enrolmentId && theirs[0].startedAt.getTime() === trial.startedAt.getTime();
 
-/** Whether a link comes from its owner's latest trial, at whichever business. */
-export async function isLatestTrial(db: PrismaClient, trial: TrialRef): Promise<boolean> {
-  const owner = await ownerOf(db, trial.enrolmentId);
-  return !!owner && isNewest(trial, await ownersTrials(db, owner.ownerId));
+/**
+ * Whether a link may turn the emails on again: it comes from its owner's latest
+ * trial, at whichever business, and went to the address they use now.
+ */
+export async function mayTurnOn(db: Prisma.TransactionClient | PrismaClient, link: LinkRef): Promise<boolean> {
+  const owner = await ownerOf(db, link.enrolmentId);
+  return (
+    !!owner &&
+    link.sentTo === addressMark(owner.owner.email) &&
+    isNewest(link, await ownersTrials(db, owner.ownerId))
+  );
 }
 
 /**
  * The link at the foot of every programme email. It speaks for the owner, so it
  * covers each of their businesses, whichever holds the trial now. Any link stops
- * the emails. Only one from their latest trial starts them again, so an old email
- * cannot undo a later choice; returns false when it is refused.
+ * the emails, whatever else goes wrong. Only one that mayTurnOn starts them again,
+ * so an old email cannot undo a later choice; returns false when it is refused.
  */
 export async function setTrialEmails(
   db: PrismaClient,
-  trial: TrialRef,
+  trial: LinkRef,
   on: boolean,
   now: Date = new Date(),
 ): Promise<boolean> {
-  return db.$transaction(async (tx) => {
+  const saved = await db.$transaction(async (tx) => {
     const owner = await ownerOf(tx, trial.enrolmentId);
-    if (!owner) return false;
+    if (!owner) return null;
     // All their businesses, then the owner: the order a grant takes them in. So
     // a trial moving to another of them is wholly before this or after it, and
     // the daily run moves none of them along meanwhile.
@@ -186,28 +198,34 @@ export async function setTrialEmails(
     });
     for (const { id } of businesses) await lockBusiness(tx, id);
     await lockUser(tx, owner.ownerId);
-    if (on && !isNewest(trial, await ownersTrials(tx, owner.ownerId))) return false;
+    if (on && !(await mayTurnOn(tx, trial))) return null;
     // On record with what staff do, see applyFounderDecision. Only a change: asking
     // again to stop is kept as the date on the trial.
     const changes = await tx.foundingTrialEnrolment.count({
       where: { organization: { ownerId: owner.ownerId }, emailsStoppedAt: on ? { not: null } : null },
     });
-    if (changes > 0) {
-      await tx.securityEvent.create({
-        data: {
-          eventType: FOUNDING_TRIAL_DECISION_EVENT,
-          userId: owner.ownerId,
-          createdAt: now,
-          details: JSON.stringify({
-            organizationId: owner.id,
-            decision: on ? "emails_on" : "emails_off",
-            askedBy: "email_link",
-          }),
-        },
-        select: { id: true },
-      });
-    }
+    const record: Prisma.SecurityEventCreateInput = {
+      eventType: FOUNDING_TRIAL_DECISION_EVENT,
+      userId: owner.ownerId,
+      createdAt: now,
+      details: JSON.stringify({
+        organizationId: owner.id,
+        decision: on ? "emails_on" : "emails_off",
+        askedBy: "email_link",
+      }),
+    };
+    if (on && changes > 0) await tx.securityEvent.create({ data: record, select: { id: true } });
     await saveEmailChoice(tx, owner.ownerId, on, now);
-    return true;
+    return { stopped: on || changes === 0 ? null : record };
   });
+  if (!saved) return false;
+  // After the stop is saved, so that a record that cannot be written never keeps
+  // the emails on. Turning them on is the other way round: no record, no change.
+  if (saved.stopped) {
+    const write = () => db.securityEvent.create({ data: saved.stopped!, select: { id: true } });
+    await write()
+      .catch(write)
+      .catch((err) => reportError(err, { stage: "founding-trial.stop-record" }));
+  }
+  return true;
 }

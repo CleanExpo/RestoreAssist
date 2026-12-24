@@ -275,6 +275,7 @@ const REVIEWED_CAPABILITY_ROUTES = new Map([
       "if (!trial) {",
       'prefix: "trial-feedback-ip"',
       'prefix: "trial-feedback-token"',
+      'prefix: "trial-emails-start"',
       "recordTrialFeedback(prisma, {",
     ],
   ],

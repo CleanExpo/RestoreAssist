@@ -25,7 +25,7 @@ import { PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { fileFeedbackById, fileOutstanding, type FileIssue } from "@/lib/founding-trial/planning";
 import { recordTrialFeedback, saveAppFeedback } from "@/lib/founding-trial/feedback";
-import { feedbackToken, readFeedbackToken } from "@/lib/founding-trial/feedback-link";
+import { addressMark, feedbackToken, readFeedbackToken } from "@/lib/founding-trial/feedback-link";
 import { applyFounderDecision } from "@/lib/founding-trial/enrolment";
 import { runFoundingTrialProgramme } from "@/lib/founding-trial/programme";
 import { NO_FINAL_WEEK_DAYS_LEFT, calendarDays, localDay } from "@/lib/founding-trial/policy";
@@ -317,7 +317,7 @@ class Real implements System {
       id = made.id;
     } else {
       const recorded = await recordTrialFeedback(prisma as PrismaClient, {
-        ...readFeedbackToken(feedbackToken({ enrolmentId: enrolment, startedAt: new Date(b.startedAt) }))!,
+        ...readFeedbackToken(feedbackToken({ enrolmentId: enrolment, startedAt: new Date(b.startedAt), sentTo: addressMark(`sim-${b.i}@sim.test`) }))!,
         answer: b.random() < 0.2 ? "bad" : "ok",
         text,
         now: new Date(at),

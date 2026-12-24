@@ -7,6 +7,7 @@ import {
   sendThroughProvider,
   type SendMail,
 } from "./delivery";
+import { addressMark } from "./feedback-link";
 import { trialEmail, type EmailContext } from "./emails";
 import { calendarDays, finalWeekEnd, whatIsDue, type Due } from "./policy";
 import {
@@ -52,7 +53,7 @@ export interface ProgrammeRunResult {
 export function emailContext(record: TrialRecord, now: Date): EmailContext {
   const { owner, timezone } = record.row.organization;
   return {
-    trial: { enrolmentId: record.row.id, startedAt: record.row.startedAt },
+    trial: { enrolmentId: record.row.id, startedAt: record.row.startedAt, sentTo: addressMark(owner.email) },
     firstName: owner.name?.trim().split(/\s+/)[0] || "there",
     businessName: record.businessName,
     timezone,

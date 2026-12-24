@@ -13,8 +13,8 @@ import { getTrialStatus } from "@/lib/trial-handling";
 import { cohort } from "../cohort";
 import { mailKind, type OutgoingMail } from "../delivery";
 import { applyFounderDecision, enrolWithGrant } from "../enrolment";
-import { isLatestTrial, recordTrialFeedback, saveAppFeedback, setTrialEmails } from "../feedback";
-import { feedbackToken, readFeedbackToken } from "../feedback-link";
+import { mayTurnOn, recordTrialFeedback, saveAppFeedback, setTrialEmails } from "../feedback";
+import { addressMark, feedbackToken, readFeedbackToken } from "../feedback-link";
 import { emailFounder } from "../founder-digest";
 import { endNoticeKey, feedbackKey } from "../policy";
 import { fileFeedbackById, fileOutstanding, noteTrial } from "../planning";
@@ -120,7 +120,13 @@ const rowOf = async (organizationId: string, now = NOW) =>
   (await cohort(prisma, now)).trials.find((t) => t.organizationId === organizationId)!;
 
 /** What the latest email to a business carries. */
-const linkOf = async (enrolmentId: string) => ({ enrolmentId, startedAt: (await enrolmentOf(enrolmentId)).startedAt });
+const linkOf = async (enrolmentId: string) => {
+  const { startedAt, organization } = await prisma.foundingTrialEnrolment.findUniqueOrThrow({
+    where: { id: enrolmentId },
+    select: { startedAt: true, organization: { select: { owner: { select: { email: true } } } } },
+  });
+  return { enrolmentId, startedAt, sentTo: addressMark(organization.owner.email) };
+};
 
 const enrolmentOf = (id: string) => prisma.foundingTrialEnrolment.findUniqueOrThrow({ where: { id } });
 
@@ -690,7 +696,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
 
   it("takes no feedback for a new trial from an old trial's email", async () => {
     const b = await business({ started: 80 });
-    const old = readFeedbackToken(feedbackToken({ enrolmentId: b.enrolmentId, startedAt: ago(80) }))!;
+    const old = readFeedbackToken(feedbackToken({ enrolmentId: b.enrolmentId, startedAt: ago(80), sentTo: addressMark(b.owner.email) }))!;
     await prisma.$transaction((tx) => enrolWithGrant(tx, b.org.id, { outcome: "extended" }, ago(1)));
     expect(await recordTrialFeedback(prisma, { ...old, answer: "ok", text: "", now: NOW })).toEqual({
       ok: false,
@@ -735,7 +741,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const b = await business({ started: 80, endsIn: 15 });
     const old = await linkOf(b.enrolmentId);
     await prisma.$transaction((tx) => enrolWithGrant(tx, b.org.id, { outcome: "extended" }, ago(1)));
-    expect(await isLatestTrial(prisma, old)).toBe(false);
+    expect(await mayTurnOn(prisma, old)).toBe(false);
     expect(await setTrialEmails(prisma, await linkOf(b.enrolmentId), false, NOW)).toBe(true);
     expect(await setTrialEmails(prisma, old, true, NOW)).toBe(false);
     expect((await enrolmentOf(b.enrolmentId)).emailsStoppedAt).toEqual(NOW);
@@ -1104,6 +1110,54 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     ]);
   });
 
+  it("gives one extra week for each silence, whoever gave it", async () => {
+    const b = await business({ started: 40 });
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(40), "reminder"), ago(20));
+    await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { readyToCloseAt: ago(1) } });
+    expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW, await view(b.org.id))).toMatchObject({ ok: true });
+    for (const days of [1, 8]) {
+      const now = new Date(NOW.getTime() + days * DAY);
+      await run(b.owner.email, now);
+      const row = await rowOf(b.org.id, now);
+      expect([days, row.mayGiveExtraWeek]).toEqual([days, false]);
+      const seen = { early: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt };
+      expect(await applyFounderDecision(prisma, b.org.id, "extra_week", now, seen)).toMatchObject({ ok: false });
+    }
+  });
+
+  it("lets a link sent to an address the owner has left stop the emails, and nothing else", async () => {
+    const b = await business({ endsIn: 15 });
+    const old = await linkOf(b.enrolmentId);
+    await prisma.user.update({ where: { id: b.owner.id }, data: { email: `${S}-moved-on@test.local` } });
+    expect(await mayTurnOn(prisma, old)).toBe(false);
+    expect(await recordTrialFeedback(prisma, { ...old, answer: "ok", text: "", now: NOW })).toEqual({ ok: false, reason: "earlier_address" });
+    expect(await setTrialEmails(prisma, old, false, NOW)).toBe(true);
+    expect(await setTrialEmails(prisma, old, true, NOW)).toBe(false);
+    expect((await enrolmentOf(b.enrolmentId)).emailsStoppedAt).toEqual(NOW);
+    expect(await setTrialEmails(prisma, await linkOf(b.enrolmentId), true, NOW)).toBe(true);
+    // The email itself carries the address it went to.
+    const { sent } = await run(`${S}-moved-on@test.local`);
+    const token = new URL(sent[0].headers!["List-Unsubscribe"].match(/<(https?:[^>]+)>/)![1]).searchParams.get("token");
+    expect(readFeedbackToken(token)).toEqual(await linkOf(b.enrolmentId));
+  });
+
+  it("stops the emails even when the record of it cannot be written, but never starts them without one", async () => {
+    const b = await business();
+    const link = await linkOf(b.enrolmentId);
+    // A real refusal by the database, which undoes the whole of whatever it is part of.
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "SecurityEvent" ADD CONSTRAINT ft_no_record CHECK ("userId" IS DISTINCT FROM '${b.owner.id}') NOT VALID`,
+    );
+    try {
+      expect(await setTrialEmails(prisma, link, false, NOW)).toBe(true);
+      expect((await enrolmentOf(b.enrolmentId)).emailsStoppedAt).toEqual(NOW);
+      await expect(setTrialEmails(prisma, link, true, NOW)).rejects.toThrow();
+      expect((await enrolmentOf(b.enrolmentId)).emailsStoppedAt).toEqual(NOW);
+    } finally {
+      await prisma.$executeRawUnsafe(`ALTER TABLE "SecurityEvent" DROP CONSTRAINT ft_no_record`);
+    }
+  });
+
   it("does not resume or turn on what is not paused or stopped", async () => {
     const b = await business();
     for (const decision of ["resume_feedback", "emails_on"] as const) {
@@ -1282,7 +1336,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
 
   it("offers no extra week once they have answered", async () => {
     const b = await business({ started: 40 });
-    await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { finalWeekUntil: new Date(NOW.getTime() + DAY) } });
+    await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { readyToCloseAt: ago(1) } });
     expect((await rowOf(b.org.id)).mayGiveExtraWeek).toBe(true);
     await inApp(b.owner.id, [b.org.id], "Going well", ago(0.1));
     expect((await rowOf(b.org.id)).mayGiveExtraWeek).toBe(false);

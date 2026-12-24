@@ -182,6 +182,12 @@ describe("Businesses on trial", () => {
     fireEvent.click(screen.getByRole("button", { name }));
     expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
     expect(screen.queryByText(/changed while the box was open/)).toBeNull();
+    // Nor does the note outlive whatever they do next.
+    serve([row({ ...over, updatedAt: "2027-02-02T00:00:00.000Z", mayGiveExtraWeek: true })]);
+    rerender(<Cohort refreshKey={3} />);
+    expect(await screen.findByText(/changed while the box was open/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Give an extra week" }));
+    expect(screen.queryByText(/changed while the box was open/)).toBeNull();
   });
 
   it("offers to turn emails on, and nothing about feedback emails, once a business has turned them off", async () => {

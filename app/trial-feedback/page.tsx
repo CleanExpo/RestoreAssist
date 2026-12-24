@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { Button } from "@/components/ui/button";
 import { BRAND } from "@/lib/brand";
 import { FEEDBACK_ANSWERS, FEEDBACK_TEXT_MAX, findAnswer } from "@/lib/founding-trial/answers";
-import { isLatestTrial } from "@/lib/founding-trial/feedback";
-import { readFeedbackToken, type TrialRef } from "@/lib/founding-trial/feedback-link";
+import { mayTurnOn } from "@/lib/founding-trial/feedback";
+import { addressMark, readFeedbackToken, type LinkRef } from "@/lib/founding-trial/feedback-link";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -39,7 +39,7 @@ function Message({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-function trialFrom(token: string | undefined): TrialRef | null {
+function trialFrom(token: string | undefined): LinkRef | null {
   try {
     return readFeedbackToken(token);
   } catch {
@@ -54,7 +54,7 @@ function EmailChoice(props: {
   done: boolean;
   /** The trial is still going, so say that stopping the emails does not end it. */
   running: boolean;
-  /** Only their latest trial's link turns the emails on again. */
+  /** Only a link from their latest trial, sent to the address they use now, turns the emails on again. */
   mayStart: boolean;
 }) {
   const { business, done } = props;
@@ -118,7 +118,7 @@ export default async function TrialFeedbackPage({
           closedAt: true,
           emailsStoppedAt: true,
           organization: {
-            select: { name: true, tradingName: true, owner: { select: { trialEndsAt: true } } },
+            select: { name: true, tradingName: true, owner: { select: { trialEndsAt: true, email: true } } },
           },
         },
       })
@@ -134,10 +134,10 @@ export default async function TrialFeedbackPage({
 
   const business = enrolment.organization.tradingName || enrolment.organization.name;
   if (emails === "stop" || emails === "start") {
-    const mayStart = await isLatestTrial(prisma, trial);
+    const mayStart = await mayTurnOn(prisma, trial);
     if (emails === "start" && !mayStart) {
       return (
-        <Message title="This link is from an earlier trial">
+        <Message title="This link is out of date">
           It cannot turn the emails on again. Use the link in our latest email, or email{" "}
           {BRAND.company.supportEmail} and we will do it for you.
         </Message>
@@ -156,9 +156,12 @@ export default async function TrialFeedbackPage({
       />
     );
   }
-  if (trial.startedAt.getTime() !== enrolment.startedAt.getTime()) {
+  if (
+    trial.startedAt.getTime() !== enrolment.startedAt.getTime() ||
+    trial.sentTo !== addressMark(enrolment.organization.owner.email)
+  ) {
     return (
-      <Message title="This link is from an earlier trial">
+      <Message title="This link is out of date">
         Use the link in our latest email, or give your feedback inside RestoreAssist.
       </Message>
     );

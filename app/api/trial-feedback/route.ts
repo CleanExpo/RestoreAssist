@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordTrialFeedback, setTrialEmails } from "@/lib/founding-trial/feedback";
-import { readFeedbackToken, type TrialRef } from "@/lib/founding-trial/feedback-link";
+import { readFeedbackToken, type LinkRef } from "@/lib/founding-trial/feedback-link";
 import { fileFeedbackById } from "@/lib/founding-trial/planning";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 
-function trialFrom(token: string | null): TrialRef | null {
+function trialFrom(token: string | null): LinkRef | null {
   try {
     return readFeedbackToken(token);
   } catch (error) {
@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
       // A mail app's own Unsubscribe button expects a plain yes, not a page.
       return form?.has("List-Unsubscribe")
         ? NextResponse.json({ data: { ok: true } })
-        : // Not saved: the page says the link is from an earlier trial.
+        : // Not saved: the page says the link is out of date.
           to({ token: token!, emails, ...(saved ? { done: "1" } : {}) });
     } catch (error) {
       return fromException(request, error, { stage: "trial-feedback.emails" });
@@ -103,8 +103,8 @@ export async function POST(request: NextRequest) {
     });
     if (!recorded.ok) {
       if (recorded.reason === "empty") return to({ token: token!, missing: "1" });
-      // The page says which: an earlier trial's link, or a business now gone.
-      return to(recorded.reason === "earlier_trial" ? { token: token! } : { gone: "1" });
+      // The page says why the link is out of date, or that the business is gone.
+      return to(recorded.reason === "not_enrolled" ? { gone: "1" } : { token: token! });
     }
     // The person is not kept waiting on Linear; the daily run retries a miss.
     if (!recorded.repeat) {

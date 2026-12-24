@@ -117,6 +117,26 @@ describe.skipIf(!HAS_DB)("feedback inbox tenancy (WP-01)", () => {
     await prisma.feedback.delete({ where: { id: made.id } });
   });
 
+  it("keeps what someone said after they leave, but not their new name or email", async () => {
+    await prisma.user.update({ where: { id: ids.memberA }, data: { organizationId: ids.orgB, name: "New Name" } });
+    const from = async (userId: string) =>
+      (await inbox(userId)).items.find((i) => i.whatHappened === `${S} A-member`)?.user;
+    expect(await from(ids.adminA)).toEqual({ id: ids.memberA, name: "No longer in this business", email: "" });
+    // RestoreAssist staff still see who it was.
+    process.env.PLATFORM_SUPPORT_USER_IDS = ids.adminB;
+    expect(await from(ids.adminB)).toMatchObject({ name: "New Name", email: `${S}-memberA@test.local` });
+    delete process.env.PLATFORM_SUPPORT_USER_IDS;
+    await prisma.user.update({ where: { id: ids.memberA }, data: { organizationId: ids.orgA, name: "memberA" } });
+    expect(await from(ids.adminA)).toEqual({ id: ids.memberA, name: "memberA", email: `${S}-memberA@test.local` });
+    // An owner working elsewhere still belongs to the business they own.
+    await prisma.user.update({ where: { id: ids.adminA }, data: { organizationId: ids.orgB } });
+    await prisma.user.update({ where: { id: ids.memberA }, data: { role: "ADMIN" } });
+    const own = (await inbox(ids.memberA)).items.find((i) => i.whatHappened === `${S} A-owner`);
+    expect(own?.user).toMatchObject({ email: `${S}-adminA@test.local` });
+    await prisma.user.update({ where: { id: ids.memberA }, data: { role: "USER" } });
+    await prisma.user.update({ where: { id: ids.adminA }, data: { organizationId: ids.orgA } });
+  });
+
   it("shows feedback that names no business to its author only", async () => {
     const old = await prisma.feedback.create({ data: { userId: ids.memberA, whatHappened: `${S} from before` } });
     await prisma.user.update({ where: { id: ids.memberA }, data: { organizationId: ids.orgB } });

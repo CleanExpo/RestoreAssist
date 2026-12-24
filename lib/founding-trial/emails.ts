@@ -2,7 +2,7 @@ import { BRAND } from "@/lib/brand";
 import { escapeHtml } from "@/lib/email";
 import { sanitiseEmailField } from "@/lib/email/sanitise-header";
 import { FEEDBACK_ANSWERS } from "./answers";
-import { appUrl, emailChoiceUrl, feedbackUrl, unsubscribePostUrl, type TrialRef } from "./feedback-link";
+import { appUrl, emailChoiceUrl, feedbackUrl, unsubscribePostUrl, type LinkRef } from "./feedback-link";
 import { DEFAULT_TIMEZONE, type Due } from "./policy";
 
 /**
@@ -12,7 +12,7 @@ import { DEFAULT_TIMEZONE, type Due } from "./policy";
 
 export interface EmailContext {
   /** The trial its links speak for. */
-  trial: TrialRef;
+  trial: LinkRef;
   firstName: string;
   businessName: string;
   timezone: string;
