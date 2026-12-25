@@ -498,7 +498,7 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       .resolves.toMatchObject({ status: "PENDING", assessmentGenerationId: saved[0]?.id ?? null });
   });
 
-  it("keeps no assessment and settles at the known charge when the save fails", async () => {
+  it("keeps no assessment and holds the known charge when the save fails", async () => {
     await prisma.assessmentGeneration.deleteMany({ where: { inspectionId } });
     const claimed = await claimPilotGeneration({
       actorUserId: ownerId, workspaceId, reservationId: pilotBudgetReservationId, inspectionId,
@@ -533,10 +533,12 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       workspaceId, receiptId, actorUserId: ownerId, outcome: "CONFIRMED_NOT_CHARGED", costUsd: 0,
       evidenceReference: "provider-ledger:no-event",
     })).rejects.toThrow(/below its proven charge/);
-    // Once all of it is known, it is settled.
+    // Once all of it is known, it still waits: a budget only counts a settled
+    // charge through its assessment, and there is none.
     await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved", costUsd: 0.09 });
     await expect(settle(0.01)).rejects.toMatchObject({ code: "CONFLICT" });
-    await expect(receipt()).resolves.toMatchObject({ status: "OVERAGE", costUsd: 0.09 });
+    await expect(receipt()).resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.09 });
+    await expect(settle(0.09)).resolves.toMatchObject({ status: "OVERAGE" });
   });
 
   describe("whose job stalls", () => {
@@ -732,6 +734,31 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
         markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "stopped", costUsd: 0.09 }),
       );
       await expect(receipt(receiptId)).resolves.toMatchObject({ status: "OVERAGE", costUsd: 0.09 });
+    });
+
+    it("cannot spend the same money again after saves that failed", async () => {
+      const { reservationId } = await reservePilotBudget({
+        actorUserId: ownerId, workspaceId, runId: `${P}-repeat`, companyKey: "company", jobKey: "job",
+        idempotencyKey: `${P}-repeat-key`, ceilingUsd: 0.05,
+      });
+      const pay = async (n: number) => {
+        const claimed = await claimPilotGeneration({
+          actorUserId: ownerId, workspaceId, reservationId, inspectionId, assessmentType: `repeat ${n}`,
+          inputSha256: "a".repeat(64), idempotencyKey: `${P}-repeat-${n}`, authorisedMaxCostUsd: 0.02,
+        });
+        if (claimed.kind !== "claim") throw new Error("expected a new claim");
+        await markPilotGenerationUnresolved({ receiptId: claimed.receiptId, workspaceId, errorMessage: "not saved", costUsd: 0.02 });
+      };
+      await pay(1);
+      await pay(2);
+      await expect(pay(3)).rejects.toMatchObject({ code: "PILOT_RESERVATION_EXCEEDED" });
+    });
+
+    it("settles at a charge that its saved assessment already counts", async () => {
+      const claimed = await claim();
+      await expect(assess(claimed.receiptId, claimed.reservationId, {})).resolves.toMatchObject({ ok: true });
+      await markPilotGenerationUnresolved({ receiptId: claimed.receiptId, workspaceId, errorMessage: "not finished", costUsd: 0.01 });
+      await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ status: "FAILED", costUsd: 0.01 });
     });
 
     it("keeps its receipt when the save went through but was reported as failed", async () => {
