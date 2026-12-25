@@ -247,6 +247,10 @@ describe("GET /api/user/profile — planReportAllowance per buyer type", () => {
     grantFindFirst.mockResolvedValue(null);
     grantEventFindFirst.mockResolvedValue({ id: "event" });
     expect((await profileFor("u_1")).basePlanIncluded).toBe(true);
+    // A business paying for every add-on is known only by the grant's event.
+    grantFindFirst.mockResolvedValue(null);
+    grantEventFindFirst.mockResolvedValue({ id: "event" });
+    expect((await profileFor("u_1")).basePlanIncluded).toBe(true);
   });
 
   it.each<[string, Grants]>([
