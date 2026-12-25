@@ -10,6 +10,7 @@ describe("formatClaimContextForPrompt", () => {
         claimType: "WATER",
         missingFields: ["clientId"],
         wetReadingCount: 2,
+        notAssessedCount: 3,
         baselineCaptured: false,
         monitoringPointCount: 1,
         completenessHint: "Complete: clientId",
@@ -23,5 +24,6 @@ describe("formatClaimContextForPrompt", () => {
     });
     expect(text).toContain("Blocking gaps");
     expect(text).toContain("client, baseline");
+    expect(text).toContain("Readings that could not be assessed as moisture: 3");
   });
 });

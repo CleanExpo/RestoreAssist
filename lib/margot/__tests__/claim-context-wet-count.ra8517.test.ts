@@ -100,4 +100,15 @@ describe("loadClaimContext wetReadingCount (RA-8517 item 6)", () => {
     );
     expect(ctx?.wetReadingCount).toBe(0);
   });
+
+  it("says how many readings could not be assessed, so 0 wet never reads as all dry (RA-9240)", async () => {
+    const ctx = await loadClaimContext(
+      prismaWith([
+        row({ id: "m1", location: "Wall", surfaceType: "timber", moistureLevel: 40, unit: "%WME" }),
+        row({ id: "m2", location: "Hall", surfaceType: "timber", moistureLevel: 12 }),
+      ]),
+      { inspectionId: "insp-1" },
+    );
+    expect(ctx).toMatchObject({ wetReadingCount: 0, notAssessedCount: 1 });
+  });
 });

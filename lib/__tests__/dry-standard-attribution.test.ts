@@ -187,6 +187,21 @@ describe("built output carries no standard label on the moisture goal", () => {
     }
   });
 
+  it("water assessment report: says how many readings were not assessed (RA-9240)", () => {
+    const body = (total: number) =>
+      buildWaterReport({
+        propertyAddress: "1 Test St",
+        category: 1,
+        damageClass: 2,
+        affectedAreaM2: 12,
+        estimatedDays: 4,
+        moistureSummary: { wet: 0, drying: 0, dry: 1, total },
+        referenceMaterials: 1,
+      } as never).report.sections.map((s) => s.body).join("\n");
+    expect(body(3)).toContain("1 at or below their drying goal, 2 not assessed.");
+    expect(body(1)).not.toContain("not assessed");
+  });
+
   it("claim-type prompts do not tie moisture targets to a standard", () => {
     const types = [
       "water_damage", "fire_smoke", "storm", "mould", "contents",

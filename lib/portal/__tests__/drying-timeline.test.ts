@@ -4,6 +4,7 @@ import {
   DRY_COMPLETE_ESTIMATE_LABEL,
   isAreaAtDryingGoal,
   NOT_ASSESSED_ESTIMATE_LABEL,
+  OVERDUE_ESTIMATE_LABEL,
 } from "../drying-timeline";
 
 const NOW = new Date("2026-07-05T00:00:00Z");
@@ -496,5 +497,33 @@ describe("buildDryingTimeline: a dry spot never hides a wet one (RA-9240)", () =
     const days = (target: number) =>
       area(readings, { storedTargets: { timber: target } }).estimateLabel;
     expect(days(35)).not.toBe(days(5));
+  });
+
+  it.each([
+    [12, 40, "needs-attention"],
+    [15, 22, "on-track"],
+  ])("a wall that got wetter (%i then %i) is not expected dry today", (first, later, status) => {
+    const state = buildDryingTimeline({
+      areas: [{ id: "a", roomZoneId: "Hall" }],
+      readings: [
+        { ...reading(first, new Date("2026-12-01T00:00:00Z")), location: "Hall" },
+        { ...reading(later, new Date("2026-12-10T00:00:00Z")), location: "Hall" },
+      ],
+      now: new Date("2026-12-11T00:00:00Z"),
+    })[0];
+    expect(state.status).toBe(status);
+    expect(state.estimateLabel).toMatch(/dry by \d\d \w+ 20\d\d/);
+    expect(state.estimateLabel).not.toContain("11 December 2026");
+  });
+
+  it("a wet area whose projected days have run out gets no date and needs attention", () => {
+    const state = buildDryingTimeline({
+      areas: [{ id: "a", roomZoneId: "Hall" }],
+      readings: [{ ...reading(21, new Date("2026-08-01T00:00:00Z")), location: "Hall" }],
+      now: new Date("2026-12-11T00:00:00Z"),
+    })[0];
+    expect(state.status).toBe("needs-attention");
+    expect(state.estimateLabel).toBe(OVERDUE_ESTIMATE_LABEL);
+    expect(state.estimateLabel).not.toMatch(/\d/);
   });
 });

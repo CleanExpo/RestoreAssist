@@ -144,6 +144,9 @@ export function buildWaterReport(args: {
     citations: [cite("§10.4.1"), cite("§10.4.3")],
   });
 
+  // RA-9240: say so when readings in the total have no drying status.
+  const { wet, drying, dry, total } = args.moistureSummary;
+  const notAssessed = total - wet - drying - dry;
   sections.push({
     heading: "Evidence — moisture mapping",
     body:
@@ -155,7 +158,8 @@ export function buildWaterReport(args: {
         : `${args.moistureSummary.total} moisture readings logged: ` +
           `${args.moistureSummary.wet} wet, ` +
           `${args.moistureSummary.drying} drying, ` +
-          `${args.moistureSummary.dry} at or below their drying goal. ` +
+          `${args.moistureSummary.dry} at or below their drying goal` +
+          `${notAssessed > 0 ? `, ${notAssessed} not assessed` : ""}. ` +
           `Drying continues until every monitored material is at or below ` +
           `its drying goal.`,
     citations: [],

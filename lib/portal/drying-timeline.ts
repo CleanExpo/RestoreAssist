@@ -65,6 +65,10 @@ export const DRY_COMPLETE_ESTIMATE_LABEL =
 export const NOT_ASSESSED_ESTIMATE_LABEL =
   "No estimate yet: more moisture readings are needed for this area.";
 
+/** Still wet after every projected day has passed: a date would be a guess. */
+export const OVERDUE_ESTIMATE_LABEL =
+  "Estimate: drying is taking longer than expected, so there is no date yet.";
+
 export function isAreaAtDryingGoal(
   state: Pick<AreaDryingState, "estimateLabel">,
 ): boolean {
@@ -146,7 +150,9 @@ export function buildDryingTimeline(
     // One material nobody could judge leaves the area without a date.
     const notAssessed =
       input.historyCutShort || materials.some((m) => m.status === "not-assessed");
-    const behind = wetMaterials.some((m) => m.gap > ON_TRACK_GAP_TOLERANCE);
+    const overdue = wetMaterials.some((m) => m.daysRemaining === 0);
+    const behind =
+      overdue || wetMaterials.some((m) => m.gap > ON_TRACK_GAP_TOLERANCE);
     const status: AreaDryingStatus =
       behind && !input.historyCutShort
         ? "needs-attention"
@@ -158,7 +164,9 @@ export function buildDryingTimeline(
       ? NOT_ASSESSED_ESTIMATE_LABEL
       : allDry
         ? DRY_COMPLETE_ESTIMATE_LABEL
-        : buildProjectedEstimate(
+        : overdue
+          ? OVERDUE_ESTIMATE_LABEL
+          : buildProjectedEstimate(
             // The area is dry when its slowest material is.
             Math.max(...wetMaterials.map((m) => m.daysRemaining)),
             now,
@@ -187,33 +195,38 @@ interface MaterialProjection {
  * (the reference reading, else the stored target, else the guide value).
  */
 function projectMaterial(
-  { standing, start, goal, surfaceType }: AssessedGroup<DryingTimelineReadingInput>,
+  { standing, start, projectFrom, goal, surfaceType }: AssessedGroup<DryingTimelineReadingInput>,
   now: Date,
   category: string,
   waterClass: string,
 ): MaterialProjection {
-  if (!standing || !start || !goal) {
+  if (!standing || !start || !projectFrom || !goal) {
     throw new Error("A wet material always has a standing reading and a goal");
   }
-  const curve = computeTargetCurve({
-    initialMC: start.moistureLevel,
-    materialType: surfaceType,
-    category,
-    waterClass,
-    roomVolumeM3: DEFAULT_ROOM_VOLUME_M3,
-    dehumidifierCapacityLpd: DEFAULT_DEHU_CAPACITY_LPD,
-    goalMC: goal.target,
+  const curveFrom = (from: DryingTimelineReadingInput) => ({
+    curve: computeTargetCurve({
+      initialMC: from.moistureLevel,
+      materialType: surfaceType,
+      category,
+      waterClass,
+      roomVolumeM3: DEFAULT_ROOM_VOLUME_M3,
+      dehumidifierCapacityLpd: DEFAULT_DEHU_CAPACITY_LPD,
+      goalMC: goal.target,
+    }),
+    daysElapsed: Math.max(
+      0,
+      Math.floor((now.getTime() - new Date(from.recordedAt).getTime()) / MS_PER_DAY),
+    ),
   });
 
-  const daysElapsed = Math.max(
-    0,
-    Math.floor((now.getTime() - new Date(start.recordedAt).getTime()) / MS_PER_DAY),
-  );
-  const dayIndex = Math.min(daysElapsed, curve.daily.length - 1);
+  // Progress is judged from where drying started; the date from projectFrom.
+  const expected = curveFrom(start);
+  const dayIndex = Math.min(expected.daysElapsed, expected.curve.daily.length - 1);
+  const ahead = curveFrom(projectFrom);
 
   return {
-    gap: standing.moistureLevel - curve.daily[dayIndex].targetMC,
-    daysRemaining: Math.max(curve.projectedCompletionDay - daysElapsed, 0),
+    gap: standing.moistureLevel - expected.curve.daily[dayIndex].targetMC,
+    daysRemaining: Math.max(ahead.curve.projectedCompletionDay - ahead.daysElapsed, 0),
   };
 }
 

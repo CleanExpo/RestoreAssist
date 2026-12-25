@@ -59,12 +59,21 @@ describe("projectDrying (RA-9240)", () => {
     expect(project(withReference, { storedTargets: { timber: 14 } }).targetCurve?.finalMC).toBe(12);
   });
 
-  it("starts from the first visit, not the highest reading of any visit", () => {
+  it("starts from the first visit while the material has only got drier", () => {
     const { targetCurve } = project([
       reading("timber", 30),
-      reading("timber", 44, { recordedAt: "2026-12-03T00:00:00Z" }),
+      reading("timber", 24, { recordedAt: "2026-12-03T00:00:00Z" }),
     ]);
     expect(targetCurve?.daily[0].targetMC).toBe(30);
+  });
+
+  it.each([12, 30])("starts again from a later, wetter reading (first visit %i)", (first) => {
+    const { targetCurve, projectedCompletion } = project([
+      reading("timber", first),
+      reading("timber", 44, { recordedAt: "2026-12-10T00:00:00Z" }),
+    ]);
+    expect(targetCurve?.daily[0].targetMC).toBe(44);
+    expect(projectedCompletion?.day).toBeGreaterThan(0);
   });
 
   it("ignores invalidated and baseline readings", () => {

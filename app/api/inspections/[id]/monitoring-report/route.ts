@@ -140,7 +140,7 @@ function dayStatus(
   if (settled === "ACHIEVED") {
     return {
       dryingStatus: settled,
-      statusReason: "All readings at or below their drying goal",
+      statusReason: "Every material's standing reading is at or below its drying goal",
     };
   }
   if (settled === "NOT_ASSESSED") {

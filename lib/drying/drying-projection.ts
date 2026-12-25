@@ -1,6 +1,6 @@
 /**
  * RA-9240: the drying-goal projection. Each location and material is projected
- * from its own starting reading to its own drying goal; the job is dry when the
+ * from its own starting reading (projectFrom) to its own drying goal; the job is dry when the
  * last of them is. It used to join the highest reading on the job to whichever
  * material had the most readings, which could be two different materials.
  */
@@ -14,7 +14,7 @@ import { computeTargetCurve, type TargetCurveResult } from "@/lib/drying/target-
 export interface DryingProjection {
   targetCurve: TargetCurveResult | null;
   projectedCompletion: {
-    /** Days after this material's first reading. */
+    /** Days after the reading this material is projected from. */
     day: number;
     standardsRef: string;
     location: string;
@@ -64,10 +64,10 @@ export function projectDrying(
 
   let last: { curve: TargetCurveResult; at: number; location: string; surfaceType: string } | null =
     null;
-  for (const { status, start, goal, location, surfaceType } of groups) {
-    if (status === "dry" || !start || !goal) continue;
+  for (const { status, projectFrom, goal, location, surfaceType } of groups) {
+    if (status === "dry" || !projectFrom || !goal) continue;
     const curve = computeTargetCurve({
-      initialMC: start.moistureLevel,
+      initialMC: projectFrom.moistureLevel,
       materialType: surfaceType,
       category: input.category,
       waterClass: input.waterClass,
@@ -76,7 +76,7 @@ export function projectDrying(
       goalMC: goal.target,
     });
     const at =
-      new Date(start.recordedAt).getTime() + curve.projectedCompletionDay * MS_PER_DAY;
+      new Date(projectFrom.recordedAt).getTime() + curve.projectedCompletionDay * MS_PER_DAY;
     if (!last || at > last.at) last = { curve, at, location, surfaceType };
   }
   if (!last) return { ...NO_PROJECTION, projectionStatus: "at_goal" };

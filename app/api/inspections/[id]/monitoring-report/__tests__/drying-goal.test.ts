@@ -178,6 +178,18 @@ describe("monitoring report counts moisture readings only (RA-9240)", () => {
     expect(r.overallDryingStatus).not.toBe("ACHIEVED");
   });
 
+  it("does not say every reading was at goal when a wet one was re-read dry the same day", async () => {
+    const r = await report([
+      reading({ id: "w", moistureLevel: 30, recordedAt: new Date("2026-11-21T00:30:00Z") }),
+      reading({ id: "d", moistureLevel: 11, recordedAt: new Date("2026-11-21T12:30:00Z") }),
+    ]);
+    expect(last(r)).toMatchObject({
+      dryingStatus: "ACHIEVED",
+      aboveTargetCount: 1,
+      statusReason: "Every material's standing reading is at or below its drying goal",
+    });
+  });
+
   it("a humidity-only last day does not change the status or the current average", async () => {
     const r = await report([
       reading({ id: "m", moistureLevel: 24 }),

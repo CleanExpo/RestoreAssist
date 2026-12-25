@@ -229,7 +229,7 @@ function seriesColor(
 
 // ── Custom Tooltip ────────────────────────────────────────────────
 
-function CustomTooltip({ active, payload, label, references }: any) {
+function CustomTooltip({ active, payload, label, readings, references }: any) {
   if (!active || !payload?.length) return null;
 
   return (
@@ -238,12 +238,16 @@ function CustomTooltip({ active, payload, label, references }: any) {
         {label}
       </p>
       {payload.map((entry: any) => {
-        // Parse location and surfaceType back from series key
-        const match = entry.dataKey.match(/^(.+) \((.+)\)$/);
-        const location = match?.[1] ?? entry.dataKey;
-        const surfaceType = match?.[2] ?? "";
-        // Every plotted point is a moisture reading, so no unit is needed here.
-        const goal = goalFor({ surfaceType, moistureLevel: entry.value }, references ?? {});
+        // The point's own reading, not one rebuilt from its label: a rebuilt one
+        // loses the report's target and can look dry when the report says wet.
+        const source = (readings as DryingMoistureReading[]).find(
+          (r) =>
+            seriesKey(r.location, r.surfaceType) === entry.dataKey &&
+            r.moistureLevel === entry.value,
+        );
+        if (!source) return null;
+        const { location } = source;
+        const goal = goalFor(source, references ?? {});
         const colors = STATUS_COLORS[goal.status];
 
         return (
@@ -528,7 +532,7 @@ export default function DryingProgressChart({
             />
             <Tooltip
               content={
-                <CustomTooltip references={references} />
+                <CustomTooltip readings={readings} references={references} />
               }
             />
             <Legend

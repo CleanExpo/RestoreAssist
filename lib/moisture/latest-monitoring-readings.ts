@@ -85,6 +85,12 @@ export interface DryingGroup<T> {
   /** The wettest moisture reading of the first visit: where drying started. */
   start: T | null;
   /**
+   * Where a dry date is worked out from: the start, or the standing reading once
+   * the material has got wetter than it started. A date worked out from a drier
+   * start would already have passed while the material is wet.
+   */
+  projectFrom: T | null;
+  /**
    * A reading nobody can judge that no later visit has replaced: one in a unit
    * that is not recognised, or humidity or temperature where the material has no
    * moisture reading at all. While there is one, the material is never dry.
@@ -95,7 +101,7 @@ export interface DryingGroup<T> {
 /** Applies the rule above to the readings of one location and material. */
 function assessGroup<T extends DryingReadingInput>(
   readings: T[],
-): Pick<DryingGroup<T>, "standing" | "start" | "unassessed"> {
+): Pick<DryingGroup<T>, "standing" | "start" | "projectFrom" | "unassessed"> {
   const dated: Array<{ reading: T; at: number }> = [];
   // An undated reading cannot be shown to be out of date, so it always counts.
   const counted: T[] = [];
@@ -122,11 +128,14 @@ function assessGroup<T extends DryingReadingInput>(
     mostTaken = Math.max(mostTaken, visit.filter(isUsable).length);
   }
 
-  const undatedStart = wettest(counted.filter(isUsable));
+  const standing = wettest(counted.filter(isUsable));
   const firstVisit = visits.find((visit) => visit.some(isUsable));
+  const start = firstVisit ? wettest(firstVisit.filter(isUsable)) : standing;
   return {
-    standing: wettest(counted.filter(isUsable)),
-    start: firstVisit ? wettest(firstVisit.filter(isUsable)) : undatedStart,
+    standing,
+    start,
+    projectFrom:
+      standing && start && standing.moistureLevel > start.moistureLevel ? standing : start,
     unassessed: counted.find((r) => !isUsable(r)) ?? null,
   };
 }
