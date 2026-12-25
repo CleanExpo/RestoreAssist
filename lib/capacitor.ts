@@ -88,7 +88,11 @@ export const IOS_SHELL_LAUNCH_GUARD = `(function(){try{var p=location.pathname;i
 /** True when running inside the iOS Capacitor shell specifically. */
 export function isCapacitorIOS(): boolean {
   const cap = _getCapacitor();
-  if (cap?.getPlatform?.() === "ios") return true;
+  try {
+    if (cap?.getPlatform?.() === "ios") return true;
+  } catch {
+    // The cached SDK can outlive its native bridge. Still check both shell identifiers.
+  }
   if (typeof navigator === "undefined") return false;
   // The appended token is the reliable match; the legacy patterns are kept as
   // a fallback for older shells built before the token was added.

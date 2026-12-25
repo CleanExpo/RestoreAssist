@@ -33,6 +33,14 @@ function hidesInstallPromptForPath(pathname: string | null): boolean {
   );
 }
 
+function rememberDismissal() {
+  try {
+    sessionStorage.setItem(SESSION_DISMISS_KEY, "1");
+  } catch {
+    // The in-memory dismissal still applies when storage becomes unavailable.
+  }
+}
+
 export function PwaInstallPrompt() {
   const pathname = usePathname();
   const [deferredPrompt, setDeferredPrompt] =
@@ -40,7 +48,11 @@ export function PwaInstallPrompt() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (sessionStorage.getItem(SESSION_DISMISS_KEY) === "1") return;
+    try {
+      if (sessionStorage.getItem(SESSION_DISMISS_KEY) === "1") return;
+    } catch {
+      return;
+    }
     if (window.matchMedia("(display-mode: standalone)").matches) return;
 
     const handler = (event: Event) => {
@@ -62,12 +74,12 @@ export function PwaInstallPrompt() {
     // Whether the user accepted or dismissed, clear the stashed event —
     // the browser will only fire beforeinstallprompt once per session.
     setDeferredPrompt(null);
-    sessionStorage.setItem(SESSION_DISMISS_KEY, "1");
+    rememberDismissal();
   };
 
   const onDismiss = () => {
     setDeferredPrompt(null);
-    sessionStorage.setItem(SESSION_DISMISS_KEY, "1");
+    rememberDismissal();
   };
 
   const inDashboard = pathname?.startsWith("/dashboard") ?? false;

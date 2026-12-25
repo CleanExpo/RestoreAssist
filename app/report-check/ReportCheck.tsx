@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { isIosShellUserAgent, shouldHideBillingUI } from "@/lib/capacitor";
+import { shouldHideBillingUI } from "@/lib/capacitor";
 import { CTA_PRIMARY, FONT_DISPLAY } from "@/components/landing/home/motion";
 import { TRIAL_ENTRY_PATH } from "@/lib/agent/trial-link";
 import { CARSI_ORIGIN } from "@/lib/carsi/training-links";
@@ -21,12 +21,7 @@ function inIosShell() {
   } catch {
     // A partially initialised native bridge must not prevent the other checks.
   }
-  try {
-    return shouldHideBillingUI();
-  } catch {
-    const agent = navigator.userAgent;
-    return isIosShellUserAgent(agent) || /capacitor.*ios|ios.*capacitor/i.test(agent);
-  }
+  return shouldHideBillingUI();
 }
 
 /** Client navigation keeps the root layout, so its launch script does not run again. */

@@ -1,17 +1,26 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { __setCapacitorForTesting } from "@/lib/capacitor";
+import { CapacitorProvider } from "@/components/providers/CapacitorProvider";
+import { PwaInstallPrompt } from "@/components/pwa-install-prompt";
+import { PublicAssistantOrb } from "@/components/avatar/PublicAssistantOrb";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import ReportCheckPage from "../report-check/page";
 import manifest from "@/media.manifest.json";
 
 const replace = vi.hoisted(() => vi.fn());
-vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
+vi.mock("next/navigation", () => ({ usePathname: () => location.pathname, useRouter: () => ({ replace }) }));
 vi.mock("@/components/landing/home/MarketingShell", () => ({
   MarketingShell: ({ children }: { children: ReactNode }) => <main>{children}</main>,
 }));
 
+vi.mock("next-auth/react", () => ({ useSession: () => ({ status: "unauthenticated" }) }));
+vi.mock("@/components/avatar/AvatarOrb", () => ({ AvatarOrb: () => null }));
+
 afterEach(() => {
+  __setCapacitorForTesting(null);
+  history.replaceState(null, "", "/");
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -72,5 +81,77 @@ describe("Report check entry", () => {
     } finally {
       vi.doUnmock("@/media.manifest.json");
     }
+  });
+});
+
+describe("public report check under the shared root", () => {
+  function root(page: ReactNode = <ReportCheckPage />) {
+    return (
+      <>
+        <CapacitorProvider>{page}</CapacitorProvider>
+        <PwaInstallPrompt />
+        <PublicAssistantOrb />
+      </>
+    );
+  }
+
+  function unavailable(): never {
+    throw new DOMException("storage or bridge denied", "SecurityError");
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("iPhone Safari");
+    sessionStorage.removeItem("ra-pwa-install-dismissed");
+  });
+
+  it.each(["local", "session", "both"])("keeps three groups usable without %s storage", (denied) => {
+    if (denied !== "session") vi.spyOn(window, "localStorage", "get").mockImplementation(unavailable);
+    if (denied !== "local") vi.spyOn(window, "sessionStorage", "get").mockImplementation(unavailable);
+    render(root());
+    expect(document.querySelectorAll("#check fieldset:enabled")).toHaveLength(3);
+    if (denied !== "local") {
+      fireEvent(window, new Event("beforeinstallprompt"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+  });
+
+  it("can dismiss the install prompt when storage becomes read-only", () => {
+    render(root());
+    fireEvent(window, new Event("beforeinstallprompt"));
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(unavailable);
+    fireEvent.click(screen.getByLabelText("Dismiss install prompt"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelectorAll("#check fieldset:enabled")).toHaveLength(3);
+  });
+
+  it.each([
+    { getPlatform: unavailable },
+    { isNativePlatform: () => true, getPlatform: unavailable },
+    { isNativePlatform: unavailable },
+  ])("handles incomplete injected bridge %#", (bridge) => {
+    vi.stubGlobal("Capacitor", bridge);
+    render(root());
+    expect(document.querySelectorAll("#check fieldset:enabled")).toHaveLength(3);
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["RestoreAssistIOSShell", true],
+    ["iPhone Capacitor iOS", true],
+    ["iPhone Safari", false],
+  ] as const)("survives a cached bridge failure on navigation in %s", (agent, shell) => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(agent);
+    const cached = { getPlatform: vi.fn(unavailable), isNativePlatform: () => false };
+    __setCapacitorForTesting(cached as unknown as typeof import("@capacitor/core").Capacitor);
+    vi.stubGlobal("Capacitor", cached);
+    history.replaceState(null, "", "/terms");
+    const { rerender } = render(root(<div>Terms</div>));
+    history.pushState(null, "", "/report-check");
+    rerender(root());
+    expect(cached.getPlatform).toHaveBeenCalled();
+    expect(document.querySelectorAll("#check fieldset:enabled")).toHaveLength(shell ? 0 : 3);
+    if (shell) expect(replace).toHaveBeenCalledWith("/login");
+    else expect(replace).not.toHaveBeenCalled();
   });
 });
