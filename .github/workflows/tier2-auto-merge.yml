@@ -1,0 +1,49 @@
+name: tier2-auto-merge
+
+# Phill's ruling 22.2 (25/12/2026, UNI-4306): a safe (Tier 2) pull request goes live without his
+# click once every check and the release receipt are green on its exact head. A pull request that
+# touches any path in .github/tier1-paths.txt gets one comment, "Tier 1: waits for Phill".
+# Merging to main publishes the site, so every merge made here is also a release.
+#
+# The switch is the repository setting "Allow auto-merge" (or a merge queue). While both are off, it marks
+# nothing ready and merges nothing; it only posts the one Tier 1 comment.
+#
+# TRUST BOUNDARY. status, pull_request_target and merge_group all run THIS file from main, never
+# from the pull request. The called workflow checks out skills-library's scripts at the pinned
+# commit and reads the two lists in .github/ from main through the API. No pull request code
+# runs. `uses` and `scripts-ref` must name the same commit; scripts/ci/__tests__/
+# tier1-paths.test.mjs checks that. The file name matters: the decision ignores its own runs by
+# this path.
+#
+# GitHub blocks pull_request_target in a public repository unless an Actions policy names the
+# file (UNI-3753), so that policy must exist before this file reaches main.
+
+on:
+  status:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tier2-auto-merge-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.event.sha }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    if: >-
+      github.event_name != 'status' ||
+      (github.event.context == 'nexus/release-receipt' && github.event.state == 'success')
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+      checks: read
+      actions: read
+    uses: CleanExpo/skills-library/.github/workflows/tier2-auto-merge-reusable.yml@0eb87c294f19e7d559f55638edb520078a1f2d47
+    with:
+      scripts-ref: 0eb87c294f19e7d559f55638edb520078a1f2d47
+      runner: '"ubuntu-latest"'

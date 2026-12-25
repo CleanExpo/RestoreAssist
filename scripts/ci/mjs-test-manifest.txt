@@ -67,3 +67,4 @@ scripts/ci/nexus-receipt/unavailable.test.mjs                      run
 scripts/ci/nexus-receipt/retry.test.mjs                            run
 scripts/ci/__tests__/secrets-scan-tracked-tree.test.mjs            run
 scripts/ci/__tests__/dependency-audit-retry.test.mjs               run
+scripts/ci/__tests__/tier1-paths.test.mjs                         run
