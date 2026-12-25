@@ -5,6 +5,13 @@ export interface InvoiceBalance {
   totalIncGST: number;
   amountPaid: number;
   amountDue: number;
+  /** Credit applied in the accounting system: see withAppliedCredit. */
+  creditedCents?: number;
+}
+
+/** Money received, credit applied and what is owing make up the whole total. */
+export function balanceAddsUp(invoice: Omit<InvoiceBalance, "status">): boolean {
+  return invoice.amountPaid + (invoice.creditedCents ?? 0) + invoice.amountDue === invoice.totalIncGST;
 }
 
 /**
@@ -23,6 +30,6 @@ export function isChargeable(invoice: InvoiceBalance): boolean {
     isOutstanding(invoice.status) &&
     Number.isInteger(invoice.amountDue) &&
     invoice.amountDue > 0 &&
-    invoice.amountPaid + invoice.amountDue === invoice.totalIncGST
+    balanceAddsUp(invoice)
   );
 }

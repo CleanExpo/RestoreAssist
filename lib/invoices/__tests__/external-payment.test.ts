@@ -8,6 +8,8 @@
  * credentials and the cron wrapper are stand-ins. Tables are built from the
  * generated datamodel, so a column cannot carry a name production lacks.
  */
+import { isChargeable } from "@/lib/invoices/chargeable";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import * as PrismaPackage from "@prisma/client";
@@ -340,7 +342,75 @@ describe("partial payments", () => {
     await handEntered(40_000);
     xeroHolds({ "pay-1": 400 });
     await paymentCreated("pay-1");
+    expect(await books()).toMatchObject({ amountPaid: 40_000, amountDue: 70_000, rows: [["pay-1", 40_000]] });
+  });
+
+  it.each([[["pay-1", "pay-2"]], [["pay-2", "pay-1"]]])(
+    "a hand-entered payment takes its own Xero id and every other payment is kept whole, order %j",
+    async (order) => {
+      await seedInvoice({ status: "PARTIALLY_PAID", amountPaid: 40_000, amountDue: 70_000 });
+      await handEntered(40_000);
+      xeroHolds({ "pay-1": 400, "pay-2": 700 });
+      for (const id of order) expect(await paymentCreated(id)).toMatchObject({ status: "COMPLETED" });
+      expect(await books()).toMatchObject({ status: "PAID", amountPaid: 110_000, amountDue: 0 });
+      const rows = (await books()).rows;
+      expect(rows.reduce((sum, row) => sum + Number(row[1]), 0)).toBe(110_000);
+      expect(rows).toContainEqual(["pay-2", 70_000]);
+      expect(await claimStep()).toMatchObject({ passed: true });
+    },
+  );
+
+  it("never records a Xero payment for less than its amount: one that cannot be matched is held", async () => {
+    await seedInvoice({ status: "PARTIALLY_PAID", amountPaid: 40_000, amountDue: 70_000 });
+    await handEntered(40_000);
+    xeroHolds({ "pay-2": 700 });
+    expect(await paymentCreated("pay-2")).toMatchObject({
+      status: "FAILED", errorMessage: expect.stringContaining("cannot be matched"),
+    });
     expect(await books()).toMatchObject({ amountPaid: 40_000, amountDue: 70_000, rows: [[null, 40_000]] });
+  });
+
+  it("a cent of rounding in Xero's total still leaves a balance that adds up", async () => {
+    xeroHolds({ "pay-1": 400 }, 0, { Total: 1099.99, AmountDue: 699.99 });
+    await paymentCreated("pay-1");
+    expect(await books()).toMatchObject({ amountPaid: 40_000, amountDue: 70_000 });
+  });
+
+  it.each([["the poll, in full", { "pay-1": 1100 }, poll], ["an event, in part", { "pay-1": 400 }, () => paymentCreated("pay-1")]])(
+    "money in another currency is not recorded here: %s",
+    async (_name, payments, run) => {
+      xeroHolds(payments, 0, { CurrencyCode: "NZD" });
+      await run();
+      expect(await books()).toMatchObject({ status: "SENT", amountPaid: 0, amountDue: 110_000, rows: [] });
+    },
+  );
+});
+
+describe("a credit note for part of an invoice still partly owing", () => {
+  const partPaid = async (fields = {}) => {
+    xeroHolds({ "pay-1": 400 }, 300, fields);
+    await paymentCreated("pay-1");
+    return db.invoice.findUniqueOrThrow({ where: { id: "inv-1" } });
+  };
+
+  it.each([["a credit note", {}], ["a prepayment", { CreditNotes: [], Prepayments: [{ PrepaymentID: "pp-1", AppliedAmount: 300 }] }]])(
+    "%s: only money counts as paid, and the rest can still be paid online",
+    async (_name, fields) => {
+      const invoice = await partPaid(fields);
+      expect(await books()).toMatchObject({ status: "PARTIALLY_PAID", amountPaid: 40_000, amountDue: 40_000, rows: [["pay-1", 40_000]] });
+      expect(isChargeable(invoice)).toBe(false);
+      expect(isChargeable(await withAppliedCredit(db, invoice))).toBe(true);
+      expect(isChargeable(await withAppliedCredit(db, { ...invoice, amountDue: 50_000 }))).toBe(false);
+      expect(await claimStep()).toMatchObject({ passed: false });
+    },
+  );
+
+  it("settles when the rest is paid in Xero", async () => {
+    await partPaid();
+    xeroHolds({ "pay-1": 400, "pay-2": 400 }, 300);
+    await paymentCreated("pay-2");
+    expect(await books()).toMatchObject({ status: "PAID", amountPaid: 80_000, amountDue: 0 });
+    expect(await claimStep()).toMatchObject({ passed: true });
   });
 });
 
@@ -393,7 +463,7 @@ describe("a Xero credit note settles an invoice only on Xero's own record", () =
           metadata: expect.objectContaining({
             provider: "XERO", externalInvoiceId: XERO_INVOICE,
             creditCents: 110_000, paidCents: 0, totalCents: 110_000,
-            creditNotes: [{ id: "cn-1", number: "CN-0001", cents: 110_000 }],
+            otherCents: 0, creditNotes: [{ id: "cn-1", number: "CN-0001", cents: 110_000 }],
           }),
         },
       ]);
@@ -477,6 +547,17 @@ describe("a Xero credit note settles an invoice only on Xero's own record", () =
     xeroHolds({}, 0, { Status: "VOIDED", AmountDue: 0 });
     await poll();
     expect(await books()).toEqual(UNTOUCHED);
+  });
+
+  it("credit evidence beside money received does not stand in for the missing payment row", async () => {
+    await seedInvoice({ status: "PAID", amountDue: 0 });
+    await db.invoiceAuditLog.create({
+      data: {
+        id: "beside", invoiceId: "inv-1", action: "credit_applied", description: "beside",
+        metadata: { creditCents: 110_000, paidCents: 1, totalCents: 110_000 },
+      },
+    });
+    expect(await claimStep()).toMatchObject({ passed: false });
   });
 
   it("credit evidence for less than the total does not pass the claim step", async () => {

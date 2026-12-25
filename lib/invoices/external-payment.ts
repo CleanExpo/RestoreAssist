@@ -213,39 +213,38 @@ export class ExternalRecordBehindError extends Error {
 const INVOICE_KEY = "invoice-paid:";
 
 /**
- * May this invoice be settled, and on what credit? Returns the evidence to
- * store, or null when no credit note was involved. Throws, so nothing is
- * written, when credit is needed to reach the total and the provider's record
- * does not prove it: payments plus credit must equal the total exactly.
+ * What credit has the provider applied, to store beside the new balance? Null
+ * when none. To settle, throws, so nothing is written, when credit is needed to
+ * reach the total and the provider's record does not prove it: payments plus
+ * credit must equal the total exactly.
  */
 function creditEvidence(
   input: ExternalInvoiceRef & { balance: ExternalBalance },
-  invoice: { totalIncGST: number; currency: string },
+  invoice: { totalIncGST: number },
   paidCents: number,
+  settled: boolean,
 ): CreditEvidence | null {
-  const { credit, currency } = input.balance;
+  const { credit } = input.balance;
   if (!credit) {
-    if (paidCents >= invoice.totalIncGST) return null;
+    if (!settled || paidCents >= invoice.totalIncGST) return null;
     throw new Error(
       `${input.provider} shows nothing owing on invoice ${input.invoiceId} but does not show what settled it`,
     );
   }
   const creditCents = credit.notes.reduce((sum, note) => sum + note.cents, 0);
   if (creditCents + credit.otherCents === 0) return null;
-  if (currency && currency.toUpperCase() !== invoice.currency.toUpperCase()) {
-    throw new Error(`${input.provider} credited invoice ${input.invoiceId} in another currency`);
-  }
-  if (paidCents + creditCents + credit.otherCents !== invoice.totalIncGST) {
+  if (settled && paidCents + creditCents + credit.otherCents !== invoice.totalIncGST) {
     throw new Error(
       `Payments plus credit in ${input.provider} do not equal the total of invoice ${input.invoiceId}`,
     );
   }
-  if (creditCents === 0) return null;
+  if (settled && creditCents === 0) return null;
   return {
     provider: input.provider,
     externalInvoiceId: input.externalInvoiceId,
     creditNotes: credit.notes,
     creditCents,
+    otherCents: credit.otherCents,
     paidCents,
     totalCents: invoice.totalIncGST,
   };
@@ -254,6 +253,11 @@ function creditEvidence(
 /**
  * Bring an invoice up to the provider's record of it, writing a payment row
  * for money not yet recorded here.
+ *
+ * A payment with its own id is never recorded for less than its amount. It is
+ * new and gets its own row; or the same amount was already entered here without
+ * an id, and that row takes the id; or the rows here leave no room for it in
+ * what the provider holds, and it is refused for a person to match.
  *
  * Two figures are kept apart, both read under a row lock. The balance moves by
  * what `amountPaid` lacks; the row holds what the payment rows lack. They
@@ -299,39 +303,65 @@ export async function applyExternalBalance(
         return "unchanged";
       }
 
-      const fromProvider = await tx.invoicePayment.findMany({
-        where: { invoiceId, externalProvider: input.provider },
-        select: { externalPaymentId: true },
+      // Amounts carry no currency of their own, so another currency's cents
+      // must never be written as ours.
+      if (balance.currency && balance.currency.toUpperCase() !== invoice.currency.toUpperCase()) {
+        throw new Error(`${input.provider} holds invoice ${invoiceId} in another currency`);
+      }
+
+      const rows = await tx.invoicePayment.findMany({
+        where: { invoiceId },
+        select: { id: true, amount: true, externalPaymentId: true, externalProvider: true },
         take: 1000,
       });
       const listed = balance.paymentIds && new Set(balance.paymentIds);
       if (
         listed &&
         balance.amountDueCents > 0 &&
-        fromProvider.some(
-          ({ externalPaymentId: id }) => id && !id.startsWith(INVOICE_KEY) && !listed.has(id),
+        rows.some(
+          ({ externalPaymentId: id, externalProvider }) =>
+            externalProvider === input.provider && id && !id.startsWith(INVOICE_KEY) && !listed.has(id),
         )
       ) {
         throw new ExternalRecordBehindError(invoiceId);
       }
 
-      const rows = await tx.invoicePayment.aggregate({
-        where: { invoiceId },
-        _sum: { amount: true },
-      });
-      const reported = payment?.amountCents ?? Number.MAX_SAFE_INTEGER;
-      const unrecorded = Math.max(0, balance.totalPaidCents - invoice.amountPaid);
-      const credit = Math.min(reported, unrecorded);
-      const rowCents = Math.min(
-        reported,
-        Math.max(0, balance.totalPaidCents - (rows._sum.amount ?? 0)),
+      const room = Math.max(
+        0,
+        balance.totalPaidCents - rows.reduce((sum, row) => sum + row.amount, 0),
       );
+      const sameEntry =
+        payment && rows.find((row) => !row.externalPaymentId && row.amount === payment.amountCents);
+      if (payment && sameEntry) {
+        await tx.invoicePayment.update({
+          where: { id: sameEntry.id },
+          data: {
+            externalPaymentId: payment.externalPaymentId,
+            externalProvider: input.provider,
+            reconciled: true,
+            reconciledAt: new Date(),
+          },
+        });
+      } else if (payment && payment.amountCents > room) {
+        throw new Error(
+          `${input.provider} payment ${payment.externalPaymentId} cannot be matched to the payments recorded on invoice ${invoiceId}`,
+        );
+      }
+      const rowCents = sameEntry ? 0 : (payment?.amountCents ?? room);
+      const unrecorded = Math.max(0, balance.totalPaidCents - invoice.amountPaid);
+      const credit = Math.min(payment ? rowCents : unrecorded, unrecorded);
       const amountPaid = invoice.amountPaid + credit;
-      const amountDue = balance.amountDueCents + (unrecorded - credit);
+      let amountDue = balance.amountDueCents + (unrecorded - credit);
       // Nothing new in this payment, and more is still owed: leave the invoice alone.
       if (credit === 0 && rowCents === 0 && amountDue > 0) return "unchanged";
       const settled = amountDue === 0;
-      const evidence = settled ? creditEvidence(input, invoice, amountPaid) : null;
+      const evidence = creditEvidence(input, invoice, amountPaid, settled);
+      if (!settled) {
+        // The provider can round a total a cent from ours. Ours must still add up.
+        const credited = (evidence?.creditCents ?? 0) + (evidence?.otherCents ?? 0);
+        const owing = invoice.totalIncGST - amountPaid - credited;
+        if (owing > 0 && Math.abs(owing - amountDue) === 1) amountDue = owing;
+      }
 
       await tx.invoice.update({
         where,
@@ -366,7 +396,7 @@ export async function applyExternalBalance(
             invoiceId,
             userId: invoice.userId,
             action: CREDIT_APPLIED_ACTION,
-            description: `Credit note applied in ${input.provider}: $${(evidence.creditCents / 100).toFixed(2)} (not a payment)`,
+            description: `Credit applied in ${input.provider}: $${((evidence.creditCents + evidence.otherCents) / 100).toFixed(2)} (not recorded as a payment)`,
             metadata: { ...evidence, ...(input.webhookEventId ? { webhookEventId: input.webhookEventId } : {}) },
           },
         });
