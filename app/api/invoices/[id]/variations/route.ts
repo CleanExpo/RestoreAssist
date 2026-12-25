@@ -132,9 +132,19 @@ export async function GET(
       original = await prisma.invoice.findUnique({
         where: {
           id: invoice.originalInvoiceId,
+          ...(await ownRecords(session.user.id)),
         },
         include: variationsInclude,
       });
+
+      // The same refusal POST gives: never show an original held elsewhere.
+      if (!original) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Invoice not found",
+          status: 404,
+        });
+      }
 
       // Get all variations of the original
       allVariations = await prisma.invoice.findMany({
@@ -151,7 +161,7 @@ export async function GET(
     }
 
     return NextResponse.json({
-      original: original || (invoice.originalInvoiceId ? null : invoice),
+      original: original ?? invoice,
       variations: allVariations,
     });
   } catch (error) {
@@ -311,18 +321,20 @@ export async function POST(
       }
       const gstTreatment = getGstTreatmentForCurrency(currency);
 
-      // RA-7096: with no gstRate, take the original's most common rate, so a
-      // GST-free original does not get a taxed variation. A named rate follows
-      // the rule every invoice save uses: the document's rate, or GST-free.
+      // RA-7096: with no gstRate, take the original's most common rate exactly
+      // as stored, so a GST-free original does not get a taxed variation. A
+      // named rate follows the rule every invoice save uses: the document's
+      // rate, or GST-free.
       const inheritedGstRate = inheritGstRate(
         originalInvoice.lineItems,
         gstTreatment.ratePercent,
       );
       const lineGstRate = (item: { gstRate?: unknown }) =>
-        resolveLineGstRatePercent(
-          item.gstRate ?? inheritedGstRate,
-          gstTreatment,
-        );
+        item.gstRate === undefined ||
+        item.gstRate === null ||
+        item.gstRate === ""
+          ? inheritedGstRate
+          : resolveLineGstRatePercent(item.gstRate, gstTreatment);
 
       const lineItemsForCalc = lineItems.map((item: any) => ({
         quantity: item.quantity,

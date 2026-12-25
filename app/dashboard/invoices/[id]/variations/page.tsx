@@ -181,7 +181,9 @@ export default function InvoiceVariationsPage({
     const notes = form.notes.trim() || undefined;
 
     try {
-      const res = await fetch(`/api/invoices/${id}/variations`, {
+      // Sent to the original on screen, so the figures shown are the ones used:
+      // if it has since been deleted, the save is refused.
+      const res = await fetch(`/api/invoices/${invoice?.id}/variations`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

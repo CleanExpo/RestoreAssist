@@ -20,7 +20,8 @@ vi.mock("@/lib/locale/format", async (actual) => {
   const real = await actual<typeof import("@/lib/locale/format")>();
   return { ...real, formatMoney: vi.fn(real.formatMoney) };
 });
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const push = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("react-hot-toast", () => ({
   default: { success: vi.fn(), error: vi.fn() },
 }));
@@ -60,7 +61,7 @@ async function open(original: object, variations: object[] = []) {
   }));
   vi.stubGlobal("fetch", fetchMock);
   await act(async () => {
-    render(<InvoiceVariationsPage params={Promise.resolve({ id: "inv-1" })} />);
+    render(<InvoiceVariationsPage params={Promise.resolve({ id: "opened" })} />);
   });
   await screen.findByText("RA-2026-0001");
   return fetchMock;
@@ -69,6 +70,7 @@ async function open(original: object, variations: object[] = []) {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.clearAllMocks();
 });
 
 describe("invoice variations page", () => {
@@ -99,6 +101,8 @@ describe("invoice variations page", () => {
     const post = () =>
       fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
     await waitFor(() => expect(post()).toBeDefined());
+    // Opened from another variation, it is still sent to the original.
+    expect(post()![0]).toBe("/api/invoices/inv-1/variations");
     const [line] = JSON.parse(String(post()![1]!.body)).lineItems;
     expect(line).toMatchObject({ quantity: 1, unitPrice: 100 });
     expect(line).not.toHaveProperty("gstRate");
@@ -117,6 +121,20 @@ describe("invoice variations page", () => {
         [11_000, "AU"],
       ]),
     );
+  });
+
+  it("leaves the page when the invoice is not found", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: false, status: 404, json: async () => ({}) })),
+    );
+    await act(async () => {
+      render(
+        <InvoiceVariationsPage params={Promise.resolve({ id: "gone" })} />,
+      );
+    });
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/dashboard/invoices"));
+    expect(toast.error).toHaveBeenCalledWith("Invoice not found");
   });
 
   it("does not call a failed load an empty history", async () => {

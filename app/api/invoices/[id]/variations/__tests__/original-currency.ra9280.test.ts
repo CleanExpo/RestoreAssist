@@ -39,13 +39,13 @@ vi.mock("@/lib/prisma", () => {
       user: {
         findUnique: vi.fn().mockResolvedValue({ id: "user_1", role: "ADMIN" }),
       },
-      invoice: { findUnique: findInvoice },
+      invoice: { findUnique: findInvoice, findMany: async () => [] },
       $transaction: (fn: (t: typeof tx) => unknown) => fn(tx),
     },
   };
 });
 
-import { POST } from "../route";
+import { GET, POST } from "../route";
 
 // Braces: a function returned from beforeEach would be run as a cleanup.
 beforeEach(() => {
@@ -99,6 +99,7 @@ describe("POST /api/invoices/[id]/variations", () => {
     ["NZD", [15], 11_500],
     ["AUD", [10], 11_000],
     ["AUD", [0], 10_000],
+    ["AUD", [15], 11_500], // an older invoice: its stored rate, not today's
     ["NZD", [], 11_500], // an original with no lines: its currency's rate
   ])("keeps a %s invoice with rates %j", async (currency, rates, total) => {
     const { status, data } = await create("inv_1", original(currency, rates));
@@ -131,9 +132,48 @@ describe("POST /api/invoices/[id]/variations", () => {
     expect(data).toMatchObject({ currency: "NZD", totalIncGST: total });
   });
 
+  it.each(["", null])("reads a blank rate (%j) as none named", async (gstRate) => {
+    const { data } = await create("inv_1", original("AUD", [0]), { gstRate });
+    expect(data).toMatchObject({ totalIncGST: 10_000 });
+  });
+
   it("refuses an original in another currency", async () => {
     const { status } = await create("inv_1", original("USD", [10]));
     expect(status).toBe(400);
+    expect(invoiceCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe("an original the caller may not see", () => {
+  // The child is the caller's own; its original belongs to someone else.
+  const params = { params: Promise.resolve({ id: "var_0" }) };
+  const url = "http://localhost/api/invoices/var_0/variations";
+
+  beforeEach(() => {
+    findInvoice.mockImplementation(async ({ where }: { where: object }) => {
+      const { id, ...scope } = where as { id: string };
+      if (id === "var_0") return olderVariation;
+      return Object.keys(scope).length ? null : original("NZD", [15]);
+    });
+  });
+
+  it("is not returned with its variations", async () => {
+    const res = await GET(new NextRequest(url), params);
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toContain("client@example.com");
+  });
+
+  it("cannot be given a new variation", async () => {
+    const res = await POST(
+      new NextRequest(url, {
+        method: "POST",
+        body: JSON.stringify({
+          lineItems: [{ description: "x", quantity: 1, unitPrice: 1 }],
+        }),
+      }),
+      params,
+    );
+    expect(res.status).toBe(404);
     expect(invoiceCreate).not.toHaveBeenCalled();
   });
 });
