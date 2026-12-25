@@ -471,6 +471,7 @@ async function lockPilotGeneration(
     where: { id: input.receiptId, workspaceId: input.workspaceId },
     select: {
       status: true, costUsd: true, authorisedMaxCostUsd: true, leaseExpiresAt: true, reservationId: true,
+      assessmentGenerationId: true,
       reservation: { select: { reconciledAt: true, expiresAt: true } },
     },
   });
@@ -539,10 +540,12 @@ export async function keepPilotGenerationCost(
 
 /** End a claim whose request may have been sent. `costUsd` is the proven charge
  * and `uncertainUsd` the most that requests with an unknown cost may add to it.
- * With nothing uncertain the receipt is settled at the charge. Otherwise it waits
- * to be settled by hand, for no less than the proven part. One that was settled
- * for less than that in the meantime is corrected, with its budget if that has
- * closed. */
+ * With nothing uncertain the receipt is settled at the charge, if that is zero or
+ * the saved assessment already counts it. Otherwise it waits to be settled by
+ * hand, for no less than the proven part, and holds its maximum until then: what
+ * is left of a budget is worked out without settled charges that have no
+ * assessment. One that was settled for less than the proven part in the meantime
+ * is corrected, with its budget if that has closed. */
 export async function markPilotGenerationUnresolved(input: {
   receiptId: string; workspaceId: string; errorMessage: string; costUsd?: number; uncertainUsd?: number;
 }) {
@@ -553,7 +556,8 @@ export async function markPilotGenerationUnresolved(input: {
     const row = await lockPilotGeneration(tx, input);
     if (!row) return;
     const isOpen = row.status === "PENDING" || row.status === "UNRESOLVED";
-    if (isOpen && !isKnown) {
+    const isCounted = provenUsd === 0 || row.assessmentGenerationId !== null;
+    if (isOpen && !(isKnown && isCounted)) {
       await tx.pilotGenerationReceipt.update({ where: { id: input.receiptId }, data: {
         status: "UNRESOLVED", leaseExpiresAt: null, recoveryRequiredAt: new Date(), errorMessage,
         costUsd: Math.max(row.costUsd, provenUsd + (input.uncertainUsd || 0)),
