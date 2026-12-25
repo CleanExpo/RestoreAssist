@@ -117,6 +117,16 @@ describe("POST /api/addons/verify — recurring BOOKKEEPING", () => {
             { stripePriceId: null },
             { NOT: { stripePriceId: "complimentary:founding-trial" } },
           ],
+          // RA-8029: nor a row a different running subscription holds.
+          AND: [
+            {
+              OR: [
+                { active: false },
+                { stripeSubscriptionId: null },
+                { stripeSubscriptionId: "sub_bk" },
+              ],
+            },
+          ],
         },
         create: expect.objectContaining({ active: true, sku: "BOOKKEEPING" }),
       }),
