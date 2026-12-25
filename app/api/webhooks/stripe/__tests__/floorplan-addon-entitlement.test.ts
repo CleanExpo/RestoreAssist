@@ -12,17 +12,25 @@ import type Stripe from "stripe";
 
 vi.mock("@/lib/stripe", () => ({ stripe: {} }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { featureEntitlement: { upsert: vi.fn() } },
+  prisma: {
+    featureEntitlement: {
+      upsert: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+  },
 }));
 
 import { prisma } from "@/lib/prisma";
 import { handleRecurringAddonSubscription } from "../route";
 
-const mockUpsert = (
+const { upsert: mockUpsert, updateMany: mockUpdateMany } = (
   prisma as unknown as {
-    featureEntitlement: { upsert: ReturnType<typeof vi.fn> };
+    featureEntitlement: Record<
+      "upsert" | "updateMany",
+      ReturnType<typeof vi.fn>
+    >;
   }
-).featureEntitlement.upsert;
+).featureEntitlement;
 
 function makeSubscription(
   status: Stripe.Subscription.Status,
@@ -66,6 +74,16 @@ describe("handleRecurringAddonSubscription", () => {
           { stripePriceId: null },
           { NOT: { stripePriceId: "complimentary:founding-trial" } },
         ],
+        // RA-8029: nor a row a different running subscription holds.
+        AND: [
+          {
+            OR: [
+              { active: false },
+              { stripeSubscriptionId: null },
+              { stripeSubscriptionId: "sub_floorplan_1" },
+            ],
+          },
+        ],
       },
       create: {
         workspaceId: "ws_1",
@@ -94,14 +112,16 @@ describe("handleRecurringAddonSubscription", () => {
       makeSubscription("canceled", FLOORPLAN_META),
     );
     expect(handled).toBe(true);
-    expect(mockUpsert.mock.calls[0][0].update.active).toBe(false);
+    expect(mockUpdateMany.mock.calls[0][0].data.active).toBe(false);
+    expect(mockUpsert).not.toHaveBeenCalled();
   });
 
   it("revokes the entitlement (active=false) when unpaid", async () => {
     await handleRecurringAddonSubscription(
       makeSubscription("unpaid", FLOORPLAN_META),
     );
-    expect(mockUpsert.mock.calls[0][0].update.active).toBe(false);
+    expect(mockUpdateMany.mock.calls[0][0].data.active).toBe(false);
+    expect(mockUpsert).not.toHaveBeenCalled();
   });
 
   it("returns false and does not upsert for a non-floor-plan subscription", async () => {

@@ -431,12 +431,13 @@ export async function POST(request: NextRequest) {
                 // answer as retryable: a retry would buy another seat. The webhook
                 // and the reconcile job heal the row.
                 try {
-                  await prisma.featureEntitlement.update({
+                  // RA-8029: only while the row still holds the subscription
+                  // that was raised; another one's seat count is not ours.
+                  await prisma.featureEntitlement.updateMany({
                     where: {
-                      workspaceId_sku: {
-                        workspaceId: workspace.id,
-                        sku: recurringAddon.sku,
-                      },
+                      workspaceId: workspace.id,
+                      sku: recurringAddon.sku,
+                      stripeSubscriptionId: seatSubscription.id,
                     },
                     data: { seats },
                   });
