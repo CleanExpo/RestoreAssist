@@ -58,6 +58,7 @@ import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/comm
 import { reconcilePilotBudget, reservePilotBudget, resolveUnresolvedPilotGeneration, withPilotWorkspaceProviderAuthority } from "@/lib/pilot-tester/budget-contract";
 import { deleteKeepingPilotCosts, holdCheckCost, recordLateCheckCost } from "@/lib/pilot-tester/check-cost";
 import { judgePilotAssessment, resolveUnresolvedPilotJudge } from "@/lib/pilot-tester/judge";
+import { isClash } from "@/lib/pilot-tester/turns";
 import { prisma } from "@/lib/prisma";
 
 const HAS_DB = !!process.env.DATABASE_URL;
@@ -182,6 +183,51 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
     expect(closed.failedAttemptCostUsd).toBe(0);
     expect(closed.totalActualCostUsd).toBeCloseTo(sent * (check === "judge" ? 0.01 : 0.015), 10);
   }, 30_000);
+
+  it.each(["commit", "raw query"])("recognises a clash reported by a %s", async (reportedBy) => {
+    const reservationId = await reserve(0.1);
+    const data = { failedAttemptCostUsd: { increment: 0 } };
+    const change = () => prisma.pilotBudgetReservation.update({ where: { id: reservationId }, data });
+    const isolationLevel = "Serializable" as const;
+    let error: unknown;
+    if (reportedBy === "raw query") {
+      error = await prisma.$transaction(async (tx) => {
+        await tx.pilotBudgetReservation.count();
+        await change();
+        await tx.$queryRaw`SELECT "id" FROM "PilotBudgetReservation" WHERE "id" = ${reservationId} FOR UPDATE`;
+      }, { isolationLevel }).catch((thrown: unknown) => thrown);
+    } else {
+      // Each reads what the other then writes, so only one can commit.
+      let arrived = 0;
+      let release = () => {};
+      const both = new Promise<void>((resolve) => { release = resolve; });
+      const results = await Promise.allSettled([1, 2].map((n) => prisma.$transaction(async (tx) => {
+        await tx.pilotNoChargeApproval.count({ where: { workspaceId } });
+        if (++arrived === 2) release();
+        await both;
+        await tx.pilotNoChargeApproval.create({ data: {
+          workspaceId, receiptKind: "JUDGE", receiptId: `${reservationId}-${n}`, evidenceReference: "clash", approvedById: ownerId,
+        } });
+        await new Promise((done) => setTimeout(done, 200));
+      }, { isolationLevel })));
+      error = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []))[0];
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(isClash(error)).toBe(true);
+    expect(isClash(new Error("Raw query failed. Code: `23505`. Key 40001"))).toBe(false);
+  });
+
+  it.each(["judge", "adjuster"])("uses a paid %s reply when the commit that kept its cost clashed", async (check) => {
+    const reservationId = await reserve(0.1);
+    const id = await assessment(reservationId);
+    afterRequest.mockRejectedValueOnce(Object.assign(new Error("TransactionWriteConflict"), {
+      name: "DriverAdapterError", cause: { kind: "TransactionWriteConflict", originalCode: "40001" },
+    }));
+    await (check === "judge" ? judge(id) : adjust(id));
+    expect((check === "judge" ? createMessage : dispatch).mock.calls).toHaveLength(1);
+    const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    expect(closed.totalActualCostUsd).toBeCloseTo(check === "judge" ? 0.01 : 0.015, 10);
+  });
 
   it("ends an adjuster check at nothing when its job cannot be read", async () => {
     const reservationId = await reserve(0.1);

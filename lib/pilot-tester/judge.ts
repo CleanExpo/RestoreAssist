@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
 import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
 import { isClash, pilotPrisma as prisma, retryClash } from "@/lib/pilot-tester/turns";
+import { billedUsage, retryUnbilledRefusals } from "@/lib/ai/call-cost";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
   approvePilotNoChargeInTransaction,
@@ -16,6 +17,7 @@ import {
 
 const JUDGE_MODEL = "claude-haiku-4-5-20251001";
 const JUDGE_RECEIPT_LEASE_MS = 15 * 60 * 1000;
+const JUDGE_REQUEST_TIMEOUT_MS = 90_000;
 const JUDGE_PROVIDER_FAMILY = "anthropic-premium";
 export const JUDGE_SYSTEM_PROMPT = `You are an experienced restoration-industry editor reviewing an automated assessment report. Grade it on four 0-10 integer dimensions and output ONLY JSON:
 {"professionalism":0,"specificity":0,"consistency":0,"actionability":0,"rationale":"60-200 Australian-English characters"}
@@ -114,18 +116,21 @@ export async function judgePilotAssessment(input: {
   let isSent = false;
   let reply: Anthropic.Message | undefined;
   try {
-    const client = new Anthropic({ apiKey });
+    // One receipt covers one charge: only a refusal that is never billed is repeated.
+    const client = new Anthropic({ apiKey, maxRetries: 0 });
     response = await retryClash(() => withPilotWorkspaceProviderAuthority(
       input.actorUserId,
       input.workspaceId,
       async (tx) => {
-        await requireOpenCheck(tx, "JUDGE", attempt.receiptId);
-        isSent = true;
-        reply = await client.messages.create({
-          model: JUDGE_MODEL,
-          max_tokens: Math.min(400, policy.maxOutputTokens ?? 400),
-          system: JUDGE_SYSTEM_PROMPT,
-          messages: [{ role: "user", content: `Grade this exact assessment JSON:\n${exactPayload}` }],
+        reply = await retryUnbilledRefusals(async () => {
+          await requireOpenCheck(tx, "JUDGE", attempt.receiptId);
+          isSent = true;
+          return client.messages.create({
+            model: JUDGE_MODEL,
+            max_tokens: Math.min(400, policy.maxOutputTokens ?? 400),
+            system: JUDGE_SYSTEM_PROMPT,
+            messages: [{ role: "user", content: `Grade this exact assessment JSON:\n${exactPayload}` }],
+          }, { signal: AbortSignal.timeout(JUDGE_REQUEST_TIMEOUT_MS) });
         });
         const repliedCostUsd = judgeCostUsd(reply);
         if (repliedCostUsd) await keepCheckCost(tx, "JUDGE", attempt.receiptId, repliedCostUsd);
@@ -645,9 +650,6 @@ function sha256Json(value: unknown) {
 }
 
 function judgeCostUsd(response: Awaited<ReturnType<Anthropic["messages"]["create"]>>): number | null {
-  if (typeof response !== "object" || !("usage" in response) || !response.usage) return null;
-  const inputTokens = response.usage.input_tokens;
-  const outputTokens = response.usage.output_tokens;
-  if (!Number.isInteger(inputTokens) || inputTokens <= 0 || !Number.isInteger(outputTokens) || outputTokens < 0) return null;
-  return (inputTokens / 1_000_000) * 1 + (outputTokens / 1_000_000) * 5;
+  const billed = typeof response === "object" && "usage" in response ? billedUsage(response.usage) : null;
+  return billed && (billed.inputTokens / 1_000_000) * 1 + (billed.outputTokens / 1_000_000) * 5;
 }

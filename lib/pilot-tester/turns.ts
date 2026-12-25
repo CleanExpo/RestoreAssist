@@ -34,9 +34,12 @@ export const pilotPrisma = new Proxy({} as typeof prisma, {
 /** Whether the database refused a transaction because another ran at the same
  * time. Nothing of it was saved, so it can be repeated. */
 export function isClash(error: unknown): boolean {
-  const { code, meta } = (error ?? {}) as { code?: unknown; meta?: unknown };
-  // A raw query reports the database's own code.
-  return code === "P2034" || (code === "P2010" && /\b(40001|40P01)\b/.test(JSON.stringify(meta) + String(error)));
+  type Thrown = { code?: unknown; cause?: { originalCode?: unknown }; meta?: { driverAdapterError?: Thrown } };
+  const { code, cause, meta } = (error ?? {}) as Thrown;
+  // Prisma has a code of its own for this, except when the commit is refused
+  // or the query was raw. Those carry the database's code.
+  const databaseCode = cause?.originalCode ?? meta?.driverAdapterError?.cause?.originalCode;
+  return code === "P2034" || databaseCode === "40001" || databaseCode === "40P01";
 }
 
 /** Run a transaction again when it clashed, unless `mayRepeat` says otherwise. */
