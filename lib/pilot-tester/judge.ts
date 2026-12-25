@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
 import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck } from "@/lib/pilot-tester/check-cost";
 import { isClash, pilotPrisma as prisma, retryClash, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/turns";
-import { billedUsage, retryUnbilledRefusals } from "@/lib/ai/call-cost";
+import { billedUsage, refusedWithoutBilling, retryUnbilledRefusals } from "@/lib/ai/call-cost";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
   approvePilotNoChargeInTransaction,
@@ -130,7 +130,11 @@ export async function judgePilotAssessment(input: {
             max_tokens: Math.min(400, policy.maxOutputTokens ?? 400),
             system: JUDGE_SYSTEM_PROMPT,
             messages: [{ role: "user", content: `Grade this exact assessment JSON:\n${exactPayload}` }],
-          }, { signal: AbortSignal.timeout(JUDGE_REQUEST_TIMEOUT_MS) });
+          }, { signal: AbortSignal.timeout(JUDGE_REQUEST_TIMEOUT_MS) }).catch((error: unknown) => {
+            // Refused before any billable work, so nothing is owed for it.
+            if (refusedWithoutBilling(error)) isSent = false;
+            throw error;
+          });
         });
         const repliedCostUsd = judgeCostUsd(reply);
         if (repliedCostUsd) await keepCheckCost(tx, "JUDGE", attempt.receiptId, repliedCostUsd);
@@ -148,6 +152,7 @@ export async function judgePilotAssessment(input: {
     }
     if (!isSent) {
       await endUnsentCheck("JUDGE", attempt.receiptId);
+      if (refusedWithoutBilling(error)) throw new PilotJudgeError(502, "Pilot judge provider request failed");
       throw new PilotJudgeError(409, "Pilot judge check is no longer open");
     }
     // The provider may have answered before the lock's transaction failed.

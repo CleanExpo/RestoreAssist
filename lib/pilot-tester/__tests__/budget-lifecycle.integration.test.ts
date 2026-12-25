@@ -229,6 +229,15 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
     expect(closed.totalActualCostUsd).toBeCloseTo(check === "judge" ? 0.01 : 0.015, 10);
   });
 
+  it("ends a judge check at nothing when every request was refused unbilled", async () => {
+    const reservationId = await reserve(0.1);
+    const headers = { get: (name: string) => (name === "retry-after-ms" ? "1" : null) };
+    createMessage.mockReset().mockRejectedValue(Object.assign(new Error("overloaded"), { status: 529, headers }));
+    await expect(judge(await assessment(reservationId))).rejects.toThrow(/provider request failed/);
+    expect(createMessage).toHaveBeenCalledTimes(3);
+    await expect(reconcilePilotBudget(reservationId, workspaceId, ownerId)).resolves.toMatchObject({ totalActualCostUsd: 0 });
+  });
+
   it("ends an adjuster check at nothing when its job cannot be read", async () => {
     const reservationId = await reserve(0.1);
     const id = await assessment(reservationId);
@@ -558,6 +567,24 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       expect(closed.generationCostUsd).toBeCloseTo(0.03, 10);
       expect(closed.totalActualCostUsd).toBeCloseTo(0.03, 10);
       expect(closed.reconciledSpentUsd).toBeCloseTo(0.03, 10);
+    });
+
+    it.each(["JUDGE", "ADJUSTER"] as const)("adds the rest of a %s charge that was settled before it", async (kind) => {
+      const reservationId = await reserve(0.1);
+      const { id: receiptId } = await unfinished(kind, jobId, await assess(reservationId), reservationId);
+      await resolve(kind, receiptId, 0.005);
+      expect((await ways[0][1]()).status).toBe(200);
+      const committed = async () => pilotCommittedUsd(await prisma.pilotBudgetReservation.findUniqueOrThrow({
+        where: { id: reservationId }, include: PILOT_COMMITTED_ROWS,
+      }));
+      await expect(committed()).resolves.toBeCloseTo(0.005, 10);
+      // The same answer again is still accepted.
+      await expect(resolve(kind, receiptId, 0.005)).resolves.toMatchObject({ status: "FAILED" });
+
+      await recordLateCheckCost({ kind, receiptId, reservationId, costUsd: 0.015, errorMessage: "late" });
+      await expect(committed()).resolves.toBeCloseTo(0.015, 10);
+      const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+      expect(closed.totalActualCostUsd).toBeCloseTo(0.015, 10);
     });
 
     it.each(["judge", "adjuster"])("sends no %s request once the job is gone", async (check) => {

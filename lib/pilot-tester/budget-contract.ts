@@ -510,13 +510,14 @@ export async function linkPilotGeneration(
 
 /** Give a claim back when nothing was sent to a provider, so that nothing was
  * charged. The receipt goes, because it would otherwise refuse the same
- * assessment for the rest of the reservation. One with an assessment stays: the
- * save went through although it was reported as failed. */
+ * assessment for the rest of the reservation, also when its lease ended first.
+ * One with an assessment stays: the save went through although it was reported
+ * as failed. */
 export async function releasePilotGeneration(input: { receiptId: string; workspaceId: string }) {
   await retryClash(() => prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await tx.pilotGenerationReceipt.deleteMany({
-      where: { id: input.receiptId, workspaceId: input.workspaceId, status: "PENDING", assessmentGenerationId: null },
+      where: { id: input.receiptId, workspaceId: input.workspaceId, status: { in: ["PENDING", "UNRESOLVED"] }, assessmentGenerationId: null },
     });
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK }));
 }

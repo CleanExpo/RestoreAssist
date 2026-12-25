@@ -344,6 +344,15 @@ describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => 
       })).resolves.toMatchObject({ ok: true });
       expect(sendRequest).toHaveBeenCalledTimes(1);
       await expect(prisma.assessmentGeneration.findMany({ where: { inspectionId } })).resolves.toMatchObject([{ costEstimateUsd: 0.01 }]);
+      await expect(receipt(claimed.receiptId)).resolves.toMatchObject({ response: { provenCostUsd: 0.01 } });
+    });
+
+    it("gives back a claim that sent nothing, also once its lease has ended", async () => {
+      const claimed = await claim();
+      await prisma.pilotGenerationReceipt.update({ where: { id: claimed.receiptId }, data: { leaseExpiresAt: new Date(0) } });
+      await expect(close(claimed.reservationId)).rejects.toMatchObject({ code: "PILOT_PROVIDER_OUTCOME_UNRESOLVED" });
+      await releasePilotGeneration({ receiptId: claimed.receiptId, workspaceId });
+      await expect(close(claimed.reservationId)).resolves.toMatchObject({ totalActualCostUsd: 0 });
     });
 
     it("says how long its requests may take", async () => {

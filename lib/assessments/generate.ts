@@ -150,18 +150,22 @@ export async function generateAssessment(
     });
   let proseResult: Awaited<ReturnType<typeof request>> | null = null;
   if (key && pilot) {
+    const keepCost = async (tx: Prisma.TransactionClient, sent: NonNullable<typeof proseResult>) => {
+      if (sent.costUsd === null) return;
+      const uncertainUsd = sent.uncertainUsd ?? 0;
+      await pilot.costKnown(tx, (generated.data.meta.costEstimateUsd ?? 0) + sent.costUsd - uncertainUsd, uncertainUsd);
+    };
     try {
       await retryClash(() => pilot.withAuthority(async (tx) => {
         const sent = await request(tx);
         proseResult = sent;
-        if (sent.costUsd !== null) {
-          const uncertainUsd = sent.uncertainUsd ?? 0;
-          await pilot.costKnown(tx, (proseCostUsd ?? 0) + sent.costUsd - uncertainUsd, uncertainUsd);
-        }
+        await keepCost(tx, sent);
       }), () => !requestStarted);
     } catch (err) {
-      // A clash undoes only what the lock's transaction saved, not the paid reply.
-      if (!proseResult || !isClash(err)) throw err;
+      const sent = proseResult;
+      if (!sent || !isClash(err)) throw err;
+      // Only the saved cost was undone. Keep it again and use the paid reply.
+      await retryClash(() => pilot.withAuthority((tx) => keepCost(tx, sent)));
     }
   } else if (key) {
     proseResult = await request();
