@@ -89,6 +89,7 @@ app/status/
 app/subscribe/
 app/support/
 app/terms/
+app/trial-feedback/
 app/trial/
 app/.well-known/
 
