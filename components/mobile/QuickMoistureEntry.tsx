@@ -88,7 +88,7 @@ export function QuickMoistureEntry({
   const [isBaseline, setIsBaseline] = useState(false);
   const [isMonitoringPoint, setIsMonitoringPoint] = useState(false);
 
-  const { captureOwner, someoneElses } = useCaptureOwner(value !== "");
+  const { captureOwner, someoneElses, onEdit, release } = useCaptureOwner(value !== "");
 
   const numericValue = parseFloat(value);
   const isValid =
@@ -151,6 +151,7 @@ export function QuickMoistureEntry({
 
     const flashSuccess = (queued = false) => {
       setSaved(true);
+      release();
       setValue("");
       setLastSaved({ location, value: numericValue, queued });
       onSaved?.({ location, moistureLevel: numericValue, material });
@@ -283,7 +284,7 @@ export function QuickMoistureEntry({
         )}
       </div>
 
-      <DraftAuthorLock locked={someoneElses} className="flex flex-col gap-4">
+      <DraftAuthorLock locked={someoneElses} onEdit={onEdit} className="flex flex-col gap-4">
       {/* Material selector */}
       <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
         {MATERIALS.map((m) => (

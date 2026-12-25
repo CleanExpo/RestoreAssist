@@ -74,6 +74,15 @@ function choose(file: File) {
 const jpeg = () => new File([new Uint8Array([0xff, 0xd8, 0xff])], "room.jpg", { type: "image/jpeg" });
 const notice = () => screen.queryByTestId("draft-author-notice");
 
+async function openQuick() {
+  const { QuickMoistureEntry } = await import("@/components/mobile/QuickMoistureEntry");
+  render(<QuickMoistureEntry inspectionId="done" />);
+}
+async function openEmptyMoistureForm() {
+  const { MoistureReadingEntryForm } = await import("../MoistureReadingEntryForm");
+  render(<MoistureReadingEntryForm inspectionId="done" onSuccess={vi.fn()} />);
+}
+
 async function openMoistureForm() {
   const { MoistureReadingEntryForm } = await import("../MoistureReadingEntryForm");
   render(<MoistureReadingEntryForm inspectionId="done" onSuccess={vi.fn()} />);
@@ -184,6 +193,64 @@ const screens: Array<[string, () => Promise<() => HTMLElement>]> = [
   }],
 ];
 
+const discards: Array<[string, () => Promise<void>, string | RegExp]> = [
+  ["camera-button", async () => void (await screens[6][1]()), "Cancel"],
+  ["metadata-form", async () => void (await screens[2][1]()), "Cancel"],
+  ["report-reader", async () => void (await screens[4][1]()), "Cancel, save nothing"],
+  ["meter-photo reading", async () => void (await screens[5][1]()), "Retake"],
+  ["meter-photo moisture", async () => { await openMeter("moisture"); await screen.findByAltText(/preview/i); }, "Clear photo"],
+  ["meter-photo environmental", async () => { await openMeter("environmental"); await screen.findByAltText(/preview/i); }, "Clear photo"],
+  ["moisture-form", async () => {
+    const { MoistureReadingEntryForm } = await import("../MoistureReadingEntryForm");
+    render(<MoistureReadingEntryForm inspectionId="done" onSuccess={vi.fn()} onCancel={vi.fn()} />);
+    type(screen.getByLabelText(/^Location/i), "Lounge");
+  }, "Cancel"],
+  ["contents-photo", async () => {
+    const { ContentsItemPhoto } = await import("../ContentsItemPhoto");
+    render(<ContentsItemPhoto inspectionId="done" stage="before" itemDescription="Sofa" url={null} onChange={() => true} />);
+    choose(jpeg());
+    await screen.findByRole("button", { name: /^Retry/ });
+  }, /^Add /],
+];
+
+describe("RA-7968 only its author can throw a draft away", () => {
+  it.each(discards)("[%s] the discard control waits for the author", async (_name, open, control) => {
+    const app = await boot((url, init) =>
+      url.endsWith("/photos") ? json({ error: "down" }, 503) : server(url, init));
+    await open();
+    await waitFor(() => expect(button(control)).toBeEnabled());
+    await act(() => app.signInAs(ownerB));
+    expect(button(control)).toBeDisabled();
+    expect(notice()).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await act(() => app.signInAs(ownerA));
+    expect(button(control)).toBeEnabled();
+  });
+
+  it("[assessment-panel] another claim type cannot be chosen over it", async () => {
+    const app = await boot(server);
+    const { default: Panel } = await import("../NIRClaimAssessmentPanel");
+    render(<Panel inspectionId="done" />);
+    fireEvent.click(button(/Mould/i));
+    await waitFor(() => expect(screen.getByLabelText("Laboratory")).toBeEnabled());
+    type(screen.getByLabelText("Laboratory"), "Lab from A");
+    await act(() => app.signInAs(ownerB));
+    expect(button(/^Fire/i)).toBeDisabled();
+    await act(() => app.signInAs(ownerA));
+    expect(screen.getByLabelText("Laboratory")).toHaveValue("Lab from A");
+  });
+
+  it("[assessment-panel] sample data does not go into it, and has an author of its own", async () => {
+    const app = await boot(server);
+    const ref = await openPanel();
+    act(() => ref.current!.applyQuickFillSeed({ assessment: { labName: "Seed by A" } }));
+    await act(() => app.signInAs(ownerB));
+    expect(screen.getByLabelText("Laboratory")).toBeDisabled();
+    act(() => ref.current!.applyQuickFillSeed({ assessment: { labName: "Seed by B" } }));
+    expect(screen.getByLabelText("Laboratory")).toHaveValue("Seed by A");
+  });
+});
+
 describe("RA-7968 the next person cannot add to a draft that is not theirs", () => {
   it.each(screens)("[%s] is locked while they are signed in, and opens for its author", async (_name, open) => {
     const app = await boot(server);
@@ -196,6 +263,32 @@ describe("RA-7968 the next person cannot add to a draft that is not theirs", () 
     await act(() => app.signInAs(ownerA));
     expect(control()).toBeEnabled();
     expect(notice()).not.toBeInTheDocument();
+  });
+
+  const FIRST_TOUCHES: Array<[string, () => Promise<unknown>, () => HTMLElement, (el: HTMLElement) => void]> = [
+    ...(["Material", "Meter Type", "Depth"] as const).map((label): (typeof FIRST_TOUCHES)[number] => [
+      `[moisture-form] ${label}`,
+      openEmptyMoistureForm,
+      () => screen.getByLabelText(new RegExp(`^${label}`, "i")),
+      (el) => type(el, (el as HTMLSelectElement).options[1].value),
+    ]),
+    ["[moisture-form] a tick box", openEmptyMoistureForm, () => screen.getAllByRole("checkbox")[0], (el) => fireEvent.click(el)],
+    ["[quick-moisture] a location", openQuick, () => button("Floor - lounge"), (el) => fireEvent.click(el)],
+    ["[quick-moisture] a material", openQuick, () => button(/timber/i), (el) => fireEvent.click(el)],
+  ];
+  it.each(FIRST_TOUCHES)("%s as the only choice made so far still belongs to its author", async (_name, open, control, touch) => {
+    const app = await boot(server);
+    await open();
+    touch(control());
+    await act(() => app.signInAs(ownerB));
+    expect(control()).toBeDisabled();
+  });
+
+  it("[quick-moisture] an untouched form is anyone's", async () => {
+    const app = await boot(server);
+    await openQuick();
+    await act(() => app.signInAs(ownerB));
+    expect(button("Floor - lounge")).toBeEnabled();
   });
 
   it("[moisture-form] Save keeps only the first person's words, then the form is the next person's", async () => {

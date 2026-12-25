@@ -239,10 +239,27 @@ describe("RA-7968 a late answer never writes over what happened since", () => {
     });
     const running = app.readings.drainQueue();
     await vi.waitFor(() => expect(app.posts("/sketches")).toHaveLength(1));
-    await app.readings.discardSupersededSketchSaves("job", 0, "editor-1");
+    await app.readings.discardSupersededSketchSaves("job", 0, "editor-1", Date.now());
     post.answer(lost());
     await running;
     expect(await allReadings(app)).toEqual([]);
+  });
+
+  it.each([
+    ["older than", -1, 0],
+    ["the same as", 0, 0],
+    ["newer than", 1, 1],
+  ])("[reading-queue] a kept sketch %s the save that was accepted: %i ms, %i left", async (_name, offset, left) => {
+    const app = await boot(finishedJob);
+    const saved = 1_000_000;
+    await app.readings.enqueueSketchSave(
+      "job",
+      { floorNumber: 0, floorLabel: "Ground Floor", editorSessionId: "editor-1", clientUpdatedAt: saved + offset },
+      { jobFinished: true },
+    );
+    expect(await allReadings(app)).toHaveLength(1);
+    await app.readings.discardSupersededSketchSaves("job", 0, "editor-1", saved);
+    expect(await allReadings(app)).toHaveLength(left);
   });
 
   it("[reading-queue] Remove and Retry pressed together never lose a reading that Retry took", async () => {

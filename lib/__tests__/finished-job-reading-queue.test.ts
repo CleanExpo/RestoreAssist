@@ -475,7 +475,7 @@ describe("RA-7968 reading queue on a finished job", () => {
     await save(START);
     await app.readings.drainQueue();
     expect(await app.readings.getFailedEntries("open")).toHaveLength(1);
-    await app.readings.discardSupersededSketchSaves("open", 0, "editor-1");
+    await app.readings.discardSupersededSketchSaves("open", 0, "editor-1", Date.now());
     expect(await app.readings.getFailedEntries("open")).toHaveLength(1);
   });
 });

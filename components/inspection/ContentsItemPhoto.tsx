@@ -18,6 +18,8 @@ import {
   uploadInspectionPhoto,
 } from "@/lib/inspection-photo-upload";
 import { beginCapture, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
 import { saveFileCopy } from "@/lib/save-file-copy";
 
 export type ContentsPhotoStage = "before" | "after";
@@ -55,6 +57,8 @@ export function ContentsItemPhoto({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState<{ file: File; key: string; capturedBy: CaptureOwner } | null>(null);
+  /** Choosing a photo replaces the kept one, so only its author may. */
+  const someoneElses = useDraftIsSomeoneElses(() => retry?.capturedBy ?? null);
   const label = STAGE_LABEL[stage];
 
   async function upload(file: File, key: string, capturedBy: CaptureOwner) {
@@ -91,7 +95,7 @@ export function ContentsItemPhoto({
 
   function choose(files: FileList | null) {
     const file = files?.[0];
-    if (!file) return;
+    if (!file || someoneElses) return;
     void upload(file, `contents-photo-${crypto.randomUUID()}`, beginCapture());
   }
 
@@ -128,7 +132,7 @@ export function ContentsItemPhoto({
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          disabled={disabled || busy}
+          disabled={disabled || busy || someoneElses}
           className="rounded-lg border border-dashed border-neutral-300 dark:border-slate-600 px-3 py-1.5 text-xs font-medium text-neutral-700 dark:text-slate-200 disabled:opacity-50"
         >
           {busy ? "Uploading…" : `Add ${label.toLowerCase()}`}
@@ -149,6 +153,7 @@ export function ContentsItemPhoto({
       {error && (
         <div role="alert" className="text-xs text-destructive space-y-1">
           <p>{error}</p>
+          {someoneElses && <DraftAuthorNotice />}
           {retry && (
             <div className="flex gap-2">
               <button

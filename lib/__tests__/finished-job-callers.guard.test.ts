@@ -326,13 +326,43 @@ const lockProblems = (files: Map<string, string>, allowed = NO_DRAFT_FIELDS) => 
     ...[...files]
       .filter(([file, source]) => isScreen(file) && holds(source) && !locks(source) && !allowed[file])
       .map(([file]) => `no lock: ${file}`),
+    ...[...files]
+      .filter(([file, source]) => isScreen(file) && /\buseCaptureOwner\(/.test(source) && !/\bonEdit=\{/.test(source))
+      .map(([file]) => `lock does not see edits: ${file}`),
     ...Object.keys(allowed)
       .filter((file) => !holds(files.get(file) ?? ""))
       .map((file) => `no longer holds a capture: ${file}`),
   ];
 };
 
+/** Buttons that throw a held draft away, outside the lock, with nothing to stop the next person. */
+const discardProblems = (files: Map<string, string>) =>
+  [...files]
+    .filter(([file, source]) => isScreen(file) && /\b(?:CaptureOwner|useCaptureOwner|someoneElses)\b/.test(source))
+    .flatMap(([file, source]) => {
+      const open = source.replace(/<DraftAuthorLock\b[\s\S]*?<\/DraftAuthorLock>/g, "");
+      const buttons = [...open.matchAll(/<(button|Button)\b[\s\S]*?<\/\1>/g)].map(([element]) => element);
+      return buttons
+        .filter((element) =>
+          /onClick=\{(?:\(\) => (?:void )?)?(?:onCancel|closeUnsaved|discard\w*)\b/.test(element) ||
+          (/onClick=\{reset\}/.test(element) && /\b(?:Cancel|Clear)\b/.test(element)))
+        .filter((element) => !/disabled=\{[^}]*omeoneElses/.test(element))
+        .map((element) => `anyone can discard: ${file}: ${element.replace(/\s+/g, " ").slice(0, 80)}`);
+    });
+
 describe("RA-7968 one draft, one author", () => {
+  it("no screen lets the next person throw a held draft away", () => {
+    expect(discardProblems(sources())).toEqual([]);
+  });
+
+  it("catches a new discard button, and accepts one that waits for the author", () => {
+    const form = "components/New.tsx";
+    const page = (more: string) => new Map([[form, `useCaptureOwner(x); <Button onClick={discardDraft}${more}>Discard</Button>`]]);
+    expect(discardProblems(page(""))).toHaveLength(1);
+    expect(discardProblems(page(" disabled={busy}"))).toHaveLength(1);
+    expect(discardProblems(page(" disabled={busy || someoneElses}"))).toEqual([]);
+  });
+
   it("every screen that holds a person's draft locks it for anyone else", () => {
     expect(lockProblems(sources())).toEqual([]);
   });
@@ -340,8 +370,10 @@ describe("RA-7968 one draft, one author", () => {
   it("catches a new screen with no lock, and a reason that is out of date", () => {
     const form = "components/New.tsx";
     const holds = "const { captureOwner } = useCaptureOwner(dirty);";
-    expect(lockProblems(new Map([[form, holds]]), {})).toEqual([`no lock: ${form}`]);
-    expect(lockProblems(new Map([[form, `${holds} <DraftAuthorLock locked={x}>`]]), {})).toEqual([]);
+    const unseen = `lock does not see edits: ${form}`;
+    expect(lockProblems(new Map([[form, holds]]), {})).toEqual([`no lock: ${form}`, unseen]);
+    expect(lockProblems(new Map([[form, `${holds} <DraftAuthorLock locked={x}>`]]), {})).toEqual([unseen]);
+    expect(lockProblems(new Map([[form, `${holds} <DraftAuthorLock locked={x} onEdit={y}>`]]), {})).toEqual([]);
     expect(lockProblems(new Map(), { [form]: "gone" })).toEqual([`no longer holds a capture: ${form}`]);
   });
 });

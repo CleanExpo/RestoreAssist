@@ -179,6 +179,14 @@ describe("RA-7968 guided capture when the account changes", () => {
     );
     expect(unused).not.toHaveBeenCalled();
     await screen.findByRole("button", { name: "Retry pending photo" });
+    // Only its author may throw it away; anyone may still save a copy.
+    expect(screen.getByRole("button", { name: "Clear pending selection" })).toBeDisabled();
+    expect(screen.getByTestId("draft-author-notice")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save original copy" })).toBeEnabled();
+    if (next.userId !== ownerA.userId) endOfflineSession();
+    signedIn = ownerA;
+    setOfflineSession(ownerA.userId);
+    await act(async () => void (await refreshOfflineOwner()));
     expect(await clearPhoto()).toBe("Clear photo with uncertain upload?");
   });
 });

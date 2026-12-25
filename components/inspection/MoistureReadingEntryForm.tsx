@@ -85,9 +85,7 @@ export function MoistureReadingEntryForm({
   const [isMonitoringPoint, setIsMonitoringPoint] = useState(false);
   const ble = useBluetoothMeter("testo-605");
 
-  const { captureOwner, someoneElses } = useCaptureOwner(
-    location !== "" || roomChoice !== "" || moistureLevel !== "" || notes !== "",
-  );
+  const { captureOwner, someoneElses, onEdit, release } = useCaptureOwner(moistureLevel !== "");
 
   const std = getDryStandard(material);
   const level = parseFloat(moistureLevel);
@@ -141,6 +139,7 @@ export function MoistureReadingEntryForm({
 
     const finishSuccess = (reading: MoistureReadingSuccess) => {
       onSuccess(reading);
+      release();
       setLocation("");
       setRoomChoice("");
       setMoistureLevel("");
@@ -262,14 +261,15 @@ export function MoistureReadingEntryForm({
           <button
             type="button"
             onClick={onCancel}
-            className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded text-slate-600 dark:text-slate-400"
+            disabled={someoneElses}
+            className="p-1 disabled:opacity-50 hover:bg-slate-100 dark:hover:bg-slate-700 rounded text-slate-600 dark:text-slate-400"
           >
             <X size={16} />
           </button>
         )}
       </div>
 
-      <DraftAuthorLock locked={someoneElses} className="space-y-4">
+      <DraftAuthorLock locked={someoneElses} onEdit={onEdit} className="space-y-4">
       {/* Location */}
       <div>
         <label
@@ -598,7 +598,8 @@ export function MoistureReadingEntryForm({
           <button
             type="button"
             onClick={onCancel}
-            className="flex-1 px-4 py-2 text-sm border border-slate-300 dark:border-slate-600 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+            disabled={someoneElses}
+            className="flex-1 disabled:opacity-50 px-4 py-2 text-sm border border-slate-300 dark:border-slate-600 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
           >
             Cancel
           </button>

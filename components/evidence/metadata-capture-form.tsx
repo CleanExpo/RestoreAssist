@@ -203,7 +203,7 @@ export function MetadataCaptureForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<FormStatus>("editing");
   const [formMessage, setFormMessage] = useState<string | null>(null);
-  const { captureOwner, someoneElses } = useCaptureOwner(
+  const { captureOwner, someoneElses, onEdit, release } = useCaptureOwner(
     Object.values(values).some((value) => value !== ""),
   );
 
@@ -249,6 +249,7 @@ export function MetadataCaptureForm({
   const sendStartedRef = useRef(false);
 
   const reset = useCallback(() => {
+    release();
     setValues({});
     setErrors({});
     setFormMessage(null);
@@ -258,7 +259,7 @@ export function MetadataCaptureForm({
     signedCacheRef.current = new Map();
     signingFailureReportedRef.current = false;
     sendStartedRef.current = false;
-  }, []);
+  }, [release]);
 
   /**
    * Values belong to ONE evidence class.
@@ -450,12 +451,13 @@ export function MetadataCaptureForm({
    * `reset`, which clears the record of whether anything was sent.
    */
   const closeUnsaved = useCallback(() => {
+    if (someoneElses) return;
     const reason: MetadataCaptureCloseReason = sendStartedRef.current
       ? "attempt-not-confirmed-saved"
       : "no-attempt";
     reset();
     onClose(reason);
-  }, [reset, onClose]);
+  }, [reset, onClose, someoneElses]);
 
   const locked =
     status === "sending" ||
@@ -485,7 +487,7 @@ export function MetadataCaptureForm({
           </DialogDescription>
         </DialogHeader>
 
-        <DraftAuthorLock locked={someoneElses} className="space-y-4 py-2">
+        <DraftAuthorLock locked={someoneElses} onEdit={onEdit} className="space-y-4 py-2">
           {fields.map((field) => {
             const id = `metadata-${field.key}`;
             const error = errors[field.key];
@@ -590,7 +592,7 @@ export function MetadataCaptureForm({
           {status === "may-have-saved" ? (
             // One action only. No Discard (there is nothing in flight to
             // discard) and no Retry (retrying is the hazard).
-            <Button type="button" onClick={closeUnsaved}>
+            <Button type="button" onClick={closeUnsaved} disabled={someoneElses}>
               Close and check
             </Button>
           ) : (
@@ -599,7 +601,7 @@ export function MetadataCaptureForm({
             type="button"
             variant="outline"
             onClick={closeUnsaved}
-            disabled={status === "sending"}
+            disabled={status === "sending" || someoneElses}
           >
             {/* Not "Discard": after a lost response the reading may
                 already be recorded, and closing drops the draft that makes a

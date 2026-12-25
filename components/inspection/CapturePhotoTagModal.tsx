@@ -71,7 +71,7 @@ export function CapturePhotoTagModal({
   };
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onCancel()}>
+    <Dialog open onOpenChange={(o) => !o && !someoneElses && onCancel()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Capture evidence</DialogTitle>
@@ -112,7 +112,7 @@ export function CapturePhotoTagModal({
         </DraftAuthorLock>
         {lockedCaption !== null && <p role="status" className="text-xs text-amber-700">This photo and caption are fixed while its earlier upload is unverified. Retry the same request, or cancel after saving an original copy and checking the job photo list.</p>}
         <div className="flex gap-2">
-          <Button variant="outline" onClick={onCancel} disabled={uploading} className="flex-1">
+          <Button variant="outline" onClick={onCancel} disabled={uploading || someoneElses} className="flex-1">
             Cancel
           </Button>
           <Button

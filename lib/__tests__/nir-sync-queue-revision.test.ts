@@ -220,7 +220,7 @@ describe("RA-8056 a live save supersedes the session's own queued saves", () => 
       payload({ editorSessionId: "tab-a", floorNumber: 1 }),
     );
 
-    await queue.discardSupersededSketchSaves("i1", 0, "tab-a");
+    await queue.discardSupersededSketchSaves("i1", 0, "tab-a", Date.now());
 
     const left = (await pending(queue))
       .map((e) => e.payload as SketchSavePayload)
@@ -240,7 +240,7 @@ describe("RA-8056 a live save supersedes the session's own queued saves", () => 
       payload({ editorSessionId: "tab-a", refusedAsConflict: true }),
     );
 
-    await queue.discardSupersededSketchSaves("i1", 0, "tab-a");
+    await queue.discardSupersededSketchSaves("i1", 0, "tab-a", Date.now());
 
     const left = await pending(queue);
     expect(left).toHaveLength(1);
@@ -271,7 +271,7 @@ describe("RA-8056 a live save supersedes the session's own queued saves", () => 
     let queueRef: typeof import("@/lib/nir-sync-queue") | undefined;
     const { queue } = await bootQueue(async () => {
       // The editor's live save lands while this replay is in flight.
-      await queueRef?.discardSupersededSketchSaves("i1", 0, "tab-a");
+      await queueRef?.discardSupersededSketchSaves("i1", 0, "tab-a", Date.now());
       return new Response(JSON.stringify({ conflict: "revision" }), {
         status: 409,
       });

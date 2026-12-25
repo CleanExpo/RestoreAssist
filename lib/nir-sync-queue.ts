@@ -568,11 +568,14 @@ export async function retryFailedEntry(id: string): Promise<boolean> {
  * refused and sit in Sync failed with nothing left to retry. Other sessions'
  * entries, other floors and failed entries are left alone, except this
  * session's copy kept while the job was finished (RA-7968): this save holds it.
+ * `savedUpdatedAt` is that save's own time: a copy made after it is newer work
+ * and stays.
  */
 export async function discardSupersededSketchSaves(
   inspectionId: string,
   floorNumber: number,
   editorSessionId: string,
+  savedUpdatedAt: number,
 ): Promise<void> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
@@ -591,7 +594,8 @@ export async function discardSupersededSketchSaves(
         (entry.status === "pending" || isParkedByFinishedJob(entry)) &&
         payload?.floorNumber === floorNumber &&
         payload?.editorSessionId === editorSessionId &&
-        payload?.refusedAsConflict !== true
+        payload?.refusedAsConflict !== true &&
+        !(payload.clientUpdatedAt > savedUpdatedAt)
       ) {
         cursor.delete();
         removed++;

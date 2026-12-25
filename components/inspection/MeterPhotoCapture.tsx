@@ -38,7 +38,7 @@ import { fireHaptic } from "@/lib/capacitor";
 import type { MeterReadingResult } from "@/lib/vision/meter-prompts";
 import { queueWrite } from "@/lib/nir-sync-queue";
 import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
-import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
+import { DraftAuthorLock, DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
 import { beginCapture, CaptureAccountChangedError, isSameSignIn, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { PhotoUploadError, prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload, retryQueuedEvidence } from "@/lib/evidence-upload-queue";
@@ -599,7 +599,8 @@ function MoistureConfirm({
       <div className="flex gap-2 pt-1">
         <button
           onClick={onCancel}
-          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 transition-colors"
+          disabled={someoneElses}
+          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
         >
           <RotateCcw size={14} className="inline mr-1.5" />
           Retake
@@ -934,7 +935,8 @@ function EnvironmentalConfirm({
       <div className="flex gap-2 pt-1">
         <button
           onClick={onCancel}
-          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 transition-colors"
+          disabled={someoneElses}
+          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
         >
           <RotateCcw size={14} className="inline mr-1.5" />
           Retake
@@ -960,10 +962,12 @@ function EnvironmentalConfirm({
 
 function MeasurementConfirm({
   extraction,
+  someoneElses,
   onSaved,
   onCancel,
 }: {
   extraction: Extract<OcrExtraction, { type: "measurement" }>;
+  someoneElses: boolean;
   onSaved: () => void;
   onCancel: () => void;
 }) {
@@ -1000,6 +1004,7 @@ function MeasurementConfirm({
         </code>
       </p>
 
+      <DraftAuthorLock locked={someoneElses} className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
         <Field
           label="Value"
@@ -1025,6 +1030,7 @@ function MeasurementConfirm({
           </select>
         </div>
       </div>
+      </DraftAuthorLock>
 
       {extraction.secondaryValue !== null &&
         extraction.secondaryValue !== undefined && (
@@ -1042,7 +1048,8 @@ function MeasurementConfirm({
       <div className="flex gap-2 pt-1">
         <button
           onClick={onCancel}
-          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 transition-colors"
+          disabled={someoneElses}
+          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
         >
           <RotateCcw size={14} className="inline mr-1.5" />
           Retake
@@ -1073,6 +1080,7 @@ export function MeterPhotoCapture({
   const preparedVisionFileRef = useRef<File | null>(null);
   /** Who took the photo and its reading, fixed when it was chosen (RA-7968). */
   const [capturedBy, setCapturedBy] = useState<CaptureOwner | null>(null);
+  const someoneElses = useDraftIsSomeoneElses(() => capturedBy);
   const [analysing, setAnalysing] = useState(false);
   const [extraction, setExtraction] = useState<OcrExtraction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1228,6 +1236,7 @@ export function MeterPhotoCapture({
   };
 
   const reset = () => {
+    setCapturedBy(null);
     setPreview(null);
     setFile(null);
     preparedVisionFileRef.current = null;
@@ -1267,7 +1276,8 @@ export function MeterPhotoCapture({
         {preview && !extraction && (
           <button
             onClick={reset}
-            className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-slate-800 transition-colors flex-shrink-0"
+            disabled={someoneElses}
+            className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors flex-shrink-0"
             aria-label="Clear photo"
           >
             <X size={15} className="text-neutral-600 dark:text-neutral-400" />
@@ -1324,6 +1334,7 @@ export function MeterPhotoCapture({
       {/* ── State: Photo captured, not yet analysed ── */}
       {preview && !extraction && (
         <div className="space-y-3">
+          {someoneElses && <DraftAuthorNotice />}
           {/* Preview */}
           <img
             src={preview}
@@ -1418,6 +1429,7 @@ export function MeterPhotoCapture({
           {extraction.type === "measurement" && (
             <MeasurementConfirm
               extraction={extraction}
+              someoneElses={someoneElses}
               onSaved={handleSaved}
               onCancel={reset}
             />

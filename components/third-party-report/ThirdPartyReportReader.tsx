@@ -240,6 +240,7 @@ export default function ThirdPartyReportReader({
   }
 
   function reset() {
+    capturedBy.current = null;
     setProposal(null);
     setSummary(null);
     setError(null);
@@ -393,7 +394,7 @@ export default function ThirdPartyReportReader({
             >
               {phase === "saving" ? "Saving" : `Save ${accepted.length} accepted fact(s)`}
             </Button>
-            <Button type="button" variant="outline" onClick={reset} disabled={phase === "saving"}>
+            <Button type="button" variant="outline" onClick={reset} disabled={phase === "saving" || someoneElses}>
               Cancel, save nothing
             </Button>
           </div>

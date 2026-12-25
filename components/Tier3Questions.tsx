@@ -83,7 +83,7 @@ export default function Tier3Questions({
   });
 
   const [loaded, setLoaded] = useState(responses);
-  const { captureOwner, someoneElses } = useCaptureOwner(photos.length > 0 || responses !== loaded);
+  const { captureOwner, someoneElses, onEdit } = useCaptureOwner(photos.length > 0 || responses !== loaded);
 
   const fetchExistingResponses = useCallback(async () => {
     try {
@@ -257,7 +257,7 @@ export default function Tier3Questions({
         </p>
       </div>
 
-      <DraftAuthorLock locked={someoneElses} className="space-y-6">
+      <DraftAuthorLock locked={someoneElses} onEdit={onEdit} className="space-y-6">
       {/* Advanced Tier 3 Questions */}
       <div className="p-4 rounded-lg border-2 border-green-500/50 bg-green-50 dark:bg-green-500/10 mb-6">
         <div className="flex items-center justify-between mb-2">

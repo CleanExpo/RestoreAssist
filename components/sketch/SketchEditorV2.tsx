@@ -17,6 +17,8 @@
  * State persistence: auto-saves to /api/inspections/[id]/sketches on change.
  */
 
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
 import {
   useState,
   useRef,
@@ -506,6 +508,9 @@ export function SketchEditorV2({
     photo: ExistingEvidencePhoto;
     error?: string;
   } | null>(null);
+  const pinIsSomeoneElses = useDraftIsSomeoneElses(
+    () => (pendingPinPhoto ?? pendingExistingPin)?.capturedBy ?? null,
+  );
   // Keep unresolved page-local pin requests with their original job during
   // an in-place inspection switch. The normal dashboard remounts per job;
   // this also protects callers that reuse this editor instance.
@@ -1711,6 +1716,7 @@ export function SketchEditorV2({
                 inspectionId,
                 fd.floor.floorNumber,
                 editorSessionId,
+                clientUpdatedAt,
               ).catch(() => undefined);
             }
             if (savedSketch?.id && fd.floor.id.startsWith(uid)) {
@@ -2693,13 +2699,13 @@ export function SketchEditorV2({
   };
 
   const discardPendingPinPhoto = () => {
-    if (!pendingPinPhoto || evidenceUploading) return;
+    if (!pendingPinPhoto || evidenceUploading || pinIsSomeoneElses) return;
     if (!window.confirm("The photo or pin may already be on this job. Save an original copy and check the job photo list before capturing it again. Clear this local pending selection?")) return;
     setPendingPinPhoto(null);
   };
 
   const discardPendingExistingPin = () => {
-    if (!pendingExistingPin || evidenceUploading) return;
+    if (!pendingExistingPin || evidenceUploading || pinIsSomeoneElses) return;
     if (!window.confirm("The pin may already be on this floor. Check the floor plan before placing this photo again. Clear this pending selection?")) return;
     setPendingExistingPin(null);
   };
@@ -4004,19 +4010,20 @@ export function SketchEditorV2({
         </div>
       </div>
 
+      {pinIsSomeoneElses && <DraftAuthorNotice />}
       {pendingPinPhoto && (
         <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-white/80">
           <span className="flex-1">{pendingPinPhoto.error ?? "Photo attachment and floor pin are not both verified."} Keep this page open or save an original copy.</span>
           <button type="button" disabled={evidenceUploading} onClick={() => void placePendingPinPhoto(pendingPinPhoto)} className="rounded border px-2 py-1 disabled:opacity-50">Retry photo pin</button>
           <button type="button" onClick={savePendingPinPhotoCopy} className="rounded border px-2 py-1">Save original copy</button>
-          <button type="button" disabled={evidenceUploading} onClick={discardPendingPinPhoto} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending selection</button>
+          <button type="button" disabled={evidenceUploading || pinIsSomeoneElses} onClick={discardPendingPinPhoto} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending selection</button>
         </div>
       )}
       {pendingExistingPin && (
         <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-white/80">
           <span className="flex-1">{pendingExistingPin.error ?? "Existing photo pin is not yet verified."} The photo remains on this job. Check this floor before placing it again.</span>
           <button type="button" disabled={evidenceUploading} onClick={() => void placePendingExistingPin(pendingExistingPin)} className="rounded border px-2 py-1 disabled:opacity-50">Retry existing photo pin</button>
-          <button type="button" disabled={evidenceUploading} onClick={discardPendingExistingPin} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending pin</button>
+          <button type="button" disabled={evidenceUploading || pinIsSomeoneElses} onClick={discardPendingExistingPin} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending pin</button>
         </div>
       )}
 

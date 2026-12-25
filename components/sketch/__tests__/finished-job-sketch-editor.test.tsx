@@ -308,6 +308,27 @@ describe("RA-7968 photo pins", () => {
     expect(URL.createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ name: "pin.jpg" }));
   }, 20_000);
 
+  it.each(["Clear pending selection", "Clear pending pin"])("[sketch-pin] %s waits for the person who placed it", async (clear) => {
+    jobPhotos = [PHOTO];
+    await tapPlan();
+    if (clear === "Clear pending pin") {
+      fireEvent.click(await screen.findByRole("button", { name: "Use existing photo: Damp wall" }, SLOW));
+    } else {
+      const input = screen
+        .getByTestId("sketch-evidence-layer")
+        .querySelector('input[type="file"]') as HTMLInputElement;
+      fireEvent.change(input, {
+        target: { files: [new File([new Uint8Array([0xff, 0xd8])], "pin.jpg", { type: "image/jpeg" })] },
+      });
+    }
+    await waitFor(() => expect(screen.getByRole("button", { name: clear })).toBeEnabled(), SLOW);
+    await app.signInAs(ownerB);
+    await waitFor(() => expect(screen.getByRole("button", { name: clear })).toBeDisabled());
+    expect(screen.getByTestId("draft-author-notice")).toBeInTheDocument();
+    await app.signInAs(ownerA);
+    await waitFor(() => expect(screen.getByRole("button", { name: clear })).toBeEnabled());
+  }, 20_000);
+
   it("[sketch-pin] keeps a refused pin and shows the server's reason", async () => {
     jobPhotos = [PHOTO];
     await tapPlan();

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /** RA-7968 - shown on a draft that belongs to the account signed in before. */
@@ -22,15 +22,27 @@ export function DraftAuthorNotice() {
  */
 export function DraftAuthorLock({
   locked,
+  onEdit,
   className,
   children,
 }: {
   locked: boolean;
+  /** Called for any edit made inside; the capture hook supplies it. */
+  onEdit?: () => void;
   className?: string;
   children: ReactNode;
 }) {
+  // Fields report a change. Chips, toggles and key pads are only ever pressed.
+  const onPress = (event: MouseEvent<HTMLFieldSetElement>) => {
+    if ((event.target as Element).closest('button, [role="option"], [role="menuitem"]')) onEdit?.();
+  };
   return (
-    <fieldset disabled={locked} className={cn("min-w-0", className)}>
+    <fieldset
+      disabled={locked}
+      onChangeCapture={onEdit}
+      onClickCapture={onPress}
+      className={cn("min-w-0", className)}
+    >
       {locked && <DraftAuthorNotice />}
       {children}
     </fieldset>

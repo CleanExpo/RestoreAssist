@@ -9,6 +9,8 @@
  * and renders a guided step-by-step capture interface.
  */
 
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
 import { isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 import { useState, useEffect, use, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
@@ -361,6 +363,9 @@ export default function CaptureWorkflowPage({
     capture: IOSCaptureResult;
     capturedBy: CaptureOwner;
   } | null>(null);
+  const someoneElses = useDraftIsSomeoneElses(
+    () => (pendingCapture ?? pendingRawFile)?.capturedBy ?? null,
+  );
   /** True once any attempt at the pending photo ended without a clear answer. */
   const uploadMayHaveArrived = useRef(false);
 
@@ -887,7 +892,7 @@ export default function CaptureWorkflowPage({
   };
 
   const discardPendingCapture = async () => {
-    if (uploadingEvidence || (!pendingCapture && !pendingRawFile)) return;
+    if (uploadingEvidence || someoneElses || (!pendingCapture && !pendingRawFile)) return;
     const uncertainUpload = pendingCapture && uploadMayHaveArrived.current;
     const ok = await confirm.ask({
       title: uncertainUpload ? "Clear photo with uncertain upload?" : "Discard this unsaved photo?",
@@ -1354,12 +1359,13 @@ export default function CaptureWorkflowPage({
       {/* MAIN STEP PANEL */}
       {/* ============================================ */}
       <main className="flex-1 overflow-y-auto p-4 lg:p-8">
+        {someoneElses && <DraftAuthorNotice />}
         {pendingCapture && (
           <div role="alert" className="mx-auto mb-4 flex w-full max-w-9xl flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
             <span className="flex-1">Photo captured but its job attachment is not verified. Keep this page open and retry, or save the original file.</span>
             <button type="button" onClick={() => void retryPendingCapture()} disabled={uploadingEvidence} className="rounded border px-2 py-1 disabled:opacity-50">Retry pending photo</button>
             <button type="button" onClick={savePendingCaptureCopy} className="rounded border px-2 py-1">Save original copy</button>
-            <button type="button" onClick={() => void discardPendingCapture()} disabled={uploadingEvidence} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending selection</button>
+            <button type="button" onClick={() => void discardPendingCapture()} disabled={uploadingEvidence || someoneElses} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending selection</button>
           </div>
         )}
         {pendingRawFile && !pendingCapture && !uploadingEvidence && (
@@ -1367,7 +1373,7 @@ export default function CaptureWorkflowPage({
             <span className="flex-1">The selected photo could not be prepared or attached. It remains on this page. Retry or save the original file.</span>
             <button type="button" onClick={() => void retryPendingRawFile()} className="rounded border px-2 py-1">Retry selected photo</button>
             <button type="button" onClick={savePendingCaptureCopy} className="rounded border px-2 py-1">Save original copy</button>
-            <button type="button" onClick={() => void discardPendingCapture()} className="rounded border border-red-500 px-2 py-1">Discard selected photo</button>
+            <button type="button" onClick={() => void discardPendingCapture()} disabled={someoneElses} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Discard selected photo</button>
           </div>
         )}
         {pickerPending && (

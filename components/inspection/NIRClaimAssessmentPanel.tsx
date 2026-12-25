@@ -35,6 +35,7 @@ import {
   beginCapture,
   CaptureAccountChangedError,
   sendAs,
+  isSameSignIn,
   type CaptureOwner,
 } from "@/lib/offline/account-boundary";
 import { apiErrorMessage } from "@/lib/api-error-message";
@@ -1984,7 +1985,8 @@ const NIRClaimAssessmentPanel = forwardRef<
   }, [complianceSeed]);
 
   const handleTypeSelect = (type: NIRClaimType) => {
-    if (lockedClaimType) return;
+    // Changing the type empties the form, so only its author may (RA-7968).
+    if (lockedClaimType || assessmentIsSomeoneElses) return;
     setSelectedType(type);
     setFormData({});
     assessmentEditedBy.current = null;
@@ -2138,7 +2140,9 @@ const NIRClaimAssessmentPanel = forwardRef<
         await persistFnsRef.current.persistCompliance({ silent: true });
       },
       applyQuickFillSeed: (seed) => {
-        if (seed.assessment) {
+        const locked = (editedBy: CaptureOwner | null) => editedBy !== null && !isSameSignIn(editedBy);
+        if (seed.assessment && !locked(assessmentEditedBy.current)) {
+          assessmentEditedBy.current ??= beginCapture();
           assessmentSeedRef.current = seed.assessment;
           setFormData((prev) => ({ ...prev, ...seed.assessment }));
           if (selectedTypeRef.current === "WATER") {
@@ -2150,7 +2154,8 @@ const NIRClaimAssessmentPanel = forwardRef<
             }
           }
         }
-        if (seed.compliance) {
+        if (seed.compliance && !locked(complianceEditedBy.current)) {
+          complianceEditedBy.current ??= beginCapture();
           setComplianceData((prev) => ({ ...prev, ...seed.compliance }));
         }
       },
@@ -2269,8 +2274,9 @@ const NIRClaimAssessmentPanel = forwardRef<
                   key={ct.type}
                   type="button"
                   onClick={() => handleTypeSelect(ct.type)}
+                  disabled={assessmentIsSomeoneElses}
                   className={cn(
-                    "flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all",
+                    "flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all disabled:opacity-50",
                     colorCls,
                     isSelected && "ring-2",
                   )}
