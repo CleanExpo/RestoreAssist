@@ -48,6 +48,8 @@
  *    (dailyRunSlot), so a late run leaves no gap (RA-8215).
  *  - winback: email ledger key per expiry; the window is the day 30 days
  *    after expiry, opened at the daily slot so a late run leaves no gap.
+ *  - readings-due: once per person per job per run day (an existing
+ *    notification for the same job since the run's day start is not resent).
  *  - pricing-setup-reminders: once per owner (pricingReminderSentAt), off
  *    unless PRICING_REMINDER_ENABLED is "true", lapsed trials skipped.
  *  - storage-mirror: jobs are locked by a conditional update before work.
@@ -110,6 +112,9 @@ export const PRODUCTION_ENABLED: readonly ProductionCron[] = [
   { path: "trial-reminders", cadence: "daily@22", supportsDryRun: true },
   { path: "winback", cadence: "daily@23" },
   { path: "pricing-setup-reminders", cadence: "daily@19" },
+  // 02:00 UTC (12:00 AEST): a drying job with no readings by midday is nudged
+  // while the technician can still take them that day.
+  { path: "readings-due", cadence: "daily@02", supportsDryRun: true },
 ];
 
 export const PRODUCTION_EXCLUDED: readonly ExcludedCron[] = [
