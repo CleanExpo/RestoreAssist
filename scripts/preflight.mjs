@@ -37,22 +37,18 @@ const names = (...gitArgs) =>
 
 const LINTABLE = /\.[cm]?[jt]sx?$/;
 
-// eslint reads the working tree. `split` lists files whose committed or staged
-// copy is not the one on disk, so a clean lint would say nothing about them.
+// The guards and eslint read the working tree. `split` lists every tracked file
+// whose committed or staged copy is not the one on disk: a clean run would say
+// nothing about what gets pushed, whatever the file type.
 function changedFiles() {
   try {
     const mb = execFileSync("git", ["merge-base", "HEAD", base], { encoding: "utf8" }).trim();
     const list = (...a) => names("diff", "--name-only", "-z", "--no-renames", ...a);
     const untracked = names("ls-files", "-z", "--others", "--exclude-standard");
-    const committed = new Set(list(mb, "HEAD"));
-    const staged = new Set(list("--cached", "HEAD"));
-    const split = [
-      ...list("HEAD").filter((f) => committed.has(f)),
-      ...list().filter((f) => staged.has(f)),
-    ];
+    const split = [...list("HEAD"), ...list()];
     return {
       changed: [...new Set([...list("--diff-filter=ACM", mb), ...untracked])],
-      split: [...new Set(split)].filter((f) => LINTABLE.test(f)),
+      split: [...new Set(split)],
     };
   } catch {
     return null; // shallow clone or unknown base: lint is skipped, not guessed

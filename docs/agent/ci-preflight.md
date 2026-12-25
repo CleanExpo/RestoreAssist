@@ -20,8 +20,9 @@ Measured 20/12/2026 from the last 1,000 Actions runs (17/12 15:26 UTC to 20/12 0
 
 no-lucide, no-emoji, encoding, au-english, design-tokens, gst-callers, api-error-sinks, and eslint on the files changed since
 `origin/main`, including untracked ones (with `config/eslint.config.mjs`, which carries RA-7784). The whole run takes
-seconds, not minutes. It also fails when a committed or staged copy of a changed file differs from the copy on disk,
-because the lint would not have checked what gets pushed.
+seconds, not minutes. It also fails when any tracked file differs on disk from its committed or staged copy (commit or
+stash first), because the guards and the lint would not have checked what gets pushed. Untracked files are linted and
+the guards can read them, but they are not pushed.
 
 ## Also in this change
 

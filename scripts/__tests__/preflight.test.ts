@@ -118,7 +118,10 @@ describe("preflight", () => {
   it("fails when a guard script is missing", () => {
     const dir = repo();
     rmSync(path.join(dir, "scripts/check-encoding.mjs"));
-    expect(preflight(dir).status).toBe(1);
+    commit(dir);
+    const r = preflight(dir);
+    expect(r.out).toContain("FAIL    encoding");
+    expect(r.status).toBe(1);
   });
 
   it("fails a guard whose own finding mentions a missing module", () => {
@@ -128,7 +131,10 @@ describe("preflight", () => {
       "scripts/check-encoding.mjs",
       'console.error("Cannot find module in a.ts"); process.exit(1);',
     );
-    expect(preflight(dir).status).toBe(1);
+    commit(dir);
+    const r = preflight(dir);
+    expect(r.out).toContain("FAIL    encoding");
+    expect(r.status).toBe(1);
   });
 
   it("skips a guard that could not start because a package is absent", () => {
@@ -138,6 +144,7 @@ describe("preflight", () => {
       "scripts/check-encoding.mjs",
       'import "preflight-absent-package";',
     );
+    commit(dir);
     const r = preflight(dir);
     expect(r.out).toContain("SKIPPED encoding");
     expect(r.status).toBe(3);
@@ -156,6 +163,33 @@ describe("preflight", () => {
     write(dir, "a.ts", BAD);
     commit(dir);
     write(dir, "a.ts", "\n");
+    expect(preflight(dir).status).toBe(1);
+  });
+
+  // The guards read the disk, so any tracked file that differs from what would
+  // be pushed makes their result meaningless, whatever its extension.
+  it.each(["docs/note.md", "CLAUDE.md", "data.json", "style.css"])(
+    "fails when the committed copy of %s differs from disk",
+    (file) => {
+      const dir = repo();
+      write(dir, file, "committed\n");
+      commit(dir);
+      write(dir, file, "clean\n");
+      expect(preflight(dir).status).toBe(1);
+    },
+  );
+
+  it("fails when the staged copy of a Markdown file differs from disk", () => {
+    const dir = repo();
+    write(dir, "docs/note.md", "staged\n");
+    git(dir, "add", "docs/note.md");
+    write(dir, "docs/note.md", "clean\n");
+    expect(preflight(dir).status).toBe(1);
+  });
+
+  it("fails when a file the branch never touched is edited on disk", () => {
+    const dir = repo();
+    write(dir, ".gitignore", "node_modules/\n# local edit\n");
     expect(preflight(dir).status).toBe(1);
   });
 
