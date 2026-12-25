@@ -1354,6 +1354,44 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     }
   });
 
+  it("gives a reopened trial its last chance again only when it now ends on another day", async () => {
+    const minutes = (n: number) => n * 60 * 1000;
+    for (const [timezone, endsAt, closedFor, again] of [
+      ["Australia/Perth", "2027-02-17T14:30:00Z", 120, true], // 10:30 pm to 12:30 am
+      ["Australia/Sydney", "2027-02-17T12:30:00Z", 60, true], // 11:30 pm to 12:30 am
+      ["Australia/Perth", "2027-02-17T13:55:00Z", 10, false], // 9:55 to 10:05 pm, midnight in Brisbane
+      ["Australia/Sydney", "2027-02-17T13:30:00Z", 60, false], // 12:30 to 1:30 am, midnight in Brisbane
+    ] as const) {
+      const b = await business();
+      await prisma.organization.update({ where: { id: b.org.id }, data: { timezone } });
+      await prisma.user.update({ where: { id: b.owner.id }, data: { trialEndsAt: new Date(endsAt) } });
+      await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { feedbackPausedAt: NOW } });
+      const lastChance = (mail: OutgoingMail[]) => mail.filter((m) => /tomorrow/i.test(m.subject)).length;
+      // The morning of the day before it ends.
+      const morning = new Date(endsAt.startsWith("2027-02-17T13:30") ? "2027-02-16T22:11:00Z" : "2027-02-15T22:11:00Z");
+      expect(lastChance((await run(b.owner.email, morning)).sent)).toBe(1);
+      const closed = new Date(morning.getTime() + minutes(180));
+      const reopened = new Date(closed.getTime() + minutes(closedFor));
+      expect(await applyFounderDecision(prisma, b.org.id, "close", closed, await view(b.org.id))).toMatchObject({ ok: true });
+      expect(await applyFounderDecision(prisma, b.org.id, "reopen", reopened, await view(b.org.id))).toMatchObject({ ok: true });
+      await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { feedbackPausedAt: NOW } });
+      let later = lastChance((await run(b.owner.email, new Date(reopened.getTime() + minutes(60)))).sent);
+      const nextDay = new Date(morning.getTime() + DAY);
+      if (nextDay < new Date(endsAt)) later += lastChance((await run(b.owner.email, nextDay)).sent);
+      expect(later, `${timezone} ${endsAt}`).toBe(again ? 1 : 0);
+    }
+  });
+
+  it("stops doubting a last chance that arrived after the end moved within its day", async () => {
+    const endsAt = new Date(NOW.getTime() + DAY);
+    const b = await business();
+    await prisma.user.update({ where: { id: b.owner.id }, data: { trialEndsAt: endsAt } });
+    await unconfirmed(b.enrolmentId, endNoticeKey(new Date(endsAt.getTime() - 60 * 60 * 1000), 1), NOW);
+    expect((await rowOf(b.org.id)).lastChanceInDoubt).toBe(true);
+    await mailedEarlier(b.enrolmentId, endNoticeKey(endsAt, 1), NOW);
+    expect((await rowOf(b.org.id)).lastChanceInDoubt).toBe(false);
+  });
+
   it("writes the notice again when the business's time zone changes as it leaves", async () => {
     const b = await business({ endsIn: 15 });
     const read = prisma.foundingTrialEnrolment.findMany.bind(prisma.foundingTrialEnrolment);

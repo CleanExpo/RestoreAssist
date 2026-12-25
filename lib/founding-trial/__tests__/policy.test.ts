@@ -123,6 +123,20 @@ describe("Founding Trial policy", () => {
     }
   });
 
+  it("lets an extra week finish, though a move east brings the last days forward", () => {
+    // It ends with 4 days left in Perth. In Brisbane it is already the next day.
+    const endsAt = new Date("2027-04-05T02:00:00Z");
+    const finalWeekUntil = new Date("2027-04-01T15:30:00Z");
+    const state = { endsAt, finalWeekUntil, timezone: TZ };
+    const early = new Date("2027-04-01T15:00:00Z");
+    expect([calendarDays(early, endsAt, "Australia/Perth"), calendarDays(early, endsAt, TZ)]).toEqual([4, 3]);
+    expect(whatIsDue(facts({ ...state, now: early })).kind).not.toBe("ready_to_close");
+    expect(whatIsDue(facts({ ...state, now: new Date("2027-04-01T16:00:00Z") }))).toEqual({ kind: "ready_to_close" });
+    // A week that outlasts the trial does not keep the founder from hearing of it.
+    const lastDay = new Date("2027-04-04T00:11:00Z");
+    expect(whatIsDue(facts({ ...state, now: lastDay, finalWeekUntil: day(100) }))).toEqual({ kind: "ready_to_close" });
+  });
+
   it("restarts the clock on feedback", () => {
     expect(whatIsDue(facts({ now: day(14), lastFeedbackAt: day(10) }))).toEqual({ kind: "nothing" });
     expect(whatIsDue(facts({ now: day(17), lastFeedbackAt: day(10) }))).toMatchObject({ step: "weekly" });

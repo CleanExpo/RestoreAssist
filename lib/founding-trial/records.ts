@@ -4,7 +4,7 @@ import {
   LAST_EXTRA_WEEK_DAYS_LEFT,
   REMINDER_AFTER_DAYS,
   calendarDays,
-  endNoticeKey,
+  endNoticeOf,
   feedbackKey,
   finalWeekEnd,
   hadTheirTime,
@@ -261,8 +261,11 @@ export function lastChanceInDoubt(record: TrialRecord): boolean {
   const { emailsStoppedAt, organization } = record.row;
   const { trialEndsAt } = organization.owner;
   if (emailsStoppedAt || !trialEndsAt) return false;
-  const key = endNoticeKey(trialEndsAt, 1);
-  return record.history.refused.has(key) || inDoubt(record, key);
+  const { mailed, refused, uncertain } = record.history;
+  const lastChance = (key: string) => endNoticeOf(key, trialEndsAt, organization.timezone) === 1;
+  // The end may have moved within its day, so one day can have more than one key.
+  if ([...mailed.keys()].some((key) => lastChance(key) && !uncertain.has(key))) return false;
+  return [...refused].some(lastChance) || [...uncertain].some((key) => lastChance(key) && inDoubt(record, key));
 }
 
 /** The founder has not been emailed since this business began to wait on them. */

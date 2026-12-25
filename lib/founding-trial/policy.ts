@@ -127,13 +127,18 @@ export function silentSince(
   );
 }
 
+/** Holds the exact end, so that which day that was can be asked of any time zone later. */
+export const endNoticeKey = (endsAt: Date, notice: EndNoticeDay) => `end:${endsAt.toISOString()}:${notice}`;
+
 /**
- * By the day it ends, so a change of time on that day does not repeat a notice.
- * Always our own day, never theirs: that would be another day, and so another
- * notice, once a business changed its time zone.
+ * Which end notice a key is for, if it was about the day the trial ends now. Both
+ * days are read on the business's calendar as it is today, so a change of time on
+ * that day, or of time zone, does not repeat a notice, and a new day is told anew.
  */
-export const endNoticeKey = (endsAt: Date, notice: EndNoticeDay) =>
-  `end:${new Date(localDay(endsAt, DEFAULT_TIMEZONE) * DAY_MS).toISOString().slice(0, 10)}:${notice}`;
+export function endNoticeOf(key: string, endsAt: Date, timezone: string): number | null {
+  const [, at, notice] = /^end:(.+Z):(\d+)$/.exec(key) ?? [];
+  return at && localDay(new Date(at), timezone) === localDay(endsAt, timezone) ? Number(notice) : null;
+}
 
 export function feedbackKey(since: Date, step: FeedbackStep, finalWeekUntil?: Date | null): string {
   // Tied to the week it is about.
@@ -148,7 +153,9 @@ function endNoticeDue(facts: TrialFacts): Due | null {
   const notice = [...END_NOTICE_DAYS].reverse().find((d) => d >= daysLeft);
   if (!notice) return null;
   // A later notice counts too: a move to a zone further west can add a day.
-  const had = END_NOTICE_DAYS.some((d) => d <= notice && facts.mailed.has(endNoticeKey(facts.endsAt, d)));
+  const had = [...facts.mailed.keys()].some(
+    (key) => (endNoticeOf(key, facts.endsAt, facts.timezone) ?? Infinity) <= notice,
+  );
   return had ? null : { kind: "end_notice", key: endNoticeKey(facts.endsAt, notice), notice, daysLeft };
 }
 
@@ -196,6 +203,9 @@ function nudgeDue(facts: TrialFacts, weekEnds: Date): boolean {
 /** The founder is to be told: silent, and out of steps or of time. */
 function decisionDue(facts: TrialFacts, since: Date, daysLeft: number): boolean {
   if (facts.feedbackPaused || facts.readyToCloseAt) return false;
+  // Theirs until it is over, though a move further east can bring the last days
+  // forward into it. The day before the end waits for nothing.
+  if (facts.finalWeekUntil && facts.now < facts.finalWeekUntil && daysLeft > 1) return false;
   // No reminder goes this late. After two full weeks of silence the founder
   // rings, even if theirs never arrived.
   if (daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT) {
