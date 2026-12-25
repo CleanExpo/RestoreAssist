@@ -15,7 +15,8 @@ import {
   MOISTURE_GUIDE_LABEL,
 } from "@/lib/iicrc-dry-standards";
 import { queueWrite } from "@/lib/nir-sync-queue";
-import { beginCapture } from "@/lib/offline/account-boundary";
+import { CaptureAccountChangedError, sendAs } from "@/lib/offline/account-boundary";
+import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
   FINISHED_JOB_KEPT_ON_SCREEN,
@@ -85,6 +86,8 @@ export function QuickMoistureEntry({
   const [error, setError] = useState<string | null>(null);
   const [isBaseline, setIsBaseline] = useState(false);
   const [isMonitoringPoint, setIsMonitoringPoint] = useState(false);
+
+  const captureOwner = useCaptureOwner(value !== "");
 
   const numericValue = parseFloat(value);
   const isValid =
@@ -161,7 +164,7 @@ export function QuickMoistureEntry({
     // double-insert (moisture route wraps withIdempotency, RA-1266).
     // RA-7968: the duplicate check on a replay is timed from the first send.
     let firstSentAt: string | undefined;
-    const capturedBy = beginCapture();
+    const capturedBy = captureOwner();
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -186,7 +189,7 @@ export function QuickMoistureEntry({
       let res: Response;
       firstSentAt = new Date().toISOString();
       try {
-        res = await fetch(endpoint, {
+        res = await sendAs(capturedBy)(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -196,6 +199,12 @@ export function QuickMoistureEntry({
           body: JSON.stringify(payload),
         });
       } catch (err) {
+        if (err instanceof CaptureAccountChangedError) {
+          // Nothing was sent. File it under the person who took the reading.
+          firstSentAt = undefined;
+          await queueForLater();
+          return;
+        }
         if (err instanceof TypeError) {
           await queueForLater();
           return;
@@ -228,7 +237,11 @@ export function QuickMoistureEntry({
       if (!res.ok) throw new Error("Failed to save");
       await res.json().catch(() => ({}));
       flashSuccess();
-    } catch {
+    } catch (err) {
+      if (err instanceof CaptureAccountChangedError) {
+        setError(err.message);
+        return;
+      }
       setError("Save failed. Check the value and tap Save Reading to try again.");
     } finally {
       setSaving(false);

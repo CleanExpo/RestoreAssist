@@ -19,8 +19,12 @@ let declaredUserId: string | null = null;
 let identityUncertain = false;
 let context: OfflineOwner | null = null;
 // Counts the times this tab stopped knowing that the same person is signed in
-// (sign-out, another account, another tab's change). See beginCapture().
+// (sign-out, another account or workspace, another tab's change). See beginCapture().
 let identityEpoch = 0;
+// The account the server last named in this sign-in. Unlike `context` it survives
+// a refresh or a failed check, so a move to another workspace is still noticed
+// (RA-7968). Forgotten whenever the sign-in itself ends.
+let lastVerified: OfflineOwner | null = null;
 let generation = 0;
 let pending: Promise<OfflineOwner | null> | null = null;
 let controller = new AbortController();
@@ -51,6 +55,7 @@ export function clearOfflineContext(broadcast = true) {
  */
 export function endOfflineSession() {
   identityEpoch++;
+  lastVerified = null;
   declaredUserId = null;
   identityUncertain = false;
   clearOfflineContext();
@@ -58,7 +63,10 @@ export function endOfflineSession() {
 }
 
 export function setOfflineSession(userId: string | null) {
-  if (declaredUserId !== null && declaredUserId !== userId) identityEpoch++;
+  if (declaredUserId !== null && declaredUserId !== userId) {
+    identityEpoch++;
+    lastVerified = null;
+  }
   declaredUserId = userId;
   if (sessionUserId === userId) return;
   clearOfflineContext(sessionUserId !== null);
@@ -70,6 +78,7 @@ export function listenForOfflineInvalidation(): () => void {
     if (event.key !== INVALIDATE_KEY) return;
     identityUncertain = true;
     identityEpoch++;
+    lastVerified = null;
     clearOfflineContext(false);
   };
   window.addEventListener("storage", onStorage);
@@ -115,14 +124,22 @@ export interface CaptureOwner {
 }
 
 /**
- * RA-7968 - call when a capture STARTS (file picked, Save pressed), before any
- * await, and pass the result to the queue. On a shared device the next person
+ * RA-7968 - call when a capture STARTS (file picked, first edit: see
+ * useCaptureOwner), before any await, and pass the result to sendAs() and the queue. On a shared device the next person
  * can sign in while a slow upload is still out; the queue must then file the
  * work under the person who captured it, not whoever is signed in by then.
  */
 export function beginCapture(): CaptureOwner {
   const owner = getOfflineOwner();
   return { owner: owner ? { ...owner } : null, epoch: identityEpoch };
+}
+
+/** Not sent: the account signed in now is not the one that made the capture. */
+export class CaptureAccountChangedError extends Error {
+  constructor() {
+    super("The account on this device changed before this was saved. It is still on this screen.");
+    this.name = "CaptureAccountChangedError";
+  }
 }
 
 /**
@@ -137,7 +154,7 @@ export function ownerForCapture(capture: CaptureOwner): OfflineOwner {
     return capture.owner ? { ...capture.owner } : current;
   }
   if (capture.owner) return { ...capture.owner };
-  throw new Error("The account on this device changed before this was saved. It is still on this screen.");
+  throw new CaptureAccountChangedError();
 }
 
 /** May this capture still be SENT from this page as the signed-in account? */
@@ -146,6 +163,28 @@ export function isSameSignIn(capture: CaptureOwner): boolean {
     capture.epoch === identityEpoch ||
     (capture.owner !== null && sameOfflineOwner(capture.owner, getOfflineOwner()))
   );
+}
+
+/**
+ * RA-7968 - the one way a capture screen sends evidence live: a fetch that can
+ * only post as the account that made the capture. It checks this page's sign-in,
+ * then names that account so the server checks its own cookie on the same request.
+ * Either refusal is a CaptureAccountChangedError, and nothing was processed.
+ */
+export function sendAs(capture: CaptureOwner): typeof fetch {
+  return async (input, init) => {
+    if (!isSameSignIn(capture)) throw new CaptureAccountChangedError();
+    if (!capture.owner) return fetch(input, init);
+    const headers = new Headers(init?.headers);
+    headers.set(OFFLINE_OWNER_HEADER, encodeURIComponent(JSON.stringify(capture.owner)));
+    const response = await fetch(input, { ...init, headers });
+    // Preview mode and an ended trial seat send the paused header too, so ask for the code.
+    if (response.headers?.get("x-restoreassist-offline-paused") === "1") {
+      const body = await response.clone().json().catch(() => null);
+      if (body?.error?.code === "OFFLINE_CONTEXT_CHANGED") throw new CaptureAccountChangedError();
+    }
+    return response;
+  };
 }
 
 export function ownsOfflineEntry(entry: { owner?: OfflineOwner | null }): boolean {
@@ -182,6 +221,8 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
         clearOfflineContext(false);
         sessionUserId = userId;
       }
+      if (lastVerified && !sameOfflineOwner(lastVerified, owner)) identityEpoch++;
+      lastVerified = owner;
       const identityChanged = !sameOfflineOwner(context, owner);
       context = Object.freeze(owner);
       identityUncertain = false;

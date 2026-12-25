@@ -6,6 +6,7 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import registry from "@/config/evidence-client-callers.json";
 import { clientProblems, handledIds } from "../../scripts/ci/lib/finished-job-clients.mjs";
@@ -116,6 +117,124 @@ function callsTo(name: string, source: string): string[] {
   }
   return found;
 }
+/** Every node of a file, comments and strings told apart from code. */
+function nodesOf(file: string, source: string): ts.Node[] {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const found: ts.Node[] = [];
+  const visit = (node: ts.Node) => {
+    found.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return found;
+}
+const isStatus = (node: ts.Node) => ["423", "FINISHED_JOB_STATUS"].includes(node.getText());
+const testsStatusItself = (file: string, source: string) =>
+  /\b(?:423|FINISHED_JOB_STATUS)\b/.test(source) &&
+  nodesOf(file, source).some(
+    (node) =>
+      (ts.isBinaryExpression(node) &&
+        /^[!=]==?$/.test(node.operatorToken.getText()) &&
+        (isStatus(node.left) || isStatus(node.right))) ||
+      (ts.isCaseClause(node) && isStatus(node.expression)),
+  );
+
+/**
+ * Work on a capture screen is sent with `sendAs`, which refuses once the
+ * account has changed. A write sent with plain `fetch` is listed here with why
+ * the person who presses the button is the right sender.
+ */
+const PLAIN_SENDS: Record<string, Record<string, string>> = {
+  "app/dashboard/inspections/[id]/capture/page.tsx": {
+    'UNKNOWN `/api/inspections/${inspectionId}/workflow`':
+      "A read: its options carry only a time limit.",
+    'POST `/api/inspections/${inspectionId}/workflow`':
+      "Starts the checklist. It carries no evidence.",
+    'PATCH `/api/inspections/${inspectionId}/workflow`':
+      "Marks a step done or skipped when pressed. It carries no evidence.",
+    'DELETE `/api/inspections/${inspectionId}/evidence`':
+      "Removes one saved item when pressed.",
+    'POST `/api/inspections/${inspectionId}/submit`':
+      "Submits the job when pressed.",
+  },
+  "app/dashboard/inspections/[id]/voice/page.tsx": {
+    'send: typeof fetch = fetch':
+      "Start Session opens a session when pressed. A renewal for kept words passes sendAs.",
+  },
+  "components/inspection/ClientEvidenceReviewPanel.tsx": {
+    'POST `/api/inspections/${inspectionId}/evidence/promote-client`':
+      "Accepts the client's photos when pressed.",
+  },
+  "components/inspection/MeterPhotoCapture.tsx": {
+    'POST "/api/vision/extract-reading"':
+      "Reads the number off the photo. It saves nothing.",
+  },
+  "components/inspection/NIRClaimAssessmentPanel.tsx": {
+    'POST `/api/inspections/${inspectionId}/contents-pack-out`':
+      "Contents items are not in this change; named in its follow-up.",
+    'PATCH `/api/inspections/${inspectionId}/contents-pack-out/${encodeURIComponent(itemId)}`':
+      "Links a photo already saved on the job.",
+  },
+  "components/portal/ClientPortalUpload.tsx": {
+    'POST `/api/portal/${token}/evidence`':
+      "The client's link has no account.",
+  },
+  "components/sketch/SketchEditorV2.tsx": {
+    'captureMode ? fetch : sendAs(capturedBy)':
+      "A homeowner's link has no account.",
+    'PATCH `/api/inspections/${inspectionId}/sketches/${sketchId}/evidence-pins/${id}`':
+      "Moves a saved pin when dragged.",
+    'DELETE `/api/inspections/${inspectionId}/sketches/${sketchId}/evidence-pins/${id}`':
+      "Removes a saved pin when pressed.",
+    'POST `/api/inspections/${inspectionId}/sketches/pdf`':
+      "Makes a PDF. It saves no evidence.",
+    'POST `/api/inspections/${inspectionId}/sketches/import-from-image`':
+      "Reads rooms from an image as soon as it is chosen.",
+  },
+};
+
+/** Each plain `fetch` in a screen that is not clearly a read, by what it sends. */
+function plainSends(file: string, source: string): string[] {
+  const found: string[] = [];
+  const short = (node: ts.Node) => node.getText().replace(/\s+/g, " ");
+  for (const node of nodesOf(file, source)) {
+    if (!ts.isIdentifier(node) || node.text !== "fetch" || ts.isTypeQueryNode(node.parent)) continue;
+    const callee = ts.isPropertyAccessExpression(node.parent) ? node.parent : node;
+    const call = callee.parent;
+    if (!ts.isCallExpression(call) || call.expression !== callee) {
+      found.push(short(callee.parent));
+      continue;
+    }
+    const [address, init] = call.arguments;
+    if (!init) continue;
+    let method = "UNKNOWN";
+    if (ts.isObjectLiteralExpression(init) && !init.properties.some(ts.isSpreadAssignment)) {
+      const named = init.properties.find((property) => property.name?.getText() === "method");
+      if (!named) method = "GET";
+      else if (ts.isPropertyAssignment(named) && ts.isStringLiteralLike(named.initializer)) {
+        method = named.initializer.text.toUpperCase();
+      }
+    }
+    if (method !== "GET") found.push(`${method} ${short(address)}`);
+  }
+  return found;
+}
+const senderProblems = (
+  files: Map<string, string>,
+  listed: Record<string, Caller>,
+  allowed = PLAIN_SENDS,
+) => {
+  const problems: string[] = [];
+  for (const [file, caller] of Object.entries(listed)) {
+    if (!isScreen(file) || !caller.handled) continue;
+    const sends = plainSends(file, files.get(file) ?? "");
+    const reasons = allowed[file] ?? {};
+    for (const send of sends) if (!reasons[send]) problems.push(`sent as whoever is signed in: ${file}: ${send}`);
+    for (const send of Object.keys(reasons)) if (!sends.includes(send)) problems.push(`no longer sent: ${file}: ${send}`);
+  }
+  return problems;
+};
+
 const QUEUES = ["queueWrite", "queueEvidenceUpload", "enqueueSketchSave"];
 const isScreen = (file: string) => /^(app|components)\//.test(file);
 const queueCalls = (source: string) => QUEUES.flatMap((name) => callsTo(name, source));
@@ -126,9 +245,7 @@ const screenProblems = (files: Map<string, string>) =>
       ...queueCalls(source)
         .filter((call) => !/\bcapturedBy\b/.test(call))
         .map(() => `queues without the capturer: ${file}`),
-      ...(/=== (?:423|FINISHED_JOB_STATUS)\b/.test(source)
-        ? [`compares the status itself: ${file}`]
-        : []),
+      ...(testsStatusItself(file, source) ? [`compares the status itself: ${file}`] : []),
     ]);
 
 describe("RA-7968 screens and the queues", () => {
@@ -144,9 +261,53 @@ describe("RA-7968 screens and the queues", () => {
     ["await queueWrite({ id, payload: fix(value) });", "queues without the capturer"],
     ["if (entry.rejectedStatus === FINISHED_JOB_STATUS) hold();", "compares the status itself"],
     ["if (res.status === 423) hold();", "compares the status itself"],
+    ["if (res.status===423) hold();", "compares the status itself"],
+    ["if (FINISHED_JOB_STATUS !== res.status) show();", "compares the status itself"],
+    ["switch (res.status) { case 423: hold(); }", "compares the status itself"],
   ])("catches %s", (source, problem) => {
     const planted = new Map(files).set("components/New.tsx", source);
     expect(screenProblems(planted)).toEqual([`${problem}: components/New.tsx`]);
+  });
+});
+
+describe("RA-7968 who a capture screen sends as", () => {
+  const files = sources();
+  const listed = { "components/New.tsx": { handled: ["new"] } };
+  const problems = (source: string) =>
+    senderProblems(new Map([["components/New.tsx", source]]), listed, {});
+
+  it("sends captured work only as the person who captured it", () => {
+    expect(senderProblems(files, callers)).toEqual([]);
+  });
+
+  it.each([
+    ["an address in a variable", 'await fetch(endpoint, { method: "POST" })', "POST endpoint"],
+    ["no space or a lower case method", "fetch(url,{method:'post'})", "POST url"],
+    ["a method that is worked out", "fetch(url, { method: verb })", "UNKNOWN url"],
+    ["options built elsewhere", "fetch(url, options)", "UNKNOWN url"],
+    ["options spread in", "fetch(url, { ...options })", "UNKNOWN url"],
+    ["the window's own", 'window.fetch(url, { method: "PUT" })', "PUT url"],
+    ["fetch handed to a sender", "upload(id, file, key, fetch)", "upload(id, file, key, fetch)"],
+    ["fetch under another name", "const send = fetch;", "send = fetch"],
+  ])("catches %s", (_name, source, send) => {
+    expect(problems(source)).toEqual([`sent as whoever is signed in: components/New.tsx: ${send}`]);
+  });
+
+  it("leaves reads, types, comments and sendAs alone", () => {
+    const source = `
+      // fetch(url, { method: "POST" })
+      type Send = typeof fetch;
+      fetch(url);
+      fetch(url, { cache: "no-store" });
+      sendAs(capturedBy)(url, { method: "POST" });`;
+    expect(problems(source)).toEqual([]);
+  });
+
+  it("catches a reason for a send that has gone", () => {
+    const stale = { "components/New.tsx": { "POST url": "x" } };
+    expect(senderProblems(new Map([["components/New.tsx", ""]]), listed, stale)).toEqual([
+      "no longer sent: components/New.tsx: POST url",
+    ]);
   });
 });
 
@@ -171,6 +332,9 @@ describe("RA-7968 client checker", () => {
     const missing = report((tests) => tests.shift());
     expect(clientProblems(ids, registry, missing)).toEqual([`no passing test: ${ids[0]}`]);
     expect(clientProblems(ids.slice(1), registry, report())).toEqual([`not asked for: ${ids[0]}`]);
+    expect(clientProblems([...ids, ids[0]], registry, report())).toEqual([
+      `asked for twice: ${ids[0]}`,
+    ]);
     expect(clientProblems([...ids, "made-up"], registry, report())).toEqual([
       "not in the register: made-up",
       "no passing test: made-up",

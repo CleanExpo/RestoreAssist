@@ -34,6 +34,12 @@ import { FireWalkthrough } from "./_fire/FireWalkthrough";
 import { getFireWalkthrough } from "./_fire/fire-client";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
+  beginCapture,
+  CaptureAccountChangedError,
+  sendAs,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
+import {
   FINISHED_JOB_KEPT_ON_SCREEN,
   isFinishedJobRefusal,
 } from "@/lib/inspections/finished-job";
@@ -45,6 +51,8 @@ interface UnsentWords {
   sessionId: string;
   transcript: string;
   reason: string;
+  /** Who spoke them; Retry never sends them as anyone else. */
+  capturedBy: CaptureOwner;
 }
 
 const WORDS_NOT_SAVED =
@@ -128,8 +136,8 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
   }, []);
 
   // ── Start session ──
-  const openSession = useCallback(async () => {
-    const res = await fetch(`/api/inspections/${inspectionId}/voice/session`, {
+  const openSession = useCallback(async (send: typeof fetch = fetch) => {
+    const res = await send(`/api/inspections/${inspectionId}/voice/session`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode }),
@@ -161,6 +169,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
     async (
       sessionId: string,
       transcript: string,
+      capturedBy: CaptureOwner,
       key: string = crypto.randomUUID(),
     ) => {
       setLoading(true);
@@ -168,13 +177,14 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
       let sendKey = key;
       const keepWords = (reason: string) => {
         setUnsent((prev) => [
-          { key: sendKey, sessionId: sendTo, transcript, reason },
+          { key: sendKey, sessionId: sendTo, transcript, reason, capturedBy },
           ...prev.filter((words) => words.key !== key),
         ]);
         speak(reason);
       };
+      const sendAsSpeaker = sendAs(capturedBy);
       const send = () =>
-        fetch(`/api/inspections/${inspectionId}/voice/observation`, {
+        sendAsSpeaker(`/api/inspections/${inspectionId}/voice/observation`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -193,7 +203,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
           sendTo =
             live && live !== sessionId
               ? live
-              : (await openSession()).session.sessionId;
+              : (await openSession(sendAsSpeaker)).session.sessionId;
           sendKey = crypto.randomUUID();
           res = await send();
         }
@@ -215,8 +225,12 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
         if (data.confirmationPrompt) {
           speak(data.confirmationPrompt);
         }
-      } catch {
-        keepWords(WORDS_NOT_SAVED);
+      } catch (error) {
+        keepWords(
+          error instanceof CaptureAccountChangedError
+            ? error.message
+            : WORDS_NOT_SAVED,
+        );
       } finally {
         setLoading(false);
       }
@@ -245,6 +259,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
     recognition.lang = "en-AU";
     recognition.maxAlternatives = 1;
 
+    const capturedBy = beginCapture();
     recognition.onstart = () => setIsListening(true);
     recognition.onend = () => setIsListening(false);
 
@@ -255,7 +270,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
 
       if (result.isFinal && session) {
         setCurrentTranscript("");
-        await submitObservation(session.sessionId, transcript);
+        await submitObservation(session.sessionId, transcript, capturedBy);
       }
     };
 
@@ -418,6 +433,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
                       void submitObservation(
                         words.sessionId,
                         words.transcript,
+                        words.capturedBy,
                         words.key,
                       )
                     }

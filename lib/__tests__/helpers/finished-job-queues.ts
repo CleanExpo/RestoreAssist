@@ -19,6 +19,9 @@ export const ownerB = {
   workspaceOwnerId: "user-b",
 };
 
+/** The same person as ownerA in a different workspace. */
+export const ownerAElsewhere = { ...ownerA, workspaceId: "ws-other" };
+
 export const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 
@@ -86,7 +89,12 @@ export async function bootQueues(reply: Reply) {
     boundary.setOfflineSession(owner.userId);
     expect(await boundary.refreshOfflineOwner()).toEqual(owner);
   };
-  return { uninstall, fetchMock, boundary, readings, photos, posts, lookups, signInAs };
+  /** The same person, moved to another workspace: no sign-out in between. */
+  const moveTo = async (owner: typeof ownerA) => {
+    signedIn = owner;
+    expect(await boundary.refreshOfflineOwner()).toEqual(owner);
+  };
+  return { uninstall, fetchMock, boundary, readings, photos, posts, lookups, signInAs, moveTo };
 }
 
 export const keyOf = (call: unknown[]) =>

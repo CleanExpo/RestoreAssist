@@ -12,6 +12,9 @@ vi.mock("@/lib/evidence-upload-queue", () => ({
 vi.mock("@/lib/nir-sync-queue", () => ({
   getFailedEntries: () => Promise.resolve([]),
   retryFailedEntry: vi.fn(),
+  removeFailedEntry: vi.fn(),
+  isParkedByFinishedJob: () => false,
+  mayAlreadyBeOnJob: () => false,
 }));
 
 import { EvidenceQueueRecovery } from "../EvidenceQueueRecovery";

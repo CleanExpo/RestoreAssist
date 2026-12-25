@@ -76,6 +76,12 @@ import {
 } from "@/lib/evidence/submit-metadata-evidence";
 import { isTimeLimitError } from "@/lib/evidence/capture-submit";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  CaptureAccountChangedError,
+  isSameSignIn,
+  sendAs,
+} from "@/lib/offline/account-boundary";
+import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
 import { reportClientError } from "@/lib/observability";
 
 /**
@@ -161,11 +167,12 @@ export interface MetadataCaptureFormProps {
    * Injected so this component never holds a second opinion about how a
    * submission is built. The page passes `submitMetadataEvidence` with its
    * device-key dependencies; the test passes a fake fetch through the same
-   * real function.
+   * real function. `send` posts only as the person who made the entry (RA-7968).
    */
   submit: (
     draft: MetadataEvidenceDraft,
     signedCache: Map<string, SignedRequestBytes>,
+    send: typeof fetch,
   ) => Promise<MetadataSubmitResult>;
   onSaved: (result: MetadataSubmitResult) => void;
   /**
@@ -195,6 +202,9 @@ export function MetadataCaptureForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<FormStatus>("editing");
   const [formMessage, setFormMessage] = useState<string | null>(null);
+  const captureOwner = useCaptureOwner(
+    Object.values(values).some((value) => value !== ""),
+  );
 
   /**
    * The draft in flight. Non-null from the moment the entry is confirmed
@@ -282,7 +292,10 @@ export function MetadataCaptureForm({
       setFormMessage(null);
       let result: MetadataSubmitResult;
       try {
-        result = await submit(draft, signedCacheRef.current);
+        // Before anything is signed: the next person's key must never sign this.
+        const capturedBy = captureOwner();
+        if (!isSameSignIn(capturedBy)) throw new CaptureAccountChangedError();
+        result = await submit(draft, signedCacheRef.current, sendAs(capturedBy));
       } catch (error) {
         // A thrown fetch leaves it unknown whether the row was written. Keep
         // the draft so the retry replays the same bytes under the same key.
@@ -293,6 +306,12 @@ export function MetadataCaptureForm({
         inFlightRef.current = false;
         setStatus("retryable");
 
+        if (error instanceof CaptureAccountChangedError) {
+          setFormMessage(
+            `${error.message} Sign in as the person who entered it, then tap Retry.`,
+          );
+          return;
+        }
         if (isDeviceSigningError(error)) {
           if (!signingFailureReportedRef.current) {
             signingFailureReportedRef.current = true;
@@ -381,7 +400,7 @@ export function MetadataCaptureForm({
       setStatus("editing");
       setFormMessage(serverMessage);
     },
-    [submit, reset, onSaved, onClose],
+    [submit, reset, onSaved, onClose, captureOwner],
   );
 
   const handleConfirm = useCallback(async () => {

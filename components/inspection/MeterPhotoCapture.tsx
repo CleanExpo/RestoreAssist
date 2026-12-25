@@ -37,7 +37,7 @@ import { useCapacitor } from "@/components/providers/CapacitorProvider";
 import { fireHaptic } from "@/lib/capacitor";
 import type { MeterReadingResult } from "@/lib/vision/meter-prompts";
 import { queueWrite } from "@/lib/nir-sync-queue";
-import { beginCapture, isSameSignIn, type CaptureOwner } from "@/lib/offline/account-boundary";
+import { beginCapture, CaptureAccountChangedError, isSameSignIn, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { PhotoUploadError, prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload, retryQueuedEvidence } from "@/lib/evidence-upload-queue";
 import {
@@ -247,8 +247,9 @@ async function uploadMeterPhoto(
   file: File,
   idempotencyKey: string,
   fields: Record<string, string>,
+  capturedBy: CaptureOwner,
 ) {
-  return uploadInspectionPhoto(inspectionId, file, idempotencyKey, fetch, fields);
+  return uploadInspectionPhoto(inspectionId, file, idempotencyKey, sendAs(capturedBy), fields);
 }
 
 /** False only when the server clearly refused the photo. */
@@ -337,17 +338,17 @@ function MoistureConfirm({
       caption: `Moisture meter OCR — ${parseFloat(moisture)}% (${surfaceType || "unknown"})`,
       photoStage: "DURING_WORK",
     };
-    // Someone else signed in since the photo was taken: not theirs to send.
-    if (!isSameSignIn(capturedBy)) {
-      await queuePhoto();
-      return;
-    }
     const sentAt = new Date().toISOString();
     try {
       await uploadMeterPhoto(
-        inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
+        inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current, capturedBy,
       );
     } catch (cause) {
+      // Someone else signed in since the photo was taken: not theirs to send.
+      if (cause instanceof CaptureAccountChangedError) {
+        await queuePhoto();
+        return;
+      }
       if (photoMayHaveArrived(cause)) photoUncertainSinceRef.current ??= sentAt;
       throw cause;
     }
@@ -461,7 +462,7 @@ function MoistureConfirm({
       let res: Response;
       firstSentAt = new Date().toISOString();
       try {
-        res = await fetch(endpoint, {
+        res = await sendAs(capturedBy)(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -471,11 +472,11 @@ function MoistureConfirm({
           body: JSON.stringify(payload),
         });
       } catch (err) {
-        if (err instanceof TypeError) {
-          await queueForLater();
-          return;
-        }
-        throw err;
+        // Refused before it was sent: file it under the person who took it.
+        if (err instanceof CaptureAccountChangedError) firstSentAt = undefined;
+        else if (!(err instanceof TypeError)) throw err;
+        await queueForLater();
+        return;
       }
 
       if (res.status >= 500) {
@@ -670,17 +671,17 @@ function EnvironmentalConfirm({
         : `Thermo-hygrometer — ${temp}°C / ${rh}% RH`,
       photoStage: "DURING_WORK",
     };
-    // Someone else signed in since the photo was taken: not theirs to send.
-    if (!isSameSignIn(capturedBy)) {
-      await queuePhoto();
-      return;
-    }
     const sentAt = new Date().toISOString();
     try {
       await uploadMeterPhoto(
-        inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
+        inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current, capturedBy,
       );
     } catch (cause) {
+      // Someone else signed in since the photo was taken: not theirs to send.
+      if (cause instanceof CaptureAccountChangedError) {
+        await queuePhoto();
+        return;
+      }
       if (photoMayHaveArrived(cause)) photoUncertainSinceRef.current ??= sentAt;
       throw cause;
     }
@@ -804,7 +805,7 @@ function EnvironmentalConfirm({
       let res: Response;
       firstSentAt = new Date().toISOString();
       try {
-        res = await fetch(endpoint, {
+        res = await sendAs(capturedBy)(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -814,11 +815,11 @@ function EnvironmentalConfirm({
           body: JSON.stringify(payload),
         });
       } catch (err) {
-        if (err instanceof TypeError) {
-          await queueForLater();
-          return;
-        }
-        throw err;
+        // Refused before it was sent: file it under the person who took it.
+        if (err instanceof CaptureAccountChangedError) firstSentAt = undefined;
+        else if (!(err instanceof TypeError)) throw err;
+        await queueForLater();
+        return;
       }
 
       if (res.status >= 500) {
@@ -1063,7 +1064,7 @@ export function MeterPhotoCapture({
   const [file, setFile] = useState<File | null>(null);
   const preparedVisionFileRef = useRef<File | null>(null);
   /** Who took the photo and its reading, fixed when it was chosen (RA-7968). */
-  const capturedByRef = useRef<CaptureOwner | null>(null);
+  const [capturedBy, setCapturedBy] = useState<CaptureOwner | null>(null);
   const [analysing, setAnalysing] = useState(false);
   const [extraction, setExtraction] = useState<OcrExtraction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1074,7 +1075,7 @@ export function MeterPhotoCapture({
 
   // Handle a selected/captured file
   const handleFileSelect = (f: File) => {
-    capturedByRef.current = beginCapture();
+    setCapturedBy(beginCapture());
     setFile(f);
     preparedVisionFileRef.current = null;
     setExtraction(null);
@@ -1382,7 +1383,7 @@ export function MeterPhotoCapture({
       )}
 
       {/* ── State: Extraction complete — confirm modal ── */}
-      {extraction && (
+      {extraction && capturedBy && (
         <>
           {extraction.type === "moisture" && (
             <MoistureConfirm
@@ -1390,7 +1391,7 @@ export function MeterPhotoCapture({
               inspectionId={inspectionId}
               file={file}
               preparedFile={preparedVisionFileRef.current}
-              capturedBy={(capturedByRef.current ??= beginCapture())}
+              capturedBy={capturedBy}
               onSaved={handleSaved}
               onCancel={reset}
             />
@@ -1401,7 +1402,7 @@ export function MeterPhotoCapture({
               inspectionId={inspectionId}
               file={file}
               preparedFile={preparedVisionFileRef.current}
-              capturedBy={(capturedByRef.current ??= beginCapture())}
+              capturedBy={capturedBy}
               onSaved={handleSaved}
               onCancel={reset}
             />

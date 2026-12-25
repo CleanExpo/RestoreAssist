@@ -121,6 +121,13 @@ import type {
   ExceptionReasonCode,
 } from "@/lib/types/evidence";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  beginCapture,
+  CaptureAccountChangedError,
+  isSameSignIn,
+  sendAs,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
 
 // ============================================
 // TYPES
@@ -345,11 +352,14 @@ export default function CaptureWorkflowPage({
     stepId: string;
     evidenceClass: EvidenceClass;
     file: File;
+    /** Who chose it; Retry never sends it as anyone else (RA-7968). */
+    capturedBy: CaptureOwner;
   } | null>(null);
   const [pendingCapture, setPendingCapture] = useState<{
     stepId: string;
     evidenceClass: EvidenceClass;
     capture: IOSCaptureResult;
+    capturedBy: CaptureOwner;
   } | null>(null);
   /** True once any attempt at the pending photo ended without a clear answer. */
   const uploadMayHaveArrived = useRef(false);
@@ -628,7 +638,10 @@ export default function CaptureWorkflowPage({
     stepId: string,
     evidenceClass: EvidenceClass,
     capture: IOSCaptureResult,
+    capturedBy: CaptureOwner,
   ) => {
+    // Before anything is signed: the next person's key must never sign this.
+    if (!isSameSignIn(capturedBy)) throw new CaptureAccountChangedError();
     const arrivedBefore = uploadMayHaveArrived.current;
     uploadMayHaveArrived.current = true;
     // RA-7090: upload the captured bytes (multipart) so the server can
@@ -662,7 +675,7 @@ export default function CaptureWorkflowPage({
         // this idempotency key, even if device registration later changes.
         signedRequestCache.current.set(idempotencyKey, payload);
       }
-      const res = await fetch(`/api/inspections/${inspectionId}/evidence`, {
+      const res = await sendAs(capturedBy)(`/api/inspections/${inspectionId}/evidence`, {
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKey },
         body: buildEvidenceFormData(
@@ -683,6 +696,12 @@ export default function CaptureWorkflowPage({
         );
         await recoverFromRejectedKey(keyMode);
       },
+    }).catch((error: unknown) => {
+      // Refused before anything was saved; only an earlier attempt can be unsure.
+      if (error instanceof CaptureAccountChangedError) {
+        uploadMayHaveArrived.current = arrivedBefore;
+      }
+      throw error;
     });
 
     if (!result.ok || !lastResponse) {
@@ -742,6 +761,7 @@ export default function CaptureWorkflowPage({
     evidenceClass: EvidenceClass,
   ) => {
     if (pickerAbortRef.current || pendingRawFile || pendingCapture) return;
+    const capturedBy = beginCapture();
     try {
       setUploadingEvidence(true);
       setSelectedEvidenceClass(evidenceClass);
@@ -804,11 +824,11 @@ export default function CaptureWorkflowPage({
           pickerAbortRef.current = null;
           setPickerPending(false);
         }
-        setPendingRawFile({ stepId, evidenceClass, file: selected });
+        setPendingRawFile({ stepId, evidenceClass, file: selected, capturedBy });
         capture = await evidencePhotoFromFile(selected);
       }
-      setPendingCapture({ stepId, evidenceClass, capture });
-      await uploadSignedEvidence(stepId, evidenceClass, capture);
+      setPendingCapture({ stepId, evidenceClass, capture, capturedBy });
+      await uploadSignedEvidence(stepId, evidenceClass, capture, capturedBy);
       setPendingCapture(null);
       setPendingRawFile(null);
     } catch (err) {
@@ -828,7 +848,7 @@ export default function CaptureWorkflowPage({
     if (!pendingCapture || uploadingEvidence) return;
     setUploadingEvidence(true);
     try {
-      await uploadSignedEvidence(pendingCapture.stepId, pendingCapture.evidenceClass, pendingCapture.capture);
+      await uploadSignedEvidence(pendingCapture.stepId, pendingCapture.evidenceClass, pendingCapture.capture, pendingCapture.capturedBy);
       setPendingCapture(null);
       setPendingRawFile(null);
     } catch (cause) {
@@ -843,8 +863,8 @@ export default function CaptureWorkflowPage({
     setUploadingEvidence(true);
     try {
       const capture = await evidencePhotoFromFile(pendingRawFile.file);
-      setPendingCapture({ stepId: pendingRawFile.stepId, evidenceClass: pendingRawFile.evidenceClass, capture });
-      await uploadSignedEvidence(pendingRawFile.stepId, pendingRawFile.evidenceClass, capture);
+      setPendingCapture({ stepId: pendingRawFile.stepId, evidenceClass: pendingRawFile.evidenceClass, capture, capturedBy: pendingRawFile.capturedBy });
+      await uploadSignedEvidence(pendingRawFile.stepId, pendingRawFile.evidenceClass, capture, pendingRawFile.capturedBy);
       setPendingCapture(null);
       setPendingRawFile(null);
     } catch (cause) {
@@ -1903,9 +1923,11 @@ export default function CaptureWorkflowPage({
           submit={(
             draft: MetadataEvidenceDraft,
             signedCache: Map<string, SignedRequestBytes>,
+            send: typeof fetch,
           ) =>
             submitMetadataEvidence(draft, {
               userId: session?.user?.id ?? "",
+              fetchImpl: send,
               ensureKey: () =>
                 ensureDeviceKeyRegistered(isNative ? "capacitor" : "web"),
               rotateKey: async () => {

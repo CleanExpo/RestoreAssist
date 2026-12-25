@@ -27,6 +27,9 @@ export function clientProblems(asked, registry, report) {
   const problems = [];
   for (const id of handled) if (!asked.includes(id)) problems.push(`not asked for: ${id}`);
   for (const id of asked) if (!handled.includes(id)) problems.push(`not in the register: ${id}`);
+  for (const id of new Set(asked)) {
+    if (asked.filter((other) => other === id).length > 1) problems.push(`asked for twice: ${id}`);
+  }
   for (const id of new Set(handled)) {
     if (handled.filter((other) => other === id).length > 1) problems.push(`registered twice: ${id}`);
   }

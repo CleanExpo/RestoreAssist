@@ -5,7 +5,7 @@ import toast from "react-hot-toast";
 import { PhotoUploadError, prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload } from "@/lib/evidence-upload-queue";
 import { FINISHED_JOB_KEPT_ON_DEVICE } from "@/lib/inspections/finished-job";
-import { beginCapture, isSameSignIn, type CaptureOwner } from "@/lib/offline/account-boundary";
+import { beginCapture, CaptureAccountChangedError, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 
 /** How many photos upload at once when several are picked (RA-8534). */
 export const PHOTO_UPLOAD_CONCURRENCY = 3;
@@ -71,17 +71,17 @@ export function InspectionPhotoUploadControl({
         prepared = true;
         update({ file, prepared });
       }
-      if (!isSameSignIn(entry.capturedBy)) {
+      sentAt = new Date().toISOString();
+      const saved = await uploadInspectionPhoto(inspectionId, file, entry.key, sendAs(entry.capturedBy));
+      onVerified(saved);
+      remove();
+    } catch (cause) {
+      if (cause instanceof CaptureAccountChangedError) {
         // Someone else signed in since: not theirs to send, so it waits on the
         // device for the person who chose it.
         await keepOnDevice("The account on this device changed");
         return;
       }
-      sentAt = new Date().toISOString();
-      const saved = await uploadInspectionPhoto(inspectionId, file, entry.key);
-      onVerified(saved);
-      remove();
-    } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Photo upload failed";
       const uncertain = !(cause instanceof PhotoUploadError) || cause.queueable;
       const finishedJob = cause instanceof PhotoUploadError && cause.finishedJob;

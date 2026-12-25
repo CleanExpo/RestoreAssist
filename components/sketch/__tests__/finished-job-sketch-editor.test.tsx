@@ -9,7 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ForwardedRef } from "react";
 import type { FabricCanvasRef } from "../SketchCanvas";
-import { bootQueues, finishedJob, json, ownerA, ownerB } from "@/lib/__tests__/helpers/finished-job-queues";
+import { bootQueues, finishedJob, json, ownerA, ownerAElsewhere, ownerB } from "@/lib/__tests__/helpers/finished-job-queues";
 
 const REASON = "This job is finished.";
 const probe = vi.hoisted(() => ({ json: { objects: [] } as Record<string, unknown> }));
@@ -298,5 +298,22 @@ describe("RA-7968 photo pins", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Use existing photo: Damp wall" }, SLOW));
     expect(await screen.findByText(new RegExp(REASON), {}, SLOW)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry existing photo pin" })).toBeEnabled();
+  }, 20_000);
+
+  it.each([
+    ["another person signs in", () => app.signInAs(ownerB)],
+    ["the same person moves to another workspace", () => app.moveTo(ownerAElsewhere)],
+  ])("[sketch-pin] Retry sends nothing when %s", async (_name, change) => {
+    jobPhotos = [PHOTO];
+    await tapPlan();
+    fireEvent.click(await screen.findByRole("button", { name: "Use existing photo: Damp wall" }, SLOW));
+    const retry = await screen.findByRole("button", { name: "Retry existing photo pin" }, SLOW);
+    await waitFor(() => expect(retry).toBeEnabled(), SLOW);
+    expect(app.posts("/evidence-pins")).toHaveLength(1);
+    pinReply = () => json({ pin: { id: "p1" } }, 201);
+    await change();
+    fireEvent.click(screen.getByRole("button", { name: "Retry existing photo pin" }));
+    expect(await screen.findByText(/account on this device changed/i, {}, SLOW)).toBeInTheDocument();
+    expect(app.posts("/evidence-pins")).toHaveLength(1);
   }, 20_000);
 });

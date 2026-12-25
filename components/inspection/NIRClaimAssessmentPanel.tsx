@@ -31,6 +31,12 @@ import {
   NUMERIC_LAB_FIELDS,
   type LabField,
 } from "@/lib/third-party-report/schema";
+import {
+  beginCapture,
+  CaptureAccountChangedError,
+  sendAs,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { readIfCurrent } from "@/lib/nir-draft-save";
 import {
@@ -1795,6 +1801,10 @@ const NIRClaimAssessmentPanel = forwardRef<
   formDataRef.current = formData;
   const complianceDataRef = useRef(complianceData);
   complianceDataRef.current = complianceData;
+  // RA-7968: who made the unsaved edits in each form, fixed at the first one.
+  // They are saved only as that person.
+  const assessmentEditedBy = useRef<CaptureOwner | null>(null);
+  const complianceEditedBy = useRef<CaptureOwner | null>(null);
   const [asbestosWarning, setAsbestosWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // RA-7687: the lab values this form loaded or last saved, sent with a Save
@@ -1973,6 +1983,7 @@ const NIRClaimAssessmentPanel = forwardRef<
     if (lockedClaimType) return;
     setSelectedType(type);
     setFormData({});
+    assessmentEditedBy.current = null;
     setGates({});
     // A seed belongs to the claim type it was made for.
     assessmentSeedRef.current = null;
@@ -1981,6 +1992,7 @@ const NIRClaimAssessmentPanel = forwardRef<
   };
 
   const handleFieldChange = (k: string, v: unknown) => {
+    assessmentEditedBy.current ??= beginCapture();
     setFormData((prev) => ({ ...prev, [k]: v }));
   };
 
@@ -2003,8 +2015,9 @@ const NIRClaimAssessmentPanel = forwardRef<
       return;
     }
     setSaving(true);
+    const sent = formDataRef.current;
     try {
-      const res = await fetch(
+      const res = await sendAs(assessmentEditedBy.current ?? beginCapture())(
         `/api/inspections/${inspectionId}/${meta.route}`,
         {
           method: "POST",
@@ -2012,14 +2025,15 @@ const NIRClaimAssessmentPanel = forwardRef<
           body: JSON.stringify(
             type === "MOULD"
               ? {
-                  ...formDataRef.current,
+                  ...sent,
                   expectedLab: loadedLabRef.current,
                 }
-              : formDataRef.current,
+              : sent,
           ),
         },
       );
       if (res.ok) {
+        if (formDataRef.current === sent) assessmentEditedBy.current = null;
         const record = await res.json();
         if (type === "MOULD") loadedLabRef.current = labValuesOf(record);
         const g: Record<string, boolean> = {};
@@ -2047,7 +2061,9 @@ const NIRClaimAssessmentPanel = forwardRef<
       if (options?.silent) {
         throw error instanceof Error ? error : new Error("Network error");
       }
-      toast.error("Network error");
+      toast.error(
+        error instanceof CaptureAccountChangedError ? error.message : "Network error",
+      );
     } finally {
       setSaving(false);
     }
@@ -2059,16 +2075,18 @@ const NIRClaimAssessmentPanel = forwardRef<
       throw new Error("Australian Compliance has not loaded; nothing was saved");
     }
     setSavingCompliance(true);
+    const sent = complianceDataRef.current;
     try {
-      const res = await fetch(
+      const res = await sendAs(complianceEditedBy.current ?? beginCapture())(
         `/api/inspections/${inspectionId}/australian-compliance`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(complianceDataRef.current),
+          body: JSON.stringify(sent),
         },
       );
       if (res.ok) {
+        if (complianceDataRef.current === sent) complianceEditedBy.current = null;
         const record = await res.json();
         if (record.asbestosWarning) setAsbestosWarning(record.asbestosWarning);
         if (!options?.silent) toast.success("Compliance record saved");
@@ -2082,7 +2100,9 @@ const NIRClaimAssessmentPanel = forwardRef<
       if (options?.silent) {
         throw error instanceof Error ? error : new Error("Network error");
       }
-      toast.error("Network error");
+      toast.error(
+        error instanceof CaptureAccountChangedError ? error.message : "Network error",
+      );
     } finally {
       setSavingCompliance(false);
     }
@@ -2521,7 +2541,10 @@ const NIRClaimAssessmentPanel = forwardRef<
       ) : (
         <AustralianComplianceForm
           data={complianceData}
-          onChange={(k, v) => setComplianceData((p) => ({ ...p, [k]: v }))}
+          onChange={(k, v) => {
+            complianceEditedBy.current ??= beginCapture();
+            setComplianceData((p) => ({ ...p, [k]: v }));
+          }}
           asbestosWarning={asbestosWarning}
         />
       )}

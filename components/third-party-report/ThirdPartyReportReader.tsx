@@ -9,6 +9,12 @@
  * only accepted or edited facts are sent.
  */
 
+import {
+  beginCapture,
+  CaptureAccountChangedError,
+  sendAs,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
   FINISHED_JOB_KEPT_ON_SCREEN,
@@ -110,6 +116,8 @@ export default function ThirdPartyReportReader({
   onBusyChange?: (busy: boolean) => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
+  /** Who chose the report on screen; its facts are saved only as them (RA-7968). */
+  const capturedBy = useRef<CaptureOwner | null>(null);
   const [phase, setPhase] = useState<"idle" | "reading" | "review" | "saving" | "done">("idle");
   const [error, setError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<Proposal | null>(null);
@@ -122,10 +130,12 @@ export default function ThirdPartyReportReader({
   async function upload(file: File) {
     setError(null);
     setPhase("reading");
+    const chosenBy = beginCapture();
+    capturedBy.current = chosenBy;
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch(`${base}/extract`, { method: "POST", body: form });
+      const res = await sendAs(chosenBy)(`${base}/extract`, { method: "POST", body: form });
       if (!res.ok) {
         setError((await finishedJobMessage(res)) ?? readErrorMessage(res.status));
         setPhase("idle");
@@ -136,8 +146,8 @@ export default function ThirdPartyReportReader({
       setDecisions({});
       setEdits({});
       setPhase("review");
-    } catch {
-      setError(readErrorMessage(0));
+    } catch (cause) {
+      setError(cause instanceof CaptureAccountChangedError ? cause.message : readErrorMessage(0));
       setPhase("idle");
     }
   }
@@ -162,7 +172,7 @@ export default function ThirdPartyReportReader({
     : [];
 
   async function save() {
-    if (!proposal) return;
+    if (!proposal || !capturedBy.current) return;
     setError(null);
     setPhase("saving");
     onBusyChange?.(true);
@@ -179,7 +189,7 @@ export default function ThirdPartyReportReader({
       }),
     };
     try {
-      const res = await fetch(`${base}/confirm`, {
+      const res = await sendAs(capturedBy.current)(`${base}/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -218,8 +228,8 @@ export default function ThirdPartyReportReader({
       setPhase("done");
       // The values the server actually wrote, typed as stored.
       onApplied?.(json.applied, json.lab ?? null);
-    } catch {
-      setError(readErrorMessage(0));
+    } catch (cause) {
+      setError(cause instanceof CaptureAccountChangedError ? cause.message : readErrorMessage(0));
       setPhase("review");
     } finally {
       onBusyChange?.(false);

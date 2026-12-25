@@ -5,7 +5,7 @@ import { Camera } from "lucide-react";
 import toast from "react-hot-toast";
 import { computeSha256, getCurrentGps } from "@/lib/capture/cocoa-client";
 import { queueEvidenceUpload } from "@/lib/evidence-upload-queue";
-import { beginCapture, isSameSignIn, type CaptureOwner } from "@/lib/offline/account-boundary";
+import { beginCapture, CaptureAccountChangedError, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { prepareInspectionPhoto, verifyInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { FINISHED_JOB_KEPT_ON_DEVICE, isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 import {
@@ -62,7 +62,8 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
   }
 
   async function handleSubmit(payload: CaptureSubmitPayload) {
-    if (submittingRef.current || !payload.sha256) return;
+    const capturedBy = capturedByRef.current;
+    if (submittingRef.current || !payload.sha256 || !capturedBy) return;
     // Reuse the exact body and key after any uncertain POST or readback.
     pendingSubmitRef.current ??= { key: `photo-${crypto.randomUUID()}`, payload };
     setLockedCaption(pendingSubmitRef.current.payload.caption);
@@ -71,11 +72,8 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
     submittingRef.current = true;
     setUploading(true);
     try {
-      const capturedBy = (capturedByRef.current ??= beginCapture());
-      // Someone else signed in since the photo was taken: it is not theirs to
-      // send, so it waits on the device for the person who took it.
-      if (!isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
-        await queueForLater(submission, retryKey);
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        await queueForLater(submission, retryKey, capturedBy);
         return;
       }
 
@@ -92,17 +90,23 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
       let res: Response;
       const sentAt = new Date().toISOString();
       try {
-        res = await fetch(`/api/inspections/${inspectionId}/photos`, {
+        res = await sendAs(capturedBy)(`/api/inspections/${inspectionId}/photos`, {
           method: "POST",
           body: formData,
           headers: { "Idempotency-Key": retryKey },
         });
       } catch (err) {
+        // Someone else signed in since the photo was taken: it is not theirs
+        // to send, so it waits on the device for the person who took it.
+        if (err instanceof CaptureAccountChangedError) {
+          await queueForLater(submission, retryKey, capturedBy);
+          return;
+        }
         // fetch() throws TypeError on network failure (offline mid-flight,
         // DNS/connection drop) — queue instead of hard-failing (RA-6997).
         if (err instanceof TypeError) {
           pending.uncertainSince ??= sentAt;
-          await queueForLater(submission, retryKey);
+          await queueForLater(submission, retryKey, capturedBy);
           return;
         }
         throw err;
@@ -111,13 +115,13 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
       if (res.status >= 500 || [408, 409, 425, 429].includes(res.status)) {
         // Transient server-side failure — queue and retry on reconnect.
         pending.uncertainSince ??= sentAt;
-        await queueForLater(submission, retryKey);
+        await queueForLater(submission, retryKey, capturedBy);
         return;
       }
 
       const data = await res.json().catch(() => ({}));
       if (isFinishedJobRefusal(res.status, data)) {
-        await queueForLater(submission, retryKey, true);
+        await queueForLater(submission, retryKey, capturedBy, true);
         return;
       }
       if (!res.ok) {
@@ -144,7 +148,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
         });
       } catch {
         pending.uncertainSince ??= sentAt;
-        await queueForLater(submission, retryKey);
+        await queueForLater(submission, retryKey, capturedBy);
         return;
       }
       toast.success("Photo saved");
@@ -166,6 +170,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
   async function queueForLater(
     payload: CaptureSubmitPayload,
     retryKey: string,
+    capturedBy: CaptureOwner,
     finishedJobRefusal = false,
   ) {
     try {
@@ -180,7 +185,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
         directRetryKey: retryKey,
         directCocoaSha256: payload.sha256,
         liveSentAt: pendingSubmitRef.current?.uncertainSince,
-        capturedBy: capturedByRef.current ?? beginCapture(),
+        capturedBy,
         finishedJobRefusal: finishedJobRefusal || undefined,
       });
       if (finishedJobRefusal) toast.error(FINISHED_JOB_KEPT_ON_DEVICE);

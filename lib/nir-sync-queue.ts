@@ -19,7 +19,9 @@
 import { getOfflineOwner, requireOfflineOwner, ownerForCapture, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type CaptureOwner, type OfflineOwner } from "@/lib/offline/account-boundary";
 
 import { sameOfflineOwner } from "@/lib/offline/ownership";
+import { changeQueueRow } from "@/lib/offline/queue-row";
 import { notifySyncQueueChanged } from "@/lib/offline/sync-status-event";
+import { sanitizeString } from "@/lib/sanitize";
 import {
   FINISHED_JOB_STATUS,
   isFinishedJobResponse,
@@ -41,10 +43,9 @@ const CONFLICT_STORE = "sync-conflicts";
 const MAX_RETRY_COUNT = 5;
 // RA-1762 — sketch saves represent potentially 30+ minutes of irrecoverable
 // canvas work; permanently failing them after 48s of retries (the default
-// MAX_RETRY_COUNT * RETRY_BACKOFF_MS) is unacceptable. Use a much higher cap
+// MAX_RETRY_COUNT) is unacceptable. Use a much higher cap
 // for sketches; per-type overrides live in `getMaxRetryCount` below.
 const SKETCH_SAVE_MAX_RETRY_COUNT = 1000; // ~effectively unlimited
-const RETRY_BACKOFF_MS = [1000, 2000, 5000, 10000, 30000]; // exponential backoff
 
 function getMaxRetryCount(type: QueueEntryType): number {
   if (type === "sketch-save") return SKETCH_SAVE_MAX_RETRY_COUNT;
@@ -177,10 +178,6 @@ export interface SyncQueueEntry {
   finishedJobRefusal?: boolean;
   retryCount: number;
   status: "pending" | "processing" | "failed";
-  /** RA-7862 B15 — POST succeeded; verify on server before another POST. */
-  verifyPending?: boolean;
-  /** Moisture / environmental row id from a successful POST body. */
-  serverResourceId?: string;
   /**
    * RA-8242 - the HTTP status of a permanent rejection. Set only when the
    * server refused the save for good; the entry is then `failed` and the
@@ -525,39 +522,22 @@ export async function getFailedEntries(
 export async function retryFailedEntry(id: string): Promise<boolean> {
   const db = await openDatabase();
 
-  const reset = await new Promise<boolean>((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, "readwrite");
-    const store = tx.objectStore(QUEUE_STORE);
-    let found = false;
-    const read = store.get(id) as IDBRequest<SyncQueueEntry | undefined>;
-    read.onsuccess = () => {
-      const entry = read.result;
-      if (!entry || !ownsOfflineEntry(entry) || entry.status !== "failed") return;
-      found = true;
-      store.put({
-        ...entry,
-        status: "pending",
-        retryCount: 0,
-        lastAttemptAt: undefined,
-        rejectedStatus: undefined,
-        finishedJobRefusal: undefined,
-        // The user saw "may already be on the job" and chose to send: that
-        // settles the earlier send. Otherwise its record stays, so a reading
-        // that may have arrived is still looked for before it is sent again.
-        ...(mayAlreadyBeOnJob(entry)
-          ? {
-              mayBeOnJob: undefined,
-              firstSentAt: undefined,
-              verifyPending: undefined,
-              serverResourceId: undefined,
-            }
-          : { firstSentAt: earliestUncertainSend(entry) }),
-      });
+  const reset = await changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, id, (entry) => {
+    if (!ownsOfflineEntry(entry) || entry.status !== "failed") return undefined;
+    return {
+      ...entry,
+      status: "pending",
+      retryCount: 0,
+      lastAttemptAt: undefined,
+      rejectedStatus: undefined,
+      finishedJobRefusal: undefined,
+      // The user saw "may already be on the job" and chose to send: that
+      // settles the earlier send. Otherwise its record stays, so a reading
+      // that may have arrived is still looked for before it is sent again.
+      ...(mayAlreadyBeOnJob(entry)
+        ? { mayBeOnJob: undefined, firstSentAt: undefined }
+        : { firstSentAt: earliestUncertainSend(entry) }),
     };
-    read.onerror = () => reject(read.error);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error ?? new Error("Retry was not saved"));
-    tx.oncomplete = () => resolve(found);
   });
   if (!reset) return false;
   notifySyncQueueChanged();
@@ -620,20 +600,16 @@ export async function discardSupersededSketchSaves(
   });
 }
 
+/**
+ * RA-7968 - removes the entry only while it is still failed. One that Retry has
+ * just taken back is on its way to the server and is left alone.
+ */
 export async function removeFailedEntry(id: string): Promise<void> {
-  const entry = (await getFailedEntries()).find((item) => item.id === id);
-  if (!entry || !ownsOfflineEntry(entry)) return;
   const db = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, "readwrite");
-    tx.objectStore(QUEUE_STORE).delete(id);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error ?? new Error("Not removed"));
-    tx.oncomplete = () => {
-      notifySyncQueueChanged();
-      resolve();
-    };
-  });
+  const removed = await changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, id, (entry) =>
+    ownsOfflineEntry(entry) && entry.status === "failed" ? "delete" : undefined,
+  );
+  if (removed) notifySyncQueueChanged();
 }
 
 /**
@@ -690,21 +666,18 @@ function earliestUncertainSend(entry: SyncQueueEntry): string | undefined {
   return entry.firstSentAt ?? (entry.retryCount > 0 ? entry.queuedAt : undefined);
 }
 
+/** Compared as the moisture route stores the text (its own cleaner and limits). */
 function sameReading(entry: SyncQueueEntry, row: ExportMoistureRow): boolean {
-  const payload = entry.payload;
-  if (!payload || typeof payload !== "object") return false;
-  const p = payload as {
-    location?: string;
-    surfaceType?: string;
-    moistureLevel?: number;
+  const p = (entry.payload ?? {}) as {
+    location?: unknown;
+    surfaceType?: unknown;
+    moistureLevel?: unknown;
   };
   return (
-    typeof p.location === "string" &&
-    typeof p.surfaceType === "string" &&
     typeof p.moistureLevel === "number" &&
-    p.location.trim() === row.location &&
-    p.surfaceType === row.material &&
-    p.moistureLevel === row.moistureContent
+    p.moistureLevel === row.moistureContent &&
+    sanitizeString(p.location, 200) === row.location &&
+    sanitizeString(p.surfaceType, 100) === row.material
   );
 }
 
@@ -720,44 +693,25 @@ function findReading(
   rows: ExportMoistureRow[],
 ): "ambiguous" | "missing" {
   const sentAt = Date.parse(earliestUncertainSend(entry) ?? entry.queuedAt);
+  // Every comparison allows for the device clock running ahead of the server's.
+  const earliest = sentAt - LISTED_READING_CLOCK_SLACK_MS;
   const savedAt = (row: ExportMoistureRow) => Date.parse(row.readingDate ?? "");
-  if (
-    rows.some(
-      (row) =>
-        sameReading(entry, row) &&
-        savedAt(row) >= sentAt - LISTED_READING_CLOCK_SLACK_MS,
-    )
-  ) {
+  if (rows.some((row) => sameReading(entry, row) && savedAt(row) >= earliest)) {
     return "ambiguous";
   }
   const reachesFirstSend =
-    rows.length < EXPORT_READINGS_CAP || rows.some((row) => savedAt(row) < sentAt);
+    rows.length < EXPORT_READINGS_CAP || rows.some((row) => savedAt(row) < earliest);
   return reachesFirstSend ? "missing" : "ambiguous";
-}
-
-async function putQueueEntry(
-  db: IDBDatabase,
-  entry: SyncQueueEntry,
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, "readwrite");
-    const req = tx.objectStore(QUEUE_STORE).put(entry);
-    req.onerror = () => reject(req.error);
-    tx.oncomplete = () => {
-      notifySyncQueueChanged();
-      resolve();
-    };
-  });
 }
 
 /**
  * RA-7862 B15 — moisture rows are time-series; after idempotency TTL expires a
- * blind re-POST duplicates. List via export-data and match payload fingerprint.
+ * blind re-POST duplicates, so look on the job first. RA-7968: this only looks.
+ * Nothing but the server naming the saved reading removes it from the device.
  */
-async function tryClearMoistureViaExportListing(
-  db: IDBDatabase,
+async function lookForReading(
   entry: SyncQueueEntry,
-): Promise<"cleared" | "ambiguous" | "missing" | "unread" | "offline"> {
+): Promise<"ambiguous" | "missing" | "unread" | "offline"> {
   const readback = await fetchOfflineReplay(
     entry.owner,
     `/api/inspections/${entry.inspectionId}/export-data`,
@@ -767,15 +721,7 @@ async function tryClearMoistureViaExportListing(
   const data = readback.ok ? await readback.json().catch(() => null) : null;
   const readings = data?.moistureReadings;
   if (!Array.isArray(readings)) return "unread";
-  const found = findReading(entry, readings as ExportMoistureRow[]);
-  // Only the server's own 2xx to this entry removes it. Content alone never does:
-  // the caller keeps the reading and the user decides.
-  const confirmed = entry.verifyPending === true || Boolean(entry.serverResourceId);
-  if (found === "ambiguous" && confirmed) {
-    await removeEntry(db, entry.id);
-    return "cleared";
-  }
-  return found;
+  return findReading(entry, readings as ExportMoistureRow[]);
 }
 
 /**
@@ -796,21 +742,6 @@ function earlierSendOutlivedItsKey(entry: SyncQueueEntry): boolean {
   if (sentAt === undefined) return false;
   const at = Date.parse(sentAt);
   return !Number.isFinite(at) || Date.now() - at >= MOISTURE_VERIFY_AFTER_MS;
-}
-
-/**
- * Read back before re-POSTing only where the key cannot be trusted: an
- * unconfirmed 2xx, or a send old enough that its key may have expired.
- * Inside the TTL a retry (409 in flight, 5xx, lost response) is safe to POST,
- * and gating every retry on the read-back left readings unsynced.
- */
-function moistureNeedsVerifyBeforePost(entry: SyncQueueEntry): boolean {
-  if (entry.type !== "moisture-reading") return false;
-  return (
-    entry.verifyPending === true ||
-    Boolean(entry.serverResourceId) ||
-    earlierSendOutlivedItsKey(entry)
-  );
 }
 
 /**
@@ -836,19 +767,19 @@ function isInsertedReading(type: QueueEntryType): boolean {
  */
 function firstSendStamp(db: IDBDatabase, entry: SyncQueueEntry) {
   if (!isInsertedReading(entry.type) || entry.firstSentAt) return null;
-  const write = (firstSentAt: string | undefined) => {
-    entry.firstSentAt = firstSentAt;
-    return new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(QUEUE_STORE, "readwrite");
-      const req = tx.objectStore(QUEUE_STORE).put(entry);
-      req.onerror = () => reject(req.error);
-      tx.oncomplete = () => resolve();
-    });
-  };
+  const write = (firstSentAt: string | undefined) =>
+    changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, entry.id, (current) => ({
+      ...current,
+      firstSentAt,
+    }));
   return {
-    set: () =>
-      write(earliestUncertainSend(entry) ?? new Date().toISOString()),
-    undo: () => write(undefined),
+    set: async () => {
+      const kept = await write(earliestUncertainSend(entry) ?? new Date().toISOString());
+      if (!kept) throw new Error("This reading is no longer waiting to be sent");
+    },
+    undo: async () => {
+      await write(undefined);
+    },
   };
 }
 
@@ -892,33 +823,23 @@ async function drainQueueImpl(): Promise<number> {
         await markEntryFailed(db, entry.id, { mayBeOnJob: true });
         continue;
       }
-      if (moistureNeedsVerifyBeforePost(entry)) {
-        const verify = await tryClearMoistureViaExportListing(db, entry);
-        if (verify === "cleared") {
-          syncedCount++;
+      // Inside the key's life a retry (409 in flight, 5xx, lost response, a 2xx
+      // that named nothing) is safe to POST. Past it, look on the job first.
+      if (entry.type === "moisture-reading" && earlierSendOutlivedItsKey(entry)) {
+        const found = await lookForReading(entry);
+        if (found === "offline") break;
+        // A failed look-up is not an empty job. After the last try, and
+        // whenever the job may hold this reading, the user decides.
+        const lastTry = entry.retryCount + 1 >= getMaxRetryCount(entry.type);
+        if (found === "ambiguous" || (found === "unread" && lastTry)) {
+          await markEntryFailed(db, entry.id, { mayBeOnJob: true });
           continue;
         }
-        if (verify === "offline") break;
-        if (earlierSendOutlivedItsKey(entry)) {
-          if (verify === "ambiguous") {
-            await markEntryFailed(db, entry.id, { mayBeOnJob: true });
-            continue;
-          }
-          if (verify === "unread") {
-            // A failed look-up is not an empty job. After the last try the
-            // user decides.
-            if (entry.retryCount + 1 >= getMaxRetryCount(entry.type)) {
-              await markEntryFailed(db, entry.id, { mayBeOnJob: true });
-            } else {
-              await incrementRetry(db, entry);
-            }
-            continue;
-          }
+        if (found === "unread") {
+          await incrementRetry(db, entry.id);
+          continue;
         }
-        // "missing": the server does not hold this reading, so POST it. The
-        // Idempotency-Key still dedupes a replay inside the TTL. Re-queueing
-        // for another read-back here would never POST, and the reading would
-        // never sync.
+        // "missing": the server does not hold this reading, so POST it.
       }
 
       // RA-1762 — sketch-save entries piggyback the staleness check on
@@ -961,36 +882,18 @@ async function drainQueueImpl(): Promise<number> {
 
       if (!response) break;
       if (response.ok) {
-        if (entry.type === "moisture-reading") {
+        if (isInsertedReading(entry.type)) {
           const posted = await response.json().catch(() => null);
-          const serverResourceId =
-            typeof posted?.moistureReading?.id === "string"
-              ? posted.moistureReading.id
-              : undefined;
-          // A 2xx naming the committed row is the server's own confirmation.
-          // Only an unconfirmed 2xx falls back to the export-data read-back,
-          // whose fingerprint match is too strict to gate every success on.
-          if (serverResourceId) {
-            await removeEntry(db, entry.id);
-            syncedCount++;
+          const saved =
+            entry.type === "moisture-reading"
+              ? posted?.moistureReading
+              : posted?.environmentalData;
+          // Only a 2xx naming the saved row is a receipt. Anything less is sent
+          // again under the same key, which cannot save it twice.
+          if (typeof saved?.id !== "string") {
+            await incrementRetry(db, entry.id);
             continue;
           }
-          const verify = await tryClearMoistureViaExportListing(db, {
-            ...entry,
-            verifyPending: true,
-          });
-          if (verify === "cleared") {
-            syncedCount++;
-            continue;
-          }
-          if (verify === "offline") break;
-          await putQueueEntry(db, {
-            ...entry,
-            verifyPending: true,
-            retryCount: entry.retryCount + 1,
-            lastAttemptAt: new Date().toISOString(),
-          });
-          continue;
         }
         if (entry.type === "sketch-save") {
           await announceSketchReplay(entry, response);
@@ -1024,7 +927,7 @@ async function drainQueueImpl(): Promise<number> {
           // RA-7568 / RA-7605 — moisture and environmental 409 are
           // withIdempotency in-flight / key reuse, not a sketch conflict.
           // Retry; do not drop the reading.
-          await incrementRetry(db, entry);
+          await incrementRetry(db, entry.id);
         } else {
           await storeConflict(db, entry, serverPayload);
           await removeEntry(db, entry.id);
@@ -1051,11 +954,11 @@ async function drainQueueImpl(): Promise<number> {
         announceSketchRejection(entry, response.status);
       } else {
         // Retriable error
-        await incrementRetry(db, entry);
+        await incrementRetry(db, entry.id);
       }
     } catch {
       // A sign-out must not consume retries or discard work.
-      if (ownsOfflineEntry(entry)) await incrementRetry(db, entry);
+      if (ownsOfflineEntry(entry)) await incrementRetry(db, entry.id);
     }
   }
 
@@ -1158,12 +1061,8 @@ export async function resolveConflictWithLocal(
 // ─── INTERNAL HELPERS ─────────────────────────────────────────────────────────
 
 async function removeEntry(db: IDBDatabase, id: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, "readwrite");
-    const req = tx.objectStore(QUEUE_STORE).delete(id);
-    req.onerror = () => reject(req.error);
-    tx.oncomplete = () => { notifySyncQueueChanged(); resolve(); };
-  });
+  await changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, id, () => "delete");
+  notifySyncQueueChanged();
 }
 
 /**
@@ -1242,47 +1141,22 @@ async function markEntryFailed(
     >
   > = {},
 ): Promise<void> {
-  const entry = await new Promise<SyncQueueEntry>((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, "readonly");
-    const req = tx.objectStore(QUEUE_STORE).get(id);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-  // RA-8056: the entry was removed while its replay was in flight (a live
-  // save superseded it). There is nothing left to keep.
-  if (!entry) return;
-
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, "readwrite");
-    const req = tx.objectStore(QUEUE_STORE).put({
-      ...entry,
-      status: "failed",
-      ...outcome,
-    });
-    req.onerror = () => reject(req.error);
-    tx.oncomplete = () => { notifySyncQueueChanged(); resolve(); };
-  });
+  // RA-8056: an entry removed while its replay was in flight (a live save
+  // superseded it) stays removed. There is nothing left to keep.
+  await changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, id, (current) => ({
+    ...current,
+    status: "failed",
+    ...outcome,
+  }));
+  notifySyncQueueChanged();
 }
 
-async function incrementRetry(
-  db: IDBDatabase,
-  entry: SyncQueueEntry,
-): Promise<void> {
-  const backoffMs =
-    RETRY_BACKOFF_MS[Math.min(entry.retryCount, RETRY_BACKOFF_MS.length - 1)];
-  const nextAttempt = new Date(Date.now() + backoffMs).toISOString();
-
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(QUEUE_STORE, "readwrite");
-    const req = tx.objectStore(QUEUE_STORE).put({
-      ...entry,
-      retryCount: entry.retryCount + 1,
-      lastAttemptAt: new Date().toISOString(),
-      nextAttemptAt: nextAttempt,
-    });
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
-  });
+async function incrementRetry(db: IDBDatabase, id: string): Promise<void> {
+  await changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, id, (current) => ({
+    ...current,
+    retryCount: current.retryCount + 1,
+    lastAttemptAt: new Date().toISOString(),
+  }));
 }
 
 async function storeConflict(

@@ -69,8 +69,8 @@ import {
 import {
   OFFLINE_CONTEXT_EVENT,
   beginCapture,
-  isSameSignIn,
   ownsOfflineEntry,
+  sendAs,
   type CaptureOwner,
 } from "@/lib/offline/account-boundary";
 import { saveFileCopy } from "@/lib/save-file-copy";
@@ -486,6 +486,8 @@ export function SketchEditorV2({
     floorId: string;
     floorClientKey: string;
     inspectionId: string;
+    /** Who placed it; Retry never sends it as anyone else (RA-7968). */
+    capturedBy: CaptureOwner;
     file: File;
     preparedFile?: File;
     key: string;
@@ -499,6 +501,7 @@ export function SketchEditorV2({
     floorId: string;
     floorClientKey: string;
     inspectionId: string;
+    capturedBy: CaptureOwner;
     photo: ExistingEvidencePhoto;
     error?: string;
   } | null>(null);
@@ -1516,12 +1519,11 @@ export function SketchEditorV2({
           ? `/api/capture/${captureToken}/sketch`
           : `/api/inspections/${inspectionId}/sketches`;
         try {
-          // Someone else signed in since this edit: it is not theirs to send.
-          if (!captureMode && !isSameSignIn(capturedBy)) {
-            throw new Error("account changed");
-          }
+          // A homeowner's link has no account. Everyone else sends only as the
+          // person who made the edit; a refusal is queued under them below.
+          const sendFloor = captureMode ? fetch : sendAs(capturedBy);
           const postFloor = (revisionToSend: string | undefined) =>
-            fetch(saveUrl, {
+            sendFloor(saveUrl, {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
@@ -2456,6 +2458,7 @@ export function SketchEditorV2({
       photo: ExistingEvidencePhoto,
       pinKey: string,
       details: {
+        capturedBy: CaptureOwner;
         captureSource: "camera" | "import";
         fileName?: string;
         fileSizeBytes?: number;
@@ -2475,7 +2478,7 @@ export function SketchEditorV2({
       if (!persistedId || persistedId.startsWith(uid)) throw new Error("Save this floor before attaching a photo pin");
       if (!stillCurrent()) throw new Error("Return to the original job and floor before pinning this photo");
 
-      const pinRes = await fetch(
+      const pinRes = await sendAs(details.capturedBy)(
         `/api/inspections/${inspectionId}/sketches/${persistedId}/evidence-pins`,
         {
           method: "POST",
@@ -2532,7 +2535,7 @@ export function SketchEditorV2({
       setPendingPinPhoto((current) => current?.key === pending.key ? { ...current, preparedFile } : current);
       let verifiedPhoto = pending.verifiedPhoto;
       if (!verifiedPhoto) {
-        const saved = await uploadInspectionPhoto(inspectionId, preparedFile, pending.key, fetch, { location: "Floor plan pin" });
+        const saved = await uploadInspectionPhoto(inspectionId, preparedFile, pending.key, sendAs(pending.capturedBy), { location: "Floor plan pin" });
         verifiedPhoto = {
           id: saved.id,
           url: saved.url,
@@ -2568,7 +2571,7 @@ export function SketchEditorV2({
         }
       }
       await persistEvidencePin(pending.coords, verifiedPhoto, `pin-${pending.key}`, {
-        captureSource: "camera", fileName: preparedFile.name, fileSizeBytes: preparedFile.size,
+        capturedBy: pending.capturedBy, captureSource: "camera", fileName: preparedFile.name, fileSizeBytes: preparedFile.size,
       });
       if (!targetIsCurrent()) throw new Error("Photo pin may have saved. Return to its floor and retry verification.");
       setExistingEvidencePhotos((prev) => prev.some((photo) => photo.id === verifiedPhoto.id) ? prev : [verifiedPhoto, ...prev]);
@@ -2591,6 +2594,7 @@ export function SketchEditorV2({
       floorId: floorsData[activeIdx].floor.id,
       floorClientKey: floorsData[activeIdx].clientKey,
       inspectionId,
+      capturedBy: beginCapture(),
       file: coords.file,
       key: `photo-${crypto.randomUUID()}`,
     };
@@ -2631,7 +2635,7 @@ export function SketchEditorV2({
         }
       }
       if (!targetIsCurrent()) throw new Error("Return to the original job and floor before pinning this photo");
-      await persistEvidencePin(pending.coords, pending.photo, pending.key, { captureSource: "import" });
+      await persistEvidencePin(pending.coords, pending.photo, pending.key, { capturedBy: pending.capturedBy, captureSource: "import" });
       if (!targetIsCurrent()) throw new Error("Pin may have saved. Return to its floor and retry verification.");
       setPendingExistingPin((current) => current?.key === pending.key ? null : current);
       toast.success("Existing photo pinned to this floor");
@@ -2655,6 +2659,7 @@ export function SketchEditorV2({
       floorId: floorsData[activeIdx].floor.id,
       floorClientKey: floorsData[activeIdx].clientKey,
       inspectionId,
+      capturedBy: beginCapture(),
       photo: coords.photo,
     };
     setPendingExistingPin(pending);

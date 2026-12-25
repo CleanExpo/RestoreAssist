@@ -5,6 +5,8 @@ import { Suspense } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finishedJob, json } from "@/lib/__tests__/helpers/finished-job-queues";
+import { ownerA, ownerAElsewhere, ownerB } from "@/lib/__tests__/helpers/finished-job-queues";
+import { endOfflineSession, refreshOfflineOwner, setOfflineSession } from "@/lib/offline/account-boundary";
 import type { MetadataEvidenceDraft } from "@/lib/evidence/submit-metadata-evidence";
 
 const REASON = "This job is finished.";
@@ -62,6 +64,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Who the server says is signed in. Null: it does not say. */
+let signedIn: typeof ownerA | null = null;
 const workflow = {
   id: "wf_1",
   jobType: "WATER_DAMAGE",
@@ -96,6 +100,7 @@ async function capturePhoto(answers: Array<() => Response>) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/auth/offline-context") return json({ owner: signedIn });
       if (url.endsWith("/evidence") && init?.method === "POST") {
         return (answers.shift() as () => Response)();
       }
@@ -141,6 +146,38 @@ describe("RA-7968 guided capture", () => {
     const retry = await capturePhoto([() => json({ error: "down" }, 503), finishedJob]);
     fireEvent.click(retry);
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(REASON));
+    await screen.findByRole("button", { name: "Retry pending photo" });
+    expect(await clearPhoto()).toBe("Clear photo with uncertain upload?");
+  });
+});
+
+describe("RA-7968 guided capture when the account changes", () => {
+  afterEach(() => {
+    endOfflineSession();
+    signedIn = null;
+  });
+
+  it.each([
+    ["another person signs in", ownerB],
+    ["the same person moves to another workspace", ownerAElsewhere],
+  ])("[guided-capture] Retry sends nothing when %s, and the photo stays", async (_name, next) => {
+    signedIn = ownerA;
+    vi.stubGlobal("fetch", vi.fn(async () => json({ owner: signedIn })));
+    setOfflineSession(ownerA.userId);
+    expect(await refreshOfflineOwner()).toEqual(ownerA);
+    const unused = vi.fn(() => json({}, 201));
+    const retry = await capturePhoto([() => json({ error: "down" }, 503), unused]);
+
+    if (next.userId !== ownerA.userId) endOfflineSession();
+    signedIn = next;
+    setOfflineSession(next.userId);
+    expect(await refreshOfflineOwner()).toEqual(next);
+    toast.error.mockClear();
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/account on this device changed/i)),
+    );
+    expect(unused).not.toHaveBeenCalled();
     await screen.findByRole("button", { name: "Retry pending photo" });
     expect(await clearPhoto()).toBe("Clear photo with uncertain upload?");
   });
