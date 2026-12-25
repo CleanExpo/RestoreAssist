@@ -13,6 +13,7 @@ vi.mock("@/components/landing/home/MarketingShell", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -26,6 +27,26 @@ describe("Report check entry", () => {
     rerender(<ReportCheckPage />);
     expect(screen.queryByRole("main")).toBeNull();
     expect(replace).toHaveBeenCalledWith("/login");
+  });
+
+  it.each([
+    ["RestoreAssistIOSShell", true],
+    ["Mozilla/5.0 (iPhone) Capacitor iOS", true],
+    ["Mozilla/5.0 (iPhone) Safari/604.1", false],
+  ] as const)("handles an unavailable bridge on entry with %s", (agent, shell) => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(agent);
+    vi.stubGlobal("Capacitor", { getPlatform: () => { throw new Error("bridge unavailable"); } });
+    history.replaceState(null, "", "/terms");
+    const { rerender } = render(<div>Terms</div>);
+    history.pushState(null, "", "/report-check?utm_source=facebook");
+    rerender(<ReportCheckPage />);
+    if (shell) {
+      expect(screen.queryByRole("main")).toBeNull();
+      expect(replace).toHaveBeenCalledWith("/login");
+    } else {
+      expect(screen.getByRole("main")).toBeTruthy();
+      expect(replace).not.toHaveBeenCalled();
+    }
   });
 
   it("keeps the check available in a browser and uses the approved CARSI release destination", () => {

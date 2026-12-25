@@ -22,6 +22,7 @@ describe("Report check", () => {
     answer("Yes", "Yes", "Yes");
     expect(screen.getByRole("status").textContent).toContain("second technician");
     const trial = screen.getByRole("link", { name: /free trial/i });
+    expect(trial.getAttribute("href")).toBe("/start?ref=report_check");
     const url = new URL((trial as HTMLAnchorElement).href);
     expect(url.pathname).toBe("/start");
     expect(trialSignupPath(url.searchParams)).toBe("/signup?ref=report_check");
@@ -50,13 +51,26 @@ describe("Report check", () => {
 
   it("links to the pathway without sending any answers", () => {
     render(<ReportCheck />);
-    answer("Yes", "Need help", "Yes");
-    const link = screen.getByRole("link", { name: /CARSI/ }) as HTMLAnchorElement;
-    const first = link.href;
-    expect(new URL(first).pathname).toBe("/pathway");
-    answer("Missing", "Missing", "Need help");
-    expect(link.href).toBe(first);
-    expect(link.getAttribute("referrerpolicy")).toBe("no-referrer");
+    const choices = ["Yes", "Missing", "Need help"];
+    // Changing an answer can unmount the training link. Inspect the current DOM each time.
+    for (const reading of choices) {
+      for (const limits of choices) {
+        for (const next of choices) {
+          answer(reading, limits, next);
+          const trial = screen.getByRole("link", { name: /free trial/i });
+          expect(trial.getAttribute("href")).toBe("/start?ref=report_check");
+          const learning = screen.queryByRole("link", { name: /CARSI/ });
+          if ([reading, limits, next].includes("Need help")) {
+            expect(learning?.getAttribute("href")).toBe(
+              "https://carsi.com.au/pathway?utm_source=restoreassist&utm_medium=referral&utm_campaign=perspective_to_purchase&utm_content=report_proof",
+            );
+            expect(learning?.getAttribute("referrerpolicy")).toBe("no-referrer");
+          } else {
+            expect(learning).toBeNull();
+          }
+        }
+      }
+    }
   });
 });
 
