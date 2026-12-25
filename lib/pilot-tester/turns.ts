@@ -30,3 +30,24 @@ const transaction = (...args: unknown[]) =>
 export const pilotPrisma = new Proxy({} as typeof prisma, {
   get: (_target, key) => (key === "$transaction" ? transaction : Reflect.get(prisma, key)),
 });
+
+/** Whether the database refused a transaction because another ran at the same
+ * time. Nothing of it was saved, so it can be repeated. */
+export function isClash(error: unknown): boolean {
+  const { code, meta } = (error ?? {}) as { code?: unknown; meta?: unknown };
+  // A raw query reports the database's own code.
+  return code === "P2034" || (code === "P2010" && /\b(40001|40P01)\b/.test(JSON.stringify(meta) + String(error)));
+}
+
+/** Run a transaction again when it clashed, unless `mayRepeat` says otherwise. */
+export async function retryClash<T>(work: () => Promise<T>, mayRepeat: () => boolean = () => true): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await work();
+    } catch (error) {
+      if (attempt >= 10 || !isClash(error) || !mayRepeat()) throw error;
+      // Different waits, so that the same two do not keep clashing.
+      await new Promise((done) => setTimeout(done, Math.random() * 50 * attempt));
+    }
+  }
+}

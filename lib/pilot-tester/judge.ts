@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { endUnsentCheck, keepCheckCost, recordLateCheckCost, requireOpenCheck, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
-import { pilotPrisma as prisma } from "@/lib/pilot-tester/turns";
+import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
+import { isClash, pilotPrisma as prisma, retryClash } from "@/lib/pilot-tester/turns";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
   approvePilotNoChargeInTransaction,
@@ -65,7 +65,7 @@ export async function judgePilotAssessment(input: {
   idempotencyKey: string;
 }): Promise<PilotJudgeReceipt> {
   assertJudgeIdempotencyKey(input.idempotencyKey);
-  const attempt = await claimJudgeReceipt(input);
+  const attempt = await retryClash(() => claimJudgeReceipt(input));
   if (attempt.kind === "replay") {
     return attempt.receipt;
   }
@@ -110,12 +110,12 @@ export async function judgePilotAssessment(input: {
     throw new PilotJudgeError(503, "Server-owned pilot judge is not configured");
   }
   const start = Date.now();
-  let response: Awaited<ReturnType<Anthropic["messages"]["create"]>>;
+  let response: Anthropic.Message;
   let isSent = false;
-  let reply: typeof response | undefined;
+  let reply: Anthropic.Message | undefined;
   try {
     const client = new Anthropic({ apiKey });
-    response = await withPilotWorkspaceProviderAuthority(
+    response = await retryClash(() => withPilotWorkspaceProviderAuthority(
       input.actorUserId,
       input.workspaceId,
       async (tx) => {
@@ -131,7 +131,7 @@ export async function judgePilotAssessment(input: {
         if (repliedCostUsd) await keepCheckCost(tx, "JUDGE", attempt.receiptId, repliedCostUsd);
         return reply;
       },
-    );
+    ), () => !isSent);
   } catch (error) {
     if (error instanceof PilotContractError && error.code === "PILOT_SANDBOX_NOT_FOUND") {
       await finalizeJudgeReceiptTerminal({
@@ -147,21 +147,26 @@ export async function judgePilotAssessment(input: {
     }
     // The provider may have answered before the lock's transaction failed.
     const repliedCostUsd = reply ? judgeCostUsd(reply) : null;
-    if (repliedCostUsd) {
+    if (repliedCostUsd && isClash(error)) {
+      // Only the saved cost was undone. Keep it again and use the paid reply.
+      await holdCheckCost(attempt.receiptId, repliedCostUsd, true).catch(() => undefined);
+    } else if (repliedCostUsd) {
       await recordLateCheckCost({
         kind: "JUDGE", receiptId: attempt.receiptId, reservationId, costUsd: repliedCostUsd,
         errorMessage: "Pilot judge reply was lost after the provider charged for it",
       });
       throw new PilotJudgeError(502, "Pilot judge provider request failed");
+    } else {
+      await markJudgeReceiptUnresolved({
+        workspaceId: input.workspaceId,
+        reservationId,
+        receiptId: attempt.receiptId,
+        errorStatus: 502,
+        errorMessage: "Pilot judge provider request failed",
+      });
+      throw new PilotJudgeError(502, "Pilot judge provider request failed");
     }
-    await markJudgeReceiptUnresolved({
-      workspaceId: input.workspaceId,
-      reservationId,
-      receiptId: attempt.receiptId,
-      errorStatus: 502,
-      errorMessage: "Pilot judge provider request failed",
-    });
-    throw new PilotJudgeError(502, "Pilot judge provider request failed");
+    response = reply!;
   }
   const costUsd = judgeCostUsd(response);
   if (costUsd === null) {
@@ -410,7 +415,7 @@ type JudgeOutcome = Parameters<typeof endJudgeReceipt>[0];
 
 async function finalizeJudgeReceiptTerminal(data: JudgeOutcome) {
   try {
-    await endJudgeReceipt(data);
+    await retryClash(() => endJudgeReceipt(data));
   } catch (error) {
     if (data.costUsd !== undefined) {
       await recordLateCheckCost({

@@ -171,6 +171,18 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
     expect(closed.totalActualCostUsd).toBeCloseTo(0.025, 10);
   });
 
+  it.each(["judge", "adjuster"])("keeps every paid result when several %s checks run at once", async (check) => {
+    const reservationId = await reserve(1);
+    const ids = await Promise.all(Array.from({ length: 6 }, () => assessment(reservationId)));
+    const results = await Promise.allSettled(ids.map((id) => (check === "judge" ? judge(id) : adjust(id))));
+    const sent = (check === "judge" ? createMessage : dispatch).mock.calls.length;
+    expect(results.filter(({ status }) => status === "rejected")).toEqual([]);
+    expect(sent).toBe(6);
+    const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    expect(closed.failedAttemptCostUsd).toBe(0);
+    expect(closed.totalActualCostUsd).toBeCloseTo(sent * (check === "judge" ? 0.01 : 0.015), 10);
+  }, 30_000);
+
   it("counts a failed judge and adjuster cost once", async () => {
     const reservationId = await reserve(0.05);
     const id = await assessment(reservationId);
@@ -437,7 +449,11 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       let deleted: Promise<Response> | undefined;
       const deleteNext = async () => {
         deleted = ways[0][1]();
-        await new Promise((done) => setTimeout(done, 500));
+        await vi.waitFor(async () => {
+          const [{ queued }] = await prisma.$queryRaw<{ queued: boolean }[]>`
+            SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted) AS queued`;
+          expect(queued).toBe(true);
+        }, { timeout: 4_000 });
       };
       createMessage.mockImplementation(async () => {
         await deleteNext();
@@ -453,7 +469,8 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       expect((await deleted!).status).toBe(200);
 
       const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
-      expect(closed.generationCostUsd).toBeCloseTo(0.03, 10);
+      // The reply may still be recorded first, and then it is a failed check.
+      expect(closed.generationCostUsd + closed.failedAttemptCostUsd).toBeCloseTo(0.03, 10);
       expect(closed.totalActualCostUsd).toBeCloseTo(0.03, 10);
     });
 

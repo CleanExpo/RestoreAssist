@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
 import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
-import { pilotPrisma } from "@/lib/pilot-tester/turns";
+import { isClash, pilotPrisma, retryClash } from "@/lib/pilot-tester/turns";
 import { prisma } from "@/lib/prisma";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
@@ -316,7 +316,7 @@ export async function runAdjusterAgent(
     pilotAssessmentPayload = generation.pilotArtefactPayload;
     if (!generation.workspaceId) throw new Error("Pilot assessment generation has no workspace");
     const policy = requireAiTaskPolicy("report_drafting");
-    const claim = await claimPilotAdjuster({
+    const claimInput = {
       actorUserId: requestedBinding.actorUserId,
       authorisedMaxCostUsd: policy.maxEstimatedCostUsd,
       workspaceId: generation.workspaceId,
@@ -324,7 +324,8 @@ export async function runAdjusterAgent(
       inspectionId,
       assessmentGenerationId: requestedBinding.assessmentGenerationId,
       assessmentSha256: requestedBinding.assessmentSha256,
-    });
+    };
+    const claim = await retryClash(() => claimPilotAdjuster(claimInput));
     if (claim.kind === "replay") {
       await requirePilotWorkspace(requestedBinding.actorUserId, requestedBinding.workspaceId);
       return claim.result;
@@ -360,7 +361,7 @@ export async function runAdjusterAgent(
   let reply: typeof aiResponse | undefined;
   try {
     aiResponse = requestedBinding
-      ? await withPilotWorkspaceProviderAuthority(
+      ? await retryClash(() => withPilotWorkspaceProviderAuthority(
         requestedBinding.actorUserId,
         requestedBinding.workspaceId,
         async (tx) => {
@@ -375,7 +376,7 @@ export async function runAdjusterAgent(
           if (provenPilotCost(reply)) await keepCheckCost(tx, "ADJUSTER", pilotReceiptId!, Number(reply.estimatedCostUsd));
           return reply;
         },
-      )
+      ), () => !isSent)
       : await restoreAssistAiDispatch({
         systemPrompt: ADJUSTER_SYSTEM_PROMPT,
         userPrompt,
@@ -395,15 +396,21 @@ export async function runAdjusterAgent(
       throw new Error("Pilot adjuster check is no longer open");
     }
     // The provider may have answered before the lock's transaction failed.
-    if (pilotReceiptId && reply && provenPilotCost(reply)) {
+    if (!pilotReceiptId) throw error;
+    if (reply && provenPilotCost(reply) && isClash(error)) {
+      // Only the saved cost was undone. Keep it again and use the paid reply.
+      await holdCheckCost(pilotReceiptId, Number(reply.estimatedCostUsd), true).catch(() => undefined);
+      aiResponse = reply;
+    } else if (reply && provenPilotCost(reply)) {
       await recordLateCheckCost({
         kind: "ADJUSTER", receiptId: pilotReceiptId, reservationId: pilotReservationId!, costUsd: Number(reply.estimatedCostUsd),
         errorMessage: "Adjuster reply was lost after the provider charged for it",
       });
-    } else if (pilotReceiptId) {
+      throw error;
+    } else {
       await markPilotAdjusterUnresolved(pilotReceiptId, "Adjuster provider outcome is unresolved", reply?.estimatedCostUsd);
+      throw error;
     }
-    throw error;
   }
   const pilotCostUsd = requestedBinding ? Number(aiResponse.estimatedCostUsd) : 0;
   if (requestedBinding && !provenPilotCost(aiResponse)) {
@@ -526,7 +533,7 @@ function provenPilotCost({ usage, estimatedCostUsd }: Awaited<ReturnType<typeof 
 
 async function finalizePilotAdjuster(...args: Parameters<typeof endPilotAdjuster>) {
   try {
-    await endPilotAdjuster(...args);
+    await retryClash(() => endPilotAdjuster(...args));
   } catch (error) {
     const [receiptId, reservationId, , costUsd] = args;
     await recordLateCheckCost({
