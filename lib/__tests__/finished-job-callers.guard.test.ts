@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import registry from "@/config/evidence-client-callers.json";
-import { clientProblems, handledIds } from "../../scripts/ci/check-finished-job-clients.mjs";
+import { clientProblems, handledIds } from "../../scripts/ci/lib/finished-job-clients.mjs";
 
 const ROOTS = ["app", "components", "lib", "hooks"];
 type Caller = { handled?: string[]; unchanged?: string };
