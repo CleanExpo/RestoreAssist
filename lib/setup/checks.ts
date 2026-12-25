@@ -62,7 +62,7 @@ export interface CheckResult {
 
 type Check = (orgId: string) => Promise<CheckResult>;
 
-const businessProfileCheck: Check = async (orgId) => {
+export const businessProfileCheck: Check = async (orgId) => {
   const org = await prisma.organization.findUnique({
     where: { id: orgId },
     select: {
@@ -103,7 +103,7 @@ const businessProfileCheck: Check = async (orgId) => {
   };
 };
 
-const brandingCheck: Check = async (orgId) => {
+export const brandingCheck: Check = async (orgId) => {
   const org = await prisma.organization.findUnique({
     where: { id: orgId },
     select: { logoUrl: true, primaryColor: true },
@@ -449,18 +449,42 @@ export const accountingCheck: Check = async (orgId) => {
 //
 // BYOK provider keys live in `ProviderConnection`, keyed by workspaceId. We
 // resolve the org owner's active workspace, list ACTIVE provider connections,
-// filter to OPERATING providers only (ANTHROPIC / OPENAI / OPENROUTER — the
-// ones that power client report generation), and call `validateProviderKey`
+// filter to OPERATING providers only (OPERATING_PROVIDERS — the ones that
+// power client report generation), and call `validateProviderKey`
 // for each. That helper makes the minimal probe (`/v1/models`, `/auth/key`,
 // etc.) and persists the validation status.
 //
 // GREEN  = ≥1 ACTIVE operating-provider connection passes validateProviderKey
 // RED    = no operating provider available (no workspace, zero connections,
-//          only GOOGLE/GEMMA present, or all operating keys fail validation)
+//          only non-operating providers such as GEMMA or ELEVENLABS present,
+//          or all operating keys fail validation)
 //
-// GOOGLE and GEMMA connections are ignored here — Google is for Drive storage,
-// Gemma is the platform's own inference service. Setup no longer probes it
-// (RA-8908): the probe was a model call on our account for every new business.
+// GOOGLE here is a Gemini API key and counts as an operating provider (see
+// OPERATING_PROVIDERS). GEMMA is the platform's own inference service and is
+// not probed (RA-8908): the probe was a model call on our account for every
+// new business.
+/** Customer-facing names for each operating AI provider. */
+const OPERATING_PROVIDER_LABELS: Record<string, string> = {
+  ANTHROPIC: "Anthropic",
+  OPENAI: "OpenAI",
+  GOOGLE: "Google Gemini",
+  OPENROUTER: "OpenRouter",
+  META: "Meta",
+};
+
+/**
+ * The no-key message, generated from OPERATING_PROVIDERS so it never names
+ * fewer providers than the gate actually accepts.
+ */
+export function noOperatingKeyNote(): string {
+  const names = OPERATING_PROVIDERS.map((p) => OPERATING_PROVIDER_LABELS[p] ?? p);
+  const list =
+    names.length > 1
+      ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`
+      : names.join("");
+  return `Add your ${list} API key to operate RestoreAssist.`;
+}
+
 function trialByokResult(
   trial: FundedTrialCoverage | null | undefined,
 ): CheckResult | null {
@@ -485,8 +509,7 @@ function trialByokResult(
 export const byokKeysCheck: Check = async (orgId) => {
   const capability = "byok_keys";
   const label = "BYOK AI keys";
-  const NO_KEY_NOTE =
-    "Add your Anthropic, OpenAI, or OpenRouter API key to operate RestoreAssist.";
+  const NO_KEY_NOTE = noOperatingKeyNote();
 
   const org = await prisma.organization.findUnique({
     where: { id: orgId },

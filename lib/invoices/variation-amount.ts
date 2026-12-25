@@ -15,21 +15,20 @@
  * the sign and formatting so the two screens cannot drift apart.
  */
 
-/** Format signed cents as AUD, e.g. 50000 → "$500.00", -50000 → "-$500.00". */
-function formatSignedAUD(cents: number): string {
-  // Intl renders the minus sign for negatives; we keep the standard AUD shape
-  // and add an explicit "+" for positive deltas so additions read as increases.
-  const formatted = new Intl.NumberFormat("en-AU", {
-    style: "currency",
-    currency: "AUD",
-  }).format(cents / 100);
+import { formatMoney, type Country } from "@/lib/locale/format";
+
+/** Signed cents, e.g. 50000 → "+$500.00", -50000 → "-$500.00". */
+function formatSigned(cents: number, country: Country): string {
+  // Intl renders the minus sign for negatives; we add an explicit "+" for
+  // positive deltas so additions read as increases.
+  const formatted = formatMoney(cents, country);
   return cents > 0 ? `+${formatted}` : formatted;
 }
 
 export interface VariationAmountDisplay {
   /** The signed amount in cents, taken directly from the stored `totalIncGST`. */
   cents: number;
-  /** Formatted, signed AUD string (e.g. "+$500.00", "-$500.00", "$0.00"). */
+  /** Formatted, signed amount (e.g. "+$500.00", "-$500.00", "$0.00"). */
   value: string;
   /** True when the variation increases the bill (>= 0); drives colour. */
   positive: boolean;
@@ -42,12 +41,13 @@ export interface VariationAmountDisplay {
  */
 export function getVariationAmountDisplay(
   totalIncGSTCents: number,
+  country: Country = "AU",
 ): VariationAmountDisplay {
   // Normalise -0 to 0 so a zero variation never renders "-$0.00".
   const cents = Object.is(totalIncGSTCents, -0) ? 0 : totalIncGSTCents;
   return {
     cents,
-    value: formatSignedAUD(cents),
+    value: formatSigned(cents, country),
     positive: cents >= 0,
   };
 }

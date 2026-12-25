@@ -9,6 +9,9 @@
  */
 const PLAN_REPORT_ALLOWANCE = 50;
 
+/** Founder ruling 17/12/2026: 10 trial reports (previously the 50-report plan allowance). */
+const TRIAL_REPORT_CREDITS = 10;
+
 export const PRICING_CONFIG = {
   /**
    * Public marketing free tier — SSOT for trial copy.
@@ -37,15 +40,15 @@ export const PRICING_CONFIG = {
     /** Length of the free trial in days. Mirrors `trialEndsAt` in register/route.ts. */
     trialDays: 15,
     /** Report credits granted on signup. Mirrors `creditsRemaining` in register/route.ts. */
-    trialReportCredits: PLAN_REPORT_ALLOWANCE,
+    trialReportCredits: TRIAL_REPORT_CREDITS,
     /** Quick Fill credits granted on signup. Mirrors `quickFillCreditsRemaining`. */
     trialQuickFillCredits: 30,
     /** @deprecated Use `trialReportCredits`. Kept so display cards reading `reportLimit` still work. */
-    reportLimit: PLAN_REPORT_ALLOWANCE,
-    description: `Try RestoreAssist free for 15 days — ${PLAN_REPORT_ALLOWANCE} inspection report credits, Basic reports, and available add-ons and integrations while the trial runs. No credit card required.`,
+    reportLimit: TRIAL_REPORT_CREDITS,
+    description: `Try RestoreAssist free for 15 days — ${TRIAL_REPORT_CREDITS} inspection report credits, Basic reports, and available add-ons and integrations while the trial runs. No credit card required.`,
     features: [
       "15-day free trial",
-      `${PLAN_REPORT_ALLOWANCE} inspection report credits`,
+      `${TRIAL_REPORT_CREDITS} inspection report credits`,
       // NOT "AI-powered". The shipped Quick Fill copies hardcoded scenario
       // data; `generateQuickFillData` (lib/deepseek-api.ts:74) has zero callers
       // anywhere in the repository, so there is no AI in this path to sell.

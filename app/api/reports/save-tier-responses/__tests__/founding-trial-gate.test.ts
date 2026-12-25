@@ -9,6 +9,7 @@ const userFindUnique = vi.fn();
 const reportFindUnique = vi.fn();
 const reportUpdate = vi.fn();
 const featureEntitlementFindFirst = vi.fn();
+const subscriptionEventFindFirst = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -21,6 +22,9 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: (...args: unknown[]) => reportFindUnique(...args),
       update: (...args: unknown[]) => reportUpdate(...args),
     },
+    subscriptionEvent: {
+      findFirst: (...args: unknown[]) => subscriptionEventFindFirst(...args),
+    },
     featureEntitlement: {
       findFirst: (...args: unknown[]) => featureEntitlementFindFirst(...args),
     },
@@ -28,7 +32,10 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 import { POST } from "../route";
-import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
+import {
+  COMPLIMENTARY_PRICE_ID,
+  FOUNDING_TRIAL_GRANTED_EVENT,
+} from "@/lib/billing/founding-trial-grant";
 import { PAID_BASE_PLAN_MESSAGE } from "@/lib/billing/paid-base-plan-copy";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -77,6 +84,7 @@ beforeEach(() => {
   reportFindUnique.mockReset();
   reportUpdate.mockReset();
   featureEntitlementFindFirst.mockReset();
+  subscriptionEventFindFirst.mockReset().mockResolvedValue(null);
 
   getServerSession.mockResolvedValue({ user: { id: "user-1" } });
   reportFindUnique.mockResolvedValue({
@@ -92,7 +100,54 @@ beforeEach(() => {
   featureEntitlementFindFirst.mockResolvedValue(null);
 });
 
+function expectOwnerGrantLookup() {
+  expect(featureEntitlementFindFirst).toHaveBeenCalledExactlyOnceWith({
+    where: {
+      stripePriceId: COMPLIMENTARY_PRICE_ID,
+      active: true,
+      workspace: { ownerId: "user-1" },
+    },
+    select: { id: true },
+  });
+  expect(subscriptionEventFindFirst).toHaveBeenCalledExactlyOnceWith({
+    where: { userId: "user-1", eventType: FOUNDING_TRIAL_GRANTED_EVENT },
+    select: { id: true },
+  });
+}
+
 describe("POST /api/reports/save-tier-responses — founding-trial grant", () => {
+  it("rejects an unexpired ordinary trial without a grant", async () => {
+    seedOwner({
+      status: "TRIAL",
+      trialEndsAt: new Date(Date.now() + 40 * DAY),
+      founding: false,
+    });
+    const res = await POST(makeRequest(2));
+    expect(res.status).toBe(402);
+    expectOwnerGrantLookup();
+    expect((await res.json()).error).toMatchObject({
+      code: "PAYMENT_REQUIRED",
+      message: PAID_BASE_PLAN_MESSAGE,
+    });
+    expect(reportUpdate).not.toHaveBeenCalled();
+  });
+
+  it("accepts an unexpired event-only grant without a complimentary row", async () => {
+    seedOwner({
+      status: "TRIAL",
+      trialEndsAt: new Date(Date.now() + 40 * DAY),
+      founding: false,
+    });
+    subscriptionEventFindFirst.mockResolvedValue({ id: "event" });
+    const res = await POST(makeRequest(2));
+    expect(res.status).toBe(200);
+    expectOwnerGrantLookup();
+    expect(reportUpdate).toHaveBeenCalledExactlyOnceWith({
+      where: { id: "report-1" },
+      data: { tier2Responses: JSON.stringify({ q1: "yes" }) },
+    });
+  });
+
   it("unexpired founding-trial grant gets 200 on tier 2", async () => {
     seedOwner({
       status: "TRIAL",
@@ -101,6 +156,7 @@ describe("POST /api/reports/save-tier-responses — founding-trial grant", () =>
     });
     const res = await POST(makeRequest(2));
     expect(res.status).toBe(200);
+    expect(subscriptionEventFindFirst).not.toHaveBeenCalled();
     expect(reportUpdate).toHaveBeenCalled();
   });
 
