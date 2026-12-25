@@ -217,6 +217,8 @@ function shouldBypassSetupGate(pathname: string, method: string): boolean {
   if (pathname === "/pulse/unsubscribe" || pathname === "/api/pulse/unsubscribe") {
     return true;
   }
+  // Exact path: the emailed trial feedback form works without signing in.
+  if (pathname === "/trial-feedback") return true;
   return (
     SETUP_GATE_BYPASS.some((prefix) => pathname.startsWith(prefix)) ||
     isWizardDestination(pathname) ||
@@ -378,6 +380,11 @@ export async function proxy(req: NextRequest) {
       return new NextResponse("Misdirected Request", { status: 421 });
     }
   }
+
+  // A trial email's own link. Its signature is the authority, not who is signed in
+  // in this browser, and a request to stop the emails is never refused. So none of
+  // the gates or the shared limit below apply; the route keeps its own limits.
+  if (pathname === "/api/trial-feedback") return NextResponse.next();
 
   // Apple 3.1.1: the iOS shell (request user-agent token, see BillingGate)
   // launches at "/", and must not land on the marketing home with its

@@ -56,6 +56,16 @@ describe("the day 15 seat lock", () => {
     expect(reply.headers.get("location")).toContain("/seat-required");
   });
 
+  it("never stands between a trial email's link and stopping the emails", async () => {
+    signedIn(true);
+    for (let i = 0; i < 130; i++) {
+      const reply = await proxy(request("/api/trial-feedback", "POST"));
+      expect(reply.status).toBe(200);
+    }
+    // Only that exact path.
+    expect((await proxy(request("/api/trial-feedback/x", "POST"))).status).toBe(402);
+  });
+
   it("leaves signing in and out open", async () => {
     signedIn(true);
     const reply = await proxy(request("/api/auth/signout", "POST"));
