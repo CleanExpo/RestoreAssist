@@ -128,8 +128,56 @@ describe("RA-7968 recovery panel", () => {
     vi.setSystemTime(START + 24 * HOUR);
     await showPanel();
     expect(
-      await screen.findByText(/Check the job's readings before retrying/),
+      await screen.findByText(/Check the job's readings\. If it is there, remove this copy/),
     ).toBeInTheDocument();
+  });
+
+  it("[recovery-panel] offers to remove a reading only when it may already be on the job, and asks first", async () => {
+    const app = await boot((url) =>
+      url.includes("environmental") ? finishedJob() : json({ error: "down" }, 503),
+    );
+    await addReading(app, "mutation-env", "environmental-data");
+    await app.readings.drainQueue();
+    await addReading(app, "mutation-lost");
+    for (let n = 0; n < 6; n++) await app.readings.drainQueue();
+    const { SYNC_QUEUE_CHANGED_EVENT } = await import("@/lib/offline/sync-status-event");
+    const name = "It is on the job, remove this copy";
+    await showPanel();
+    expect(await screen.findByText(/Moisture reading: Bedroom/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+
+    // A day later the look-up finds one that looks the same.
+    vi.setSystemTime(START + 25 * HOUR);
+    app.fetchMock.mockImplementation(async (url: string) =>
+      url === "/api/auth/offline-context"
+        ? json({ owner: app.boundary.getOfflineOwner() })
+        : json({
+            moistureReadings: [
+              {
+                readingDate: new Date(START + 1000).toISOString(),
+                location: "Bedroom",
+                material: "Timber",
+                moistureContent: 14,
+              },
+            ],
+          }),
+    );
+    await app.readings.retryFailedEntry("mutation-lost");
+    await waitFor(() => expect(app.lookups("done")).toHaveLength(1));
+    window.dispatchEvent(new Event(SYNC_QUEUE_CHANGED_EVENT));
+    const remove = await screen.findByRole("button", { name });
+
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(remove);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(await app.readings.getFailedEntries("done")).toHaveLength(2);
+    confirm.mockReturnValue(true);
+    fireEvent.click(remove);
+    await waitFor(() =>
+      expect(screen.queryByText(/Moisture reading: Bedroom/)).not.toBeInTheDocument(),
+    );
+    expect(await app.readings.getFailedEntries("done")).toMatchObject([{ id: "mutation-env" }]);
+    confirm.mockRestore();
   });
 
   it("[recovery-panel] shows nothing from the last account, even when its read finishes late", async () => {

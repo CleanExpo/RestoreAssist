@@ -204,8 +204,10 @@ describe("RA-7968 reading queue on a finished job", () => {
     await vi.waitFor(async () =>
       expect((await pending(app, "done"))[0]?.retryCount).toBe(1),
     );
+    vi.setSystemTime(START + 50 * HOUR);
     reply = () => json({ moistureReading: { id: "r1" } }, 201);
     await app.readings.drainQueue();
+    expect(app.lookups("done")).toHaveLength(1);
     expect(app.posts("/done/")).toHaveLength(3);
     expect(await pending(app, "done")).toHaveLength(0);
   });
@@ -222,11 +224,12 @@ describe("RA-7968 reading queue on a finished job", () => {
     vi.setSystemTime(START + 25 * HOUR);
     reply = () => json({ moistureReading: { id: "r1" } }, 201);
     await app.readings.drainQueue();
+    expect(app.lookups("open")).toHaveLength(1);
     expect(app.posts("/open/")).toHaveLength(2);
     expect(await pending(app, "open")).toHaveLength(0);
   });
 
-  it("[reading-queue] two identical parked readings are both saved after a reopen", async () => {
+  it("[reading-queue] two identical parked readings: saving one never deletes the other", async () => {
     let mode: "finished" | "weak" | "open" = "finished";
     const saved: number[] = [];
     const app = await boot((url) => {
@@ -250,12 +253,20 @@ describe("RA-7968 reading queue on a finished job", () => {
       expect(rows).toHaveLength(2);
       expect(rows.every((row) => row.retryCount >= 1)).toBe(true);
     });
+    vi.setSystemTime(START + 50 * HOUR);
     mode = "open";
     await app.readings.drainQueue();
+    expect(app.lookups("done")).toHaveLength(2);
+    expect(saved).toHaveLength(1);
+    // The saved one looks the same, so the other waits for the user.
+    const kept = await app.readings.getFailedEntries("done");
+    expect(kept).toMatchObject([{ mayBeOnJob: true, payload: reading }]);
+    await app.readings.retryFailedEntry(kept[0].id);
+    await vi.waitFor(() => expect(saved).toHaveLength(2));
     await vi.waitFor(async () =>
-      expect(await pending(app, "done")).toHaveLength(0),
+      expect(await app.readings.getPendingEntries("done")).toHaveLength(0),
     );
-    expect(saved).toHaveLength(2);
+    expect(await app.readings.getFailedEntries("done")).toHaveLength(0);
   });
 
   it("[reading-queue] a send stopped before it left does not start the 23-hour clock", async () => {
@@ -289,6 +300,10 @@ describe("RA-7968 reading queue on a finished job", () => {
       expect(await pending(app, "open")).toHaveLength(0),
     );
     expect(app.posts("/open/")).toHaveLength(5);
+    expect(app.lookups("open")).toHaveLength(1);
+    expect(await app.readings.getFailedEntries("open")).toMatchObject([
+      { mayBeOnJob: true },
+    ]);
   });
 
   it("[reading-queue] regression: a reading the server saved after it was queued is not sent again", async () => {
@@ -305,6 +320,10 @@ describe("RA-7968 reading queue on a finished job", () => {
     await app.readings.drainQueue();
     expect(app.posts("/open/")).toHaveLength(1);
     expect(await pending(app, "open")).toHaveLength(0);
+    expect(app.lookups("open")).toHaveLength(1);
+    expect(await app.readings.getFailedEntries("open")).toMatchObject([
+      { mayBeOnJob: true },
+    ]);
   });
 
   it("[reading-queue] a failed live send counts as an earlier send, so a day later the job is checked first", async () => {
@@ -320,6 +339,10 @@ describe("RA-7968 reading queue on a finished job", () => {
     await app.readings.drainQueue();
     expect(app.posts("/open/")).toHaveLength(0);
     expect(await pending(app, "open")).toHaveLength(0);
+    expect(app.lookups("open")).toHaveLength(1);
+    expect(await app.readings.getFailedEntries("open")).toMatchObject([
+      { mayBeOnJob: true },
+    ]);
   });
 
   it("[reading-queue] a refusal does not wipe an earlier send whose answer was lost", async () => {
@@ -341,6 +364,10 @@ describe("RA-7968 reading queue on a finished job", () => {
       expect(await pending(app, "done")).toHaveLength(0),
     );
     expect(app.posts("/done/")).toHaveLength(2);
+    expect(app.lookups("done")).toHaveLength(1);
+    expect(await app.readings.getFailedEntries("done")).toMatchObject([
+      { mayBeOnJob: true },
+    ]);
   });
 
   it("[reading-queue] an identical reading saved minutes before the first send is never taken for this one", async () => {
@@ -365,6 +392,7 @@ describe("RA-7968 reading queue on a finished job", () => {
       expect(await app.readings.getPendingEntries("open")).toHaveLength(0),
     );
     expect(app.posts("/open/")).toHaveLength(2);
+    expect(app.lookups("open")).toHaveLength(1);
   });
 
   it("[reading-queue] a busy job's newest 30 readings cannot prove an older one is missing", async () => {
@@ -385,6 +413,7 @@ describe("RA-7968 reading queue on a finished job", () => {
     expect(await app.readings.getFailedEntries("open")).toMatchObject([
       { mayBeOnJob: true },
     ]);
+    expect(app.lookups("open")).toHaveLength(1);
   });
 
   it("[reading-queue] a failed look-up a day later is not read as an empty job", async () => {
@@ -403,6 +432,7 @@ describe("RA-7968 reading queue on a finished job", () => {
     await app.readings.drainQueue();
     expect(app.posts("/open/")).toHaveLength(2);
     expect(await app.readings.getPendingEntries("open")).toHaveLength(0);
+    expect(app.lookups("open")).toHaveLength(2);
   });
 
   it("[reading-queue] a room-conditions reading whose answer was lost a day ago waits for the user", async () => {

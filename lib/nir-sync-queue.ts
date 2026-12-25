@@ -626,9 +626,13 @@ export async function removeFailedEntry(id: string): Promise<void> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(QUEUE_STORE, "readwrite");
-    const req = tx.objectStore(QUEUE_STORE).delete(id);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
+    tx.objectStore(QUEUE_STORE).delete(id);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("Not removed"));
+    tx.oncomplete = () => {
+      notifySyncQueueChanged();
+      resolve();
+    };
   });
 }
 
@@ -705,30 +709,29 @@ function sameReading(entry: SyncQueueEntry, row: ExportMoistureRow): boolean {
 }
 
 /**
- * RA-7968 - is this reading on the job? The server stores no entry id with a
- * reading, so the answer rests on content and on when the row was saved:
- *   - saved at or after the first send: it is this one.
- *   - saved in the minutes before: a clock difference or an earlier identical
- *     reading. Only a person can tell, so it is never deleted on that evidence.
- *   - a full page that does not reach back to the first send proves nothing.
+ * RA-7968 - could one of these rows be this reading? The server stores no entry
+ * id with a reading, so a row with the same content may equally be a second,
+ * identical one. A match therefore never proves this reading arrived. Rows saved
+ * well before the first send are not it, and a full page that does not reach
+ * back to the first send proves nothing.
  */
 function findReading(
   entry: SyncQueueEntry,
   rows: ExportMoistureRow[],
-): "present" | "ambiguous" | "missing" {
+): "ambiguous" | "missing" {
   const sentAt = Date.parse(earliestUncertainSend(entry) ?? entry.queuedAt);
-  const matches = rows
-    .filter((row) => sameReading(entry, row))
-    .map((row) => Date.parse(row.readingDate ?? ""));
-  if (matches.some((savedAt) => savedAt >= sentAt)) return "present";
+  const savedAt = (row: ExportMoistureRow) => Date.parse(row.readingDate ?? "");
   if (
-    matches.some((savedAt) => savedAt >= sentAt - LISTED_READING_CLOCK_SLACK_MS)
+    rows.some(
+      (row) =>
+        sameReading(entry, row) &&
+        savedAt(row) >= sentAt - LISTED_READING_CLOCK_SLACK_MS,
+    )
   ) {
     return "ambiguous";
   }
   const reachesFirstSend =
-    rows.length < EXPORT_READINGS_CAP ||
-    rows.some((row) => Date.parse(row.readingDate ?? "") < sentAt);
+    rows.length < EXPORT_READINGS_CAP || rows.some((row) => savedAt(row) < sentAt);
   return reachesFirstSend ? "missing" : "ambiguous";
 }
 
@@ -765,10 +768,10 @@ async function tryClearMoistureViaExportListing(
   const readings = data?.moistureReadings;
   if (!Array.isArray(readings)) return "unread";
   const found = findReading(entry, readings as ExportMoistureRow[]);
-  // The server already answered this entry with a 2xx, so a match a clock
-  // difference away is this reading.
+  // Only the server's own 2xx to this entry removes it. Content alone never does:
+  // the caller keeps the reading and the user decides.
   const confirmed = entry.verifyPending === true || Boolean(entry.serverResourceId);
-  if (found === "present" || (found === "ambiguous" && confirmed)) {
+  if (found === "ambiguous" && confirmed) {
     await removeEntry(db, entry.id);
     return "cleared";
   }

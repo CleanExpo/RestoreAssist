@@ -247,6 +247,7 @@ describe("RA-7968 photo queue on a finished job", () => {
   ])("[photo-queue] a no-hash photo is sent when the job holds %s", async (_name, photos) => {
     const app = await lostNoHashPhoto(photos);
     expect(await app.photos.drainEvidenceQueue()).toBe(1);
+    expect(app.lookups("open").length).toBeGreaterThan(0);
     expect(app.posts("/open/")).toHaveLength(2);
   });
 
@@ -256,6 +257,7 @@ describe("RA-7968 photo queue on a finished job", () => {
   ])("[photo-queue] a no-hash photo that may be %s on the job waits, then Retry sends it", async (_name, photo) => {
     const app = await lostNoHashPhoto([photo]);
     await app.photos.drainEvidenceQueue();
+    expect(app.lookups("open").length).toBeGreaterThan(0);
     expect(app.posts("/open/")).toHaveLength(1);
     expect(await app.photos.getQueuedEvidenceForInspection("open")).toMatchObject([
       { id: "photo-lost", mayBeOnJob: true },

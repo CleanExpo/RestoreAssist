@@ -72,6 +72,13 @@ export async function bootQueues(reply: Reply) {
     fetchMock.mock.calls.filter(
       ([url, init]) => String(url).includes(part) && init?.method === "POST",
     );
+  /** Look-ups of what the job already holds. A test about one must see it run. */
+  const lookups = (job: string) =>
+    fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url).startsWith(`/api/inspections/${job}/`) &&
+        (init?.method ?? "GET") === "GET",
+    );
   /** Sign out, then sign in on the same device, as the login screen does. */
   const signInAs = async (owner: typeof ownerA) => {
     boundary.endOfflineSession();
@@ -79,7 +86,7 @@ export async function bootQueues(reply: Reply) {
     boundary.setOfflineSession(owner.userId);
     expect(await boundary.refreshOfflineOwner()).toEqual(owner);
   };
-  return { uninstall, fetchMock, boundary, readings, photos, posts, signInAs };
+  return { uninstall, fetchMock, boundary, readings, photos, posts, lookups, signInAs };
 }
 
 export const keyOf = (call: unknown[]) =>

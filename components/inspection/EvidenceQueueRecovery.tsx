@@ -10,6 +10,7 @@ import {
   getFailedEntries,
   isParkedByFinishedJob,
   mayAlreadyBeOnJob,
+  removeFailedEntry,
   retryFailedEntry,
   type SyncQueueEntry,
 } from "@/lib/nir-sync-queue";
@@ -17,6 +18,7 @@ import {
   FINISHED_JOB_KEPT_ON_DEVICE,
   FINISHED_JOB_MAY_BE_ON_JOB,
   READING_MAY_BE_ON_JOB,
+  REMOVE_READING_COPY,
 } from "@/lib/inspections/finished-job";
 import { saveFileCopy } from "@/lib/save-file-copy";
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
@@ -86,7 +88,9 @@ function readingStatusMessage(entry: SyncQueueEntry): string {
 }
 
 /** Keeps parked photos and readings visible on their job. They remain in
- * IndexedDB until an owner-verified upload succeeds; this UI never deletes. */
+ * IndexedDB until an owner-verified upload succeeds. The one exception is a
+ * reading that may already be on the job: the user can remove it once they have
+ * seen it there. */
 export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId: string; onSynced?: () => void }) {
   const [entries, setEntries] = useState<EvidenceQueueEntry[]>([]);
   const [readings, setReadings] = useState<SyncQueueEntry[]>([]);
@@ -173,6 +177,16 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
     }
   }
 
+  async function removeReading(entry: SyncQueueEntry) {
+    if (!window.confirm(REMOVE_READING_COPY)) return;
+    try {
+      await removeFailedEntry(entry.id);
+      await refresh();
+    } catch {
+      setError("Could not remove the reading. It remains saved on this device.");
+    }
+  }
+
   function saveBackup(entry: { owner?: EvidenceQueueEntry["owner"] }, blob: Blob, filename: string) {
     if (!ownsOfflineEntry(entry)) {
       setEntries([]);
@@ -220,6 +234,11 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
             >
               Save backup
             </button>
+            {mayAlreadyBeOnJob(entry) && (
+              <button type="button" onClick={() => void removeReading(entry)} disabled={retrying !== null} className="rounded border px-2 py-1 disabled:opacity-50">
+                It is on the job, remove this copy
+              </button>
+            )}
           </li>
         ))}
       </ul>

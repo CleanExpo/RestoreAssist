@@ -683,9 +683,11 @@ describe("offline ownership containment", () => {
     await login();
     const queue = await seedMoisture({ retryCount: 1, queuedAt: "2020-01-01T00:00:00.000Z" });
     moistureServer([{ readingDate: new Date().toISOString(), location: "Kitchen", material: "timber", moistureContent: 18 }]);
-    expect(await queue.drainQueue()).toBe(1);
+    expect(await queue.drainQueue()).toBe(0);
     expect(posts()).toHaveLength(0);
-    expect(await queued()).toBe(false);
+    // RA-7968: a row that looks the same may be a second reading, so the copy on
+    // the device is kept for the user instead of being deleted.
+    expect(await queue.getFailedEntries()).toMatchObject([{ id: "moisture-b15", mayBeOnJob: true }]);
   });
 
   it("keeps the read-back window tied to the server idempotency TTL", async () => {
