@@ -162,10 +162,17 @@ export interface SyncQueueEntry {
   /**
    * RA-7968 - the earliest send of this reading whose outcome is unknown, by the
    * screen or by a drain. Present means it may already be on the server, whose
-   * Idempotency-Key lives from then. A definite refusal of that same send clears
-   * it. Older entries have none and fall back to `queuedAt` once tried.
+   * Idempotency-Key lives from then. Only a definite refusal of that same send
+   * clears it; Retry never does. Older entries have none and fall back to
+   * `queuedAt` once tried.
    */
   firstSentAt?: string;
+  /**
+   * RA-7968 - when the user, warned that this reading may already be on the job,
+   * chose to send it anyway. It allows that send and its repeats for as long as
+   * the server knows the key, and ends when the job refuses it as finished.
+   */
+  sendAnywayFrom?: string;
   /**
    * RA-7968 - the server could not say whether this reading arrived and its key
    * has expired. It waits in the failed list; only an explicit Retry sends it.
@@ -531,12 +538,12 @@ export async function retryFailedEntry(id: string): Promise<boolean> {
       lastAttemptAt: undefined,
       rejectedStatus: undefined,
       finishedJobRefusal: undefined,
-      // The user saw "may already be on the job" and chose to send: that
-      // settles the earlier send. Otherwise its record stays, so a reading
-      // that may have arrived is still looked for before it is sent again.
+      // The record of an earlier send stays whatever the user chose: choosing to
+      // send does not say whether that one arrived.
+      firstSentAt: earliestUncertainSend(entry),
       ...(mayAlreadyBeOnJob(entry)
-        ? { mayBeOnJob: undefined, firstSentAt: undefined }
-        : { firstSentAt: earliestUncertainSend(entry) }),
+        ? { mayBeOnJob: undefined, sendAnywayFrom: new Date().toISOString() }
+        : {}),
     };
   });
   if (!reset) return false;
@@ -735,10 +742,11 @@ const MOISTURE_VERIFY_AFTER_MS = MOISTURE_IDEMPOTENCY_TTL_MS - 60 * 60 * 1000;
 
 /**
  * RA-7968 - an earlier send may have arrived and the server may have forgotten
- * its key, so sending again could save the reading twice.
+ * its key, so sending again could save the reading twice. Once the user has
+ * chosen to send anyway, only the sends since then count.
  */
 function earlierSendOutlivedItsKey(entry: SyncQueueEntry): boolean {
-  const sentAt = earliestUncertainSend(entry);
+  const sentAt = entry.sendAnywayFrom ?? earliestUncertainSend(entry);
   if (sentAt === undefined) return false;
   const at = Date.parse(sentAt);
   return !Number.isFinite(at) || Date.now() - at >= MOISTURE_VERIFY_AFTER_MS;
@@ -938,6 +946,7 @@ async function drainQueueImpl(): Promise<number> {
         await markEntryFailed(db, entry.id, {
           rejectedStatus: FINISHED_JOB_STATUS,
           finishedJobRefusal: true,
+          sendAnywayFrom: undefined,
           ...(sentEarlier ? {} : { firstSentAt: undefined }),
         });
         if (entry.type === "sketch-save") announceFinishedJobSketch(entry);
@@ -1137,7 +1146,11 @@ async function markEntryFailed(
   outcome: Partial<
     Pick<
       SyncQueueEntry,
-      "rejectedStatus" | "finishedJobRefusal" | "mayBeOnJob" | "firstSentAt"
+      | "rejectedStatus"
+      | "finishedJobRefusal"
+      | "mayBeOnJob"
+      | "firstSentAt"
+      | "sendAnywayFrom"
     >
   > = {},
 ): Promise<void> {

@@ -85,9 +85,15 @@ export interface EvidenceQueueEntry {
    * by a drain or (RA-7968) by the screen before the photo was queued.
    * A lost answer (network error, 5xx) leaves no other trace, so past the
    * server's Idempotency-Key lifetime this is what makes the drain verify on the
-   * listing instead of repeating the POST.
+   * listing instead of repeating the POST. Retry never clears it.
    */
   postAttemptedAt?: string;
+  /**
+   * RA-7968 - when the user, warned that this photo may already be on the job,
+   * chose to send it anyway. It allows that send and its repeats for as long as
+   * the server knows the key, and ends when the job refuses it as finished.
+   */
+  sendAnywayFrom?: string;
   /**
    * RA-7968 - the job was finished when this photo was sent. It is kept, but not
    * sent again or counted as waiting, until the user presses Retry.
@@ -360,16 +366,15 @@ export async function retryQueuedEvidence(id: string, inspectionId: string): Pro
         retryCount: 0,
         lastStatus: undefined,
         finishedJobRefusal: undefined,
-        // The user saw "may already be on the job" and chose to send: that
-        // settles the earlier send. While the server still knows its key, the
-        // time stays, because the same key cannot save the photo twice.
+        // The user saw "may already be on the job" and chose to send. That does
+        // not say whether the earlier send arrived, so its record stays; a photo
+        // held by an older version of the app may have none.
         ...(current.mayBeOnJob
           ? {
               mayBeOnJob: undefined,
               readbackPending: undefined,
-              postAttemptedAt: firstPostOutlivedItsKey(current)
-                ? undefined
-                : current.postAttemptedAt,
+              postAttemptedAt: current.postAttemptedAt ?? current.queuedAt,
+              sendAnywayFrom: new Date().toISOString(),
             }
           : {}),
       };
@@ -628,6 +633,7 @@ async function drainEvidenceQueueImpl(onlyId?: string): Promise<number> {
           ...current,
           finishedJobRefusal: true,
           lastStatus: FINISHED_JOB_STATUS,
+          sendAnywayFrom: undefined,
           postAttemptedAt: sentEarlier ? current.postAttemptedAt : undefined,
         }));
       } else if (response.status === 413) {
@@ -727,10 +733,14 @@ async function stampFirstPost(
 /** Mirrors the server's Idempotency-Key lifetime (lib/idempotency.ts TTL_MS). */
 const POST_KEY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/** A first POST was started so long ago that repeating it could save a second photo. */
+/**
+ * A first POST was started so long ago that repeating it could save a second
+ * photo. Once the user has chosen to send anyway, only the sends since then count.
+ */
 function firstPostOutlivedItsKey(entry: EvidenceQueueEntry): boolean {
-  if (entry.postAttemptedAt === undefined) return false;
-  const first = Date.parse(entry.postAttemptedAt);
+  const from = entry.sendAnywayFrom ?? entry.postAttemptedAt;
+  if (from === undefined) return false;
+  const first = Date.parse(from);
   return !Number.isFinite(first) || Date.now() - first > POST_KEY_WINDOW_MS;
 }
 

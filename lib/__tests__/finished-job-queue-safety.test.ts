@@ -93,6 +93,20 @@ const removeRow = (database: string, store: string, id: string) =>
     };
   });
 
+/** A row as another version of the app left it. */
+const changeRow = (database: string, store: string, id: string, change: Record<string, unknown>) =>
+  new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open(database, 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction(store, "readwrite");
+      const rows = tx.objectStore(store);
+      const read = rows.get(id);
+      read.onsuccess = () => rows.put({ ...read.result, ...change });
+      tx.oncomplete = () => resolve();
+    };
+  });
+
 describe("RA-7968 a look-up never deletes a reading", () => {
   it("[reading-queue] a success that names no reading is not a receipt, whatever the job lists", async () => {
     const app = await boot((url) =>
@@ -333,5 +347,133 @@ describe("RA-7968 every kept photo has a way out", () => {
     for (let n = 0; n < 50; n++) await addPhoto(app, `photo-waiting-${n}`);
     await expect(addPhoto(app, "photo-parked", { finishedJobRefusal: true })).resolves.toBe("photo-parked");
     await expect(addPhoto(app, "photo-over-cap")).rejects.toThrow(/Evidence queue full/);
+  });
+});
+
+/**
+ * Pressing Retry on work that may be on the job is permission to send it. It
+ * says nothing about whether the earlier send arrived, so only an answer from the
+ * server may forget that send.
+ */
+describe("RA-7968 Retry never forgets an earlier send", () => {
+  const FIRST = new Date(START).toISOString();
+
+  it("[reading-queue] a warned Retry refused by a finished job looks again after the reopen", async () => {
+    let post: () => Response = lost;
+    const app = await boot((url) =>
+      url.includes("export-data") ? json({ moistureReadings: [listed(START + 1000)] }) : post(),
+    );
+    await addReading(app, "mutation-open");
+    await app.readings.drainQueue();
+    vi.setSystemTime(START + 25 * HOUR);
+    await app.readings.drainQueue();
+    expect(await app.readings.getFailedEntries("job")).toMatchObject([{ mayBeOnJob: true }]);
+
+    post = finishedJob;
+    await app.readings.retryFailedEntry("mutation-open");
+    await app.readings.drainQueue();
+    expect(await app.readings.getFailedEntries("job")).toMatchObject([
+      { finishedJobRefusal: true, firstSentAt: FIRST },
+    ]);
+
+    post = () => json({ moistureReading: { id: "r2" } }, 201);
+    const sent = app.posts("/moisture").length;
+    const looked = app.lookups("job").length;
+    await app.readings.retryFailedEntry("mutation-open");
+    await vi.waitFor(async () =>
+      expect(await app.readings.getFailedEntries("job")).toMatchObject([{ mayBeOnJob: true }]),
+    );
+    expect(app.lookups("job").length).toBeGreaterThan(looked);
+    expect(app.posts("/moisture")).toHaveLength(sent);
+
+    // Warned a second time, on an open job, the person's choice is final.
+    await app.readings.retryFailedEntry("mutation-open");
+    await vi.waitFor(async () => expect(await allReadings(app)).toEqual([]));
+  });
+
+  it("[reading-queue] room conditions refused by a finished job still wait for the person after the reopen", async () => {
+    let post: () => Response = lost;
+    const app = await boot(() => post());
+    await app.readings.queueWrite({
+      id: "mutation-env",
+      type: "environmental-data",
+      endpoint: "/api/inspections/job/environmental",
+      method: "POST",
+      payload: { ambientTemperature: 21, humidityLevel: 60 },
+      inspectionId: "job",
+    });
+    await app.readings.drainQueue();
+    vi.setSystemTime(START + 25 * HOUR);
+    await app.readings.drainQueue();
+    post = finishedJob;
+    await app.readings.retryFailedEntry("mutation-env");
+    await app.readings.drainQueue();
+    const [kept] = await app.readings.getFailedEntries("job");
+    expect(kept).toMatchObject({ finishedJobRefusal: true, firstSentAt: FIRST });
+    // The panel warns on this before it offers Retry.
+    expect(app.readings.mayAlreadyBeOnJob(kept)).toBe(true);
+    post = () => json({ environmentalData: { id: "e2" } }, 201);
+    await app.readings.retryFailedEntry("mutation-env");
+    await vi.waitFor(async () => expect(await allReadings(app)).toEqual([]));
+  });
+
+  it("[reading-queue] a warned Retry whose answer is lost is repeated under its key, then asks again a day later", async () => {
+    let post: () => Response = lost;
+    const app = await boot((url) =>
+      url.includes("export-data") ? json({ moistureReadings: [listed(START + 1000)] }) : post(),
+    );
+    await addReading(app, "mutation-again");
+    await app.readings.drainQueue();
+    vi.setSystemTime(START + 25 * HOUR);
+    await app.readings.drainQueue();
+    post = lost;
+    await app.readings.retryFailedEntry("mutation-again");
+    await vi.waitFor(() => expect(app.posts("/moisture")).toHaveLength(2));
+    await vi.waitFor(async () => expect(await allReadings(app)).toMatchObject([{ retryCount: 1 }]));
+    vi.setSystemTime(START + 26 * HOUR);
+    await app.readings.drainQueue();
+    expect(app.posts("/moisture")).toHaveLength(3);
+    expect(app.lookups("job")).toHaveLength(1);
+    vi.setSystemTime(START + 50 * HOUR);
+    await app.readings.drainQueue();
+    expect(app.posts("/moisture")).toHaveLength(3);
+    expect(await app.readings.getFailedEntries("job")).toMatchObject([
+      { mayBeOnJob: true, firstSentAt: FIRST },
+    ]);
+  });
+
+  it.each([
+    ["with its send time", false],
+    ["kept by an older version of the app, with no send time", true],
+  ])("[photo-queue] a warned Retry refused by a finished job looks again after the reopen, %s", async (_name, older) => {
+    let post: () => Response = lost;
+    const blob = new Blob(["photo photo-lost"]);
+    const app = await boot((_url, init) =>
+      init?.method === "POST"
+        ? post()
+        : json({ photos: [{ id: "p1", url: "https://files.test/p1", fileSize: blob.size }] }),
+    );
+    await addPhoto(app, "photo-lost", { directRetryKey: "photo-lost", blob });
+    await app.photos.drainEvidenceQueue();
+    vi.setSystemTime(START + 25 * HOUR);
+    await app.photos.drainEvidenceQueue();
+    expect(await allPhotos(app)).toMatchObject([{ mayBeOnJob: true }]);
+    if (older) await changeRow("ra-evidence-queue", "uploads", "photo-lost", { postAttemptedAt: undefined });
+
+    post = finishedJob;
+    await app.photos.retryQueuedEvidence("photo-lost", "job");
+    expect(app.posts("/photos")).toHaveLength(2);
+    expect(await allPhotos(app)).toMatchObject([{ finishedJobRefusal: true, postAttemptedAt: FIRST }]);
+
+    post = () => json({ photo: { id: "p1" } }, 201);
+    const looked = app.lookups("job").length;
+    await app.photos.retryQueuedEvidence("photo-lost", "job");
+    expect(app.lookups("job").length).toBeGreaterThan(looked);
+    expect(app.posts("/photos")).toHaveLength(2);
+    expect(await allPhotos(app)).toMatchObject([{ mayBeOnJob: true }]);
+
+    await app.photos.retryQueuedEvidence("photo-lost", "job");
+    expect(app.posts("/photos")).toHaveLength(3);
+    expect(await allPhotos(app)).toEqual([]);
   });
 });
