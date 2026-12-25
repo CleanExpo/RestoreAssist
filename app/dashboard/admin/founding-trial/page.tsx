@@ -48,6 +48,7 @@ interface Outcome {
 /** What the business holds now, as a Preview read it (route `current`). */
 interface CurrentState {
   foundingTrialAddons: string[];
+  onFoundingTrial: boolean;
   paidAddons: string[];
   owner: {
     subscriptionStatus: string | null;
@@ -109,12 +110,11 @@ function currentStateText(current: CurrentState): string {
   const free = current.foundingTrialAddons.length;
   const override = current.founderOverride ? " (founder override recorded)" : "";
   const lead =
-    free > 0
-      ? `Already on the Founding Trial: ${addonCount(free)} free`
-      : "Not on the Founding Trial now: no add-ons held free";
+    `${current.onFoundingTrial ? "Already on the Founding Trial" : "Not on the Founding Trial now"}: ` +
+    (free > 0 ? `${addonCount(free)} free` : "no add-ons held free");
   const paid =
     current.paidAddons.length > 0
-      ? ` ${addonCount(current.paidAddons.length)} paid through Stripe.`
+      ? ` ${addonCount(current.paidAddons.length)} linked to a Stripe subscription.`
       : "";
   return `${lead}, ${currentBasePlanText(current.owner)}${override}.${paid}`;
 }
@@ -260,7 +260,7 @@ export default function FoundingTrialPage() {
           </h1>
           <p className="text-neutral-600 dark:text-neutral-400">
             Every technician seat and add-on free, and the base plan free for
-            60 days. Preview first; nothing changes until you apply.
+            90 days. Preview first; nothing changes until you apply.
           </p>
         </div>
         <Badge className="gap-1 bg-amber-500/10 text-amber-700 dark:text-amber-400">
@@ -327,12 +327,18 @@ export default function FoundingTrialPage() {
             </div>
           )}
 
+          {outcome && outcome.status === "in_progress" && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+              {outcome.reason}
+            </div>
+          )}
+
           {outcome && outcome.status === "unverified_abn" && (
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
               {/* "Not granted" only when the read shows nothing held free: a
                   failed read, or a grant already in place, must not read as
                   the business holding nothing. */}
-              {current && current.foundingTrialAddons.length === 0
+              {current && !current.onFoundingTrial && current.foundingTrialAddons.length === 0
                 ? "Not granted."
                 : "A new grant cannot run from this Preview."}{" "}
               {outcome.reason}
@@ -363,9 +369,9 @@ export default function FoundingTrialPage() {
             </div>
           )}
 
-          {outcome && (outcome.status === "refused" || outcome.status === "reverted") && (
+          {outcome && outcome.status === "refused" && (
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
-              Not granted: this business has an add-on payment in progress
+              Not granted: this business has a plan or add-on payment in progress
               ({outcome.conflicts?.map((c) => c.id).join(", ")}). Try again once
               it has finished or expired.
             </div>
@@ -390,7 +396,7 @@ export default function FoundingTrialPage() {
               <p className="text-neutral-600 dark:text-neutral-400">
                 {outcome.result?.granted.length ?? 0} add-ons free
                 {outcome.result && outcome.result.skippedPaid.length > 0 &&
-                  ` · ${outcome.result.skippedPaid.length} already paid, left as is`}
+                  ` · ${outcome.result.skippedPaid.length} linked to a Stripe subscription, left as is`}
               </p>
               {outcome.basePlan && (
                 <p className="text-neutral-600 dark:text-neutral-400">

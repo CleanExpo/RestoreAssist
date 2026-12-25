@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownsRecord } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   AUTHORITY_FORM_RENDER_INCLUDE,
@@ -46,7 +47,7 @@ export async function GET(
 
     // Check permissions
     if (
-      form.report.userId !== session.user.id &&
+      !(await ownsRecord(session.user.id, form.report)) &&
       form.report.assignedManagerId !== session.user.id &&
       form.report.assignedAdminId !== session.user.id
     ) {

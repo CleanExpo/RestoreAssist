@@ -46,6 +46,7 @@ scripts/ci/__tests__/gate-entry-symlink.test.mjs                  run
 scripts/ci/__tests__/cli-entry-exit.test.mjs                      run
 scripts/ci/__tests__/no-argv-guard.test.mjs                       run
 scripts/ci/__tests__/test-with-db-guard.test.mjs                  run
+scripts/ci/__tests__/migration-roundtrip-cleanup.test.mjs         run
 scripts/ci/__tests__/verify-database-identity.test.mjs            run
 scripts/ci/__tests__/verify-production-environment.test.mjs       run
 scripts/ci/__tests__/verify-release-gate-run.test.mjs             run
@@ -62,5 +63,7 @@ scripts/test-programme/__tests__/evidence-records.test.mjs      run
 scripts/test-programme/__tests__/evidence-stress.test.mjs       run
 scripts/ci/nexus-receipt/sandbox.test.mjs                          run
 scripts/ci/nexus-receipt/fake-model.test.mjs                       run
+scripts/ci/nexus-receipt/unavailable.test.mjs                      run
+scripts/ci/nexus-receipt/retry.test.mjs                            run
 scripts/ci/__tests__/secrets-scan-tracked-tree.test.mjs            run
 scripts/ci/__tests__/dependency-audit-retry.test.mjs               run

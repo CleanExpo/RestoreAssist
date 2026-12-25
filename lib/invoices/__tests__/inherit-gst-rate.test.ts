@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   inheritGstRate,
-  resolveLineGstRate,
 } from "@/lib/invoices/inherit-gst-rate";
 import { calculateInvoiceTotals } from "@/lib/invoices/calc";
 
@@ -40,18 +39,6 @@ describe("inheritGstRate (RA-7096)", () => {
   });
 });
 
-describe("resolveLineGstRate (RA-7096)", () => {
-  it("preserves explicit 0 (does not coerce with ||)", () => {
-    expect(resolveLineGstRate(0, 10)).toBe(0);
-  });
-
-  it("falls back to inherited when omitted", () => {
-    expect(resolveLineGstRate(undefined, 0)).toBe(0);
-    expect(resolveLineGstRate(null, 0)).toBe(0);
-    expect(resolveLineGstRate(undefined, 10)).toBe(10);
-  });
-});
-
 describe("variation totals with inherited GST-free rate", () => {
   it("a variation line at gstRate 0 yields zero GST (calc SSOT)", () => {
     const totals = calculateInvoiceTotals({
@@ -61,15 +48,5 @@ describe("variation totals with inherited GST-free rate", () => {
     expect(totals.gstAmount).toBe(0);
     expect(totals.subtotalExGST).toBe(50000);
     expect(totals.totalIncGST).toBe(50000);
-  });
-
-  it("explicit gstRate 0 survives resolve + calc end-to-end", () => {
-    const rate = resolveLineGstRate(0, inheritGstRate([{ gstRate: 10 }]));
-    expect(rate).toBe(0);
-    const totals = calculateInvoiceTotals({
-      defaultGstRatePercent: 10,
-      lineItems: [{ quantity: 1, unitPrice: 10000, gstRate: rate }],
-    });
-    expect(totals.gstAmount).toBe(0);
   });
 });

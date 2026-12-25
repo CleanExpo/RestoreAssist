@@ -182,7 +182,7 @@ function seatDb(state: {
   return db as typeof db & never;
 }
 
-// A 60-day trial (the Founding Trial length) seen on day 30: past the old
+// A 60-day trial (within a Founding Trial's 90 days) seen on day 30: past the old
 // 15-day free-seat window, still inside the trial.
 const longTrialDay30 = {
   subscriptionStatus: "TRIAL",

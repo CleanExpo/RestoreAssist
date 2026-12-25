@@ -2,6 +2,9 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 // RA-8494: the caller here may see money; the money rule is proven in
 // technician-no-money.test.ts (see lib/auth/__mocks__/redact-money.ts).
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("@/lib/auth/redact-money");
 import { NextRequest } from "next/server";
 
@@ -16,6 +19,12 @@ import { NextRequest } from "next/server";
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
+
+const tenantOwner = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/organization-credits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/organization-credits")>()),
+  getResourceTenantOwner: tenantOwner,
+}));
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -99,7 +108,8 @@ describe("GET /api/invoices/[id] onlinePayment", () => {
     });
   });
 
-  it("reports unavailable for an invoice with no workspace", async () => {
+  it("reports unavailable for an invoice whose business cannot be proven", async () => {
+    tenantOwner.mockResolvedValue(null);
     p.invoice.findUnique.mockResolvedValue({
       id: "inv_1",
       userId: "u_1",

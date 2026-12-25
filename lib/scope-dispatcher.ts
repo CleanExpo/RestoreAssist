@@ -264,7 +264,12 @@ import {
   type SmokeType,
   type ScopeItemDraft,
 } from "./scope-fire";
-import { generateMouldScope, type ContaminationClass } from "./scope-mould";
+import {
+  generateMouldScope,
+  generateMouldScopeByCondition,
+  type ContaminationClass,
+  type MouldCondition,
+} from "./scope-mould";
 import {
   generateStormScope,
   type StormEntryType,
@@ -294,6 +299,12 @@ export interface ScopeItemsInput {
   charLevel?: 1 | 2 | 3 | 4;
 
   // Mould
+  /**
+   * The mould standard's condition (1 normal, 2 settled spores, 3 growth).
+   * Preferred: when present it decides the scope, and extent only sizes it.
+   */
+  mouldCondition?: MouldCondition;
+  /** @deprecated Area-based tier. Used only when mouldCondition is absent. */
   contaminationClass?: ContaminationClass;
   hvacInvolved?: boolean;
 
@@ -361,7 +372,17 @@ export function generateScopeItems(input: ScopeItemsInput): ScopeItemDraft[] {
       break;
 
     case "MOULD":
-      if (input.contaminationClass) {
+      if (input.mouldCondition) {
+        items.push(
+          ...generateMouldScopeByCondition({
+            condition: input.mouldCondition,
+            affectedAreaM2: input.affectedAreaM2,
+            estimatedDays: input.estimatedDays,
+            hvacInvolved: input.hvacInvolved ?? false,
+            pricingConfig: input.pricingConfig,
+          }),
+        );
+      } else if (input.contaminationClass) {
         items.push(
           ...generateMouldScope({
             contaminationClass: input.contaminationClass,

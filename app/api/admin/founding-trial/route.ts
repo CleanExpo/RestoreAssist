@@ -1,7 +1,7 @@
 /**
  * RA-7721 — operator grant of the Founding Trial (founder rulings 27/09 and
  * 28/09/2026): every technician seat and add-on free, and the $99/month base
- * plan free for 60 days from the grant.
+ * plan free for 90 days from the grant (founder ruling 23/12/2026).
  *
  * POST { abn | organizationId, apply?: true }
  *   - dry run unless `apply` is exactly `true`;
@@ -21,8 +21,7 @@
  *     the preview and the apply both go ahead (apply writes the grant), and
  *     the outcome carries billingCheckedBy "database" so the page says so.
  *     With any Stripe billing on record it answers 424, names what is on
- *     record, and writes nothing (or, in the second check, puts the grant
- *     back).
+ *     record, and writes nothing.
  *   - A Preview also returns `current`: what the business holds now (add-ons
  *     held free, the owner's base plan, any founder override), read before
  *     the ABN check, so an already-granted business is not shown as never
@@ -49,7 +48,6 @@ import {
   ABN_OVERRIDE_MIN_REASON,
   FoundingTrialBillingUncheckedError,
   FoundingTrialGrantError,
-  FoundingTrialSettleCheckError,
   foundingTrialCurrentState,
   runFoundingTrialGrant,
   type FoundingTrialCurrentState,
@@ -63,7 +61,7 @@ const CURRENT_STATE_UNREADABLE =
 
 // The script waits five minutes (GRANT_SETTLE_MS) before its second Stripe
 // check. That wait is margin, not correctness (see GRANT_SETTLE_MS): checkout
-// re-reads the grant after creating a session and withholds the link. An HTTP
+// re-reads the hold after creating a session and withholds the link. An HTTP
 // request cannot hold five minutes, so the route waits a short margin instead.
 const ROUTE_SETTLE_MS = 10_000;
 
@@ -72,8 +70,8 @@ const STATUS_CODE: Record<string, number> = {
   granted: 200,
   unverified_abn: 422,
   identity_changed: 409,
+  in_progress: 409,
   refused: 409,
-  reverted: 409,
 };
 
 /** Stripe SDK errors carry `type: "Stripe..."` (stripe/esm/Error.js). */
@@ -89,15 +87,6 @@ const STRIPE_KEY_REFUSED =
 const STRIPE_UNAVAILABLE =
   "Stripe could not be read, so add-on billing could not be checked. Nothing " +
   "was written. Try again in a few minutes.";
-// The second check runs after the grant committed. The grant was put back,
-// so these never say nothing was written.
-const SETTLE_KEY_REFUSED =
-  "Stripe refused RestoreAssist's API key during the second billing check, so " +
-  "the grant was put back as it was. The Stripe secret key in production needs " +
-  "replacing.";
-const SETTLE_UNAVAILABLE =
-  "Stripe could not be read for the second billing check, so the grant was put " +
-  "back as it was. Try again in a few minutes.";
 
 /**
  * RA-8664b: every Stripe failure here answers 424 (Failed Dependency), not
@@ -123,14 +112,6 @@ function uncheckedMessage(e: FoundingTrialBillingUncheckedError): string {
     `Stripe refused RestoreAssist's API key, and ${historyText(e.history)}, so ` +
     "add-on billing could not be checked. Nothing was written. The Stripe " +
     "secret key in production needs replacing."
-  );
-}
-
-function settleUncheckedMessage(e: FoundingTrialBillingUncheckedError): string {
-  return (
-    "Stripe refused RestoreAssist's API key during the second billing check, " +
-    `and ${historyText(e.history)}, so the grant was put back as it was. The ` +
-    "Stripe secret key in production needs replacing."
   );
 }
 
@@ -265,21 +246,6 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     if (err instanceof FoundingTrialGrantError) {
       return NextResponse.json({ error: err.message }, { status: 409 });
-    }
-    if (err instanceof FoundingTrialSettleCheckError) {
-      const inner = err.settleError;
-      return apiError(request, {
-        code: "UPSTREAM_FAILED",
-        status: STRIPE_FAILED_STATUS,
-        message:
-          inner instanceof FoundingTrialBillingUncheckedError
-            ? settleUncheckedMessage(inner)
-            : isKeyRefused(stripeErrorType(inner))
-              ? SETTLE_KEY_REFUSED
-              : SETTLE_UNAVAILABLE,
-        err: inner instanceof FoundingTrialBillingUncheckedError ? inner.stripeError : inner,
-        stage: "admin.founding-trial.settle",
-      });
     }
     if (err instanceof FoundingTrialBillingUncheckedError) {
       return apiError(request, {

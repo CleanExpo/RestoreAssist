@@ -22,6 +22,7 @@ import { isRecentlyIssuedCreationKey } from "@/lib/creation-attempt-key";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
 import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import type { Prisma } from "@prisma/client";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import { getEffectiveSubscription } from "@/lib/organization-credits";
@@ -78,13 +79,13 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ state: "unconfirmed" });
     }
     const report = await prisma.report.findFirst({
-      where: { id: reportId, userId }, select: { id: true, hazardType: true },
+      where: { id: reportId, ...(await ownRecords(userId)) }, select: { id: true, hazardType: true },
     });
     if (!report) return NextResponse.json({ state: "unconfirmed" });
     const inspectionId = request.nextUrl.searchParams.get("inspectionId");
     if (inspectionId) {
       const link = await prisma.inspection.findFirst({
-        where: { id: inspectionId, userId, reportId: report.id },
+        where: { id: inspectionId, ...(await ownRecords(userId)), reportId: report.id },
         select: { id: true },
       });
       if (!link) return NextResponse.json({ state: "unconfirmed" });

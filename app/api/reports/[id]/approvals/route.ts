@@ -11,6 +11,7 @@ import {
   resolveReportFinancialReach,
   type PriceableReport,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { assertMoneyViewer, moneySafe } from "@/lib/auth/redact-money";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
@@ -187,7 +188,7 @@ export async function POST(
       const report = await prisma.report.findFirst({
         where: {
           id,
-          userId,
+          ...(await ownRecords(userId)),
         },
       });
 

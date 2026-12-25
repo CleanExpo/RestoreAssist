@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import { deriveAreaColumns } from "@/lib/units";
 import { z } from "zod";
@@ -146,7 +147,7 @@ export async function DELETE(
 
     // Verify inspection belongs to user
     const inspection = await prisma.inspection.findFirst({
-      where: { id: inspectionId, userId: session.user.id },
+      where: { id: inspectionId, ...(await ownRecords(session.user.id)) },
     });
     if (!inspection) {
       return NextResponse.json(
@@ -164,7 +165,7 @@ export async function DELETE(
     }
 
     await prisma.affectedArea.delete({
-      where: { id: areaId, inspection: { userId: session.user.id } },
+      where: { id: areaId, inspection: { ...(await ownRecords(session.user.id)) } },
     });
 
     return NextResponse.json({ success: true });

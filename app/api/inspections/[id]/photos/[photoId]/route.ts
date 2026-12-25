@@ -9,6 +9,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { getStorageProvider } from "@/lib/storage";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
@@ -167,7 +168,7 @@ export async function DELETE(
 
     const { id, photoId } = await params;
     const inspection = await prisma.inspection.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       select: { id: true },
     });
     if (!inspection) {

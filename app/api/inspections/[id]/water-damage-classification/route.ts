@@ -25,6 +25,7 @@ import {
   assertInspectionAssignedWrite,
   assertInspectionReadable,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { z } from "zod";
 import { apiError, fromException } from "@/lib/api-errors";
 import type { Prisma } from "@prisma/client";
@@ -323,7 +324,7 @@ export async function DELETE(
     const { id } = await params;
 
     const inspection = await prisma.inspection.findUnique({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       select: { id: true, status: true },
     });
 
@@ -337,10 +338,10 @@ export async function DELETE(
 
     await prisma.$transaction(async (tx) => {
       await tx.waterDamageClassification.deleteMany({
-        where: { inspectionId: id, inspection: { userId: session.user.id } },
+        where: { inspectionId: id, inspection: { ...(await ownRecords(session.user.id)) } },
       });
       await tx.inspection.update({
-        where: { id, userId: session.user.id },
+        where: { id, ...(await ownRecords(session.user.id)) },
         data: { claimType: null },
       });
       // RA-7709: removing the panel record removes the pick it carried.

@@ -14,6 +14,7 @@ import {
 } from "@/lib/trial-handling";
 import { sanitizeString, isValidABN } from "@/lib/sanitize";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import { hasPaidBasePlan } from "@/lib/billing/paid-base-plan";
 
 // Free-trial grant — sourced from PRICING_CONFIG (the SSOT) so the profile
 // auto-create path grants the same 15-day / 30-credit trial as email/register,
@@ -299,6 +300,10 @@ export async function GET(request: NextRequest) {
       trialStatus = await getTrialStatus(user.id);
     }
 
+    // Whether the paid base plan's features are open: ACTIVE, or a current
+    // Founding Trial. Screens lock on this, never on "TRIAL" alone.
+    const basePlanIncluded = await hasPaidBasePlan(user.id);
+
     const isLifetime = subscriptionPlan === "Lifetime";
     return NextResponse.json({
       profile: {
@@ -308,6 +313,7 @@ export async function GET(request: NextRequest) {
           ? "EXPIRED"
           : subscriptionStatus,
         subscriptionPlan: subscriptionPlan,
+        basePlanIncluded,
         creditsRemaining: creditsRemaining,
         // Lifetime: no trial or billing dates
         trialEndsAt: isLifetime ? null : user.trialEndsAt?.toISOString(),

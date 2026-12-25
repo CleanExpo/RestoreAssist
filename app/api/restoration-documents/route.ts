@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { readOptionalBodyId } from "@/lib/auth/body-id";
 
 const _DOC_TYPE_INVOICE = "RESTORATION_INVOICE";
@@ -25,10 +26,10 @@ export async function GET(request: NextRequest) {
     const reportId = searchParams.get("reportId");
     const documentType = searchParams.get("documentType");
 
-    const where: { userId: string; reportId?: string; documentType?: string } =
-      {
-        userId: session.user.id,
-      };
+    const where: Awaited<ReturnType<typeof ownRecords>> & {
+      reportId?: string;
+      documentType?: string;
+    } = await ownRecords(session.user.id);
     if (reportId) where.reportId = reportId;
     if (documentType) where.documentType = documentType;
 

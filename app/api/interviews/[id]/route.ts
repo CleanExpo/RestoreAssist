@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { track, isFirstTime } from "@/lib/analytics/track";
 import { apiError, fromException } from "@/lib/api-errors";
 
@@ -48,7 +49,7 @@ export async function GET(
     const interviewSession = await prisma.interviewSession.findFirst({
       where: {
         id,
-        userId: user.id,
+        ...(await ownRecords(user.id)),
       },
       include: {
         formTemplate: {
@@ -123,7 +124,7 @@ export async function PATCH(
     }
 
     const existing = await prisma.interviewSession.findFirst({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
       select: { id: true },
     });
 
@@ -171,7 +172,7 @@ export async function PATCH(
     }
 
     await prisma.interviewSession.update({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
       data: data as {
         autoPopulatedFields?: string;
         status?: "COMPLETED" | "IN_PROGRESS" | "STARTED" | "ABANDONED";
@@ -234,7 +235,7 @@ export async function DELETE(
     }
 
     const interviewSession = await prisma.interviewSession.findFirst({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
       select: { id: true },
     });
 
@@ -247,7 +248,7 @@ export async function DELETE(
     }
 
     await prisma.interviewSession.delete({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
     });
 
     return NextResponse.json({ success: true });

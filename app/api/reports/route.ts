@@ -13,6 +13,7 @@ import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
 import { parseDate } from "@/lib/parse-date";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord, resolveReportReach } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
@@ -266,7 +267,7 @@ export async function POST(request: NextRequest) {
       // RA-1246 — first_report_started: user has 0 prior reports AND
       // hasn't emitted this event yet. Fire-and-forget.
       try {
-        const priorReports = await prisma.report.count({ where: { userId } });
+        const priorReports = await prisma.report.count({ where: { ...(await ownRecords(userId)) } });
         if (
           priorReports === 0 &&
           (await isFirstTime(userId, "first_report_started"))

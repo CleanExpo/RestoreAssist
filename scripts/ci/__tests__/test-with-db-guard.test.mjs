@@ -12,7 +12,7 @@ import test from "node:test";
 const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const SCRIPT = "scripts/ci/test-with-db.sh";
 
-function fakeDocker({ inspect = "", runExit = 0, ownLeftover = "", label = "" } = {}) {
+function fakeDocker({ inspect = "", runExit = 0, ownLeftover = "", label = "", runId = "" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "fake-docker-"));
   const log = join(dir, "calls.log");
   writeFileSync(log, "");
@@ -20,7 +20,7 @@ function fakeDocker({ inspect = "", runExit = 0, ownLeftover = "", label = "" } 
     join(dir, "docker"),
     `#!/bin/bash\necho "$*" >> "${log}"\n` +
       `case "$1" in\n  info) exit 0 ;;\n  inspect) case "$*" in *Labels*) echo "${label || "<no value>"}"; exit 0 ;; esac\n    [ -n "${inspect}" ] && echo "${inspect}" && exit 0; exit 1 ;;\n` +
-      `  run) exit ${runExit} ;;\n  ps) [ -n "${ownLeftover}" ] && echo "${ownLeftover}"; exit 0 ;;\n  *) exit 0 ;;\nesac\n`,
+      `  run) [ -n "${runId}" ] && echo "${runId}"; exit ${runExit} ;;\n  ps) [ -n "${ownLeftover}" ] && echo "${ownLeftover}"; exit 0 ;;\n  *) exit 0 ;;\nesac\n`,
   );
   chmodSync(join(dir, "docker"), 0o755);
   return { dir, calls: () => readFileSync(log, "utf8").trim().split("\n").filter(Boolean) };
@@ -85,7 +85,7 @@ test("a running container with this name is refused, never removed", () => {
   const run = runScript(ROOT, docker, { RA_CI_PG_NAME: "ra-ci-pg-test" });
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /container ra-ci-pg-test is already running/);
-  assert.match(run.stderr, /docker rm -f ra-ci-pg-test/);
+  assert.match(run.stderr, /docker rm -f -v ra-ci-pg-test/);
   assert.ok(!docker.calls().some((c) => c.startsWith("rm") || c.startsWith("run")), docker.calls().join("\n"));
 });
 
@@ -99,6 +99,8 @@ test("a stopped leftover is removed; a failed start never removes by name", () =
   assert.deepEqual(calls, ["info", "inspect", "inspect", "rm:rm-name", "run", "ps"]);
   assert.match(docker.calls().find((c) => c.startsWith("ps")), /--filter label=ra-ci-pg\.run=/);
   assert.match(run.stderr, /docker run did not start ra-ci-pg-test/);
+  // No label, so nothing proves this script made it: its volume is kept.
+  assert.ok(docker.calls().includes("rm -f ra-ci-pg-test"), docker.calls().join("\n"));
 });
 
 test("a stopped container still being started by a live run is refused, never removed", () => {
@@ -109,11 +111,11 @@ test("a stopped container still being started by a live run is refused, never re
   assert.ok(!docker.calls().some((c) => c.startsWith("rm") || c.startsWith("run")), docker.calls().join("\n"));
 });
 
-test("a stopped container whose run has ended is removed as a leftover", () => {
+test("a stopped container whose run has ended is removed as a leftover, with its volume", () => {
   const dead = spawnSync("bash", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim();
   const docker = fakeDocker({ inspect: "false", label: `${dead}.1.1`, runExit: 1 });
   runScript(ROOT, docker, { RA_CI_PG_NAME: "ra-ci-pg-test" });
-  assert.ok(docker.calls().includes("rm -f ra-ci-pg-test"), docker.calls().join("\n"));
+  assert.ok(docker.calls().includes("rm -f -v ra-ci-pg-test"), docker.calls().join("\n"));
 });
 
 test("a start that created then failed removes only the container carrying this run's label", () => {
@@ -123,7 +125,18 @@ test("a start that created then failed removes only the container carrying this 
   const runCall = docker.calls().find((c) => c.startsWith("run"));
   const label = runCall.match(/--label (ra-ci-pg\.run=\S+)/)[1];
   assert.ok(docker.calls().some((c) => c === `ps -aq --filter label=${label}`), docker.calls().join("\n"));
-  assert.deepEqual(docker.calls().filter((c) => c.startsWith("rm")), ["rm -f cid-own-123"]);
+  assert.deepEqual(docker.calls().filter((c) => c.startsWith("rm")), ["rm -f -v cid-own-123"]);
+});
+
+// RA-9241: `docker rm -f` keeps the container's unnamed volume, so without -v
+// every run left one Postgres database on disk.
+test("a run that stops part way removes its own container, by id, with its volume", () => {
+  // The fake answers `docker port` with nothing, so the run stops after the start.
+  const docker = fakeDocker({ runId: "cid-run-456" });
+  const run = runScript(ROOT, docker, { RA_CI_PG_NAME: "ra-ci-pg-test" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /no published port for ra-ci-pg-test/);
+  assert.deepEqual(docker.calls().filter((c) => c.startsWith("rm")), ["rm -f -v cid-run-456"]);
 });
 
 test("with no override, Docker picks the port on loopback", () => {
