@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { closeLeftOpenCheckouts } from "@/lib/invoices/left-open-checkouts";
 import { prisma } from "@/lib/prisma";
 import { isReadyOAuthCandidate, OAUTH_CANDIDATE_WHERE, OAUTH_READY_PREFILTER_WHERE } from "@/lib/services/integrations/select-oauth";
@@ -8,6 +7,8 @@ import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
+import { readXeroInvoiceRecord } from "@/lib/integrations/xero/invoice-balance";
+import { applyExternalBalance } from "@/lib/invoices/external-payment";
 import { WebhookReclaimError } from "@/lib/jobs/webhook-reclaim";
 import { ownerMayDispatchIntegrationWork } from "@/lib/integrations/subscription-guard";
 
@@ -16,13 +17,6 @@ const MAX_XERO_INTEGRATIONS_PER_CRON_RUN = 100;
 // RA-8426 — a claim this run holds must end before WEBHOOK_STALE_CLAIM_MS
 // (10 minutes), or the next run would release a live claim. Keep it below.
 export const maxDuration = 300;
-
-/** Xero amounts are decimal dollars; Invoice amounts are integer cents. */
-function xeroDollarsToCents(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.round(value * 100)
-    : null;
-}
 
 /**
  * GET /api/cron/sync-xero-payments — Fallback payment reconciliation for Xero
@@ -198,30 +192,24 @@ async function syncXeroPaymentsOnce() {
             );
           }
 
-          const data = await res.json();
-          if (!Array.isArray(data?.Invoices) || data.Invoices.length !== 1 || !data.Invoices[0]) {
-            throw new Error("Xero returned an invalid invoice response");
-          }
-          const xeroInvoice = data.Invoices[0];
+          const { voided, ...record } = readXeroInvoiceRecord(
+            await res.json(),
+            invoice.externalInvoiceId,
+          );
 
-          // Xero status PAID or AmountDue === 0 means fully settled
-          if (xeroInvoice.Status === "PAID" || xeroInvoice.AmountDue === 0) {
-            // RA-7645: carry Xero's own figures (dollars) as cents. Not
-            // totalIncGST: a credit note can settle part of an invoice, so
-            // the amount actually paid may be less than the total.
-            const amountPaid = xeroDollarsToCents(xeroInvoice.AmountPaid);
-            await prisma.invoice.update({
-              where: { id: invoice.id, userId: integration.userId, workspaceId: integration.workspaceId, externalInvoiceId: invoice.externalInvoiceId, externalSyncProvider: { in: ["XERO", "xero"] } },
-              data: {
-                status: "PAID",
-                paidDate: xeroInvoice.FullyPaidOnDate
-                  ? new Date(xeroInvoice.FullyPaidOnDate)
-                  : new Date(),
-                ...(amountPaid === null ? {} : { amountPaid }),
-                amountDue: xeroDollarsToCents(xeroInvoice.AmountDue) ?? 0,
-              },
+          // Nothing owing means settled in Xero, unless it was voided there.
+          if (record.amountDueCents === 0 && !voided) {
+            // RA-7645: Xero's own figures, not totalIncGST: a credit note can
+            // settle part of an invoice. RA-8807: the owner writes the
+            // InvoicePayment row for the money and the evidence for the credit.
+            const outcome = await applyExternalBalance({
+              invoiceId: invoice.id,
+              invoiceScope: { userId: integration.userId, workspaceId: integration.workspaceId, externalInvoiceId: invoice.externalInvoiceId, externalSyncProvider: { in: ["XERO", "xero"] } },
+              provider: "XERO",
+              externalInvoiceId: invoice.externalInvoiceId,
+              balance: { ...record, paidAt: record.settledAt ?? new Date() },
             });
-            await closeStaleCheckouts(invoice.id);
+            if (outcome !== "settled") continue;
             stats.invoicesMarkedPaid++;
             console.log(
               `[Xero Payment Sync] Polled PAID → invoice ${invoice.id} (Xero ${invoice.externalInvoiceId})`,
