@@ -380,8 +380,8 @@ export async function proxy(req: NextRequest) {
   }
 
   // Apple 3.1.1: the iOS shell (request user-agent token, see BillingGate)
-  // launches at "/", and must not land on the marketing home with its
-  // "Start free" links or on the web sign-up. Invite links above still pass.
+  // bypasses the marketing home, web sign-up and trial entry points.
+  // /report-check offers a trial after the last answer. Invite links still pass.
   if (
     (pathname === "/" ||
       pathname === "/signup" ||

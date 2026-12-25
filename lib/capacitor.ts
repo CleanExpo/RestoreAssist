@@ -77,9 +77,9 @@ export function isIosShellUserAgent(userAgent: string | null | undefined): boole
 
 /**
  * Apple 3.1.1 — inline <head> script for the root layout. Runs before the
- * body is parsed, so an iOS shell landing on "/" (its launch URL) or
- * "/signup" is sent to /login before the marketing "Start free" links or the
- * sign-up form can paint. proxy.ts already redirects shells that send
+ * body is parsed. Send the iOS shell from "/", "/signup" or "/report-check"
+ * to /login before sign-up or trial links can paint. The report check offers
+ * a trial after the last answer. proxy.ts already redirects shells that send
  * IOS_SHELL_UA_TOKEN; this covers older shells the server cannot identify
  * (Capacitor injects window.Capacitor at document start).
  */
