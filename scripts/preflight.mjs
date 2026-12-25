@@ -17,6 +17,10 @@ import { existsSync } from "node:fs";
 const args = process.argv.slice(2);
 const baseIdx = args.indexOf("--base");
 const base = baseIdx >= 0 ? args[baseIdx + 1] : "origin/main";
+if (!base || base.startsWith("-")) {
+  console.error("usage: npm run preflight -- [--base <ref>]");
+  process.exit(2);
+}
 
 const GUARDS = [
   ["no-lucide", "scripts/check-no-lucide.mjs"],
@@ -28,14 +32,39 @@ const GUARDS = [
   ["api-error-sinks", "scripts/check-api-error-sinks.mjs"],
 ];
 
+const names = (...gitArgs) =>
+  execFileSync("git", gitArgs, { encoding: "utf8" }).split("\0").filter(Boolean);
+
+const LINTABLE = /\.[cm]?[jt]sx?$/;
+
+// eslint reads the working tree. `split` lists files whose committed or staged
+// copy is not the one on disk, so a clean lint would say nothing about them.
 function changedFiles() {
   try {
     const mb = execFileSync("git", ["merge-base", "HEAD", base], { encoding: "utf8" }).trim();
-    const out = execFileSync("git", ["diff", "--name-only", "--diff-filter=ACMR", mb], { encoding: "utf8" });
-    return out.split("\n").filter(Boolean);
+    const list = (...a) => names("diff", "--name-only", "-z", "--no-renames", ...a);
+    const untracked = names("ls-files", "-z", "--others", "--exclude-standard");
+    const committed = new Set(list(mb, "HEAD"));
+    const staged = new Set(list("--cached", "HEAD"));
+    const split = [
+      ...list("HEAD").filter((f) => committed.has(f)),
+      ...list().filter((f) => staged.has(f)),
+    ];
+    return {
+      changed: [...new Set([...list("--diff-filter=ACM", mb), ...untracked])],
+      split: [...new Set(split)].filter((f) => LINTABLE.test(f)),
+    };
   } catch {
     return null; // shallow clone or unknown base: lint is skipped, not guessed
   }
+}
+
+// SKIPPED only when the guard never started because an installed package is
+// absent. A missing script, or a finding that mentions a module, is a FAIL.
+function neverStarted(r) {
+  if (r.status === 0 || r.stdout) return false;
+  const hit = /(?:\[ERR_MODULE_NOT_FOUND\]: Cannot find package|^Error: Cannot find module) '((?:@[\w.-]+\/)?\w[\w.-]*)/m.exec(r.stderr || "");
+  return hit !== null && !existsSync(`node_modules/${hit[1]}`);
 }
 
 const results = [];
@@ -43,12 +72,15 @@ for (const [name, script] of GUARDS) {
   const t = Date.now();
   const r = spawnSync(process.execPath, [script], { encoding: "utf8" });
   const text = `${r.stdout || ""}${r.stderr || ""}`;
-  const skipped = r.status !== 0 && /ERR_MODULE_NOT_FOUND|Cannot find (package|module)/.test(text);
-  results.push({ name, state: skipped ? "SKIPPED" : r.status === 0 ? "PASS" : "FAIL", ms: Date.now() - t, text });
+  results.push({ name, state: neverStarted(r) ? "SKIPPED" : r.status === 0 ? "PASS" : "FAIL", ms: Date.now() - t, text });
 }
 
 const files = changedFiles();
-const lintable = (files || []).filter((f) => /\.(ts|tsx|js|jsx|mjs)$/.test(f) && existsSync(f));
+const lintable = (files?.changed || []).filter((f) => LINTABLE.test(f) && existsSync(f));
+if (files?.split.length) {
+  results.push({ name: "working tree matches what would be pushed", state: "FAIL", ms: 0,
+    text: `commit or stash these first:\n${files.split.join("\n")}` });
+}
 const eslint = "node_modules/.bin/eslint";
 if (files === null || !existsSync(eslint)) {
   results.push({ name: "eslint (changed files)", state: "SKIPPED", ms: 0,

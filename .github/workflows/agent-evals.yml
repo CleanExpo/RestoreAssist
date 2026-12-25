@@ -38,7 +38,7 @@ permissions:
 
 # 20/12 CI cost audit: a new push to the same PR cancels the stale run.
 concurrency:
-  group: agent-evals-${{ github.event.pull_request.number || github.ref }}
+  group: agent-evals-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

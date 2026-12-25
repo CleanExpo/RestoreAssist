@@ -16,12 +16,15 @@ Measured 20/12/2026 from the last 1,000 Actions runs (17/12 15:26 UTC to 20/12 0
    one branch at a time, preflight before each push. Never push to many branches in parallel to see what CI says.
 3. Only work on branches that have had activity in the last 48 hours; leave the others until someone picks them up.
 
-## What preflight runs (each under a second)
+## What preflight runs
 
 no-lucide, no-emoji, encoding, au-english, design-tokens, gst-callers, api-error-sinks, and eslint on the files changed since
-`origin/main` (with `config/eslint.config.mjs`, which carries RA-7784).
+`origin/main`, including untracked ones (with `config/eslint.config.mjs`, which carries RA-7784). The whole run takes
+seconds, not minutes. It also fails when a committed or staged copy of a changed file differs from the copy on disk,
+because the lint would not have checked what gets pushed.
 
 ## Also in this change
 
 `design-lint`, `check-visuals` and `agent-evals` had no `concurrency` group, so a new push did not cancel the run still going
-for the old one. They now match the other PR workflows.
+for the old one. A new push to a pull request now cancels the older run. Every other run (push, schedule, manual) has a
+group of its own, so it is never cancelled or dropped from the queue.
