@@ -96,6 +96,20 @@ export function onTrial(
   );
 }
 
+/**
+ * The trial ran out, and they are not on a plan. The app marks it EXPIRED only
+ * when they next come in, so a lapsed TRIAL counts too.
+ */
+export function trialIsOver(owner: Parameters<typeof onTrial>[0], now: Date): boolean {
+  return (
+    !owner.subscriptionId &&
+    !owner.lifetimeAccess &&
+    !!owner.trialEndsAt &&
+    (owner.subscriptionStatus === "EXPIRED" ||
+      (owner.subscriptionStatus === "TRIAL" && owner.trialEndsAt.getTime() <= now.getTime()))
+  );
+}
+
 export function hasSubscribed(owner: {
   subscriptionStatus: SubscriptionStatus | null;
   subscriptionId: string | null;

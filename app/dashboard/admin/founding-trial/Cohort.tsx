@@ -153,7 +153,10 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
   const [turningOn, setTurningOn] = useState<CohortRow | null>(null);
   const changed = (was: CohortRow | null) =>
     was !== null &&
-    (was.updatedAt !== row.updatedAt || was.lastFeedbackAt !== row.lastFeedbackAt || was.ownerEmail !== row.ownerEmail);
+    (was.updatedAt !== row.updatedAt ||
+      (was.state === "ended") !== (row.state === "ended") ||
+      was.lastFeedbackAt !== row.lastFeedbackAt ||
+      was.ownerEmail !== row.ownerEmail);
   const shutBoxes = () => {
     setClosing(null);
     setTurningOn(null);
@@ -253,10 +256,12 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
                 {row.feedbackPaused ? "Resume feedback emails" : "Pause feedback emails"}
               </Button>
             )}
-            <Button size="sm" variant="destructive" disabled={busy} onClick={() => setClosing(row)}>
-              Close trial
-            </Button>
           </>
+        )}
+        {row.canClose && (
+          <Button size="sm" variant="destructive" disabled={busy} onClick={() => setClosing(row)}>
+            Close trial
+          </Button>
         )}
         {row.canReopen && (
           <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("reopen")}>
@@ -321,7 +326,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           <AlertDialogHeader>
             <AlertDialogTitle>Close the trial for {seen.businessName}?</AlertDialogTitle>
             <AlertDialogDescription>
-              {seen.state !== "decide" && (
+              {seen.state !== "decide" && seen.state !== "ended" && (
                 <strong className="mb-2 block font-medium text-neutral-900 dark:text-white">
                   {seen.state === "ending"
                     ? "They have not had their full two weeks to answer a reminder."
@@ -330,21 +335,31 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
                     : "They have not had every reminder and the extra week yet."}
                 </strong>
               )}
-              Their free access ends now.{" "}
-              {seen.state === "emails_off"
+              {seen.state === "ended"
+                ? "Their trial is already over. This turns off any free add-ons that are still on."
+                : "Their free access ends now."}{" "}
+              {seen.emailsOff
                 ? "They turned our emails off, so tell them yourself."
                 : `We email ${seen.ownerEmail} to say so.`}{" "}
-              Their jobs and reports stay saved, and you can reopen the trial later.
+              Their jobs and reports stay saved
+              {seen.state === "ended"
+                ? ". This cannot be reopened, so to give them more time, grant a new trial."
+                : ", and you can reopen the trial later."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep the trial</AlertDialogCancel>
             <AlertDialogAction
               onClick={() =>
-                decide("close", { early: seen.state !== "decide", seenFeedbackAt: seen.lastFeedbackAt, seenOwnerEmail: seen.ownerEmail }, seen)
+                decide("close", {
+                  early: seen.state !== "decide" && seen.state !== "ended",
+                  ended: seen.state === "ended",
+                  seenFeedbackAt: seen.lastFeedbackAt,
+                  seenOwnerEmail: seen.ownerEmail,
+                }, seen)
               }
             >
-              {seen.state === "emails_off" ? "Close trial" : "Close trial and email them"}
+              {seen.emailsOff ? "Close trial" : "Close trial and email them"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

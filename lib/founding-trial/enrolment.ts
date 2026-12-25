@@ -15,6 +15,7 @@ import {
   mayGiveExtraWeek,
   onTrial,
   saveEmailChoice,
+  trialIsOver,
   trialRecords,
 } from "./records";
 
@@ -109,6 +110,8 @@ interface ClosedPrior {
 export interface StaffView {
   /** Close only: they were told the business has not had every reminder, and chose to go on. */
   early: boolean;
+  /** Close only: the trial had already run out on their screen. */
+  ended: boolean;
   /** Close only: the latest feedback on their screen, null for none. */
   seenFeedbackAt: string | null;
   /** When the row on their screen last changed, so an old page cannot act on
@@ -152,7 +155,7 @@ export async function applyFounderDecision(
             ...(decision === "emails_on"
               ? { askedBy: by?.askedBy, sentTo: addressMark(seen?.seenOwnerEmail ?? "") }
               : {}),
-            ...(decision === "close" ? { early: !!seen?.early } : {}),
+            ...(decision === "close" ? { early: !!seen?.early, ended: !!seen?.ended } : {}),
           }),
         },
         select: { id: true },
@@ -273,7 +276,9 @@ export async function applyFounderDecision(
 
     if (decision === "reopen") return reopen();
     if (enrolment.closedAt) return refuse("This trial is closed.");
-    if (!onTrial(owner, now)) {
+    // Once the trial has run out there is only closing it, for its free add-ons.
+    const over = trialIsOver(owner, now);
+    if (!onTrial(owner, now) && !(decision === "close" && over)) {
       return refuse("This business is paying, or its trial has already ended. Nothing was changed.");
     }
     // A new address does not change the trial's row, so it is compared by itself.
@@ -311,7 +316,10 @@ export async function applyFounderDecision(
       if (heard !== (seen?.seenFeedbackAt ?? null)) {
         return refuse("This business has given feedback since you opened the page. Read it before you close the trial.");
       }
-      if (!seen?.early && !(record && awaitingDecision(record, now))) {
+      if (!!seen?.ended !== over) {
+        return refuse("This trial has ended or been extended since you opened the page. Check it, then try again.");
+      }
+      if (!over && !seen?.early && !(record && awaitingDecision(record, now))) {
         return refuse("This business has not had every reminder and the extra week. Check it again before you close the trial.");
       }
       const addons = await tx.featureEntitlement.findMany({
@@ -324,13 +332,19 @@ export async function applyFounderDecision(
       const ended = await tx.user.updateMany({
         where: {
           id: org!.ownerId,
-          subscriptionStatus: "TRIAL",
+          subscriptionStatus: owner.subscriptionStatus,
           subscriptionId: null,
           OR: [{ lifetimeAccess: null }, { lifetimeAccess: false }],
           trialEndsAt: owner.trialEndsAt,
           creditsRemaining: owner.creditsRemaining,
         },
-        data: { subscriptionStatus: "EXPIRED", trialEndsAt: now, creditsRemaining: 0 },
+        data: {
+          subscriptionStatus: "EXPIRED",
+          // A trial that ran out keeps the end it had, so there is nothing to reopen.
+          ...(over ? {} : { trialEndsAt: now }),
+          // Once EXPIRED, the trial's credits are gone and any left came later.
+          ...(owner.subscriptionStatus === "TRIAL" ? { creditsRemaining: 0 } : {}),
+        },
       });
       if (ended.count !== 1) return refuse("The account changed a moment ago. Refresh and try again.");
       // The free marker goes too, or the add-on shop would refuse to sell these
@@ -351,6 +365,9 @@ export async function applyFounderDecision(
     async function reopen(): Promise<DecisionResult> {
       const prior = enrolment!.closedPrior as unknown as ClosedPrior | null;
       if (!enrolment!.closedAt || !prior) return refuse("This trial cannot be reopened.");
+      if (new Date(prior.trialEndsAt) <= enrolment!.closedAt) {
+        return refuse("This trial had already ended when it was closed. Grant a new trial instead.");
+      }
       if (prior.ownerId !== org!.ownerId) {
         return refuse("This business has a new owner since the trial was closed. Grant a new trial instead.");
       }

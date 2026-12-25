@@ -71,9 +71,9 @@ describe("/api/admin/founding-trial/cohort", () => {
     await post({ organizationId: "o1", action: "close", early: true, seenFeedbackAt, seenUpdatedAt, seenOwnerEmail: "s@example.test" });
     await post({ organizationId: "o1", action: "close" });
     expect(applyFounderDecision.mock.calls.map((c) => c[4])).toEqual([
-      { early: true, seenFeedbackAt, seenUpdatedAt, seenOwnerEmail: "s@example.test" },
+      { early: true, ended: false, seenFeedbackAt, seenUpdatedAt, seenOwnerEmail: "s@example.test" },
       // No time of change matches no trial, so nothing is closed.
-      { early: false, seenFeedbackAt: null, seenUpdatedAt: "", seenOwnerEmail: null },
+      { early: false, ended: false, seenFeedbackAt: null, seenUpdatedAt: "", seenOwnerEmail: null },
     ]);
   });
 
@@ -96,6 +96,11 @@ describe("/api/admin/founding-trial/cohort", () => {
     const close = async () => (await (await post({ organizationId: "o1", action: "close" })).json()).data.email;
     trialRecords.mockResolvedValue([closed({})]);
     expect(await close()).toBe("sent");
+    expect(deliverTrialMail.mock.lastCall![0].mail.subject).toBe("Your RestoreAssist trial has been closed");
+    // Its own end came before the close, so it had already run out.
+    trialRecords.mockResolvedValue([closed({ closedAt: new Date(9) })]);
+    expect(await close()).toBe("sent");
+    expect(deliverTrialMail.mock.lastCall![0].mail.subject).toBe("Your RestoreAssist trial has ended");
     vi.spyOn(console, "error").mockImplementation(() => {});
     deliverTrialMail.mockRejectedValueOnce(new EmailDeliveryRejected("550"));
     expect(await close()).toBe("failed");

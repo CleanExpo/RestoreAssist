@@ -204,16 +204,30 @@ export function trialEmail(
 }
 
 /**
- * Sent when the founder closes a trial, never by the daily run. `early`: closed
- * before the reminders ran out, so silence is not the reason. Not sent to a
- * business that turned these emails off.
+ * Sent when the founder closes a trial, never by the daily run. "early": closed
+ * before the reminders ran out, so silence is not the reason. "ended": it had
+ * already run out, and only the free add-ons go. Not sent to a business that
+ * turned these emails off.
  */
-export function trialClosedEmail(ctx: EmailContext, early: boolean): TrialEmail {
+export function trialClosedEmail(ctx: EmailContext, why: "silent" | "early" | "ended"): TrialEmail {
+  if (why === "ended") {
+    return render(ctx, {
+      subject: "Your RestoreAssist trial has ended",
+      over: true,
+      paragraphs: [
+        `The free trial for ${ctx.businessName} has ended, so we have turned off any free add-ons that came with it.`,
+        "Your jobs and reports are still saved, and you have not been charged for the trial.",
+        `If you want to keep going, choose a plan, or email ${BRAND.company.supportEmail} if you need more time.`,
+      ],
+      button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },
+      askFeedback: "What got in the way? Pick an answer and press Send on the page that opens.",
+    });
+  }
   return render(ctx, {
     subject: "Your RestoreAssist trial has been closed",
     over: true,
     paragraphs: [
-      `We have closed the free trial for ${ctx.businessName}${early ? "" : " because we had not heard from you"}.`,
+      `We have closed the free trial for ${ctx.businessName}${why === "silent" ? " because we had not heard from you" : ""}.`,
       "Your jobs and reports are still saved, and you have not been charged for the trial.",
       `If you want to keep going, choose a plan, or email ${BRAND.company.supportEmail} and we will look at reopening the trial.`,
     ],

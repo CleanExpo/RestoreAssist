@@ -115,6 +115,7 @@ export async function POST(request: NextRequest) {
       new Date(),
       {
         early,
+        ended: body?.ended === true,
         seenFeedbackAt: text(body?.seenFeedbackAt),
         seenUpdatedAt: text(body?.seenUpdatedAt) ?? "",
         seenOwnerEmail: text(body?.seenOwnerEmail),
@@ -150,13 +151,15 @@ async function emailClosed(organizationId: string, early: boolean, tries = 1): P
     changed = whyNotTold(record);
     if (changed) return changed;
     const closedAt = record.row.closedAt!;
-    const to = record.row.organization.owner.email;
+    const { email: to, trialEndsAt } = record.row.organization.owner;
+    // Closing a running trial ends it at that moment. One already over keeps its own end.
+    const ended = trialEndsAt?.getTime() !== closedAt.getTime();
     await deliverTrialMail({
       enrolmentId: record.row.id,
       key: `closed:${closedAt.toISOString()}`,
       secondAttempt: false,
       mail: {
-        ...trialClosedEmail(emailContext(record, new Date()), early),
+        ...trialClosedEmail(emailContext(record, new Date()), ended ? "ended" : early ? "early" : "silent"),
         to,
         organizationId,
       },

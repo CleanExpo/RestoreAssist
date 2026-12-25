@@ -118,7 +118,7 @@ const STAFF = { staffUserId: "staff-1", askedBy: "phone" } as const;
 /** What the founder would see now, closing before every reminder has gone. */
 async function view(organizationId: string, early = true) {
   const row = (await cohort(prisma, NOW)).trials.find((t) => t.organizationId === organizationId)!;
-  return { early, seenFeedbackAt: row.lastFeedbackAt, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail };
+  return { early, ended: row.state === "ended", seenFeedbackAt: row.lastFeedbackAt, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail };
 }
 
 /** Feedback given on the app's own Feedback page. */
@@ -243,6 +243,52 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     });
     expect(await addon()).toMatchObject({ active: true, stripePriceId: COMPLIMENTARY_PRICE_ID });
   });
+
+  it.each(["TRIAL", "EXPIRED"] as const)("closes a trial that has run out (%s), so its free add-ons go off", async (status) => {
+    const b = await business({ endsIn: -3 });
+    // Credits on an EXPIRED account came after the trial, so they are theirs.
+    await prisma.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: status, creditsRemaining: 5 } });
+    const seen = await view(b.org.id, false);
+    expect(await rowOf(b.org.id)).toMatchObject({ state: "ended", canClose: true });
+    // Nothing else can be done to it, and not from a page that showed it running.
+    expect(await applyFounderDecision(prisma, b.org.id, "pause_feedback", NOW, seen)).toMatchObject({ ok: false });
+    expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, { ...seen, ended: false })).toMatchObject({ ok: false });
+    const addon = () => prisma.featureEntitlement.findFirstOrThrow({ where: { workspaceId: b.workspace.id } });
+    expect(await addon()).toMatchObject({ active: true });
+
+    expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, seen)).toMatchObject({ ok: true });
+    expect(await addon()).toMatchObject({ active: false, stripePriceId: null });
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).toMatchObject({
+      subscriptionStatus: "EXPIRED",
+      trialEndsAt: ago(3),
+      creditsRemaining: status === "TRIAL" ? 0 : 5,
+    });
+    // There are no days left to give back.
+    expect(await rowOf(b.org.id)).toMatchObject({ state: "closed", canClose: false, canReopen: false });
+    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW, await view(b.org.id))).toMatchObject({ ok: false });
+    expect(await addon()).toMatchObject({ active: false });
+  });
+
+  it("does not close a running trial from a page that showed it as over", async () => {
+    const b = await business();
+    expect(
+      await applyFounderDecision(prisma, b.org.id, "close", NOW, { ...(await view(b.org.id)), ended: true }),
+    ).toMatchObject({ ok: false });
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).subscriptionStatus).toBe("TRIAL");
+  });
+
+  it.each([{ subscriptionStatus: "ACTIVE", subscriptionId: "sub_z" }, { subscriptionStatus: "CANCELED" }, { lifetimeAccess: true }] as const)(
+    "does not close a business that took a plan before its trial ran out: %j",
+    async (plan) => {
+      const b = await business({ endsIn: -3 });
+      await prisma.user.update({ where: { id: b.owner.id }, data: plan });
+      expect(await rowOf(b.org.id)).toMatchObject({ canClose: false });
+      expect(
+        await applyFounderDecision(prisma, b.org.id, "close", NOW, { ...(await view(b.org.id)), ended: true }),
+      ).toMatchObject({ ok: false });
+      expect((await prisma.featureEntitlement.findFirstOrThrow({ where: { workspaceId: b.workspace.id } })).active).toBe(true);
+    },
+  );
 
   it("refuses to close a business that has started paying", async () => {
     const b = await business();
@@ -1036,7 +1082,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await rowOf(b.org.id, on(8))).stateText).toContain("cannot confirm they had two weeks");
     const row = await rowOf(b.org.id);
     expect(
-      await applyFounderDecision(prisma, b.org.id, "close", on(8), { early: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail }),
+      await applyFounderDecision(prisma, b.org.id, "close", on(8), { early: false, ended: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail }),
     ).toMatchObject({ ok: false });
     await run(b.owner.email, on(19));
     expect((await rowOf(b.org.id, on(19))).state).toBe("decide");
@@ -1129,7 +1175,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       await run(b.owner.email, now);
       const row = await rowOf(b.org.id, now);
       expect([days, row.mayGiveExtraWeek]).toEqual([days, false]);
-      const seen = { early: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail };
+      const seen = { early: false, ended: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail };
       expect(await applyFounderDecision(prisma, b.org.id, "extra_week", now, seen)).toMatchObject({ ok: false });
     }
   });

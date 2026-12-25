@@ -22,7 +22,9 @@ const row = (over: Partial<CohortRow>): CohortRow => ({
   endsAt: "2027-03-29T15:00:00.000Z",
   lastFeedbackAt: "2027-01-20T02:00:00.000Z",
   feedbackPaused: false,
+  emailsOff: false,
   mayGiveExtraWeek: false,
+  canClose: true,
   canReopen: false,
   founderOwed: false,
   lastChanceInDoubt: false,
@@ -60,11 +62,33 @@ describe("Businesses on trial", () => {
       organizationId: "o1",
       action: "close",
       early: true,
+      ended: false,
       seenFeedbackAt: "2027-01-20T02:00:00.000Z",
       seenOwnerEmail: "sam@example.test",
       seenUpdatedAt: "2027-01-01T00:00:00.000Z",
     });
     expect(await screen.findByText("Trial closed and the business was emailed.")).toBeInTheDocument();
+  });
+
+  it("closes a trial that has run out, without calling it early or offering to reopen it", async () => {
+    serve([row({ state: "ended", emailsOff: true })]);
+    render(<Cohort refreshKey={0} />);
+    const button = await screen.findByRole("button", { name: "Close trial" });
+    expect(screen.queryByRole("button", { name: "Pause feedback emails" })).toBeNull();
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(/turns off any free add-ons/);
+    expect(dialog).toHaveTextContent(/They turned our emails off/);
+    expect(dialog).not.toHaveTextContent(/not due to be closed|you can reopen/);
+    const yes = within(dialog).getByRole("button", { name: "Close trial" });
+    expect(await sentBy(() => fireEvent.click(yes))).toMatchObject({ action: "close", early: false, ended: true });
+  });
+
+  it("offers no close for a business that cannot be closed", async () => {
+    serve([row({ state: "ended", canClose: false })]);
+    render(<Cohort refreshKey={0} />);
+    expect(await screen.findByText("Made-up Restoration")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close trial" })).toBeNull();
   });
 
   it("offers the extra week when it may be given, whatever the state", async () => {
