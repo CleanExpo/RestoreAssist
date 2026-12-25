@@ -119,7 +119,7 @@ export async function POST(request: NextRequest) {
           }
 
           const sku = result.sku ?? checkoutSession.metadata?.sku ?? "";
-          if (sku === TECHNICIAN_SEATS_SKU) {
+          if (sku === TECHNICIAN_SEATS_SKU && result.applied) {
             await track(session.user.id, "seat_granted", {
               stripeSessionId: checkoutSession.id,
             });

@@ -29,8 +29,8 @@ vi.mock("@/lib/stripe", async () => {
   };
 });
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
     stripeWebhookEvent: {
       create: vi.fn(),
       findUnique: vi.fn(),
@@ -39,11 +39,15 @@ vi.mock("@/lib/prisma", () => ({
     user: {
       findFirst: vi.fn(),
       findUnique: vi.fn(),
+      findMany: vi.fn(async (): Promise<unknown[]> => []),
       update: vi.fn(),
       updateMany: vi.fn(),
     },
-  },
-}));
+    userInvite: { updateMany: vi.fn() },
+    $transaction: async (run: (tx: unknown) => unknown): Promise<unknown> => run(prisma),
+  };
+  return { prisma };
+});
 vi.mock("@/lib/email", () => ({
   sendSubscriptionActivatedEmail: vi.fn(async () => undefined),
 }));
@@ -155,6 +159,22 @@ describe("platform webhook — event confirmation (RA-8860)", () => {
     expect(recorded.data.eventType).toBe("customer.updated");
     expect(recorded.data.eventData).toContain("stripe-copy@example.com");
     expect(recorded.data.eventData).not.toContain("posted@example.com");
+  });
+
+  it("ties older accepted invites to the account before its address changes (RA-9291)", async () => {
+    vi.mocked(prisma.user.findMany).mockResolvedValueOnce([
+      { id: "u1", email: "Old@example.com", createdAt: new Date("2026-02-01T00:00:00Z") },
+    ] as never);
+    stripeAnswers(customerEvent("new@example.com"));
+    expect((await deliver(customerEvent("new@example.com"))).status).toBe(200);
+
+    expect(prisma.userInvite.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ acceptedUserId: null, email: "old@example.com" }),
+      data: { acceptedUserId: "u1" },
+    });
+    expect(
+      vi.mocked(prisma.userInvite.updateMany).mock.invocationCallOrder[0],
+    ).toBeLessThan(vi.mocked(prisma.user.updateMany).mock.invocationCallOrder[0]);
   });
 
   it("refuses an event Stripe does not have, writing nothing", async () => {

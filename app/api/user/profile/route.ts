@@ -14,6 +14,7 @@ import {
 } from "@/lib/trial-handling";
 import { sanitizeString, isValidABN } from "@/lib/sanitize";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import { linkAcceptedInvites } from "@/lib/account/accepted-invites";
 import { hasPaidBasePlan } from "@/lib/billing/paid-base-plan";
 
 // Free-trial grant — sourced from PRICING_CONFIG (the SSOT) so the profile
@@ -473,7 +474,7 @@ export async function PUT(request: NextRequest) {
       // If they try, ignore those fields (they're read-only)
     }
 
-    const updatedUser = await prisma.user.update({
+    const updateArgs = {
       where: { id: session.user.id },
       data: updateData,
       select: {
@@ -501,7 +502,14 @@ export async function PUT(request: NextRequest) {
         role: true,
         organizationId: true,
       },
-    });
+    } as const;
+    const updatedUser =
+      email === undefined
+        ? await prisma.user.update(updateArgs)
+        : await prisma.$transaction(async (tx) => {
+            await linkAcceptedInvites(tx, updateArgs.where);
+            return tx.user.update(updateArgs);
+          });
 
     // For Managers/Technicians, get Admin's business info
     let businessInfo = {
