@@ -15,12 +15,13 @@
  * WALK_CDN_PORT is the local photo-storage stand-in the server under test uploads to.
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { devices, expect, test, type Page } from "@playwright/test";
+import { devices, expect, test, type Locator, type Page } from "@playwright/test";
 import {
   FINISHED_JOB_CODE,
   FINISHED_JOB_KEPT_ON_DEVICE,
   FINISHED_JOB_STATUS,
 } from "../../lib/inspections/finished-job";
+import { generateValidAbn } from "../helpers/abn";
 import { BASE_URL, setOffline, step, walkthroughEmail, watch } from "./recorder";
 
 const T = 30_000;
@@ -52,6 +53,31 @@ async function labelledJpeg(page: Page, label: string): Promise<Buffer> {
   } finally {
     await p.close();
   }
+}
+
+/**
+ * Business details and pricing stay required when setup is skipped (#2903). The server under
+ * test has no business register key, so the page asks for the name and state by hand.
+ */
+async function enterRequiredSetup(page: Page): Promise<void> {
+  const next = page.getByRole("button", { name: /^next/i });
+  const type = async (field: Locator, value: string, path: string) => {
+    await field.fill(value, { timeout: T });
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith(path) && r.request().method() === "PATCH" && r.ok(), { timeout: T }),
+      field.blur(),
+    ]);
+  };
+  await next.click();
+  await page.locator("#abn").fill(generateValidAbn());
+  await page.getByRole("button", { name: "Start setup" }).click();
+  await type(page.getByPlaceholder("Legal name", { exact: true }), "Walk Office Restorations Pty Ltd", "/api/setup/state");
+  await type(page.getByPlaceholder(/^State/), "QLD", "/api/setup/state");
+  await next.click();
+  await expect(page.getByRole("heading", { name: "Branding" }).first()).toBeVisible({ timeout: T });
+  await next.click();
+  await type(page.getByLabel("Master tech", { exact: true }), "125", "/api/setup/pricing");
+  await type(page.getByLabel("Admin fee", { exact: true }), "250", "/api/setup/pricing");
 }
 
 /** The first-visit tour is a modal; close it the way a person would, if shown. */
@@ -152,10 +178,11 @@ test("RA-7968: captures refused on a finished job stay with the technician", asy
     await office.getByRole("button", { name: /create account/i }).click();
     await office.waitForURL(/\/setup/, { timeout: T });
     await office.waitForLoadState("networkidle");
+    await enterRequiredSetup(office);
     await office.getByRole("button", { name: /skip setup for now/i }).click({ timeout: T });
     await office.waitForURL(/\/dashboard/, { timeout: T });
     await skipTour(office);
-    return "account made on /signup; setup skipped";
+    return "account made on /signup; business details and two rates typed into setup, the rest skipped";
   });
 
   await must(office, "S2", "Office invites a technician", async () => {
