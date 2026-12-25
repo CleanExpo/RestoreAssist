@@ -53,6 +53,8 @@ vi.mock("@/lib/prisma", () => ({
         invoicePayment: {
           create: txInvoicePaymentCreate,
           findFirst: txInvoicePaymentFindFirst,
+          findMany: async () => [],
+          aggregate: async () => ({ _sum: { amount: null } }),
         },
         invoice: { update: txInvoiceUpdate, findFirst: txInvoiceFindFirst },
         invoiceAuditLog: { create: txInvoiceAuditLogCreate },
@@ -214,21 +216,18 @@ describe("processWebhookEvent — XERO payment delegates to the Xero batch", () 
       totalIncGST: 110000, // $1,100 inc GST (cents)
     });
     txInvoiceFindFirst.mockResolvedValue({
-      status: "SENT", amountPaid: 0, currency: "AUD", userId: "user-x",
+      status: "SENT", amountPaid: 0, totalIncGST: 110000, currency: "AUD", userId: "user-x",
     });
     txInvoicePaymentCreate.mockResolvedValue({ id: "pay-x" });
 
-    // Mock the Xero Payments API — full payment (AmountDue: 0 → PAID).
-    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
+    // Xero's answers: the payment, then the invoice's own record (AmountDue: 0 → PAID).
+    const fetchSpy = vi.spyOn(global, "fetch").mockImplementation(async (url) =>
       new Response(
-        JSON.stringify({
-          Payments: [
-            {
-              Amount: 1100,
-              Invoice: { InvoiceID: "xero-inv-1", AmountPaid: 1100, AmountDue: 0 },
-            },
-          ],
-        }),
+        JSON.stringify(
+          String(url).includes("/Payments/")
+            ? { Payments: [{ Amount: 1100, Invoice: { InvoiceID: "xero-inv-1" } }] }
+            : { Invoices: [{ InvoiceID: "xero-inv-1", Status: "PAID", AmountPaid: 1100, AmountDue: 0, AmountCredited: 0 }] },
+        ),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
     );

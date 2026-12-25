@@ -9,7 +9,11 @@
  *
  * Two ways in, because the providers tell us different things:
  *  - recordExternalInvoicePayment: one payment and its amount (QuickBooks, MYOB).
- *  - applyExternalBalance: the invoice's running totals (Xero).
+ *  - applyExternalBalance: the provider's record of the invoice (Xero).
+ *
+ * A credit note is not money. It can settle an invoice, but only on the
+ * provider's own record (creditEvidence below), and is kept as an audit log
+ * entry, never as an InvoicePayment row or in amountPaid.
  *
  * Both close any online payment page opened for the old balance, whatever the
  * outcome: "already recorded" can be the retry of a run that saved the money
@@ -21,6 +25,7 @@
 
 import { InvoiceStatus, Prisma, type IntegrationProvider } from "@prisma/client";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
+import { CREDIT_APPLIED_ACTION, type CreditEvidence } from "@/lib/invoices/credit-evidence";
 import { prisma } from "@/lib/prisma";
 
 interface ExternalInvoiceRef {
@@ -114,8 +119,8 @@ function findRecorded(
  * Record one payment and credit its full amount. Returns null when this
  * payment is already recorded on this invoice.
  *
- * `externalPaymentId` has no DB unique constraint (only an index), so the
- * check inside the transaction is the idempotency guard. It closes the
+ * The check inside the transaction is the idempotency guard; the unique index
+ * on provider and payment id (migration 20261012160000) backs it. It closes the
  * multi-invoice partial-failure window: if a payment splits across invoices
  * and a later allocation throws after an earlier one committed, the event is
  * retried and re-runs every allocation (RA-6984).
@@ -162,13 +167,27 @@ export async function recordExternalInvoicePayment(
   }
 }
 
+/** Credit the provider shows applied to this one invoice. */
+export interface ExternalCredit {
+  notes: { id: string; number: string | null; cents: number }[];
+  /** Overpayments and prepayments: money taken earlier, not a credit note. */
+  otherCents: number;
+}
+
 export interface ExternalBalance {
   /** Everything the provider says has been paid on the invoice, in cents. */
   totalPaidCents: number;
   /** What the provider says is still owed, in cents. */
   amountDueCents: number;
-  /** When the money arrived. Also the paid date when this settles the invoice. */
+  /** When the money arrived. */
   paidAt: Date;
+  /** When the invoice was settled, if the provider says. Else paidAt. */
+  settledAt?: Date | null;
+  currency?: string | null;
+  /** Null when the provider does not say whether anything was credited. */
+  credit: ExternalCredit | null;
+  /** Every payment the provider lists on the invoice; null when not listed. */
+  paymentIds: string[] | null;
   /** The payment that was reported. Absent when the provider only says "paid". */
   payment?: {
     externalPaymentId: string;
@@ -180,13 +199,68 @@ export interface ExternalBalance {
 export type ExternalBalanceOutcome = "settled" | "part-paid" | "unchanged";
 
 /**
- * Bring an invoice up to the provider's running totals, writing a payment row
+ * The provider's record does not list a payment we already hold from it: the
+ * record was read before that payment, or the payment was removed since. The
+ * caller reads it again once; a second time it is a removal, for a person.
+ */
+export class ExternalRecordBehindError extends Error {
+  constructor(invoiceId: string) {
+    super(`The accounting record of invoice ${invoiceId} lacks a payment already recorded here`);
+    this.name = "ExternalRecordBehindError";
+  }
+}
+
+const INVOICE_KEY = "invoice-paid:";
+
+/**
+ * May this invoice be settled, and on what credit? Returns the evidence to
+ * store, or null when no credit note was involved. Throws, so nothing is
+ * written, when credit is needed to reach the total and the provider's record
+ * does not prove it: payments plus credit must equal the total exactly.
+ */
+function creditEvidence(
+  input: ExternalInvoiceRef & { balance: ExternalBalance },
+  invoice: { totalIncGST: number; currency: string },
+  paidCents: number,
+): CreditEvidence | null {
+  const { credit, currency } = input.balance;
+  if (!credit) {
+    if (paidCents >= invoice.totalIncGST) return null;
+    throw new Error(
+      `${input.provider} shows nothing owing on invoice ${input.invoiceId} but does not show what settled it`,
+    );
+  }
+  const creditCents = credit.notes.reduce((sum, note) => sum + note.cents, 0);
+  if (creditCents + credit.otherCents === 0) return null;
+  if (currency && currency.toUpperCase() !== invoice.currency.toUpperCase()) {
+    throw new Error(`${input.provider} credited invoice ${input.invoiceId} in another currency`);
+  }
+  if (paidCents + creditCents + credit.otherCents !== invoice.totalIncGST) {
+    throw new Error(
+      `Payments plus credit in ${input.provider} do not equal the total of invoice ${input.invoiceId}`,
+    );
+  }
+  if (creditCents === 0) return null;
+  return {
+    provider: input.provider,
+    externalInvoiceId: input.externalInvoiceId,
+    creditNotes: credit.notes,
+    creditCents,
+    paidCents,
+    totalCents: invoice.totalIncGST,
+  };
+}
+
+/**
+ * Bring an invoice up to the provider's record of it, writing a payment row
  * for money not yet recorded here.
  *
- * The amount credited is never more than `totalPaid - amountPaid`, read under
- * a row lock. That makes every order of events safe: a webhook repeated, the
- * backstop poll after a webhook, or a payment's own event after the poll
- * already recorded the total, all find nothing left to credit.
+ * Two figures are kept apart, both read under a row lock. The balance moves by
+ * what `amountPaid` lacks; the row holds what the payment rows lack. They
+ * differ when an older version counted money and wrote no row. Neither is ever
+ * more than the provider holds, so every order of events is safe: a webhook
+ * repeated, the backstop poll after a webhook, or a payment's own event after
+ * the poll already recorded the total, all find nothing left to add.
  *
  * If the provider holds a payment we have not recorded yet, its amount stays
  * owing here until that payment's event, or the poll, records it. So an
@@ -217,7 +291,7 @@ export async function applyExternalBalance(
       );
       const invoice = await tx.invoice.findFirst({
         where,
-        select: { status: true, amountPaid: true, currency: true, userId: true },
+        select: { status: true, amountPaid: true, totalIncGST: true, currency: true, userId: true },
       });
       if (!invoice) throw new Error(`Invoice ${invoiceId} is no longer in scope`);
       if (invoice.status === InvoiceStatus.PAID) return "unchanged";
@@ -225,33 +299,58 @@ export async function applyExternalBalance(
         return "unchanged";
       }
 
+      const fromProvider = await tx.invoicePayment.findMany({
+        where: { invoiceId, externalProvider: input.provider },
+        select: { externalPaymentId: true },
+        take: 1000,
+      });
+      const listed = balance.paymentIds && new Set(balance.paymentIds);
+      if (
+        listed &&
+        balance.amountDueCents > 0 &&
+        fromProvider.some(
+          ({ externalPaymentId: id }) => id && !id.startsWith(INVOICE_KEY) && !listed.has(id),
+        )
+      ) {
+        throw new ExternalRecordBehindError(invoiceId);
+      }
+
+      const rows = await tx.invoicePayment.aggregate({
+        where: { invoiceId },
+        _sum: { amount: true },
+      });
+      const reported = payment?.amountCents ?? Number.MAX_SAFE_INTEGER;
       const unrecorded = Math.max(0, balance.totalPaidCents - invoice.amountPaid);
-      const credit = payment
-        ? Math.min(payment.amountCents, unrecorded)
-        : unrecorded;
+      const credit = Math.min(reported, unrecorded);
+      const rowCents = Math.min(
+        reported,
+        Math.max(0, balance.totalPaidCents - (rows._sum.amount ?? 0)),
+      );
+      const amountPaid = invoice.amountPaid + credit;
       const amountDue = balance.amountDueCents + (unrecorded - credit);
       // Nothing new in this payment, and more is still owed: leave the invoice alone.
-      if (credit === 0 && amountDue > 0) return "unchanged";
+      if (credit === 0 && rowCents === 0 && amountDue > 0) return "unchanged";
       const settled = amountDue === 0;
+      const evidence = settled ? creditEvidence(input, invoice, amountPaid) : null;
 
       await tx.invoice.update({
         where,
         data: {
-          amountPaid: invoice.amountPaid + credit,
+          amountPaid,
           amountDue,
           ...(settled
-            ? { status: InvoiceStatus.PAID, paidDate: balance.paidAt }
+            ? { status: InvoiceStatus.PAID, paidDate: balance.settledAt ?? balance.paidAt }
             : { status: InvoiceStatus.PARTIALLY_PAID }),
         },
       });
 
       // No row for $0: an invoice cleared only by a credit note had no payment.
-      if (credit > 0) {
+      if (rowCents > 0) {
         const row: PaymentRow = {
           // With no payment id, the row is keyed by the provider's invoice id.
           externalPaymentId:
-            payment?.externalPaymentId ?? `invoice-paid:${input.externalInvoiceId}`,
-          amountCents: credit,
+            payment?.externalPaymentId ?? `${INVOICE_KEY}${input.externalInvoiceId}`,
+          amountCents: rowCents,
           paymentDate: balance.paidAt,
           reference: payment?.reference ?? null,
           notes: payment
@@ -260,6 +359,17 @@ export async function applyExternalBalance(
         };
         const created = await createPaymentRow(tx, input, invoice, row);
         await auditPayment(tx, input, invoice.userId, row, created.id);
+      }
+      if (evidence) {
+        await tx.invoiceAuditLog.create({
+          data: {
+            invoiceId,
+            userId: invoice.userId,
+            action: CREDIT_APPLIED_ACTION,
+            description: `Credit note applied in ${input.provider}: $${(evidence.creditCents / 100).toFixed(2)} (not a payment)`,
+            metadata: { ...evidence, ...(input.webhookEventId ? { webhookEventId: input.webhookEventId } : {}) },
+          },
+        });
       }
       return settled ? "settled" : "part-paid";
     });

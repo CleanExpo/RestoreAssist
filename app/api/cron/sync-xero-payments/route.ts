@@ -7,7 +7,7 @@ import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
-import { parseXeroDate, readXeroInvoiceBalance } from "@/lib/integrations/xero/invoice-balance";
+import { readXeroInvoiceRecord } from "@/lib/integrations/xero/invoice-balance";
 import { applyExternalBalance } from "@/lib/invoices/external-payment";
 import { WebhookReclaimError } from "@/lib/jobs/webhook-reclaim";
 import { ownerMayDispatchIntegrationWork } from "@/lib/integrations/subscription-guard";
@@ -192,31 +192,22 @@ async function syncXeroPaymentsOnce() {
             );
           }
 
-          const data = await res.json();
-          if (!Array.isArray(data?.Invoices) || data.Invoices.length !== 1 || !data.Invoices[0]) {
-            throw new Error("Xero returned an invalid invoice response");
-          }
-          const xeroInvoice = data.Invoices[0];
+          const { voided, ...record } = readXeroInvoiceRecord(
+            await res.json(),
+            invoice.externalInvoiceId,
+          );
 
-          // Xero status PAID or AmountDue === 0 means fully settled
-          if (xeroInvoice.Status === "PAID" || xeroInvoice.AmountDue === 0) {
-            // RA-7645: Xero's own figures (dollars) as cents. Not
-            // totalIncGST: a credit note can settle part of an invoice, so
-            // the amount actually paid may be less than the total.
-            const balance = readXeroInvoiceBalance(xeroInvoice);
-            if (!balance) {
-              throw new Error("Xero returned a paid invoice without its amounts");
-            }
-            // RA-8807: the owner also writes the InvoicePayment row.
+          // Nothing owing means settled in Xero, unless it was voided there.
+          if (record.amountDueCents === 0 && !voided) {
+            // RA-7645: Xero's own figures, not totalIncGST: a credit note can
+            // settle part of an invoice. RA-8807: the owner writes the
+            // InvoicePayment row for the money and the evidence for the credit.
             const outcome = await applyExternalBalance({
               invoiceId: invoice.id,
               invoiceScope: { userId: integration.userId, workspaceId: integration.workspaceId, externalInvoiceId: invoice.externalInvoiceId, externalSyncProvider: { in: ["XERO", "xero"] } },
               provider: "XERO",
               externalInvoiceId: invoice.externalInvoiceId,
-              balance: {
-                ...balance,
-                paidAt: parseXeroDate(xeroInvoice.FullyPaidOnDate) ?? new Date(),
-              },
+              balance: { ...record, paidAt: record.settledAt ?? new Date() },
             });
             if (outcome !== "settled") continue;
             stats.invoicesMarkedPaid++;

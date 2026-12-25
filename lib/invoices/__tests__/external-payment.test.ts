@@ -34,6 +34,13 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
   OWNER_NO_INTEGRATION_ACCESS_MESSAGE: "",
   ownerMayDispatchIntegrationWork: async () => true,
 }));
+vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: "user-1" } }) }));
+vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/auth/redact-money", () => ({ assertMoneyViewer: async () => ({ ok: true }) }));
+vi.mock("@/lib/auth/assert-tenancy", async (original) => ({
+  ...(await original<object>()),
+  resolveTotalsReach: async () => ({ ok: true, data: { userId: "user-1" } }),
+}));
 vi.mock("@/lib/integrations/sync-queue", () => ({ queueInvoiceSync: vi.fn() }));
 vi.mock("@/lib/jobs/webhook-reclaim", () => ({
   reclaimStaleWebhookEvents: async () => undefined,
@@ -46,7 +53,9 @@ vi.mock("@/lib/cron/runner", () => ({
 }));
 
 import { GET } from "@/app/api/cron/sync-xero-payments/route";
+import { GET as analytics } from "@/app/api/invoices/analytics/route";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
+import { closeClaimGuard } from "@/lib/progress/guards/dispute";
 import { recordPaymentGuard } from "@/lib/progress/guards/invoice";
 
 const SQL_TYPES: Record<string, string> = {
@@ -167,15 +176,28 @@ const invoicePaid = () => webhook("invoice.paid", "INVOICE", XERO_INVOICE);
 const paymentCreated = (id: string) => webhook("payment.created", "PAYMENT", id);
 const poll = () => GET(new NextRequest("http://localhost/api/cron/sync-xero-payments"));
 
-/** Xero's books: the payments made so far, and any credit note, in dollars. */
-function xeroHolds(payments: Record<string, number>, credited = 0) {
+/**
+ * Xero's books: the payments made so far, and any credit note, in dollars.
+ * `invoice` overrides fields of Xero's invoice record.
+ */
+function xeroHolds(
+  payments: Record<string, number>,
+  credited = 0,
+  invoice: Record<string, unknown> = {},
+) {
   const AmountPaid = Object.values(payments).reduce((sum, amount) => sum + amount, 0);
   const AmountDue = 1100 - credited - AmountPaid;
   xero[`Invoices/${XERO_INVOICE}`] = {
     Invoices: [{
-      InvoiceID: XERO_INVOICE, AmountPaid, AmountDue,
+      InvoiceID: XERO_INVOICE, Total: 1100, AmountPaid, AmountDue, AmountCredited: credited,
+      Payments: Object.entries(payments).map(([PaymentID, Amount]) => ({ PaymentID, Amount })),
+      CreditNotes: credited
+        ? [{ CreditNoteID: "cn-1", CreditNoteNumber: "CN-0001", Total: 5000, AppliedAmount: credited }]
+        : [],
+      Prepayments: [], Overpayments: [],
       Status: AmountDue === 0 ? "PAID" : "AUTHORISED",
       ...(AmountDue === 0 ? { FullyPaidOnDate: "/Date(1764547200000+0000)/" } : {}),
+      ...invoice,
     }],
   };
   for (const [id, Amount] of Object.entries(payments)) {
@@ -199,6 +221,26 @@ async function books() {
     select: { externalPaymentId: true, amount: true },
   });
   return { ...invoice, rows: rows.map((row) => [row.externalPaymentId, row.amount]) };
+}
+
+/** A payment typed in here, as the payments route writes it. */
+async function handEntered(amount: number) {
+  await db.invoicePayment.create({
+    data: {
+      id: "hand-1", amount, currency: "AUD", paymentMethod: "BANK_TRANSFER",
+      paymentDate: new Date("2026-11-30"), invoiceId: "inv-1", userId: "user-1", reconciled: false,
+    },
+  });
+}
+
+const creditEvidence = () =>
+  db.invoiceAuditLog.findMany({ where: { action: "credit_applied" }, select: { metadata: true } });
+
+/** "Paid This Month" on the invoices page, from the real route. */
+async function paidThisMonth() {
+  await db.invoice.updateMany({ data: { paidDate: new Date() } });
+  const res = await analytics(new NextRequest("http://localhost/api/invoices/analytics"));
+  return (await res.json()).stats.paidThisMonth;
 }
 
 async function claimStep() {
@@ -295,9 +337,10 @@ describe("partial payments", () => {
 
   it("does not count money twice when it was already entered here by hand", async () => {
     await seedInvoice({ status: "PARTIALLY_PAID", amountPaid: 40_000, amountDue: 70_000 });
+    await handEntered(40_000);
     xeroHolds({ "pay-1": 400 });
     await paymentCreated("pay-1");
-    expect(await books()).toMatchObject({ amountPaid: 40_000, amountDue: 70_000, rows: [] });
+    expect(await books()).toMatchObject({ amountPaid: 40_000, amountDue: 70_000, rows: [[null, 40_000]] });
   });
 });
 
@@ -310,10 +353,11 @@ describe("what Xero says is what is recorded", () => {
     });
   });
 
-  it("writes no payment when a credit note cleared the whole invoice", async () => {
-    xeroHolds({}, 1100);
+  it("does not settle while Xero shows less than half a cent owing", async () => {
+    xeroHolds({ "pay-1": 1100 }, 0, { AmountDue: 0.004 });
     await poll();
-    expect(await books()).toEqual({ status: "PAID", amountPaid: 0, amountDue: 0, rows: [] });
+    expect(await invoicePaid()).toMatchObject({ status: "FAILED" });
+    expect(await books()).toMatchObject({ status: "SENT", amountPaid: 0, rows: [] });
   });
 
   it("fails the event, and settles nothing, when Xero gives no balance", async () => {
@@ -330,5 +374,162 @@ describe("what Xero says is what is recorded", () => {
     (xero["Payments/pay-1"] as { Payments: { Status: string }[] }).Payments[0].Status = "DELETED";
     expect(await paymentCreated("pay-1")).toMatchObject({ status: "COMPLETED" });
     expect(await books()).toMatchObject({ status: "SENT", rows: [] });
+  });
+});
+
+describe("a Xero credit note settles an invoice only on Xero's own record", () => {
+  const CREDITED = { status: "PAID", amountPaid: 0, amountDue: 0, rows: [] };
+  const UNTOUCHED = { status: "SENT", amountPaid: 0, amountDue: 110_000, rows: [] };
+
+  it.each([["the backstop poll", poll], ["the invoice-paid event", invoicePaid]])(
+    "%s: no payment row, credit kept as evidence, and Record payment passes",
+    async (_name, run) => {
+      xeroHolds({}, 1100);
+      expect(await claimStep()).toMatchObject({ passed: false });
+      await run();
+      expect(await books()).toEqual(CREDITED);
+      expect(await creditEvidence()).toEqual([
+        {
+          metadata: expect.objectContaining({
+            provider: "XERO", externalInvoiceId: XERO_INVOICE,
+            creditCents: 110_000, paidCents: 0, totalCents: 110_000,
+            creditNotes: [{ id: "cn-1", number: "CN-0001", cents: 110_000 }],
+          }),
+        },
+      ]);
+      expect(await db.invoiceAuditLog.count({ where: { action: "payment_received" } })).toBe(0);
+      expect(await claimStep()).toMatchObject({
+        passed: true, snapshot: { invoicesWithPayment: 0, invoicesSettledByCredit: ["inv-1"] },
+      });
+      expect(await closeClaimGuard(db as never, { reportId: "report-1" } as never)).toMatchObject({ passed: true });
+      await run();
+      expect(await creditEvidence()).toHaveLength(1);
+    },
+  );
+
+  it("counts only the money as money received", async () => {
+    xeroHolds({}, 1100);
+    await poll();
+    expect(await paidThisMonth()).toBe(0);
+    await db.$executeRawUnsafe('DELETE FROM "InvoiceAuditLog"');
+    await seedInvoice();
+    xeroHolds({ "pay-1": 800 }, 300);
+    await poll();
+    expect(await paidThisMonth()).toBe(80_000);
+  });
+
+  it.each([["the poll", poll], ["the payment-created event", () => paymentCreated("pay-1")]])(
+    "part paid, part credited, by %s: the row holds the money and the evidence holds the credit",
+    async (_name, run) => {
+      xeroHolds({ "pay-1": 800 }, 300);
+      await run();
+      expect(await books()).toMatchObject({ status: "PAID", amountPaid: 80_000, amountDue: 0 });
+      expect((await books()).rows.map((row) => row[1])).toEqual([80_000]);
+      expect((await creditEvidence())[0].metadata).toMatchObject({ creditCents: 30_000, paidCents: 80_000 });
+      expect(await claimStep()).toMatchObject({ passed: true });
+    },
+  );
+
+  it.each([
+    ["the record names no credit note", { CreditNotes: [] }],
+    ["the credit note list is absent", { CreditNotes: undefined }],
+    ["the credited total is absent", { AmountCredited: undefined }],
+    ["the note was applied for less than the total", { CreditNotes: [{ CreditNoteID: "cn-1", AppliedAmount: 1000 }] }],
+    ["the note gives no applied amount, only its own total", { CreditNotes: [{ CreditNoteID: "cn-1", Total: 1100 }] }],
+    ["the answer is for another invoice", { InvoiceID: "xero-inv-2" }],
+    ["payments plus credit do not reach the total here",
+      { AmountCredited: 1000, CreditNotes: [{ CreditNoteID: "cn-1", AppliedAmount: 1000 }] }],
+  ])("changes nothing when %s", async (_name, fields) => {
+    xeroHolds({}, 1100, fields);
+    await poll();
+    expect(await books()).toEqual(UNTOUCHED);
+    expect(await invoicePaid()).toMatchObject({ status: "FAILED" });
+    expect(await books()).toEqual(UNTOUCHED);
+    expect(await creditEvidence()).toEqual([]);
+    expect(await claimStep()).toMatchObject({ passed: false });
+  });
+
+  it("changes nothing when Xero cannot be read", async () => {
+    expect(await invoicePaid()).toMatchObject({ status: "FAILED" });
+    await poll();
+    expect(await books()).toEqual(UNTOUCHED);
+    expect(await claimStep()).toMatchObject({ passed: false });
+  });
+
+  it("does not settle when our recorded money plus the credit is more than the total", async () => {
+    await seedInvoice({ status: "PARTIALLY_PAID", amountPaid: 60_000, amountDue: 50_000 });
+    await handEntered(60_000);
+    xeroHolds({ "pay-2": 500 }, 600);
+    await poll();
+    expect(await books()).toMatchObject({ status: "PARTIALLY_PAID", amountPaid: 60_000, amountDue: 50_000 });
+    expect(await creditEvidence()).toEqual([]);
+  });
+
+  it("an overpayment applied in Xero is money, not a credit note: settled as before, no credit evidence", async () => {
+    xeroHolds({}, 1100, { CreditNotes: [], Overpayments: [{ OverpaymentID: "op-1", AppliedAmount: 1100 }] });
+    await poll();
+    expect(await books()).toEqual(CREDITED);
+    expect(await creditEvidence()).toEqual([]);
+    expect(await claimStep()).toMatchObject({ passed: false });
+  });
+
+  it("a voided Xero invoice owes nothing but was not settled", async () => {
+    xeroHolds({}, 0, { Status: "VOIDED", AmountDue: 0 });
+    await poll();
+    expect(await books()).toEqual(UNTOUCHED);
+  });
+
+  it("credit evidence for less than the total does not pass the claim step", async () => {
+    await seedInvoice({ status: "PAID", amountDue: 0 });
+    await db.invoiceAuditLog.create({
+      data: {
+        id: "short", invoiceId: "inv-1", action: "credit_applied", description: "short",
+        metadata: { creditCents: 100_000, paidCents: 0, totalCents: 110_000 },
+      },
+    });
+    expect(await claimStep()).toMatchObject({
+      passed: false, reason: expect.stringContaining("No InvoicePayment row"),
+    });
+  });
+});
+
+describe("Xero's record, not one running total, decides what is written", () => {
+  it("writes the row for money an older version counted without one", async () => {
+    await seedInvoice({ status: "PARTIALLY_PAID", amountPaid: 40_000, amountDue: 70_000 });
+    xeroHolds({ "pay-1": 400 }, 700);
+    await poll();
+    expect(await books()).toEqual({
+      status: "PAID", amountPaid: 40_000, amountDue: 0, rows: [[`invoice-paid:${XERO_INVOICE}`, 40_000]],
+    });
+    expect(await claimStep()).toMatchObject({ passed: true });
+  });
+
+  it("reads Xero again when its answer is older than a payment already recorded", async () => {
+    // pay-2 was recorded by another run while pay-1's first answer was in flight.
+    xeroHolds({ "pay-2": 200 });
+    await paymentCreated("pay-2");
+    xeroHolds({ "pay-1": 400 });
+    const older = xero[`Invoices/${XERO_INVOICE}`];
+    xeroHolds({ "pay-1": 400, "pay-2": 200 });
+    const current = xero[`Invoices/${XERO_INVOICE}`];
+    const answers = [older, current];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const path = String(url).split("/api.xro/2.0/")[1];
+      const body = path.startsWith("Invoices/") ? answers.shift() ?? current : xero[path];
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    await paymentCreated("pay-1");
+    expect(await books()).toEqual({
+      status: "PARTIALLY_PAID", amountPaid: 60_000, amountDue: 50_000,
+      rows: [["pay-2", 20_000], ["pay-1", 40_000]],
+    });
+  });
+
+  it("dates the invoice by the day Xero says it was settled, not by the last event read", async () => {
+    xeroHolds({ "pay-1": 1100 }, 0, { FullyPaidOnDate: "/Date(1764633600000+0000)/" });
+    await paymentCreated("pay-1");
+    const { paidDate } = await db.invoice.findUniqueOrThrow({ where: { id: "inv-1" } });
+    expect(paidDate).toEqual(new Date("2025-12-02T00:00:00.000Z"));
+    expect((await db.invoicePayment.findFirstOrThrow({})).paymentDate).toEqual(new Date("2025-12-01T00:00:00.000Z"));
   });
 });

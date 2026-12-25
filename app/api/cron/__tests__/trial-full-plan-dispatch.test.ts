@@ -58,7 +58,11 @@ vi.mock("@/lib/prisma", () => ({
       // writes the payment row with it.
       findFirst: async () => ({ status: "SENT", amountPaid: 0, currency: "AUD", userId: "paid" }),
     },
-    invoicePayment: { create: async () => ({ id: "payment-row" }) },
+    invoicePayment: {
+      create: async () => ({ id: "payment-row" }),
+      findMany: async () => [],
+      aggregate: async () => ({ _sum: { amount: null } }),
+    },
     invoiceAuditLog: { create: async () => ({}), findMany: async () => [] },
     $queryRaw: async () => [],
     cronJobRun: {
@@ -158,7 +162,7 @@ beforeEach(() => {
     vi.fn(async () => ({
       ok: true,
       status: 200,
-      json: async () => ({ Invoices: [{ Status: "PAID", AmountPaid: 10, AmountDue: 0 }] }),
+      json: async () => ({ Invoices: [{ InvoiceID: "x-1", Status: "PAID", AmountPaid: 10, AmountDue: 0, AmountCredited: 0 }] }),
     })),
   );
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});

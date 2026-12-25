@@ -39,6 +39,8 @@ vi.mock("@/lib/prisma", () => ({
     invoicePayment: {
       findFirst: async () => null,
       create: async () => ({ id: "payment-row" }),
+      findMany: async () => [],
+      aggregate: async () => ({ _sum: { amount: null } }),
     },
     invoiceAuditLog: { create: async () => ({}) },
     $queryRaw: async () => [],
@@ -81,6 +83,20 @@ const mockFindUniqueIntegration = prisma.integration.findUnique as ReturnType<
   typeof vi.fn
 >;
 const mockQueueInvoiceSync = queueInvoiceSync as ReturnType<typeof vi.fn>;
+
+/** Xero answers: the invoice's own record, and one payment on it. */
+function xeroAnswers(InvoiceID: string, dollars: number) {
+  return vi.spyOn(global, "fetch").mockImplementation(async (url) =>
+    new Response(
+      JSON.stringify(
+        String(url).includes("/Payments/")
+          ? { Payments: [{ Amount: dollars, Invoice: { InvoiceID } }] }
+          : { Invoices: [{ InvoiceID, Status: "PAID", AmountPaid: dollars, AmountDue: 0, AmountCredited: 0 }] },
+      ),
+      { status: 200 },
+    ),
+  );
+}
 
 const binding = {
   id: "integ-1", userId: "u-1", workspaceId: "workspace-1", provider: "XERO",
@@ -232,6 +248,7 @@ describe("processXeroWebhookBatch — invoice.paid", () => {
       amountPaid: 0,
       totalIncGST: 110000, // $1,100 inc GST (cents)
     });
+    xeroAnswers("xero-inv-paid-1", 1100);
 
     const result = await processXeroWebhookBatch(10);
 
@@ -303,19 +320,7 @@ describe("processXeroWebhookBatch — payment.created", () => {
     });
 
     // Mock the fetch call to Xero Payments API — full payment (AmountDue: 0)
-    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          Payments: [
-            {
-              Amount: 1100,
-              Invoice: { InvoiceID: "xero-inv-pc-1", AmountPaid: 1100, AmountDue: 0 },
-            },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+    const fetchSpy = xeroAnswers("xero-inv-pc-1", 1100);
 
     const result = await processXeroWebhookBatch(10);
 
@@ -516,7 +521,7 @@ describe("Xero webhook dispatch isolation", () => {
       { id: "correct-invoice", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id", totalIncGST: 10000, amountPaid: 0 },
     ];
     mockFindFirstInvoice.mockImplementation(({ where }) => candidates.find(candidate => Object.entries(where).every(([key, value]) => (typeof value === "object" && value !== null && "in" in value ? (value.in as string[]).includes(candidate[key as keyof typeof candidate]) : candidate[key as keyof typeof candidate] === value))) ?? null);
-    vi.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({ Payments: [{ Amount: 100, Invoice: { InvoiceID: "shared-id", AmountPaid: 100, AmountDue: 0 } }] }), { status: 200 }));
+    xeroAnswers("shared-id", 100);
     expect(await processXeroWebhookBatch()).toEqual({ processed: 1, failed: 0, skipped: 0 });
     expect(mockFindFirstInvoice).toHaveBeenCalledWith(expect.objectContaining({ where: { externalInvoiceId: "shared-id", externalSyncProvider: { in: ["XERO", "xero"] }, userId: "u-1", workspaceId: "workspace-1" } }));
     if (eventType === "invoice.updated") {
@@ -559,6 +564,7 @@ describe("Xero webhook legacy identity compatibility", () => {
     mockFindFirstInvoice.mockImplementation(({ where }) =>
       where.externalSyncProvider?.in?.includes("xero") && where.userId === "u-1" && where.workspaceId === "workspace-1"
         ? { id: "legacy-invoice", status: "SENT", totalIncGST: 10000, amountPaid: 0 } : null);
+    xeroAnswers("shared-id", 100);
     expect(await processXeroWebhookBatch()).toEqual({ processed: 1, failed: 0, skipped: 0 });
     expect(mockUpdateInvoice).toHaveBeenCalledWith(expect.objectContaining({ where: {
       id: "legacy-invoice", externalInvoiceId: "shared-id", externalSyncProvider: { in: ["XERO", "xero"] }, userId: "u-1", workspaceId: "workspace-1",
