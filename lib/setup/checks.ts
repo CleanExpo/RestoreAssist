@@ -62,7 +62,7 @@ export interface CheckResult {
 
 type Check = (orgId: string) => Promise<CheckResult>;
 
-const businessProfileCheck: Check = async (orgId) => {
+export const businessProfileCheck: Check = async (orgId) => {
   const org = await prisma.organization.findUnique({
     where: { id: orgId },
     select: {
@@ -103,7 +103,7 @@ const businessProfileCheck: Check = async (orgId) => {
   };
 };
 
-const brandingCheck: Check = async (orgId) => {
+export const brandingCheck: Check = async (orgId) => {
   const org = await prisma.organization.findUnique({
     where: { id: orgId },
     select: { logoUrl: true, primaryColor: true },
