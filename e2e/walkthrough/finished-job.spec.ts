@@ -191,7 +191,8 @@ test("RA-7968: captures refused on a finished job stay with the technician", asy
     await office.waitForLoadState("networkidle");
     await skipTour(office);
     await office.getByRole("button", { name: "Invite Member" }).click();
-    await office.getByPlaceholder("colleague@example.com").fill(walkthroughEmail(`ra7968-tech-${run}`));
+    const inviteForm = office.locator("form").filter({ has: office.getByRole("button", { name: "Send Invitation" }) });
+    await inviteForm.locator('input[type="email"]').fill(walkthroughEmail(`ra7968-tech-${run}`));
     await office.getByRole("button", { name: "Send Invitation" }).click();
     const copy = office.getByRole("button", { name: /copy link/i }).first();
     await copy.waitFor({ timeout: T });
