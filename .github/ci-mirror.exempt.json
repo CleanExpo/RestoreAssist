@@ -2,6 +2,13 @@
   "_comment": "Jobs the release gate's local copy of CI (pr-release-gate, ci_mirror.py) may skip in this repository. Every entry needs a reason, and a skipped job is a counted gap, never a pass. scripts/ci/__tests__/nexus-receipt-workflow.test.mjs fails if the nexus-release-receipt.yml or nexus-sandbox-proof.yml entry is widened beyond its one job.",
   "exempt": [
     {
+      "workflow": "tier2-auto-merge.yml",
+      "job": "auto-merge",
+      "step": "*",
+      "test_gap": true,
+      "reason": "UNI-4306: not a check of the code. The job acts on GitHub (marks a Tier 2 draft ready, merges it, posts the one Tier 1 comment) with the job token, through a skills-library workflow pinned to a full commit, on status, pull_request_target and merge_group events only. A local copy has neither the event nor the token and must not act on a live pull request. Its decisions are tested in skills-library (skills/pr-release-gate/tests/test_auto_merge.py), and scripts/ci/__tests__/tier1-paths.test.mjs checks this repository's pin, runner and lists."
+    },
+    {
       "workflow": "nexus-release-receipt.yml",
       "job": "receipt",
       "step": "*",

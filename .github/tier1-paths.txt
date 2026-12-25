@@ -1,0 +1,246 @@
+# Paths where a pull request ALWAYS waits for Phill to press Merge (Tier 1).
+#
+# Phill's ruling 22.2 (25/12/2026): safe changes go live without his click. He still clicks
+# for money, sign-in and permissions, customer data, database changes, and anything public or
+# sent to customers. One Tier 1 path makes the whole pull request Tier 1. When unsure, a path
+# belongs here: a wrong entry costs a wait, a missing one goes live without him.
+#
+# Read from main, never from the pull request, by the tier2-auto-merge workflow
+# (skills-library: skills/pr-release-gate/scripts/tier_classify.py). That script also has its
+# own built-in words which are Tier 1 anywhere in a path and cannot be switched off here
+# (migration, prisma, auth, session, role, stripe, billing, invoice, claim, insur and others).
+#
+# How to read a line: a trailing / is the whole folder, * stays inside one folder, ** crosses
+# folders, upper and lower case are the same.
+#
+# What is left OUT, so may go live by itself, is named in one place:
+# scripts/ci/__tests__/tier1-paths.test.mjs. A new folder fails that test until someone
+# decides which side it is on.
+
+# --- Files at the top of the repository: dependencies, build, hosting, agent instructions
+*
+
+# --- Whole top-level folders
+.claude/
+.codex/
+.cursor/
+.do/
+.github/
+android/
+config/
+data/
+docker/
+hooks/
+ios/
+lib/
+mobile/
+packages/
+prisma/
+public/
+scripts/
+tools/
+types/
+
+# --- The site itself. Everything under app/ is public, an API, sign-in or a customer page,
+# --- except the parts of the signed-in dashboard named in the test.
+app/*
+app/__tests__/
+app/about/
+app/api/
+app/auth/
+app/billing/
+app/blog/
+app/capture/
+app/compliance/
+app/compliance-library/
+app/contact/
+app/contractors/
+app/demo/
+app/dev/
+app/evidence-score/
+app/faq/
+app/features/
+app/fonts/
+app/forgot-password/
+app/help/
+app/how-it-works/
+app/invite/
+app/invoices/
+app/job-file-audit/
+app/landing/
+app/login/
+app/mcp/
+app/offline/
+app/og/
+app/onboarding/
+app/pilot/
+app/portal/
+app/pricing/
+app/privacy/
+app/pulse/
+app/reports/
+app/resources/
+app/seat-required/
+app/setup/
+app/sign/
+app/signup/
+app/solutions/
+app/start/
+app/status/
+app/subscribe/
+app/support/
+app/terms/
+app/trial/
+app/.well-known/
+
+# --- The signed-in dashboard: money, people, customer records, reports, settings, AI
+app/dashboard/*
+app/dashboard/addons/
+app/dashboard/admin/
+app/dashboard/analytics/
+app/dashboard/assistant/
+app/dashboard/billing/
+app/dashboard/change-password/
+app/dashboard/claims/
+app/dashboard/claims-analysis/
+app/dashboard/clients/
+app/dashboard/components/
+app/dashboard/contractors/
+app/dashboard/cost-libraries/
+app/dashboard/credits/
+app/dashboard/feedback/
+app/dashboard/field/
+app/dashboard/form-templates/
+app/dashboard/forms/
+app/dashboard/governance/
+app/dashboard/help/
+app/dashboard/integrations/
+app/dashboard/interview-analytics/
+app/dashboard/interviews/
+app/dashboard/invoices/
+app/dashboard/leads/
+app/dashboard/margot/
+app/dashboard/media/
+app/dashboard/notifications/
+app/dashboard/onboarding/
+app/dashboard/operations/
+app/dashboard/pricing/
+app/dashboard/pricing-config/
+app/dashboard/property-lookup/
+app/dashboard/quote/
+app/dashboard/reports/
+app/dashboard/restoration-documents/
+app/dashboard/scope-templates/
+app/dashboard/search/
+app/dashboard/security/
+app/dashboard/settings/
+app/dashboard/subscription/
+app/dashboard/success/
+app/dashboard/support/
+app/dashboard/team/
+app/dashboard/telemetry/
+app/dashboard/training/
+app/dashboard/whs/
+# The job pages hold customer records. Their tests do not go live, so they are left out.
+app/dashboard/inspections/*
+app/dashboard/inspections/[id]/
+app/dashboard/inspections/intake/
+app/dashboard/inspections/new/
+app/dashboard/inspections/schedule/
+
+# --- Components: public pages, customer pages, money, people, reports, AI, shared building blocks
+components/*
+components/account/
+components/addons/
+components/admin/
+components/ai-elements/
+components/assessments/
+components/attestation/
+components/authority-forms/
+components/avatar/
+components/billing/
+components/brand/
+components/capacitor/
+components/claims/
+components/clients/
+components/cost-libraries/
+components/estimation/
+components/evidence/
+components/forms/
+components/help/
+components/initial-data-entry/
+components/integrations/
+components/invite/
+components/invoices/
+components/landing/
+components/live-teacher/
+components/margot/
+components/notifications/
+components/offline/
+components/onboarding/
+components/portal/
+components/pricing/
+components/property/
+components/property-data/
+components/providers/
+components/releases/
+components/report-experience/
+components/reports/
+components/restoration/
+components/route/
+components/seo/
+components/settings/
+components/setup/
+components/support/
+components/third-party-report/
+components/ui/
+components/voice/
+# Job screens: the components wait for Phill, their tests do not.
+components/inspection/*
+components/inspection/capture/
+components/inspections/*
+components/progress/*
+components/sketch/*
+# In these folders every file is decided by name, so a new file waits for a decision:
+# sign-in, customer, money and AI-key parts, and anything that saves job records.
+components/dashboard/AiKeySetupBanner.tsx
+components/dashboard/AiProviderBanner.tsx
+components/dashboard/DashboardLoadFailureList.tsx
+components/dashboard/DetailLoadErrorPanel.tsx
+components/dashboard/InboundJobAlert.tsx
+components/dashboard/KPISummaryCards.tsx
+components/dashboard/KpiPanel.tsx
+components/dashboard/PortalInvitationSection.tsx
+components/dashboard/SignInAgainButton.tsx
+components/dashboard/SyncedClientsPanel.tsx
+components/dashboard/SyncedJobsPanel.tsx
+components/dashboard/TechLicenceBanner.tsx
+components/dashboard/WorkspaceAccessNotice.tsx
+components/mobile/QuickMoistureEntry.tsx
+
+# --- Documents that are public, go to customers, bind the business, or tell people how to
+# --- release. Loose files in docs/ are here because the release check reads several of them.
+docs/*
+docs/**customer**
+docs/**privacy**
+docs/**pricing**
+docs/**release**
+docs/**.sql
+docs/compliance/
+docs/contracts/
+docs/demo/
+docs/distribution/
+docs/evidence/
+docs/launch-kit/
+docs/marketing/
+docs/operations/
+docs/ops/
+docs/pilot/
+docs/play-store*
+docs/project/
+docs/runbooks/
+docs/security/
+docs/swms/
+docs/templates/
+docs/youtube*
+docs/youtube-scripts/
