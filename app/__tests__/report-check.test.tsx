@@ -40,7 +40,7 @@ describe("Report check", () => {
     expect(result).not.toContain("inaccessible");
     const learning = screen.getByRole("link", { name: /CARSI/ });
     expect(learning.getAttribute("href")).toBe(
-      "https://carsi.com.au/pathways?utm_source=restoreassist&utm_medium=referral&utm_campaign=perspective_to_purchase&utm_content=report_proof",
+      "https://carsi.com.au/pathway?utm_source=restoreassist&utm_medium=referral&utm_campaign=perspective_to_purchase&utm_content=report_proof",
     );
     fireEvent.click(screen.getByRole("button", { name: /start again/i }));
     expect(screen.queryAllByRole("radio", { checked: true })).toHaveLength(0);
@@ -48,8 +48,8 @@ describe("Report check", () => {
     expect(document.activeElement).toBe(screen.getAllByRole("radio")[0]);
   });
 
-  it("uses the new pathway only after activation and sends no answers", () => {
-    render(<ReportCheck pathwayLive />);
+  it("links to the pathway without sending any answers", () => {
+    render(<ReportCheck />);
     answer("Yes", "Need help", "Yes");
     const link = screen.getByRole("link", { name: /CARSI/ }) as HTMLAnchorElement;
     const first = link.href;
@@ -57,5 +57,33 @@ describe("Report check", () => {
     answer("Missing", "Missing", "Need help");
     expect(link.href).toBe(first);
     expect(link.getAttribute("referrerpolicy")).toBe("no-referrer");
+  });
+});
+
+describe("Accessible report check", () => {
+  it("keeps the check disabled until the page can record input", async () => {
+    const { renderToString } = await import("react-dom/server");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    container.innerHTML = renderToString(<ReportCheck />);
+    expect(container.querySelectorAll("fieldset[disabled]")).toHaveLength(3);
+    container.querySelector("input")!.click();
+    expect(container.querySelector("input:checked")).toBeNull();
+    render(<ReportCheck />, { container, hydrate: true });
+    expect(container.querySelectorAll("fieldset[disabled]")).toHaveLength(0);
+    answer("Need help", "Missing", "Yes");
+    expect(screen.getByRole("status").textContent).toContain("3 of 3");
+    fireEvent.click(screen.getByRole("button", { name: /start again/i }));
+    expect(screen.queryAllByRole("radio", { checked: true })).toHaveLength(0);
+  });
+
+  it("announces training changes", () => {
+    render(<ReportCheck />);
+    answer("Missing", "Yes", "Yes");
+    expect(screen.getByRole("status").textContent).not.toContain("CARSI");
+    answer("Need help");
+    expect(screen.getByRole("status").textContent).toContain("CARSI");
+    answer("Missing");
+    expect(screen.getByRole("status").textContent).not.toContain("CARSI");
   });
 });

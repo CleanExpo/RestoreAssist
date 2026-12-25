@@ -1,11 +1,34 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { shouldHideBillingUI } from "@/lib/capacitor";
 import { ArrowRight } from "lucide-react";
 import { CTA_PRIMARY, FONT_DISPLAY } from "@/components/landing/home/motion";
 import { TRIAL_ENTRY_PATH } from "@/lib/agent/trial-link";
 import { CARSI_ORIGIN } from "@/lib/carsi/training-links";
 import { PRICING_CONFIG } from "@/lib/pricing";
+
+// Platform and hydration are stable for the lifetime of this document.
+const subscribe = () => () => {};
+const serverSnapshot = () => false;
+const interactiveSnapshot = () => true;
+
+function inIosShell() {
+  // The injected bridge predates the user-agent token on older installations.
+  const bridge = (window as Window & { Capacitor?: { getPlatform?: () => string } }).Capacitor;
+  return bridge?.getPlatform?.() === "ios" || shouldHideBillingUI();
+}
+
+/** Client navigation keeps the root layout, so its launch script does not run again. */
+export function ReportCheckEntry({ children }: { children: ReactNode }) {
+  const router = useRouter();
+  const hidden = useSyncExternalStore(subscribe, inIosShell, serverSnapshot);
+  useEffect(() => {
+    if (hidden) router.replace("/login");
+  }, [hidden, router]);
+  return hidden ? null : children;
+}
 
 const questions = [
   {
@@ -27,22 +50,28 @@ const questions = [
 const options = ["Yes", "Missing", "Need help"] as const;
 type Answers = Partial<Record<typeof questions[number]["id"], typeof options[number]>>;
 
-export function ReportCheck({ pathwayLive = false }: { pathwayLive?: boolean }) {
+// Release after the public CARSI pathway is live. Only campaign labels leave this page.
+const learning = `${CARSI_ORIGIN}/pathway?utm_source=restoreassist&utm_medium=referral&utm_campaign=perspective_to_purchase&utm_content=report_proof`;
+
+export function ReportCheck() {
+  const ready = useSyncExternalStore(subscribe, interactiveSnapshot, serverSnapshot);
   const [answers, setAnswers] = useState<Answers>({});
   const firstChoice = useRef<HTMLInputElement>(null);
   const count = Object.keys(answers).length;
   const complete = count === questions.length;
   const gaps = questions.filter(({ id }) => answers[id] !== "Yes");
   const wantsHelp = Object.values(answers).includes("Need help");
-  const path = pathwayLive ? "/pathway" : "/pathways";
-  const learning = `${CARSI_ORIGIN}${path}?utm_source=restoreassist&utm_medium=referral&utm_campaign=perspective_to_purchase&utm_content=report_proof`;
-
   return (
     <div className="grid items-start gap-6 lg:grid-cols-[3fr_2fr]">
       <div className="divide-y divide-slate-200 rounded-2xl bg-white px-5 shadow-sm sm:px-8">
+        {!ready && (
+          <p className="py-4 text-sm">
+            The check needs JavaScript. You can select answers once it loads.
+          </p>
+        )}
         {questions.map(({ id, label }, index) => (
           <div key={id} className="py-6">
-            <fieldset>
+            <fieldset disabled={!ready}>
               <legend className="mb-4 font-semibold">{index + 1}. {label}</legend>
               <div className="flex flex-wrap gap-2">
                 {options.map((option, i) => (
@@ -72,6 +101,9 @@ export function ReportCheck({ pathwayLive = false }: { pathwayLive?: boolean }) 
             <ul className="list-disc space-y-3 pl-5">{gaps.map(({id, action}) => <li key={id}>{action}</li>)}</ul>
           ) : (
             <p>Ask a second technician to find the test spot, explain the limits and name the next person to call using only your note.</p>
+          )}
+          {complete && wantsHelp && (
+            <p className="mt-4">A CARSI training link is available below the trial.</p>
           )}
         </div>
         {complete && (

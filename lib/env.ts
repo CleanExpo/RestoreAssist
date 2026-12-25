@@ -22,7 +22,6 @@ export interface EnvVarSpec {
 }
 
 export const ENV_SCHEMA = {
-  NEXT_PUBLIC_CARSI_PATHWAY_LIVE: { required: false },
   DEV_LOGIN_TOKEN: { required: false },
   DATABASE_URL: { required: true },
   DIRECT_URL: { required: false },
