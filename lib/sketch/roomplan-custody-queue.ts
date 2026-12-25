@@ -21,6 +21,7 @@
 
 import type { CapturedRoom } from "./roomplan-to-fabric";
 import { statusErrorMessage } from "@/lib/client/customer-error-copy";
+import { isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 
 const DB_NAME = "roomplan-custody";
 const DB_VERSION = 1;
@@ -339,14 +340,18 @@ type ReceiptVerdict =
   | { kind: "rejected"; message: string }
   | { kind: "pending" };
 
-function refusalMessage(text: string, status: number): string {
+function parseJson(text: string): unknown {
   try {
-    const body = JSON.parse(text) as { error?: { message?: unknown } };
-    const message = body?.error?.message;
-    if (typeof message === "string" && message.trim()) return message;
+    return JSON.parse(text);
   } catch {
-    // Non-JSON body: fall through to the status line.
+    return null;
   }
+}
+
+function refusalMessage(text: string, status: number): string {
+  const body = parseJson(text) as { error?: { message?: unknown } } | null;
+  const message = body?.error?.message;
+  if (typeof message === "string" && message.trim()) return message;
   return statusErrorMessage(status);
 }
 
@@ -364,6 +369,10 @@ async function classifyReceiptResponse(res: Response): Promise<ReceiptVerdict> {
     return { kind: "pending" };
   }
   if (res.ok) return { kind: "sent" };
+  // RA-7968: the job is finished. It can be reopened, so never write this off.
+  if (isFinishedJobRefusal(res.status, parseJson(text))) {
+    return { kind: "pending" };
+  }
   if (res.status >= 400 && res.status < 500 && !RETRYABLE_4XX.has(res.status)) {
     return { kind: "rejected", message: refusalMessage(text, res.status) };
   }

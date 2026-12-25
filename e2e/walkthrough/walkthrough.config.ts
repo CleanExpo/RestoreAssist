@@ -49,5 +49,7 @@ export default defineConfig({
     },
     // iPhone-sized screen on Chromium (only Chromium is installed for this run).
     { name: "client", testMatch: /client\.spec\.ts/, dependencies: ["owner"], use: { ...devices["iPhone 14"], browserName: "chromium" } },
+    // RA-7968: captures refused on a finished job; see the head of finished-job.spec.ts.
+    { name: "finished-job", testMatch: /finished-job\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
   ],
 });

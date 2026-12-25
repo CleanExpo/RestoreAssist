@@ -23,6 +23,8 @@ export function InspectionPhotoUploadControl({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
+  /** Keys of photos an earlier attempt may already have delivered. */
+  const mayHaveArrived = useRef(new Set<string>());
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingPhoto[]>([]);
 
@@ -40,7 +42,10 @@ export function InspectionPhotoUploadControl({
       setPending((rows) => rows.filter((row) => row.key !== entry.key));
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Photo upload failed";
-      if (prepared && (!(cause instanceof PhotoUploadError) || cause.queueable)) {
+      const uncertain = !(cause instanceof PhotoUploadError) || cause.queueable;
+      const finishedJob = cause instanceof PhotoUploadError && cause.finishedJob;
+      if (prepared && uncertain) mayHaveArrived.current.add(entry.key);
+      if (prepared && (uncertain || finishedJob)) {
         try {
           await queueEvidenceUpload({
             inspectionId,
@@ -48,6 +53,8 @@ export function InspectionPhotoUploadControl({
             filename: file.name,
             mimeType: file.type,
             directRetryKey: entry.key,
+            liveSendUncertain: mayHaveArrived.current.has(entry.key) || undefined,
+            finishedJobRefusal: finishedJob || undefined,
           });
           setPending((rows) => rows.filter((row) => row.key !== entry.key));
           return;

@@ -1846,6 +1846,9 @@ export default function InspectionDetailPage({
         onReopened={() => fetchInspection()}
       />
 
+      {/* Captures still on this device, whichever tab is open (RA-7968) */}
+      <EvidenceQueueRecovery inspectionId={inspection.id} onSynced={() => void refreshPhotos()} />
+
       {/* Tabs */}
       <section className={cn(INSPECTION_HUB_CARD, "overflow-hidden")}>
       <div
@@ -3834,7 +3837,6 @@ export default function InspectionDetailPage({
               </div>
               {/* end button group — RA-448 */}
             </div>
-            <EvidenceQueueRecovery inspectionId={inspection.id} onSynced={() => void refreshPhotos()} />
             {inspection.photos.length > 0 ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                 {inspection.photos.map((photo) => (

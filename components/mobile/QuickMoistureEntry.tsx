@@ -15,6 +15,11 @@ import {
   MOISTURE_GUIDE_LABEL,
 } from "@/lib/iicrc-dry-standards";
 import { queueWrite } from "@/lib/nir-sync-queue";
+import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  FINISHED_JOB_KEPT_ON_SCREEN,
+  isFinishedJobRefusal,
+} from "@/lib/inspections/finished-job";
 
 interface QuickMoistureEntryProps {
   inspectionId: string;
@@ -153,6 +158,8 @@ export function QuickMoistureEntry({
     // IndexedDB queue drains on reconnect. mutationId is the Idempotency-Key
     // on both the live POST and the queued replay so a lost response cannot
     // double-insert (moisture route wraps withIdempotency, RA-1266).
+    // RA-7968: the duplicate check on a replay is timed from the first send.
+    let firstSentAt: string | undefined;
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -161,6 +168,7 @@ export function QuickMoistureEntry({
         method: "POST",
         payload,
         inspectionId,
+        firstSentAt,
       });
       setQueuedLocally(true);
       flashSuccess(true);
@@ -173,6 +181,7 @@ export function QuickMoistureEntry({
       }
 
       let res: Response;
+      firstSentAt = new Date().toISOString();
       try {
         res = await fetch(endpoint, {
           method: "POST",
@@ -206,6 +215,11 @@ export function QuickMoistureEntry({
         setError(
           "You don't have access to add readings to this job. Ask the job owner or a manager to check your access.",
         );
+        return;
+      }
+      const refusal = res.ok ? null : await res.json().catch(() => null);
+      if (isFinishedJobRefusal(res.status, refusal)) {
+        setError(apiErrorMessage(refusal) ?? FINISHED_JOB_KEPT_ON_SCREEN);
         return;
       }
       if (!res.ok) throw new Error("Failed to save");

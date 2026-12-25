@@ -609,6 +609,7 @@ describe("offline ownership containment", () => {
                 JSON.stringify({
                   moistureReadings: [
                     {
+                      readingDate: new Date().toISOString(),
                       location: "Kitchen",
                       material: "timber",
                       moistureContent: 18,
@@ -681,7 +682,7 @@ describe("offline ownership containment", () => {
   it("reads back before re-POSTing a retried moisture row old enough for its key to expire (RA-7862 B15)", async () => {
     await login();
     const queue = await seedMoisture({ retryCount: 1, queuedAt: "2020-01-01T00:00:00.000Z" });
-    moistureServer([{ location: "Kitchen", material: "timber", moistureContent: 18 }]);
+    moistureServer([{ readingDate: new Date().toISOString(), location: "Kitchen", material: "timber", moistureContent: 18 }]);
     expect(await queue.drainQueue()).toBe(1);
     expect(posts()).toHaveLength(0);
     expect(await queued()).toBe(false);

@@ -40,6 +40,7 @@
  * data-loss bug this component removes.
  */
 
+import { isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -356,6 +357,19 @@ export function MetadataCaptureForm({
         setStatus("retryable");
         setFormMessage(
           `${serverMessage} Your entry is kept - tap Retry. It cannot be saved twice. ${CLOSE_INSTEAD_WARNING}`,
+        );
+        return;
+      }
+
+      // RA-7968: refused only because the job is finished. The entry itself is
+      // fine, so keep the draft: after a reopen, Retry records the time it was
+      // really taken, under the same key.
+      if (isFinishedJobRefusal(result.status, result.data)) {
+        draftRef.current = draft;
+        inFlightRef.current = false;
+        setStatus("retryable");
+        setFormMessage(
+          `${serverMessage} Your entry is kept. Tap Retry once the job is reopened. It cannot be saved twice. ${CLOSE_INSTEAD_WARNING}`,
         );
         return;
       }

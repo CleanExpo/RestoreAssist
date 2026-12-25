@@ -6,8 +6,22 @@ import {
   retryQueuedEvidence,
   type EvidenceQueueEntry,
 } from "@/lib/evidence-upload-queue";
+import {
+  getFailedEntries,
+  retryFailedEntry,
+  type SyncQueueEntry,
+} from "@/lib/nir-sync-queue";
+import {
+  FINISHED_JOB_KEPT_ON_DEVICE,
+  FINISHED_JOB_MAY_BE_ON_JOB,
+  FINISHED_JOB_STATUS,
+} from "@/lib/inspections/finished-job";
+import { saveFileCopy } from "@/lib/save-file-copy";
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
-import { OFFLINE_CONTEXT_EVENT } from "@/lib/offline/account-boundary";
+import { OFFLINE_CONTEXT_EVENT, ownsOfflineEntry } from "@/lib/offline/account-boundary";
+
+const VERIFY_ACCOUNT = "Verify your account to view saved device photos. Existing uploads remain on this device.";
+const READING_KEY_LIFE_MS = 23 * 60 * 60 * 1000;
 
 function rejectedStatus(status?: number): boolean {
   return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429;
@@ -37,6 +51,11 @@ function readbackMessage(status?: number): string {
 }
 
 function entryStatusMessage(entry: EvidenceQueueEntry): string {
+  if (entry.finishedJobRefusal) {
+    return entry.postAttemptedAt || entry.liveSendUncertain
+      ? `${FINISHED_JOB_KEPT_ON_DEVICE} ${FINISHED_JOB_MAY_BE_ON_JOB}`
+      : FINISHED_JOB_KEPT_ON_DEVICE;
+  }
   if (entry.readbackPending && rejectedStatus(entry.lastStatus)) {
     return `${readbackMessage(entry.readbackStatus)} A later upload retry was rejected. Save a backup and check the job photo list and photo details before retrying.`;
   }
@@ -46,30 +65,60 @@ function entryStatusMessage(entry: EvidenceQueueEntry): string {
   return "Waiting to sync";
 }
 
-/** Keeps parked photo uploads visible on their job. Existing blobs remain in
+function readingName(entry: SyncQueueEntry): string {
+  const payload = (entry.payload ?? {}) as Record<string, unknown>;
+  return entry.type === "environmental-data"
+    ? `Environmental reading: ${payload.ambientTemperature}°C, ${payload.humidityLevel}% humidity`
+    : `Moisture reading: ${payload.location}, ${payload.moistureLevel}%`;
+}
+
+function readingStatusMessage(entry: SyncQueueEntry): string {
+  if (entry.rejectedStatus === FINISHED_JOB_STATUS) return FINISHED_JOB_KEPT_ON_DEVICE;
+  // Environmental readings have no read-back, so past the server's key lifetime
+  // only the technician can tell whether the first send was saved.
+  if (entry.type === "environmental-data" && Date.now() - Date.parse(entry.queuedAt) > READING_KEY_LIFE_MS) {
+    return "Needs attention. Check the job's readings before retrying.";
+  }
+  return "Needs attention. This reading is still saved on this device.";
+}
+
+/** Keeps parked photos and readings visible on their job. They remain in
  * IndexedDB until an owner-verified upload succeeds; this UI never deletes. */
 export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId: string; onSynced?: () => void }) {
   const [entries, setEntries] = useState<EvidenceQueueEntry[]>([]);
+  const [readings, setReadings] = useState<SyncQueueEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<string | null>(null);
   const previousIds = useRef<string[] | null>(null);
   const onSyncedRef = useRef(onSynced);
   onSyncedRef.current = onSynced;
+  // Only the newest read may set the list: an older one can belong to the
+  // account that has just been signed out.
+  const latestRead = useRef(0);
 
   const refresh = useCallback(async (): Promise<EvidenceQueueEntry[] | undefined> => {
+    const read = ++latestRead.current;
     try {
-      const current = await getQueuedEvidenceForInspection(inspectionId);
+      const [current, failed] = await Promise.all([
+        getQueuedEvidenceForInspection(inspectionId),
+        getFailedEntries(inspectionId),
+      ]);
+      if (read !== latestRead.current) return;
       const ids = current.map((entry) => entry.id);
       if (previousIds.current?.some((id) => !ids.includes(id))) onSyncedRef.current?.();
       previousIds.current = ids;
       setEntries(current);
+      // Refused sketches are listed in the sketch editor, under Sync failed.
+      setReadings(failed.filter((entry) => entry.type === "moisture-reading" || entry.type === "environmental-data"));
       setError(null);
       return current;
     } catch (cause) {
+      if (read !== latestRead.current) return;
       previousIds.current = null;
       setEntries([]);
+      setReadings([]);
       setError(cause instanceof Error && /verify your account/i.test(cause.message)
-        ? "Verify your account to view saved device photos. Existing uploads remain on this device."
+        ? VERIFY_ACCOUNT
         : "Could not read saved photo uploads on this device. Existing uploads were preserved.");
     }
   }, [inspectionId]);
@@ -78,6 +127,8 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
     void refresh();
     const contextChanged = () => {
       previousIds.current = null;
+      setEntries([]);
+      setReadings([]);
       void refresh();
     };
     window.addEventListener(SYNC_QUEUE_CHANGED_EVENT, refresh);
@@ -104,20 +155,37 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
     }
   }
 
-  function saveBackup(entry: EvidenceQueueEntry) {
-    const url = URL.createObjectURL(entry.blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = entry.filename;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  async function retryReading(entry: SyncQueueEntry) {
+    if (!navigator.locks?.request) {
+      setError("Automatic retry is unavailable in this browser. Save a backup and enter the reading on the job. The saved copy remains on this device.");
+      return;
+    }
+    setRetrying(entry.id);
+    try {
+      if (!(await retryFailedEntry(entry.id))) await refresh();
+    } catch {
+      setError("Retry failed. The reading remains saved on this device.");
+    } finally {
+      setRetrying(null);
+    }
   }
 
-  if (!error && entries.length === 0) return null;
+  function saveBackup(entry: { owner?: EvidenceQueueEntry["owner"] }, blob: Blob, filename: string) {
+    if (!ownsOfflineEntry(entry)) {
+      setEntries([]);
+      setReadings([]);
+      setError(VERIFY_ACCOUNT);
+      return;
+    }
+    saveFileCopy(blob, filename);
+  }
+
+  const total = entries.length + readings.length;
+  if (!error && total === 0) return null;
   return (
-    <section aria-label="Photos awaiting upload" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
-      <h4 className="font-semibold">Photos saved on this device ({entries.length})</h4>
-      <p className="mt-1">These are not attached to the job yet. Keep this device until each upload appears in the photo list.</p>
+    <section aria-label="Saved on this device" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+      <h4 className="font-semibold">Saved on this device ({total})</h4>
+      <p className="mt-1">These are not attached to the job yet. Keep this device until each one appears on the job.</p>
       {entries.length > 0 && !navigator.locks?.request && <p className="mt-1">Automatic queue replay is unavailable in this browser. Save a backup, upload it from the job photo screen, and confirm it appears there before clearing this device.</p>}
       {error && <p role="alert" className="mt-2 text-red-600">{error}</p>}
       <ul className="mt-2 space-y-2">
@@ -128,7 +196,27 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
             <button type="button" onClick={() => void retry(entry)} disabled={retrying !== null || !navigator.onLine} className="rounded border px-2 py-1 disabled:opacity-50">
               {retrying === entry.id ? "Retrying…" : "Retry upload"}
             </button>
-            <button type="button" onClick={() => saveBackup(entry)} className="rounded border px-2 py-1">Save backup</button>
+            <button type="button" onClick={() => saveBackup(entry, entry.blob, entry.filename)} className="rounded border px-2 py-1">Save backup</button>
+          </li>
+        ))}
+        {readings.map((entry) => (
+          <li key={entry.id} className="flex flex-wrap items-center gap-2 rounded border border-amber-500/20 p-2">
+            <span className="min-w-0 flex-1 truncate">{readingName(entry)}</span>
+            <span>{readingStatusMessage(entry)}</span>
+            <button type="button" onClick={() => void retryReading(entry)} disabled={retrying !== null || !navigator.onLine} className="rounded border px-2 py-1 disabled:opacity-50">
+              {retrying === entry.id ? "Retrying…" : "Retry reading"}
+            </button>
+            <button
+              type="button"
+              onClick={() => saveBackup(
+                entry,
+                new Blob([JSON.stringify({ type: entry.type, savedAt: entry.queuedAt, reading: entry.payload }, null, 2)], { type: "application/json" }),
+                `reading-${entry.id}.json`,
+              )}
+              className="rounded border px-2 py-1"
+            >
+              Save backup
+            </button>
           </li>
         ))}
       </ul>

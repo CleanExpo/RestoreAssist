@@ -20,6 +20,10 @@ import { getOfflineOwner, requireOfflineOwner, ownsOfflineEntry, fetchOfflineRep
 
 import { sameOfflineOwner } from "@/lib/offline/ownership";
 import { notifySyncQueueChanged } from "@/lib/offline/sync-status-event";
+import {
+  FINISHED_JOB_STATUS,
+  isFinishedJobResponse,
+} from "@/lib/inspections/finished-job";
 import toast from "react-hot-toast";
 import {
   FLOOR_REVISION_HEADER,
@@ -152,6 +156,12 @@ export interface SyncQueueEntry {
   queuedAt: string;
   /** ISO timestamp of last sync attempt */
   lastAttemptAt?: string;
+  /**
+   * RA-7968 - when this moisture reading was first sent to the server, by the
+   * screen or by a drain. The server's Idempotency-Key lives from then, not from
+   * `queuedAt`. Absent on older entries, which fall back to `queuedAt`.
+   */
+  firstSentAt?: string;
   retryCount: number;
   status: "pending" | "processing" | "failed";
   /** RA-7862 B15 — POST succeeded; verify on server before another POST. */
@@ -162,6 +172,7 @@ export interface SyncQueueEntry {
    * RA-8242 - the HTTP status of a permanent rejection. Set only when the
    * server refused the save for good; the entry is then `failed` and the
    * payload is kept untouched for the technician to fix, export or discard.
+   * RA-7968 - 423 here always means the job is finished.
    */
   rejectedStatus?: number;
 }
@@ -314,9 +325,15 @@ export async function queueWrite(
  * caller can't accidentally point a sketch save at a different
  * endpoint (would silently corrupt cross-type drains).
  */
+/**
+ * RA-7968 - `jobFinished` stores a save the server refused because the job is
+ * finished. It goes straight to the failed list, so nothing sends it until the
+ * user retries, and replaces this session's earlier copy of the floor.
+ */
 export async function enqueueSketchSave(
   inspectionId: string,
   payload: SketchSavePayload,
+  { jobFinished = false }: { jobFinished?: boolean } = {},
 ): Promise<string> {
   const owner = requireOfflineOwner();
   const db = await openDatabase();
@@ -334,6 +351,13 @@ export async function enqueueSketchSave(
     queuedAt: new Date().toISOString(),
     retryCount: 0,
     status: "pending",
+    ...(jobFinished
+      ? {
+          status: "failed" as const,
+          rejectedStatus: FINISHED_JOB_STATUS,
+          lastAttemptAt: new Date().toISOString(),
+        }
+      : {}),
   };
 
   return new Promise((resolve, reject) => {
@@ -353,7 +377,11 @@ export async function enqueueSketchSave(
         if (
           sameOfflineOwner(existing.owner ?? null, owner) &&
           existing.type === "sketch-save" &&
-          existing.status === "pending" &&
+          (existing.status === "pending" ||
+            (jobFinished &&
+              isParkedByFinishedJob(existing) &&
+              (existing.payload as SketchSavePayload).editorSessionId ===
+                payload.editorSessionId)) &&
           (existing.payload as SketchSavePayload | null)?.floorNumber ===
             payload.floorNumber &&
           // RA-8056: another tab's queued edit for this floor is its own
@@ -379,7 +407,11 @@ export async function enqueueSketchSave(
             return;
           }
           // Best-effort Background Sync registration (Chromium).
-          if ("serviceWorker" in navigator && "SyncManager" in window) {
+          if (
+            !jobFinished &&
+            "serviceWorker" in navigator &&
+            "SyncManager" in window
+          ) {
             navigator.serviceWorker.ready
               .then((sw) =>
                 ((sw as any).sync as any).register("nir-inspection-sync"),
@@ -460,39 +492,49 @@ export async function getFailedEntries(
 
 /**
  * RA-1769 — reset a failed entry to `pending` so the next drain picks it
- * up. Wipes `retryCount` and `lastAttemptAt` so the new drain starts
- * with a fresh retry budget. Returns true if the entry was found and
- * reset, false if it had already been removed (e.g. cross-tab race).
+ * up. Wipes the retry history so the new drain starts with a fresh retry
+ * budget. Returns true if the entry was found and reset, false if it had
+ * already been removed (e.g. cross-tab race).
+ *
+ * RA-7968 - the check and the reset share one transaction, so an entry another
+ * tab removed or another account owns is never written back.
  */
 export async function retryFailedEntry(id: string): Promise<boolean> {
   const db = await openDatabase();
 
-  const entry = await new Promise<SyncQueueEntry | undefined>(
-    (resolve, reject) => {
-      const tx = db.transaction(QUEUE_STORE, "readonly");
-      const req = tx.objectStore(QUEUE_STORE).get(id);
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    },
-  );
-
-  if (!entry || !ownsOfflineEntry(entry) || entry.status !== "failed") return false;
-
-  await new Promise<void>((resolve, reject) => {
+  const reset = await new Promise<boolean>((resolve, reject) => {
     const tx = db.transaction(QUEUE_STORE, "readwrite");
-    const req = tx.objectStore(QUEUE_STORE).put({
-      ...entry,
-      status: "pending",
-      retryCount: 0,
-      lastAttemptAt: undefined,
-    });
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
+    const store = tx.objectStore(QUEUE_STORE);
+    let found = false;
+    const read = store.get(id) as IDBRequest<SyncQueueEntry | undefined>;
+    read.onsuccess = () => {
+      const entry = read.result;
+      if (!entry || !ownsOfflineEntry(entry) || entry.status !== "failed") return;
+      found = true;
+      const jobWasFinished = entry.rejectedStatus === FINISHED_JOB_STATUS;
+      store.put({
+        ...entry,
+        status: "pending",
+        // A reading that failed any other way may already be on the server, so
+        // it keeps one attempt on record and the age check still runs.
+        retryCount:
+          entry.type === "moisture-reading" && !jobWasFinished ? 1 : 0,
+        lastAttemptAt: undefined,
+        rejectedStatus: undefined,
+        firstSentAt: jobWasFinished ? undefined : entry.firstSentAt,
+      });
+    };
+    read.onerror = () => reject(read.error);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("Retry was not saved"));
+    tx.oncomplete = () => resolve(found);
   });
+  if (!reset) return false;
+  notifySyncQueueChanged();
 
   // Kick the drain so the user sees their retry happen immediately
   // instead of waiting for the next 5 s polling tick.
-  void drainQueue();
+  void drainQueue(true);
   return true;
 }
 
@@ -507,7 +549,8 @@ export async function retryFailedEntry(id: string): Promise<boolean> {
  * canvas for the floor, so its own older queued saves for the floor are
  * superseded. Drop them: replayed with the older revision they would be
  * refused and sit in Sync failed with nothing left to retry. Other sessions'
- * entries, other floors and failed entries are left alone.
+ * entries, other floors and failed entries are left alone, except this
+ * session's copy kept while the job was finished (RA-7968): this save holds it.
  */
 export async function discardSupersededSketchSaves(
   inspectionId: string,
@@ -528,7 +571,7 @@ export async function discardSupersededSketchSaves(
       if (
         ownsOfflineEntry(entry) &&
         entry.type === "sketch-save" &&
-        entry.status === "pending" &&
+        (entry.status === "pending" || isParkedByFinishedJob(entry)) &&
         payload?.floorNumber === floorNumber &&
         payload?.editorSessionId === editorSessionId &&
         payload?.refusedAsConflict !== true
@@ -588,23 +631,37 @@ export async function removeFailedEntry(id: string): Promise<void> {
  */
 const SYNC_DRAIN_LOCK_NAME = "nir-sync-drain";
 
-export async function drainQueue(): Promise<number> {
+export async function drainQueue(ownRun = false): Promise<number> {
   if (typeof window === "undefined" || !navigator.onLine) return 0;
 
   if (!getOfflineOwner()) return 0;
-  return withOfflineDrainLock(SYNC_DRAIN_LOCK_NAME, drainQueueImpl);
+  return withOfflineDrainLock(SYNC_DRAIN_LOCK_NAME, drainQueueImpl, ownRun);
 }
 
 type ExportMoistureRow = {
+  readingDate?: string;
   location?: string;
   material?: string;
   moistureContent?: number;
 };
 
-function moisturePayloadMatchesExport(
-  payload: unknown,
+/** Allowance for a device clock that runs ahead of the server's. */
+const LISTED_READING_CLOCK_SLACK_MS = 10 * 60 * 1000;
+
+/**
+ * RA-7968 - `readingDate` is when the server saved the row. One saved before
+ * this entry was queued is an earlier reading of the same spot, and matching it
+ * would delete a reading that was never sent.
+ */
+function moistureEntryMatchesExport(
+  entry: SyncQueueEntry,
   row: ExportMoistureRow,
 ): boolean {
+  const savedAt = Date.parse(row.readingDate ?? "");
+  if (!(savedAt >= Date.parse(entry.queuedAt) - LISTED_READING_CLOCK_SLACK_MS)) {
+    return false;
+  }
+  const payload = entry.payload;
   if (!payload || typeof payload !== "object") return false;
   const p = payload as {
     location?: string;
@@ -655,7 +712,7 @@ async function tryClearMoistureViaExportListing(
   if (
     Array.isArray(readings) &&
     readings.some((row: ExportMoistureRow) =>
-      moisturePayloadMatchesExport(entry.payload, row),
+      moistureEntryMatchesExport(entry, row),
     )
   ) {
     await removeEntry(db, entry.id);
@@ -687,11 +744,34 @@ function moistureNeedsVerifyBeforePost(
   if (entry.verifyPending === true || Boolean(entry.serverResourceId)) {
     return true;
   }
-  const queuedAt = Date.parse(entry.queuedAt);
+  const firstSent = Date.parse(entry.firstSentAt ?? entry.queuedAt);
   return (
     entry.retryCount > 0 &&
-    (!Number.isFinite(queuedAt) || now - queuedAt >= MOISTURE_VERIFY_AFTER_MS)
+    (!Number.isFinite(firstSent) || now - firstSent >= MOISTURE_VERIFY_AFTER_MS)
   );
+}
+
+/**
+ * RA-7968 - record the first send before the request leaves, so a lost answer
+ * still leaves the time behind. `undo` runs when nothing was sent after all.
+ */
+function firstSendStamp(db: IDBDatabase, entry: SyncQueueEntry) {
+  if (entry.type !== "moisture-reading" || entry.firstSentAt) return null;
+  const write = (firstSentAt: string | undefined) => {
+    entry.firstSentAt = firstSentAt;
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(QUEUE_STORE, "readwrite");
+      const req = tx.objectStore(QUEUE_STORE).put(entry);
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => resolve();
+    });
+  };
+  return {
+    // An older entry already tried keeps the time it was queued.
+    set: () =>
+      write(entry.retryCount > 0 ? entry.queuedAt : new Date().toISOString()),
+    undo: () => write(undefined),
+  };
 }
 
 async function drainQueueImpl(): Promise<number> {
@@ -764,11 +844,18 @@ async function drainQueueImpl(): Promise<number> {
         }
       }
 
-      const response = await fetchOfflineReplay(entry.owner, entry.endpoint, {
-        method: entry.method,
-        headers,
-        body: JSON.stringify(entry.payload),
-      });
+      const stamp = firstSendStamp(db, entry);
+      const response = await fetchOfflineReplay(
+        entry.owner,
+        entry.endpoint,
+        {
+          method: entry.method,
+          headers,
+          body: JSON.stringify(entry.payload),
+        },
+        stamp?.set,
+        stamp?.undo,
+      );
 
       if (!response) break;
       if (response.ok) {
@@ -841,6 +928,11 @@ async function drainQueueImpl(): Promise<number> {
           await storeConflict(db, entry, serverPayload);
           await removeEntry(db, entry.id);
         }
+      } else if (await isFinishedJobResponse(response)) {
+        // RA-7968 - the job is finished. Sending again cannot help until it is
+        // reopened, so keep the work in the failed list and carry on.
+        await markEntryFailed(db, entry.id, FINISHED_JOB_STATUS);
+        if (entry.type === "sketch-save") announceFinishedJobSketch(entry);
       } else if (
         entry.type === "sketch-save" &&
         isPermanentRejection(response.status)
@@ -1004,11 +1096,28 @@ async function announceSketchReplay(
   }
 }
 
-function announceSketchRejection(entry: SyncQueueEntry, status: number): void {
+function sketchFloorName(entry: SyncQueueEntry): string {
   const payload = entry.payload as Partial<SketchSavePayload> | null;
-  const floor = payload?.floorLabel ?? `Floor ${payload?.floorNumber ?? "?"}`;
+  return payload?.floorLabel ?? `Floor ${payload?.floorNumber ?? "?"}`;
+}
+
+function isParkedByFinishedJob(entry: SyncQueueEntry): boolean {
+  return (
+    entry.status === "failed" && entry.rejectedStatus === FINISHED_JOB_STATUS
+  );
+}
+
+function announceFinishedJobSketch(entry: SyncQueueEntry): void {
   toast.error(
-    `${floor} is not saved. The server rejected it (error ${status}) and will not accept it as it is. ` +
+    `${sketchFloorName(entry)} is not saved: this job is finished. ` +
+      "Your work is kept on this device under Sync failed.",
+    { id: `sketch-rejected-${entry.id}`, duration: 15000 },
+  );
+}
+
+function announceSketchRejection(entry: SyncQueueEntry, status: number): void {
+  toast.error(
+    `${sketchFloorName(entry)} is not saved. The server rejected it (error ${status}) and will not accept it as it is. ` +
       "Your work is kept on this device under Sync failed. Fix the problem, then press Retry, or export it.",
     { id: `sketch-rejected-${entry.id}`, duration: 15000 },
   );

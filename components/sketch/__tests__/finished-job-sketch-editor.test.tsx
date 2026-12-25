@@ -1,0 +1,242 @@
+// @vitest-environment jsdom
+/**
+ * RA-7968 - the floor plan editor on a finished job.
+ *
+ * Real editor, real offline queue; only the drawing canvas is stubbed.
+ */
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ComponentType, ForwardedRef } from "react";
+import type { FabricCanvasRef } from "../SketchCanvas";
+import { bootQueues, finishedJob, json } from "@/lib/__tests__/helpers/finished-job-queues";
+
+const REASON = "This job is finished.";
+const probe = vi.hoisted(() => ({ json: { objects: [] } as Record<string, unknown> }));
+const toast = vi.hoisted(() =>
+  Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), loading: vi.fn(), dismiss: vi.fn() }),
+);
+vi.mock("react-hot-toast", () => ({ default: toast, toast, Toaster: () => null }));
+
+vi.mock("next/dynamic", async () => {
+  const React = await import("react");
+  return {
+    default: (loader: () => Promise<{ default: ComponentType<Record<string, unknown>> }>) => {
+      let Loaded: ComponentType<Record<string, unknown>> | null = null;
+      const pending = loader().then((mod) => {
+        Loaded = (mod.default ?? mod) as ComponentType<Record<string, unknown>>;
+      });
+      return React.forwardRef(function DynamicSketch(
+        props: Record<string, unknown>,
+        ref: ForwardedRef<unknown>,
+      ) {
+        const [, setTick] = React.useState(0);
+        React.useEffect(() => {
+          let live = true;
+          void pending.then(() => live && setTick((n) => n + 1));
+          return () => {
+            live = false;
+          };
+        }, []);
+        return Loaded ? React.createElement(Loaded, { ...props, ref }) : null;
+      });
+    },
+  };
+});
+
+vi.mock("../SketchCanvas", async () => {
+  const React = await import("react");
+  const SketchCanvas = React.forwardRef(function SketchCanvasStub(
+    props: { onReady?: (canvas: FabricCanvasRef) => void; onModified?: () => void },
+    ref: React.ForwardedRef<FabricCanvasRef>,
+  ) {
+    React.useEffect(() => {
+      const canvas = {
+        toJSON: () => probe.json,
+        loadFromJSON: async (data: Record<string, unknown>) => {
+          probe.json = data;
+        },
+        toDataURL: () => "data:image/png;base64,stub",
+        clear: () => {},
+        getFabricCanvas: () => ({ viewportTransform: [1, 0, 0, 1, 0, 0], getObjects: () => [] }),
+        zoomBy: () => ({ zoom: 1, panX: 0, panY: 0 }),
+        resetViewport: () => ({ zoom: 1, panX: 0, panY: 0 }),
+        saveState: () => {},
+        undo: () => {},
+        redo: () => {},
+        canUndo: false,
+        canRedo: false,
+        refreshWallBands: () => {},
+      } as unknown as FabricCanvasRef;
+      if (ref && typeof ref !== "function") ref.current = canvas;
+      props.onReady?.(canvas);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    return React.createElement(
+      "button",
+      { type: "button", "data-testid": "draw", onClick: () => props.onModified?.() },
+      "Draw",
+    );
+  });
+  return { default: SketchCanvas };
+});
+
+const room = {
+  type: "polygon",
+  left: 0,
+  top: 0,
+  points: [
+    { x: 0, y: 0 },
+    { x: 300, y: 0 },
+    { x: 300, y: 300 },
+  ],
+  data: { type: "room", id: "room-1", label: "Kitchen", provenance: "operator_measured" },
+};
+const stroke = (n: number) => ({ type: "path", path: [["M", 0, n]], data: { type: "freehand", n } });
+const PHOTO = { id: "ph1", url: "https://files/a.jpg", description: "Damp wall", mimeType: "image/jpeg" };
+/** In the form the server sends; anything else is ignored. */
+const REVISION = "a".repeat(64);
+const SLOW = { timeout: 6_000 };
+
+type App = Awaited<ReturnType<typeof bootQueues>>;
+let app: App;
+/** What each kind of save answers. Tests change these as the job changes. */
+let saveReply: () => Response;
+let photoReply: () => Response;
+let pinReply: () => Response;
+let jobPhotos: unknown[];
+
+beforeEach(async () => {
+  probe.json = { objects: [] };
+  toast.error.mockClear();
+  saveReply = photoReply = pinReply = finishedJob;
+  jobPhotos = [];
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.assign(URL, { createObjectURL: vi.fn(() => "blob:test"), revokeObjectURL: vi.fn() });
+  app = await bootQueues((url, init) => {
+    const post = init?.method === "POST";
+    if (url.includes("/evidence-pins")) return post ? pinReply() : json({ pins: [] });
+    if (post && (url.endsWith("/sketches") || url.endsWith("/sketch"))) return saveReply();
+    if (url.endsWith("/sketches")) {
+      return json({
+        sketches: [
+          { id: "srv-1", floorNumber: 0, floorLabel: "Ground Floor", sketchData: { objects: [room] } },
+        ],
+      });
+    }
+    if (url.endsWith("/photos")) return post ? photoReply() : json({ photos: jobPhotos });
+    if (url.includes("/materials")) return json({ materials: [] });
+    return json({});
+  });
+  const scans = await import("@/lib/sketch/roomplan-custody-queue");
+  scans.__setRoomPlanCustodyStoreForTests(scans.createMemoryRoomPlanCustodyStore());
+});
+afterEach(() => {
+  cleanup();
+  app.uninstall();
+  vi.unstubAllGlobals();
+});
+
+async function openEditor() {
+  const { SketchEditorV2 } = await import("../SketchEditorV2");
+  render(<SketchEditorV2 inspectionId="done" />);
+  await screen.findByTestId("draw", {}, SLOW);
+  await waitFor(() => expect(probe.json).toEqual({ objects: [room] }), SLOW);
+}
+function draw(n: number) {
+  probe.json = { objects: [room, stroke(n)] };
+  fireEvent.click(screen.getByTestId("draw"));
+}
+const parked = () => app.readings.getFailedEntries("done");
+const lastStroke = (entry: { payload: unknown } | undefined) =>
+  (
+    entry?.payload as { sketchData: { objects: Array<{ data: { n?: number } }> } } | undefined
+  )?.sketchData.objects.at(-1)?.data.n;
+
+describe("RA-7968 floor plan editor", () => {
+  it("[sketch-editor] stops sending the floor and keeps one copy with the latest edit", async () => {
+    await openEditor();
+    draw(1);
+    expect(await screen.findByText(new RegExp(REASON), {}, SLOW)).toBeInTheDocument();
+    await waitFor(async () => expect(await parked()).toHaveLength(1), SLOW);
+
+    draw(2);
+    await waitFor(async () => expect(lastStroke((await parked())[0])).toBe(2), SLOW);
+    expect(await parked()).toHaveLength(1);
+    expect((await parked())[0]).toMatchObject({ rejectedStatus: 423 });
+    expect(await app.readings.getPendingEntries()).toHaveLength(0);
+    expect(app.posts("/sketches")).toHaveLength(1);
+  }, 20_000);
+
+  it("[sketch-editor] saves again after a reopen and drops the kept copy", async () => {
+    await openEditor();
+    draw(1);
+    const again = await screen.findByRole("button", { name: "Try saving again" }, SLOW);
+    await waitFor(async () => expect(await parked()).toHaveLength(1), SLOW);
+    saveReply = () => json({ id: "srv-1", revision: REVISION }, 201);
+    fireEvent.click(again);
+    await waitFor(async () => expect(await parked()).toHaveLength(0), SLOW);
+    await waitFor(() => expect(screen.queryByText(new RegExp(REASON))).not.toBeInTheDocument(), SLOW);
+    expect(app.posts("/sketches")).toHaveLength(2);
+  }, 20_000);
+
+  it("[sketch-editor] starts saving again when the kept copy is retried and accepted", async () => {
+    await openEditor();
+    draw(1);
+    await waitFor(async () => expect(await parked()).toHaveLength(1), SLOW);
+    saveReply = () => json({ id: "srv-1", revision: REVISION }, 201);
+    await app.readings.retryFailedEntry((await parked())[0].id);
+    await waitFor(() => expect(screen.queryByText(new RegExp(REASON))).not.toBeInTheDocument(), SLOW);
+    const before = app.posts("/sketches").length;
+    draw(3);
+    await waitFor(() => expect(app.posts("/sketches").length).toBeGreaterThan(before), SLOW);
+    expect(await parked()).toHaveLength(0);
+  }, 20_000);
+
+  it("[homeowner-sketch] shows the server's message and keeps the drawing", async () => {
+    const { SketchEditorV2 } = await import("../SketchEditorV2");
+    render(<SketchEditorV2 captureToken="tok" />);
+    await screen.findByTestId("draw", {}, SLOW);
+    draw(1);
+    expect(await screen.findByText(new RegExp(REASON), {}, SLOW)).toHaveTextContent(
+      /drawing is still on this screen/,
+    );
+    expect(probe.json).toEqual({ objects: [room, stroke(1)] });
+    saveReply = () => json({ id: "srv-1" }, 201);
+    fireEvent.click(screen.getByRole("button", { name: "Try saving again" }));
+    await waitFor(() => expect(screen.queryByText(new RegExp(REASON))).not.toBeInTheDocument(), SLOW);
+    expect(app.posts("/capture/tok/sketch")).toHaveLength(2);
+  }, 20_000);
+});
+
+describe("RA-7968 photo pins", () => {
+  async function tapPlan() {
+    await openEditor();
+    const advanced = screen.queryByRole("button", { name: "Advanced draw" });
+    if (advanced) fireEvent.click(advanced);
+    fireEvent.click(await screen.findByRole("button", { name: /^Photo/ }));
+    fireEvent.click(screen.getByTestId("sketch-evidence-layer"), { clientX: 50, clientY: 60 });
+  }
+
+  it("[sketch-pin] keeps a refused photo with the reason, Retry and a copy to save", async () => {
+    await tapPlan();
+    const input = screen
+      .getByTestId("sketch-evidence-layer")
+      .querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, {
+      target: { files: [new File([new Uint8Array([0xff, 0xd8])], "pin.jpg", { type: "image/jpeg" })] },
+    });
+    expect(await screen.findByText(new RegExp(REASON), {}, SLOW)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry photo pin" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Save original copy" }));
+    expect(URL.createObjectURL).toHaveBeenCalledWith(expect.objectContaining({ name: "pin.jpg" }));
+  }, 20_000);
+
+  it("[sketch-pin] keeps a refused pin and shows the server's reason", async () => {
+    jobPhotos = [PHOTO];
+    await tapPlan();
+    fireEvent.click(await screen.findByRole("button", { name: "Use existing photo: Damp wall" }, SLOW));
+    expect(await screen.findByText(new RegExp(REASON), {}, SLOW)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry existing photo pin" })).toBeEnabled();
+  }, 20_000);
+});

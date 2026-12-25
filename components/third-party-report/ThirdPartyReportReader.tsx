@@ -9,6 +9,11 @@
  * only accepted or edited facts are sent.
  */
 
+import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  FINISHED_JOB_KEPT_ON_SCREEN,
+  isFinishedJobResponse,
+} from "@/lib/inspections/finished-job";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +62,15 @@ const STATUS_CLASS: Record<Status, string> = {
   conflicts: "bg-amber-100 text-amber-900",
   new: "bg-slate-100 text-slate-900",
 };
+
+/** The words for a finished-job refusal, or null for any other answer. */
+async function finishedJobMessage(res: Response): Promise<string | null> {
+  if (!(await isFinishedJobResponse(res))) return null;
+  return (
+    apiErrorMessage(await res.json().catch(() => null)) ??
+    FINISHED_JOB_KEPT_ON_SCREEN
+  );
+}
 
 export function readErrorMessage(status: number): string {
   switch (status) {
@@ -113,7 +127,7 @@ export default function ThirdPartyReportReader({
       form.append("file", file);
       const res = await fetch(`${base}/extract`, { method: "POST", body: form });
       if (!res.ok) {
-        setError(readErrorMessage(res.status));
+        setError((await finishedJobMessage(res)) ?? readErrorMessage(res.status));
         setPhase("idle");
         return;
       }
@@ -171,6 +185,12 @@ export default function ThirdPartyReportReader({
         body: JSON.stringify(body),
       });
       if (!res.ok) {
+        const finished = await finishedJobMessage(res);
+        if (finished) {
+          setError(finished);
+          setPhase("review");
+          return;
+        }
         let detail: string | null = null;
         if (res.status === 400) {
           try {

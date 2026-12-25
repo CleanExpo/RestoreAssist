@@ -6,6 +6,7 @@ import toast from "react-hot-toast";
 import { computeSha256, getCurrentGps } from "@/lib/capture/cocoa-client";
 import { queueEvidenceUpload } from "@/lib/evidence-upload-queue";
 import { prepareInspectionPhoto, verifyInspectionPhoto } from "@/lib/inspection-photo-upload";
+import { FINISHED_JOB_KEPT_ON_DEVICE, isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 import {
   CapturePhotoTagModal,
   type CaptureSubmitPayload,
@@ -25,7 +26,7 @@ interface Props {
 export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
-  const pendingSubmitRef = useRef<{ key: string; payload: CaptureSubmitPayload } | null>(null);
+  const pendingSubmitRef = useRef<{ key: string; payload: CaptureSubmitPayload; mayHaveArrived?: boolean } | null>(null);
   const [lockedCaption, setLockedCaption] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [sha256, setSha256] = useState<string | null>(null);
@@ -60,7 +61,8 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
     // Reuse the exact body and key after any uncertain POST or readback.
     pendingSubmitRef.current ??= { key: `photo-${crypto.randomUUID()}`, payload };
     setLockedCaption(pendingSubmitRef.current.payload.caption);
-    const { key: retryKey, payload: submission } = pendingSubmitRef.current;
+    const pending = pendingSubmitRef.current;
+    const { key: retryKey, payload: submission } = pending;
     submittingRef.current = true;
     setUploading(true);
     try {
@@ -90,6 +92,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
         // fetch() throws TypeError on network failure (offline mid-flight,
         // DNS/connection drop) — queue instead of hard-failing (RA-6997).
         if (err instanceof TypeError) {
+          pending.mayHaveArrived = true;
           await queueForLater(submission, retryKey);
           return;
         }
@@ -98,11 +101,16 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
 
       if (res.status >= 500 || [408, 409, 425, 429].includes(res.status)) {
         // Transient server-side failure — queue and retry on reconnect.
+        pending.mayHaveArrived = true;
         await queueForLater(submission, retryKey);
         return;
       }
 
       const data = await res.json().catch(() => ({}));
+      if (isFinishedJobRefusal(res.status, data)) {
+        await queueForLater(submission, retryKey, true);
+        return;
+      }
       if (!res.ok) {
         // A definite rejection did not create a photo. Permit correction with
         // a fresh request identity; uncertain failures retain their snapshot.
@@ -126,6 +134,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
           thumbnailUrl: typeof verified.thumbnailUrl === "string" ? verified.thumbnailUrl : null,
         });
       } catch {
+        pending.mayHaveArrived = true;
         await queueForLater(submission, retryKey);
         return;
       }
@@ -145,7 +154,11 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
    * see lib/evidence-upload-queue.ts — so `payload.sha256` (hashed
    * pre-compression for the direct fast-path above) is not reused here.
    */
-  async function queueForLater(payload: CaptureSubmitPayload, retryKey?: string) {
+  async function queueForLater(
+    payload: CaptureSubmitPayload,
+    retryKey: string,
+    finishedJobRefusal = false,
+  ) {
     try {
       await queueEvidenceUpload({
         inspectionId,
@@ -156,14 +169,19 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
         gps: payload.gps,
         capturedAtUtc: payload.capturedAtUtc,
         directRetryKey: retryKey,
-        directCocoaSha256: retryKey ? payload.sha256 : undefined,
+        directCocoaSha256: payload.sha256,
+        liveSendUncertain: pendingSubmitRef.current?.mayHaveArrived,
+        finishedJobRefusal: finishedJobRefusal || undefined,
       });
-      toast.success("Saved on this device — upload will be verified on sync");
+      if (finishedJobRefusal) toast.error(FINISHED_JOB_KEPT_ON_DEVICE);
+      else toast.success("Saved on this device — upload will be verified on sync");
       resetCapture();
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Failed to queue photo";
-      toast.error(msg);
+      toast.error(finishedJobRefusal
+        ? `This job is finished, and the photo could not be saved on this device. ${msg}`
+        : msg);
     }
   }
 

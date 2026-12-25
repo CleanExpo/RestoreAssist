@@ -209,9 +209,18 @@ export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: s
 }
 
 const flights = new Map<string, Promise<number>>();
-export function withOfflineDrainLock(name: string, drain: () => Promise<number>): Promise<number> {
+/**
+ * A caller normally joins the drain already running in this tab. `ownRun` waits
+ * for that drain and then runs its own: a Retry changes an entry the running
+ * drain has already read, so joining it would send nothing (RA-7968).
+ */
+export function withOfflineDrainLock(name: string, drain: () => Promise<number>, ownRun = false): Promise<number> {
   const existing = flights.get(name);
-  if (existing) return existing;
+  if (existing) {
+    return ownRun
+      ? existing.catch(() => 0).then(() => withOfflineDrainLock(name, drain, true))
+      : existing;
+  }
   // Without a cross-tab lock, simultaneous tabs can replay a paid transcription.
   // Keep the work pending on older browsers instead of guessing at exclusivity.
   if (!navigator.locks?.request) return Promise.resolve(0);

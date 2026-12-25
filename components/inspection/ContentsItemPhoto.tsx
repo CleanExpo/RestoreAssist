@@ -17,6 +17,7 @@ import {
   prepareInspectionPhoto,
   uploadInspectionPhoto,
 } from "@/lib/inspection-photo-upload";
+import { saveFileCopy } from "@/lib/save-file-copy";
 
 export type ContentsPhotoStage = "before" | "after";
 
@@ -148,14 +149,23 @@ export function ContentsItemPhoto({
         <div role="alert" className="text-xs text-destructive space-y-1">
           <p>{error}</p>
           {retry && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void upload(retry.file, retry.key)}
-              className="rounded border px-2 py-0.5 disabled:opacity-50"
-            >
-              Retry {label.toLowerCase()}
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void upload(retry.file, retry.key)}
+                className="rounded border px-2 py-0.5 disabled:opacity-50"
+              >
+                Retry {label.toLowerCase()}
+              </button>
+              <button
+                type="button"
+                onClick={() => saveFileCopy(retry.file, retry.file.name)}
+                className="rounded border px-2 py-0.5"
+              >
+                Save a copy
+              </button>
+            </div>
           )}
         </div>
       )}

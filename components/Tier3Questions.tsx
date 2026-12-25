@@ -1,5 +1,6 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { useState, useEffect, useCallback } from "react";
 import { CheckCircle, Save, ArrowRight, Camera, X, Zap } from "lucide-react";
 import toast from "react-hot-toast";
@@ -155,7 +156,7 @@ export default function Tier3Questions({
 
       if (!updateResponse.ok) {
         const error = await updateResponse.json();
-        toast.error(error.error || "Failed to update report data");
+        toast.error(apiErrorMessage(error) ?? "Failed to update report data");
         setLoading(false);
         return;
       }
@@ -173,7 +174,7 @@ export default function Tier3Questions({
 
       if (!response.ok) {
         const error = await response.json();
-        toast.error(error.error || "Failed to save responses");
+        toast.error(apiErrorMessage(error) ?? "Failed to save responses");
         return;
       }
 
@@ -216,7 +217,7 @@ export default function Tier3Questions({
 
         if (!photoResponse.ok) {
           const error = await photoResponse.json();
-          toast.error(error.error || "Failed to save photos");
+          toast.error(apiErrorMessage(error) ?? "Failed to save photos");
           return;
         }
       }

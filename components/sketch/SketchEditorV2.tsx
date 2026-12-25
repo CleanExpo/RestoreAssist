@@ -41,6 +41,12 @@ import {
   X,
   CircleCheck,
 } from "lucide-react";
+import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  FINISHED_JOB_KEPT_ON_SCREEN,
+  FINISHED_JOB_STATUS,
+  isFinishedJobResponse,
+} from "@/lib/inspections/finished-job";
 import {
   enqueueSketchSave,
   discardSupersededSketchSaves,
@@ -651,6 +657,13 @@ export function SketchEditorV2({
   // False when a refused edit could not be stored on the device; the notice
   // then says it exists only on this screen.
   const [revisionConflictKept, setRevisionConflictKept] = useState(true);
+  // RA-7968: floors (by clientKey) refused because the job is finished. Their
+  // edits update one copy on this device instead of being sent.
+  const finishedJobFloorsRef = useRef(new Set<string>());
+  const [finishedJobNotice, setFinishedJobNotice] = useState<{
+    message: string;
+    kept: boolean;
+  } | null>(null);
   const confirmedFabricObjectIdsRef = useRef<Set<string>>(new Set());
   /**
    * RA-8233 — on-site measurements entered at Confirm for AI-suggested
@@ -682,6 +695,8 @@ export function SketchEditorV2({
     setRevisionConflictLabels([]);
     setRevisionConflictKeys([]);
     setRevisionConflictKept(true);
+    finishedJobFloorsRef.current = new Set();
+    setFinishedJobNotice(null);
     // RA-8197: an edit made just before this load scheduled a save that has
     // not fired. Run it now, under the session it was made in, so it can
     // never carry this canvas under the new session and be dropped as
@@ -1317,6 +1332,8 @@ export function SketchEditorV2({
       let queuedThisTick = 0;
       let succeededOnline = 0;
       let captureFailedThisTick = false;
+      let finishedJobMessage: string | null = null;
+      let finishedJobKept = true;
       const tickStartedAt = Date.now();
 
       const floorPromises = floorsDataRef.current.map(async (fd) => {
@@ -1440,6 +1457,23 @@ export function SketchEditorV2({
             : {}),
           ...(removalMark > 0 ? { userRemovedRooms: true as const } : {}),
         };
+
+        const keepUntilReopened = async () => {
+          if (!inspectionId) return;
+          try {
+            await enqueueSketchSave(
+              inspectionId,
+              { ...body, clientUpdatedAt, baseRevision, editorSessionId },
+              { jobFinished: true },
+            );
+          } catch {
+            finishedJobKept = false;
+          }
+        };
+        if (finishedJobFloorsRef.current.has(fd.clientKey)) {
+          await keepUntilReopened();
+          return;
+        }
 
         const saveUrl = captureToken
           ? `/api/capture/${captureToken}/sketch`
@@ -1652,6 +1686,18 @@ export function SketchEditorV2({
             succeededOnline++;
             return;
           }
+          if (await isFinishedJobResponse(res)) {
+            finishedJobMessage =
+              apiErrorMessage(await res.json().catch(() => null)) ??
+              FINISHED_JOB_KEPT_ON_SCREEN;
+            if (captureMode || !inspectionId) {
+              captureFailedThisTick = true;
+              return;
+            }
+            finishedJobFloorsRef.current.add(fd.clientKey);
+            await keepUntilReopened();
+            return;
+          }
           // 409 stale = server already has newer state. Do NOT queue — the
           // offline drain would only hit 409 again and risk confusing the UI.
           if (res.status === 409) {
@@ -1720,6 +1766,19 @@ export function SketchEditorV2({
       });
 
       await Promise.allSettled(floorPromises);
+
+      if (finishedJobMessage !== null) {
+        setFinishedJobNotice({
+          message: finishedJobMessage,
+          kept: finishedJobKept,
+        });
+      } else if (finishedJobFloorsRef.current.size > 0) {
+        setFinishedJobNotice((notice) =>
+          notice ? { ...notice, kept: finishedJobKept } : notice,
+        );
+      } else if (succeededOnline > 0) {
+        setFinishedJobNotice(null);
+      }
 
       // Refresh the offline-pending count from the queue so it reflects
       // ground truth (entries can also get added/removed by the SW
@@ -1817,6 +1876,11 @@ export function SketchEditorV2({
         : NEW_FLOOR_REVISION;
       if (current === (detail.baseRevision ?? null)) {
         revisions.set(floor.clientKey, detail.revision);
+      }
+      // RA-7968: the kept copy was accepted, so the job is open again. Send
+      // the floor as it is now, in case it changed after that copy.
+      if (finishedJobFloorsRef.current.delete(floor.clientKey)) {
+        void performSaveRef.current?.();
       }
     };
     const onReplayed = (event: Event) =>
@@ -2387,6 +2451,11 @@ export function SketchEditorV2({
           }),
         },
       );
+      if (await isFinishedJobResponse(pinRes)) {
+        throw new Error(
+          apiErrorMessage(await pinRes.json().catch(() => null)) ?? FINISHED_JOB_KEPT_ON_SCREEN,
+        );
+      }
       if (!pinRes.ok) throw new Error(`Photo attached to job, but floor pin failed (${pinRes.status})`);
       const pinJson = (await pinRes.json()) as { pin?: EvidencePinView };
       if (!pinJson.pin?.id) throw new Error("Photo attached to job, but floor pin was not verified");
@@ -3552,6 +3621,34 @@ export function SketchEditorV2({
         </div>
       )}
 
+      {/* RA-7968 — a save refused because the job is finished. */}
+      {finishedJobNotice && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 border-b border-amber-400/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-100 flex-shrink-0"
+        >
+          <AlertTriangle size={14} className="shrink-0 text-amber-400" />
+          <p className="min-w-0 flex-1">
+            {finishedJobNotice.message}{" "}
+            {captureMode
+              ? "Your drawing is still on this screen."
+              : finishedJobNotice.kept
+                ? "Your latest floor plan is kept on this device under Sync failed."
+                : "Your latest floor plan is only on this screen. Keep this page open."}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              finishedJobFloorsRef.current.clear();
+              void flushSaveNow();
+            }}
+            className="rounded border border-amber-300/40 px-3 py-1 text-amber-50 hover:bg-amber-500/20"
+          >
+            Try saving again
+          </button>
+        </div>
+      )}
+
       {/* ── Top bar ────────────────────────────────────────── */}
       <div
         className={cn(
@@ -3706,7 +3803,7 @@ export function SketchEditorV2({
                     </button>
                   </div>
                   <p className="text-[11px] text-white/50 mb-2 leading-snug">
-                    These saves hit the retry cap. Retry them, export the
+                    These saves are not on the job. Retry them, export the
                     payload to a file as backup, or discard if no longer needed.
                   </p>
                   <ul className="space-y-2 max-h-[260px] overflow-y-auto">
@@ -3740,6 +3837,11 @@ export function SketchEditorV2({
                               last try: {lastAttempt}
                             </span>
                           </div>
+                          {entry.rejectedStatus === FINISHED_JOB_STATUS && (
+                            <p className="mb-1 text-[11px] text-amber-300">
+                              This job is finished. Retry once it is reopened.
+                            </p>
+                          )}
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"

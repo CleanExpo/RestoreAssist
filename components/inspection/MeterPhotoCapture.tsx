@@ -37,7 +37,7 @@ import { useCapacitor } from "@/components/providers/CapacitorProvider";
 import { fireHaptic } from "@/lib/capacitor";
 import type { MeterReadingResult } from "@/lib/vision/meter-prompts";
 import { queueWrite } from "@/lib/nir-sync-queue";
-import { prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
+import { PhotoUploadError, prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload, retryQueuedEvidence } from "@/lib/evidence-upload-queue";
 import {
   meterBrandToVendor,
@@ -250,11 +250,22 @@ async function uploadMeterPhoto(
   return uploadInspectionPhoto(inspectionId, file, idempotencyKey, fetch, fields);
 }
 
-async function queueMeterPhoto(inspectionId: string, file: File, key: string, fields: Record<string, string>) {
+/** False only when the server clearly refused the photo. */
+const photoMayHaveArrived = (cause: unknown) =>
+  !(cause instanceof PhotoUploadError) || cause.queueable;
+
+async function queueMeterPhoto(
+  inspectionId: string,
+  file: File,
+  key: string,
+  fields: Record<string, string>,
+  liveSendUncertain: boolean,
+) {
   return queueEvidenceUpload({
     inspectionId, blob: file, filename: file.name, mimeType: file.type,
     location: fields.location, caption: fields.caption, directRetryKey: key,
     photoStage: fields.photoStage,
+    liveSendUncertain: liveSendUncertain || undefined,
   });
 }
 
@@ -309,6 +320,7 @@ function MoistureConfirm({
   const preparedPhotoRef = useRef<File | null>(preparedFile ?? null);
   const photoKeyRef = useRef<string | null>(null);
   const photoFieldsRef = useRef<Record<string, string> | null>(null);
+  const photoUncertainRef = useRef(false);
 
   const attachPhoto = async () => {
     if (!file) return;
@@ -319,9 +331,14 @@ function MoistureConfirm({
       caption: `Moisture meter OCR — ${parseFloat(moisture)}% (${surfaceType || "unknown"})`,
       photoStage: "DURING_WORK",
     };
-    await uploadMeterPhoto(
-      inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
-    );
+    try {
+      await uploadMeterPhoto(
+        inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
+      );
+    } catch (cause) {
+      if (photoMayHaveArrived(cause)) photoUncertainRef.current = true;
+      throw cause;
+    }
   };
 
   const queuePhoto = async () => {
@@ -333,7 +350,10 @@ function MoistureConfirm({
       caption: `Moisture meter OCR — ${parseFloat(moisture)}% (${surfaceType || "unknown"})`,
       photoStage: "DURING_WORK",
     };
-    return queueMeterPhoto(inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current);
+    return queueMeterPhoto(
+      inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
+      photoUncertainRef.current,
+    );
   };
 
   const save = async () => {
@@ -394,6 +414,8 @@ function MoistureConfirm({
     // Idempotency-Key on both the live POST and the queued replay so a
     // lost response cannot double-insert (moisture route wraps
     // withIdempotency, RA-1266).
+    // RA-7968: the duplicate check on a replay is timed from the first send.
+    let firstSentAt: string | undefined;
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -402,6 +424,7 @@ function MoistureConfirm({
         method: "POST",
         payload,
         inspectionId,
+        firstSentAt,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -423,6 +446,7 @@ function MoistureConfirm({
       }
 
       let res: Response;
+      firstSentAt = new Date().toISOString();
       try {
         res = await fetch(endpoint, {
           method: "POST",
@@ -460,10 +484,8 @@ function MoistureConfirm({
         onSaved();
       } else {
         void fireHaptic("warning");
-        const data = (await res.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        const message = data.error ?? "Failed to save reading";
+        const data = await res.json().catch(() => ({}));
+        const message = apiErrorMessage(data) ?? "Failed to save reading";
         setError(message);
         toast.error(message);
       }
@@ -619,6 +641,7 @@ function EnvironmentalConfirm({
   const preparedPhotoRef = useRef<File | null>(preparedFile ?? null);
   const photoKeyRef = useRef<string | null>(null);
   const photoFieldsRef = useRef<Record<string, string> | null>(null);
+  const photoUncertainRef = useRef(false);
 
   const attachPhoto = async () => {
     if (!file) return;
@@ -631,9 +654,14 @@ function EnvironmentalConfirm({
         : `Thermo-hygrometer — ${temp}°C / ${rh}% RH`,
       photoStage: "DURING_WORK",
     };
-    await uploadMeterPhoto(
-      inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
-    );
+    try {
+      await uploadMeterPhoto(
+        inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
+      );
+    } catch (cause) {
+      if (photoMayHaveArrived(cause)) photoUncertainRef.current = true;
+      throw cause;
+    }
   };
 
   const queuePhoto = async () => {
@@ -647,7 +675,10 @@ function EnvironmentalConfirm({
         : `Thermo-hygrometer — ${temp}°C / ${rh}% RH`,
       photoStage: "DURING_WORK",
     };
-    return queueMeterPhoto(inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current);
+    return queueMeterPhoto(
+      inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
+      photoUncertainRef.current,
+    );
   };
 
   const save = async () => {
@@ -716,6 +747,8 @@ function EnvironmentalConfirm({
     // Idempotency-Key on both the live POST and the queued replay so a
     // lost response cannot double-insert (environmental route wraps
     // withIdempotency, RA-1266).
+    // RA-7968: the duplicate check on a replay is timed from the first send.
+    let firstSentAt: string | undefined;
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -724,6 +757,7 @@ function EnvironmentalConfirm({
         method: "POST",
         payload,
         inspectionId,
+        firstSentAt,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -745,6 +779,7 @@ function EnvironmentalConfirm({
       }
 
       let res: Response;
+      firstSentAt = new Date().toISOString();
       try {
         res = await fetch(endpoint, {
           method: "POST",

@@ -33,6 +33,22 @@ import type { FireWalkthroughResponse } from "@/lib/voice/fire-smoke/schema";
 import { FireWalkthrough } from "./_fire/FireWalkthrough";
 import { getFireWalkthrough } from "./_fire/fire-client";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  FINISHED_JOB_KEPT_ON_SCREEN,
+  isFinishedJobRefusal,
+} from "@/lib/inspections/finished-job";
+
+/** Words that were spoken but are not on the job (RA-7968). */
+interface UnsentWords {
+  /** Reused on every retry, so one note cannot be saved twice. */
+  key: string;
+  sessionId: string;
+  transcript: string;
+  reason: string;
+}
+
+const WORDS_NOT_SAVED =
+  "That was not saved. Your words are still on the screen. Tap Retry.";
 
 interface PageProps {
   params: Promise<{ id: string }>;
@@ -86,6 +102,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
   const [_greeting, setGreeting] = useState<string>("");
   const [pendingItems, setPendingItems] = useState<S500CompletionItem[]>([]);
   const [observations, setObservations] = useState<VoiceObservation[]>([]);
+  const [unsent, setUnsent] = useState<UnsentWords[]>([]);
   const [isListening, setIsListening] = useState(false);
   const [currentTranscript, setCurrentTranscript] = useState("");
   const [copilotSpeech, setCopilotSpeech] = useState("");
@@ -136,20 +153,43 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
 
   // ── Submit observation ──
   const submitObservation = useCallback(
-    async (sessionId: string, transcript: string) => {
+    async (
+      sessionId: string,
+      transcript: string,
+      key: string = crypto.randomUUID(),
+    ) => {
       setLoading(true);
+      const keepWords = (reason: string) => {
+        setUnsent((prev) => [
+          { key, sessionId, transcript, reason },
+          ...prev.filter((words) => words.key !== key),
+        ]);
+        speak(reason);
+      };
       try {
         const res = await fetch(
           `/api/inspections/${inspectionId}/voice/observation`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "Idempotency-Key": key,
+            },
             body: JSON.stringify({ sessionId, transcript }),
           },
         );
-        if (!res.ok) throw new Error("Failed to submit");
+        if (!res.ok) {
+          const refusal = await res.json().catch(() => null);
+          keepWords(
+            isFinishedJobRefusal(res.status, refusal)
+              ? (apiErrorMessage(refusal) ?? FINISHED_JOB_KEPT_ON_SCREEN)
+              : WORDS_NOT_SAVED,
+          );
+          return;
+        }
         const data = await res.json();
 
+        setUnsent((prev) => prev.filter((words) => words.key !== key));
         setObservations((prev) => [data.observation, ...prev]);
         setPendingItems(data.updatedMissingItems);
 
@@ -157,7 +197,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
           speak(data.confirmationPrompt);
         }
       } catch {
-        speak("Sorry, I didn't catch that. Can you repeat?");
+        keepWords(WORDS_NOT_SAVED);
       } finally {
         setLoading(false);
       }
@@ -341,7 +381,36 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
                 </Card>
               )}
 
-              {observations.length === 0 && !currentTranscript && (
+              {unsent.map((words) => (
+                <Card
+                  key={words.key}
+                  role="alert"
+                  className="p-3 bg-amber-50 dark:bg-amber-900/30 border-amber-500/40"
+                >
+                  <p className="text-sm text-brand-navy dark:text-white/90">
+                    {words.transcript}
+                  </p>
+                  <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                    {words.reason}
+                  </p>
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      void submitObservation(
+                        words.sessionId,
+                        words.transcript,
+                        words.key,
+                      )
+                    }
+                    disabled={loading}
+                    className="mt-2 min-h-11"
+                  >
+                    Retry
+                  </Button>
+                </Card>
+              ))}
+
+              {observations.length === 0 && unsent.length === 0 && !currentTranscript && (
                 <div className="text-center py-8 text-brand-slate dark:text-white/30 text-sm">
                   Tap the mic and start talking
                 </div>

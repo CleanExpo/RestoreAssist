@@ -158,6 +158,8 @@ export function MoistureReadingEntryForm({
     // IndexedDB queue drains on reconnect. mutationId is the Idempotency-Key
     // on both the live POST and the queued replay so a lost response cannot
     // double-insert (moisture route wraps withIdempotency, RA-1266).
+    // RA-7968: the duplicate check on a replay is timed from the first send.
+    let firstSentAt: string | undefined;
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -166,6 +168,7 @@ export function MoistureReadingEntryForm({
         method: "POST",
         payload,
         inspectionId,
+        firstSentAt,
       });
       setQueuedLocally(true);
       finishSuccess(localReading(mutationId));
@@ -178,6 +181,7 @@ export function MoistureReadingEntryForm({
       }
 
       let res: Response;
+      firstSentAt = new Date().toISOString();
       try {
         res = await fetch(endpoint, {
           method: "POST",

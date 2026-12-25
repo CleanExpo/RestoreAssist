@@ -1,9 +1,17 @@
 "use client";
 
 import { compressImageForUpload } from "./image-compression";
+import { isFinishedJobRefusal } from "./inspections/finished-job";
 
 export class PhotoUploadError extends Error {
-  constructor(message: string, readonly queueable: boolean) {
+  constructor(
+    message: string,
+    /** True when the photo may have arrived, so the same key must be reused. */
+    readonly queueable: boolean,
+    readonly status?: number,
+    /** RA-7968 - refused because the job is finished. */
+    readonly finishedJob = false,
+  ) {
     super(message);
     this.name = "PhotoUploadError";
   }
@@ -59,7 +67,12 @@ export async function uploadInspectionPhoto(
         : typeof body?.message === "string"
           ? body.message
           : `Photo upload failed (${response.status})`;
-    throw new PhotoUploadError(message, response.status >= 500 || response.status === 429);
+    throw new PhotoUploadError(
+      message,
+      response.status >= 500 || response.status === 429,
+      response.status,
+      isFinishedJobRefusal(response.status, body),
+    );
   }
   const posted = await response.json().catch(() => null);
   const photoId = posted?.photo?.id;

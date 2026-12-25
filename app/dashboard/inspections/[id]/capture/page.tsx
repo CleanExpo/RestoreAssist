@@ -9,6 +9,7 @@
  * and renders a guided step-by-step capture interface.
  */
 
+import { isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 import { useState, useEffect, use, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -350,7 +351,8 @@ export default function CaptureWorkflowPage({
     evidenceClass: EvidenceClass;
     capture: IOSCaptureResult;
   } | null>(null);
-  const [pendingFailureStatus, setPendingFailureStatus] = useState<number | null>(null);
+  /** True once any attempt at the pending photo ended without a clear answer. */
+  const uploadMayHaveArrived = useRef(false);
 
   useEffect(() => () => pickerAbortRef.current?.abort(), []);
 
@@ -627,7 +629,8 @@ export default function CaptureWorkflowPage({
     evidenceClass: EvidenceClass,
     capture: IOSCaptureResult,
   ) => {
-    setPendingFailureStatus(null);
+    const arrivedBefore = uploadMayHaveArrived.current;
+    uploadMayHaveArrived.current = true;
     // RA-7090: upload the captured bytes (multipart) so the server can
     // recompute and verify the evidence hash over the stored file.
     // RA-7090 slice 2 (P1): capture is SIGNED, fail-closed.
@@ -683,10 +686,14 @@ export default function CaptureWorkflowPage({
     });
 
     if (!result.ok || !lastResponse) {
-      setPendingFailureStatus((lastResponse as Response | null)?.status ?? null);
+      const status = (lastResponse as Response | null)?.status ?? 0;
       const body = lastResponse
         ? await (lastResponse as Response).json().catch(() => null)
         : null;
+      if ([400, 413, 415, 422].includes(status) || isFinishedJobRefusal(status, body)) {
+        // This attempt was clearly refused; only an earlier one can be unsure.
+        uploadMayHaveArrived.current = arrivedBefore;
+      }
       // RA-8388: `apiErrorMessage` reads both error shapes the route can
       // answer with (the envelope and the older plain string), so a refusal
       // is never replaced by the generic line when the server said why.
@@ -697,7 +704,7 @@ export default function CaptureWorkflowPage({
       throw new Error("Evidence upload returned no item ID. Keep the pending capture and retry.");
     }
     const verified = await verifyEvidenceReadback(inspectionId, stepId, data.evidenceItem.id);
-    setPendingFailureStatus(null);
+    uploadMayHaveArrived.current = false;
     signedRequestCache.current.clear();
     evidenceListVersion.current += 1;
     setEvidenceItems((prev) =>
@@ -861,7 +868,7 @@ export default function CaptureWorkflowPage({
 
   const discardPendingCapture = async () => {
     if (uploadingEvidence || (!pendingCapture && !pendingRawFile)) return;
-    const uncertainUpload = pendingCapture && ![400, 413, 415, 422].includes(pendingFailureStatus ?? -1);
+    const uncertainUpload = pendingCapture && uploadMayHaveArrived.current;
     const ok = await confirm.ask({
       title: uncertainUpload ? "Clear photo with uncertain upload?" : "Discard this unsaved photo?",
       description: uncertainUpload
@@ -873,7 +880,7 @@ export default function CaptureWorkflowPage({
     if (!ok) return;
     setPendingCapture(null);
     setPendingRawFile(null);
-    setPendingFailureStatus(null);
+    uploadMayHaveArrived.current = false;
     signedRequestCache.current.clear();
   };
 
