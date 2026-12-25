@@ -149,8 +149,14 @@ export async function withPilotWorkspaceProviderAuthority<T>(
   workspaceId: string,
   operation: (tx: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T> {
+  const latestStart = Date.now() + GENERATION_LEASE_MS - 20_000;
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`);
+    // Asked for right after the claim, whose lease is longer than this. Nothing
+    // can end the claim before its lease does, so here it is still open.
+    if (Date.now() > latestStart) {
+      throw new PilotContractError(409, "PILOT_WORKSPACE_BUSY", "Pilot workspace was busy for too long, so nothing was sent");
+    }
     await requirePilotWorkspaceActorInTransaction(tx, actorUserId, workspaceId);
     await tx.$queryRaw(Prisma.sql`
       SELECT wm."id"
@@ -256,12 +262,13 @@ function assertReservationReplayMatches(
  * releases the unused remainder for the next job. */
 export async function reservePilotBudget(input: ReservePilotBudgetInput) {
   assertReserveInput(input);
-  const now = new Date();
-  const today = startOfTodayUtc(now);
   return prisma.$transaction(async (tx) => {
     // A row lock, not a read-then-write check, makes the global run cap safe
     // across separate server instances.
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
+    // The wait may have been long.
+    const now = new Date();
+    const today = startOfTodayUtc(now);
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
 
     const existingByKey = await tx.pilotBudgetReservation.findUnique({
@@ -451,7 +458,7 @@ export async function markPilotGenerationUnresolved(input: { receiptId: string; 
 export async function resolveUnresolvedPilotGeneration(input: {
   workspaceId: string; receiptId: string; outcome: "CHARGED" | "CONFIRMED_NOT_CHARGED";
   costUsd: number; evidenceReference: string; actorUserId: string;
-  /** Set when only a deleted inspection's check of this kind may be settled. */
+  /** Set to settle a deleted inspection's check of this kind, and nothing else. */
   movedCheck?: "JUDGE" | "ADJUSTER";
 }) {
   if (!input.actorUserId || !["CHARGED", "CONFIRMED_NOT_CHARGED"].includes(input.outcome) || !Number.isFinite(input.costUsd) ||
@@ -464,7 +471,7 @@ export async function resolveUnresolvedPilotGeneration(input: {
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
     const row = await tx.pilotGenerationReceipt.findFirst({ where: {
       id: input.receiptId, workspaceId: input.workspaceId,
-      ...(input.movedCheck ? { assessmentType: `${input.movedCheck}_CHECK` } : {}),
+      assessmentType: input.movedCheck ? `${input.movedCheck}_CHECK` : { notIn: ["JUDGE_CHECK", "ADJUSTER_CHECK"] },
     } });
     if (!row) throw new PilotContractError(404, "NOT_FOUND", "Pilot generation receipt not found");
     if (["FAILED", "OVERAGE", "NOT_CHARGED"].includes(row.status) && row.resolutionOutcome) {
@@ -525,13 +532,12 @@ const unfinishedPilotRequest = () =>
   );
 
 export async function reconcilePilotBudget(reservationId: string, workspaceId: string, actorUserId: string) {
-  const now = new Date();
-  const today = startOfTodayUtc(now);
   // Expired leases must be made recoverable in a transaction which is allowed
   // to commit. Throwing from the reconciliation transaction would roll these
   // transitions back and strand the receipt in PENDING forever.
   const unresolved = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`);
+    const now = new Date();
     await requirePilotWorkspaceActorInTransaction(tx, actorUserId, workspaceId);
     const reservation = await tx.pilotBudgetReservation.findFirst({
       where: { id: reservationId, workspaceId },
@@ -568,6 +574,8 @@ export async function reconcilePilotBudget(reservationId: string, workspaceId: s
 
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`);
+    const now = new Date();
+    const today = startOfTodayUtc(now);
     await requirePilotWorkspaceActorInTransaction(tx, actorUserId, workspaceId);
     const row = await tx.pilotBudgetReservation.findFirst({
       where: { id: reservationId, workspaceId },

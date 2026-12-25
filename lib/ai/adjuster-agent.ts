@@ -333,27 +333,17 @@ export async function runAdjusterAgent(
     pilotReceiptId = claim.receiptId;
     pilotAuthorisedMaxCostUsd = claim.authorisedMaxCostUsd;
   }
-  const inspection = await collectSignals(inspectionId);
-
-  if (!inspection) {
-    throw new Error(`Inspection not found: ${inspectionId}`);
-  }
-
-  const anomalies = detectAnomalies(inspection);
-  const userPrompt = buildUserPrompt(inspection, anomalies, pilotAssessmentPayload);
-
-  if (requestedBinding) {
+  let userPrompt: string;
+  try {
+    const inspection = await collectSignals(inspectionId);
+    if (!inspection) throw new Error(`Inspection not found: ${inspectionId}`);
+    userPrompt = buildUserPrompt(inspection, detectAnomalies(inspection), pilotAssessmentPayload);
     // Re-read the current DB-backed role immediately before provider spend. A
     // session authenticated before membership revocation is not authority.
-    try {
-      await requirePilotWorkspace(requestedBinding.actorUserId, requestedBinding.workspaceId);
-    } catch (error) {
-      await finalizePilotAdjuster(
-        pilotReceiptId!, pilotReservationId!, "FAILED", 0, undefined,
-        "Pilot adjuster actor no longer has workspace authority",
-      );
-      throw error;
-    }
+    if (requestedBinding) await requirePilotWorkspace(requestedBinding.actorUserId, requestedBinding.workspaceId);
+  } catch (error) {
+    if (pilotReceiptId) await endUnsentCheck("ADJUSTER", pilotReceiptId);
+    throw error;
   }
 
   let aiResponse: Awaited<ReturnType<typeof restoreAssistAiDispatch>>;
@@ -571,10 +561,10 @@ async function endPilotAdjuster(
 /** `estimateUsd` is what the request may have cost, without the usage to prove
  * it. If it is over the maximum, that is what the receipt holds. */
 async function markPilotAdjusterUnresolved(receiptId: string, errorMessage: string, estimateUsd = 0) {
+  await holdCheckCost(receiptId, estimateUsd);
   await prisma.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
     status: "UNRESOLVED", leaseExpiresAt: null, errorMessage,
   } });
-  await holdCheckCost(receiptId, estimateUsd);
 }
 
 export async function resolveUnresolvedPilotAdjuster(input: {

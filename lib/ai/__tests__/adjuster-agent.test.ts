@@ -23,6 +23,7 @@ const MockPilotContractError = vi.hoisted(() => class extends Error {
 const requireAiTaskPolicy = vi.hoisted(() => vi.fn());
 const recordLateCheckCost = vi.hoisted(() => vi.fn());
 const holdCheckCost = vi.hoisted(() => vi.fn());
+const endUnsentCheck = vi.hoisted(() => vi.fn());
 
 // ── Mock Prisma ───────────────────────────────────────────────────────────────
 
@@ -53,7 +54,7 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   provenPilotCostUsd: () => 0,
   PilotContractError: MockPilotContractError,
 }));
-vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost, holdCheckCost, keepCheckCost: vi.fn(), requireOpenCheck: vi.fn(), endUnsentCheck: vi.fn(), WAIT_FOR_PILOT_LOCK: {} }));
+vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost, holdCheckCost, keepCheckCost: vi.fn(), requireOpenCheck: vi.fn(), endUnsentCheck, WAIT_FOR_PILOT_LOCK: {} }));
 vi.mock("@/lib/ai/task-policy", () => ({ requireAiTaskPolicy }));
 
 import { prisma } from "@/lib/prisma";
@@ -452,9 +453,7 @@ describe("runAdjusterAgent", () => {
     })).rejects.toThrow(/authority revoked/);
     expect(requirePilotWorkspace).toHaveBeenNthCalledWith(2, "pilot-owner", "ws-pilot");
     expect(mockDispatch).not.toHaveBeenCalled();
-    expect(receiptUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ status: "FAILED", costUsd: 0 }),
-    }));
+    expect(endUnsentCheck).toHaveBeenCalledWith("ADJUSTER", expect.any(String));
   });
 
   it("replays a durable adjuster result after an ambiguous lost response without another provider call or cost write", async () => {

@@ -18,34 +18,26 @@ export const WAIT_FOR_PILOT_LOCK = { maxWait: 30_000, timeout: 300_000 };
 const open = { reconciledAt: null };
 
 /**
- * The workspaces to lock before these inspections are deleted. Only a pilot
- * assessment can have checks, so other jobs wait for nothing. One still being
- * written counts too: it could be saved and checked before the deletion. Those
- * are read first, so one saved in between is found by the next read.
+ * The workspaces to lock before these inspections are deleted. Pilot work can
+ * start only in a pilot sandbox, so all of those count, with or without work so
+ * far: none can start once they are locked. Work already there counts even if
+ * its sandbox has since been turned off. Other jobs wait for nothing.
  */
 async function pilotWorkspaces(db: Prisma.TransactionClient, inspections: Prisma.InspectionWhereInput) {
-  const writing = await db.pilotGenerationReceipt.findMany({
-    where: { assessmentGenerationId: null, reservation: open, workspace: { inspections: { some: inspections } } },
-    select: { workspaceId: true, inspectionId: true },
-  });
-  const deleted = writing.length === 0 ? [] : await db.inspection.findMany({
-    where: { AND: [inspections, { id: { in: writing.map((row) => row.inspectionId) } }] },
+  const rows = await db.workspace.findMany({
+    where: { OR: [
+      { pilotSandboxEnabled: true, inspections: { some: inspections } },
+      { pilotBudgetReservations: { some: { ...open, assessmentGenerations: { some: { inspection: inspections } } } } },
+    ] },
     select: { id: true },
   });
-  const assessments = await db.assessmentGeneration.findMany({
-    where: { inspection: inspections, pilotBudgetReservation: open },
-    select: { pilotBudgetReservation: { select: { workspaceId: true } } },
-  });
-  return new Set([
-    ...writing.filter((row) => deleted.some(({ id }) => id === row.inspectionId)).map((row) => row.workspaceId),
-    ...assessments.map((row) => row.pilotBudgetReservation!.workspaceId),
-  ]);
+  return new Set(rows.map(({ id }) => id));
 }
 
 /**
  * Run `remove`, which deletes these inspections, in a transaction that first
- * keeps what their pilot checks cost. With pilot work it waits for its turn and
- * for the workspace. Without, it waits for neither.
+ * keeps what their pilot checks cost. In a pilot sandbox it waits for its turn
+ * and for the workspace. Without, it waits for neither.
  */
 export async function deleteKeepingPilotCosts<T>(
   inspections: Prisma.InspectionWhereInput,
@@ -174,7 +166,7 @@ export async function endUnsentCheck(kind: CheckKind, receiptId: string) {
     where: { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] } },
     data: {
       status: "FAILED", costUsd: 0, leaseExpiresAt: null, terminalAt: new Date(),
-      errorMessage: "Pilot check was no longer open, so nothing was sent",
+      errorMessage: "Pilot check ended before anything was sent",
     },
   };
   if (kind === "JUDGE") await prisma.pilotJudgeReceipt.updateMany(unsent);

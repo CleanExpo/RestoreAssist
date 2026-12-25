@@ -272,9 +272,9 @@ async function claimJudgeReceipt(input: {
   | { kind: "claim"; receiptId: string; reservationId: string; pilotArtefactPayload: unknown; authorisedMaxCostUsd: number; policy: ReturnType<typeof requireAiTaskPolicy> }
   | { kind: "replay"; receipt: PilotJudgeReceipt }
 > {
-  const now = new Date();
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
+    const now = new Date();
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
     const existing = await tx.pilotJudgeReceipt.findUnique({
       where: {
