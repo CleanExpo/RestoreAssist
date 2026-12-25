@@ -24,6 +24,8 @@ type Filter = Record<string, unknown>;
 
 const db = vi.hoisted(() => ({
   row: null as Row | null,
+  /** Moves on every write, like the row's updatedAt. */
+  revision: 0,
   /** `active` after every write, so a switch-off that is later undone still shows. */
   history: [] as boolean[],
   featureEntitlement: {
@@ -63,6 +65,8 @@ function matches(row: Row, filter: Filter): boolean {
       return !touchesNull && !matches(row, inner);
     }
     if (key === "workspaceId_sku") return matches(row, want as Filter);
+    if (key === "updatedAt")
+      return (want as Date).getTime() === db.revision;
     if (!(key in row))
       throw new Error(`the double does not know the filter "${key}"`);
     const have = row[key as keyof Row];
@@ -79,6 +83,7 @@ function put(next: Partial<Row>) {
     Object.entries(next).filter(([, v]) => v !== undefined),
   );
   db.row = { ...(db.row as Row), ...defined };
+  db.revision += 1;
   db.history.push(db.row.active);
 }
 
@@ -89,6 +94,7 @@ function insert(data: Row) {
       clientVersion: "test",
     });
   db.row = data;
+  db.revision += 1;
   db.history.push(data.active);
 }
 
@@ -141,7 +147,9 @@ beforeEach(() => {
   db.row = null;
   db.history = [];
   const fe = db.featureEntitlement;
-  fe.findUnique.mockImplementation(async () => db.row && { ...db.row });
+  fe.findUnique.mockImplementation(
+    async () => db.row && { ...db.row, updatedAt: new Date(db.revision) },
+  );
   fe.updateMany.mockImplementation(
     async (a: { where: Filter; data: Partial<Row> }) => {
       if (!db.row || !matches(db.row, a.where)) return { count: 0 };
@@ -158,6 +166,7 @@ beforeEach(() => {
     },
   );
   stripeHolds();
+  stripeApi.subscriptions.list.mockResolvedValue({ data: [] });
 });
 
 describe("Check subscription (sync) with a cancelled and a paid subscription", () => {
@@ -377,4 +386,138 @@ describe("existing behaviour is kept", () => {
       );
     },
   );
+});
+
+describe("when the subscription holding the row ends and another is still paid for", () => {
+  const running = (...data: Stripe.Subscription[]) =>
+    stripeApi.subscriptions.list.mockResolvedValue({ data });
+
+  it("bought in the same second: the one still paid for keeps the add-on on", async () => {
+    const first = sub("sub_first", "active", 200);
+    const second = sub("sub_second", "active", 200);
+    db.row = rowOn("sub_first");
+    stripeHolds(first, second);
+    await applyRecurringAddonSubscription(second);
+    running(second);
+    await applyRecurringAddonSubscription(sub("sub_first", "canceled", 200));
+    expect(db.row).toMatchObject({
+      active: true,
+      stripeSubscriptionId: "sub_second",
+    });
+  });
+
+  it("the newer one ends: the newest still running takes the row, with its own seats", async () => {
+    db.row = rowOn("sub_new", { sku: "TECHNICIAN_SEATS", seats: 5 });
+    running(
+      sub("sub_older", "active", 100, "TECHNICIAN_SEATS"),
+      sub("sub_mid", "trialing", 150, "TECHNICIAN_SEATS"),
+      sub("sub_other_pack", "active", 180),
+    );
+    await applyRecurringAddonSubscription(
+      sub("sub_new", "canceled", 200, "TECHNICIAN_SEATS"),
+    );
+    expect(db.row).toMatchObject({
+      active: true,
+      seats: 1,
+      stripeSubscriptionId: "sub_mid",
+    });
+  });
+
+  it("also when the ending is learned from a replayed checkout", async () => {
+    db.row = rowOn("sub_new");
+    stripeHolds(sub("sub_new", "canceled", 200));
+    running(sub("sub_older", "active", 100));
+    await fulfillRecurringAddonFromSession({
+      metadata: {
+        type: "addon_subscription",
+        sku: "BOOKKEEPING",
+        workspaceId: "ws",
+      },
+      subscription: "sub_new",
+    } as unknown as Stripe.Checkout.Session);
+    expect(db.row).toMatchObject({
+      active: true,
+      stripeSubscriptionId: "sub_older",
+    });
+  });
+
+  it("another workspace's or an ended subscription does not switch it back on", async () => {
+    db.row = rowOn("sub_1");
+    const elsewhere = sub("sub_2", "active", 100);
+    elsewhere.metadata.workspaceId = "ws_other";
+    running(elsewhere, sub("sub_3", "past_due", 100));
+    await applyRecurringAddonSubscription(sub("sub_1", "canceled", 200));
+    expect(db.row).toMatchObject({
+      active: false,
+      stripeSubscriptionId: "sub_1",
+    });
+  });
+
+  it("does not act on an old list when the row changed while Stripe was being read", async () => {
+    db.row = rowOn("sub_new");
+    stripeApi.subscriptions.list.mockImplementation(async () => {
+      put({ active: false, stripeSubscriptionId: "sub_older" });
+      return { data: [sub("sub_older", "active", 100)] };
+    });
+    await applyRecurringAddonSubscription(sub("sub_new", "canceled", 200));
+    expect(db.row).toMatchObject({ active: false });
+  });
+
+  it("fails, so Stripe delivers again, when the list cannot be read", async () => {
+    db.row = rowOn("sub_1");
+    stripeApi.subscriptions.list.mockRejectedValue(new Error("timeout"));
+    await expect(
+      applyRecurringAddonSubscription(sub("sub_1", "canceled", 200)),
+    ).rejects.toThrow("timeout");
+  });
+});
+
+it("does not act on an old reading when the held subscription recovers meanwhile", async () => {
+  db.row = rowOn("sub_new");
+  let reads = 0;
+  stripeApi.subscriptions.retrieve.mockImplementation(async () => {
+    reads += 1;
+    if (reads > 1) return sub("sub_new", "active", 200);
+    put({ active: false });
+    put({ active: true });
+    return sub("sub_new", "past_due", 200);
+  });
+  await applyRecurringAddonSubscription(sub("sub_old", "active", 100));
+  expect(db.row).toMatchObject({
+    active: true,
+    stripeSubscriptionId: "sub_new",
+  });
+});
+
+describe("a refused subscription is not reported as switched on", () => {
+  it("by a replayed checkout", async () => {
+    db.row = rowOn("sub_new");
+    stripeHolds(sub("sub_new", "active", 200), sub("sub_old", "active", 100));
+    expect(
+      await fulfillRecurringAddonFromSession({
+        metadata: {
+          type: "addon_subscription",
+          sku: "BOOKKEEPING",
+          workspaceId: "ws",
+        },
+        subscription: "sub_old",
+      } as unknown as Stripe.Checkout.Session),
+    ).toEqual({
+      applied: false,
+      deduped: true,
+      sku: "BOOKKEEPING",
+      workspaceId: "ws",
+    });
+  });
+
+  it("by the sync", async () => {
+    const both = [sub("sub_new", "active", 200), sub("sub_old", "active", 100)];
+    db.row = rowOn("sub_new");
+    stripeHolds(...both);
+    stripeApi.subscriptions.list.mockResolvedValue({ data: both });
+    expect(await syncRecurringAddonsFromStripe("cus_1")).toEqual({
+      examined: 2,
+      granted: 1,
+    });
+  });
 });

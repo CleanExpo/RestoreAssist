@@ -79,10 +79,10 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
 
   afterAll(async () => {
     if (workspaceId) {
-      await prisma.featureEntitlement.deleteMany({ where: { workspaceId } }).catch(() => {});
-      await prisma.workspace.delete({ where: { id: workspaceId } }).catch(() => {});
+      await prisma.featureEntitlement.deleteMany({ where: { workspaceId } });
+      await prisma.workspace.delete({ where: { id: workspaceId } });
     }
-    if (ownerId) await prisma.user.delete({ where: { id: ownerId } }).catch(() => {});
+    if (ownerId) await prisma.user.delete({ where: { id: ownerId } });
   });
 
   it("Check subscription leaves the paid one on", async () => {
@@ -129,6 +129,37 @@ describe.skipIf(!HAS_DB)("an add-on bought again, on a real database (RA-8029)",
     expect(await row()).toEqual({ active: false, stripeSubscriptionId: NEW });
     await applyRecurringAddonSubscription(sub(NEW, "active", 200));
     expect(await row()).toEqual({ active: true, stripeSubscriptionId: NEW });
+  });
+
+  it("when the one holding the row ends, another still paid for takes it", async () => {
+    await hold(true, NEW);
+    stripeApi.subscriptions.list.mockResolvedValue({ data: [sub(OLD, "active", 100)] });
+    await applyRecurringAddonSubscription({ ...sub(NEW, "canceled", 200), customer: "cus" });
+    expect(await row()).toEqual({ active: true, stripeSubscriptionId: OLD });
+  });
+
+  it("an old Stripe reading never replaces a row that was written since", async () => {
+    const touch = async (active: boolean) => {
+      await new Promise((r) => setTimeout(r, 5));
+      await prisma.featureEntitlement.updateMany({ where: { workspaceId }, data: { active } });
+    };
+    await hold(true, NEW);
+    stripeApi.subscriptions.retrieve
+      .mockImplementationOnce(async () => {
+        await touch(false);
+        await touch(true);
+        return sub(NEW, "past_due", 200);
+      })
+      .mockResolvedValue(sub(NEW, "active", 200));
+    await applyRecurringAddonSubscription(sub(OLD, "active", 100));
+    expect(await row()).toEqual({ active: true, stripeSubscriptionId: NEW });
+
+    stripeApi.subscriptions.list.mockImplementation(async () => {
+      await touch(false);
+      return { data: [sub(OLD, "active", 100)] };
+    });
+    await applyRecurringAddonSubscription({ ...sub(NEW, "canceled", 200), customer: "cus" });
+    expect(await row()).toEqual({ active: false, stripeSubscriptionId: NEW });
   });
 
   it("a free Founding Trial row is untouched by either kind of event", async () => {
