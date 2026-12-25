@@ -82,6 +82,7 @@ import {
   sendAs,
 } from "@/lib/offline/account-boundary";
 import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { reportClientError } from "@/lib/observability";
 
 /**
@@ -202,7 +203,7 @@ export function MetadataCaptureForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<FormStatus>("editing");
   const [formMessage, setFormMessage] = useState<string | null>(null);
-  const captureOwner = useCaptureOwner(
+  const { captureOwner, someoneElses } = useCaptureOwner(
     Object.values(values).some((value) => value !== ""),
   );
 
@@ -484,7 +485,7 @@ export function MetadataCaptureForm({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-2">
+        <DraftAuthorLock locked={someoneElses} className="space-y-4 py-2">
           {fields.map((field) => {
             const id = `metadata-${field.key}`;
             const error = errors[field.key];
@@ -577,7 +578,7 @@ export function MetadataCaptureForm({
               </div>
             );
           })}
-        </div>
+        </DraftAuthorLock>
 
         {formMessage ? (
           <p role="alert" className="text-sm text-destructive">

@@ -148,9 +148,11 @@ describe("RA-7968 whose entry is on the screen", () => {
     hook.rerender({ dirty: true });
     await act(() => verify(B, "b"));
     hook.rerender({ dirty: true });
-    expect(hook.result.current().owner).toEqual(A);
+    expect(hook.result.current.captureOwner().owner).toEqual(A);
+    expect(hook.result.current.someoneElses).toBe(true);
     hook.rerender({ dirty: false });
     hook.rerender({ dirty: true });
-    expect(hook.result.current().owner).toEqual(B);
+    expect(hook.result.current.captureOwner().owner).toEqual(B);
+    expect(hook.result.current.someoneElses).toBe(false);
   });
 });

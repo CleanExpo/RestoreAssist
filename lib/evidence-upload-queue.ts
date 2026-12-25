@@ -275,8 +275,11 @@ export async function queueEvidenceUpload(input: {
     read.onsuccess = () => {
       if (accountChanged()) return refuse("Offline account changed; photo was not overwritten");
       const entries = read.result;
-      // A stable id already queued: nothing to add, and nothing to refuse.
-      if (input.id !== undefined && entries.some((row) => row.id === input.id)) return;
+      // A stable id this person already queued: nothing to add. Someone else's
+      // row with that id is a different photo, so say this one was not kept.
+      const queued = input.id === undefined ? undefined : entries.find((row) => row.id === input.id);
+      if (queued && sameOfflineOwner(queued.owner, owner)) return;
+      if (queued) return refuse("Another account's photo is already saved on this device under this id. This photo was not saved; keep it open and retry.");
       const active = entries.filter((row) => sameOfflineOwner(row.owner, owner) && row.retryCount < MAX_RETRY_COUNT && !isHeldBack(row)).length;
       // RA-7968: the limit is on photos waiting to be sent. One kept back is not.
       if (!isHeldBack(entry) && active >= MAX_QUEUE_SIZE) return refuse(`Evidence queue full (${MAX_QUEUE_SIZE}) — sync pending uploads before capturing more`);

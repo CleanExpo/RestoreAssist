@@ -311,6 +311,41 @@ describe("RA-7968 who a capture screen sends as", () => {
   });
 });
 
+/** Screens that hold a capture but no field anyone can edit, or save it another way. */
+const NO_DRAFT_FIELDS: Record<string, string> = {
+  "app/dashboard/inspections/[id]/capture/page.tsx": "holds a finished file; its details are typed in MetadataCaptureForm",
+  "app/dashboard/inspections/[id]/voice/page.tsx": "holds one spoken note as it was heard",
+  "components/inspection/ContentsItemPhoto.tsx": "holds one chosen photo",
+  "components/inspection/InspectionPhotoUploadControl.tsx": "holds the chosen photos",
+  "components/sketch/SketchEditorV2.tsx": "a shared drawing; an unsent edit is saved for its author when the account changes",
+};
+const lockProblems = (files: Map<string, string>, allowed = NO_DRAFT_FIELDS) => {
+  const holds = (source: string) => /\b(?:CaptureOwner|useCaptureOwner)\b/.test(source);
+  const locks = (source: string) => /<DraftAuthorLock\s+locked=\{|\bsomeoneElses=\{/.test(source);
+  return [
+    ...[...files]
+      .filter(([file, source]) => isScreen(file) && holds(source) && !locks(source) && !allowed[file])
+      .map(([file]) => `no lock: ${file}`),
+    ...Object.keys(allowed)
+      .filter((file) => !holds(files.get(file) ?? ""))
+      .map((file) => `no longer holds a capture: ${file}`),
+  ];
+};
+
+describe("RA-7968 one draft, one author", () => {
+  it("every screen that holds a person's draft locks it for anyone else", () => {
+    expect(lockProblems(sources())).toEqual([]);
+  });
+
+  it("catches a new screen with no lock, and a reason that is out of date", () => {
+    const form = "components/New.tsx";
+    const holds = "const { captureOwner } = useCaptureOwner(dirty);";
+    expect(lockProblems(new Map([[form, holds]]), {})).toEqual([`no lock: ${form}`]);
+    expect(lockProblems(new Map([[form, `${holds} <DraftAuthorLock locked={x}>`]]), {})).toEqual([]);
+    expect(lockProblems(new Map(), { [form]: "gone" })).toEqual([`no longer holds a capture: ${form}`]);
+  });
+});
+
 describe("RA-7968 client checker", () => {
   const ids = handledIds(registry) as string[];
   const report = (change: (tests: Array<{ title: string; status: string }>) => void = () => {}) => {

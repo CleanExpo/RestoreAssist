@@ -68,6 +68,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ContentsItemPhoto } from "./ContentsItemPhoto";
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { isNrpgEnabled } from "@/lib/flags/one-crm-flags";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1805,6 +1807,8 @@ const NIRClaimAssessmentPanel = forwardRef<
   // They are saved only as that person.
   const assessmentEditedBy = useRef<CaptureOwner | null>(null);
   const complianceEditedBy = useRef<CaptureOwner | null>(null);
+  const assessmentIsSomeoneElses = useDraftIsSomeoneElses(() => assessmentEditedBy.current);
+  const complianceIsSomeoneElses = useDraftIsSomeoneElses(() => complianceEditedBy.current);
   const [asbestosWarning, setAsbestosWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // RA-7687: the lab values this form loaded or last saved, sent with a Save
@@ -2341,7 +2345,7 @@ const NIRClaimAssessmentPanel = forwardRef<
                 onRetry={() => void retryFailedLoads()}
               />
             ) : (
-              <>
+              <DraftAuthorLock locked={assessmentIsSomeoneElses}>
                 {selectedType === "WATER" && (
                   <WaterForm data={formData} onChange={handleFieldChange} />
                 )}
@@ -2514,7 +2518,7 @@ const NIRClaimAssessmentPanel = forwardRef<
                 {selectedType === "ASBESTOS" && (
                   <AsbestosForm data={formData} onChange={handleFieldChange} />
                 )}
-              </>
+              </DraftAuthorLock>
             )}
           </div>
 
@@ -2539,6 +2543,7 @@ const NIRClaimAssessmentPanel = forwardRef<
           />
         </div>
       ) : (
+        <DraftAuthorLock locked={complianceIsSomeoneElses}>
         <AustralianComplianceForm
           data={complianceData}
           onChange={(k, v) => {
@@ -2547,6 +2552,7 @@ const NIRClaimAssessmentPanel = forwardRef<
           }}
           asbestosWarning={asbestosWarning}
         />
+        </DraftAuthorLock>
       )}
     </div>
   );

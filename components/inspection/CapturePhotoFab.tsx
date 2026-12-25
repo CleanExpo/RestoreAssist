@@ -5,6 +5,7 @@ import { Camera } from "lucide-react";
 import toast from "react-hot-toast";
 import { computeSha256, getCurrentGps } from "@/lib/capture/cocoa-client";
 import { queueEvidenceUpload } from "@/lib/evidence-upload-queue";
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
 import { beginCapture, CaptureAccountChangedError, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { prepareInspectionPhoto, verifyInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { FINISHED_JOB_KEPT_ON_DEVICE, isFinishedJobRefusal } from "@/lib/inspections/finished-job";
@@ -30,6 +31,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
   const pendingSubmitRef = useRef<{ key: string; payload: CaptureSubmitPayload; uncertainSince?: string } | null>(null);
   /** Who took the photo on screen, fixed when it was chosen (RA-7968). */
   const capturedByRef = useRef<CaptureOwner | null>(null);
+  const someoneElses = useDraftIsSomeoneElses(() => capturedByRef.current);
   const [lockedCaption, setLockedCaption] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [sha256, setSha256] = useState<string | null>(null);
@@ -241,6 +243,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
         onSubmit={handleSubmit}
         uploading={uploading}
         lockedCaption={lockedCaption}
+        someoneElses={someoneElses}
       />
     </>
   );

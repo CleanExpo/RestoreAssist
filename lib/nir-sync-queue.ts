@@ -703,7 +703,8 @@ function findReading(
   // Every comparison allows for the device clock running ahead of the server's.
   const earliest = sentAt - LISTED_READING_CLOCK_SLACK_MS;
   const savedAt = (row: ExportMoistureRow) => Date.parse(row.readingDate ?? "");
-  if (rows.some((row) => sameReading(entry, row) && savedAt(row) >= earliest)) {
+  // A matching row with no usable date may be this one, so it is not ruled out.
+  if (rows.some((row) => sameReading(entry, row) && !(savedAt(row) < earliest))) {
     return "ambiguous";
   }
   const reachesFirstSend =

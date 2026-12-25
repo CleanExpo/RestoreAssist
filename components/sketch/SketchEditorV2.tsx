@@ -69,6 +69,7 @@ import {
 import {
   OFFLINE_CONTEXT_EVENT,
   beginCapture,
+  isSameSignIn,
   ownsOfflineEntry,
   sendAs,
   type CaptureOwner,
@@ -644,7 +645,12 @@ export function SketchEditorV2({
   const ownReplayRevisionsRef = useRef(new Map<string, Set<string>>());
   const ownReplayWaitersRef = useRef(new Set<() => void>());
   const performSaveRef = useRef<
-    ((renderImage?: boolean, sessionId?: string) => Promise<void>) | null
+    | ((
+        renderImage?: boolean,
+        sessionId?: string,
+        capturedBy?: CaptureOwner,
+      ) => Promise<void>)
+    | null
   >(null);
   // RA-8056: the revision of each floor (by clientKey) this editor loaded or
   // last saved. Sent with every save so the route refuses one based on an
@@ -2025,6 +2031,16 @@ export function SketchEditorV2({
     const onOnline = () => void refresh();
     // The next account must not see, or export, the last one's floor plans.
     const onAccountChange = () => {
+      // RA-7968: an edit still waiting for the save delay belongs to the person
+      // who made it. Save it as theirs now, before anyone else can draw.
+      const editedBy = editedByRef.current;
+      if (saveTimerRef.current && editedBy && !isSameSignIn(editedBy)) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        const sessionId = pendingSaveSessionRef.current ?? undefined;
+        pendingSaveSessionRef.current = null;
+        void performSaveRef.current?.(false, sessionId, editedBy);
+      }
       setFailedEntries([]);
       void refresh();
     };

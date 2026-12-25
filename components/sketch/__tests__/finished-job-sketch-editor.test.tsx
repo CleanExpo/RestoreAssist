@@ -230,6 +230,22 @@ describe("RA-7968 floor plan editor", () => {
     expect(lastStroke((await app.readings.getPendingEntries("done"))[0])).toBe(1);
   }, 20_000);
 
+  it("[sketch-editor] files an edit not sent yet under its author before the next person draws", async () => {
+    saveReply = () => json({ id: "srv-1", revision: REVISION }, 201);
+    await openEditor();
+    const save = vi.spyOn(app.readings, "enqueueSketchSave");
+    draw(1);
+    await app.signInAs(ownerB);
+    // At once, inside the save delay: B's save must not replace A's.
+    draw(2);
+    await waitFor(() => expect(app.posts("/sketches")).toHaveLength(1), SLOW);
+    expect(save).toHaveBeenCalledTimes(1);
+    await save.mock.results[0].value;
+    expect(await app.readings.getPendingEntries("done")).toHaveLength(0);
+    await app.signInAs(ownerA);
+    expect(lastStroke((await app.readings.getPendingEntries("done"))[0])).toBe(1);
+  }, 20_000);
+
   it("[sketch-editor] clears the last person's failed saves as soon as the account changes", async () => {
     await openEditor();
     draw(1);

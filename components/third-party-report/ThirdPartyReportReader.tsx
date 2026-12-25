@@ -20,6 +20,8 @@ import {
   FINISHED_JOB_KEPT_ON_SCREEN,
   isFinishedJobResponse,
 } from "@/lib/inspections/finished-job";
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -118,6 +120,7 @@ export default function ThirdPartyReportReader({
   const fileInput = useRef<HTMLInputElement>(null);
   /** Who chose the report on screen; its facts are saved only as them (RA-7968). */
   const capturedBy = useRef<CaptureOwner | null>(null);
+  const someoneElses = useDraftIsSomeoneElses(() => capturedBy.current);
   const [phase, setPhase] = useState<"idle" | "reading" | "review" | "saving" | "done">("idle");
   const [error, setError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<Proposal | null>(null);
@@ -298,6 +301,7 @@ export default function ThirdPartyReportReader({
             </p>
           )}
 
+          <DraftAuthorLock locked={someoneElses} className="space-y-3">
           <ul className="space-y-2">
             {proposal.facts.map((f, i) => {
               const d = decisions[i] ?? "undecided";
@@ -364,6 +368,7 @@ export default function ThirdPartyReportReader({
               );
             })}
           </ul>
+          </DraftAuthorLock>
 
           {proposal.gaps.length > 0 && (
             <ul data-testid="third-party-report-gaps" className="space-y-1">

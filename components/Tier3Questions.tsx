@@ -3,6 +3,7 @@
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { CaptureAccountChangedError, sendAs } from "@/lib/offline/account-boundary";
 import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { useState, useEffect, useCallback } from "react";
 import { CheckCircle, Save, ArrowRight, Camera, X, Zap } from "lucide-react";
 import toast from "react-hot-toast";
@@ -82,7 +83,7 @@ export default function Tier3Questions({
   });
 
   const [loaded, setLoaded] = useState(responses);
-  const captureOwner = useCaptureOwner(photos.length > 0 || responses !== loaded);
+  const { captureOwner, someoneElses } = useCaptureOwner(photos.length > 0 || responses !== loaded);
 
   const fetchExistingResponses = useCallback(async () => {
     try {
@@ -256,6 +257,7 @@ export default function Tier3Questions({
         </p>
       </div>
 
+      <DraftAuthorLock locked={someoneElses} className="space-y-6">
       {/* Advanced Tier 3 Questions */}
       <div className="p-4 rounded-lg border-2 border-green-500/50 bg-green-50 dark:bg-green-500/10 mb-6">
         <div className="flex items-center justify-between mb-2">
@@ -594,6 +596,8 @@ export default function Tier3Questions({
           })}
         </div>
       </div>
+
+      </DraftAuthorLock>
 
       {/* Submit Button */}
       <div className="sticky bottom-0 z-10 flex justify-end py-4 bg-white dark:bg-slate-950 border-t border-neutral-200 dark:border-slate-800">

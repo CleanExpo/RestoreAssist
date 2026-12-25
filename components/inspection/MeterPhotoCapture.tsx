@@ -37,6 +37,8 @@ import { useCapacitor } from "@/components/providers/CapacitorProvider";
 import { fireHaptic } from "@/lib/capacitor";
 import type { MeterReadingResult } from "@/lib/vision/meter-prompts";
 import { queueWrite } from "@/lib/nir-sync-queue";
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { beginCapture, CaptureAccountChangedError, isSameSignIn, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { PhotoUploadError, prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload, retryQueuedEvidence } from "@/lib/evidence-upload-queue";
@@ -308,6 +310,7 @@ function MoistureConfirm({
   );
   const [surfaceType, setSurfaceType] = useState(extraction.materialType ?? "");
   const [location, setLocation] = useState("");
+  const someoneElses = useDraftIsSomeoneElses(() => capturedBy);
   // Finishing Engine meter-photo checks (PHO-*), re-run as the tech edits.
   const missingChecks = meterPhotoChecks({
     confidence: extraction.confidence,
@@ -530,6 +533,7 @@ function MoistureConfirm({
         </code>
       </p>
 
+      <DraftAuthorLock locked={someoneElses} className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
         <Field
           label="Moisture %"
@@ -560,6 +564,7 @@ function MoistureConfirm({
           />
         </div>
       </div>
+      </DraftAuthorLock>
 
       {!readingSaved && missingChecks.length > 0 && (
         <div
@@ -645,6 +650,7 @@ function EnvironmentalConfirm({
       ? String(extraction.relativeHumidityPercent)
       : "",
   );
+  const someoneElses = useDraftIsSomeoneElses(() => capturedBy);
   const [dew, setDew] = useState(
     extraction.dewPointCelsius != null
       ? String(extraction.dewPointCelsius)
@@ -882,6 +888,7 @@ function EnvironmentalConfirm({
         </p>
       )}
 
+      <DraftAuthorLock locked={someoneElses} className="space-y-3">
       <div className="grid grid-cols-3 gap-3">
         <Field
           label="Temp (°C)"
@@ -912,6 +919,7 @@ function EnvironmentalConfirm({
           disabled={readingSaved}
         />
       </div>
+      </DraftAuthorLock>
 
       {error && (
         <p role="alert" className="text-xs text-destructive">

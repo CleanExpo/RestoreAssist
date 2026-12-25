@@ -17,6 +17,7 @@ import {
 import { queueWrite } from "@/lib/nir-sync-queue";
 import { CaptureAccountChangedError, sendAs } from "@/lib/offline/account-boundary";
 import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
   FINISHED_JOB_KEPT_ON_SCREEN,
@@ -87,7 +88,7 @@ export function QuickMoistureEntry({
   const [isBaseline, setIsBaseline] = useState(false);
   const [isMonitoringPoint, setIsMonitoringPoint] = useState(false);
 
-  const captureOwner = useCaptureOwner(value !== "");
+  const { captureOwner, someoneElses } = useCaptureOwner(value !== "");
 
   const numericValue = parseFloat(value);
   const isValid =
@@ -282,6 +283,7 @@ export function QuickMoistureEntry({
         )}
       </div>
 
+      <DraftAuthorLock locked={someoneElses} className="flex flex-col gap-4">
       {/* Material selector */}
       <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
         {MATERIALS.map((m) => (
@@ -365,6 +367,8 @@ export function QuickMoistureEntry({
           </button>
         ))}
       </div>
+
+      </DraftAuthorLock>
 
       {queuedLocally && (
         <p className="text-green-700 dark:text-green-400 text-sm font-medium text-center">

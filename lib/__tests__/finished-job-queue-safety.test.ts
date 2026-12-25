@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sanitizeString } from "@/lib/sanitize";
-import { bootQueues, finishedJob, json, type Reply } from "./helpers/finished-job-queues";
+import { bootQueues, finishedJob, json, ownerA, ownerB, type Reply } from "./helpers/finished-job-queues";
 
 vi.mock("react-hot-toast", () => ({
   default: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
@@ -158,6 +158,34 @@ describe("RA-7968 a look-up never deletes a reading", () => {
     expect(app.lookups("job")).toHaveLength(1);
     expect(app.posts("/moisture")).toHaveLength(1);
     expect(await app.readings.getFailedEntries("job")).toMatchObject([{ mayBeOnJob: true }]);
+  });
+
+  it("[reading-queue] a matching reading listed without a usable date is not proof it is missing", async () => {
+    let reply: () => Response = lost;
+    const app = await boot((url) =>
+      url.includes("export-data")
+        ? json({ moistureReadings: [{ ...listed(START), readingDate: null }] })
+        : reply(),
+    );
+    await addReading(app, "mutation-undated");
+    await app.readings.drainQueue();
+    vi.setSystemTime(START + 25 * HOUR);
+    reply = () => json({ moistureReading: { id: "r2" } }, 201);
+    await app.readings.drainQueue();
+    expect(app.lookups("job")).toHaveLength(1);
+    expect(app.posts("/moisture")).toHaveLength(1);
+    expect(await app.readings.getFailedEntries("job")).toMatchObject([{ mayBeOnJob: true }]);
+  });
+
+  it("[photo-queue] a photo id another account already used is refused out loud, not dropped", async () => {
+    const app = await boot(lost);
+    await addPhoto(app, "photo-shared");
+    await addPhoto(app, "photo-shared");
+    expect(await allPhotos(app)).toHaveLength(1);
+    await app.signInAs(ownerB);
+    await expect(addPhoto(app, "photo-shared")).rejects.toThrow(/was not saved/);
+    await app.signInAs(ownerA);
+    expect(await allPhotos(app)).toHaveLength(1);
   });
 
   it("[reading-queue] finds a reading by the text as the server stores it", async () => {

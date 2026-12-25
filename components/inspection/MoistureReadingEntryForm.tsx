@@ -30,6 +30,7 @@ import {
 import { queueWrite } from "@/lib/nir-sync-queue";
 import { CaptureAccountChangedError, sendAs } from "@/lib/offline/account-boundary";
 import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
 type MoistureReadingSuccess = {
@@ -84,7 +85,7 @@ export function MoistureReadingEntryForm({
   const [isMonitoringPoint, setIsMonitoringPoint] = useState(false);
   const ble = useBluetoothMeter("testo-605");
 
-  const captureOwner = useCaptureOwner(
+  const { captureOwner, someoneElses } = useCaptureOwner(
     location !== "" || roomChoice !== "" || moistureLevel !== "" || notes !== "",
   );
 
@@ -268,6 +269,7 @@ export function MoistureReadingEntryForm({
         )}
       </div>
 
+      <DraftAuthorLock locked={someoneElses} className="space-y-4">
       {/* Location */}
       <div>
         <label
@@ -567,6 +569,8 @@ export function MoistureReadingEntryForm({
           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-slate-500 focus:outline-none focus:border-brand-harbour-500 resize-none"
         />
       </div>
+
+      </DraftAuthorLock>
 
       {queuedLocally && (
         <p
