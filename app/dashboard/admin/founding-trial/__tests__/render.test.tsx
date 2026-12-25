@@ -9,6 +9,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const requireAdminPage = vi.fn();
+// The list of trial businesses loads itself and has its own tests.
+vi.mock("../Cohort", () => ({ default: () => null }));
 vi.mock("@/lib/admin-auth", () => ({
   requireAdminPage: (...a: unknown[]) => requireAdminPage(...a),
 }));
