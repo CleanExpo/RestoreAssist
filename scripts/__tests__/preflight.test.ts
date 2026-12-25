@@ -59,7 +59,17 @@ function commit(dir: string) {
   );
 }
 
-/** A throwaway repo with stub guards and an eslint that fails on LINT_ERROR. */
+/** A small flat config read by the real ESLint, so the tests see what it takes. */
+const CONFIG = `export default [
+  { ignores: ["ign/**", "scripts/**", "config/**"] },
+  {
+    files: ["**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"],
+    rules: { "no-debugger": "error", "no-console": "warn" },
+  },
+];
+`;
+
+/** A throwaway repo with stub guards and the real ESLint. */
 function repo() {
   const dir = mkdtempSync(path.join(tmpdir(), "preflight-"));
   made.push(dir);
@@ -69,18 +79,9 @@ function repo() {
     path.join(dir, "scripts/preflight.mjs"),
   );
   for (const g of GUARDS) write(dir, `scripts/check-${g}.mjs`, "");
-  write(
-    dir,
-    "node_modules/.bin/eslint",
-    `#!/usr/bin/env node
-const fs = require("node:fs");
-const bad = process.argv.slice(2).filter((f) => /\\.[cm]?[jt]sx?$/.test(f) && !f.startsWith("config/"))
-  .filter((f) => fs.readFileSync(f, "utf8").includes("LINT_" + "ERROR"));
-if (bad.length) { console.log(bad.join("\\n")); process.exit(1); }
-`,
-  );
-  chmodSync(path.join(dir, "node_modules/.bin/eslint"), 0o755);
-  write(dir, ".gitignore", "node_modules/\n");
+  write(dir, "config/eslint.config.mjs", CONFIG);
+  symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"));
+  write(dir, ".gitignore", "node_modules\n*.ignored.js\n");
   git(dir, "init", "-q", "-b", "main");
   commit(dir);
   git(dir, "checkout", "-qb", "work");
@@ -95,9 +96,12 @@ function preflight(dir: string, args = ["--base", "main"]) {
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
-const BAD = "// LINT_ERROR\n";
+const BAD = "debugger;\n";
 
-describe("preflight", () => {
+// Each run starts the guards and a real ESLint; allow for a loaded machine.
+const SLOW = { timeout: 90_000 };
+
+describe("preflight", SLOW, () => {
   it("passes a clean repo", () => {
     expect(preflight(repo()).status).toBe(0);
   });
@@ -192,23 +196,36 @@ describe("preflight", () => {
 
   it("fails when a file the branch never touched is edited on disk", () => {
     const dir = repo();
-    write(dir, ".gitignore", "node_modules/\n# local edit\n");
+    write(dir, ".gitignore", "node_modules\n# local edit\n");
     expect(preflight(dir).status).toBe(1);
   });
 
-  it.each([[["--base"]], [["--base", "--other"]]])(
-    "rejects %j as a usage error",
-    (args) => {
-      const r = preflight(repo(), args);
-      expect(r.status).toBe(2);
-      expect(r.out).toContain("usage:");
-    },
-  );
+  it.each([
+    [["--base"]],
+    [["--base", "--other"]],
+    [["--base="]],
+    [["--base=-x"]],
+    [["--base", ""]],
+    [["--base", "main", "--base", "main"]],
+    [["--base=main", "--base", "main"]],
+    [["--base", "main", "--verbose"]],
+    [["--base", "main", "extra"]],
+    [["--basement", "main"]],
+    [["main"]],
+  ])("rejects %j as a usage error", (args) => {
+    const r = preflight(repo(), args);
+    expect(r.status).toBe(2);
+    expect(r.out).toContain("usage:");
+  });
+
+  it("accepts --base=<ref>", () => {
+    expect(preflight(repo(), ["--base=main"]).status).toBe(0);
+  });
 });
 
 // One rule: exit 0 only when the disk equals HEAD (apart from ignored files),
 // whatever the kind of difference and whatever the file type.
-describe("preflight: the disk must equal HEAD", () => {
+describe("preflight: the disk must equal HEAD", SLOW, () => {
   const ROW = "FAIL    working tree equals HEAD";
 
   /** A repo whose work branch has committed docs/note.md and run.sh. */
@@ -336,7 +353,7 @@ describe("preflight: the disk must equal HEAD", () => {
   // Named limit: ignored files are not source and are not compared.
   it("passes with an ignored file on disk", () => {
     const dir = committed();
-    write(dir, "node_modules/extra.js", "x\n");
+    write(dir, "extra.ignored.js", BAD);
     expect(preflight(dir).status).toBe(0);
   });
 
@@ -363,6 +380,153 @@ describe("preflight: the disk must equal HEAD", () => {
   });
 });
 
+// One rule: preflight lints the changed files GitHub's `eslint .` would take from
+// the committed tree, and refuses when it cannot lint one of them.
+describe("preflight: the lint list is ESLint's own", SLOW, () => {
+  /** main holds `base`; the work branch then commits `change`. */
+  function branch(base: (d: string) => void, change: (d: string) => void) {
+    const dir = repo();
+    git(dir, "checkout", "-q", "main");
+    base(dir);
+    commit(dir);
+    git(dir, "checkout", "-qB", "work");
+    change(dir);
+    commit(dir);
+    return dir;
+  }
+
+  const nothing = (d: string) => write(d, "keep.txt", "keep\n");
+  const link = (d: string, target: string, at: string) => {
+    mkdirSync(path.dirname(path.join(d, at)), { recursive: true });
+    symlinkSync(target, path.join(d, at));
+  };
+
+  function expectLintFail(dir: string, names: string) {
+    const r = preflight(dir);
+    expect(r.out).toMatch(/FAIL {4}eslint/);
+    expect(r.out).toContain(names);
+    expect(r.out).not.toContain("all passed");
+    expect(r.status).toBe(1);
+  }
+
+  it.each<[string, (d: string) => void]>([
+    ["a dangling link", (d) => link(d, "missing.txt", "a.ts")],
+    [
+      "a link to a directory",
+      (d) => {
+        write(d, "src/clean.ts", "\n");
+        link(d, "src", "a.ts");
+      },
+    ],
+    [
+      "a link to an ignored file",
+      (d) => {
+        write(d, "x.ignored.js", "\n");
+        link(d, "x.ignored.js", "a.ts");
+      },
+    ],
+    [
+      "a link out of the repository",
+      (d) => {
+        const outside = mkdtempSync(path.join(tmpdir(), "outside-"));
+        made.push(outside);
+        write(outside, "real.txt", "\n");
+        link(d, path.join(outside, "real.txt"), "a.ts");
+      },
+    ],
+    [
+      "a link with the wrong letter case",
+      (d) => {
+        write(d, "real.txt", "\n");
+        link(d, "Real.txt", "a.ts");
+      },
+    ],
+  ])("refuses %s", (_name, change) => {
+    expectLintFail(branch(nothing, change), "a.ts");
+  });
+
+  it("refuses an unchanged link whose target this branch deleted", () => {
+    const dir = branch(
+      (d) => {
+        write(d, "real.txt", "\n");
+        link(d, "real.txt", "a.ts");
+      },
+      (d) => rmSync(path.join(d, "real.txt")),
+    );
+    expectLintFail(dir, "a.ts");
+  });
+
+  it("lints an unchanged link whose target this branch changed", () => {
+    const dir = branch(
+      (d) => {
+        write(d, "ign/target.ts", "\n");
+        link(d, "../ign/target.ts", "app/a.ts");
+      },
+      (d) => write(d, "ign/target.ts", BAD),
+    );
+    expectLintFail(dir, "a.ts");
+  });
+
+  // Control: passes on the old script too.
+  it("lints a link to a committed file", () => {
+    const dir = branch(nothing, (d) => {
+      write(d, "bad.txt", BAD);
+      link(d, "bad.txt", "a.ts");
+    });
+    expectLintFail(dir, "a.ts");
+  });
+
+  // Controls: pass on the old script too.
+  it.each<[string, (d: string) => void]>([
+    [
+      "a clean link to a committed file",
+      (d) => {
+        write(d, "real.txt", "\n");
+        link(d, "real.txt", "a.ts");
+      },
+    ],
+    ["a dangling link ESLint does not take", (d) => link(d, "gone", "a.md")],
+    ["a file ESLint ignores", (d) => write(d, "ign/a.ts", BAD)],
+    ["a file type ESLint does not take", (d) => write(d, "a.md", BAD)],
+  ])("passes %s", (_name, change) => {
+    expect(preflight(branch(nothing, change)).status).toBe(0);
+  });
+
+  it("passes a deleted file", () => {
+    const dir = branch(
+      (d) => write(d, "old.ts", BAD),
+      (d) => rmSync(path.join(d, "old.ts")),
+    );
+    expect(preflight(dir).status).toBe(0);
+  });
+
+  it("lints a renamed file", () => {
+    const dir = branch(
+      (d) => write(d, "old.ts", BAD),
+      (d) => renameSync(path.join(d, "old.ts"), path.join(d, "new.ts")),
+    );
+    expectLintFail(dir, "new.ts");
+  });
+
+  it.each(["a b.ts", "caf\u00e9.ts", "app/[id]/page.ts", "a.jsx"])(
+    "lints the committed file %s",
+    (file) => {
+      const dir = branch(nothing, (d) => write(d, file, BAD));
+      expectLintFail(dir, path.basename(file));
+    },
+  );
+
+  it("passes a clean file whose name starts with a dash", () => {
+    const dir = branch(nothing, (d) => write(d, "-a.ts", "\n"));
+    expect(preflight(dir).status).toBe(0);
+  });
+
+  it("refuses a changed file with a warning", () => {
+    const dir = branch(nothing, (d) => write(d, "a.js", "console.log(1);\n"));
+    expectLintFail(dir, "a.js");
+  });
+});
+
 describe("workflow concurrency", () => {
   it.each(["design-lint", "check-visuals", "agent-evals"])(
     "%s never puts two runs that are not pull requests in one group",
@@ -373,6 +537,9 @@ describe("workflow concurrency", () => {
       );
       expect(yml).toContain(
         `group: ${name}-\${{ github.event.pull_request.number || github.run_id }}`,
+      );
+      expect(yml).toContain(
+        "cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
       );
     },
   );
