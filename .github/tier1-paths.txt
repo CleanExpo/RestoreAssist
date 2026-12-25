@@ -13,9 +13,9 @@
 # How to read a line: a trailing / is the whole folder, * stays inside one folder, ** crosses
 # folders, upper and lower case are the same.
 #
-# What is left OUT, so may go live by itself, is named in one place:
-# scripts/ci/__tests__/tier1-paths.test.mjs. A new folder fails that test until someone
-# decides which side it is on.
+# What is left OUT, so may go live by itself, is tests and internal documents only, named in one
+# place: scripts/ci/__tests__/tier1-paths.test.mjs. All code that runs on the live site waits
+# for Phill. A new folder fails that test until someone decides which side it is on.
 
 # --- Files at the top of the repository: dependencies, build, hosting, agent instructions
 *
@@ -41,8 +41,7 @@ scripts/
 tools/
 types/
 
-# --- The site itself. Everything under app/ is public, an API, sign-in or a customer page,
-# --- except the parts of the signed-in dashboard named in the test.
+# --- The site itself: public pages, APIs, sign-in, customer pages.
 app/*
 app/__tests__/
 app/about/
@@ -119,6 +118,7 @@ app/dashboard/interview-analytics/
 app/dashboard/interviews/
 app/dashboard/invoices/
 app/dashboard/leads/
+app/dashboard/learn/
 app/dashboard/margot/
 app/dashboard/media/
 app/dashboard/notifications/
@@ -141,14 +141,13 @@ app/dashboard/team/
 app/dashboard/telemetry/
 app/dashboard/training/
 app/dashboard/whs/
-# The job pages hold customer records. Their tests do not go live, so they are left out.
 app/dashboard/inspections/*
 app/dashboard/inspections/[id]/
 app/dashboard/inspections/intake/
 app/dashboard/inspections/new/
 app/dashboard/inspections/schedule/
 
-# --- Components: public pages, customer pages, money, people, reports, AI, shared building blocks
+# --- Components
 components/*
 components/account/
 components/addons/
@@ -195,28 +194,14 @@ components/support/
 components/third-party-report/
 components/ui/
 components/voice/
-# Job screens: the components wait for Phill, their tests do not.
+# In these folders the components wait for Phill and only their tests do not.
+components/dashboard/*
 components/inspection/*
 components/inspection/capture/
 components/inspections/*
+components/mobile/*
 components/progress/*
 components/sketch/*
-# In these folders every file is decided by name, so a new file waits for a decision:
-# sign-in, customer, money and AI-key parts, and anything that saves job records.
-components/dashboard/AiKeySetupBanner.tsx
-components/dashboard/AiProviderBanner.tsx
-components/dashboard/DashboardLoadFailureList.tsx
-components/dashboard/DetailLoadErrorPanel.tsx
-components/dashboard/InboundJobAlert.tsx
-components/dashboard/KPISummaryCards.tsx
-components/dashboard/KpiPanel.tsx
-components/dashboard/PortalInvitationSection.tsx
-components/dashboard/SignInAgainButton.tsx
-components/dashboard/SyncedClientsPanel.tsx
-components/dashboard/SyncedJobsPanel.tsx
-components/dashboard/TechLicenceBanner.tsx
-components/dashboard/WorkspaceAccessNotice.tsx
-components/mobile/QuickMoistureEntry.tsx
 
 # --- Documents that are public, go to customers, bind the business, or tell people how to
 # --- release. Loose files in docs/ are here because the release check reads several of them.
@@ -226,21 +211,28 @@ docs/**privacy**
 docs/**pricing**
 docs/**release**
 docs/**.sql
+docs/adr/
+docs/competitive/
 docs/compliance/
 docs/contracts/
+docs/definition-of-done/
 docs/demo/
 docs/distribution/
 docs/evidence/
+docs/frontdesk/
 docs/launch-kit/
 docs/marketing/
+docs/migrations/
 docs/operations/
 docs/ops/
 docs/pilot/
-docs/play-store*
+docs/product/
 docs/project/
+docs/prompts/
+docs/rag/
+docs/reports/
 docs/runbooks/
 docs/security/
 docs/swms/
 docs/templates/
-docs/youtube*
 docs/youtube-scripts/

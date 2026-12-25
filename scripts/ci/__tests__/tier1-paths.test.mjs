@@ -9,17 +9,14 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parse } from "yaml";
 
-// Folder -> the subfolders in it that may go live without Phill. Moving a name here is a
-// decision that a mistake there cannot touch money, sign-in, customer data, the database, a
-// public page or anything sent to a customer.
-//
-// A folder named here is judged by its own entry below. Where the list has "<folder>*", its
-// files all wait for Phill; where it does not, each file is judged by name as well.
+// Folder -> the subfolders in it that may go live without Phill: tests and internal documents,
+// never code that runs on the live site. (Eleven hand-picked "display only" screens were left out
+// at first; review showed they carried addresses, Xero records and sign-in, so none are now.)
+// A folder named here that is not itself all tests or documents has its own entry.
 const LEFT_OUT = {
   "": ["app", "audit", "components", "docs", "e2e", "tests"],
   "app/": ["dashboard"],
-  "app/dashboard/": ["__tests__", "inspections", "learn"],
-  "app/dashboard/inspections/": ["__tests__"],
+  "app/dashboard/": ["__tests__", "inspections"],
   "components/": [
     "__tests__",
     "dashboard",
@@ -29,29 +26,44 @@ const LEFT_OUT = {
     "progress",
     "sketch",
   ],
+  "app/dashboard/inspections/": ["__tests__"],
+  "components/dashboard/": ["__tests__"],
   "components/inspection/": ["__tests__"],
   "components/inspections/": ["__tests__"],
+  "components/mobile/": ["__tests__"],
   "components/progress/": ["__tests__"],
   "components/sketch/": ["__tests__"],
-  "components/dashboard/": [
-    "__tests__",
-    "DashboardInlineNotice.tsx",
-    "DashboardListErrorBanner.tsx",
-    "DataSourceSwitcher.tsx",
-    "InspectionFilters.tsx",
-    "ListPagination.tsx",
-    "SimpleModeExploreBanner.tsx",
-    "Today.tsx",
-  ],
-  "components/mobile/": [
-    "__tests__",
-    "MobileNav.tsx",
-    "MobilePullToRefresh.tsx",
-  ],
-  "app/dashboard/learn/": [
-    "__tests__",
-    "LearnPageClient.tsx",
-    "page.tsx",
+  "docs/": [
+    "architecture",
+    "audit",
+    "audits",
+    "deps",
+    "design",
+    "discovery",
+    "engineering",
+    "findings",
+    "handoff",
+    "harness",
+    "harness-runs",
+    "intent",
+    "internal",
+    "legacy",
+    "mapping-v2",
+    "mission-reports",
+    "native-capacitor-notes",
+    "observability",
+    "one-setup-path",
+    "planning",
+    "production-grade-implementation",
+    "projects",
+    "research",
+    "root-archive",
+    "session-handoffs",
+    "ship-chain",
+    "specs",
+    "superpowers",
+    "testing",
+    "tooling",
   ],
 };
 
@@ -66,17 +78,16 @@ export function undecided(files, lines) {
   const listed = new Set(lines);
   const problems = [];
   for (const [parent, left] of Object.entries(LEFT_OUT)) {
-    const entries = new Set();
-    for (const file of files) {
-      if (!file.startsWith(parent)) continue;
-      const [name, ...deeper] = file.slice(parent.length).split("/");
-      if (deeper.length > 0) entries.add(`${name}/`);
-      else if (!listed.has(`${parent}*`)) entries.add(name);
-    }
-    for (const entry of entries) {
-      const isListed = listed.has(`${parent}${entry}`);
-      if (left.includes(entry.replace(/\/$/, "")) === isListed) {
-        problems.push(`${parent}${entry} is ${isListed ? "both listed and left out" : "neither listed nor left out"}`);
+    if (!listed.has(`${parent}*`)) problems.push(`${parent}* is not listed, so files there are not covered`);
+    const folders = new Set(
+      files
+        .filter((file) => file.startsWith(parent) && file.slice(parent.length).includes("/"))
+        .map((file) => file.slice(parent.length).split("/")[0]),
+    );
+    for (const folder of folders) {
+      const isListed = listed.has(`${parent}${folder}/`);
+      if (left.includes(folder) === isListed) {
+        problems.push(`${parent}${folder}/ is ${isListed ? "both listed and left out" : "neither listed nor left out"}`);
       }
     }
   }
@@ -88,17 +99,9 @@ const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8", maxBuf
   .filter(Boolean);
 const lines = listLines(readFileSync(".github/tier1-paths.txt", "utf8"));
 
-test("every folder and judged file is listed as Tier 1 or named as left out", () => {
+test("every folder is listed as Tier 1 or named as left out", () => {
   assert.ok(files.length > 1000, "git ls-files returned too few files to judge");
   assert.deepEqual(undecided(files, lines), []);
-});
-
-test("a new file is caught where files are judged by name", () => {
-  for (const parent of ["components/dashboard/", "components/mobile/", "app/dashboard/learn/"]) {
-    assert.deepEqual(undecided([...files, `${parent}PayNow.tsx`], lines), [
-      `${parent}PayNow.tsx is neither listed nor left out`,
-    ]);
-  }
 });
 
 test("a new folder at any judged level is caught", () => {
@@ -109,14 +112,25 @@ test("a new folder at any judged level is caught", () => {
   }
 });
 
-test("a removed line is caught", () => {
-  for (const line of ["lib/", "prisma/", "app/api/", "app/portal/", "components/pricing/", "app/dashboard/invoices/"]) {
-    assert.ok(lines.includes(line), line);
-    assert.deepEqual(undecided(files, lines.filter((other) => other !== line)), [
-      `${line} is neither listed nor left out`,
-    ]);
+test("removing any folder line, or any line for a folder's own files, is caught", () => {
+  const judged = lines.filter(
+    (line) => Object.keys(LEFT_OUT).some((parent) => line === `${parent}*`) || (line.endsWith("/") && !line.includes("*")),
+  );
+  assert.ok(judged.length > 150, `only ${judged.length} lines judged`);
+  for (const line of judged) {
+    assert.equal(undecided(files, lines.filter((other) => other !== line)).length, 1, line);
   }
-  assert.notDeepEqual(undecided(files, lines.filter((other) => other !== "app/*")), []);
+});
+
+test("nothing left out is live code", () => {
+  const tests = /(^|\/)(__tests__|tests|e2e|audit|docs)\//;
+  const open = files.filter((file) =>
+    Object.entries(LEFT_OUT).some(([parent, left]) =>
+      left.some((name) => file.startsWith(`${parent}${name}/`) && !(`${parent}${name}/` in LEFT_OUT)),
+    ),
+  );
+  assert.ok(open.length > 500, `only ${open.length} files left out`);
+  assert.deepEqual(open.filter((file) => !tests.test(file)), []);
 });
 
 test("the caller pins one skills-library commit for both the workflow and its scripts", () => {

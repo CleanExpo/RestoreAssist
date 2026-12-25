@@ -5,7 +5,7 @@ name: tier2-auto-merge
 # touches any path in .github/tier1-paths.txt gets one comment, "Tier 1: waits for Phill".
 # Merging to main publishes the site, so every merge made here is also a release.
 #
-# The switch is the repository setting "Allow auto-merge". While it is off, this workflow marks
+# The switch is the repository setting "Allow auto-merge" (or a merge queue). While both are off, it marks
 # nothing ready and merges nothing; it only posts the one Tier 1 comment.
 #
 # TRUST BOUNDARY. status, pull_request_target and merge_group all run THIS file from main, never
