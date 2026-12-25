@@ -12,7 +12,9 @@
 // A check that cannot run here (missing dependency) is reported as SKIPPED and
 // makes the exit code 3, so a caller can tell "passed" from "not checked".
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 const args = process.argv.slice(2);
 const baseIdx = args.indexOf("--base");
@@ -32,24 +34,53 @@ const GUARDS = [
   ["api-error-sinks", "scripts/check-api-error-sinks.mjs"],
 ];
 
-const names = (...gitArgs) =>
-  execFileSync("git", gitArgs, { encoding: "utf8" }).split("\0").filter(Boolean);
+const names = (gitArgs, env) =>
+  execFileSync("git", gitArgs, { encoding: "utf8", env, maxBuffer: 64 * 1024 * 1024 })
+    .split("\0")
+    .filter(Boolean);
 
 const LINTABLE = /\.[cm]?[jt]sx?$/;
 
-// The guards and eslint read the working tree. `split` lists every tracked file
-// whose committed or staged copy is not the one on disk: a clean run would say
-// nothing about what gets pushed, whatever the file type.
+// The one rule: the guards and eslint read the disk and a push sends HEAD, so a
+// run counts only when the disk equals HEAD, whatever the file type. They are
+// compared through a throwaway index built from HEAD, which carries no
+// assume-unchanged or skip-worktree flag and no cached timestamps, so every
+// file is read again. Ignored files are not compared.
+const STRICT = [
+  "core.fileMode=true",
+  "core.symlinks=true",
+  "core.fsmonitor=false",
+  "core.untrackedCache=false",
+  "core.ignoreStat=false",
+  "core.sparseCheckout=false",
+].flatMap((setting) => ["-c", setting]);
+
+function differsFromHead() {
+  const dir = mkdtempSync(path.join(tmpdir(), "preflight-index-"));
+  // The child needs the whole environment plus the throwaway index path; this is not app code and lib/env.ts is TypeScript.
+  // eslint-disable-next-line no-restricted-syntax
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index"), GIT_NO_REPLACE_OBJECTS: "1" };
+  const git = (...a) => names([...STRICT, ...a], env);
+  try {
+    git("read-tree", "HEAD");
+    git("update-index", "-q", "--refresh");
+    return [
+      ...git("diff-files", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"),
+      ...git("ls-files", "-z", "--others", "--exclude-standard"),
+    ];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function changedFiles() {
   try {
     const mb = execFileSync("git", ["merge-base", "HEAD", base], { encoding: "utf8" }).trim();
-    const list = (...a) => names("diff", "--name-only", "-z", "--no-renames", ...a);
-    const untracked = names("ls-files", "-z", "--others", "--exclude-standard");
-    const split = [...list("HEAD"), ...list()];
-    return {
-      changed: [...new Set([...list("--diff-filter=ACM", mb), ...untracked])],
-      split: [...new Set(split)],
-    };
+    return [...new Set([
+      // Everything but deletions, so a change of type (symlink to file) is linted too.
+      ...names(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", mb]),
+      ...names(["ls-files", "-z", "--others", "--exclude-standard"]),
+    ])];
   } catch {
     return null; // shallow clone or unknown base: lint is skipped, not guessed
   }
@@ -72,10 +103,22 @@ for (const [name, script] of GUARDS) {
 }
 
 const files = changedFiles();
-const lintable = (files?.changed || []).filter((f) => LINTABLE.test(f) && existsSync(f));
-if (files?.split.length) {
-  results.push({ name: "working tree matches what would be pushed", state: "FAIL", ms: 0,
-    text: `commit or stash these first:\n${files.split.join("\n")}` });
+const lintable = (files || []).filter((f) => LINTABLE.test(f) && existsSync(f));
+{
+  const t = Date.now();
+  let state = "PASS";
+  let text = "";
+  try {
+    const differing = [...new Set(differsFromHead())];
+    if (differing.length) {
+      state = "FAIL";
+      text = `commit, stash (git stash -u) or remove these first:\n${differing.join("\n")}`;
+    }
+  } catch (error) {
+    state = "FAIL";
+    text = `cannot compare the working tree with HEAD: ${error.message}`;
+  }
+  results.push({ name: "working tree equals HEAD", state, ms: Date.now() - t, text });
 }
 const eslint = "node_modules/.bin/eslint";
 if (files === null || !existsSync(eslint)) {

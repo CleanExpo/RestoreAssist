@@ -19,10 +19,15 @@ Measured 20/12/2026 from the last 1,000 Actions runs (17/12 15:26 UTC to 20/12 0
 ## What preflight runs
 
 no-lucide, no-emoji, encoding, au-english, design-tokens, gst-callers, api-error-sinks, and eslint on the files changed since
-`origin/main`, including untracked ones (with `config/eslint.config.mjs`, which carries RA-7784). The whole run takes
-seconds, not minutes. It also fails when any tracked file differs on disk from its committed or staged copy (commit or
-stash first), because the guards and the lint would not have checked what gets pushed. Untracked files are linted and
-the guards can read them, but they are not pushed.
+`origin/main` (with `config/eslint.config.mjs`, which carries RA-7784).
+
+The guards and the lint read the disk, and a push sends `HEAD`. So preflight also fails unless the disk equals `HEAD`:
+no edited, deleted, renamed, re-typed or re-moded tracked file, no changed submodule, and no untracked file that is not
+ignored. It compares through a throwaway index, so `assume-unchanged` and `skip-worktree` hide nothing. Commit, stash
+(`git stash -u`) or remove, then run it again.
+
+Not covered: ignored files are not compared (the guards can still read them), a symlink is compared as a link and not by
+what it points to, and line-ending or filter settings that Git normalises are not seen as differences.
 
 ## Also in this change
 

@@ -5,7 +5,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -201,6 +204,163 @@ describe("preflight", () => {
       expect(r.out).toContain("usage:");
     },
   );
+});
+
+// One rule: exit 0 only when the disk equals HEAD (apart from ignored files),
+// whatever the kind of difference and whatever the file type.
+describe("preflight: the disk must equal HEAD", () => {
+  const ROW = "FAIL    working tree equals HEAD";
+
+  /** A repo whose work branch has committed docs/note.md and run.sh. */
+  function committed() {
+    const dir = repo();
+    write(dir, "docs/note.md", "one\n");
+    write(dir, "run.sh", "echo\n");
+    commit(dir);
+    return dir;
+  }
+
+  function refused(dir: string) {
+    const r = preflight(dir);
+    expect(r.out).toContain(ROW);
+    expect(r.status).toBe(1);
+  }
+
+  const kinds: [string, (dir: string) => void][] = [
+    ["an unstaged edit", (d) => write(d, "docs/note.md", "two\n")],
+    [
+      "a staged edit",
+      (d) => {
+        write(d, "docs/note.md", "two\n");
+        git(d, "add", "docs/note.md");
+      },
+    ],
+    ["a deleted file", (d) => rmSync(path.join(d, "docs/note.md"))],
+    ["a staged deletion", (d) => git(d, "rm", "-q", "docs/note.md")],
+    [
+      "a renamed file",
+      (d) =>
+        renameSync(
+          path.join(d, "docs/note.md"),
+          path.join(d, "docs/moved.md"),
+        ),
+    ],
+    ["a mode change", (d) => chmodSync(path.join(d, "run.sh"), 0o755)],
+    [
+      "a mode change with core.filemode off",
+      (d) => {
+        git(d, "config", "core.filemode", "false");
+        chmodSync(path.join(d, "run.sh"), 0o755);
+      },
+    ],
+    [
+      "a file replaced by a symlink",
+      (d) => {
+        rmSync(path.join(d, "docs/note.md"));
+        symlinkSync("../run.sh", path.join(d, "docs/note.md"));
+      },
+    ],
+    ["an untracked file", (d) => write(d, "docs/new.md", "new\n")],
+    [
+      "an edit hidden by assume-unchanged",
+      (d) => {
+        git(d, "update-index", "--assume-unchanged", "docs/note.md");
+        write(d, "docs/note.md", "two\n");
+      },
+    ],
+    [
+      "an edit hidden by skip-worktree",
+      (d) => {
+        git(d, "update-index", "--skip-worktree", "docs/note.md");
+        write(d, "docs/note.md", "two\n");
+      },
+    ],
+    [
+      "a file removed behind skip-worktree",
+      (d) => {
+        git(d, "update-index", "--skip-worktree", "docs/note.md");
+        rmSync(path.join(d, "docs/note.md"));
+      },
+    ],
+    [
+      "a same-size edit with the old timestamp",
+      (d) => {
+        const file = path.join(d, "docs/note.md");
+        const old = new Date("2001-01-01T00:00:00Z");
+        utimesSync(file, old, old);
+        git(d, "update-index", "--refresh");
+        git(d, "config", "core.trustctime", "false");
+        writeFileSync(file, "two\n");
+        utimesSync(file, old, old);
+      },
+    ],
+  ];
+
+  it.each(kinds)("refuses %s", (_name, change) => {
+    const dir = committed();
+    change(dir);
+    refused(dir);
+  });
+
+  it.each([false, true])(
+    "refuses a changed submodule (diff.ignoreSubmodules set: %s)",
+    (ignoring) => {
+      const sub = repo();
+      const dir = committed();
+      git(
+        dir,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        sub,
+        "vendor",
+      );
+      commit(dir);
+      if (ignoring) git(dir, "config", "diff.ignoreSubmodules", "all");
+      expect(preflight(dir).status).toBe(0);
+      write(dir, "vendor/.gitignore", "edited\n");
+      refused(dir);
+    },
+  );
+
+  it("passes a staged copy that differs while the disk equals HEAD", () => {
+    const dir = committed();
+    write(dir, "docs/note.md", "two\n");
+    git(dir, "add", "docs/note.md");
+    write(dir, "docs/note.md", "one\n");
+    expect(preflight(dir).status).toBe(0);
+  });
+
+  // Named limit: ignored files are not source and are not compared.
+  it("passes with an ignored file on disk", () => {
+    const dir = committed();
+    write(dir, "node_modules/extra.js", "x\n");
+    expect(preflight(dir).status).toBe(0);
+  });
+
+  it("lints a committed symlink that became a file", () => {
+    const dir = repo();
+    symlinkSync(".gitignore", path.join(dir, "a.ts"));
+    commit(dir);
+    git(dir, "checkout", "-q", "main");
+    git(dir, "merge", "-q", "--ff-only", "work");
+    git(dir, "checkout", "-q", "work");
+    rmSync(path.join(dir, "a.ts"));
+    write(dir, "a.ts", BAD);
+    commit(dir);
+    const r = preflight(dir);
+    expect(r.out).toContain("FAIL    eslint");
+  });
+
+  it("leaves the real index alone", () => {
+    const dir = committed();
+    git(dir, "update-index", "--assume-unchanged", "docs/note.md");
+    const before = readFileSync(path.join(dir, ".git/index"));
+    preflight(dir);
+    expect(readFileSync(path.join(dir, ".git/index")).equals(before)).toBe(true);
+  });
 });
 
 describe("workflow concurrency", () => {
