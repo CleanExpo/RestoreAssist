@@ -40,7 +40,7 @@ import {
 
 /** Words that were spoken but are not on the job (RA-7968). */
 interface UnsentWords {
-  /** Reused on every retry, so one note cannot be saved twice. */
+  /** Reused on every retry in one session, so a note cannot be saved twice. */
   key: string;
   sessionId: string;
   transcript: string;
@@ -110,6 +110,8 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  /** The session new words go to; replaced when the server drops an old one. */
+  const liveSessionIdRef = useRef<string | null>(null);
   const recognitionRef = useRef<any>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -126,21 +128,24 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
   }, []);
 
   // ── Start session ──
+  const openSession = useCallback(async () => {
+    const res = await fetch(`/api/inspections/${inspectionId}/voice/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    });
+    if (!res.ok) throw new Error("Failed to start session");
+    const data = await res.json();
+    liveSessionIdRef.current = data.session.sessionId;
+    setSession(data.session);
+    return data;
+  }, [inspectionId, mode]);
+
   const startSession = useCallback(async () => {
     setStarting(true);
     setError(null);
     try {
-      const res = await fetch(
-        `/api/inspections/${inspectionId}/voice/session`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode }),
-        },
-      );
-      if (!res.ok) throw new Error("Failed to start session");
-      const data = await res.json();
-      setSession(data.session);
+      const data = await openSession();
       setGreeting(data.greeting);
       setPendingItems(data.pendingItems);
       speak(data.greeting);
@@ -149,7 +154,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
     } finally {
       setStarting(false);
     }
-  }, [inspectionId, mode, speak]);
+  }, [openSession, speak]);
 
   // ── Submit observation ──
   const submitObservation = useCallback(
@@ -159,25 +164,39 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
       key: string = crypto.randomUUID(),
     ) => {
       setLoading(true);
+      let sendTo = sessionId;
+      let sendKey = key;
       const keepWords = (reason: string) => {
         setUnsent((prev) => [
-          { key, sessionId, transcript, reason },
+          { key: sendKey, sessionId: sendTo, transcript, reason },
           ...prev.filter((words) => words.key !== key),
         ]);
         speak(reason);
       };
-      try {
-        const res = await fetch(
-          `/api/inspections/${inspectionId}/voice/observation`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Idempotency-Key": key,
-            },
-            body: JSON.stringify({ sessionId, transcript }),
+      const send = () =>
+        fetch(`/api/inspections/${inspectionId}/voice/observation`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": sendKey,
           },
-        );
+          body: JSON.stringify({ sessionId: sendTo, transcript }),
+        });
+      try {
+        let res = await send();
+        if (res.status === 404) {
+          // The server no longer has this voice session (it expires), so no
+          // Retry in it could ever work. Nothing was stored. Move the words to
+          // the current session, or a new one, once. A new key is needed: the
+          // server remembers the 404 against the old one.
+          const live = liveSessionIdRef.current;
+          sendTo =
+            live && live !== sessionId
+              ? live
+              : (await openSession()).session.sessionId;
+          sendKey = crypto.randomUUID();
+          res = await send();
+        }
         if (!res.ok) {
           const refusal = await res.json().catch(() => null);
           keepWords(
@@ -202,7 +221,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
         setLoading(false);
       }
     },
-    [inspectionId, speak],
+    [inspectionId, openSession, speak],
   );
 
   // ── Web Speech API setup ──

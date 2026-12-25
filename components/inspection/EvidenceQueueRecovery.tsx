@@ -8,20 +8,21 @@ import {
 } from "@/lib/evidence-upload-queue";
 import {
   getFailedEntries,
+  isParkedByFinishedJob,
+  mayAlreadyBeOnJob,
   retryFailedEntry,
   type SyncQueueEntry,
 } from "@/lib/nir-sync-queue";
 import {
   FINISHED_JOB_KEPT_ON_DEVICE,
   FINISHED_JOB_MAY_BE_ON_JOB,
-  FINISHED_JOB_STATUS,
+  READING_MAY_BE_ON_JOB,
 } from "@/lib/inspections/finished-job";
 import { saveFileCopy } from "@/lib/save-file-copy";
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
 import { OFFLINE_CONTEXT_EVENT, ownsOfflineEntry } from "@/lib/offline/account-boundary";
 
 const VERIFY_ACCOUNT = "Verify your account to view saved device photos. Existing uploads remain on this device.";
-const READING_KEY_LIFE_MS = 23 * 60 * 60 * 1000;
 
 function rejectedStatus(status?: number): boolean {
   return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429;
@@ -52,10 +53,11 @@ function readbackMessage(status?: number): string {
 
 function entryStatusMessage(entry: EvidenceQueueEntry): string {
   if (entry.finishedJobRefusal) {
-    return entry.postAttemptedAt || entry.liveSendUncertain
+    return entry.postAttemptedAt
       ? `${FINISHED_JOB_KEPT_ON_DEVICE} ${FINISHED_JOB_MAY_BE_ON_JOB}`
       : FINISHED_JOB_KEPT_ON_DEVICE;
   }
+  if (entry.mayBeOnJob) return FINISHED_JOB_MAY_BE_ON_JOB;
   if (entry.readbackPending && rejectedStatus(entry.lastStatus)) {
     return `${readbackMessage(entry.readbackStatus)} A later upload retry was rejected. Save a backup and check the job photo list and photo details before retrying.`;
   }
@@ -73,12 +75,13 @@ function readingName(entry: SyncQueueEntry): string {
 }
 
 function readingStatusMessage(entry: SyncQueueEntry): string {
-  if (entry.rejectedStatus === FINISHED_JOB_STATUS) return FINISHED_JOB_KEPT_ON_DEVICE;
-  // Environmental readings have no read-back, so past the server's key lifetime
-  // only the technician can tell whether the first send was saved.
-  if (entry.type === "environmental-data" && Date.now() - Date.parse(entry.queuedAt) > READING_KEY_LIFE_MS) {
-    return "Needs attention. Check the job's readings before retrying.";
+  const mayBeOnJob = mayAlreadyBeOnJob(entry);
+  if (isParkedByFinishedJob(entry)) {
+    return mayBeOnJob
+      ? `${FINISHED_JOB_KEPT_ON_DEVICE} ${READING_MAY_BE_ON_JOB}`
+      : FINISHED_JOB_KEPT_ON_DEVICE;
   }
+  if (mayBeOnJob) return READING_MAY_BE_ON_JOB;
   return "Needs attention. This reading is still saved on this device.";
 }
 

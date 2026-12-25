@@ -18,6 +18,9 @@ let declaredUserId: string | null = null;
 // here (RA-7877). Cleared only by a verified owner or by endOfflineSession().
 let identityUncertain = false;
 let context: OfflineOwner | null = null;
+// Counts the times this tab stopped knowing that the same person is signed in
+// (sign-out, another account, another tab's change). See beginCapture().
+let identityEpoch = 0;
 let generation = 0;
 let pending: Promise<OfflineOwner | null> | null = null;
 let controller = new AbortController();
@@ -47,6 +50,7 @@ export function clearOfflineContext(broadcast = true) {
  * refresh that fails offline must not strand a technician with no signal.
  */
 export function endOfflineSession() {
+  identityEpoch++;
   declaredUserId = null;
   identityUncertain = false;
   clearOfflineContext();
@@ -54,6 +58,7 @@ export function endOfflineSession() {
 }
 
 export function setOfflineSession(userId: string | null) {
+  if (declaredUserId !== null && declaredUserId !== userId) identityEpoch++;
   declaredUserId = userId;
   if (sessionUserId === userId) return;
   clearOfflineContext(sessionUserId !== null);
@@ -64,6 +69,7 @@ export function listenForOfflineInvalidation(): () => void {
   const onStorage = (event: StorageEvent) => {
     if (event.key !== INVALIDATE_KEY) return;
     identityUncertain = true;
+    identityEpoch++;
     clearOfflineContext(false);
   };
   window.addEventListener("storage", onStorage);
@@ -100,6 +106,46 @@ export function requireOfflineOwner(): OfflineOwner {
   const owner = getOfflineOwner();
   if (!owner) throw new Error("Reconnect and verify your account before saving offline work. Existing work is preserved.");
   return { ...owner };
+}
+
+/** Whose work a capture is, fixed when it starts. */
+export interface CaptureOwner {
+  owner: OfflineOwner | null;
+  epoch: number;
+}
+
+/**
+ * RA-7968 - call when a capture STARTS (file picked, Save pressed), before any
+ * await, and pass the result to the queue. On a shared device the next person
+ * can sign in while a slow upload is still out; the queue must then file the
+ * work under the person who captured it, not whoever is signed in by then.
+ */
+export function beginCapture(): CaptureOwner {
+  const owner = getOfflineOwner();
+  return { owner: owner ? { ...owner } : null, epoch: identityEpoch };
+}
+
+/**
+ * The account to store a capture under. While the sign-in is unchanged the
+ * account must still be verified, as for any other offline save. Once it has
+ * changed, only a capture that began under a verified account can be stored,
+ * and only for that account.
+ */
+export function ownerForCapture(capture: CaptureOwner): OfflineOwner {
+  if (capture.epoch === identityEpoch) {
+    const current = requireOfflineOwner();
+    return capture.owner ? { ...capture.owner } : current;
+  }
+  if (capture.owner) return { ...capture.owner };
+  throw new Error("The account on this device changed before this was saved. It is still on this screen.");
+}
+
+/** May this capture still be SENT from this page as the signed-in account? */
+export function isSameSignIn(capture: CaptureOwner): boolean {
+  return (
+    capture.epoch === identityEpoch ||
+    (capture.owner !== null && sameOfflineOwner(capture.owner, getOfflineOwner()))
+  );
 }
 
 export function ownsOfflineEntry(entry: { owner?: OfflineOwner | null }): boolean {

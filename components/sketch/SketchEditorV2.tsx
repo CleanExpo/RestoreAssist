@@ -44,7 +44,6 @@ import {
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
   FINISHED_JOB_KEPT_ON_SCREEN,
-  FINISHED_JOB_STATUS,
   isFinishedJobResponse,
 } from "@/lib/inspections/finished-job";
 import {
@@ -52,6 +51,7 @@ import {
   discardSupersededSketchSaves,
   getPendingEntries,
   getFailedEntries,
+  isParkedByFinishedJob,
   retryFailedEntry,
   removeFailedEntry,
   type SyncQueueEntry,
@@ -66,6 +66,14 @@ import {
   isFloorRevisionConflict,
   readFloorRevision,
 } from "@/lib/sketch/floor-revision";
+import {
+  OFFLINE_CONTEXT_EVENT,
+  beginCapture,
+  isSameSignIn,
+  ownsOfflineEntry,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
+import { saveFileCopy } from "@/lib/save-file-copy";
 import toast from "react-hot-toast";
 import { importSketchUserMessage } from "@/lib/sketch/import-sketch-user-message";
 import {
@@ -353,6 +361,10 @@ export function nextSaveIndicator(input: {
 
 
 /** RA-8056 — one id per load of the plan in a mounted editor. */
+/** A queued floor plan that still sends by itself (not one held as failed). */
+const isWaitingSketch = (entry: SyncQueueEntry) =>
+  entry.type === "sketch-save" && entry.status === "pending";
+
 function newEditorSessionId(): string {
   return typeof crypto !== "undefined" &&
     typeof crypto.randomUUID === "function"
@@ -659,7 +671,11 @@ export function SketchEditorV2({
   const [revisionConflictKept, setRevisionConflictKept] = useState(true);
   // RA-7968: floors (by clientKey) refused because the job is finished. Their
   // edits update one copy on this device instead of being sent.
-  const finishedJobFloorsRef = useRef(new Set<string>());
+  // The value is the `clientUpdatedAt` of the copy kept last.
+  const finishedJobFloorsRef = useRef(new Map<string, number>());
+  // RA-7968: who made the latest edit, fixed when it was made. A save that ends
+  // after someone else signs in is filed under this person, never the next one.
+  const editedByRef = useRef<CaptureOwner | null>(null);
   const [finishedJobNotice, setFinishedJobNotice] = useState<{
     message: string;
     kept: boolean;
@@ -695,7 +711,7 @@ export function SketchEditorV2({
     setRevisionConflictLabels([]);
     setRevisionConflictKeys([]);
     setRevisionConflictKept(true);
-    finishedJobFloorsRef.current = new Set();
+    finishedJobFloorsRef.current = new Map();
     setFinishedJobNotice(null);
     // RA-8197: an edit made just before this load scheduled a save that has
     // not fired. Run it now, under the session it was made in, so it can
@@ -1327,7 +1343,11 @@ export function SketchEditorV2({
   );
 
   const performSaveNow = useCallback(
-    async (renderImage = false, sessionId?: string) => {
+    async (
+      renderImage: boolean,
+      sessionId: string | undefined,
+      capturedBy: CaptureOwner,
+    ) => {
       setSaving(true);
       let queuedThisTick = 0;
       let succeededOnline = 0;
@@ -1459,12 +1479,17 @@ export function SketchEditorV2({
         };
 
         const keepUntilReopened = async () => {
-          if (!inspectionId) return;
+          finishedJobFloorsRef.current.set(fd.clientKey, clientUpdatedAt);
+          // A homeowner has no device queue: the drawing stays on the screen.
+          if (captureMode || !inspectionId) {
+            captureFailedThisTick = true;
+            return;
+          }
           try {
             await enqueueSketchSave(
               inspectionId,
               { ...body, clientUpdatedAt, baseRevision, editorSessionId },
-              { jobFinished: true },
+              { jobFinished: true, capturedBy },
             );
           } catch {
             finishedJobKept = false;
@@ -1474,11 +1499,27 @@ export function SketchEditorV2({
           await keepUntilReopened();
           return;
         }
+        const queueForLater = (refusedAsConflict?: true) =>
+          enqueueSketchSave(
+            inspectionId!,
+            {
+              ...body,
+              clientUpdatedAt,
+              baseRevision,
+              editorSessionId,
+              ...(refusedAsConflict ? { refusedAsConflict } : {}),
+            },
+            { capturedBy },
+          );
 
         const saveUrl = captureToken
           ? `/api/capture/${captureToken}/sketch`
           : `/api/inspections/${inspectionId}/sketches`;
         try {
+          // Someone else signed in since this edit: it is not theirs to send.
+          if (!captureMode && !isSameSignIn(capturedBy)) {
+            throw new Error("account changed");
+          }
           const postFloor = (revisionToSend: string | undefined) =>
             fetch(saveUrl, {
               method: "POST",
@@ -1690,11 +1731,6 @@ export function SketchEditorV2({
             finishedJobMessage =
               apiErrorMessage(await res.json().catch(() => null)) ??
               FINISHED_JOB_KEPT_ON_SCREEN;
-            if (captureMode || !inspectionId) {
-              captureFailedThisTick = true;
-              return;
-            }
-            finishedJobFloorsRef.current.add(fd.clientKey);
             await keepUntilReopened();
             return;
           }
@@ -1722,13 +1758,7 @@ export function SketchEditorV2({
                   : [...prev, fd.floor.floorLabel],
               );
               try {
-                await enqueueSketchSave(inspectionId, {
-                  ...body,
-                  clientUpdatedAt,
-                  baseRevision,
-                  editorSessionId,
-                  refusedAsConflict: true,
-                });
+                await queueForLater(true);
                 queuedThisTick++;
               } catch {
                 // IDB unavailable: the edit stays on the open canvas only,
@@ -1749,12 +1779,7 @@ export function SketchEditorV2({
           }
           // Network failure or non-2xx — queue locally, drain later.
           try {
-            await enqueueSketchSave(inspectionId, {
-              ...body,
-              clientUpdatedAt,
-              baseRevision,
-              editorSessionId,
-            });
+            await queueForLater();
             queuedThisTick++;
           } catch {
             // Both online save AND IDB enqueue failed — nothing more
@@ -1785,9 +1810,7 @@ export function SketchEditorV2({
       // drain, by other tabs, or by deeper retries we don't see here).
       try {
         const entries = await getPendingEntries(inspectionId);
-        const pendingSketches = entries.filter(
-          (e) => e.type === "sketch-save",
-        ).length;
+        const pendingSketches = entries.filter(isWaitingSketch).length;
         setOfflinePending(pendingSketches);
       } catch {
         // IDB unavailable — fall back to the locally incremented count
@@ -1831,9 +1854,13 @@ export function SketchEditorV2({
   // second would be refused as a conflict with this editor's own save.
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const performSave = useCallback(
-    (renderImage = false, sessionId: string = editorSessionIdRef.current) => {
+    (
+      renderImage = false,
+      sessionId: string = editorSessionIdRef.current,
+      capturedBy: CaptureOwner = editedByRef.current ?? beginCapture(),
+    ) => {
       const run = saveChainRef.current.then(() =>
-        performSaveNow(renderImage, sessionId),
+        performSaveNow(renderImage, sessionId, capturedBy),
       );
       saveChainRef.current = run.catch(() => undefined);
       return run;
@@ -1877,10 +1904,16 @@ export function SketchEditorV2({
       if (current === (detail.baseRevision ?? null)) {
         revisions.set(floor.clientKey, detail.revision);
       }
-      // RA-7968: the kept copy was accepted, so the job is open again. Send
-      // the floor as it is now, in case it changed after that copy.
-      if (finishedJobFloorsRef.current.delete(floor.clientKey)) {
-        void performSaveRef.current?.();
+      // RA-7968: a kept copy was accepted, so the job is open again. Send the
+      // floor once more only if a newer copy was kept after that one.
+      const keptAt = finishedJobFloorsRef.current.get(floor.clientKey);
+      if (keptAt !== undefined) {
+        finishedJobFloorsRef.current.delete(floor.clientKey);
+        if (detail.clientUpdatedAt === null || keptAt > detail.clientUpdatedAt) {
+          void performSaveRef.current?.();
+        } else if (finishedJobFloorsRef.current.size === 0) {
+          setFinishedJobNotice(null);
+        }
       }
     };
     const onReplayed = (event: Event) =>
@@ -1913,6 +1946,8 @@ export function SketchEditorV2({
     if (readonly) return;
     if (!inspectionId && !captureToken) return;
     freshnessRef.current.markEdited();
+    const capturedBy = beginCapture();
+    editedByRef.current = capturedBy;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     // RA-8197: bind the save to the session the edit was made in.
     const sessionId = editorSessionIdRef.current;
@@ -1920,7 +1955,7 @@ export function SketchEditorV2({
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = null;
       pendingSaveSessionRef.current = null;
-      void performSave(false, sessionId);
+      void performSave(false, sessionId, capturedBy);
     }, 1500);
   }, [readonly, inspectionId, captureToken, performSave]);
 
@@ -1964,15 +1999,19 @@ export function SketchEditorV2({
   useEffect(() => {
     if (!inspectionId) return;
     let cancelled = false;
+    // Only the newest read may set the list: an older one can belong to the
+    // account that has just been signed out.
+    let latestRead = 0;
     const refresh = async () => {
+      const read = ++latestRead;
       try {
         const [pending, failed] = await Promise.all([
           getPendingEntries(inspectionId),
           getFailedEntries(inspectionId),
         ]);
-        if (cancelled) return;
+        if (cancelled || read !== latestRead) return;
         setOfflinePending(
-          pending.filter((e) => e.type === "sketch-save").length,
+          pending.filter(isWaitingSketch).length,
         );
         setFailedEntries(failed.filter((e) => e.type === "sketch-save"));
       } catch {
@@ -1982,11 +2021,18 @@ export function SketchEditorV2({
 
     void refresh();
     const onOnline = () => void refresh();
+    // The next account must not see, or export, the last one's floor plans.
+    const onAccountChange = () => {
+      setFailedEntries([]);
+      void refresh();
+    };
     window.addEventListener("online", onOnline);
+    window.addEventListener(OFFLINE_CONTEXT_EVENT, onAccountChange);
     const interval = window.setInterval(refresh, 5000);
 
     return () => {
       cancelled = true;
+      window.removeEventListener(OFFLINE_CONTEXT_EVENT, onAccountChange);
       window.removeEventListener("online", onOnline);
       clearInterval(interval);
     };
@@ -1998,7 +2044,7 @@ export function SketchEditorV2({
       const ok = await retryFailedEntry(id);
       if (ok) {
         setFailedEntries((prev) => prev.filter((e) => e.id !== id));
-        toast.success("Retrying — will sync if reachable");
+        toast("Retrying — will sync if reachable");
       } else {
         toast("Entry already removed");
       }
@@ -2010,19 +2056,19 @@ export function SketchEditorV2({
   }, []);
 
   const handleExportFailed = useCallback((entry: SyncQueueEntry) => {
+    if (!ownsOfflineEntry(entry)) {
+      setFailedEntries([]);
+      toast.error("Verify your account to export this save. It is still on this device.");
+      return;
+    }
     try {
-      const blob = new Blob([JSON.stringify(entry, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
       const payload = entry.payload as Partial<SketchSavePayload> | null;
       const floorLabel =
         payload?.floorLabel ?? `floor-${payload?.floorNumber ?? "?"}`;
-      a.href = url;
-      a.download = `sketch-recovery-${entry.inspectionId}-${floorLabel}-${entry.id}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      saveFileCopy(
+        new Blob([JSON.stringify(entry, null, 2)], { type: "application/json" }),
+        `sketch-recovery-${entry.inspectionId}-${floorLabel}-${entry.id}.json`,
+      );
       toast.success("Exported — keep this file as your backup");
     } catch (err) {
       toast.error(
@@ -3837,7 +3883,7 @@ export function SketchEditorV2({
                               last try: {lastAttempt}
                             </span>
                           </div>
-                          {entry.rejectedStatus === FINISHED_JOB_STATUS && (
+                          {isParkedByFinishedJob(entry) && (
                             <p className="mb-1 text-[11px] text-amber-300">
                               This job is finished. Retry once it is reopened.
                             </p>

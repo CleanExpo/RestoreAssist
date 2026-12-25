@@ -50,6 +50,7 @@ const addReading = (
   id: string,
   job: string,
   type: "moisture-reading" | "environmental-data" = "moisture-reading",
+  extra: { firstSentAt?: string } = {},
 ) =>
   app.readings.queueWrite({
     id,
@@ -58,6 +59,7 @@ const addReading = (
     method: "POST",
     payload: reading,
     inspectionId: job,
+    ...extra,
   });
 const pending = async (app: App, job: string) =>
   (await app.readings.getPendingEntries(job)).filter(
@@ -303,5 +305,147 @@ describe("RA-7968 reading queue on a finished job", () => {
     await app.readings.drainQueue();
     expect(app.posts("/open/")).toHaveLength(1);
     expect(await pending(app, "open")).toHaveLength(0);
+  });
+
+  it("[reading-queue] a failed live send counts as an earlier send, so a day later the job is checked first", async () => {
+    const app = await boot((url) =>
+      url.includes("export-data")
+        ? json({ moistureReadings: [listed(START + 1000)] })
+        : json({ moistureReading: { id: "r2" } }, 201),
+    );
+    await addReading(app, "mutation-live", "open", "moisture-reading", {
+      firstSentAt: new Date(START).toISOString(),
+    });
+    vi.setSystemTime(START + 25 * HOUR);
+    await app.readings.drainQueue();
+    expect(app.posts("/open/")).toHaveLength(0);
+    expect(await pending(app, "open")).toHaveLength(0);
+  });
+
+  it("[reading-queue] a refusal does not wipe an earlier send whose answer was lost", async () => {
+    let reply: () => Response = () => json({ error: "lost answer" }, 503);
+    const app = await boot((url) =>
+      url.includes("export-data")
+        ? json({ moistureReadings: [listed(START + 1000)] })
+        : reply(),
+    );
+    await addReading(app, "mutation-done", "done");
+    await app.readings.drainQueue();
+    reply = finishedJob;
+    await app.readings.drainQueue();
+    expect(await app.readings.getFailedEntries("done")).toHaveLength(1);
+    vi.setSystemTime(START + 25 * HOUR);
+    reply = () => json({ moistureReading: { id: "r2" } }, 201);
+    await app.readings.retryFailedEntry("mutation-done");
+    await vi.waitFor(async () =>
+      expect(await pending(app, "done")).toHaveLength(0),
+    );
+    expect(app.posts("/done/")).toHaveLength(2);
+  });
+
+  it("[reading-queue] an identical reading saved minutes before the first send is never taken for this one", async () => {
+    let reply: () => Response = () => json({ error: "lost answer" }, 503);
+    const app = await boot((url) =>
+      url.includes("export-data")
+        ? json({ moistureReadings: [listed(START - 5 * 60 * 1000)] })
+        : reply(),
+    );
+    await addReading(app, "mutation-open", "open");
+    await app.readings.drainQueue();
+    vi.setSystemTime(START + 25 * HOUR);
+    reply = () => json({ moistureReading: { id: "r2" } }, 201);
+    await app.readings.drainQueue();
+    // Kept, not deleted and not sent blindly: only the user can tell.
+    expect(app.posts("/open/")).toHaveLength(1);
+    expect(await app.readings.getFailedEntries("open")).toMatchObject([
+      { id: "mutation-open", mayBeOnJob: true },
+    ]);
+    await app.readings.retryFailedEntry("mutation-open");
+    await vi.waitFor(async () =>
+      expect(await app.readings.getPendingEntries("open")).toHaveLength(0),
+    );
+    expect(app.posts("/open/")).toHaveLength(2);
+  });
+
+  it("[reading-queue] a busy job's newest 30 readings cannot prove an older one is missing", async () => {
+    let reply: () => Response = () => json({ error: "lost answer" }, 503);
+    const newer = Array.from({ length: 30 }, (_, n) => ({
+      ...listed(START + (n + 1) * HOUR),
+      location: `Room ${n}`,
+    }));
+    const app = await boot((url) =>
+      url.includes("export-data") ? json({ moistureReadings: newer }) : reply(),
+    );
+    await addReading(app, "mutation-open", "open");
+    await app.readings.drainQueue();
+    vi.setSystemTime(START + 40 * HOUR);
+    reply = () => json({ moistureReading: { id: "r2" } }, 201);
+    await app.readings.drainQueue();
+    expect(app.posts("/open/")).toHaveLength(1);
+    expect(await app.readings.getFailedEntries("open")).toMatchObject([
+      { mayBeOnJob: true },
+    ]);
+  });
+
+  it("[reading-queue] a failed look-up a day later is not read as an empty job", async () => {
+    let listing: () => Response = () => json({ error: "down" }, 503);
+    let reply: () => Response = () => json({ error: "lost answer" }, 503);
+    const app = await boot((url) =>
+      url.includes("export-data") ? listing() : reply(),
+    );
+    await addReading(app, "mutation-open", "open");
+    await app.readings.drainQueue();
+    vi.setSystemTime(START + 25 * HOUR);
+    reply = () => json({ moistureReading: { id: "r2" } }, 201);
+    await app.readings.drainQueue();
+    expect(app.posts("/open/")).toHaveLength(1);
+    listing = () => json({ moistureReadings: [] });
+    await app.readings.drainQueue();
+    expect(app.posts("/open/")).toHaveLength(2);
+    expect(await app.readings.getPendingEntries("open")).toHaveLength(0);
+  });
+
+  it("[reading-queue] a room-conditions reading whose answer was lost a day ago waits for the user", async () => {
+    let reply: () => Response = () => json({ error: "lost answer" }, 503);
+    const app = await boot(() => reply());
+    await addReading(app, "mutation-env", "open", "environmental-data");
+    await app.readings.drainQueue();
+    vi.setSystemTime(START + 25 * HOUR);
+    reply = () => json({ environmentalData: { id: "e2" } }, 201);
+    await app.readings.drainQueue();
+    expect(app.posts("/open/")).toHaveLength(1);
+    expect(await app.readings.getFailedEntries("open")).toMatchObject([
+      { id: "mutation-env", mayBeOnJob: true },
+    ]);
+    await app.readings.retryFailedEntry("mutation-env");
+    await vi.waitFor(async () =>
+      expect(await app.readings.getPendingEntries("open")).toHaveLength(0),
+    );
+    expect(app.posts("/open/")).toHaveLength(2);
+  });
+
+  it("[reading-queue] control: a day-old room-conditions reading that was never sent just sends", async () => {
+    const app = await boot(() => json({ environmentalData: { id: "e1" } }, 201));
+    await addReading(app, "mutation-env", "open", "environmental-data");
+    vi.setSystemTime(START + 25 * HOUR);
+    await app.readings.drainQueue();
+    expect(app.posts("/open/")).toHaveLength(1);
+    expect(await app.readings.getPendingEntries("open")).toHaveLength(0);
+  });
+
+  it("[reading-queue] a sketch refused with another 423 is not treated as a finished job", async () => {
+    const app = await boot(() => otherLocked());
+    const save = (clientUpdatedAt: number) =>
+      app.readings.enqueueSketchSave("open", {
+        floorNumber: 0,
+        floorLabel: "Ground Floor",
+        editorSessionId: "editor-1",
+        clientUpdatedAt,
+      });
+    await save(START);
+    await app.readings.drainQueue();
+    expect(await app.readings.getFailedEntries("open")).toHaveLength(1);
+    await app.readings.discardSupersededSketchSaves("open", 0, "editor-1");
+    expect(await app.readings.getFailedEntries("open")).toHaveLength(1);
   });
 });

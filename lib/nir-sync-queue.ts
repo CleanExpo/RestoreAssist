@@ -16,7 +16,7 @@
  * Node.js server-side rendering. All public functions guard against SSR.
  */
 
-import { getOfflineOwner, requireOfflineOwner, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type OfflineOwner } from "@/lib/offline/account-boundary";
+import { getOfflineOwner, requireOfflineOwner, ownerForCapture, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type CaptureOwner, type OfflineOwner } from "@/lib/offline/account-boundary";
 
 import { sameOfflineOwner } from "@/lib/offline/ownership";
 import { notifySyncQueueChanged } from "@/lib/offline/sync-status-event";
@@ -141,6 +141,8 @@ export interface SketchSaveReplayedDetail {
   editorSessionId: string | null;
   baseRevision: string | null;
   revision: string | null;
+  /** RA-7968 - which copy of the floor was saved (the payload's own time). */
+  clientUpdatedAt: number | null;
 }
 
 export interface SyncQueueEntry {
@@ -157,11 +159,22 @@ export interface SyncQueueEntry {
   /** ISO timestamp of last sync attempt */
   lastAttemptAt?: string;
   /**
-   * RA-7968 - when this moisture reading was first sent to the server, by the
-   * screen or by a drain. The server's Idempotency-Key lives from then, not from
-   * `queuedAt`. Absent on older entries, which fall back to `queuedAt`.
+   * RA-7968 - the earliest send of this reading whose outcome is unknown, by the
+   * screen or by a drain. Present means it may already be on the server, whose
+   * Idempotency-Key lives from then. A definite refusal of that same send clears
+   * it. Older entries have none and fall back to `queuedAt` once tried.
    */
   firstSentAt?: string;
+  /**
+   * RA-7968 - the server could not say whether this reading arrived and its key
+   * has expired. It waits in the failed list; only an explicit Retry sends it.
+   */
+  mayBeOnJob?: boolean;
+  /**
+   * RA-7968 - refused because the job is finished, by status AND code. Another
+   * 423 (customer preview) sets `rejectedStatus` only.
+   */
+  finishedJobRefusal?: boolean;
   retryCount: number;
   status: "pending" | "processing" | "failed";
   /** RA-7862 B15 — POST succeeded; verify on server before another POST. */
@@ -172,7 +185,7 @@ export interface SyncQueueEntry {
    * RA-8242 - the HTTP status of a permanent rejection. Set only when the
    * server refused the save for good; the entry is then `failed` and the
    * payload is kept untouched for the technician to fix, export or discard.
-   * RA-7968 - 423 here always means the job is finished.
+   * Do not read "finished job" from it; use `finishedJobRefusal`.
    */
   rejectedStatus?: number;
 }
@@ -264,13 +277,18 @@ function generateId(): string {
  * when the app detects it is offline before making the request.
  */
 export async function queueWrite(
-  entry: Omit<SyncQueueEntry, "id" | "queuedAt" | "retryCount" | "status"> & {
+  {
+    capturedBy,
+    ...entry
+  }: Omit<SyncQueueEntry, "id" | "queuedAt" | "retryCount" | "status"> & {
     id?: string;
+    /** RA-7968 - from beginCapture(); files the work under who captured it. */
+    capturedBy?: CaptureOwner;
   },
 ): Promise<string> {
-  const owner = requireOfflineOwner();
+  const owner = capturedBy ? ownerForCapture(capturedBy) : requireOfflineOwner();
   const db = await openDatabase();
-  if (!ownsOfflineEntry({ owner })) throw new Error("Offline account changed; work was not overwritten");
+  if (!capturedBy && !ownsOfflineEntry({ owner })) throw new Error("Offline account changed; work was not overwritten");
   const id = entry.id ?? generateId();
 
   const queueEntry: SyncQueueEntry = {
@@ -333,11 +351,15 @@ export async function queueWrite(
 export async function enqueueSketchSave(
   inspectionId: string,
   payload: SketchSavePayload,
-  { jobFinished = false }: { jobFinished?: boolean } = {},
+  {
+    jobFinished = false,
+    capturedBy,
+  }: { jobFinished?: boolean; capturedBy?: CaptureOwner } = {},
 ): Promise<string> {
-  const owner = requireOfflineOwner();
+  const owner = capturedBy ? ownerForCapture(capturedBy) : requireOfflineOwner();
+  const accountChanged = () => !capturedBy && !ownsOfflineEntry({ owner });
   const db = await openDatabase();
-  if (!ownsOfflineEntry({ owner })) throw new Error("Offline account changed; work was not overwritten");
+  if (accountChanged()) throw new Error("Offline account changed; work was not overwritten");
   const id = generateId();
 
   const queueEntry: SyncQueueEntry = {
@@ -355,6 +377,7 @@ export async function enqueueSketchSave(
       ? {
           status: "failed" as const,
           rejectedStatus: FINISHED_JOB_STATUS,
+          finishedJobRefusal: true,
           lastAttemptAt: new Date().toISOString(),
         }
       : {}),
@@ -367,7 +390,7 @@ export async function enqueueSketchSave(
     const cursorReq = index.openCursor(IDBKeyRange.only(inspectionId));
 
     cursorReq.onsuccess = (evt) => {
-      if (!ownsOfflineEntry({ owner })) {
+      if (accountChanged()) {
         tx.abort();
         return;
       }
@@ -402,7 +425,7 @@ export async function enqueueSketchSave(
         // Coalesce scan complete — add the new entry within the same tx.
         const addReq = store.add(queueEntry);
         addReq.onsuccess = () => {
-          if (!ownsOfflineEntry({ owner })) {
+          if (accountChanged()) {
             tx.abort();
             return;
           }
@@ -511,17 +534,24 @@ export async function retryFailedEntry(id: string): Promise<boolean> {
       const entry = read.result;
       if (!entry || !ownsOfflineEntry(entry) || entry.status !== "failed") return;
       found = true;
-      const jobWasFinished = entry.rejectedStatus === FINISHED_JOB_STATUS;
       store.put({
         ...entry,
         status: "pending",
-        // A reading that failed any other way may already be on the server, so
-        // it keeps one attempt on record and the age check still runs.
-        retryCount:
-          entry.type === "moisture-reading" && !jobWasFinished ? 1 : 0,
+        retryCount: 0,
         lastAttemptAt: undefined,
         rejectedStatus: undefined,
-        firstSentAt: jobWasFinished ? undefined : entry.firstSentAt,
+        finishedJobRefusal: undefined,
+        // The user saw "may already be on the job" and chose to send: that
+        // settles the earlier send. Otherwise its record stays, so a reading
+        // that may have arrived is still looked for before it is sent again.
+        ...(mayAlreadyBeOnJob(entry)
+          ? {
+              mayBeOnJob: undefined,
+              firstSentAt: undefined,
+              verifyPending: undefined,
+              serverResourceId: undefined,
+            }
+          : { firstSentAt: earliestUncertainSend(entry) }),
       });
     };
     read.onerror = () => reject(read.error);
@@ -648,19 +678,15 @@ type ExportMoistureRow = {
 /** Allowance for a device clock that runs ahead of the server's. */
 const LISTED_READING_CLOCK_SLACK_MS = 10 * 60 * 1000;
 
-/**
- * RA-7968 - `readingDate` is when the server saved the row. One saved before
- * this entry was queued is an earlier reading of the same spot, and matching it
- * would delete a reading that was never sent.
- */
-function moistureEntryMatchesExport(
-  entry: SyncQueueEntry,
-  row: ExportMoistureRow,
-): boolean {
-  const savedAt = Date.parse(row.readingDate ?? "");
-  if (!(savedAt >= Date.parse(entry.queuedAt) - LISTED_READING_CLOCK_SLACK_MS)) {
-    return false;
-  }
+/** `take` on the moisture readings in GET export-data, newest first. */
+const EXPORT_READINGS_CAP = 30;
+
+/** RA-7968 - see `firstSentAt`. An older entry already tried has no time of its own. */
+function earliestUncertainSend(entry: SyncQueueEntry): string | undefined {
+  return entry.firstSentAt ?? (entry.retryCount > 0 ? entry.queuedAt : undefined);
+}
+
+function sameReading(entry: SyncQueueEntry, row: ExportMoistureRow): boolean {
   const payload = entry.payload;
   if (!payload || typeof payload !== "object") return false;
   const p = payload as {
@@ -676,6 +702,34 @@ function moistureEntryMatchesExport(
     p.surfaceType === row.material &&
     p.moistureLevel === row.moistureContent
   );
+}
+
+/**
+ * RA-7968 - is this reading on the job? The server stores no entry id with a
+ * reading, so the answer rests on content and on when the row was saved:
+ *   - saved at or after the first send: it is this one.
+ *   - saved in the minutes before: a clock difference or an earlier identical
+ *     reading. Only a person can tell, so it is never deleted on that evidence.
+ *   - a full page that does not reach back to the first send proves nothing.
+ */
+function findReading(
+  entry: SyncQueueEntry,
+  rows: ExportMoistureRow[],
+): "present" | "ambiguous" | "missing" {
+  const sentAt = Date.parse(earliestUncertainSend(entry) ?? entry.queuedAt);
+  const matches = rows
+    .filter((row) => sameReading(entry, row))
+    .map((row) => Date.parse(row.readingDate ?? ""));
+  if (matches.some((savedAt) => savedAt >= sentAt)) return "present";
+  if (
+    matches.some((savedAt) => savedAt >= sentAt - LISTED_READING_CLOCK_SLACK_MS)
+  ) {
+    return "ambiguous";
+  }
+  const reachesFirstSend =
+    rows.length < EXPORT_READINGS_CAP ||
+    rows.some((row) => Date.parse(row.readingDate ?? "") < sentAt);
+  return reachesFirstSend ? "missing" : "ambiguous";
 }
 
 async function putQueueEntry(
@@ -700,7 +754,7 @@ async function putQueueEntry(
 async function tryClearMoistureViaExportListing(
   db: IDBDatabase,
   entry: SyncQueueEntry,
-): Promise<"cleared" | "missing" | "offline"> {
+): Promise<"cleared" | "ambiguous" | "missing" | "unread" | "offline"> {
   const readback = await fetchOfflineReplay(
     entry.owner,
     `/api/inspections/${entry.inspectionId}/export-data`,
@@ -709,16 +763,16 @@ async function tryClearMoistureViaExportListing(
   if (!readback) return "offline";
   const data = readback.ok ? await readback.json().catch(() => null) : null;
   const readings = data?.moistureReadings;
-  if (
-    Array.isArray(readings) &&
-    readings.some((row: ExportMoistureRow) =>
-      moistureEntryMatchesExport(entry, row),
-    )
-  ) {
+  if (!Array.isArray(readings)) return "unread";
+  const found = findReading(entry, readings as ExportMoistureRow[]);
+  // The server already answered this entry with a 2xx, so a match a clock
+  // difference away is this reading.
+  const confirmed = entry.verifyPending === true || Boolean(entry.serverResourceId);
+  if (found === "present" || (found === "ambiguous" && confirmed)) {
     await removeEntry(db, entry.id);
     return "cleared";
   }
-  return "missing";
+  return found;
 }
 
 /**
@@ -731,24 +785,46 @@ export const MOISTURE_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const MOISTURE_VERIFY_AFTER_MS = MOISTURE_IDEMPOTENCY_TTL_MS - 60 * 60 * 1000;
 
 /**
+ * RA-7968 - an earlier send may have arrived and the server may have forgotten
+ * its key, so sending again could save the reading twice.
+ */
+function earlierSendOutlivedItsKey(entry: SyncQueueEntry): boolean {
+  const sentAt = earliestUncertainSend(entry);
+  if (sentAt === undefined) return false;
+  const at = Date.parse(sentAt);
+  return !Number.isFinite(at) || Date.now() - at >= MOISTURE_VERIFY_AFTER_MS;
+}
+
+/**
  * Read back before re-POSTing only where the key cannot be trusted: an
- * unconfirmed 2xx, or an entry old enough that its key may have expired.
+ * unconfirmed 2xx, or a send old enough that its key may have expired.
  * Inside the TTL a retry (409 in flight, 5xx, lost response) is safe to POST,
  * and gating every retry on the read-back left readings unsynced.
  */
-function moistureNeedsVerifyBeforePost(
-  entry: SyncQueueEntry,
-  now: number = Date.now(),
-): boolean {
+function moistureNeedsVerifyBeforePost(entry: SyncQueueEntry): boolean {
   if (entry.type !== "moisture-reading") return false;
-  if (entry.verifyPending === true || Boolean(entry.serverResourceId)) {
-    return true;
-  }
-  const firstSent = Date.parse(entry.firstSentAt ?? entry.queuedAt);
   return (
-    entry.retryCount > 0 &&
-    (!Number.isFinite(firstSent) || now - firstSent >= MOISTURE_VERIFY_AFTER_MS)
+    entry.verifyPending === true ||
+    Boolean(entry.serverResourceId) ||
+    earlierSendOutlivedItsKey(entry)
   );
+}
+
+/**
+ * RA-7968 - only a person can say whether this reading arrived. The panel warns
+ * on it and Retry then sends, so both must ask here. Room conditions have no
+ * look-up, so they need a person as soon as the key has expired.
+ */
+export function mayAlreadyBeOnJob(entry: SyncQueueEntry): boolean {
+  return (
+    entry.mayBeOnJob === true ||
+    (entry.type === "environmental-data" && earlierSendOutlivedItsKey(entry))
+  );
+}
+
+/** Rows the server inserts, so a repeat past the key's life is a second row. */
+function isInsertedReading(type: QueueEntryType): boolean {
+  return type === "moisture-reading" || type === "environmental-data";
 }
 
 /**
@@ -756,7 +832,7 @@ function moistureNeedsVerifyBeforePost(
  * still leaves the time behind. `undo` runs when nothing was sent after all.
  */
 function firstSendStamp(db: IDBDatabase, entry: SyncQueueEntry) {
-  if (entry.type !== "moisture-reading" || entry.firstSentAt) return null;
+  if (!isInsertedReading(entry.type) || entry.firstSentAt) return null;
   const write = (firstSentAt: string | undefined) => {
     entry.firstSentAt = firstSentAt;
     return new Promise<void>((resolve, reject) => {
@@ -767,9 +843,8 @@ function firstSendStamp(db: IDBDatabase, entry: SyncQueueEntry) {
     });
   };
   return {
-    // An older entry already tried keeps the time it was queued.
     set: () =>
-      write(entry.retryCount > 0 ? entry.queuedAt : new Date().toISOString()),
+      write(earliestUncertainSend(entry) ?? new Date().toISOString()),
     undo: () => write(undefined),
   };
 }
@@ -804,8 +879,16 @@ async function drainQueueImpl(): Promise<number> {
       await markEntryFailed(db, entry.id);
       continue;
     }
+    // Before this send: a refusal below proves only that THIS send saved nothing.
+    const sentEarlier = earliestUncertainSend(entry) !== undefined;
 
     try {
+      // Room conditions have no look-up, so past the key's life only the user
+      // can say whether the first send arrived.
+      if (mayAlreadyBeOnJob(entry)) {
+        await markEntryFailed(db, entry.id, { mayBeOnJob: true });
+        continue;
+      }
       if (moistureNeedsVerifyBeforePost(entry)) {
         const verify = await tryClearMoistureViaExportListing(db, entry);
         if (verify === "cleared") {
@@ -813,6 +896,22 @@ async function drainQueueImpl(): Promise<number> {
           continue;
         }
         if (verify === "offline") break;
+        if (earlierSendOutlivedItsKey(entry)) {
+          if (verify === "ambiguous") {
+            await markEntryFailed(db, entry.id, { mayBeOnJob: true });
+            continue;
+          }
+          if (verify === "unread") {
+            // A failed look-up is not an empty job. After the last try the
+            // user decides.
+            if (entry.retryCount + 1 >= getMaxRetryCount(entry.type)) {
+              await markEntryFailed(db, entry.id, { mayBeOnJob: true });
+            } else {
+              await incrementRetry(db, entry);
+            }
+            continue;
+          }
+        }
         // "missing": the server does not hold this reading, so POST it. The
         // Idempotency-Key still dedupes a replay inside the TTL. Re-queueing
         // for another read-back here would never POST, and the reading would
@@ -875,7 +974,7 @@ async function drainQueueImpl(): Promise<number> {
           }
           const verify = await tryClearMoistureViaExportListing(db, {
             ...entry,
-            serverResourceId,
+            verifyPending: true,
           });
           if (verify === "cleared") {
             syncedCount++;
@@ -884,7 +983,6 @@ async function drainQueueImpl(): Promise<number> {
           if (verify === "offline") break;
           await putQueueEntry(db, {
             ...entry,
-            serverResourceId,
             verifyPending: true,
             retryCount: entry.retryCount + 1,
             lastAttemptAt: new Date().toISOString(),
@@ -931,7 +1029,11 @@ async function drainQueueImpl(): Promise<number> {
       } else if (await isFinishedJobResponse(response)) {
         // RA-7968 - the job is finished. Sending again cannot help until it is
         // reopened, so keep the work in the failed list and carry on.
-        await markEntryFailed(db, entry.id, FINISHED_JOB_STATUS);
+        await markEntryFailed(db, entry.id, {
+          rejectedStatus: FINISHED_JOB_STATUS,
+          finishedJobRefusal: true,
+          ...(sentEarlier ? {} : { firstSentAt: undefined }),
+        });
         if (entry.type === "sketch-save") announceFinishedJobSketch(entry);
       } else if (
         entry.type === "sketch-save" &&
@@ -940,7 +1042,9 @@ async function drainQueueImpl(): Promise<number> {
         // RA-8242 - the server will never accept this payload (for example
         // two rooms sharing one id). Stop replaying it, keep the technician's
         // work in the failed list (retry, export, discard) and say so.
-        await markEntryFailed(db, entry.id, response.status);
+        await markEntryFailed(db, entry.id, {
+          rejectedStatus: response.status,
+        });
         announceSketchRejection(entry, response.status);
       } else {
         // Retriable error
@@ -1080,6 +1184,7 @@ async function announceSketchReplay(
     editorSessionId: payload.editorSessionId ?? null,
     baseRevision: payload.baseRevision ?? null,
     revision: readFloorRevision(saved),
+    clientUpdatedAt: payload.clientUpdatedAt ?? null,
   };
   window.dispatchEvent(
     new CustomEvent(SKETCH_SAVE_REPLAYED_EVENT, { detail }),
@@ -1101,10 +1206,11 @@ function sketchFloorName(entry: SyncQueueEntry): string {
   return payload?.floorLabel ?? `Floor ${payload?.floorNumber ?? "?"}`;
 }
 
-function isParkedByFinishedJob(entry: SyncQueueEntry): boolean {
-  return (
-    entry.status === "failed" && entry.rejectedStatus === FINISHED_JOB_STATUS
-  );
+/** RA-7968 - kept back because its job is finished; never true for another 423. */
+export function isParkedByFinishedJob(
+  entry: Pick<SyncQueueEntry, "status" | "finishedJobRefusal">,
+): boolean {
+  return entry.status === "failed" && entry.finishedJobRefusal === true;
 }
 
 function announceFinishedJobSketch(entry: SyncQueueEntry): void {
@@ -1126,7 +1232,12 @@ function announceSketchRejection(entry: SyncQueueEntry, status: number): void {
 async function markEntryFailed(
   db: IDBDatabase,
   id: string,
-  rejectedStatus?: number,
+  outcome: Partial<
+    Pick<
+      SyncQueueEntry,
+      "rejectedStatus" | "finishedJobRefusal" | "mayBeOnJob" | "firstSentAt"
+    >
+  > = {},
 ): Promise<void> {
   const entry = await new Promise<SyncQueueEntry>((resolve, reject) => {
     const tx = db.transaction(QUEUE_STORE, "readonly");
@@ -1143,7 +1254,7 @@ async function markEntryFailed(
     const req = tx.objectStore(QUEUE_STORE).put({
       ...entry,
       status: "failed",
-      ...(rejectedStatus !== undefined ? { rejectedStatus } : {}),
+      ...outcome,
     });
     req.onerror = () => reject(req.error);
     tx.oncomplete = () => { notifySyncQueueChanged(); resolve(); };

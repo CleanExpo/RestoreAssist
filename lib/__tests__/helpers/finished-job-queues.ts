@@ -12,6 +12,13 @@ export const ownerA = {
   workspaceOwnerId: "user-a",
 };
 
+export const ownerB = {
+  userId: "user-b",
+  organizationId: "org-b",
+  workspaceId: "ws-b",
+  workspaceOwnerId: "user-b",
+};
+
 export const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 
@@ -37,9 +44,10 @@ export type Reply = (
 export async function bootQueues(reply: Reply) {
   vi.resetModules();
   const uninstall = installFakeIndexedDB();
+  let signedIn = ownerA;
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) =>
     url === "/api/auth/offline-context"
-      ? json({ owner: ownerA })
+      ? json({ owner: signedIn })
       : reply(url, init),
   );
   vi.stubGlobal("fetch", fetchMock);
@@ -64,7 +72,14 @@ export async function bootQueues(reply: Reply) {
     fetchMock.mock.calls.filter(
       ([url, init]) => String(url).includes(part) && init?.method === "POST",
     );
-  return { uninstall, fetchMock, boundary, readings, photos, posts };
+  /** Sign out, then sign in on the same device, as the login screen does. */
+  const signInAs = async (owner: typeof ownerA) => {
+    boundary.endOfflineSession();
+    signedIn = owner;
+    boundary.setOfflineSession(owner.userId);
+    expect(await boundary.refreshOfflineOwner()).toEqual(owner);
+  };
+  return { uninstall, fetchMock, boundary, readings, photos, posts, signInAs };
 }
 
 export const keyOf = (call: unknown[]) =>

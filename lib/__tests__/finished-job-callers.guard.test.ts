@@ -18,7 +18,7 @@ const patterns = [
   ...registry.routes.map(({ match }) =>
     match
       .replaceAll("<seg>", "(?:\\$\\{[^}]*\\}|[^/`'\"\\s]+)")
-      .replaceAll("<end>", "(?=[`'\"?]|\\$\\{)"),
+      .replaceAll("<end>", "(?=/?[`'\"?]|\\$\\{)"),
   ),
   `(?:from|import\\()\\s*["'][^"']*/(?:${registry.senders.join("|")})["']`,
 ].map((source) => new RegExp(source));
@@ -66,6 +66,7 @@ describe("RA-7968 finished-job caller register", () => {
   it.each([
     ["a direct call", "fetch(`/api/inspections/${id}/moisture`, { method: 'POST' })"],
     ["an address with a query", "fetch(`/api/inspections/${job.id}/photos?x=1`)"],
+    ["an address with a closing slash", "fetch(`/api/inspections/${id}/moisture/`)"],
     ["an encoded id", "fetch(`/api/inspections/${encodeURIComponent(id)}/evidence`)"],
     ["a table of routes", 'const TYPES = [{ route: "mould-remediation" }];'],
     ["a shared sender", 'import { queueEvidenceUpload } from "@/lib/evidence-upload-queue";'],
@@ -80,6 +81,12 @@ describe("RA-7968 finished-job caller register", () => {
     expect(registerProblems(planted, callers)).toEqual([]);
   });
 
+  it("ignores an edit to one existing reading", () => {
+    const source = "fetch(`/api/inspections/${id}/moisture/${readingId}`, { method: 'PATCH' })";
+    const planted = new Map(files).set("components/New.tsx", source);
+    expect(registerProblems(planted, callers)).toEqual([]);
+  });
+
   it("catches a listing whose file has gone or stopped calling", () => {
     expect(registerProblems(files, { ...callers, "lib/gone.ts": { unchanged: "x" } })).toEqual([
       "no longer a caller: lib/gone.ts",
@@ -91,6 +98,55 @@ describe("RA-7968 finished-job caller register", () => {
     expect(registerProblems(files, { ...callers, [file]: {} })).toEqual([
       `needs client ids or a reason: ${file}`,
     ]);
+  });
+});
+
+/** The text of every call to a function, brackets matched. */
+function callsTo(name: string, source: string): string[] {
+  const found: string[] = [];
+  for (const match of source.matchAll(new RegExp(`(?<!function )\\b${name}\\(`, "g"))) {
+    let depth = 1;
+    let at = match.index + match[0].length;
+    while (depth > 0 && at < source.length) {
+      if (source[at] === "(") depth++;
+      if (source[at] === ")") depth--;
+      at++;
+    }
+    found.push(source.slice(match.index, at));
+  }
+  return found;
+}
+const QUEUES = ["queueWrite", "queueEvidenceUpload", "enqueueSketchSave"];
+const isScreen = (file: string) => /^(app|components)\//.test(file);
+const queueCalls = (source: string) => QUEUES.flatMap((name) => callsTo(name, source));
+const screenProblems = (files: Map<string, string>) =>
+  [...files]
+    .filter(([file]) => isScreen(file))
+    .flatMap(([file, source]) => [
+      ...queueCalls(source)
+        .filter((call) => !/\bcapturedBy\b/.test(call))
+        .map(() => `queues without the capturer: ${file}`),
+      ...(/=== (?:423|FINISHED_JOB_STATUS)\b/.test(source)
+        ? [`compares the status itself: ${file}`]
+        : []),
+    ]);
+
+describe("RA-7968 screens and the queues", () => {
+  const files = sources();
+
+  it("names the capturer on every queue call and never tests the status itself", () => {
+    const calls = [...files].filter(([file]) => isScreen(file)).flatMap(([, text]) => queueCalls(text));
+    expect(calls.length).toBeGreaterThanOrEqual(8);
+    expect(screenProblems(files)).toEqual([]);
+  });
+
+  it.each([
+    ["await queueWrite({ id, payload: fix(value) });", "queues without the capturer"],
+    ["if (entry.rejectedStatus === FINISHED_JOB_STATUS) hold();", "compares the status itself"],
+    ["if (res.status === 423) hold();", "compares the status itself"],
+  ])("catches %s", (source, problem) => {
+    const planted = new Map(files).set("components/New.tsx", source);
+    expect(screenProblems(planted)).toEqual([`${problem}: components/New.tsx`]);
   });
 });
 

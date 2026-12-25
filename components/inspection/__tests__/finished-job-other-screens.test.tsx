@@ -74,10 +74,12 @@ describe("RA-7968 voice notes", () => {
   });
 
   const WORDS = "Lounge wall reads 18 percent";
-  async function say(answers: Array<() => Response>) {
+  async function say(answers: Array<() => Response>, sessions = ["s1", "s2"]) {
     const posts = serve((url) =>
       url.endsWith("/voice/session")
-        ? json({ session: { sessionId: "s1" }, greeting: "Hello", pendingItems: [] })
+        ? sessions.length === 0
+          ? json({ error: "down" }, 503)
+          : json({ session: { sessionId: sessions.shift() }, greeting: "Hello", pendingItems: [] })
         : (answers.shift() as () => Response)(),
     );
     await act(async () => {
@@ -113,6 +115,41 @@ describe("RA-7968 voice notes", () => {
     const key = (call: Call) => new Headers(call[1]?.headers).get("Idempotency-Key");
     expect(key(first)).toBeTruthy();
     expect(key(second)).toBe(key(first));
+  });
+
+  const expired = () => json({ error: { code: "NOT_FOUND", message: "Session not found" } }, 404);
+  const sent = (call: Call) => ({
+    session: JSON.parse(String(call[1]?.body)).sessionId,
+    words: JSON.parse(String(call[1]?.body)).transcript,
+    key: new Headers(call[1]?.headers).get("Idempotency-Key"),
+  });
+
+  it("[voice-observation] moves the words to a new session when the old one has expired", async () => {
+    const posts = await say([finishedJob, expired, saved]);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    const [, old, renewed] = posts("/voice/observation").map(sent);
+    expect(old.session).toBe("s1");
+    expect(renewed).toMatchObject({ session: "s2", words: WORDS });
+    expect(renewed.key).not.toBe(old.key);
+    expect(spoken.mock.calls.filter(([text]) => text === "Hello")).toHaveLength(1);
+  });
+
+  it("[voice-observation] keeps the words when a new session cannot be opened, and asks only once", async () => {
+    const posts = await say([expired], ["s1"]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(WORDS);
+    expect(posts("/voice/observation")).toHaveLength(1);
+    expect(posts("/voice/session")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  });
+
+  it("[voice-observation] keeps one copy of the words, in the new session, when that send is refused", async () => {
+    const posts = await say([expired, finishedJob, saved]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(REASON);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    const [, refused, again] = posts("/voice/observation").map(sent);
+    expect(again).toEqual(refused);
   });
 
   it("[voice-observation] keeps the words after a server fault", async () => {

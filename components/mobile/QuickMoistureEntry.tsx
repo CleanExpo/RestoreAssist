@@ -15,6 +15,7 @@ import {
   MOISTURE_GUIDE_LABEL,
 } from "@/lib/iicrc-dry-standards";
 import { queueWrite } from "@/lib/nir-sync-queue";
+import { beginCapture } from "@/lib/offline/account-boundary";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
   FINISHED_JOB_KEPT_ON_SCREEN,
@@ -160,6 +161,7 @@ export function QuickMoistureEntry({
     // double-insert (moisture route wraps withIdempotency, RA-1266).
     // RA-7968: the duplicate check on a replay is timed from the first send.
     let firstSentAt: string | undefined;
+    const capturedBy = beginCapture();
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -169,6 +171,7 @@ export function QuickMoistureEntry({
         payload,
         inspectionId,
         firstSentAt,
+        capturedBy,
       });
       setQueuedLocally(true);
       flashSuccess(true);

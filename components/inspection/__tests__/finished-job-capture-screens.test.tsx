@@ -8,6 +8,8 @@ import {
   finishedJob,
   json,
   otherLocked,
+  ownerA,
+  ownerB,
   type Reply,
 } from "@/lib/__tests__/helpers/finished-job-queues";
 
@@ -86,7 +88,7 @@ describe("RA-7968 camera button", () => {
     await waitFor(async () => expect(await savedPhotos(app)).toHaveLength(1));
     const [entry] = await savedPhotos(app);
     expect(entry.finishedJobRefusal).toBe(true);
-    expect(entry.liveSendUncertain).toBeFalsy();
+    expect(entry.postAttemptedAt).toBeUndefined();
     expect(await app.photos.getQueuedEvidenceCount(true)).toBe(0);
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Save photo" })).not.toBeInTheDocument(),
@@ -113,7 +115,7 @@ describe("RA-7968 camera button", () => {
     const app = await boot(down);
     await takePhoto();
     await waitFor(async () => expect(await savedPhotos(app)).toHaveLength(1));
-    expect((await savedPhotos(app))[0]).toMatchObject({ liveSendUncertain: true });
+    expect((await savedPhotos(app))[0]).toMatchObject({ postAttemptedAt: expect.any(String) });
   });
 
   it("[camera-button] does not park a photo for a preview refusal", async () => {
@@ -140,7 +142,7 @@ describe("RA-7968 photo upload control", () => {
     await waitFor(async () => expect(await savedPhotos(app)).toHaveLength(1));
     const [entry] = await savedPhotos(app);
     expect(entry.finishedJobRefusal).toBe(true);
-    expect(entry.liveSendUncertain).toBeFalsy();
+    expect(entry.postAttemptedAt).toBeUndefined();
     await waitFor(() => expect(screen.queryByText(/room\.jpg/)).not.toBeInTheDocument());
   });
 
@@ -158,7 +160,7 @@ describe("RA-7968 photo upload control", () => {
     await waitFor(async () => expect(await savedPhotos(app)).toHaveLength(1));
     expect((await savedPhotos(app))[0]).toMatchObject({
       finishedJobRefusal: true,
-      liveSendUncertain: true,
+      postAttemptedAt: expect.any(String),
     });
   });
 });
@@ -272,7 +274,7 @@ describe("RA-7968 meter photo", () => {
     setOnline(false);
     fireEvent.click(screen.getByRole("button", { name: "Retry meter photo" }));
     await waitFor(async () => expect(await savedPhotos(app)).toHaveLength(1));
-    expect((await savedPhotos(app))[0]).toMatchObject({ liveSendUncertain: true });
+    expect((await savedPhotos(app))[0]).toMatchObject({ postAttemptedAt: expect.any(String) });
   });
 
   it("[meter-photo] times the reading's duplicate check from the live send, and leaves an unsent photo certain", async () => {
@@ -280,7 +282,7 @@ describe("RA-7968 meter photo", () => {
     await confirmReading();
     await waitFor(async () => expect(await savedPhotos(app)).toHaveLength(1));
     expect(Date.parse((await savedReadings(app))[0].firstSentAt ?? "")).not.toBeNaN();
-    expect((await savedPhotos(app))[0].liveSendUncertain).toBeFalsy();
+    expect((await savedPhotos(app))[0].postAttemptedAt).toBeUndefined();
   });
 
   it("[meter-photo] keeps environmental values and their photo when the reading is refused", async () => {
@@ -301,5 +303,130 @@ describe("RA-7968 meter photo", () => {
     expect(screen.getAllByRole("spinbutton")[0]).toHaveDisplayValue("22.4");
     expect(app.posts("/photos")).toHaveLength(0);
     expect(await savedReadings(app)).toHaveLength(0);
+  });
+});
+
+/**
+ * A shared device: the next person signs in while a slow save is still out. The
+ * work must not show up for, or be sent by, them, and must still be there when
+ * the person who captured it signs back in.
+ */
+describe("RA-7968 a different person signs in before the save ends", () => {
+  /** Holds the first matching answer until the test lets it go. */
+  function slow(part: string, answer: Response, rest: Reply) {
+    let release: () => void = () => {};
+    let held = false;
+    const wait = new Promise<void>((done) => {
+      release = done;
+    });
+    const reply: Reply = async (url, init) => {
+      if (held || !url.endsWith(part) || init?.method !== "POST") return rest(url, init);
+      held = true;
+      await wait;
+      return answer;
+    };
+    return { reply, release: () => release() };
+  }
+  async function switchWhileOut(app: App, part: string, release: () => void) {
+    await waitFor(() => expect(app.posts(part)).toHaveLength(1));
+    await app.signInAs(ownerB);
+    release();
+  }
+
+  it.each(["camera-button", "upload-control"])(
+    "[%s] files the photo under the person who took it",
+    async (client) => {
+      const server = slow("/photos", down(), () => json({ photos: [] }));
+      const app = await boot(server.reply);
+      const save = vi.spyOn(app.photos, "queueEvidenceUpload");
+      if (client === "camera-button") {
+        const { CapturePhotoFab } = await import("../CapturePhotoFab");
+        render(<CapturePhotoFab inspectionId="done" inspectionStatus="SUBMITTED" />);
+        choosePhoto();
+        fireEvent.click(await screen.findByRole("button", { name: "Save photo" }));
+      } else {
+        const { InspectionPhotoUploadControl } = await import("../InspectionPhotoUploadControl");
+        render(<InspectionPhotoUploadControl inspectionId="done" onVerified={vi.fn()} />);
+        choosePhoto();
+      }
+      await switchWhileOut(app, "/photos", server.release);
+      await waitFor(() => expect(save).toHaveBeenCalled());
+      await save.mock.results[0].value;
+      expect(await savedPhotos(app)).toHaveLength(0);
+      await app.signInAs(ownerA);
+      expect(await savedPhotos(app)).toHaveLength(1);
+    },
+  );
+
+  it.each(["quick-moisture", "moisture-form", "meter-photo"])(
+    "[%s] files the reading under the person who took it",
+    async (client) => {
+      const server = slow("/moisture", down(), () =>
+        json({
+          reading: {
+            brand: "protimeter",
+            readingValue: 18.5,
+            readingUnit: "WME",
+            displayText: "18.5% WME",
+            confidence: "high",
+          },
+        }),
+      );
+      const app = await boot(server.reply);
+      const save = vi.spyOn(app.readings, "queueWrite");
+      const savePhoto = vi.spyOn(app.photos, "queueEvidenceUpload");
+      if (client === "quick-moisture") {
+        const { QuickMoistureEntry } = await import("@/components/mobile/QuickMoistureEntry");
+        render(<QuickMoistureEntry inspectionId="done" />);
+        for (const name of ["Floor - lounge", "3", "7", "Save Reading"]) {
+          fireEvent.click(screen.getByRole("button", { name }));
+        }
+      } else if (client === "moisture-form") {
+        const { MoistureReadingEntryForm } = await import("../MoistureReadingEntryForm");
+        render(<MoistureReadingEntryForm inspectionId="done" onSuccess={vi.fn()} />);
+        fireEvent.change(screen.getByLabelText(/^Location/i), { target: { value: "Lounge" } });
+        fireEvent.change(screen.getByLabelText(/Moisture Reading/i), { target: { value: "37.4" } });
+        fireEvent.click(screen.getByRole("button", { name: /Save Reading/i }));
+      } else {
+        const { MeterPhotoCapture } = await import("../MeterPhotoCapture");
+        render(<MeterPhotoCapture inspectionId="done" mode="moisture" />);
+        choosePhoto("meter.jpg");
+        fireEvent.click(await screen.findByRole("button", { name: /Analyse meter photo with AI/i }));
+        await screen.findByText(/Confirm Moisture Reading/i);
+        fireEvent.change(screen.getByPlaceholderText(/Master bedroom — east wall/i), {
+          target: { value: "Lounge" },
+        });
+        fireEvent.click(screen.getByRole("button", { name: /Save Reading/i }));
+      }
+      await switchWhileOut(app, "/moisture", server.release);
+      await waitFor(() => expect(save).toHaveBeenCalled());
+      await save.mock.results[0].value;
+      if (client === "meter-photo") {
+        await waitFor(() => expect(savePhoto).toHaveBeenCalled());
+        await savePhoto.mock.results[0].value;
+      }
+      expect(await savedReadings(app)).toHaveLength(0);
+      expect(await savedPhotos(app)).toHaveLength(0);
+      await app.signInAs(ownerA);
+      expect(await savedReadings(app)).toHaveLength(1);
+      expect(await savedPhotos(app)).toHaveLength(client === "meter-photo" ? 1 : 0);
+    },
+  );
+
+  it("[camera-button] does not send the last person's photo as the next person", async () => {
+    const app = await boot(() => json({}, 201));
+    const { CapturePhotoFab } = await import("../CapturePhotoFab");
+    render(<CapturePhotoFab inspectionId="done" inspectionStatus="SUBMITTED" />);
+    choosePhoto();
+    const save = await screen.findByRole("button", { name: "Save photo" });
+    await app.signInAs(ownerB);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Save photo" })).not.toBeInTheDocument(),
+    );
+    expect(app.posts("/photos")).toHaveLength(0);
+    expect(await savedPhotos(app)).toHaveLength(0);
+    await app.signInAs(ownerA);
+    expect(await savedPhotos(app)).toHaveLength(1);
   });
 });

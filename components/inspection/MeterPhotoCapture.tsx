@@ -37,6 +37,7 @@ import { useCapacitor } from "@/components/providers/CapacitorProvider";
 import { fireHaptic } from "@/lib/capacitor";
 import type { MeterReadingResult } from "@/lib/vision/meter-prompts";
 import { queueWrite } from "@/lib/nir-sync-queue";
+import { beginCapture, isSameSignIn, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { PhotoUploadError, prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload, retryQueuedEvidence } from "@/lib/evidence-upload-queue";
 import {
@@ -259,13 +260,15 @@ async function queueMeterPhoto(
   file: File,
   key: string,
   fields: Record<string, string>,
-  liveSendUncertain: boolean,
+  liveSentAt: string | undefined,
+  capturedBy: CaptureOwner,
 ) {
   return queueEvidenceUpload({
     inspectionId, blob: file, filename: file.name, mimeType: file.type,
     location: fields.location, caption: fields.caption, directRetryKey: key,
     photoStage: fields.photoStage,
-    liveSendUncertain: liveSendUncertain || undefined,
+    liveSentAt,
+    capturedBy,
   });
 }
 
@@ -285,6 +288,7 @@ function MoistureConfirm({
   inspectionId,
   file,
   preparedFile,
+  capturedBy,
   onSaved,
   onCancel,
 }: {
@@ -292,6 +296,7 @@ function MoistureConfirm({
   inspectionId: string;
   file: File | null;
   preparedFile?: File | null;
+  capturedBy: CaptureOwner;
   onSaved: (opts?: { queuedLocally?: boolean }) => void;
   onCancel: () => void;
 }) {
@@ -320,7 +325,8 @@ function MoistureConfirm({
   const preparedPhotoRef = useRef<File | null>(preparedFile ?? null);
   const photoKeyRef = useRef<string | null>(null);
   const photoFieldsRef = useRef<Record<string, string> | null>(null);
-  const photoUncertainRef = useRef(false);
+  /** When the first photo upload whose answer was lost started. */
+  const photoUncertainSinceRef = useRef<string | undefined>(undefined);
 
   const attachPhoto = async () => {
     if (!file) return;
@@ -331,12 +337,18 @@ function MoistureConfirm({
       caption: `Moisture meter OCR — ${parseFloat(moisture)}% (${surfaceType || "unknown"})`,
       photoStage: "DURING_WORK",
     };
+    // Someone else signed in since the photo was taken: not theirs to send.
+    if (!isSameSignIn(capturedBy)) {
+      await queuePhoto();
+      return;
+    }
+    const sentAt = new Date().toISOString();
     try {
       await uploadMeterPhoto(
         inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
       );
     } catch (cause) {
-      if (photoMayHaveArrived(cause)) photoUncertainRef.current = true;
+      if (photoMayHaveArrived(cause)) photoUncertainSinceRef.current ??= sentAt;
       throw cause;
     }
   };
@@ -352,7 +364,7 @@ function MoistureConfirm({
     };
     return queueMeterPhoto(
       inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
-      photoUncertainRef.current,
+      photoUncertainSinceRef.current, capturedBy,
     );
   };
 
@@ -372,7 +384,7 @@ function MoistureConfirm({
 
     if (readingSaved) {
       try {
-        if (readingQueuedLocally || (typeof navigator !== "undefined" && !navigator.onLine)) {
+        if (readingQueuedLocally || !isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
           const queuedId = await queuePhoto();
           if (navigator.onLine && queuedId) await retryQueuedEvidence(queuedId, inspectionId).catch(() => 0);
           toast.success("Reading and photo saved on this device. Check pending sync and the job photo list.");
@@ -425,6 +437,7 @@ function MoistureConfirm({
         payload,
         inspectionId,
         firstSentAt,
+        capturedBy,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -440,7 +453,7 @@ function MoistureConfirm({
     };
 
     try {
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
+      if (!isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
         await queueForLater();
         return;
       }
@@ -609,6 +622,7 @@ function EnvironmentalConfirm({
   inspectionId,
   file,
   preparedFile,
+  capturedBy,
   onSaved,
   onCancel,
 }: {
@@ -616,6 +630,7 @@ function EnvironmentalConfirm({
   inspectionId: string;
   file: File | null;
   preparedFile?: File | null;
+  capturedBy: CaptureOwner;
   onSaved: (opts?: { queuedLocally?: boolean }) => void;
   onCancel: () => void;
 }) {
@@ -641,7 +656,8 @@ function EnvironmentalConfirm({
   const preparedPhotoRef = useRef<File | null>(preparedFile ?? null);
   const photoKeyRef = useRef<string | null>(null);
   const photoFieldsRef = useRef<Record<string, string> | null>(null);
-  const photoUncertainRef = useRef(false);
+  /** When the first photo upload whose answer was lost started. */
+  const photoUncertainSinceRef = useRef<string | undefined>(undefined);
 
   const attachPhoto = async () => {
     if (!file) return;
@@ -654,12 +670,18 @@ function EnvironmentalConfirm({
         : `Thermo-hygrometer — ${temp}°C / ${rh}% RH`,
       photoStage: "DURING_WORK",
     };
+    // Someone else signed in since the photo was taken: not theirs to send.
+    if (!isSameSignIn(capturedBy)) {
+      await queuePhoto();
+      return;
+    }
+    const sentAt = new Date().toISOString();
     try {
       await uploadMeterPhoto(
         inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
       );
     } catch (cause) {
-      if (photoMayHaveArrived(cause)) photoUncertainRef.current = true;
+      if (photoMayHaveArrived(cause)) photoUncertainSinceRef.current ??= sentAt;
       throw cause;
     }
   };
@@ -677,7 +699,7 @@ function EnvironmentalConfirm({
     };
     return queueMeterPhoto(
       inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
-      photoUncertainRef.current,
+      photoUncertainSinceRef.current, capturedBy,
     );
   };
 
@@ -713,7 +735,7 @@ function EnvironmentalConfirm({
 
     if (readingSaved) {
       try {
-        if (readingQueuedLocally || (typeof navigator !== "undefined" && !navigator.onLine)) {
+        if (readingQueuedLocally || !isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
           const queuedId = await queuePhoto();
           if (navigator.onLine && queuedId) await retryQueuedEvidence(queuedId, inspectionId).catch(() => 0);
           toast.success("Environmental data and photo saved on this device. Check pending sync and the job photo list.");
@@ -758,6 +780,7 @@ function EnvironmentalConfirm({
         payload,
         inspectionId,
         firstSentAt,
+        capturedBy,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -773,7 +796,7 @@ function EnvironmentalConfirm({
     };
 
     try {
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
+      if (!isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
         await queueForLater();
         return;
       }
@@ -1039,6 +1062,8 @@ export function MeterPhotoCapture({
   const [preview, setPreview] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const preparedVisionFileRef = useRef<File | null>(null);
+  /** Who took the photo and its reading, fixed when it was chosen (RA-7968). */
+  const capturedByRef = useRef<CaptureOwner | null>(null);
   const [analysing, setAnalysing] = useState(false);
   const [extraction, setExtraction] = useState<OcrExtraction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1049,6 +1074,7 @@ export function MeterPhotoCapture({
 
   // Handle a selected/captured file
   const handleFileSelect = (f: File) => {
+    capturedByRef.current = beginCapture();
     setFile(f);
     preparedVisionFileRef.current = null;
     setExtraction(null);
@@ -1364,6 +1390,7 @@ export function MeterPhotoCapture({
               inspectionId={inspectionId}
               file={file}
               preparedFile={preparedVisionFileRef.current}
+              capturedBy={(capturedByRef.current ??= beginCapture())}
               onSaved={handleSaved}
               onCancel={reset}
             />
@@ -1374,6 +1401,7 @@ export function MeterPhotoCapture({
               inspectionId={inspectionId}
               file={file}
               preparedFile={preparedVisionFileRef.current}
+              capturedBy={(capturedByRef.current ??= beginCapture())}
               onSaved={handleSaved}
               onCancel={reset}
             />

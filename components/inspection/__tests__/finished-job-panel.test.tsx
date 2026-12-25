@@ -99,7 +99,7 @@ describe("RA-7968 recovery panel", () => {
 
   it("[recovery-panel] says a photo sent earlier may already be on the job", async () => {
     const app = await boot(() => finishedJob());
-    await addPhoto(app, { directRetryKey: "photo-done", liveSendUncertain: true });
+    await addPhoto(app, { directRetryKey: "photo-done", liveSentAt: new Date().toISOString() });
     await app.photos.drainEvidenceQueue();
     await showPanel();
     expect(await screen.findByText(/may already be on the job/)).toBeInTheDocument();

@@ -150,7 +150,7 @@ describe("RA-7968 photo queue on a finished job", () => {
     const app = await boot(() => finishedJob());
     await addPhoto(app, "photo-done", "done", {
       directRetryKey: "photo-done",
-      liveSendUncertain: true,
+      liveSentAt: new Date(START - HOUR).toISOString(),
     });
     await app.photos.drainEvidenceQueue();
     expect(
@@ -158,7 +158,7 @@ describe("RA-7968 photo queue on a finished job", () => {
     ).toMatchObject([
       {
         finishedJobRefusal: true,
-        postAttemptedAt: new Date(START).toISOString(),
+        postAttemptedAt: new Date(START - HOUR).toISOString(),
       },
     ]);
   });
@@ -166,9 +166,10 @@ describe("RA-7968 photo queue on a finished job", () => {
   it("[photo-queue] a marked photo is counted as needing attention", async () => {
     const app = await boot(() => finishedJob());
     await addPhoto(app, "photo-done", "done");
-    await addPhoto(app, "photo-open", "open");
     await app.photos.drainEvidenceQueue();
-    expect(await app.photos.getFinishedJobEvidenceCount(true)).toBe(2);
+    await addPhoto(app, "photo-open", "open");
+    expect(await app.photos.getFinishedJobEvidenceCount(true)).toBe(1);
+    expect(await app.photos.getQueuedEvidenceCount(true)).toBe(1);
   });
 
   it("[photo-queue] an earlier send keeps its stamp after a refusal", async () => {
@@ -210,5 +211,56 @@ describe("RA-7968 photo queue on a finished job", () => {
     await running;
     expect(await retry).toBe(1);
     expect(app.posts("/done/")).toHaveLength(2);
+  });
+
+  /** A direct upload with no hash, sent a day ago with the answer lost. */
+  async function lostNoHashPhoto(photos: unknown[]) {
+    let arrived = false;
+    const app = await boot((_url, init) => {
+      if (init?.method !== "POST")
+        return json({
+          photos: arrived
+            ? [...photos, { id: "p9", url: "https://files.test/p9" }]
+            : photos,
+        });
+      if (Date.now() === START) return json({ error: "lost answer" }, 503);
+      arrived = true;
+      return json({ photo: { id: "p9" } }, 201);
+    });
+    await addPhoto(app, "photo-lost", "open", { directRetryKey: "photo-lost" });
+    await app.photos.drainEvidenceQueue();
+    vi.setSystemTime(START + 25 * HOUR);
+    return app;
+  }
+  const size = new Blob(["photo photo-lost"]).size;
+  const row = (extra: Record<string, unknown>) => ({
+    id: "p1",
+    url: "https://files.test/p1",
+    cocoaSha256: null,
+    ...extra,
+  });
+
+  it.each([
+    ["no photos at all", []],
+    ["only photos of another size", [row({ fileSize: size + 1 })]],
+    ["only a photo that carries a hash", [row({ fileSize: size, cocoaSha256: "other" })]],
+  ])("[photo-queue] a no-hash photo is sent when the job holds %s", async (_name, photos) => {
+    const app = await lostNoHashPhoto(photos);
+    expect(await app.photos.drainEvidenceQueue()).toBe(1);
+    expect(app.posts("/open/")).toHaveLength(2);
+  });
+
+  it.each([
+    ["one of its size", row({ fileSize: size })],
+    ["one of unknown size", row({})],
+  ])("[photo-queue] a no-hash photo that may be %s on the job waits, then Retry sends it", async (_name, photo) => {
+    const app = await lostNoHashPhoto([photo]);
+    await app.photos.drainEvidenceQueue();
+    expect(app.posts("/open/")).toHaveLength(1);
+    expect(await app.photos.getQueuedEvidenceForInspection("open")).toMatchObject([
+      { id: "photo-lost", mayBeOnJob: true },
+    ]);
+    expect(await app.photos.retryQueuedEvidence("photo-lost", "open")).toBe(1);
+    expect(app.posts("/open/")).toHaveLength(2);
   });
 });

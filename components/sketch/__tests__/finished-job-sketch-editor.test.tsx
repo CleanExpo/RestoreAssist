@@ -9,7 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ForwardedRef } from "react";
 import type { FabricCanvasRef } from "../SketchCanvas";
-import { bootQueues, finishedJob, json } from "@/lib/__tests__/helpers/finished-job-queues";
+import { bootQueues, finishedJob, json, ownerA, ownerB } from "@/lib/__tests__/helpers/finished-job-queues";
 
 const REASON = "This job is finished.";
 const probe = vi.hoisted(() => ({ json: { objects: [] } as Record<string, unknown> }));
@@ -101,7 +101,7 @@ const SLOW = { timeout: 6_000 };
 type App = Awaited<ReturnType<typeof bootQueues>>;
 let app: App;
 /** What each kind of save answers. Tests change these as the job changes. */
-let saveReply: () => Response;
+let saveReply: () => Response | Promise<Response>;
 let photoReply: () => Response;
 let pinReply: () => Response;
 let jobPhotos: unknown[];
@@ -191,6 +191,66 @@ describe("RA-7968 floor plan editor", () => {
     draw(3);
     await waitFor(() => expect(app.posts("/sketches").length).toBeGreaterThan(before), SLOW);
     expect(await parked()).toHaveLength(0);
+  }, 20_000);
+
+  it("[sketch-editor] sends nothing again when the accepted copy is already the latest", async () => {
+    await openEditor();
+    draw(1);
+    await waitFor(async () => expect(await parked()).toHaveLength(1), SLOW);
+    saveReply = () => json({ id: "srv-1", revision: REVISION }, 201);
+    await app.readings.retryFailedEntry((await parked())[0].id);
+    await waitFor(() => expect(screen.queryByText(new RegExp(REASON))).not.toBeInTheDocument(), SLOW);
+    await new Promise((done) => setTimeout(done, 300));
+    expect(app.posts("/sketches")).toHaveLength(2);
+  }, 20_000);
+
+  it("[sketch-editor] does not count a held floor plan as waiting to send", async () => {
+    await openEditor();
+    draw(1);
+    await screen.findByText(new RegExp(REASON), {}, SLOW);
+    await waitFor(async () => expect(await parked()).toHaveLength(1), SLOW);
+    await new Promise((done) => setTimeout(done, 200));
+    expect(screen.queryByText(/syncs when online/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Sync failed: 1/, {}, SLOW)).toBeInTheDocument();
+  }, 20_000);
+
+  it("[sketch-editor] files a slow save under the person who drew it", async () => {
+    await openEditor();
+    let release: (reply: Response) => void = () => {};
+    saveReply = () => new Promise<Response>((done) => (release = done));
+    draw(1);
+    await waitFor(() => expect(app.posts("/sketches")).toHaveLength(1), SLOW);
+    const save = vi.spyOn(app.readings, "enqueueSketchSave");
+    await app.signInAs(ownerB);
+    release(json({ error: "down" }, 503));
+    await waitFor(() => expect(save).toHaveBeenCalled(), SLOW);
+    await save.mock.results[0].value;
+    expect(await app.readings.getPendingEntries("done")).toHaveLength(0);
+    await app.signInAs(ownerA);
+    expect(lastStroke((await app.readings.getPendingEntries("done"))[0])).toBe(1);
+  }, 20_000);
+
+  it("[sketch-editor] clears the last person's failed saves as soon as the account changes", async () => {
+    await openEditor();
+    draw(1);
+    fireEvent.click(await screen.findByText(/Sync failed: 1/, {}, SLOW));
+    expect(await screen.findByRole("button", { name: /^Export$/ })).toBeInTheDocument();
+    await app.signInAs(ownerB);
+    await waitFor(() => expect(screen.queryByText(/Sync failed: 1/)).not.toBeInTheDocument(), {
+      timeout: 1_000,
+    });
+  }, 20_000);
+
+  it("[homeowner-sketch] stops sending after a refusal until asked to try again", async () => {
+    const { SketchEditorV2 } = await import("../SketchEditorV2");
+    render(<SketchEditorV2 captureToken="tok" />);
+    await screen.findByTestId("draw", {}, SLOW);
+    draw(1);
+    await screen.findByText(new RegExp(REASON), {}, SLOW);
+    draw(2);
+    await new Promise((done) => setTimeout(done, 2_200));
+    expect(app.posts("/capture/tok/sketch")).toHaveLength(1);
+    expect(screen.getByText(new RegExp(REASON))).toBeInTheDocument();
   }, 20_000);
 
   it("[homeowner-sketch] shows the server's message and keeps the drawing", async () => {

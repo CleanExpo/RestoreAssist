@@ -5,6 +5,7 @@ import { Camera } from "lucide-react";
 import toast from "react-hot-toast";
 import { computeSha256, getCurrentGps } from "@/lib/capture/cocoa-client";
 import { queueEvidenceUpload } from "@/lib/evidence-upload-queue";
+import { beginCapture, isSameSignIn, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { prepareInspectionPhoto, verifyInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { FINISHED_JOB_KEPT_ON_DEVICE, isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 import {
@@ -26,7 +27,9 @@ interface Props {
 export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
-  const pendingSubmitRef = useRef<{ key: string; payload: CaptureSubmitPayload; mayHaveArrived?: boolean } | null>(null);
+  const pendingSubmitRef = useRef<{ key: string; payload: CaptureSubmitPayload; uncertainSince?: string } | null>(null);
+  /** Who took the photo on screen, fixed when it was chosen (RA-7968). */
+  const capturedByRef = useRef<CaptureOwner | null>(null);
   const [lockedCaption, setLockedCaption] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [sha256, setSha256] = useState<string | null>(null);
@@ -41,12 +44,14 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
     }
     const selected = e.target.files?.[0];
     if (!selected) return;
+    const capturedBy = beginCapture();
     try {
       const f = await prepareInspectionPhoto(selected);
       const [hash, location] = await Promise.all([
         computeSha256(f),
         getCurrentGps(),
       ]);
+      capturedByRef.current = capturedBy;
       setFile(f);
       setSha256(hash);
       setGps(location ? { lat: location.lat, lng: location.lng } : null);
@@ -66,7 +71,10 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
     submittingRef.current = true;
     setUploading(true);
     try {
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const capturedBy = (capturedByRef.current ??= beginCapture());
+      // Someone else signed in since the photo was taken: it is not theirs to
+      // send, so it waits on the device for the person who took it.
+      if (!isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
         await queueForLater(submission, retryKey);
         return;
       }
@@ -82,6 +90,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
       }
 
       let res: Response;
+      const sentAt = new Date().toISOString();
       try {
         res = await fetch(`/api/inspections/${inspectionId}/photos`, {
           method: "POST",
@@ -92,7 +101,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
         // fetch() throws TypeError on network failure (offline mid-flight,
         // DNS/connection drop) — queue instead of hard-failing (RA-6997).
         if (err instanceof TypeError) {
-          pending.mayHaveArrived = true;
+          pending.uncertainSince ??= sentAt;
           await queueForLater(submission, retryKey);
           return;
         }
@@ -101,7 +110,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
 
       if (res.status >= 500 || [408, 409, 425, 429].includes(res.status)) {
         // Transient server-side failure — queue and retry on reconnect.
-        pending.mayHaveArrived = true;
+        pending.uncertainSince ??= sentAt;
         await queueForLater(submission, retryKey);
         return;
       }
@@ -134,7 +143,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
           thumbnailUrl: typeof verified.thumbnailUrl === "string" ? verified.thumbnailUrl : null,
         });
       } catch {
-        pending.mayHaveArrived = true;
+        pending.uncertainSince ??= sentAt;
         await queueForLater(submission, retryKey);
         return;
       }
@@ -170,7 +179,8 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
         capturedAtUtc: payload.capturedAtUtc,
         directRetryKey: retryKey,
         directCocoaSha256: payload.sha256,
-        liveSendUncertain: pendingSubmitRef.current?.mayHaveArrived,
+        liveSentAt: pendingSubmitRef.current?.uncertainSince,
+        capturedBy: capturedByRef.current ?? beginCapture(),
         finishedJobRefusal: finishedJobRefusal || undefined,
       });
       if (finishedJobRefusal) toast.error(FINISHED_JOB_KEPT_ON_DEVICE);
@@ -186,6 +196,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
   }
 
   function resetCapture() {
+    capturedByRef.current = null;
     pendingSubmitRef.current = null;
     setLockedCaption(null);
     setFile(null);

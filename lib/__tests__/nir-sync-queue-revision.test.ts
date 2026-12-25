@@ -169,7 +169,7 @@ describe("RA-8056 queued revision", () => {
         floorNumber: 0,
         editorSessionId: "tab-a",
         baseRevision: LOADED,
-        revision: SAVED,
+        revision: SAVED, clientUpdatedAt: payload().clientUpdatedAt,
       },
     ]);
   });
@@ -201,7 +201,7 @@ describe("RA-8056 queued revision", () => {
       floorNumber: 0,
       editorSessionId: "tab-a",
       baseRevision: LOADED,
-      revision: SAVED,
+      revision: SAVED, clientUpdatedAt: payload().clientUpdatedAt,
     });
   });
 });

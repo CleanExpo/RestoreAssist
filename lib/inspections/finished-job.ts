@@ -15,6 +15,9 @@ export const FINISHED_JOB_KEPT_ON_SCREEN =
 export const FINISHED_JOB_MAY_BE_ON_JOB =
   "This photo may already be on the job. Check the job's photos before retrying.";
 
+export const READING_MAY_BE_ON_JOB =
+  "This reading may already be on the job. Check the job's readings before retrying.";
+
 /** True only for the finished-job refusal, never for another 423. */
 export function isFinishedJobRefusal(status: number, body: unknown): boolean {
   if (status !== FINISHED_JOB_STATUS) return false;
