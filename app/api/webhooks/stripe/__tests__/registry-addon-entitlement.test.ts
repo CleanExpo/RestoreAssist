@@ -35,17 +35,25 @@ vi.mock("@/lib/billing/addon-registry", () => {
 
 vi.mock("@/lib/stripe", () => ({ stripe: {} }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { featureEntitlement: { upsert: vi.fn() } },
+  prisma: {
+    featureEntitlement: {
+      upsert: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+  },
 }));
 
 import { prisma } from "@/lib/prisma";
 import { handleRecurringAddonSubscription } from "../route";
 
-const mockUpsert = (
+const { upsert: mockUpsert, updateMany: mockUpdateMany } = (
   prisma as unknown as {
-    featureEntitlement: { upsert: ReturnType<typeof vi.fn> };
+    featureEntitlement: Record<
+      "upsert" | "updateMany",
+      ReturnType<typeof vi.fn>
+    >;
   }
-).featureEntitlement.upsert;
+).featureEntitlement;
 
 function makeSubscription(
   status: Stripe.Subscription.Status,
@@ -86,6 +94,16 @@ describe("handleRecurringAddonSubscription — fixture registry entry (RA-6920 B
           { stripePriceId: null },
           { NOT: { stripePriceId: "complimentary:founding-trial" } },
         ],
+        // RA-8029: nor a row a different running subscription holds.
+        AND: [
+          {
+            OR: [
+              { active: false },
+              { stripeSubscriptionId: null },
+              { stripeSubscriptionId: "sub_fixture_1" },
+            ],
+          },
+        ],
       },
       create: {
         workspaceId: "ws_9",
@@ -107,7 +125,8 @@ describe("handleRecurringAddonSubscription — fixture registry entry (RA-6920 B
       makeSubscription("canceled", FIXTURE_META),
     );
     expect(handled).toBe(true);
-    expect(mockUpsert.mock.calls[0][0].update.active).toBe(false);
+    expect(mockUpdateMany.mock.calls[0][0].data.active).toBe(false);
+    expect(mockUpsert).not.toHaveBeenCalled();
   });
 
   it("ignores a subscription whose metadata marker is not in the registry", async () => {

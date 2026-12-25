@@ -34,6 +34,7 @@ import {
   type HeldSubscription,
   ownerAllows,
 } from "@/lib/billing/live-base-subscription";
+import { linkAcceptedInvites } from "@/lib/account/accepted-invites";
 import { reportError } from "@/lib/observability";
 import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
 import {
@@ -533,9 +534,11 @@ export async function POST(request: NextRequest) {
         // out-of-sync email can break billing notifications.
         const updatedCustomer = event.data.object as Stripe.Customer;
         if (updatedCustomer.email && updatedCustomer.id) {
-          await prisma.user.updateMany({
-            where: { stripeCustomerId: updatedCustomer.id },
-            data: { email: updatedCustomer.email },
+          const where = { stripeCustomerId: updatedCustomer.id };
+          const data = { email: updatedCustomer.email };
+          await prisma.$transaction(async (tx) => {
+            await linkAcceptedInvites(tx, where);
+            await tx.user.updateMany({ where, data });
           });
         }
         break;

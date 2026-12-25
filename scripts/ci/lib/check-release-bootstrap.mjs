@@ -15,6 +15,8 @@ const APPROVED_EXTERNAL_ACTIONS = new Set([
   "actions/setup-node",
   "actions/setup-python",
   "actions/upload-artifact",
+  // UNI-4306: decides whether a safe pull request may merge itself; pinned to a full commit.
+  "CleanExpo/skills-library/.github/workflows/tier2-auto-merge-reusable.yml",
   "r0adkll/upload-google-play",
   "treosh/lighthouse-ci-action",
 ]);

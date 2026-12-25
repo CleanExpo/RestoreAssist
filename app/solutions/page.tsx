@@ -1,4 +1,5 @@
 "use client";
+import { PRICING_CONFIG } from "@/lib/pricing";
 
 import { useEffect } from "react";
 import Link from "next/link";
@@ -216,7 +217,7 @@ export default function SolutionsPage() {
               href="/signup"
               className="mt-8 inline-flex min-h-11 items-center justify-center rounded-lg bg-brand-bronze px-7 py-3 text-base font-semibold text-brand-navy transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bronze focus-visible:ring-offset-2"
             >
-              Start free — 15-day trial, 50 reports, no credit card
+              Start free — {PRICING_CONFIG.free.trialDays}-day trial, {PRICING_CONFIG.free.trialReportCredits} reports, no credit card
             </Link>
           </div>
         </div>
