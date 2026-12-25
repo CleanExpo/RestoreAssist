@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { shouldHideBillingUI } from "@/lib/capacitor";
-import { ArrowRight } from "lucide-react";
 import { CTA_PRIMARY, FONT_DISPLAY } from "@/components/landing/home/motion";
 import { TRIAL_ENTRY_PATH } from "@/lib/agent/trial-link";
 import { CARSI_ORIGIN } from "@/lib/carsi/training-links";
@@ -110,7 +109,7 @@ export function ReportCheck() {
           <div className="mt-6 border-t border-slate-200 pt-5 motion-safe:animate-in motion-safe:fade-in">
             <p className="mb-4">Try this kitchen job in RestoreAssist. Attach a photo, record the reading and review the draft before sharing it.</p>
             <a href={`${TRIAL_ENTRY_PATH}?ref=report_check`} className={`${CTA_PRIMARY} motion-reduce:transition-none`}>
-              Start a {PRICING_CONFIG.free.trialDays}-day free trial <ArrowRight aria-hidden="true" size={18} />
+              Start a {PRICING_CONFIG.free.trialDays}-day free trial
             </a>
             {wantsHelp && (
               <a href={learning} referrerPolicy="no-referrer" className="mt-5 block font-semibold text-brand-harbour underline underline-offset-4">
