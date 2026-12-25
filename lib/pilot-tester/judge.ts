@@ -88,11 +88,9 @@ export async function judgePilotAssessment(input: {
     !Number.isFinite(policy.maxEstimatedCostUsd) || policy.maxEstimatedCostUsd <= 0 ||
     (policy.maxInputTokens !== undefined && estimatedInputTokens > policy.maxInputTokens)
   ) {
-    await finalizeJudgeReceiptTerminal({
-      workspaceId: input.workspaceId, reservationId, receiptId: attempt.receiptId,
-      status: "FAILED", costMode: "none", errorStatus: 503,
-      errorMessage: "Server-owned pilot judge policy does not safely authorize this request",
-    });
+    await endUnsentCheck(
+      "JUDGE", attempt.receiptId, "Server-owned pilot judge policy does not safely authorize this request", 503,
+    );
     throw new PilotJudgeError(503, "Server-owned pilot judge policy does not safely authorize this request");
   }
 
@@ -100,15 +98,7 @@ export async function judgePilotAssessment(input: {
   if (!apiKey) {
     // Do not silently fall back to the harness's credential. That would make
     // release evidence impossible to reconcile server-side.
-    await finalizeJudgeReceiptTerminal({
-      workspaceId: input.workspaceId,
-      reservationId,
-      receiptId: attempt.receiptId,
-      status: "FAILED",
-      costMode: "none",
-      errorStatus: 503,
-      errorMessage: "Server-owned pilot judge is not configured",
-    });
+    await endUnsentCheck("JUDGE", attempt.receiptId, "Server-owned pilot judge is not configured", 503);
     throw new PilotJudgeError(503, "Server-owned pilot judge is not configured");
   }
   const start = Date.now();
@@ -143,11 +133,7 @@ export async function judgePilotAssessment(input: {
     ), () => !isSent);
   } catch (error) {
     if (error instanceof PilotContractError && error.code === "PILOT_SANDBOX_NOT_FOUND") {
-      await finalizeJudgeReceiptTerminal({
-        workspaceId: input.workspaceId, reservationId, receiptId: attempt.receiptId,
-        status: "FAILED", costMode: "none", errorStatus: 404,
-        errorMessage: "Pilot judge actor no longer has workspace authority",
-      });
+      await endUnsentCheck("JUDGE", attempt.receiptId, "Pilot judge actor no longer has workspace authority", 404);
       throw new PilotJudgeError(404, "Pilot sandbox workspace not found");
     }
     if (!isSent) {

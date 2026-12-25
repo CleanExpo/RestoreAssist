@@ -605,6 +605,34 @@ describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
       await expect(reconcilePilotBudget(reservationId, workspaceId, ownerId)).resolves.toMatchObject({ totalActualCostUsd: 0 });
     });
 
+    it.each([
+      ["judge", true], ["judge", false], ["adjuster", true], ["adjuster", false],
+    ])("ends a %s check at nothing when access ends before its request (job deleted: %s)", async (check, isDeleted) => {
+      const reservationId = await reserve(0.1);
+      const id = await assess(reservationId);
+      const binding = { actorUserId: ownerId, workspaceId, assessmentGenerationId: id, assessmentSha256 };
+      const setSandbox = (pilotSandboxEnabled: boolean) =>
+        prisma.workspace.update({ where: { id: workspaceId }, data: { pilotSandboxEnabled } });
+      const run = () => (check === "judge"
+        ? judgePilotAssessment({ ...binding, inspectionId: jobId, idempotencyKey: `judge-${id}` })
+        : runAdjusterAgent(jobId, binding));
+      beforeRequest.mockImplementationOnce(async () => {
+        if (isDeleted) expect((await ways[0][1]()).status).toBe(200);
+        await setSandbox(false);
+        return undefined;
+      });
+      try {
+        await expect(run()).rejects.toMatchObject({ status: 404 });
+      } finally {
+        await setSandbox(true);
+      }
+      expect(createMessage).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+      // Repeating a judge request gives the same answer.
+      if (check === "judge" && !isDeleted) await expect(run()).rejects.toMatchObject({ status: 404 });
+      await expect(reconcilePilotBudget(reservationId, workspaceId, ownerId)).resolves.toMatchObject({ totalActualCostUsd: 0 });
+    });
+
     it("gives an ordinary job as long as it needs to delete", async () => {
       await expect(deleteKeepingPilotCosts({ id: "no-pilot-work" }, (tx) => tx.$executeRaw`SELECT pg_sleep(5.5)`)).resolves.toBeDefined();
     }, 15_000);

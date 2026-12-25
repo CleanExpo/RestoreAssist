@@ -170,16 +170,24 @@ export async function requireOpenCheck(tx: Prisma.TransactionClient, kind: Check
   if (rows.length === 0) throw new PilotContractError(409, "PILOT_CHECK_CLOSED", "Pilot check is no longer open");
 }
 
-/** End a check whose request was never sent, wherever a deletion left it. */
-export async function endUnsentCheck(kind: CheckKind, receiptId: string) {
+/**
+ * End a check whose request was never sent, wherever a deletion left it. A judge
+ * receipt also keeps the status that repeating the request should return.
+ */
+export async function endUnsentCheck(
+  kind: CheckKind,
+  receiptId: string,
+  errorMessage = "Pilot check ended before anything was sent",
+  errorStatus?: number,
+) {
   const unsent = {
     where: { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] } },
     data: {
       status: "FAILED", costUsd: 0, leaseExpiresAt: null, terminalAt: new Date(),
-      errorMessage: "Pilot check ended before anything was sent",
+      errorMessage,
     },
   };
-  if (kind === "JUDGE") await prisma.pilotJudgeReceipt.updateMany(unsent);
+  if (kind === "JUDGE") await prisma.pilotJudgeReceipt.updateMany({ ...unsent, data: { ...unsent.data, errorStatus } });
   else await prisma.pilotAdjusterReceipt.updateMany(unsent);
   await prisma.pilotGenerationReceipt.updateMany(unsent);
 }

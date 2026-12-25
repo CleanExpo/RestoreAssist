@@ -376,10 +376,7 @@ export async function runAdjusterAgent(
       });
   } catch (error) {
     if (requestedBinding && error instanceof PilotContractError && error.code === "PILOT_SANDBOX_NOT_FOUND") {
-      await finalizePilotAdjuster(
-        pilotReceiptId!, pilotReservationId!, "FAILED", 0, undefined,
-        "Pilot adjuster actor no longer has workspace authority",
-      );
+      await endUnsentCheck("ADJUSTER", pilotReceiptId!, "Pilot adjuster actor no longer has workspace authority");
       throw error;
     }
     if (pilotReceiptId && !isSent) {

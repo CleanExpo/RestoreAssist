@@ -25,7 +25,8 @@ vi.mock("@/lib/prisma", () => ({
     assessmentGeneration: {
       findFirst: assessmentGenerationFindFirst,
     },
-    pilotJudgeReceipt: {},
+    pilotJudgeReceipt: { updateMany: (...a: unknown[]) => receiptUpdateMany(...a) },
+    pilotGenerationReceipt: { updateMany: async () => ({ count: 0 }) },
   },
 }));
 vi.mock("@/lib/ai/task-policy", () => ({
