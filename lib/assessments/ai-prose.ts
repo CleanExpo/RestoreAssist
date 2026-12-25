@@ -56,26 +56,6 @@ export interface EnhanceProseArgs {
   userId: string;
   /** A server-owned pilot receipt already holds this operation's maximum. */
   pilotAccounting?: boolean;
-  /**
-   * Runs before every request to the provider, repeats included, and returns
-   * how many milliseconds the request may take. If it throws, nothing more is
-   * sent: the other sections keep their original text, or if nothing was sent
-   * at all the error is thrown on.
-   */
-  beforeRequest?: () => Promise<number>;
-  /** The key from `resolveProseKey`, or null for none. Left out: looked up here. */
-  key?: ProseKey | null;
-}
-
-export type ProseKey = Awaited<ReturnType<typeof resolveWorkspaceAiKey>>;
-
-/** The workspace's own Anthropic key, or null when it has none to use. */
-export async function resolveProseKey(userId: string): Promise<ProseKey | null> {
-  try {
-    return await resolveWorkspaceAiKey(userId, "ANTHROPIC");
-  } catch {
-    return null;
-  }
 }
 
 export interface EnhanceProseResult {
@@ -91,8 +71,6 @@ export interface EnhanceProseResult {
    * call ran.
    */
   costUsd: number | null;
-  /** The part of `costUsd` that is only held, because its cost is unknown. */
-  uncertainUsd?: number;
   /** Wall-clock ms for the AI call; null when no call ran. */
   latencyMs: number | null;
   modelUsed: string | null;
@@ -168,8 +146,13 @@ export async function enhanceReportProse(
   // 1. Resolve the workspace's own BYOK Anthropic key (RA-6963, P1). Never the
   // platform ANTHROPIC_API_KEY. No key (NoWorkspaceKeyError) degrades to the
   // original sections, exactly as before — no HTTP change.
-  const key = args.key === undefined ? await resolveProseKey(args.userId) : args.key;
-  if (!key) {
+  let apiKey: string;
+  let keyWorkspaceId: string;
+  try {
+    const resolved = await resolveWorkspaceAiKey(args.userId, "ANTHROPIC");
+    apiKey = resolved.apiKey;
+    keyWorkspaceId = resolved.workspaceId;
+  } catch {
     return {
       sections: original,
       enhanced: false,
@@ -179,8 +162,6 @@ export async function enhanceReportProse(
       modelUsed: null,
     };
   }
-
-  const { apiKey, workspaceId: keyWorkspaceId } = key;
 
   // 2. Reserve the most these rewrites can cost against the workspace that
   // owns the key (it pays), so the daily budget can't be overrun. Skipped for
@@ -230,40 +211,19 @@ export async function enhanceReportProse(
   // billed, or a reply whose usage cannot prove what it cost.
   let uncertainUsd = 0;
 
-  let sent = false;
-  let stopped = false;
-
   for (const { section, userPrompt, holdUsd } of calls) {
-    if (stopped) {
-      enhanced.push(section);
-      continue;
-    }
-    let counted = false;
     try {
-      const message = await retryUnbilledRefusals(async () => {
-        let timeout: number | undefined;
-        try {
-          timeout = await args.beforeRequest?.();
-        } catch (err) {
-          stopped = true;
-          throw err;
-        }
-        sent = true;
-        return client.messages.create({
-          model: PROSE_MODEL,
-          max_tokens: PROSE_MAX_OUTPUT_TOKENS,
-          system: systemPrompt,
-          messages: [
-            {
-              role: "user",
-              content: userPrompt,
-            },
-          ],
-        }, timeout === undefined
-          ? undefined
-          // `timeout` ends when the reply starts; the signal covers all of it.
-          : { timeout, signal: AbortSignal.timeout(timeout) });
-      });
+      const message = await retryUnbilledRefusals(() => client.messages.create({
+        model: PROSE_MODEL,
+        max_tokens: PROSE_MAX_OUTPUT_TOKENS,
+        system: systemPrompt,
+        messages: [
+          {
+            role: "user",
+            content: userPrompt,
+          },
+        ],
+      }));
       const billed = billedUsage(message.usage);
       if (billed) {
         totalInputTokens += billed.inputTokens;
@@ -272,7 +232,6 @@ export async function enhanceReportProse(
       } else {
         uncertainUsd += holdUsd;
       }
-      counted = true;
       const textBlock = message.content.find((b) => b.type === "text");
       const raw = textBlock && textBlock.type === "text" ? textBlock.text : "";
       const parsed = tryParseBody(raw);
@@ -285,10 +244,7 @@ export async function enhanceReportProse(
         allOk = false;
       }
     } catch (err) {
-      if (stopped && !sent) throw err;
-      // Stopped here, this section's request was not sent, or was refused. A
-      // reply that cannot be read has its cost already.
-      if (!counted && !stopped && !refusedWithoutBilling(err)) uncertainUsd += holdUsd;
+      if (!refusedWithoutBilling(err)) uncertainUsd += holdUsd;
       console.error("[ai-prose] section enhancement failed", err);
       enhanced.push(section);
       allOk = false;
@@ -319,7 +275,6 @@ export async function enhanceReportProse(
     enhanced: allOk,
     degradedReason: allOk ? undefined : "PARTIAL_PARSE_FAIL",
     costUsd,
-    uncertainUsd,
     latencyMs,
     modelUsed: PROSE_MODEL,
   };

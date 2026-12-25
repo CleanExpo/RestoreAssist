@@ -12,9 +12,6 @@ import { hasPermission } from "@/lib/workspace/permissions";
 export const PILOT_SANDBOX_MARKER = "RESTOREASSIST_PILOT_SANDBOX_V1";
 const RESERVATION_TTL_MS = 15 * 60 * 1000;
 const GENERATION_LEASE_MS = 2 * 60 * 1000;
-/** For a transaction that must not give up its turn at the workspace lock. Each
- * AI request holds it for up to two minutes, and several may queue. */
-const WAIT_FOR_WORKSPACE = { maxWait: 30_000, timeout: 300_000 };
 
 export class PilotContractError extends Error {
   constructor(
@@ -63,13 +60,6 @@ export async function approvePilotNoChargeInTransaction(
   }
   const approvalCount = new Set(approvals.map((approval) => approval.approvedById)).size;
   return { approved: approvalCount >= 2, approvalCount };
-}
-
-/** The least an unsettled receipt can be settled at: the part of its charge that
- * is proven. It is kept where the reply goes when the request succeeds. */
-export function provenPilotCostUsd(reply: Prisma.JsonValue): number {
-  const proven = reply && typeof reply === "object" && !Array.isArray(reply) ? reply.provenCostUsd : 0;
-  return typeof proven === "number" ? proven : 0;
 }
 
 export function startOfTodayUtc(now = new Date()): Date {
@@ -143,13 +133,11 @@ export async function requirePilotWorkspaceActorInTransaction(
 /** Keep the mutable workspace/RBAC rows locked for the complete provider
  * operation. Revocation writers must update/delete one of these rows and will
  * therefore serialize after the provider request. Re-check after acquiring
- * the RBAC locks so a revocation racing the first read cannot slip through.
- * This holds a connection until the operation ends, so the operation must be
- * the provider request alone, or database work that uses its `tx`. */
+ * the RBAC locks so a revocation racing the first read cannot slip through. */
 export async function withPilotWorkspaceProviderAuthority<T>(
   actorUserId: string,
   workspaceId: string,
-  operation: (tx: Prisma.TransactionClient) => Promise<T>,
+  operation: () => Promise<T>,
 ): Promise<T> {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`);
@@ -168,7 +156,7 @@ export async function withPilotWorkspaceProviderAuthority<T>(
       FOR UPDATE OF wm, mrb, wr, rp, p
     `);
     await requirePilotWorkspaceActorInTransaction(tx, actorUserId, workspaceId);
-    return operation(tx);
+    return operation();
   }, {
     isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     maxWait: 5_000,
@@ -373,9 +361,6 @@ export async function claimPilotGeneration(input: {
       if (existing.status === "SUCCEEDED" && existing.response) return { kind: "replay", response: existing.response };
       if (existing.status === "UNRESOLVED") throw new PilotContractError(409, "PILOT_PROVIDER_OUTCOME_UNRESOLVED", "Pilot generation provider outcome is unresolved");
       if (existing.status === "FAILED") throw new PilotContractError(409, "PILOT_GENERATION_FAILED", existing.errorMessage ?? "Pilot generation previously failed");
-      if (existing.status !== "PENDING") {
-        throw new PilotContractError(409, "PILOT_GENERATION_FAILED", "Pilot generation has already ended");
-      }
       throw new PilotContractError(409, "PILOT_GENERATION_IN_PROGRESS", "Pilot generation is already in progress");
     }
     const existingOperation = await tx.pilotGenerationReceipt.findUnique({
@@ -449,145 +434,16 @@ export async function finalizePilotGeneration(input: {
       ...(overage ? { errorMessage: "Pilot generation exceeded its preauthorised maximum" } : {}),
     } });
     if (updated.count !== 1) throw new PilotContractError(409, "PILOT_GENERATION_RACE", "Pilot generation receipt is no longer pending");
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_WORKSPACE });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-/** The receipt and its budget, locked and up to date. A transaction that waited
- * behind another keeps its older view of both, and locking a row that changed
- * since then fails instead of using that view. */
-async function lockPilotGeneration(
-  tx: Prisma.TransactionClient,
-  input: { receiptId: string; workspaceId: string },
-) {
-  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
-  await tx.$queryRaw(Prisma.sql`
-    SELECT g."id"
-    FROM "PilotGenerationReceipt" g
-    JOIN "PilotBudgetReservation" b ON b."id" = g."reservationId"
-    WHERE g."id" = ${input.receiptId} AND g."workspaceId" = ${input.workspaceId}
-    FOR UPDATE OF g, b
-  `);
-  return tx.pilotGenerationReceipt.findFirst({
-    where: { id: input.receiptId, workspaceId: input.workspaceId },
-    select: {
-      status: true, costUsd: true, authorisedMaxCostUsd: true, leaseExpiresAt: true, reservationId: true,
-      assessmentGenerationId: true,
-      reservation: { select: { reconciledAt: true, expiresAt: true } },
-    },
-  });
-}
-
-const generationRace = () =>
-  new PilotContractError(409, "PILOT_GENERATION_RACE", "Pilot generation is no longer open");
-
-/** Refuse a paid request unless its claim still holds the money for it, and say
- * how many milliseconds the claim has left. Run before every request, in the
- * transaction that stays open for them, so that the claim cannot be settled
- * until they end. */
-export async function requireOpenPilotGeneration(
-  tx: Prisma.TransactionClient,
-  input: { receiptId: string; workspaceId: string },
-) {
-  const row = await lockPilotGeneration(tx, input);
-  const now = Date.now();
-  if (row?.status !== "PENDING" || !row.leaseExpiresAt || row.reservation.reconciledAt) throw generationRace();
-  const leftMs = Math.min(row.leaseExpiresAt.getTime(), row.reservation.expiresAt.getTime()) - now;
-  if (leftMs <= 0) throw generationRace();
-  return leftMs;
-}
-
-/** Link the receipt to its assessment in the transaction that saves it, so that
- * the two are never counted as separate charges. The request may outlive its
- * lease, but nothing is saved against a settled receipt or a closed budget. */
-export async function linkPilotGeneration(
-  tx: Prisma.TransactionClient,
-  input: { receiptId: string; workspaceId: string; assessmentGenerationId: string },
-) {
-  const row = await lockPilotGeneration(tx, input);
-  if (!row || !["PENDING", "UNRESOLVED"].includes(row.status) || row.reservation.reconciledAt) throw generationRace();
-  await tx.pilotGenerationReceipt.update({
-    where: { id: input.receiptId },
-    data: { assessmentGenerationId: input.assessmentGenerationId },
-  });
-}
-
-/** Give a claim back when nothing was sent to a provider, so that nothing was
- * charged. The receipt goes, because it would otherwise refuse the same
- * assessment for the rest of the reservation. One with an assessment stays: the
- * save went through although it was reported as failed. */
-export async function releasePilotGeneration(input: { receiptId: string; workspaceId: string }) {
+export async function markPilotGenerationUnresolved(input: { receiptId: string; workspaceId: string; errorMessage: string }) {
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
-    await tx.pilotGenerationReceipt.deleteMany({
-      where: { id: input.receiptId, workspaceId: input.workspaceId, status: "PENDING", assessmentGenerationId: null },
-    });
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_WORKSPACE });
-}
-
-/** Keep the cost of a claim's requests in the transaction that already holds the
- * workspace for them, so that it waits for no lock and no connection. */
-export async function keepPilotGenerationCost(
-  tx: Prisma.TransactionClient,
-  input: { receiptId: string; costUsd: number; uncertainUsd: number },
-) {
-  const { receiptId, costUsd, uncertainUsd } = input;
-  const open = { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] } };
-  await tx.pilotGenerationReceipt.updateMany({ where: open, data: { response: { provenCostUsd: costUsd } } });
-  await tx.pilotGenerationReceipt.updateMany({
-    where: { ...open, costUsd: { lt: costUsd + uncertainUsd } }, data: { costUsd: costUsd + uncertainUsd },
-  });
-}
-
-/** End a claim whose request may have been sent. `costUsd` is the proven charge
- * and `uncertainUsd` the most that requests with an unknown cost may add to it.
- * With nothing uncertain the receipt is settled at the charge, if that is zero or
- * the saved assessment already counts it. Otherwise it waits to be settled by
- * hand, for no less than the proven part, and holds its maximum until then: what
- * is left of a budget is worked out without settled charges that have no
- * assessment. One that was settled for less than the proven part in the meantime
- * is corrected, with its budget if that has closed. */
-export async function markPilotGenerationUnresolved(input: {
-  receiptId: string; workspaceId: string; errorMessage: string; costUsd?: number; uncertainUsd?: number;
-}) {
-  const { errorMessage } = input;
-  const provenUsd = Number.isFinite(input.costUsd) ? input.costUsd! : 0;
-  const isKnown = Number.isFinite(input.costUsd) && !(input.uncertainUsd);
-  const record = () => prisma.$transaction(async (tx) => {
-    const row = await lockPilotGeneration(tx, input);
-    if (!row) return;
-    const isOpen = row.status === "PENDING" || row.status === "UNRESOLVED";
-    const isCounted = provenUsd === 0 || row.assessmentGenerationId !== null;
-    if (isOpen && !(isKnown && isCounted)) {
-      await tx.pilotGenerationReceipt.update({ where: { id: input.receiptId }, data: {
-        status: "UNRESOLVED", leaseExpiresAt: null, recoveryRequiredAt: new Date(), errorMessage,
-        costUsd: Math.max(row.costUsd, provenUsd + (input.uncertainUsd || 0)),
-        ...(provenUsd > 0 ? { response: { provenCostUsd: provenUsd } } : {}),
-      } });
-      return;
-    }
-    if (!isOpen && provenUsd <= row.costUsd + 1e-9) return;
-    await tx.pilotGenerationReceipt.update({ where: { id: input.receiptId }, data: {
-      status: provenUsd > row.authorisedMaxCostUsd + 1e-9 ? "OVERAGE" : "FAILED", costUsd: provenUsd,
-      leaseExpiresAt: null, terminalAt: new Date(),
-      errorMessage: isOpen ? errorMessage : "Pilot generation charge arrived after the receipt was settled",
-      // An earlier decision that it was not charged no longer stands.
-      ...(row.status === "NOT_CHARGED" ? { resolutionOutcome: null } : {}),
+    await tx.pilotGenerationReceipt.updateMany({ where: { id: input.receiptId, workspaceId: input.workspaceId, status: "PENDING" }, data: {
+      status: "UNRESOLVED", errorMessage: input.errorMessage,
     } });
-    if (row.reservation.reconciledAt) {
-      const extra = { increment: isOpen ? provenUsd : provenUsd - row.costUsd };
-      await tx.pilotBudgetReservation.update({
-        where: { id: row.reservationId },
-        data: { generationCostUsd: extra, totalActualCostUsd: extra, reconciledSpentUsd: extra },
-      });
-    }
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_WORKSPACE });
-  // It may be refused for waiting behind another change. Repeating it is safe,
-  // and giving up would lose the charge.
-  try {
-    await record();
-  } catch {
-    await record();
-  }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
 export async function resolveUnresolvedPilotGeneration(input: {
@@ -612,9 +468,6 @@ export async function resolveUnresolvedPilotGeneration(input: {
       return { receiptId: row.id, status: row.status };
     }
     if (row.status !== "UNRESOLVED") throw new PilotContractError(409, "CONFLICT", "Pilot generation receipt is not unresolved");
-    if (input.costUsd < provenPilotCostUsd(row.response) - 1e-9) {
-      throw new PilotContractError(409, "CONFLICT", "Pilot generation cost is below its proven charge");
-    }
     if (input.outcome === "CONFIRMED_NOT_CHARGED") {
       const approval = await approvePilotNoChargeInTransaction(tx, {
         workspaceId: input.workspaceId, receiptKind: "GENERATION", receiptId: row.id,

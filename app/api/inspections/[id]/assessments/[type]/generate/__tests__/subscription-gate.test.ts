@@ -22,10 +22,6 @@ const requirePilotWorkspace = vi.hoisted(() => vi.fn());
 const claimPilotGeneration = vi.hoisted(() => vi.fn());
 const finalizePilotGeneration = vi.hoisted(() => vi.fn());
 const markPilotGenerationUnresolved = vi.hoisted(() => vi.fn());
-const keepPilotGenerationCost = vi.hoisted(() => vi.fn());
-const requireOpenPilotGeneration = vi.hoisted(() => vi.fn());
-const linkPilotGeneration = vi.hoisted(() => vi.fn());
-const releasePilotGeneration = vi.hoisted(() => vi.fn());
 const withPilotWorkspaceProviderAuthority = vi.hoisted(() => vi.fn((_u: string, _w: string, operation: () => unknown) => operation()));
 
 vi.mock("next-auth", () => ({
@@ -60,10 +56,6 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   requirePilotWorkspace: (...a: unknown[]) => requirePilotWorkspace(...a),
   claimPilotGeneration: (...a: unknown[]) => claimPilotGeneration(...a),
   finalizePilotGeneration: (...a: unknown[]) => finalizePilotGeneration(...a),
-  requireOpenPilotGeneration: (...a: unknown[]) => requireOpenPilotGeneration(...a),
-  linkPilotGeneration: (...a: unknown[]) => linkPilotGeneration(...a),
-  releasePilotGeneration: (...a: unknown[]) => releasePilotGeneration(...a),
-  keepPilotGenerationCost: (...a: unknown[]) => keepPilotGenerationCost(...a),
   markPilotGenerationUnresolved: (...a: unknown[]) => markPilotGenerationUnresolved(...a),
   withPilotWorkspaceProviderAuthority: (...a: [string, string, () => unknown]) => withPilotWorkspaceProviderAuthority(...a),
   PilotContractError: class PilotContractError extends Error {
@@ -171,18 +163,6 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
       workspaceId: "ws-inspection",
       pilotBudgetReservationId: "reservation-inspection",
     }));
-
-    // The lock is handed over, not held throughout.
-    expect(withPilotWorkspaceProviderAuthority).not.toHaveBeenCalled();
-    const { pilot } = generateAssessment.mock.calls[0][0];
-    await expect(pilot.withAuthority(async () => "sent")).resolves.toBe("sent");
-    expect(withPilotWorkspaceProviderAuthority).toHaveBeenCalledWith("user-1", "ws-inspection", expect.any(Function));
-    await pilot.beforeRequest("tx");
-    expect(requireOpenPilotGeneration).toHaveBeenCalledWith("tx", { receiptId: "generation-receipt-1", workspaceId: "ws-inspection" });
-    await pilot.onSave("tx", "gen1");
-    expect(linkPilotGeneration).toHaveBeenCalledWith("tx", {
-      receiptId: "generation-receipt-1", workspaceId: "ws-inspection", assessmentGenerationId: "gen1",
-    });
   });
 
   it("rejects pilot binding when the inspection workspace is not a pilot sandbox", async () => {
@@ -205,88 +185,5 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
     expect(res.status).toBe(412);
     expect(currentPilotReservation).not.toHaveBeenCalled();
     expect(generateAssessment).not.toHaveBeenCalled();
-  });
-
-  describe("how a pilot assessment ends its claim", () => {
-    const pilotReq = (enhanceWithAi: boolean) =>
-      new NextRequest("http://localhost/api/inspections/i1/assessments/MOULD/generate", {
-        method: "POST",
-        body: JSON.stringify({ enhanceWithAi }),
-        headers: { "content-type": "application/json", "x-pilot-tester-run-id": "run-abcdef", "idempotency-key": "generation-key-123" },
-      });
-    const claim = { receiptId: "generation-receipt-1", workspaceId: "ws1" };
-    const notSaved = { ok: false, status: 500, code: "PERSISTENCE_FAILED", message: "not saved" };
-
-    it("gives its claim back when the job is missing details", async () => {
-      generateAssessment.mockResolvedValue({ ok: false, status: 422, code: "INSUFFICIENT_DATA", message: "Class is missing" });
-      expect((await POST(pilotReq(true), { params })).status).toBe(422);
-      expect(releasePilotGeneration).toHaveBeenCalledWith(claim);
-      expect(markPilotGenerationUnresolved).not.toHaveBeenCalled();
-    });
-
-    it("gives its claim back when it stops before the request", async () => {
-      generateAssessment.mockRejectedValue(new Error("read failed"));
-      expect((await POST(pilotReq(true), { params })).status).toBe(500);
-      expect(releasePilotGeneration).toHaveBeenCalledWith(claim);
-    });
-
-    it.each([
-      ["fails", undefined, async () => { throw new Error("timed out"); }],
-      ["is not saved", 0.09, async () => notSaved],
-    ])("keeps its hold when a request was sent and it %s", async (_name, costUsd, after) => {
-      generateAssessment.mockImplementation(async ({ pilot }) => {
-        pilot.requestStarting();
-        if (costUsd) await pilot.costKnown("tx", costUsd, 0.004);
-        return after();
-      });
-      expect((await POST(pilotReq(true), { params })).status).toBe(500);
-      expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, ...(costUsd && { costUsd, uncertainUsd: 0.004 }) }));
-      expect(releasePilotGeneration).not.toHaveBeenCalled();
-    });
-
-    it.each([[0.004, false], [0, true]])("with %s of its cost unknown is finished: %s", async (uncertainUsd, finished) => {
-      generateAssessment.mockImplementation(async ({ pilot }) => {
-        pilot.requestStarting();
-        await pilot.costKnown("tx", 0.006, uncertainUsd);
-        return { ok: true, persistedId: "gen1", result: { report: {}, meta: { costEstimateUsd: 0.006 + uncertainUsd } } };
-      });
-      const res = await POST(pilotReq(true), { params });
-      expect(res.status).toBe(200);
-      expect(await res.json()).toMatchObject({ assessmentGenerationId: "gen1" });
-      expect(finalizePilotGeneration).toHaveBeenCalledTimes(finished ? 1 : 0);
-      if (finished) expect(markPilotGenerationUnresolved).not.toHaveBeenCalled();
-      else expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, costUsd: 0.006, uncertainUsd }));
-      expect(releasePilotGeneration).not.toHaveBeenCalled();
-    });
-
-    it("settles its claim at nothing when it is saved without a request but not finished", async () => {
-      finalizePilotGeneration.mockRejectedValueOnce(new Error("connection lost"));
-      expect((await POST(pilotReq(false), { params })).status).toBe(500);
-      expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, costUsd: 0, uncertainUsd: 0 }));
-      expect(releasePilotGeneration).not.toHaveBeenCalled();
-    });
-
-    it("reports what went wrong first when its claim cannot be ended", async () => {
-      const { PilotContractError } = await import("@/lib/pilot-tester/budget-contract");
-      generateAssessment.mockRejectedValue(new PilotContractError(409, "PILOT_GENERATION_RACE", "no longer open"));
-      releasePilotGeneration.mockRejectedValueOnce(new Error("connection lost"));
-      expect((await POST(pilotReq(true), { params })).status).toBe(409);
-    });
-
-    it.each([true, false])("gives its claim back when it sends nothing and is not saved (AI: %s)", async (enhanceWithAi) => {
-      generateAssessment.mockImplementation(async ({ pilot }) => {
-        await pilot.withAuthority(async () => null);
-        return notSaved;
-      });
-      expect((await POST(pilotReq(enhanceWithAi), { params })).status).toBe(500);
-      expect(releasePilotGeneration).toHaveBeenCalledWith(claim);
-    });
-
-    it("says so when the same request is still running", async () => {
-      const { PilotContractError } = await import("@/lib/pilot-tester/budget-contract");
-      claimPilotGeneration.mockRejectedValue(new PilotContractError(409, "PILOT_GENERATION_IN_PROGRESS", "Already in progress"));
-      expect((await POST(pilotReq(true), { params })).status).toBe(409);
-      expect(generateAssessment).not.toHaveBeenCalled();
-    });
   });
 });
