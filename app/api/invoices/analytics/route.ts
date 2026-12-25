@@ -94,7 +94,8 @@ export async function GET(request: NextRequest) {
             lte: lastDayOfMonth,
           },
         },
-        _sum: { totalIncGST: true },
+        // Money received: a credit note can settle part or all of an invoice.
+        _sum: { amountPaid: true },
       }),
       prisma.invoice.aggregate({
         where: {
@@ -115,7 +116,7 @@ export async function GET(request: NextRequest) {
     const totalRevenue = totalRevenueResult._sum.totalIncGST ?? 0;
     const outstanding = outstandingResult._sum.amountDue ?? 0;
     const draftTotal = draftTotalResult._sum.totalIncGST ?? 0;
-    const paidThisMonthTotal = paidThisMonthResult._sum.totalIncGST ?? 0;
+    const paidThisMonthTotal = paidThisMonthResult._sum.amountPaid ?? 0;
     const overdue = overdueResult._sum.amountDue ?? 0;
     const statusCounts = Object.fromEntries(
       statusCountRows.map((row) => [row.status, row._count._all]),

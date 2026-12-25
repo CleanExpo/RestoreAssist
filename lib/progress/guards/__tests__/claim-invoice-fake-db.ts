@@ -116,6 +116,12 @@ export function fakeDb(options: FakeDbOptions = {}) {
         return query(payments as never[], args);
       },
     },
+    invoiceAuditLog: {
+      findMany: async (args: FindManyArgs = {}) => {
+        record("invoiceAuditLog", "findMany", args);
+        return [];
+      },
+    },
     scopeVariation: {
       count: async () => options.pendingVariations ?? 0,
     },

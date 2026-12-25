@@ -100,9 +100,8 @@ describe("every invoice writer closes stale checkout sessions", () => {
       expect.arrayContaining([
         "app/api/invoices/[id]/route.ts",
         "app/api/invoices/[id]/payments/route.ts",
-        "app/api/cron/sync-xero-payments/route.ts",
-        "lib/integrations/webhook-processor.ts",
-        "lib/integrations/xero/webhook-processor.ts",
+        // The Xero, QuickBooks and MYOB paths all write through this owner (RA-8807).
+        "lib/invoices/external-payment.ts",
         "lib/invoices/reconcile-stripe-payment-intent.ts",
       ]),
     );

@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { prisma } from "@/lib/prisma";
+import { balanceAddsUp } from "@/lib/invoices/chargeable";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { PaymentMethod } from "@prisma/client";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
@@ -148,7 +150,7 @@ export async function POST(
               if (
                 invoice.amountPaid < 0 ||
                 invoice.amountDue < 0 ||
-                invoice.amountPaid + invoice.amountDue !== invoice.totalIncGST
+                !balanceAddsUp(await withAppliedCredit(tx, invoice))
               ) {
                 return { kind: "invalid-balance" as const };
               }

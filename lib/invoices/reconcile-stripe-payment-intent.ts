@@ -24,7 +24,8 @@
 import type Stripe from "stripe";
 import { unlinkedInvoiceOwnsAccount } from "@/lib/invoices/invoice-business";
 import { prisma } from "@/lib/prisma";
-import { isChargeable } from "@/lib/invoices/chargeable";
+import { balanceAddsUp, isChargeable } from "@/lib/invoices/chargeable";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { raiseUnrecordedPayment } from "@/lib/invoices/payment-alerts";
 import { onInvoicePaid } from "@/lib/lifecycle/subscribers/invoice-paid";
@@ -250,8 +251,8 @@ export async function reconcileInvoicePaymentIntent(
             }
             if (
               invoice.status !== "PAID" ||
-              invoice.amountPaid !== invoice.totalIncGST ||
-              invoice.amountDue !== 0
+              invoice.amountDue !== 0 ||
+              !balanceAddsUp(await withAppliedCredit(tx, invoice))
             ) {
               throw new Error(
                 `PaymentIntent ${paymentIntent.id} evidence conflicts with invoice balance`,
@@ -290,7 +291,7 @@ export async function reconcileInvoicePaymentIntent(
 
           // The checkouts ask the same question before they charge, so a
           // payment they take can always be recorded here.
-          if (!isChargeable(invoice) || amountReceived !== invoice.amountDue) {
+          if (!isChargeable(await withAppliedCredit(tx, invoice)) || amountReceived !== invoice.amountDue) {
             throw new UnrecordablePaymentError(
               `PaymentIntent ${paymentIntent.id} amount or invoice state does not match invoice ${invoiceId}`,
             );
@@ -304,7 +305,8 @@ export async function reconcileInvoicePaymentIntent(
               amountDue: invoice.amountDue,
             },
             data: {
-              amountPaid: invoice.totalIncGST,
+              // Not the total: a credit can have taken part of it, and is not money.
+              amountPaid: invoice.amountPaid + amountReceived,
               amountDue: 0,
               status: "PAID",
               paidDate: paidAt,
