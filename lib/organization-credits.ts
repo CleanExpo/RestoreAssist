@@ -366,27 +366,6 @@ async function acceptedInviteAtOrBefore(
 }
 
 /**
- * Whether the user ever accepted an invite into a business other than
- * `organizationId` (any business at all when that is null). A role-change audit
- * row counts, because only a member can have one.
- */
-export async function hasAcceptedInviteOutside(
-  userId: string,
-  email: string,
-  organizationId: string | null,
-): Promise<boolean> {
-  const invite = await prisma.userInvite.findFirst({
-    where: {
-      ...(organizationId ? { organizationId: { not: organizationId } } : {}),
-      usedAt: { not: null },
-      OR: acceptedBy(userId, email),
-    },
-    select: { usedAt: true },
-  });
-  return Boolean(invite);
-}
-
-/**
  * RA-7893 — the one rule for a logged-in route that charges, sends or uses a
  * paid add-on while acting on one resource (job, report, invoice): true only
  * when the business the RESOURCE belongs to (getResourceTenantOwner, from

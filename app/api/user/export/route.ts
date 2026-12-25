@@ -72,12 +72,20 @@ export async function GET(request: NextRequest) {
 
     const scope = await resolveExportScope(session.user.id);
     if (scope !== "full") {
+      const profile = await readProfile(session.user.id);
+      if (!profile) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Account not found. Sign in again.",
+          status: 404,
+        });
+      }
       return downloadJson("profile", {
         exportedAt: new Date().toISOString(),
         exportVersion: "1.0",
         scope: "profile",
         note: PROFILE_ONLY_NOTE[scope],
-        user: await readProfile(session.user.id),
+        user: profile,
       });
     }
 

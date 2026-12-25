@@ -19,7 +19,16 @@ vi.mock("@/lib/prisma", () => {
   };
   return {
     prisma: {
-      user: { findUnique: record("User", { id: "user-1" }) },
+      user: {
+        findUnique: record("User", {
+          id: "user-1",
+          email: "user-1@test.local",
+          createdAt: new Date(),
+          organizationId: null,
+          organizationLeftAt: null,
+          organizationLeftId: null,
+        }),
+      },
       userInvite: { findFirst: record("UserInvite", null) },
       report: { findMany: record("Report", []) },
       client: { findMany: record("Client", []) },

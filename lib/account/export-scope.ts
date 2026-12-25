@@ -1,4 +1,4 @@
-import { hasAcceptedInviteOutside } from "@/lib/organization-credits";
+import { hasAcceptedInviteOutside } from "@/lib/account/accepted-invites";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -22,17 +22,17 @@ export async function resolveExportScope(userId: string): Promise<ExportScope> {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: {
+        id: true,
         email: true,
+        createdAt: true,
         organizationId: true,
         organizationLeftAt: true,
         organizationLeftId: true,
       },
     });
     if (!user) return "unconfirmed";
-    if (user.organizationLeftAt || user.organizationLeftId) return "profile";
-    return (await hasAcceptedInviteOutside(userId, user.email, user.organizationId))
-      ? "profile"
-      : "full";
+    if (user.organizationLeftAt !== null || user.organizationLeftId !== null) return "profile";
+    return (await hasAcceptedInviteOutside(user)) ? "profile" : "full";
   } catch (error) {
     console.error("[user/export] membership could not be read:", error);
     return "unconfirmed";
