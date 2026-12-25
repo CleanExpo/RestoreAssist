@@ -6,6 +6,7 @@
  * Returns the next question or completion status
  */
 
+import { ownsRecord } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { QuestionType } from "@prisma/client";
 import { getServerSession } from "next-auth/next";
@@ -76,7 +77,7 @@ export async function POST(request: NextRequest) {
       }
 
       // Verify session belongs to user
-      if (interviewSession.userId !== user.id) {
+      if (!(await ownsRecord(user.id, interviewSession))) {
         return apiError(request, {
           code: "FORBIDDEN",
           message: "Unauthorized: session does not belong to user",

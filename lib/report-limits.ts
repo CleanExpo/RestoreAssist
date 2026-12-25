@@ -459,7 +459,7 @@ export async function deductCreditsAndTrackUsage(
 ): Promise<ReportCharge> {
   const db = transactionClient ?? prisma;
   // Get the organization owner (Admin) - they own the subscription
-  const ownerId = await getOrganizationOwner(creatorUserId);
+  const ownerId = await getOrganizationOwner(creatorUserId, db);
   const adminId = ownerId || creatorUserId;
 
   // Get creator's info to check if they have a manager

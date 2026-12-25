@@ -126,8 +126,9 @@ export async function POST(
         try {
           result = await prisma.$transaction(
             async (tx) => {
+              const own = await ownRecords(userId, tx);
               const invoice = await tx.invoice.findUnique({
-                where: { id, ...(await ownRecords(userId)) },
+                where: { id, ...own },
                 select: {
                   id: true,
                   userId: true,
@@ -166,7 +167,7 @@ export async function POST(
               const updated = await tx.invoice.updateMany({
                 where: {
                   id,
-                  ...(await ownRecords(userId)),
+                  ...own,
                   amountPaid: invoice.amountPaid,
                   amountDue: invoice.amountDue,
                 },
@@ -218,7 +219,7 @@ export async function POST(
               });
 
               const updatedInvoice = await tx.invoice.findUnique({
-                where: { id, ...(await ownRecords(userId)) },
+                where: { id, ...own },
                 include: {
                   lineItems: {
                     orderBy: { sortOrder: "asc" },

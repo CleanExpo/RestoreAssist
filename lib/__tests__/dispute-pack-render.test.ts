@@ -12,9 +12,13 @@
  * These tests therefore generate a REAL PDF, inflate the content streams and
  * assert on the strings actually drawn on the page.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { inflateSync } from "zlib";
 import { generateDisputePack } from "../dispute-pack";
+
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 
 // A 29-day backdate: INSIDE the MAX_CAPTURE_BACKDATE_MS bound, so a signed
 // manifest carrying it is legitimately accepted — which is exactly why the

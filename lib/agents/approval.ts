@@ -12,6 +12,7 @@
  * lost a race, or belongs to another tenant, writes nothing.
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import { prisma } from "@/lib/prisma";
 import { skipDependentsOfFailedTask } from "./lease";
 import { lockWorkflowRow } from "./workflow-lock";
@@ -80,7 +81,8 @@ export async function decideApproval(
   hooks: DecideApprovalHooks = {},
 ): Promise<DecideApprovalResult> {
   const { userId, workflowId, taskId, decision, note } = input;
-  const scope = { id: taskId, workflowId, workflow: { userId } };
+  const own = await ownRecords(userId);
+  const scope = { id: taskId, workflowId, workflow: own };
 
   const visible = await prisma.agentTask.findFirst({
     where: scope,
@@ -97,7 +99,7 @@ export async function decideApproval(
         where: {
           AND: [
             { id: taskId, workflowId, status: "AWAITING_APPROVAL" },
-            { workflow: { userId, status: "PAUSED" } },
+            { workflow: { ...own, status: "PAUSED" } },
           ],
         },
         data:

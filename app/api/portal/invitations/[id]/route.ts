@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -22,7 +23,7 @@ export async function DELETE(
     const { id: invitationId } = await params;
 
     const invitation = await prisma.portalInvitation.findFirst({
-      where: { id: invitationId, userId: session.user.id },
+      where: { id: invitationId, ...(await ownRecords(session.user.id)) },
       select: { id: true, status: true },
     });
 
@@ -55,7 +56,7 @@ export async function DELETE(
     }
 
     const current = await prisma.portalInvitation.findFirst({
-      where: { id: invitation.id, userId: session.user.id },
+      where: { id: invitation.id, ...(await ownRecords(session.user.id)) },
       select: { status: true },
     });
     if (!current) {

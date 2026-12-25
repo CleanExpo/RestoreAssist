@@ -5,7 +5,8 @@
  * If they subscribe before day 90, the first charge must land when the free days
  * end: Checkout carries subscription_data.trial_end = User.trialEndsAt. A normal
  * (non-founding) trial user keeps today's behaviour, and a founding trial ending
- * inside Stripe's 48-hour minimum is charged at checkout rather than refused.
+ * inside Stripe's 48-hour minimum gets the 48 hours, so nothing is charged during
+ * the free days.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -146,10 +147,29 @@ describe("POST /api/create-checkout-session — founding trial early upgrade", (
     expect(sessionArgs().subscription_data.trial_end).toBeUndefined();
   });
 
-  it("does not send a trial_end inside Stripe's 48-hour minimum", async () => {
-    setUser(new Date(Date.now() + 24 * 60 * 60 * 1000), true);
-    const res = await POST(makeRequest());
-    expect(res.status).toBe(200);
+  it.each([1, 24, 48])(
+    "does not charge a founding customer inside the free days with %i hours left",
+    async (hours) => {
+      const before = Date.now();
+      setUser(new Date(before + hours * 60 * 60 * 1000), true);
+      const res = await POST(makeRequest());
+      expect(res.status).toBe(200);
+      const end = sessionArgs().subscription_data.trial_end * 1000;
+      // Late enough for Stripe to accept, and no more than that.
+      expect(end).toBeGreaterThan(before + 2 * DAY);
+      expect(end).toBeLessThan(Date.now() + 2 * DAY + 11 * 60 * 1000);
+    },
+  );
+
+  it("charges at checkout once the free days are over", async () => {
+    setUser(new Date(Date.now() - 1000), true);
+    expect((await POST(makeRequest())).status).toBe(200);
+    expect(sessionArgs().subscription_data.trial_end).toBeUndefined();
+  });
+
+  it("charges a normal trial user at checkout in the last 48 hours, as before", async () => {
+    setUser(new Date(Date.now() + DAY), false);
+    expect((await POST(makeRequest())).status).toBe(200);
     expect(sessionArgs().subscription_data.trial_end).toBeUndefined();
   });
 

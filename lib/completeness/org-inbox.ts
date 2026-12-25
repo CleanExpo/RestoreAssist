@@ -2,6 +2,7 @@
  * P4-5 — cross-job completeness projections (read-only; cannot author state).
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { INACTIVE_INSPECTION_STATUSES } from "@/lib/inspections/active-status";
 import { CLAIM_READINGS, moistureFacts } from "@/lib/margot/claim-context";
@@ -49,13 +50,14 @@ export async function listCompletenessInboxForOwner(
       ? args.organizationId
       : null;
 
+  const own = await ownRecords(args.userId);
   const where: Prisma.InspectionWhereInput = {
     status: { notIn: [...INACTIVE_INSPECTION_STATUSES] },
     ...(orgId
       ? {
-          OR: [{ userId: args.userId }, { user: { organizationId: orgId } }],
+          OR: [own, { user: { organizationId: orgId } }],
         }
-      : { userId: args.userId }),
+      : own),
   };
 
   const [inspections, active] = await Promise.all([

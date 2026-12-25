@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -35,7 +36,7 @@ export async function POST(
   return withIdempotency(request, userId, async () => {
     try {
       const workflow = await prisma.agentWorkflow.findFirst({
-        where: { id: workflowId, userId },
+        where: { id: workflowId, ...(await ownRecords(userId)) },
         select: { id: true, status: true },
       });
       if (!workflow) {
