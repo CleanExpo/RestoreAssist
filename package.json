@@ -7,6 +7,8 @@
   },
   "type": "module",
   "overrides": {
+    "es-toolkit": "1.53.1",
+    "parse5": "8.1.1",
     "google-auth-library": "$google-auth-library",
     "googleapis-common": {
       "google-auth-library": "$google-auth-library"
