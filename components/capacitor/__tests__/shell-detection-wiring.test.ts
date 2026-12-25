@@ -215,7 +215,7 @@ describe("iOS shell launch guard (older shells, Apple 3.1.1)", () => {
     return { replaced, hidden: style.visibility === "hidden" };
   }
 
-  it.each(["/", "/signup"])(
+  it.each(["/", "/signup", "/report-check"])(
     "sends a shell on %s to /login before anything paints",
     (path) => {
       expect(run(path, SAFARI, "ios")).toEqual({

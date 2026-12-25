@@ -83,7 +83,7 @@ export function isIosShellUserAgent(userAgent: string | null | undefined): boole
  * IOS_SHELL_UA_TOKEN; this covers older shells the server cannot identify
  * (Capacitor injects window.Capacitor at document start).
  */
-export const IOS_SHELL_LAUNCH_GUARD = `(function(){try{var p=location.pathname;if(p!=="/"&&p!=="/signup")return;var c=window.Capacitor,u=navigator.userAgent||"";var ios=(c&&c.getPlatform&&c.getPlatform()==="ios")||u.indexOf("${IOS_SHELL_UA_TOKEN}")!==-1||/capacitor.*ios|ios.*capacitor/i.test(u);if(!ios)return;document.documentElement.style.visibility="hidden";location.replace("/login");}catch(e){}})();`;
+export const IOS_SHELL_LAUNCH_GUARD = `(function(){try{var p=location.pathname;if(p!=="/"&&p!=="/signup"&&p!=="/report-check")return;var c=window.Capacitor,u=navigator.userAgent||"";var ios=(c&&c.getPlatform&&c.getPlatform()==="ios")||u.indexOf("${IOS_SHELL_UA_TOKEN}")!==-1||/capacitor.*ios|ios.*capacitor/i.test(u);if(!ios)return;document.documentElement.style.visibility="hidden";location.replace("/login");}catch(e){}})();`;
 
 /** True when running inside the iOS Capacitor shell specifically. */
 export function isCapacitorIOS(): boolean {

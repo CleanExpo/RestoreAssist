@@ -385,6 +385,7 @@ export async function proxy(req: NextRequest) {
   if (
     (pathname === "/" ||
       pathname === "/signup" ||
+      pathname === "/report-check" ||
       pathname === "/start" ||
       pathname === "/trial") &&
     isIosShellUserAgent(req.headers.get("user-agent"))
