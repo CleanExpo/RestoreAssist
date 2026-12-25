@@ -17,6 +17,7 @@ vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: async () => ({ id: "user-1", name: "Synthetic User" }) },
+    userInvite: { findFirst: async () => null },
     report: { findMany: (...a: unknown[]) => reportFindMany(...a) },
     client: { findMany: async () => [] },
     inspection: { findMany: async () => [] },
