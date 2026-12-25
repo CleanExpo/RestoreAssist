@@ -1,7 +1,7 @@
 /**
  * RA-7721 — give one Founding Trial business every technician seat and every
- * add-on, uncharged (founder ruling 27/09/2026), and the base plan free for 60
- * days from the grant (founder ruling 28/09/2026). Only for a business whose
+ * add-on, uncharged (founder ruling 27/09/2026), and the base plan free for 90
+ * days from the grant (founder ruling 23/12/2026). Only for a business whose
  * ABN the Australian Business Register confirmed at signup.
  *
  * Operators without database access use /dashboard/admin/founding-trial,
@@ -16,12 +16,11 @@
  * Or: npm run script:grant-founding-trial -- <organizationId> [--apply --abn=... --name=...]
  *
  * It asks Stripe (read-only), across the whole account, for add-on billing
- * stamped with this business's workspace, before writing and again five
- * minutes after. Any add-on checkout still open, or any live add-on
- * subscription the database does not know about yet, would leave the
- * business paying for something now free: before writing, the script refuses;
- * after, it puts the grant back as it was. Either way it names what it found.
- * It never expires, cancels or refunds anything in Stripe.
+ * stamped with this business's workspace, then again five minutes later, and
+ * only then writes the grant. Any add-on checkout still open, or any live
+ * add-on subscription the database does not know about yet, would leave the
+ * business paying for something now free, so either check refuses, writes
+ * nothing and names what it found. It never expires, cancels or refunds anything in Stripe.
  *
  * RA-8664b: if Stripe refuses the API key itself, the check falls back to
  * RestoreAssist's own records and goes ahead only when no Stripe billing is
@@ -99,27 +98,22 @@ async function main() {
     console.error(`REFUSED, nothing written: ${out.reason}`);
     process.exit(6);
   }
+  if (out.status === "in_progress") {
+    console.error(`REFUSED, nothing written: ${out.reason}`);
+    process.exit(7);
+  }
   if (out.status === "unverified_abn") {
     console.error(`REFUSED, nothing written: ${out.reason}`);
     process.exit(5);
   }
   if (out.status === "refused") {
     console.error(
-      "REFUSED, nothing written: this business has add-on billing in Stripe that " +
+      "REFUSED, nothing written: this business has plan or add-on billing in Stripe that " +
         "the grant would clash with. Once each checkout has expired or been " +
         "abandoned, and each subscription is resolved by the owner, run this again:",
     );
     listConflicts(out.conflicts);
     process.exit(3);
-  }
-  if (out.status === "reverted") {
-    console.error(
-      "REVERTED: an add-on checkout or subscription appeared while the grant was " +
-        "being applied, so the grant has been put back as it was. Resolve these, " +
-        "then run this again:",
-    );
-    listConflicts(out.conflicts);
-    process.exit(4);
   }
   const res = out.result;
   console.log(
@@ -144,7 +138,7 @@ async function main() {
   console.log(`  add-ons on, uncharged: ${res.granted.join(", ") || "none"}`);
   if (res.skippedPaid.length) {
     console.log(
-      `  left alone (already paid through Stripe): ${res.skippedPaid.join(", ")}`,
+      `  left alone (linked to a Stripe subscription): ${res.skippedPaid.join(", ")}`,
     );
   }
 }

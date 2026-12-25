@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
@@ -53,7 +54,7 @@ export async function DELETE(request: NextRequest) {
     const reports = await prisma.report.findMany({
       where: {
         id: { in: ids },
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
       select: { id: true },
       take: ids.length,
@@ -72,7 +73,7 @@ export async function DELETE(request: NextRequest) {
     // and carry the same rule in the delete so a late signature still blocks.
     const held = await reportsHoldingSignedForms(prisma, {
       id: { in: ids },
-      userId: session.user.id,
+      ...(await ownRecords(session.user.id)),
     });
     if (held.length > 0) {
       return apiError(request, {
@@ -87,7 +88,7 @@ export async function DELETE(request: NextRequest) {
       const result = await tx.report.deleteMany({
         where: {
           id: { in: ids },
-          userId: session.user.id,
+          ...(await ownRecords(session.user.id)),
           ...reportHoldsNoSignedFormWhere(),
         },
       });

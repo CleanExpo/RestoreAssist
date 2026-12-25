@@ -9,6 +9,7 @@ const getServerSession = vi.fn();
 const applyRateLimit = vi.fn();
 const userFindUnique = vi.fn();
 const featureEntitlementFindFirst = vi.fn();
+const subscriptionEventFindFirst = vi.fn();
 const { pdfParse } = vi.hoisted(() => ({ pdfParse: vi.fn() }));
 
 vi.mock("next-auth", () => ({
@@ -21,6 +22,9 @@ vi.mock("@/lib/rate-limiter", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: (...args: unknown[]) => userFindUnique(...args) },
+    subscriptionEvent: {
+      findFirst: (...args: unknown[]) => subscriptionEventFindFirst(...args),
+    },
     featureEntitlement: {
       findFirst: (...args: unknown[]) => featureEntitlementFindFirst(...args),
     },
@@ -49,7 +53,10 @@ vi.mock("node:module", async (importOriginal) => {
 });
 
 import { POST } from "../route";
-import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
+import {
+  COMPLIMENTARY_PRICE_ID,
+  FOUNDING_TRIAL_GRANTED_EVENT,
+} from "@/lib/billing/founding-trial-grant";
 import { PAID_BASE_PLAN_MESSAGE } from "@/lib/billing/paid-base-plan-copy";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -100,6 +107,7 @@ beforeEach(() => {
   applyRateLimit.mockReset();
   userFindUnique.mockReset();
   featureEntitlementFindFirst.mockReset();
+  subscriptionEventFindFirst.mockReset().mockResolvedValue(null);
   pdfParse.mockReset();
 
   getServerSession.mockResolvedValue({ user: { id: "user-1" } });
@@ -110,7 +118,52 @@ beforeEach(() => {
   featureEntitlementFindFirst.mockResolvedValue(null);
 });
 
+function expectOwnerGrantLookup() {
+  expect(featureEntitlementFindFirst).toHaveBeenCalledExactlyOnceWith({
+    where: {
+      stripePriceId: COMPLIMENTARY_PRICE_ID,
+      active: true,
+      workspace: { ownerId: "user-1" },
+    },
+    select: { id: true },
+  });
+  expect(subscriptionEventFindFirst).toHaveBeenCalledExactlyOnceWith({
+    where: { userId: "user-1", eventType: FOUNDING_TRIAL_GRANTED_EVENT },
+    select: { id: true },
+  });
+}
+
 describe("POST /api/reports/parse-pdf — founding-trial grant", () => {
+  it("rejects an unexpired ordinary trial without a grant", async () => {
+    seedOwner({
+      status: "TRIAL",
+      trialEndsAt: new Date(Date.now() + 40 * DAY),
+      founding: false,
+    });
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(402);
+    expectOwnerGrantLookup();
+    expect((await res.json()).error).toMatchObject({
+      code: "PAYMENT_REQUIRED",
+      message: PAID_BASE_PLAN_MESSAGE,
+    });
+    expect(pdfParse).not.toHaveBeenCalled();
+  });
+
+  it("accepts an unexpired event-only grant without a complimentary row", async () => {
+    seedOwner({
+      status: "TRIAL",
+      trialEndsAt: new Date(Date.now() + 40 * DAY),
+      founding: false,
+    });
+    subscriptionEventFindFirst.mockResolvedValue({ id: "event" });
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(200);
+    expectOwnerGrantLookup();
+    expect((await res.json()).success).toBe(true);
+    expect(pdfParse).toHaveBeenCalledOnce();
+  });
+
   it("unexpired founding-trial grant gets 200", async () => {
     seedOwner({
       status: "TRIAL",
@@ -119,6 +172,7 @@ describe("POST /api/reports/parse-pdf — founding-trial grant", () => {
     });
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);
+    expect(subscriptionEventFindFirst).not.toHaveBeenCalled();
     const body = await res.json();
     expect(body.success).toBe(true);
   });

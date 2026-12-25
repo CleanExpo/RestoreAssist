@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import {
   PROVIDER_CONFIG,
@@ -224,7 +225,7 @@ export async function POST(
         // a Client that still exists, don't create another one.
         if (externalClient.contactId) {
           const existingLink = await prisma.client.findFirst({
-            where: { id: externalClient.contactId, userId: session.user.id, workspaceId },
+            where: { id: externalClient.contactId, ...(await ownRecords(session.user.id)), workspaceId },
             select: { id: true },
           });
           if (existingLink) {
@@ -245,7 +246,7 @@ export async function POST(
         if (!email) {
           const existingPlaceholder = await prisma.client.findFirst({
             where: {
-              userId: session.user.id,
+              ...(await ownRecords(session.user.id)),
               workspaceId,
               email: { in: [invalidPlaceholder, localPlaceholder] },
             },
@@ -258,7 +259,7 @@ export async function POST(
         // same-email row owned by another workspace before any update; the
         // scoped upsert below also protects a collision created after this read.
         const sameEmail = await prisma.client.findFirst({
-          where: { userId: session.user.id, email },
+          where: { ...(await ownRecords(session.user.id)), email },
           select: { workspaceId: true },
         });
         if (sameEmail && sameEmail.workspaceId !== workspaceId) {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import {
@@ -47,7 +48,7 @@ export async function GET(
     const invoice = await prisma.invoice.findUnique({
       where: {
         id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
       include: {
         lineItems: {
@@ -278,7 +279,7 @@ export async function PUT(
     const existing = await prisma.invoice.findUnique({
       where: {
         id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -472,12 +473,12 @@ export async function PUT(
 
         // Delete existing line items
         await tx.invoiceLineItem.deleteMany({
-          where: { invoiceId: id, invoice: { userId: session.user.id } },
+          where: { invoiceId: id, invoice: { ...(await ownRecords(session.user.id)) } },
         });
 
         // Update invoice and create new line items
         const updated = await tx.invoice.update({
-          where: { id, userId: session.user.id },
+          where: { id, ...(await ownRecords(session.user.id)) },
           data: {
             ...updateData,
             lineItems: {
@@ -557,7 +558,7 @@ export async function PUT(
           mutation: "edit",
         });
         const updated = await tx.invoice.update({
-          where: { id, userId: session.user.id },
+          where: { id, ...(await ownRecords(session.user.id)) },
           data: updateData,
           include: {
             lineItems: {
@@ -647,7 +648,7 @@ export async function DELETE(
     const invoice = await prisma.invoice.findUnique({
       where: {
         id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -680,7 +681,7 @@ export async function DELETE(
         userId: session.user.id,
         mutation: "delete",
       });
-      await tx.invoice.delete({ where: { id, userId: session.user.id } });
+      await tx.invoice.delete({ where: { id, ...(await ownRecords(session.user.id)) } });
     });
 
     await recordMutationAudit({

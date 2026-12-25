@@ -26,6 +26,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { groupReadings } from "@/lib/services/ai/group-readings";
 import {
@@ -87,7 +88,7 @@ export async function POST(
     const { id: inspectionId } = await context.params;
 
     const inspection = await prisma.inspection.findFirst({
-      where: { id: inspectionId, userId },
+      where: { id: inspectionId, ...(await ownRecords(userId)) },
       select: { id: true },
     });
     if (!inspection) {

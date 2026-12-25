@@ -6,6 +6,7 @@ import { uploadToCloudinary } from "@/lib/cloudinary";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 import { resolveReportReach } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   validateImageUpload,
   type ImageMediaType,
@@ -143,7 +144,7 @@ export async function POST(
 
     // Verify report belongs to user — use session.user.id directly (no extra DB round-trip)
     const report = await prisma.report.findUnique({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
     });
 
     if (!report) {
@@ -360,7 +361,7 @@ export async function POST(
     const nirDataJson = JSON.stringify(nirData);
 
     await prisma.report.update({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       data: {
         moistureReadings: nirDataJson,
       },

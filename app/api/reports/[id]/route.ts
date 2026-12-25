@@ -11,6 +11,7 @@ import { sanitizeString } from "@/lib/sanitize";
 import { parseDate } from "@/lib/parse-date";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   currentReportEquipment,
   withCurrentEquipment,
@@ -342,7 +343,7 @@ export async function PUT(
     const existingReport = await prisma.report.findFirst({
       where: {
         id: id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -392,7 +393,7 @@ export async function PUT(
 
     // Update the report with the same field mapping as POST
     const updatedReport = await prisma.report.update({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       data: {
         // Basic fields (sanitised)
         title: sanitisedTitle,
@@ -544,7 +545,7 @@ export async function DELETE(
     const existingReport = await prisma.report.findFirst({
       where: {
         id: id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -573,7 +574,7 @@ export async function DELETE(
     }
 
     const deleted = await prisma.report.deleteMany({
-      where: { id, userId: session.user.id, ...reportHoldsNoSignedFormWhere() },
+      where: { id, ...(await ownRecords(session.user.id)), ...reportHoldsNoSignedFormWhere() },
     });
     if (deleted.count === 0) {
       return apiError(request, {

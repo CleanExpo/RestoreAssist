@@ -11,6 +11,7 @@ import { uploadExcelToCloudinary } from "@/lib/cloudinary";
 import { format } from "date-fns";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 export async function GET(
@@ -168,7 +169,7 @@ export async function GET(
 
       // Update report with Excel URL
       await prisma.report.updateMany({
-        where: { id: report.id, userId: session.user.id },
+        where: { id: report.id, ...(await ownRecords(session.user.id)) },
         data: { excelReportUrl: cloudinaryUrl },
       });
     } catch (cloudinaryError) {

@@ -8,6 +8,7 @@ import {
   resolvePriceableReport,
   type SessionLike,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords, ownsRecord } from "@/lib/auth/own-records";
 
 /**
  * GET / PATCH / DELETE /api/scopes/[id]
@@ -33,10 +34,10 @@ async function loadScopeForUser(
 ): Promise<LoadResult> {
   const scope = await prisma.scope.findUnique({
     where: { id },
-    include: { report: { select: { userId: true, id: true } } },
+    include: { report: { select: { userId: true, createdAt: true, id: true } } },
   });
   if (!scope) return { kind: "not_found" };
-  if (scope.report.userId !== session.user.id) return { kind: "forbidden" };
+  if (!(await ownsRecord(session.user.id, scope.report))) return { kind: "forbidden" };
   const priceable = await resolvePriceableReport(session, scope.report.id);
   if (!priceable.ok) return { kind: "forbidden" };
   return { kind: "ok", scope };
@@ -151,7 +152,7 @@ export async function PATCH(
     }
 
     const updated = await prisma.scope.update({
-      where: { id, report: { userId: session.user.id } },
+      where: { id, report: { ...(await ownRecords(session.user.id)) } },
       data,
     });
 
@@ -197,7 +198,7 @@ export async function DELETE(
     }
 
     await prisma.scope.delete({
-      where: { id, report: { userId: session.user.id } },
+      where: { id, report: { ...(await ownRecords(session.user.id)) } },
     });
     return NextResponse.json({ deleted: true, id });
   } catch (error) {

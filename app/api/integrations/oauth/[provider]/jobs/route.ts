@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import {
   PROVIDER_CONFIG,
@@ -233,7 +234,7 @@ export async function POST(
         // every time).
         if (externalJob.claimId) {
           const existingReport = await prisma.report.findFirst({
-            where: { id: externalJob.claimId, userId: session.user.id, workspaceId },
+            where: { id: externalJob.claimId, ...(await ownRecords(session.user.id)), workspaceId },
             select: { id: true },
           });
           if (existingReport) {
@@ -253,7 +254,7 @@ export async function POST(
           });
           if (linkedClient?.contactId) {
             const scopedClient = await prisma.client.findFirst({
-              where: { id: linkedClient.contactId, userId: session.user.id, workspaceId },
+              where: { id: linkedClient.contactId, ...(await ownRecords(session.user.id)), workspaceId },
               select: { id: true },
             });
             if (!scopedClient) throw new Error("External client link is outside the integration workspace");

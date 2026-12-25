@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
 // GET - List interview sessions for current user
@@ -39,7 +40,7 @@ export async function GET(request: NextRequest) {
     );
     const skip = (page - 1) * limit;
 
-    const where: any = { userId: user.id };
+    const where: any = { ...(await ownRecords(user.id)) };
     if (status) {
       where.status = status;
     }

@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
 const SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
@@ -139,7 +140,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const incidents = await prisma.wHSIncident.findMany({
-      where: { userId: session.user.id },
+      where: await ownRecords(session.user.id),
       select: incidentSelect,
       orderBy: { incidentDate: "desc" },
       take: 200,
@@ -186,7 +187,7 @@ export async function POST(request: NextRequest) {
 
     if (data.inspectionId) {
       const inspection = await prisma.inspection.findFirst({
-        where: { id: data.inspectionId, userId: session.user.id },
+        where: { id: data.inspectionId, ...(await ownRecords(session.user.id)) },
         select: { id: true },
       });
       if (!inspection) {

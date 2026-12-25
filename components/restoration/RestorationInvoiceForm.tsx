@@ -162,9 +162,16 @@ export default function RestorationInvoiceForm({
   const router = useRouter();
   const [saving, setSaving] = useState(false);
   const [data, setData] = useState<RestorationInvoiceFormData>(() => {
-    const base = initialSavedData
-      ? { ...defaultFormData, ...initialSavedData }
-      : { ...defaultFormData };
+    // RA-9181: a deep copy, never a shallow spread of defaultFormData. The seed
+    // steps below write into base.client, base.contractor and base.event; on a
+    // shallow copy those are the module's own objects, so one report's claim
+    // number then shows on the next report opened in the same session. It also
+    // keeps the saved-data prop from being written to.
+    const base: RestorationInvoiceFormData = structuredClone(
+      initialSavedData
+        ? { ...defaultFormData, ...initialSavedData }
+        : defaultFormData,
+    );
     if (initialSeed?.profile) {
       base.companyName = initialSeed.profile.companyName ?? base.companyName;
       base.contractor.business =

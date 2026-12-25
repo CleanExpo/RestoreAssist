@@ -21,6 +21,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownsRecord } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   syncNIRToAllConnectedIntegrations,
@@ -72,7 +73,7 @@ export async function POST(request: NextRequest) {
         message: "Report not found",
         status: 404,
       });
-    if (report.userId !== session.user.id)
+    if (!(await ownsRecord(session.user.id, report)))
       return apiError(request, {
         code: "FORBIDDEN",
         message: "Forbidden",

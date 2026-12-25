@@ -80,6 +80,7 @@ interface VariationInvoice {
   invoiceDate: string;
   dueDate: string;
   totalIncGST: number;
+  currency?: string | null;
   amountDue: number;
 }
 
@@ -983,7 +984,10 @@ export default function InvoiceDetailPage({
                     amountDue: v.amountDue,
                   });
                   const vStatusConfig = getStatusConfig(vEffectiveStatus);
-                  const vAmount = getVariationAmountDisplay(v.totalIncGST);
+                  const vAmount = getVariationAmountDisplay(
+                    v.totalIncGST,
+                    v.currency === "NZD" ? "NZ" : "AU",
+                  );
                   return (
                     <div
                       key={v.id}

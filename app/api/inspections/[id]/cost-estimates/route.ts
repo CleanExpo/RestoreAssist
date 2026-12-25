@@ -22,6 +22,7 @@ import { z } from "zod";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { resolveInspectionFinancialReach } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 
 const postSchema = z.object({
   /** When true, regenerate even if estimates already exist (default true). */
@@ -110,7 +111,7 @@ export async function POST(
 
     const { id } = await params;
     const inspection = await prisma.inspection.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       select: {
         id: true,
         status: true,

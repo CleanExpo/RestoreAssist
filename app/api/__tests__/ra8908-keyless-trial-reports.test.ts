@@ -83,6 +83,8 @@ const h = vi.hoisted(() => {
       },
     },
     inspection: { findUnique: async () => null },
+    // No Founding Trial grant event: only the complimentary row decides here.
+    subscriptionEvent: { findFirst: async () => null },
     featureEntitlement: {
       findFirst: async () =>
         state.foundingGrant ? { id: "founding-grant" } : null,
