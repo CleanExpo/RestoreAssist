@@ -10,7 +10,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    featureEntitlement: { upsert: vi.fn() },
+    featureEntitlement: {
+      upsert: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
     user: { update: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
     subscriptionEvent: { create: vi.fn() },
     stripeWebhookEvent: { create: vi.fn(), updateMany: vi.fn() },
@@ -109,6 +112,16 @@ describe("applyRecurringAddonSubscription", () => {
             { stripePriceId: null },
             { NOT: { stripePriceId: "complimentary:founding-trial" } },
           ],
+          // RA-8029: nor a row a different running subscription holds.
+          AND: [
+            {
+              OR: [
+                { active: false },
+                { stripeSubscriptionId: null },
+                { stripeSubscriptionId: "sub_bk_1" },
+              ],
+            },
+          ],
         },
         create: expect.objectContaining({
           workspaceId: "ws_1",
@@ -166,6 +179,16 @@ describe("fulfillRecurringAddonFromSession", () => {
           OR: [
             { stripePriceId: null },
             { NOT: { stripePriceId: "complimentary:founding-trial" } },
+          ],
+          // RA-8029: nor a row a different running subscription holds.
+          AND: [
+            {
+              OR: [
+                { active: false },
+                { stripeSubscriptionId: null },
+                { stripeSubscriptionId: "sub_bk_1" },
+              ],
+            },
           ],
         },
       }),
