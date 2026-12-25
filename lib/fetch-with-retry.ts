@@ -25,7 +25,11 @@ export interface RetryResult {
 export function parseRetryAfter(header: string | null): number | null {
   if (!header) return null;
   const numeric = Number(header);
-  if (Number.isFinite(numeric) && numeric >= 0) return Math.min(numeric, 60);
+  // A negative number is not a wait. Left to Date.parse, "-5" reads as a date
+  // in 2001, which meant "retry now" (RA-9287).
+  if (Number.isFinite(numeric)) {
+    return numeric >= 0 ? Math.min(numeric, 60) : null;
+  }
   const date = Date.parse(header);
   if (Number.isFinite(date)) {
     const diff = Math.ceil((date - Date.now()) / 1000);
