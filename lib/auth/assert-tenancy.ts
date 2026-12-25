@@ -380,21 +380,38 @@ function ownershipClauses(
  */
 const REPORT_LINK_ROLES: readonly string[] = ["ADMIN", "MANAGER"];
 
+const LINKABLE_REPORT = {
+  id: true,
+  userId: true,
+  createdAt: true,
+  user: {
+    select: { organizationId: true, email: true, organizationLeftAt: true, organizationLeftId: true },
+  },
+} satisfies Prisma.ReportSelect;
+type LinkableReport = Prisma.ReportGetPayload<{ select: typeof LINKABLE_REPORT }>;
+
 async function canLinkColleagueReport(
   userId: string,
   role: string,
   organizationId: string | null,
-  reportOrganizationId: string | null | undefined,
+  report: LinkableReport,
+  db: Prisma.TransactionClient = prisma,
 ): Promise<boolean> {
   if (role === "ADMIN" && (await isPlatformSupportOperator(userId))) return true;
   if (!REPORT_LINK_ROLES.includes(role)) return false;
   // Compared against a non-null organisationId, so two org-less accounts
   // never match each other.
-  return (
-    typeof organizationId === "string" &&
-    organizationId.length > 0 &&
-    reportOrganizationId === organizationId
-  );
+  if (
+    typeof organizationId !== "string" ||
+    organizationId.length === 0 ||
+    report.user?.organizationId !== organizationId
+  ) {
+    return false;
+  }
+  // What the creator made for a business they have left stays with that one.
+  if (report.user.organizationLeftId === organizationId) return true;
+  const left = await ownLeftWindow(report.userId, report.user, db);
+  return !left || report.createdAt < left.from || report.createdAt >= left.until;
 }
 
 /**
@@ -417,12 +434,7 @@ export async function assertReportLinkable(
     }),
     prisma.report.findUnique({
       where: { id: reportId },
-      select: {
-        id: true,
-        userId: true,
-        createdAt: true,
-        user: { select: { organizationId: true } },
-      },
+      select: LINKABLE_REPORT,
     }),
   ]);
   if (!report) return { ok: false, status: 404, reason: "Report not found" };
@@ -433,7 +445,7 @@ export async function assertReportLinkable(
         userId,
         String(actor.role),
         actor.organizationId,
-        report.user?.organizationId,
+        report,
       )));
   if (!reachable) return { ok: false, status: 404, reason: "Report not found" };
   return { ok: true, data: { id: report.id, userId: report.userId } };
@@ -458,16 +470,12 @@ export async function reportLinkableInTx(
   >`SELECT "role"::text AS "role", "organizationId" FROM "User" WHERE "id" = ${userId} FOR SHARE`;
   const report = await tx.report.findUnique({
     where: { id: reportId },
-    select: {
-      userId: true,
-      createdAt: true,
-      user: { select: { organizationId: true } },
-    },
+    select: LINKABLE_REPORT,
   });
   if (actor.length !== 1 || !report) return false;
   if (await stillOwn(userId, report, tx)) return true;
   const { role, organizationId } = actor[0];
-  return await canLinkColleagueReport(userId, role, organizationId, report.user?.organizationId);
+  return await canLinkColleagueReport(userId, role, organizationId, report, tx);
 }
 
 export async function assertReportTenancy(

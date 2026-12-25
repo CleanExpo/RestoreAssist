@@ -256,6 +256,45 @@ describe.skipIf(!HAS_DB)("removed team member tenancy (WP-04)", () => {
     }
   });
 
+  it("a report made for one business is not linked from the next one its creator joins", async () => {
+    const next = await prisma.user.create({ data: { email: `${S}-next@test.local`, role: "MANAGER" } });
+    const nextOrg = await prisma.organization.create({ data: { name: `${S}-next`, ownerId: next.id } });
+    const makeReport = (createdAt: Date) => prisma.report.create({
+      data: {
+        title: `${S}-report`, clientName: "Client", propertyAddress: "1 St", hazardType: "WATER",
+        insuranceType: "Building", userId: ids.tech, createdAt,
+      },
+    });
+    const inside = await makeReport(day(15));
+    const after = await makeReport(day(25));
+    const moveTo = (organizationId: string | null, role: "MANAGER" | "USER") =>
+      prisma.user.update({ where: { id: ids.tech }, data: { organizationId, role } });
+    const linkable = async (userId: string, reportId: string) => {
+      const before = (await assertReportLinkable(session(userId), reportId)).ok;
+      expect(await prisma.$transaction((tx) => reportLinkableInTx(tx, userId, reportId))).toBe(before);
+      return before;
+    };
+    try {
+      await prisma.user.update({ where: { id: next.id }, data: { organizationId: nextOrg.id } });
+      await moveTo(nextOrg.id, "MANAGER");
+      expect(await linkable(ids.tech, inside.id)).toBe(false);
+      expect(await linkable(next.id, inside.id)).toBe(false);
+      expect(await linkable(ids.tech, after.id)).toBe(true);
+      expect(await linkable(next.id, after.id)).toBe(true);
+
+      // Back in the first business, its managers can link it again.
+      await moveTo(ids.org, "USER");
+      expect(await linkable(ids.owner, inside.id)).toBe(true);
+      expect(await linkable(next.id, inside.id)).toBe(false);
+    } finally {
+      await moveTo(null, "USER");
+      await prisma.report.deleteMany({ where: { id: { in: [inside.id, after.id] } } });
+      await prisma.user.update({ where: { id: next.id }, data: { organizationId: null } });
+      await prisma.organization.delete({ where: { id: nextOrg.id } });
+      await prisma.user.delete({ where: { id: next.id } });
+    }
+  });
+
   it("the removed member keeps their own work from before joining and after leaving", async () => {
     for (const id of [ids.inspBeforeJoin, ids.inspAfterLeave]) {
       const r = await assertInspectionTenancy(session(ids.tech), id);
