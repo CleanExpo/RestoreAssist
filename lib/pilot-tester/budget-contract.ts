@@ -7,7 +7,7 @@
  */
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { pilotPrisma as prisma } from "@/lib/pilot-tester/turns";
+import { pilotPrisma as prisma, retryClash, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/turns";
 import { hasPermission } from "@/lib/workspace/permissions";
 
 export const PILOT_SANDBOX_MARKER = "RESTOREASSIST_PILOT_SANDBOX_V1";
@@ -363,7 +363,7 @@ export async function claimPilotGeneration(input: {
       !Number.isFinite(input.authorisedMaxCostUsd) || input.authorisedMaxCostUsd <= 0) {
     throw new PilotContractError(400, "VALIDATION", "Invalid pilot generation claim");
   }
-  return prisma.$transaction(async (tx) => {
+  return retryClash(() => prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
     const existing = await tx.pilotGenerationReceipt.findUnique({
@@ -378,6 +378,9 @@ export async function claimPilotGeneration(input: {
       if (existing.status === "SUCCEEDED" && existing.response) return { kind: "replay", response: existing.response };
       if (existing.status === "UNRESOLVED") throw new PilotContractError(409, "PILOT_PROVIDER_OUTCOME_UNRESOLVED", "Pilot generation provider outcome is unresolved");
       if (existing.status === "FAILED") throw new PilotContractError(409, "PILOT_GENERATION_FAILED", existing.errorMessage ?? "Pilot generation previously failed");
+      if (existing.status !== "PENDING") {
+        throw new PilotContractError(409, "PILOT_GENERATION_FAILED", "Pilot generation has already ended");
+      }
       throw new PilotContractError(409, "PILOT_GENERATION_IN_PROGRESS", "Pilot generation is already in progress");
     }
     const existingOperation = await tx.pilotGenerationReceipt.findUnique({
@@ -421,7 +424,7 @@ export async function claimPilotGeneration(input: {
       leaseExpiresAt: new Date(Date.now() + GENERATION_LEASE_MS),
     }, select: { id: true } });
     return { kind: "claim", receiptId: row.id, authorisedMaxCostUsd: input.authorisedMaxCostUsd };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
 }
 
 export async function finalizePilotGeneration(input: {
@@ -429,7 +432,7 @@ export async function finalizePilotGeneration(input: {
   assessmentGenerationId: string; costUsd: number; response: unknown;
 }) {
   if (!Number.isFinite(input.costUsd) || input.costUsd < 0) throw new PilotContractError(500, "INVALID_COST", "Invalid pilot generation cost");
-  await prisma.$transaction(async (tx) => {
+  await retryClash(() => prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     const held = await tx.pilotGenerationReceipt.findFirst({ where: {
       id: input.receiptId, workspaceId: input.workspaceId, reservationId: input.reservationId, status: "PENDING",
@@ -443,16 +446,142 @@ export async function finalizePilotGeneration(input: {
       ...(overage ? { errorMessage: "Pilot generation exceeded its preauthorised maximum" } : {}),
     } });
     if (updated.count !== 1) throw new PilotContractError(409, "PILOT_GENERATION_RACE", "Pilot generation receipt is no longer pending");
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK }));
 }
 
-export async function markPilotGenerationUnresolved(input: { receiptId: string; workspaceId: string; errorMessage: string }) {
-  await prisma.$transaction(async (tx) => {
+/** The receipt and its budget, locked and up to date. A transaction that waited
+ * behind another keeps its older view of both, and locking a row that changed
+ * since then fails instead of using that view. */
+async function lockPilotGeneration(
+  tx: Prisma.TransactionClient,
+  input: { receiptId: string; workspaceId: string },
+) {
+  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
+  await tx.$queryRaw(Prisma.sql`
+    SELECT g."id"
+    FROM "PilotGenerationReceipt" g
+    JOIN "PilotBudgetReservation" b ON b."id" = g."reservationId"
+    WHERE g."id" = ${input.receiptId} AND g."workspaceId" = ${input.workspaceId}
+    FOR UPDATE OF g, b
+  `);
+  return tx.pilotGenerationReceipt.findFirst({
+    where: { id: input.receiptId, workspaceId: input.workspaceId },
+    select: {
+      status: true, costUsd: true, authorisedMaxCostUsd: true, leaseExpiresAt: true, reservationId: true,
+      response: true,
+      reservation: { select: { reconciledAt: true, expiresAt: true } },
+    },
+  });
+}
+
+const generationRace = () =>
+  new PilotContractError(409, "PILOT_GENERATION_RACE", "Pilot generation is no longer open");
+
+/** Refuse a paid request unless its claim still holds the money for it, and say
+ * how many milliseconds the claim has left. Run before every request, in the
+ * transaction that stays open for them, so that the claim cannot be settled
+ * until they end. */
+export async function requireOpenPilotGeneration(
+  tx: Prisma.TransactionClient,
+  input: { receiptId: string; workspaceId: string },
+) {
+  const row = await lockPilotGeneration(tx, input);
+  const now = Date.now();
+  if (row?.status !== "PENDING" || !row.leaseExpiresAt || row.reservation.reconciledAt) throw generationRace();
+  const leftMs = Math.min(row.leaseExpiresAt.getTime(), row.reservation.expiresAt.getTime()) - now;
+  if (leftMs <= 0) throw generationRace();
+  return leftMs;
+}
+
+/** Link the receipt to its assessment in the transaction that saves it, so that
+ * the two are never counted as separate charges. The request may outlive its
+ * lease, but nothing is saved against a settled receipt or a closed budget. */
+export async function linkPilotGeneration(
+  tx: Prisma.TransactionClient,
+  input: { receiptId: string; workspaceId: string; assessmentGenerationId: string },
+) {
+  const row = await lockPilotGeneration(tx, input);
+  if (!row || !["PENDING", "UNRESOLVED"].includes(row.status) || row.reservation.reconciledAt) throw generationRace();
+  await tx.pilotGenerationReceipt.update({
+    where: { id: input.receiptId },
+    data: { assessmentGenerationId: input.assessmentGenerationId },
+  });
+}
+
+/** Give a claim back when nothing was sent to a provider, so that nothing was
+ * charged. The receipt goes, because it would otherwise refuse the same
+ * assessment for the rest of the reservation. One with an assessment stays: the
+ * save went through although it was reported as failed. */
+export async function releasePilotGeneration(input: { receiptId: string; workspaceId: string }) {
+  await retryClash(() => prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
-    await tx.pilotGenerationReceipt.updateMany({ where: { id: input.receiptId, workspaceId: input.workspaceId, status: "PENDING" }, data: {
-      status: "UNRESOLVED", errorMessage: input.errorMessage,
+    await tx.pilotGenerationReceipt.deleteMany({
+      where: { id: input.receiptId, workspaceId: input.workspaceId, status: "PENDING", assessmentGenerationId: null },
+    });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK }));
+}
+
+/** Keep the cost of a claim's requests in the transaction that already holds the
+ * workspace for them, so that it waits for no lock and no connection. */
+export async function keepPilotGenerationCost(
+  tx: Prisma.TransactionClient,
+  input: { receiptId: string; costUsd: number; uncertainUsd: number },
+) {
+  const { receiptId, costUsd, uncertainUsd } = input;
+  const open = { id: receiptId, status: { in: ["PENDING", "UNRESOLVED"] } };
+  await tx.pilotGenerationReceipt.updateMany({ where: open, data: { response: { provenCostUsd: costUsd } } });
+  await tx.pilotGenerationReceipt.updateMany({
+    where: { ...open, costUsd: { lt: costUsd + uncertainUsd } }, data: { costUsd: costUsd + uncertainUsd },
+  });
+}
+
+/** End a claim whose request may have been sent. `costUsd` is the proven charge
+ * and `uncertainUsd` the most that requests with an unknown cost may add to it.
+ * With nothing uncertain the receipt is settled at the charge. Otherwise it waits
+ * to be settled by hand, for no less than the proven part. One that was settled
+ * for less than the proven part in the meantime waits again while its budget is
+ * open. Once that has closed, both are corrected to the proven part. */
+export async function markPilotGenerationUnresolved(input: {
+  receiptId: string; workspaceId: string; errorMessage: string; costUsd?: number; uncertainUsd?: number;
+}) {
+  const { errorMessage } = input;
+  const inputUsd = Number.isFinite(input.costUsd) ? input.costUsd! : 0;
+  const isKnown = Number.isFinite(input.costUsd) && !(input.uncertainUsd);
+  const record = () => prisma.$transaction(async (tx) => {
+    const row = await lockPilotGeneration(tx, input);
+    if (!row) return;
+    const isOpen = row.status === "PENDING" || row.status === "UNRESOLVED";
+    // What an earlier call proved stays proven.
+    const provenUsd = Math.max(inputUsd, isOpen ? provenPilotCostUsd(row.response) : 0);
+    if (!isOpen && provenUsd <= row.costUsd + 1e-9) return;
+    // An earlier decision that it was not charged no longer stands.
+    const undecided = row.status === "NOT_CHARGED" ? { resolutionOutcome: null } : {};
+    if (!isKnown && (isOpen || !row.reservation.reconciledAt)) {
+      await tx.pilotGenerationReceipt.update({ where: { id: input.receiptId }, data: {
+        status: "UNRESOLVED", leaseExpiresAt: null, recoveryRequiredAt: new Date(), errorMessage,
+        costUsd: Math.max(row.costUsd, provenUsd + (input.uncertainUsd || 0)), terminalAt: null, ...undecided,
+        ...(provenUsd > 0 ? { response: { provenCostUsd: provenUsd } } : {}),
+      } });
+      return;
+    }
+    await tx.pilotGenerationReceipt.update({ where: { id: input.receiptId }, data: {
+      status: provenUsd > row.authorisedMaxCostUsd + 1e-9 ? "OVERAGE" : "FAILED", costUsd: provenUsd,
+      leaseExpiresAt: null, terminalAt: new Date(),
+      errorMessage: isOpen ? errorMessage : "Pilot generation charge arrived after the receipt was settled",
+      ...undecided,
     } });
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    if (row.reservation.reconciledAt) {
+      const extra = { increment: isOpen ? provenUsd : provenUsd - row.costUsd };
+      await tx.pilotBudgetReservation.update({
+        where: { id: row.reservationId },
+        data: { generationCostUsd: extra, totalActualCostUsd: extra, reconciledSpentUsd: extra },
+      });
+    }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK });
+  // It may be refused for waiting behind another change. Repeating it is safe,
+  // and giving up would lose the charge.
+  const settle = () => retryClash(record);
+  await settle().catch(settle);
 }
 
 export async function resolveUnresolvedPilotGeneration(input: {

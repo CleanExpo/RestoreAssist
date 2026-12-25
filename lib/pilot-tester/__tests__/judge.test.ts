@@ -11,6 +11,7 @@ const receiptUpdateMany = vi.hoisted(() => vi.fn());
 const budgetUpdateMany = vi.hoisted(() => vi.fn());
 const budgetFindFirst = vi.hoisted(() => vi.fn());
 const createMessage = vi.hoisted(() => vi.fn());
+const newClient = vi.hoisted(() => vi.fn());
 const requireAiTaskPolicy = vi.hoisted(() => vi.fn());
 const txWorkspaceFindFirst = vi.hoisted(() => vi.fn());
 const txWorkspaceMemberFindFirst = vi.hoisted(() => vi.fn());
@@ -32,6 +33,7 @@ vi.mock("@/lib/ai/task-policy", () => ({
 }));
 vi.mock("@anthropic-ai/sdk", () => ({
   default: class Anthropic {
+    constructor(options: unknown) { newClient(options); }
     messages = { create: (...a: unknown[]) => createMessage(...a) };
   },
 }));
@@ -334,6 +336,26 @@ describe("judgePilotAssessment", () => {
     });
   });
 
+  it.each([
+    ["repeats a request that was refused without a charge", { status: 529 }, 2],
+    ["never repeats one that may have been charged", { status: 500 }, 1],
+    ["never repeats one whose reply was lost", { name: "APIConnectionTimeoutError" }, 1],
+  ])("%s", async (_name, failure, requests) => {
+    const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
+    assessmentGenerationFindFirst.mockResolvedValue({ pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1" });
+    const headers = { get: (name: string) => (name === "retry-after-ms" ? "1" : null) };
+    createMessage.mockReset()
+      .mockRejectedValueOnce(Object.assign(new Error("failed"), { headers }, failure))
+      .mockRejectedValue(new Error("reply lost"));
+    await expect(judgePilotAssessment({
+      workspaceId: "ws-pilot", inspectionId: "inspection-1", assessmentGenerationId: "gen-1",
+      assessmentSha256: sha256Json(payload), idempotencyKey: "judge-repeat-123",
+    })).rejects.toThrow(/provider request failed/);
+    expect(createMessage).toHaveBeenCalledTimes(requests);
+    expect(newClient).toHaveBeenCalledWith(expect.objectContaining({ maxRetries: 0 }));
+    expect(createMessage.mock.calls[0][1]).toEqual({ signal: expect.any(AbortSignal) });
+  });
+
   it("keeps a syntactically valid provider response unresolved when usage is absent", async () => {
     const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
     assessmentGenerationFindFirst.mockResolvedValue({
@@ -390,7 +412,7 @@ describe("judgePilotAssessment", () => {
     expect(createMessage).toHaveBeenCalledWith(expect.objectContaining({
       system: expect.stringMatching(/PROFESSIONALISM:[\s\S]*SPECIFICITY:[\s\S]*CONSISTENCY:[\s\S]*ACTIONABILITY:[\s\S]*Use Australian English\./),
       messages: [{ role: "user", content: `Grade this exact assessment JSON:\n${JSON.stringify(payload)}` }],
-    }));
+    }), { signal: expect.any(AbortSignal) });
     expect(budgetUpdateMany).toHaveBeenCalledTimes(1);
     expect(budgetUpdateMany).toHaveBeenCalledWith({
       where: { id: "reservation-1", workspaceId: "ws-pilot", reconciledAt: null },

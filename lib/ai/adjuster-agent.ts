@@ -15,10 +15,11 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
-import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
-import { isClash, pilotPrisma, retryClash } from "@/lib/pilot-tester/turns";
+import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck } from "@/lib/pilot-tester/check-cost";
+import { isClash, pilotPrisma, retryClash, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/turns";
 import { prisma } from "@/lib/prisma";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
+import { billedUsage } from "@/lib/ai/call-cost";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
@@ -516,8 +517,7 @@ async function claimPilotAdjuster(input: {
 
 /** Whether the reply's usage proves its cost. A missing token count reads as 0. */
 function provenPilotCost({ usage, estimatedCostUsd }: Awaited<ReturnType<typeof restoreAssistAiDispatch>>) {
-  return !!usage && Number.isInteger(usage.inputTokens) && usage.inputTokens > 0 &&
-    Number.isInteger(usage.outputTokens) && usage.outputTokens > 0 &&
+  return (billedUsage(usage)?.outputTokens ?? 0) > 0 &&
     Number.isFinite(estimatedCostUsd) && Number(estimatedCostUsd) > 0;
 }
 

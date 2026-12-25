@@ -6,14 +6,8 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PilotContractError, provenPilotCostUsd } from "@/lib/pilot-tester/budget-contract";
-import { pilotPrisma } from "@/lib/pilot-tester/turns";
+import { pilotPrisma, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/turns";
 import { prisma } from "@/lib/prisma";
-
-/**
- * Options for a transaction that must not give up its turn at the workspace
- * lock. Each AI request holds it for up to two minutes, and several may queue.
- */
-export const WAIT_FOR_PILOT_LOCK = { maxWait: 30_000, timeout: 300_000 };
 
 const open = { reconciledAt: null };
 

@@ -6,6 +6,13 @@
 import { prisma } from "@/lib/prisma";
 
 const MAX_AT_ONCE = 2;
+
+/**
+ * Options for a transaction that must not give up its turn at the workspace
+ * lock. Each AI request holds it for up to two minutes, and several may queue.
+ */
+export const WAIT_FOR_PILOT_LOCK = { maxWait: 30_000, timeout: 300_000 };
+
 let running = 0;
 const waiting: (() => void)[] = [];
 
@@ -34,9 +41,12 @@ export const pilotPrisma = new Proxy({} as typeof prisma, {
 /** Whether the database refused a transaction because another ran at the same
  * time. Nothing of it was saved, so it can be repeated. */
 export function isClash(error: unknown): boolean {
-  const { code, meta } = (error ?? {}) as { code?: unknown; meta?: unknown };
-  // A raw query reports the database's own code.
-  return code === "P2034" || (code === "P2010" && /\b(40001|40P01)\b/.test(JSON.stringify(meta) + String(error)));
+  type Thrown = { code?: unknown; cause?: { originalCode?: unknown }; meta?: { driverAdapterError?: Thrown } };
+  const { code, cause, meta } = (error ?? {}) as Thrown;
+  // Prisma has a code of its own for this, except when the commit is refused
+  // or the query was raw. Those carry the database's code.
+  const databaseCode = cause?.originalCode ?? meta?.driverAdapterError?.cause?.originalCode;
+  return code === "P2034" || databaseCode === "40001" || databaseCode === "40P01";
 }
 
 /** Run a transaction again when it clashed, unless `mayRepeat` says otherwise. */
