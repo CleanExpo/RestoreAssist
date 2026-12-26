@@ -1,45 +1,165 @@
 import { describe, expect, it } from "vitest";
 import {
   FIRST_TOUCH_COOKIE,
-  FIRST_TOUCH_SCRIPT,
+  setMarketing,
+  signupAttribution,
+  syncMarketing,
   parseFirstTouch,
 } from "../attribution";
 
-/** Run the inline script against a fake browser and return the cookie it set. */
+/** Existing campaign mapping cases run with an explicit opt-in. */
 function runScript(opts: {
   url: string;
   referrer?: string;
   cookie?: string;
 }): string {
   const u = new URL(opts.url);
-  let jar = opts.cookie ?? "";
-  const document = {
-    referrer: opts.referrer ?? "",
-    get cookie() {
-      return jar;
-    },
-    set cookie(v: string) {
-      jar = v;
-    },
-  };
-  const location = {
-    search: u.search,
-    hostname: u.hostname,
-    pathname: u.pathname,
-    protocol: u.protocol,
-  };
-  new Function("document", "location", FIRST_TOUCH_SCRIPT)(document, location);
-  return jar;
+  const { doc, writes, jar } = browser({ ra_marketing: "allow-v1" });
+  if (opts.cookie) jar.set(FIRST_TOUCH_COOKIE, opts.cookie.split("=")[1]);
+  doc.referrer = opts.referrer ?? "";
+  setMarketing(doc, u, "allow");
+  return writes.find((value) => value.startsWith("ra_ft=")) ?? opts.cookie ?? "";
 }
 
 function cookieValue(jar: string): string | undefined {
   const pair = jar.split(";")[0];
   return pair.startsWith(`${FIRST_TOUCH_COOKIE}=`)
-    ? pair.slice(FIRST_TOUCH_COOKIE.length + 1)
+    ? pair.slice(FIRST_TOUCH_COOKIE.length + 1 + "v1.".length)
     : undefined;
 }
 
-describe("FIRST_TOUCH_SCRIPT", () => {
+function browser(initial: Record<string, string> = {}) {
+  const jar = new Map(Object.entries(initial));
+  const writes: string[] = [];
+  const doc = {
+    referrer: "",
+    get cookie() {
+      return Array.from(jar, ([k, v]) => k + "=" + v).join("; ");
+    },
+    set cookie(value: string) {
+      writes.push(value);
+      const [k, v] = value.split(";")[0].split("=");
+      if (v) jar.set(k, v);
+      else jar.delete(k);
+    },
+  };
+  const signup = () => signupAttribution({
+    get(name) {
+      const value = jar.get(name);
+      return value ? { value } : undefined;
+    },
+  });
+  return { doc, signup, jar, writes };
+}
+
+describe("marketing consent", () => {
+  const origin = "https://restoreassist.app";
+  for (const path of ["/report-check", "/signup", "/pricing"]) {
+    const page = new URL(path + "?utm_source=synthex&gclid=discard-me", origin);
+    it("leaves " + path + " untracked until a choice", () => {
+      const { doc, signup, writes } = browser();
+      expect(syncMarketing(doc, page)).toBe("unset");
+      expect(writes).toHaveLength(0);
+      expect(signup()).toBeNull();
+      expect(setMarketing(doc, page, "decline")).toBe("decline");
+      syncMarketing(doc, new URL("/signup", origin));
+      expect(signup()).toBeNull();
+      expect(writes.join(" ")).not.toContain("synthex");
+    });
+    it("captures consented " + path + " once and forgets it on withdrawal", () => {
+      const { doc, signup, jar, writes } = browser();
+      expect(setMarketing(doc, page, "allow")).toBe("allow");
+      expect(signup()).toMatchObject({ landing: path, source: "synthex" });
+      expect(writes.join(" ")).not.toContain("discard-me");
+      const first = jar.get(FIRST_TOUCH_COOKIE);
+      const next = new URL("/signup?utm_source=next", origin);
+      syncMarketing(doc, next);
+      expect(jar.get(FIRST_TOUCH_COOKIE)).toBe(first);
+      expect(setMarketing(doc, next, "decline")).toBe("decline");
+      syncMarketing(doc, page);
+      expect(jar.has(FIRST_TOUCH_COOKIE)).toBe(false);
+      expect(signup()).toBeNull();
+      setMarketing(doc, next, "allow");
+      expect(signup()?.source).toBe("next");
+    });
+  }
+  it.each(["", "decline-v1", "invalid"])("rejects legacy attribution with preference %s", (pref) => {
+    const { doc, signup, jar } = browser({
+      ra_marketing: pref,
+      ra_ft: encodeURIComponent(JSON.stringify({ source: "old" })),
+    });
+    expect(signup()).toBeNull();
+    syncMarketing(doc, new URL("/signup", origin));
+    expect(jar.has(FIRST_TOUCH_COOKIE)).toBe(false);
+  });
+  it("never revives a legacy touch if deletion silently fails", () => {
+    const state = browser({ ra_ft: encodeURIComponent(JSON.stringify({ source: "stale" })) });
+    const doc = {
+      referrer: "",
+      get cookie() { return state.doc.cookie; },
+      set cookie(value: string) {
+        if (!value.startsWith("ra_ft=")) state.doc.cookie = value;
+      },
+    };
+    expect(setMarketing(doc, new URL("/", origin), "allow")).toBe("unset");
+    expect(state.signup()).toBeNull();
+    state.jar.set("ra_marketing", "allow-v1");
+    expect(state.signup()).toBeNull();
+  });
+  it("handles a percent sign when the request cookie is already decoded", () => {
+    const { doc, jar, signup } = browser();
+    setMarketing(doc, new URL("/signup?utm_campaign=50%25", origin), "allow");
+    expect(signup()?.campaign).toBe("50%");
+    jar.set("ra_ft", decodeURIComponent(jar.get("ra_ft")!));
+    expect(signup()?.campaign).toBe("50%");
+  });
+  it.each(["silent", "throw", "readonly"])("does not resume tracking after %s refusal", (mode) => {
+    const state = browser();
+    const page = new URL("/report-check?utm_source=synthex", origin);
+    expect(setMarketing(state.doc, page, "allow")).toBe("allow");
+    const doc = {
+      referrer: "",
+      get cookie() { return state.doc.cookie; },
+      set cookie(value: string) {
+        if (value.startsWith("ra_marketing=decline-v1")) {
+          if (mode === "throw") throw new Error("blocked");
+          return;
+        }
+        if (mode === "readonly" && value.startsWith("ra_marketing=")) return;
+        state.doc.cookie = value;
+      },
+    };
+    expect(setMarketing(doc, page, "decline")).toBe("unset");
+    if (mode !== "readonly") expect(state.jar.has("ra_marketing")).toBe(false);
+    syncMarketing(doc, new URL("/signup?utm_source=other", origin));
+    expect(state.jar.has("ra_ft")).toBe(false);
+    expect(state.signup()).toBeNull();
+  });
+
+  it("keeps withdrawal available when the attribution cookie cannot be saved", () => {
+    const state = browser();
+    const page = new URL("/signup", origin);
+    const doc = {
+      referrer: "",
+      get cookie() { return state.doc.cookie; },
+      set cookie(value: string) {
+        if (!value.startsWith("ra_ft=")) state.doc.cookie = value;
+      },
+    };
+    expect(setMarketing(doc, page, "allow")).toBe("unset");
+    expect(syncMarketing(doc, page)).toBe("allow");
+    expect(state.signup()).toBeNull();
+    expect(setMarketing(doc, page, "decline")).toBe("decline");
+  });
+  it("does not require cookies for signup", () => {
+    const blocked = () => { throw new Error("blocked"); };
+    const doc = { referrer: "", get cookie(): string { return blocked(); } };
+    expect(setMarketing(doc, new URL("/", origin), "allow")).toBe("unset");
+    expect(signupAttribution({ get: blocked })).toBeNull();
+  });
+});
+
+describe("consented first touch", () => {
   it("stores UTM tags, external referrer host and landing path", () => {
     const jar = runScript({
       url: "https://restoreassist.app/pricing?utm_source=synthex&utm_medium=linkedin&utm_campaign=water-damage-oct",
@@ -59,7 +179,7 @@ describe("FIRST_TOUCH_SCRIPT", () => {
   });
 
   it("keeps the first touch: an existing cookie is never overwritten", () => {
-    const existing = `${FIRST_TOUCH_COOKIE}=${encodeURIComponent('{"source":"first"}')}`;
+    const existing = `${FIRST_TOUCH_COOKIE}=v1.${encodeURIComponent('{"source":"first"}')}`;
     const jar = runScript({
       url: "https://restoreassist.app/?utm_source=second",
       cookie: existing,

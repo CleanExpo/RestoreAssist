@@ -1,17 +1,6 @@
-/**
- * First-touch signup attribution.
- *
- * Marketing campaigns (Synthex, CCW distribution, email, paid) need to know
- * which source produced a trial. Before this, a signup recorded no source at
- * all, so no campaign could be credited with a trial or a paid conversion.
- *
- * FIRST_TOUCH_SCRIPT runs inline in the root layout. On the first page view
- * with no existing cookie it stores the UTM tags, the referring host and the
- * landing path in a first-party cookie for 90 days. The signup routes read it
- * with parseFirstTouch() and attach it to the `signup_completed` activation
- * event. No PII is stored: the referrer is reduced to its host.
+/** Optional first-touch attribution. Collect only after a marketing opt-in.
+ * Signup must independently verify the preference on the incoming request.
  */
-
 export const FIRST_TOUCH_COOKIE = "ra_ft";
 
 const MAX_LEN = 120;
@@ -38,12 +27,128 @@ const KEYS: (keyof FirstTouch)[] = [
   "at",
 ];
 
-/**
- * Inline script. Kept dependency-free and wrapped in try/catch so a cookie
- * failure can never break page load. Same-site referrers are dropped so an
- * internal navigation is not mistaken for the acquisition source.
- */
-export const FIRST_TOUCH_SCRIPT = `(function(){try{var n="${FIRST_TOUCH_COOKIE}";if(document.cookie.split("; ").some(function(c){return c.indexOf(n+"=")===0}))return;var q=new URLSearchParams(location.search),o={},k={source:"utm_source",medium:"utm_medium",campaign:"utm_campaign",content:"utm_content",term:"utm_term"};for(var f in k){var v=q.get(k[f]);if(v)o[f]=v.slice(0,${MAX_LEN})}if(!o.source&&q.get("gclid"))o.source="google-ads";if(!o.source&&q.get("fbclid"))o.source="meta";if(document.referrer){var h=new URL(document.referrer).hostname;if(h&&h!==location.hostname)o.referrer=h.slice(0,${MAX_LEN})}o.landing=location.pathname.slice(0,${MAX_LEN});o.at=new Date().toISOString();document.cookie=n+"="+encodeURIComponent(JSON.stringify(o))+"; Max-Age=7776000; Path=/; SameSite=Lax"+(location.protocol==="https:"?"; Secure":"")}catch(e){}})();`;
+const PREFERENCE = "ra_marketing";
+const ALLOW = "allow-v1";
+const DECLINE = "decline-v1";
+const MARKER = "v1.";
+const LIFETIME = 90 * 24 * 60 * 60;
+export type MarketingChoice = "allow" | "decline" | "unset";
+
+type CookieJar = Pick<Document, "cookie" | "referrer">;
+type Page = Pick<Location, "protocol" | "pathname" | "hostname" | "search">;
+
+function cookieValue(doc: CookieJar, key: string) {
+  const values = doc.cookie.split(/;\s*/).filter((c) => c.startsWith(key + "="));
+  if (values.length > 1) throw new Error("Ambiguous preference");
+  return values.length === 1 ? values[0].slice(key.length + 1) : undefined;
+}
+
+function write(doc: CookieJar, page: Page, name: string, value: string) {
+  const secure = page.protocol === "https:" ? "; Secure" : "";
+  doc.cookie = name + "=" + value + "; Max-Age=" + (value ? LIFETIME : 0) +
+    "; Path=/; SameSite=Lax" + secure;
+}
+
+function clearTouch(doc: CookieJar, page: Page) {
+  if (cookieValue(doc, FIRST_TOUCH_COOKIE) !== undefined) {
+    write(doc, page, FIRST_TOUCH_COOKIE, "");
+  }
+}
+
+export function setMarketing(doc: CookieJar, page: Page, next: "allow" | "decline"): MarketingChoice {
+  if (next === "decline") {
+    // A browser may reject an overwrite but still accept cookie expiry.
+    try {
+      write(doc, page, PREFERENCE, DECLINE);
+      if (cookieValue(doc, PREFERENCE) !== DECLINE) {
+        write(doc, page, PREFERENCE, "");
+      }
+    } catch {
+      try {
+        write(doc, page, PREFERENCE, "");
+      } catch {
+        // Clear the touch independently even when the preference is read-only.
+      }
+    }
+    try {
+      clearTouch(doc, page);
+      return cookieValue(doc, FIRST_TOUCH_COOKIE) === undefined &&
+        cookieValue(doc, PREFERENCE) === DECLINE ? "decline" : "unset";
+    } catch {
+      return "unset";
+    }
+  }
+  try {
+    // Never revive an old, pre-consent campaign on a new opt-in.
+    if (cookieValue(doc, PREFERENCE) !== ALLOW) {
+      clearTouch(doc, page);
+      if (cookieValue(doc, FIRST_TOUCH_COOKIE) !== undefined) return "unset";
+    }
+    write(doc, page, PREFERENCE, ALLOW);
+    if (cookieValue(doc, PREFERENCE) !== ALLOW) return "unset";
+    return syncMarketing(doc, page, true);
+  } catch {
+    return "unset";
+  }
+}
+
+// Only a deliberate opt-in may write a touch. A page visit must never
+// recreate it, even if withdrawal could remove only the touch cookie.
+export function syncMarketing(doc: CookieJar, page: Page, capture = false): MarketingChoice {
+  try {
+    const preference = cookieValue(doc, PREFERENCE);
+    if (preference !== ALLOW) {
+      clearTouch(doc, page);
+      return preference === DECLINE ? "decline" : "unset";
+    }
+    if (!capture) return "allow";
+    const previous = cookieValue(doc, FIRST_TOUCH_COOKIE);
+    if (previous?.startsWith(MARKER)) return "allow";
+    if (previous) {
+      clearTouch(doc, page);
+      if (cookieValue(doc, FIRST_TOUCH_COOKIE) !== undefined) return "unset";
+    }
+    const q = new URLSearchParams(page.search);
+    const touch: FirstTouch = { at: new Date().toISOString() };
+    const keys = ["source", "medium", "campaign", "content", "term"] as const;
+    for (const key of keys) {
+      const value = q.get("utm_" + key);
+      if (value) touch[key] = value.slice(0, MAX_LEN);
+    }
+    if (!touch.source && q.get("gclid")) touch.source = "google-ads";
+    if (!touch.source && q.get("fbclid")) touch.source = "meta";
+    if (doc.referrer) {
+      const host = new URL(doc.referrer).hostname;
+      if (host && host !== page.hostname) touch.referrer = host.slice(0, MAX_LEN);
+    }
+    // Exclude variable identifiers and private paths even if the shell is reused.
+    if (["/", "/signup", "/pricing", "/report-check", "/features"].includes(page.pathname)) {
+      touch.landing = page.pathname;
+    }
+    if (cookieValue(doc, PREFERENCE) === ALLOW) {
+      const value = MARKER + encodeURIComponent(JSON.stringify(touch));
+      write(doc, page, FIRST_TOUCH_COOKIE, value);
+      if (cookieValue(doc, FIRST_TOUCH_COOKIE) !== value) return "unset";
+    }
+    return cookieValue(doc, PREFERENCE) === ALLOW ? "allow" : "unset";
+  } catch {
+    return "unset";
+  }
+}
+
+export function signupAttribution(jar: {
+  get(name: string): { value: string } | undefined;
+}): FirstTouch | null {
+  try {
+    if (jar.get(PREFERENCE)?.value !== ALLOW) return null;
+    const value = jar.get(FIRST_TOUCH_COOKIE)?.value;
+    if (!value?.startsWith(MARKER)) return null;
+    return parseFirstTouch(value.slice(MARKER.length));
+  } catch {
+    return null;
+  }
+}
+
 
 /**
  * Parse and sanitise the raw cookie value. Returns null for a missing,
@@ -54,7 +159,7 @@ export function parseFirstTouch(raw: string | undefined | null): FirstTouch | nu
   if (!raw) return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(decodeURIComponent(raw));
+    parsed = JSON.parse(raw.startsWith("{") ? raw : decodeURIComponent(raw));
   } catch {
     return null;
   }

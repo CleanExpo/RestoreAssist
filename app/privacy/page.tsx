@@ -516,6 +516,13 @@ export default function PrivacyPage() {
               settings, though this may affect the functionality of the web
               application.
             </p>
+            <p>
+              If you allow marketing cookies, we can link a campaign to your
+              signup. We remember your choice for 90 days. The optional
+              first-party cookie stores campaign tags, the referring website,
+              the landing page and time for up to 90 days. Withdraw consent
+              under Marketing cookies below to remove it from this browser.
+            </p>
           </section>
 
           <section>
