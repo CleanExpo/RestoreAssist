@@ -16,7 +16,7 @@
  * Node.js server-side rendering. All public functions guard against SSR.
  */
 
-import { getOfflineOwner, requireOfflineOwner, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type OfflineOwner } from "@/lib/offline/account-boundary";
+import { getOfflineOwner, requireOfflineOwner, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, resolveOfflineActor, type OfflineOwner } from "@/lib/offline/account-boundary";
 
 import { sameOfflineOwner } from "@/lib/offline/ownership";
 import { notifySyncQueueChanged } from "@/lib/offline/sync-status-event";
@@ -290,6 +290,67 @@ export async function queueWrite(
     req.onerror = () => reject(req.error);
     tx.oncomplete = () => { notifySyncQueueChanged(); resolve(id); };
     tx.onabort = () => reject(tx.error ?? new Error("Queued work was not saved"));
+  });
+}
+
+/**
+ * Gap 2 (17/12/2026) — save a moisture reading from the OFFLINE page, for a
+ * job opened from its offline pack (lib/offline/job-pack.ts).
+ *
+ * On /offline there is no verified owner in memory (a cold start with no
+ * signal), so `queueWrite` refuses. This takes the owner the offline page is
+ * allowed to act for (`resolveOfflineActor`, the same rule claim capture uses)
+ * and refuses unless it is still the owner the job view was opened for. The
+ * entry is replayed only by `drainQueue`, which sends nothing until that same
+ * owner has been verified online again (`ownsOfflineEntry`), exactly as for
+ * claims captured offline. Only moisture readings: their endpoint is fixed
+ * here, and the queue id is the Idempotency-Key on replay.
+ */
+export async function queueOfflineReading(input: {
+  inspectionId: string;
+  payload: Record<string, unknown>;
+  openedFor: OfflineOwner;
+  id?: string;
+}): Promise<string> {
+  const owner = await resolveOfflineActor();
+  if (!owner || !sameOfflineOwner(owner, input.openedFor)) {
+    throw new Error("This device is no longer signed in as the account that opened this job. Nothing was saved.");
+  }
+  const db = await openDatabase();
+  if (!sameOfflineOwner(await resolveOfflineActor(), owner)) {
+    throw new Error("The account changed while saving. Nothing was saved.");
+  }
+  const id = input.id ?? generateId();
+  const entry: SyncQueueEntry = {
+    owner: { ...owner },
+    id,
+    type: "moisture-reading",
+    endpoint: `/api/inspections/${encodeURIComponent(input.inspectionId)}/moisture`,
+    method: "POST",
+    payload: input.payload,
+    inspectionId: input.inspectionId,
+    queuedAt: new Date().toISOString(),
+    retryCount: 0,
+    status: "pending",
+  };
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(QUEUE_STORE, "readwrite");
+    const req = tx.objectStore(QUEUE_STORE).add(entry);
+    req.onerror = () => reject(req.error);
+    tx.oncomplete = () => { notifySyncQueueChanged(); resolve(id); };
+    tx.onabort = () => reject(tx.error ?? new Error("The reading was not saved"));
+  });
+}
+
+/** Gap 2 — how many saves for this job are waiting on this device, for the given owner only. */
+export async function countQueuedForOwner(owner: OfflineOwner | null, inspectionId: string): Promise<number> {
+  if (!owner) return 0;
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(QUEUE_STORE, "readonly").objectStore(QUEUE_STORE).index("by-inspection").getAll(inspectionId);
+    req.onsuccess = () =>
+      resolve((req.result as SyncQueueEntry[]).filter((e) => e.status !== "failed" && sameOfflineOwner(e.owner, owner)).length);
+    req.onerror = () => reject(req.error);
   });
 }
 
