@@ -214,6 +214,10 @@ export const ENV_SCHEMA = {
   ALLOWED_APP_HOSTS: { required: false },
   APIFY_API_TOKEN: { required: false },
   APIFY_API_KEY: { required: false },
+  // Address to layout (17/12/2026): free OpenStreetMap lookups.
+  OVERPASS_API_URL: { required: false },
+  NOMINATIM_URL: { required: false },
+  PUBLIC_GEOCODER_ENABLED: { required: false },
   APPLE_BUNDLE_ID: { required: false },
   APP_URL: { required: false },
   BOTID_DISABLED: { required: false },

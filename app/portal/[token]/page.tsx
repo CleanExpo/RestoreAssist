@@ -5,6 +5,7 @@ import { PortalTokenAccessFallback } from "@/components/portal/PortalTokenAccess
 import { prisma } from "@/lib/prisma";
 import { ClientPortalVideos } from "@/components/portal/ClientPortalVideos";
 import { ClientPortalUpload } from "@/components/portal/ClientPortalUpload";
+import { ClientPortalFloorPlan } from "@/components/portal/ClientPortalFloorPlan";
 import { ClientPortalAuthorities } from "@/components/portal/ClientPortalAuthorities";
 import { ClientPortalLiveHub } from "@/components/portal/ClientPortalLiveHub";
 import { PORTAL_SECTION_IDS } from "@/lib/portal/portal-section-ids";
@@ -205,6 +206,8 @@ export default async function ClientPortalPage({ params }: PageProps) {
           <ClientPortalUpload token={token} />
         </div>
       )}
+
+      {showInteractiveActions && <ClientPortalFloorPlan token={token} />}
 
       {technician && <TechnicianIdentityCard technician={technician} />}
 
