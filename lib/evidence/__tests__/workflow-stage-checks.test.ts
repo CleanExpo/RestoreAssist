@@ -1604,7 +1604,7 @@ describe("RA-9007: edition labels come from applicableStandard (RA-8956)", () =>
   it("names AS-IICRC S500:2025 for AU, the ANSI edition for NZ, none when unknown", () => {
     const ref = { std: "S500" as const, section: "12.2.5" };
     expect(formatStandardRef(ref, "AU")).toBe("AS-IICRC S500:2025 §12.2.5");
-    expect(formatStandardRef(ref, "NZ")).toBe("ANSI/IICRC S500-2021 §12.2.5");
+    expect(formatStandardRef(ref, "NZ")).toBe("AS-IICRC S500:2025 §12.2.5");
     expect(formatStandardRef(ref, null)).toBe("IICRC S500 §12.2.5");
   });
 
@@ -1613,7 +1613,7 @@ describe("RA-9007: edition labels come from applicableStandard (RA-8956)", () =>
       join(__dirname, "..", "workflow-definitions.ts"),
       "utf8",
     );
-    // An edition or year next to a standard key: "S500:2021", "S500-2021",
+    // An edition or year next to a standard key: "S500:2025", "S500-2025",
     // "S520:2024" and the like. Editions are named per job, never typed.
     const typed = source.match(/\bS[1-9]\d{2}[:-](19|20)\d{2}\b/g) ?? [];
     expect(typed).toEqual([]);

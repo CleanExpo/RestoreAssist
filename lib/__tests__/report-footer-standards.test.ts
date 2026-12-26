@@ -69,8 +69,10 @@ describe("the footer NCC citation depends on jurisdiction", () => {
     vi.stubEnv("NCC_EDITION", "");
     const line = reportStandardsFooterLine("NZ");
     expect(line).not.toContain("NCC");
-    // and does not smuggle the Australian adoption in either
-    expect(line).not.toContain("AS-IICRC");
+    // S500 is AS-IICRC S500:2025 everywhere (founder ruling, 14/12/2026), but
+    // the Australian S520 adoption is not smuggled into an NZ footer.
+    expect(line).toContain("AS-IICRC S500:2025");
+    expect(line).not.toContain("AS-IICRC S520");
     expect(line).toContain(`S500:${STANDARDS_VERSIONS.S500.year}`);
   });
 
