@@ -132,6 +132,7 @@ const AutoClassifyPanel = dynamic(
 // chunks has been failing under Turbopack ("chunk path empty"), which
 // silently drops the completion UI when canSignOff is true.
 import InspectionSignOff from "@/components/inspection/InspectionSignOff";
+import { Checkbox } from "@/components/ui/checkbox";
 import { FieldEvidenceChecklistPanel } from "@/components/inspections/field-evidence-checklist-panel";
 import { CarsiTrainingPanel } from "@/components/inspection/CarsiTrainingPanel";
 import { NextServicePanel } from "@/components/inspection/NextServicePanel";
@@ -568,6 +569,8 @@ export default function InspectionDetailPage({
     moistureLevel: number | null;
     depth: string;
     notes: string;
+    isBaseline: boolean;
+    isMonitoringPoint: boolean;
   }>({
     location: "",
     sketchRoomId: null,
@@ -575,6 +578,8 @@ export default function InspectionDetailPage({
     moistureLevel: null,
     depth: "Surface",
     notes: "",
+    isBaseline: false,
+    isMonitoringPoint: false,
   });
   const [sketchRooms, setSketchRooms] = useState<
     Array<{ id: string; name: string }>
@@ -1143,6 +1148,8 @@ export default function InspectionDetailPage({
         moistureLevel: null,
         depth: "Surface",
         notes: "",
+        isBaseline: false,
+        isMonitoringPoint: false,
       });
       setShowAddMoisture(false);
       toast.success("Reading added");
@@ -2492,6 +2499,43 @@ export default function InspectionDetailPage({
                       }
                       className="w-full px-3 py-2 rounded-lg border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
                     />
+                  </div>
+                </div>
+                {/* RA-8804: "Certify drying" needs one of each on the job. */}
+                <div className="flex flex-col gap-2 text-sm text-neutral-700 dark:text-neutral-300">
+                  <div className="flex items-start gap-2">
+                    <Checkbox
+                      id="moisture-is-baseline"
+                      checked={moistureForm.isBaseline}
+                      onCheckedChange={(value) =>
+                        setMoistureForm((f) => ({
+                          ...f,
+                          isBaseline: value === true,
+                          isMonitoringPoint:
+                            value === true ? false : f.isMonitoringPoint,
+                        }))
+                      }
+                    />
+                    <label htmlFor="moisture-is-baseline">
+                      Reference reading from an unaffected area (sets the drying
+                      goal for this material)
+                    </label>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Checkbox
+                      id="moisture-is-monitoring"
+                      checked={moistureForm.isMonitoringPoint}
+                      onCheckedChange={(value) =>
+                        setMoistureForm((f) => ({
+                          ...f,
+                          isMonitoringPoint: value === true,
+                          isBaseline: value === true ? false : f.isBaseline,
+                        }))
+                      }
+                    />
+                    <label htmlFor="moisture-is-monitoring">
+                      Monitoring point (measured again on each visit)
+                    </label>
                   </div>
                 </div>
                 <div className="flex gap-2">
