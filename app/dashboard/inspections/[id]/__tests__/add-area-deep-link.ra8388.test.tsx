@@ -120,13 +120,13 @@ function json(body: unknown, status = 200) {
   });
 }
 
-async function renderJobPageAt(search: string) {
+async function renderJobPageAt(search: string, over: { claimType?: string } = {}) {
   window.history.replaceState({}, "", `/dashboard/inspections/${JOB_ID}${search}`);
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) =>
       String(url).endsWith(`/api/inspections/${JOB_ID}`)
-        ? json({ inspection })
+        ? json({ inspection: { ...inspection, ...over } })
         : json({}),
     ),
   );
@@ -167,5 +167,21 @@ describe("the refused-submit link opens the Add Area form", () => {
       await screen.findByRole("heading", { name: "Affected Areas (0)" }),
     ).toBeInTheDocument();
     expect(screen.queryByText(ADD_AREA_FIELD)).toBeNull();
+  });
+});
+
+// RA-8804: the drying goal panel links to the readings, so they can be marked.
+describe("the moisture tab link", () => {
+  it("opens the readings on a water job", async () => {
+    await renderJobPageAt("?tab=moisture", { claimType: "WATER" });
+    expect(
+      await screen.findByRole("heading", { name: "Moisture Readings (0)" }),
+    ).toBeInTheDocument();
+  });
+
+  it("goes to Overview on a job that takes no moisture readings", async () => {
+    await renderJobPageAt("?tab=moisture", { claimType: "FIRE_SMOKE" });
+    expect(screen.queryByRole("heading", { name: /^Moisture Readings/ })).toBeNull();
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
   });
 });

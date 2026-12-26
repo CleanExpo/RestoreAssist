@@ -511,8 +511,10 @@ export default function InspectionDetailPage({
     setActiveTab("overview");
   }, [id]);
 
-  // Wave 3 — leave moisture tabs if claim type is not water.
+  // Wave 3 — leave moisture tabs if claim type is not water. Not before the
+  // job has loaded: that sent every ?tab=moisture link to Overview.
   useEffect(() => {
+    if (!inspection) return;
     const waterOnly =
       moistureReadingsRequired(
         inspection?.claimType as IicrcClaimType | null | undefined,
@@ -523,7 +525,7 @@ export default function InspectionDetailPage({
     ) {
       setActiveTab("overview");
     }
-  }, [inspection?.claimType, activeTab]);
+  }, [inspection, activeTab]);
 
   const [scopeItems, setScopeItems] = useState<Inspection["scopeItems"]>([]);
   const [showAddScope, setShowAddScope] = useState(false);
