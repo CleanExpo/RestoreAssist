@@ -20,6 +20,7 @@ import { apiErrorMessage } from "@/lib/api-error-message";
 import { MeterPhotoCapture } from "@/components/inspection/MeterPhotoCapture";
 import MoistureTrendChart from "@/components/inspection/MoistureTrendChart";
 import DryingProgressChart from "@/components/inspection/DryingProgressChart";
+import DryingGoalPanel from "@/components/inspection/DryingGoalPanel";
 
 // ── Types (mirrors API response) ─────────────────────────────────────────────
 
@@ -306,6 +307,13 @@ export default function MonitoringPage({
           />
         </CardContent>
       </Card>
+
+      {/* ── Drying goal and sign-off (RA-8804) ── */}
+      <DryingGoalPanel
+        inspectionId={id}
+        areas={report.affectedAreas ?? []}
+        readingsVersion={reloadKey}
+      />
 
       {/* ── Empty state ── */}
       {!hasReadings && (

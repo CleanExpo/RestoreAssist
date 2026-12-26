@@ -1,0 +1,255 @@
+"use client";
+
+import { useCallback, useEffect, useId, useState } from "react";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import {
+  DRYING_CATEGORIES,
+  DRYING_CLASSES,
+  agreedOption,
+  certifyDryingGoal,
+  loadDryingGoal,
+  startDryingGoal,
+  type CertifyResult,
+  type DryingGoal,
+} from "@/lib/drying-goal/client";
+
+interface DryingGoalPanelProps {
+  inspectionId: string;
+  areas: ReadonlyArray<{ category: string | null; class: string | null }>;
+  /** Changes when a reading is added, so an old "still wet" list is dropped. */
+  readingsVersion?: number;
+}
+
+const selectClass =
+  "w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white";
+const mutedClass = "text-sm text-neutral-600 dark:text-slate-300";
+
+const day = (iso: string | null) =>
+  iso
+    ? new Date(iso).toLocaleDateString("en-AU", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    : "date not recorded";
+
+/** Start the drying goal, then certify and sign it off (RA-8804). */
+export default function DryingGoalPanel({
+  inspectionId,
+  areas,
+  readingsVersion = 0,
+}: DryingGoalPanelProps) {
+  const fieldId = useId();
+  const [goal, setGoal] = useState<DryingGoal | null>(null);
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [category, setCategory] = useState(() =>
+    agreedOption(areas.map((area) => area.category), DRYING_CATEGORIES),
+  );
+  const [waterClass, setWaterClass] = useState(() =>
+    agreedOption(areas.map((area) => area.class), DRYING_CLASSES),
+  );
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<CertifyResult | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setGoal(await loadDryingGoal(inspectionId));
+      setState("ready");
+    } catch (err) {
+      setError((err as Error).message);
+      setState("failed");
+    }
+  }, [inspectionId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    setResult(null);
+    setConfirmed(false);
+  }, [readingsVersion]);
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      await work();
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-medium text-neutral-700 dark:text-slate-200">
+          Drying goal
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {state === "loading" && <p className={mutedClass}>Loading the drying goal…</p>}
+
+        {state === "failed" && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setError(null);
+              setState("loading");
+              void load();
+            }}
+          >
+            Try again
+          </Button>
+        )}
+
+        {state === "ready" && !goal && (
+          <form
+            method="post"
+            className="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void run(() =>
+                startDryingGoal(inspectionId, {
+                  targetCategory: category,
+                  targetClass: waterClass,
+                }),
+              );
+            }}
+          >
+            <p className={mutedClass}>
+              Start the drying goal when drying begins. It must be met and signed
+              off before the claim can move past drying.
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor={`${fieldId}-category`}>Water category</Label>
+                <select
+                  id={`${fieldId}-category`}
+                  className={selectClass}
+                  value={category}
+                  onChange={(event) => setCategory(event.target.value)}
+                >
+                  <option value="">Choose a category</option>
+                  {DRYING_CATEGORIES.map((option) => (
+                    <option key={option}>{option}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor={`${fieldId}-class`}>Drying class</Label>
+                <select
+                  id={`${fieldId}-class`}
+                  className={selectClass}
+                  value={waterClass}
+                  onChange={(event) => setWaterClass(event.target.value)}
+                >
+                  <option value="">Choose a class</option>
+                  {DRYING_CLASSES.map((option) => (
+                    <option key={option}>{option}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <Button type="submit" disabled={busy || !category || !waterClass}>
+              {busy ? "Starting…" : "Start drying goal"}
+            </Button>
+          </form>
+        )}
+
+        {state === "ready" && goal && !goal.goalAchieved && (
+          <div className="space-y-3">
+            <p className={mutedClass}>
+              Started {day(goal.startedAt)} · {goal.targetCategory} · {goal.targetClass}
+            </p>
+            <p className={mutedClass}>
+              The claim also needs at least one reference reading from an
+              unaffected area and one monitoring point. Mark them when you{" "}
+              <Link
+                href={`/dashboard/inspections/${inspectionId}?tab=moisture`}
+                className="font-medium text-brand-harbour-700 underline dark:text-brand-harbour-400"
+              >
+                add a reading
+              </Link>
+              .
+            </p>
+            <div className="flex items-start gap-2">
+              <Checkbox
+                id={`${fieldId}-confirm`}
+                checked={confirmed}
+                onCheckedChange={(value) => setConfirmed(value === true)}
+              />
+              <Label htmlFor={`${fieldId}-confirm`} className="leading-snug">
+                I have checked the latest readings. If every one is at its goal,
+                record my sign-off. This cannot be undone.
+              </Label>
+            </div>
+            <Button
+              type="button"
+              disabled={busy || !confirmed}
+              onClick={() =>
+                void run(async () => {
+                  setResult(await certifyDryingGoal(inspectionId));
+                  setConfirmed(false);
+                })
+              }
+            >
+              {busy ? "Checking…" : "Certify drying"}
+            </Button>
+            {result?.status === "IN_PROGRESS" && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200"
+              >
+                <p className="font-medium">Not certified. {result.message}</p>
+                {result.failingReadings.length > 0 && (
+                  <ul className="mt-2 list-disc space-y-1 pl-5">
+                    {result.failingReadings.map((reading, index) => (
+                      <li key={`${reading.location}-${index}`}>
+                        {reading.location} ({reading.surfaceType}):{" "}
+                        {reading.moistureLevel}, goal {reading.target}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {state === "ready" && goal?.goalAchieved && goal.signedOffBy && (
+          <p role="status" className="text-sm font-medium text-success">
+            Drying certified and signed off on{" "}
+            {day(goal.signedOffAt ?? goal.goalAchievedAt)}
+            {goal.totalDryingDays != null && ` after ${goal.totalDryingDays} day(s)`}.
+          </p>
+        )}
+
+        {state === "ready" && goal?.goalAchieved && !goal.signedOffBy && (
+          <p role="alert" className="text-sm text-destructive">
+            This goal was marked met on {day(goal.goalAchievedAt)} without a
+            sign-off, so the claim cannot be certified. Contact support to have
+            it corrected.
+          </p>
+        )}
+
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
