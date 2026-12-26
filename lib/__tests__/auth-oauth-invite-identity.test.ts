@@ -34,22 +34,35 @@ vi.mock("@/lib/security-audit", () => ({
 }));
 vi.mock("@/lib/billing/constants", () => ({ TRIAL_DAYS: 15 }));
 
-const signup = vi.hoisted(() => ({ cookies: vi.fn(), track: vi.fn() }));
-vi.mock("next/headers", () => ({ cookies: signup.cookies }));
+const signup = vi.hoisted(() => ({ headers: vi.fn(), track: vi.fn() }));
+vi.mock("next/headers", () => ({ headers: signup.headers }));
 vi.mock("@/lib/analytics/track", () => ({ track: signup.track }));
 
+import { NextRequest } from "next/server";
 import { authOptions } from "@/lib/auth";
 
 describe("OAuth signup marketing permission", () => {
-  it.each(["allow-v1", "decline-v1", "invalid", "", "unavailable"])(
+  it.each(["allow-v1", "decline-v1", "invalid", "", "unavailable", "allow-last", "decline-last", "two-touches", "two-allows"])(
     "tracks only the permitted campaign for %s",
     async (pref) => {
       vi.clearAllMocks();
       const touch = { source: "test", campaign: "10%25", landing: "/report-check" };
-      const jar = new Map([["ra_ft", { value: "v1." + JSON.stringify(touch) }]]);
-      if (pref) jar.set("ra_marketing", { value: pref });
-      if (pref === "unavailable") signup.cookies.mockRejectedValueOnce(new Error("no request"));
-      else signup.cookies.mockResolvedValueOnce(jar);
+      const mark = "ra_ft=v1." + encodeURIComponent(JSON.stringify(touch));
+      const allow = "ra_marketing=allow-v1";
+      const deny = "ra_marketing=decline-v1";
+      const variants: Record<string, string> = {
+        "allow-last": deny + "; " + allow,
+        "decline-last": allow + "; " + deny,
+        "two-touches": mark + "; " + allow,
+        "two-allows": allow + "; " + allow,
+      };
+      const permission = variants[pref] ?? (pref ? "ra_marketing=" + pref : "");
+      const cookie = [mark, permission].filter(Boolean).join("; ");
+      const request = new NextRequest("https://example.com/", { headers: { cookie } });
+      signup.headers.mockImplementation(async () => {
+        if (pref === "unavailable") throw new Error("no request");
+        return request.headers;
+      });
 
       await authOptions.events!.createUser!({ user: { id: "oauth-1", email: "test@example.com" } });
       expect(signup.track).toHaveBeenCalledTimes(1);

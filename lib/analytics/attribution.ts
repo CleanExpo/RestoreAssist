@@ -37,7 +37,7 @@ export type MarketingChoice = "allow" | "decline" | "unset";
 type CookieJar = Pick<Document, "cookie" | "referrer">;
 type Page = Pick<Location, "protocol" | "pathname" | "hostname" | "search">;
 
-function cookieValue(doc: CookieJar, key: string) {
+function cookieValue(doc: Pick<CookieJar, "cookie">, key: string) {
   const values = doc.cookie.split(/;\s*/).filter((c) => c.startsWith(key + "="));
   if (values.length > 1) throw new Error("Ambiguous preference");
   return values.length === 1 ? values[0].slice(key.length + 1) : undefined;
@@ -138,19 +138,19 @@ export function syncMarketing(doc: CookieJar, page: Page, capture = false): Mark
   }
 }
 
-export function signupAttribution(jar: {
-  get(name: string): { value: string } | undefined;
-}): FirstTouch | null {
+// A normalised cookie jar may silently discard a conflicting choice.
+// Read the original header and require exactly one preference and touch.
+export function signupAttribution(headers: Pick<Headers, "get">): FirstTouch | null {
   try {
-    if (jar.get(PREFERENCE)?.value !== ALLOW) return null;
-    const value = jar.get(FIRST_TOUCH_COOKIE)?.value;
+    const cookie = headers.get("cookie");
+    if (!cookie || cookieValue({ cookie }, PREFERENCE) !== ALLOW) return null;
+    const value = cookieValue({ cookie }, FIRST_TOUCH_COOKIE);
     if (!value?.startsWith(MARKER)) return null;
     return parseFirstTouch(value.slice(MARKER.length));
   } catch {
     return null;
   }
 }
-
 
 /**
  * Parse and sanitise the raw cookie value. Returns null for a missing,

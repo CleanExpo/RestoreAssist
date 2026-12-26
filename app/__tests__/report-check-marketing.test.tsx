@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReportCheckPage from "../report-check/page";
+import HomePage from "@/components/landing/HomePage";
 import SignupPage from "../signup/page";
 import { signupAttribution } from "@/lib/analytics/attribution";
 
@@ -17,9 +18,14 @@ vi.mock("@/app/fonts/landing", () => ({
 }));
 vi.mock("@/components/landing/home/LandingNav", () => ({ LandingNav: () => null }));
 vi.mock("@/components/landing/home/LandingFooter", () => ({ LandingFooter: () => null }));
-vi.mock("@/components/landing/home", () =>
-  import("@/components/landing/home/MarketingShell"),
-);
+vi.mock("@/components/landing/home", async () => ({
+  ...await import("@/components/landing/home/MarketingShell"),
+  LandingNav: () => null,
+  LandingFooter: () => null,
+}));
+vi.mock("@/components/landing/concepts/claim-folio/ClaimFolioLanding", () => ({
+  ClaimFolioLanding: () => <h1>Homepage</h1>,
+}));
 
 function reset() {
   for (const name of ["ra_marketing", "ra_ft"]) {
@@ -35,27 +41,23 @@ afterEach(() => {
 });
 
 function readAtSignup() {
-  return signupAttribution({
-    get(name) {
-      const pair = document.cookie.split(/;\s*/).find((v) => v.startsWith(name + "="));
-      return pair ? { value: decodeURIComponent(pair.slice(name.length + 1)) } : undefined;
-    },
-  });
+  return signupAttribution(new Headers({ cookie: document.cookie }));
 }
 
-async function visit(path: "/report-check" | "/signup", campaign: string) {
+async function visit(path: "/" | "/report-check" | "/signup", campaign: string) {
   cleanup();
   history.replaceState(null, "", path + "?utm_source=" + campaign);
-  const Page = path === "/report-check" ? ReportCheckPage : SignupPage;
+  const Page = path === "/" ? HomePage : path === "/report-check" ? ReportCheckPage : SignupPage;
   render(<Page />);
   const panel = within(await screen.findByRole("region", { name: "Marketing cookies" }));
   if (path === "/signup") expect(document.querySelector("form")).toBeTruthy();
+  else if (path === "/") expect(screen.getByText("Homepage")).toBeTruthy();
   else expect(screen.getAllByRole("radio").length).toBeGreaterThan(0);
   return panel;
 }
 
 describe("RestoreAssist marketing choice on public routes", () => {
-  for (const path of ["/report-check", "/signup"] as const) {
+  for (const path of ["/", "/report-check", "/signup"] as const) {
     it("leaves " + path + " usable without a marketing choice", async () => {
       const panel = await visit(path, "unconsented");
       expect(document.cookie).not.toContain("ra_ft=");

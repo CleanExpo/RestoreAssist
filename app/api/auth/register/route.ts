@@ -315,7 +315,7 @@ export async function POST(request: NextRequest) {
         track(updatedUser.id, "signup_completed", {
           hasOrganization: true,
           method: "credentials",
-          attribution: signupAttribution(request.cookies),
+          attribution: signupAttribution(request.headers),
         }).catch(() => {}),
       ]);
       let capTimer: ReturnType<typeof setTimeout> | undefined;

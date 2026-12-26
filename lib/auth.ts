@@ -25,7 +25,7 @@ import {
 import { logSecurityEvent, getAccountLockoutStatus } from "./security-audit";
 import { TRIAL_DAYS } from "@/lib/billing/constants";
 import { PRICING_CONFIG } from "@/lib/pricing";
-import { cookies } from "next/headers";
+import { headers } from "next/headers";
 import { track } from "@/lib/analytics/track";
 import { signupAttribution } from "@/lib/analytics/attribution";
 import { canonicalEmail, lockEmailIdentity } from "@/lib/email-identity";
@@ -465,9 +465,9 @@ export const authOptions: NextAuthOptions = {
         // attribution missed every Google sign-up.
         let attribution = null;
         try {
-          attribution = signupAttribution(await cookies());
+          attribution = signupAttribution(await headers());
         } catch {
-          // cookies() throws outside a request context; attribution is optional.
+          // headers() throws outside a request context; attribution is optional.
         }
         await track(user.id, "signup_completed", {
           hasOrganization: false,

@@ -43,12 +43,7 @@ function browser(initial: Record<string, string> = {}) {
       else jar.delete(k);
     },
   };
-  const signup = () => signupAttribution({
-    get(name) {
-      const value = jar.get(name);
-      return value ? { value } : undefined;
-    },
-  });
+  const signup = () => signupAttribution(new Headers({ cookie: doc.cookie }));
   return { doc, signup, jar, writes };
 }
 
