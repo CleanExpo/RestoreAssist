@@ -1,3 +1,5 @@
+import { clientPriceForApproval } from "@/lib/portal/client-price";
+
 export type ClientPortalApprovalDto = {
   id: string;
   approvalType: string;
@@ -78,16 +80,19 @@ export function toClientPortalReportDetail(report: {
     businessName: string | null;
     businessPhone: string | null;
     businessEmail: string | null;
+    organization: { country: string | null } | null;
   };
   approvals: Array<{
     id: string;
     approvalType: string;
+    amount: number | null;
     status: string;
     requestedAt: Date;
     respondedAt: Date | null;
     clientComments: string | null;
   }>;
 }) {
+  const { organization, ...contractor } = report.user;
   return {
     id: report.id,
     title: report.title,
@@ -101,7 +106,7 @@ export function toClientPortalReportDetail(report: {
     scopeOfWorksDocument: null,
     costEstimationDocument: null,
     client: report.client,
-    user: report.user,
+    user: contractor,
     approvals: report.approvals.map((a) => ({
       id: a.id,
       approvalType: a.approvalType,
@@ -109,6 +114,7 @@ export function toClientPortalReportDetail(report: {
       requestedAt: a.requestedAt,
       respondedAt: a.respondedAt,
       clientComments: a.clientComments,
+      price: clientPriceForApproval(a, organization?.country),
     })),
   };
 }

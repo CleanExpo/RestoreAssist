@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
+import { approvalAmountCents } from "@/lib/portal/client-price";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
 // POST /api/portal/reports/[id]/approvals - Create or update approval (bearer JWT)
@@ -30,7 +31,8 @@ export async function POST(
           status: 400,
         });
       }
-      const { approvalType, status, clientComments, amount } = body;
+      const { approvalType, status, clientComments, amount, seenTotalCents } =
+        body;
 
       // Validate approvalType and status
       if (
@@ -91,6 +93,14 @@ export async function POST(
             data: { reportId, approvalType, ...answer, amount: amount || null },
           });
         }
+        // RA-8455: the office can ask again at a new price while the client's
+        // page is open. An answer to the old price is not one to the new.
+        if (
+          seenTotalCents !== undefined &&
+          seenTotalCents !== approvalAmountCents(pending.amount)
+        ) {
+          return "price-changed" as const;
+        }
         // The client answers the figure they were asked about; their reply
         // cannot change it.
         const answered = await tx.reportApproval.updateMany({
@@ -100,6 +110,15 @@ export async function POST(
         if (answered.count === 0) return null;
         return tx.reportApproval.findUnique({ where: { id: pending.id } });
       });
+
+      if (approval === "price-changed") {
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "The price has changed since you opened this page. Check the new price, then answer again",
+          status: 409,
+        });
+      }
 
       if (!approval) {
         return apiError(request, {

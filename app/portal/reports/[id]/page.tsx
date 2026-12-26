@@ -7,10 +7,7 @@ import {
   portalFetch,
 } from "@/lib/portal/client-session";
 import { ClientPortalAccountLayout } from "@/components/portal/ClientPortalAccountLayout";
-import {
-  clientPortalPanelPadding,
-  clientPortalPrimaryLink,
-} from "@/lib/portal/client-portal-theme";
+import { clientPortalPanelPadding } from "@/lib/portal/client-portal-theme";
 import {
   ArrowLeft,
   FileText,
@@ -34,6 +31,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { PortalApprovalAction } from "@/components/portal/PortalApprovalAction";
+import { ClientPriceSummary } from "@/components/portal/ClientPriceSummary";
+import type { ClientPrice } from "@/lib/portal/client-price";
+import { portalApprovalState } from "@/lib/portal/approval-state";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
 interface Report {
@@ -47,7 +48,6 @@ interface Report {
   updatedAt: string;
   completionDate: string | null;
   scopeOfWorksDocument: string | null;
-  costEstimationDocument: string | null;
   client: {
     name: string;
     email: string;
@@ -66,6 +66,7 @@ interface Report {
     requestedAt: string;
     respondedAt: string | null;
     clientComments: string | null;
+    price?: ClientPrice | null;
   }>;
 }
 
@@ -128,6 +129,17 @@ export default function PortalReportDetail({
     setShowApprovalModal(true);
   };
 
+  // RA-8455: an open restorer request wins over an older answer, so the
+  // homeowner always has a control while a request is pending.
+  const scopeState = portalApprovalState(report?.approvals ?? [], "SCOPE_OF_WORK");
+  const costState = portalApprovalState(report?.approvals ?? [], "COST_ESTIMATE");
+  const scopeApproval =
+    scopeState.kind === "answered" ? scopeState.approval : undefined;
+  const costApproval =
+    costState.kind === "answered" ? costState.approval : undefined;
+  const shownPrice =
+    costState.kind === "none" ? null : costState.approval.price;
+
   const handleSubmitApproval = async () => {
     if (!approvalType) return;
 
@@ -146,10 +158,24 @@ export default function PortalReportDetail({
             approvalType,
             status: approvalStatus,
             clientComments: comments || null,
+            // The price on screen, so an answer to an old price is refused.
+            ...(approvalType === "COST_ESTIMATE" &&
+            costState.kind === "requested"
+              ? { seenTotalCents: shownPrice?.totalCents ?? null }
+              : {}),
           }),
         },
       );
 
+      if (response.status === 409) {
+        toast.error(
+          apiErrorMessage(await response.json().catch(() => null)) ||
+            "Failed to submit approval",
+        );
+        setShowApprovalModal(false);
+        fetchReport(); // Show what is being asked now
+        return;
+      }
       if (!response.ok) throw new Error("Failed to submit approval");
 
       toast.success("Approval submitted successfully!");
@@ -162,18 +188,6 @@ export default function PortalReportDetail({
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const getApprovalForType = (type: string) => {
-    return report?.approvals.find(
-      (a) => a.approvalType === type && a.status !== "PENDING",
-    );
-  };
-
-  const getPendingApprovalForType = (type: string) => {
-    return report?.approvals.find(
-      (a) => a.approvalType === type && a.status === "PENDING",
-    );
   };
 
   const handleDownloadPdf = async () => {
@@ -265,11 +279,6 @@ export default function PortalReportDetail({
       </ClientPortalAccountLayout>
     );
   }
-
-  const scopeApproval = getApprovalForType("SCOPE_OF_WORK");
-  const costApproval = getApprovalForType("COST_ESTIMATE");
-  const pendingScopeApproval = getPendingApprovalForType("SCOPE_OF_WORK");
-  const pendingCostApproval = getPendingApprovalForType("COST_ESTIMATE");
 
   const contractorName =
     report.user.businessName || report.user.name || "Your Contractor";
@@ -396,28 +405,11 @@ export default function PortalReportDetail({
             <div className="rounded-lg border border-white/10 bg-slate-950/30 p-4">
               <div className="flex items-center justify-between mb-2">
                 <h3 className="font-semibold text-white/90">Scope of Work</h3>
-                {scopeApproval ? (
-                  <div
-                    className={`flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium ${getStatusBadge(scopeApproval.status).bg} ${getStatusBadge(scopeApproval.status).text}`}
-                  >
-                    {getStatusBadge(scopeApproval.status).icon}
-                    {scopeApproval.status.replace("_", " ")}
-                  </div>
-                ) : pendingScopeApproval ? (
-                  <div
-                    className={`flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium ${getStatusBadge("PENDING").bg} ${getStatusBadge("PENDING").text}`}
-                  >
-                    {getStatusBadge("PENDING").icon}
-                    PENDING
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => handleApprovalClick("SCOPE_OF_WORK")}
-                    className={`${clientPortalPrimaryLink} !min-h-10 text-sm`}
-                  >
-                    Review & Approve
-                  </button>
-                )}
+                <PortalApprovalAction
+                  state={scopeState}
+                  statusIcon={(status) => getStatusBadge(status).icon}
+                  onRespond={() => handleApprovalClick("SCOPE_OF_WORK")}
+                />
               </div>
               <p className="text-sm text-slate-400">
                 Review and approve the proposed scope of work for this
@@ -457,51 +449,21 @@ export default function PortalReportDetail({
             <div className="rounded-lg border border-white/10 bg-slate-950/30 p-4">
               <div className="flex items-center justify-between mb-2">
                 <h3 className="font-semibold text-white/90">Cost Estimate</h3>
-                {costApproval ? (
-                  <div
-                    className={`flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium ${getStatusBadge(costApproval.status).bg} ${getStatusBadge(costApproval.status).text}`}
-                  >
-                    {getStatusBadge(costApproval.status).icon}
-                    {costApproval.status.replace("_", " ")}
-                  </div>
-                ) : pendingCostApproval ? (
-                  <div
-                    className={`flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium ${getStatusBadge("PENDING").bg} ${getStatusBadge("PENDING").text}`}
-                  >
-                    {getStatusBadge("PENDING").icon}
-                    PENDING
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => handleApprovalClick("COST_ESTIMATE")}
-                    className={`${clientPortalPrimaryLink} !min-h-10 text-sm`}
-                  >
-                    Review & Approve
-                  </button>
-                )}
+                <PortalApprovalAction
+                  state={costState}
+                  statusIcon={(status) => getStatusBadge(status).icon}
+                  onRespond={() => handleApprovalClick("COST_ESTIMATE")}
+                />
               </div>
-              <p className="text-sm text-slate-400">
-                Review whether you agree to proceed — dollar amounts are shared
-                separately by your restorer or insurer, not in this portal view.
-              </p>
+              <ClientPriceSummary price={shownPrice} className="text-white/90" />
+              {shownPrice && !costApproval && (
+                <p className="mt-2 text-sm text-slate-400">
+                  Review whether you agree to proceed at this price.
+                </p>
+              )}
               <p className="mt-2 text-xs text-slate-500">
                 Ask your contractor for the separate technical evidence report if your insurer needs it.
               </p>
-              {report.costEstimationDocument ? (
-                <details className="mt-3 border border-brand-slate/20 rounded-lg">
-                  <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-brand-navy bg-brand-cloud rounded-lg">
-                    View Cost Estimate document
-                  </summary>
-                  <pre className="p-3 max-h-96 overflow-y-auto whitespace-pre-wrap text-xs text-brand-slate font-sans">
-                    {report.costEstimationDocument}
-                  </pre>
-                </details>
-              ) : (
-                <p className="mt-3 text-xs text-brand-slate italic">
-                  The cost estimate document has not been provided yet — ask
-                  your contractor before approving.
-                </p>
-              )}
               {costApproval?.clientComments && (
                 <div className="mt-3 p-3 bg-brand-cloud rounded">
                   <p className="text-sm font-medium text-brand-navy mb-1">
@@ -563,6 +525,9 @@ export default function PortalReportDetail({
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            {approvalType === "COST_ESTIMATE" && (
+              <ClientPriceSummary price={shownPrice} className="text-brand-navy" />
+            )}
             <div>
               <Label htmlFor="approval-decision" className="mb-2 text-brand-navy">
                 Your Decision
