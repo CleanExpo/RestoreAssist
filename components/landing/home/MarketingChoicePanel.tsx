@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
+  marketingIsOff,
   syncMarketing,
   setMarketing,
   type MarketingChoice,
@@ -13,7 +14,10 @@ export function MarketingChoicePanel() {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const refresh = () => setChoice(syncMarketing(document, location, false));
+    const refresh = () => {
+      setChoice(syncMarketing(document, location, false));
+      if (marketingIsOff(document)) setFailed(false);
+    };
     queueMicrotask(refresh);
     window.addEventListener("pageshow", refresh);
     window.addEventListener("focus", refresh);

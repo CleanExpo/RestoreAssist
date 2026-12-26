@@ -57,20 +57,30 @@ function clearTouch(doc: CookieJar, page: Page) {
   }
 }
 
+export function marketingIsOff(doc: CookieJar): boolean {
+  try {
+    const preference = cookieValue(doc, PREFERENCE);
+    return (preference === undefined || preference === DECLINE) &&
+      cookieValue(doc, FIRST_TOUCH_COOKIE) === undefined;
+  } catch {
+    return false;
+  }
+}
+
 export function setMarketing(doc: CookieJar, page: Page, next: "allow" | "decline"): MarketingChoice {
   if (next === "decline") {
     // A browser may reject an overwrite but still accept cookie expiry.
     try {
       write(doc, page, PREFERENCE, DECLINE);
-      if (cookieValue(doc, PREFERENCE) !== DECLINE) {
-        write(doc, page, PREFERENCE, "");
-      }
     } catch {
-      try {
-        write(doc, page, PREFERENCE, "");
-      } catch {
-        // Clear the touch independently even when the preference is read-only.
-      }
+      // A rejected write can still leave a readable, removable permission.
+    }
+    try {
+      // Never erase a saved refusal when a second scope also reports allow.
+      // Expire only a single confirmed permission left by a failed write.
+      if (cookieValue(doc, PREFERENCE) === ALLOW) write(doc, page, PREFERENCE, "");
+    } catch {
+      // Preserve ambiguous preferences and attempt touch removal independently.
     }
     try {
       clearTouch(doc, page);

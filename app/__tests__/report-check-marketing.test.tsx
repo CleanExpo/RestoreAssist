@@ -83,6 +83,23 @@ describe("RestoreAssist marketing choice on public routes", () => {
     });
   }
 
+  it("retains an ambiguous withdrawal warning until the cookies are cleared", async () => {
+    const panel = await visit("/signup", "first");
+    fireEvent.click(panel.getByRole("button", { name: "Allow marketing cookies" }));
+    const original = document.cookie;
+    const read = vi.spyOn(document, "cookie", "get").mockReturnValue(original + "; ra_marketing=decline-v1");
+    try {
+      fireEvent.click(panel.getByRole("button", { name: "Withdraw consent" }));
+      fireEvent(window, new Event("focus"));
+      expect(panel.getByRole("status").textContent).toContain("couldn’t confirm");
+      read.mockReturnValue("");
+      fireEvent(window, new Event("focus"));
+      expect(panel.getByRole("status").textContent).toBe("Marketing cookies are off.");
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("refreshes a withdrawal made in another tab without collecting again", async () => {
     const panel = await visit("/report-check", "first");
     fireEvent.click(panel.getByRole("button", { name: "Allow marketing cookies" }));

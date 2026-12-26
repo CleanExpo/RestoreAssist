@@ -519,8 +519,11 @@ export default function PrivacyPage() {
             <p>
               If you allow marketing cookies, we can link a campaign to your
               signup. We remember your choice for 90 days. The optional
-              first-party cookie stores campaign tags, the referring website,
-              the landing page and time for up to 90 days. Withdraw consent
+              first-party cookie stores campaign tags, the referring website
+              and the time for up to 90 days. On selected public pages we also
+              record which page you opted in on. We may recognise Google or
+              Meta as the source from an ad click ID without storing that ID.
+              Withdraw consent
               under Marketing cookies below to remove it from this browser.
               This stops future campaign attribution. It does not erase campaign
               details already saved with a previous signup.

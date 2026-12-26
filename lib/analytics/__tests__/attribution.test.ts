@@ -57,6 +57,24 @@ describe("marketing consent", () => {
     expect(signup()).toBeNull();
   });
 
+  it.each([true, false])("retains a refusal alongside an older permission (host first: %s)", (first) => {
+    const host = browser();
+    const older = "ra_marketing=allow-v1; ra_ft=v1." + encodeURIComponent(JSON.stringify({ source: "old" }));
+    const doc = {
+      referrer: "",
+      get cookie() {
+        const parts = first ? [host.doc.cookie, older] : [older, host.doc.cookie];
+        return parts.filter(Boolean).join("; ");
+      },
+      set cookie(value: string) { host.doc.cookie = value; },
+    };
+    const page = new URL("/signup", origin);
+    expect(setMarketing(doc, page, "decline")).toBe("unset");
+    expect(host.jar.get("ra_marketing")).toBe("decline-v1");
+    expect(syncMarketing(doc, page)).toBe("unset");
+    expect(signupAttribution(new Headers({ cookie: doc.cookie }))).toBeNull();
+  });
+
   it("attempts root expiry even if a second touch is visible", () => {
     const writes: string[] = [];
     let pref = "allow-v1";
