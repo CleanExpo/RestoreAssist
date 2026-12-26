@@ -67,6 +67,8 @@ const stripeMock = vi.hoisted(() => ({
   subscriptions: { cancel: vi.fn(async () => undefined) },
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
+const deleteFile = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("@/lib/cloudinary", () => ({ deleteFile }));
 
 const prismaMock = vi.hoisted(() => {
   const mock: {
@@ -87,6 +89,14 @@ const prismaMock = vi.hoisted(() => {
     authorityFormInstance: { findMany: ReturnType<typeof vi.fn> };
     agentWorkflow: { updateMany: ReturnType<typeof vi.fn> };
     agentTask: { updateMany: ReturnType<typeof vi.fn> };
+    technicianPublicProfile: {
+      findUnique: ReturnType<typeof vi.fn>;
+      updateMany: ReturnType<typeof vi.fn>;
+    };
+    mediaCleanupTask: {
+      upsert: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
+    };
     $queryRaw: ReturnType<typeof vi.fn>;
     $transaction: ReturnType<typeof vi.fn>;
   } = {
@@ -105,6 +115,14 @@ const prismaMock = vi.hoisted(() => {
     // before the user is deleted.
     agentWorkflow: { updateMany: vi.fn() },
     agentTask: { updateMany: vi.fn() },
+    technicianPublicProfile: {
+      findUnique: vi.fn(async () => null),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    mediaCleanupTask: {
+      upsert: vi.fn(async () => ({})),
+      update: vi.fn(async () => ({})),
+    },
     $queryRaw: vi.fn(async () => []),
     // Interactive transaction: run the callback with the same delegate set as
     // the transactional client so tx.* calls are observable on the mock.
@@ -201,6 +219,33 @@ describe("POST /api/account/delete — statutory-record retention", () => {
     expect(res.status).not.toBe(200);
     expect(stripeMock.subscriptions.cancel).not.toHaveBeenCalled();
     expect(prismaMock.user.delete).not.toHaveBeenCalled();
+  });
+
+  // The profile row cascades away with the user, and it is the only record of
+  // where their public "Meet your technician" photos are stored.
+  it("deletes the technician's public photos from storage", async () => {
+    const photo = (name: string) =>
+      `https://res.cloudinary.com/demo/image/upload/v1/technician-photos/${name}.jpg`;
+    prismaMock.technicianPublicProfile.findUnique.mockResolvedValueOnce({
+      photoPendingUrl: photo("waiting"),
+      photoApprovedUrl: photo("live"),
+    } as never);
+    const res = await POST(makeRequest(CONFIRMATION));
+    expect(res.status).toBe(200);
+    expect(deleteFile.mock.calls).toEqual([
+      ["technician-photos/waiting", "image"],
+      ["technician-photos/live", "image"],
+    ]);
+    expect(
+      prismaMock.mediaCleanupTask.upsert.mock.invocationCallOrder[0],
+    ).toBeLessThan(prismaMock.user.delete.mock.invocationCallOrder[0]);
+    // The row is locked by a write before it is read, so a photo saved at the
+    // same moment is either seen here or refused.
+    const { updateMany, findUnique } = prismaMock.technicianPublicProfile;
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+      findUnique.mock.invocationCallOrder[0],
+    );
   });
 
   it("deletes the account holder's User row (erases their PII)", async () => {

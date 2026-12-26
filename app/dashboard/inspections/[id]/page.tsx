@@ -109,6 +109,13 @@ const ClientPortalLinkButton = dynamic(
     })),
   { ssr: false },
 );
+const MeetTechnicianLinkButton = dynamic(
+  () =>
+    import("@/components/inspection/MeetTechnicianLinkButton").then((m) => ({
+      default: m.MeetTechnicianLinkButton,
+    })),
+  { ssr: false },
+);
 const ClientEvidenceReviewPanel = dynamic(
   () =>
     import("@/components/inspection/ClientEvidenceReviewPanel").then((m) => ({
@@ -2686,6 +2693,7 @@ export default function InspectionDetailPage({
               inspectionId={inspection.id}
               moneyWithheld={moneyWithheld}
             />
+            <MeetTechnicianLinkButton key={inspection.id} inspectionId={inspection.id} />
             <ClientEvidenceReviewPanel inspectionId={inspection.id} />
             <SketchMeasurementChecklistLoader
               inspectionId={inspection.id}
