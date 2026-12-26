@@ -579,6 +579,14 @@ export default function SettingsPage() {
                 </span>
               </a>
 
+              <a href="/api/business/export" download className="w-full flex items-center gap-3 px-4 py-3 border border-slate-600 rounded-lg hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors touch-manipulation">
+                <Download className="w-4 h-4" />
+                <span>
+                  Export the whole business
+                  <span className="block text-xs text-slate-600 dark:text-slate-400">Owner only. Every client, job, invoice, payment and photo, in one ZIP. Always available, even if your plan has lapsed.</span>
+                </span>
+              </a>
+
               <button
                 type="button"
                 onClick={() => setShowDeleteModal(true)}
