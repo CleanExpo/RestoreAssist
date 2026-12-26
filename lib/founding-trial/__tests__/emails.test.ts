@@ -46,7 +46,7 @@ describe("Founding Trial emails", () => {
     const asking = [
       ...steps.map((step) => trialEmail({ kind: "feedback", key: "k", step, silentDays: 30 }, ctx)),
       notice(1),
-      trialClosedEmail(ctx, false),
+      trialClosedEmail(ctx, "silent"),
     ];
     for (const { text } of asking) {
       expect(text).toMatch(/press Send/);
@@ -55,14 +55,14 @@ describe("Founding Trial emails", () => {
   });
 
   it("says a closed trial was, not is", () => {
-    expect(trialClosedEmail(ctx, false).text).toContain("was on the RestoreAssist Founding Trial");
+    expect(trialClosedEmail(ctx, "silent").text).toContain("was on the RestoreAssist Founding Trial");
   });
 
   it("gives every email a way to turn them off", () => {
     const mails = [
       notice(15),
       trialEmail({ kind: "feedback", key: "k", step: "weekly", silentDays: 7 }, ctx),
-      trialClosedEmail(ctx, false),
+      trialClosedEmail(ctx, "silent"),
     ];
     for (const mail of mails) {
       expect(mail.text).toMatch(/Stop these emails: https:\/\/app\.example\.test\/trial-feedback\?token=enr1\S+&emails=stop/);
@@ -73,7 +73,7 @@ describe("Founding Trial emails", () => {
   });
 
   it("escapes the business name in HTML", () => {
-    for (const mail of [notice(10), trialClosedEmail(ctx, false)]) {
+    for (const mail of [notice(10), trialClosedEmail(ctx, "silent")]) {
       expect(mail.html).toContain("Dry &amp; &lt;Sons&gt;");
       expect(mail.html).not.toContain("<Sons>");
     }
@@ -124,7 +124,11 @@ describe("planning funnel", () => {
   });
 
   it("says a trial was closed for silence only when it was", () => {
-    expect(trialClosedEmail(ctx, false).text).toContain("had not heard from you");
-    expect(trialClosedEmail(ctx, true).text).not.toContain("had not heard from you");
+    expect(trialClosedEmail(ctx, "silent").text).toContain("had not heard from you");
+    expect(trialClosedEmail(ctx, "early").text).not.toContain("had not heard from you");
+    // Closed after it ran out: neither the reason nor an offer to reopen it.
+    const { text } = trialClosedEmail(ctx, "ended");
+    expect(text).toContain("turned off any free add-ons");
+    expect(text).not.toMatch(/had not heard from you|reopen/);
   });
 });

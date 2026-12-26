@@ -16,6 +16,7 @@ import {
   onTrial,
   silentSinceOf,
   stuckOnUnconfirmedMail,
+  trialIsOver,
   trialRecords,
   type TrialRecord,
 } from "./records";
@@ -59,7 +60,10 @@ export interface CohortRow {
   endsAt: string | null;
   lastFeedbackAt: string | null;
   feedbackPaused: boolean;
+  /** They turned our emails off, whatever state the trial is in. */
+  emailsOff: boolean;
   mayGiveExtraWeek: boolean;
+  canClose: boolean;
   canReopen: boolean;
   /** It waits on the founder, who has not been emailed about it yet. */
   founderOwed: boolean;
@@ -96,7 +100,12 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
     return ["closed", row.closedPrior ? "Closed by you" : "The trial moved to another of their businesses"];
   }
   if (hasSubscribed(owner)) return ["subscribed", "Subscribed"];
-  if (!onTrial(owner, now)) return ["ended", "Trial ended without subscribing"];
+  if (!onTrial(owner, now)) {
+    return [
+      "ended",
+      `Trial ended without subscribing${trialIsOver(owner, now) ? ". Any free add-ons stay on until you close it" : ""}`,
+    ];
+  }
   if (row.emailsStoppedAt) {
     return ["emails_off", "They turned these emails off. Ring them for feedback, and before the trial ends"];
   }
@@ -259,7 +268,9 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
       endsAt: endsAt?.toISOString() ?? null,
       lastFeedbackAt: record.lastFeedbackAt?.toISOString() ?? null,
       feedbackPaused: !!row.feedbackPausedAt,
+      emailsOff: !!row.emailsStoppedAt,
       mayGiveExtraWeek: mayGiveExtraWeek(record, now),
+      canClose: !row.closedAt && (onTrial(organization.owner, now) || trialIsOver(organization.owner, now)),
       canReopen: canReopen(row),
       founderOwed: founderIsOwed(record, now),
       lastChanceInDoubt: lastChanceInDoubt(record),
