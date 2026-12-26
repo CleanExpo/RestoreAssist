@@ -45,6 +45,7 @@ export async function GET(
             businessName: true,
             businessPhone: true,
             businessEmail: true,
+            organization: { select: { country: true } },
           },
         },
         approvals: {
@@ -54,6 +55,7 @@ export async function GET(
           select: {
             id: true,
             approvalType: true,
+            amount: true,
             status: true,
             requestedAt: true,
             respondedAt: true,

@@ -37,6 +37,7 @@ type Approval = {
   requestedAt: string;
   respondedAt: string | null;
   clientComments: string | null;
+  price?: { totalCents: number; totalText: string } | null;
 };
 
 function report(approvals: Approval[]) {
@@ -70,6 +71,7 @@ const pendingCost: Approval = {
   requestedAt: "2026-11-02T00:00:00.000Z",
   respondedAt: null,
   clientComments: null,
+  price: { totalCents: 267714, totalText: "$2,677.14" },
 };
 const answeredCost: Approval = {
   id: "ap_old",
@@ -135,6 +137,43 @@ describe("/portal/reports/[id] approvals", () => {
     const body = JSON.parse(post![1].body as string);
     expect(body).toMatchObject({ approvalType: "COST_ESTIMATE", status: "APPROVED" });
     expect(body).not.toHaveProperty("amount");
+    expect(body.seenTotalCents).toBe(267714);
+  });
+
+  it("shows the total beside the button and again before the client submits", async () => {
+    const card = await renderWith([pendingCost]);
+    expect(within(card).getByText("Total including GST")).toBeInTheDocument();
+    expect(within(card).getByText("$2,677.14")).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: /review & approve/i }));
+    expect(
+      within(await screen.findByRole("dialog")).getByText("$2,677.14"),
+    ).toBeInTheDocument();
+  });
+
+  it("says so when the request has no price", async () => {
+    const card = await renderWith([{ ...pendingCost, price: null }]);
+    expect(within(card).getByText(/no price is shown here yet/i)).toBeInTheDocument();
+  });
+
+  it("shows the new price when the one on screen is out of date", async () => {
+    const card = await renderWith([pendingCost]);
+    fireEvent.click(within(card).getByRole("button", { name: /review & approve/i }));
+    const submit = await screen.findByRole("button", { name: /^submit$/i });
+    portalFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: "The price has changed" } }), { status: 409 }),
+    );
+    portalFetch.mockImplementation(async () =>
+      jsonResponse({
+        report: report([
+          { ...pendingCost, price: { totalCents: 900000, totalText: "$9,000.00" } },
+        ]),
+      }),
+    );
+    await act(async () => {
+      fireEvent.click(submit);
+    });
+    expect(await screen.findByText("$9,000.00")).toBeInTheDocument();
+    expect(screen.queryByText("$2,677.14")).toBeNull();
   });
 
   it("shows an answered approval as a badge with no control", async () => {

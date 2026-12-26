@@ -32,6 +32,8 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { PortalApprovalAction } from "@/components/portal/PortalApprovalAction";
+import { ClientPriceSummary } from "@/components/portal/ClientPriceSummary";
+import type { ClientPrice } from "@/lib/portal/client-price";
 import { portalApprovalState } from "@/lib/portal/approval-state";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
@@ -46,7 +48,6 @@ interface Report {
   updatedAt: string;
   completionDate: string | null;
   scopeOfWorksDocument: string | null;
-  costEstimationDocument: string | null;
   client: {
     name: string;
     email: string;
@@ -65,6 +66,7 @@ interface Report {
     requestedAt: string;
     respondedAt: string | null;
     clientComments: string | null;
+    price?: ClientPrice | null;
   }>;
 }
 
@@ -127,6 +129,17 @@ export default function PortalReportDetail({
     setShowApprovalModal(true);
   };
 
+  // RA-8455: an open restorer request wins over an older answer, so the
+  // homeowner always has a control while a request is pending.
+  const scopeState = portalApprovalState(report?.approvals ?? [], "SCOPE_OF_WORK");
+  const costState = portalApprovalState(report?.approvals ?? [], "COST_ESTIMATE");
+  const scopeApproval =
+    scopeState.kind === "answered" ? scopeState.approval : undefined;
+  const costApproval =
+    costState.kind === "answered" ? costState.approval : undefined;
+  const shownPrice =
+    costState.kind === "none" ? null : costState.approval.price;
+
   const handleSubmitApproval = async () => {
     if (!approvalType) return;
 
@@ -145,10 +158,24 @@ export default function PortalReportDetail({
             approvalType,
             status: approvalStatus,
             clientComments: comments || null,
+            // The price on screen, so an answer to an old price is refused.
+            ...(approvalType === "COST_ESTIMATE" &&
+            costState.kind === "requested"
+              ? { seenTotalCents: shownPrice?.totalCents ?? null }
+              : {}),
           }),
         },
       );
 
+      if (response.status === 409) {
+        toast.error(
+          apiErrorMessage(await response.json().catch(() => null)) ||
+            "Failed to submit approval",
+        );
+        setShowApprovalModal(false);
+        fetchReport(); // Show what is being asked now
+        return;
+      }
       if (!response.ok) throw new Error("Failed to submit approval");
 
       toast.success("Approval submitted successfully!");
@@ -252,15 +279,6 @@ export default function PortalReportDetail({
       </ClientPortalAccountLayout>
     );
   }
-
-  // RA-8455: an open restorer request wins over an older answer, so the
-  // homeowner always has a control while a request is pending.
-  const scopeState = portalApprovalState(report.approvals, "SCOPE_OF_WORK");
-  const costState = portalApprovalState(report.approvals, "COST_ESTIMATE");
-  const scopeApproval =
-    scopeState.kind === "answered" ? scopeState.approval : undefined;
-  const costApproval =
-    costState.kind === "answered" ? costState.approval : undefined;
 
   const contractorName =
     report.user.businessName || report.user.name || "Your Contractor";
@@ -437,28 +455,15 @@ export default function PortalReportDetail({
                   onRespond={() => handleApprovalClick("COST_ESTIMATE")}
                 />
               </div>
-              <p className="text-sm text-slate-400">
-                Review whether you agree to proceed — dollar amounts are shared
-                separately by your restorer or insurer, not in this portal view.
-              </p>
+              <ClientPriceSummary price={shownPrice} className="text-white/90" />
+              {shownPrice && !costApproval && (
+                <p className="mt-2 text-sm text-slate-400">
+                  Review whether you agree to proceed at this price.
+                </p>
+              )}
               <p className="mt-2 text-xs text-slate-500">
                 Ask your contractor for the separate technical evidence report if your insurer needs it.
               </p>
-              {report.costEstimationDocument ? (
-                <details className="mt-3 border border-brand-slate/20 rounded-lg">
-                  <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-brand-navy bg-brand-cloud rounded-lg">
-                    View Cost Estimate document
-                  </summary>
-                  <pre className="p-3 max-h-96 overflow-y-auto whitespace-pre-wrap text-xs text-brand-slate font-sans">
-                    {report.costEstimationDocument}
-                  </pre>
-                </details>
-              ) : (
-                <p className="mt-3 text-xs text-brand-slate italic">
-                  The cost estimate document has not been provided yet — ask
-                  your contractor before approving.
-                </p>
-              )}
               {costApproval?.clientComments && (
                 <div className="mt-3 p-3 bg-brand-cloud rounded">
                   <p className="text-sm font-medium text-brand-navy mb-1">
@@ -520,6 +525,9 @@ export default function PortalReportDetail({
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            {approvalType === "COST_ESTIMATE" && (
+              <ClientPriceSummary price={shownPrice} className="text-brand-navy" />
+            )}
             <div>
               <Label htmlFor="approval-decision" className="mb-2 text-brand-navy">
                 Your Decision

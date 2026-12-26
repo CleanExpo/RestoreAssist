@@ -177,4 +177,33 @@ describe("POST /api/portal/reports/[id]/approvals", () => {
     expect(res.status).toBe(201);
     expect(approvalUpdateMany.mock.calls[0][0].data.amount).toBe(5000);
   });
+
+  it.each([
+    ["a new price", 9000, 267714],
+    ["a price added since", 9000, null],
+  ])("refuses an answer given before %s", async (_name, amount, seenTotalCents) => {
+    reportFindFirst.mockResolvedValueOnce({ id: "r_1", clientId: "c_1" });
+    approvalFindFirst.mockResolvedValueOnce({ id: "ap_req", amount });
+    approvalUpdateMany.mockClear();
+
+    const res = await POST(
+      postReq({ approvalType: "COST_ESTIMATE", status: "APPROVED", seenTotalCents }),
+      ctx,
+    );
+    expect(res.status).toBe(409);
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("takes an answer to the price on screen", async () => {
+    reportFindFirst.mockResolvedValueOnce({ id: "r_1", clientId: "c_1" });
+    approvalFindFirst.mockResolvedValueOnce({ id: "ap_req", amount: 2677.14 });
+    approvalUpdateMany.mockResolvedValueOnce({ count: 1 });
+    approvalFindUnique.mockResolvedValueOnce({ id: "ap_req", amount: 2677.14 });
+
+    const res = await POST(
+      postReq({ approvalType: "COST_ESTIMATE", status: "APPROVED", seenTotalCents: 267714 }),
+      ctx,
+    );
+    expect(res.status).toBe(201);
+  });
 });
