@@ -493,10 +493,10 @@ function SubscriptionPageContent() {
                       </div>
                       {/* RA-1250: surface data export before lock-out */}
                       <div className="flex items-center gap-2 text-sm text-brand-slate dark:text-slate-400">
-                        <Download className="w-4 h-4" />
+                        <Download className="w-4 h-4 shrink-0" />
                         <a
                           href="/api/user/export"
-                          className="underline hover:text-brand-harbour-700 dark:hover:text-brand-harbour-300"
+                          className="shrink-0 underline hover:text-brand-harbour-700 dark:hover:text-brand-harbour-300"
                           download
                         >
                           Export your data
@@ -507,8 +507,7 @@ function SubscriptionPageContent() {
                           get your profile only. Ask the owner of that business
                           for job records. The limit is
                           three downloads every 15 minutes from one internet
-                          connection. If a download fails, wait 15 minutes
-                          and try again.
+                          connection. After three, wait 15 minutes.
                         </span>
                       </div>
                     </>

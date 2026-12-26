@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
       return apiError(request, {
         code: "UPSTREAM_FAILED",
         message:
-          "We could not confirm which business your jobs belong to, so no jobs were exported. Try again later.",
+          "We could not confirm which business your jobs belong to, so no jobs were exported. Try again later. If it keeps happening, sign in again.",
         status: 503,
       });
     }
