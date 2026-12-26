@@ -11,6 +11,7 @@ import {
 } from "@/lib/invoices/lock-invoice-for-mutation";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { apiError, fromException } from "@/lib/api-errors";
+import { releaseEstimateOfDeletedInvoice } from "@/lib/invoices/release-estimate";
 import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
 import { lineSubtotalCents } from "@/lib/invoices/calc";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
@@ -682,6 +683,7 @@ export async function DELETE(
         mutation: "delete",
       });
       await tx.invoice.delete({ where: { id, ...(await ownRecords(session.user.id)) } });
+      await releaseEstimateOfDeletedInvoice(tx, invoice, session.user.id);
     });
 
     await recordMutationAudit({

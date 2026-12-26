@@ -17,6 +17,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
+  CLOSED_STATUSES,
   LEGAL_TRANSITIONS,
   isEstimateStatus,
   type EstimateStatus,
@@ -38,12 +39,6 @@ const ACTION_LABELS: Record<EstimateStatus, string> = {
 // moves APPROVED -> LOCKED itself; locking by hand first leaves no APPROVED
 // estimate, so invoicing refuses and LOCKED has no way out.
 const NOT_OFFERED_IN_UI = new Set<EstimateStatus>(["LOCKED"]);
-
-const TERMINAL_ACTIONS = new Set<EstimateStatus>([
-  "REJECTED",
-  "EXPIRED",
-  "WITHDRAWN",
-]);
 
 type EstimateRecord = Record<string, unknown>;
 
@@ -184,6 +179,13 @@ export function EstimateStatusWorkflow({
         </p>
       )}
 
+      {estimateId && currentStatus && CLOSED_STATUSES.has(currentStatus) && (
+        <p role="status" className="text-sm text-slate-400">
+          Return this estimate to draft to change the price. The client will
+          need to approve the new total.
+        </p>
+      )}
+
       {estimateId &&
         currentStatus &&
         currentStatus !== "APPROVED" &&
@@ -211,7 +213,7 @@ export function EstimateStatusWorkflow({
               type="button"
               size="sm"
               variant={
-                TERMINAL_ACTIONS.has(nextStatus) ? "destructive" : "outline"
+                CLOSED_STATUSES.has(nextStatus) ? "destructive" : "outline"
               }
               disabled={transitioningTo !== null}
               onClick={() => void transition(nextStatus)}

@@ -94,6 +94,26 @@ describe("EstimateStatusWorkflow", () => {
     expect(screen.getByText(/ready to invoice/i)).toBeInTheDocument();
   });
 
+  it.each(["REJECTED", "EXPIRED", "WITHDRAWN"])(
+    "offers one way back from %s, and says the client must approve again (RA-9326)",
+    (status) => {
+      render(
+        <EstimateStatusWorkflow
+          estimateId="est_1"
+          status={status}
+          onStatusChange={vi.fn()}
+        />,
+      );
+
+      expect(
+        screen.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(["Return to Draft"]);
+      expect(
+        screen.getByText(/client will need to approve the new total/i),
+      ).toBeInTheDocument();
+    },
+  );
+
   it("shows no buttons for a terminal status", () => {
     render(
       <EstimateStatusWorkflow
