@@ -43,6 +43,7 @@ import {
   pilotJudgeRubricFailures,
   resolveUnresolvedPilotJudge,
 } from "@/lib/pilot-tester/judge";
+import { PILOT_COMMITTED_ROWS } from "@/lib/pilot-tester/committed-cost";
 
 const judgePilotAssessment = (
   input: Omit<Parameters<typeof judgePilotAssessmentImpl>[0], "actorUserId"> & { actorUserId?: string },
@@ -66,6 +67,7 @@ beforeEach(() => {
   transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
     fn({
       $queryRaw: txQueryRaw,
+      $executeRaw: vi.fn(),
       workspace: { findFirst: txWorkspaceFindFirst },
       workspaceMember: { findFirst: txWorkspaceMemberFindFirst },
     pilotBudgetReservation: {
@@ -84,6 +86,7 @@ beforeEach(() => {
       pilotNoChargeApproval: { findUnique: noChargeFindUnique, create: noChargeCreate, findMany: noChargeFindMany },
     }),
   );
+  txQueryRaw.mockResolvedValue([{ id: "row" }]);
   receiptFindUnique.mockResolvedValue(null);
   receiptFindFirst.mockResolvedValue({ costUsd: 2 });
   budgetFindFirst.mockResolvedValue({
@@ -134,7 +137,7 @@ describe("judgePilotAssessment", () => {
     budgetFindFirst.mockResolvedValue({
       id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
       failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [],
-      judgeReceipts: [], adjusterReceipts: [{ authorisedMaxCostUsd: 0.02 }],
+      judgeReceipts: [], adjusterReceipts: [{ status: "PENDING", authorisedMaxCostUsd: 0.02, costUsd: 0.02 }],
     });
     await expect(judgePilotAssessment({
       workspaceId: "ws-pilot", inspectionId: "inspection-1",
@@ -142,6 +145,34 @@ describe("judgePilotAssessment", () => {
       idempotencyKey: "judge-held-123",
     })).rejects.toThrow(/cannot guarantee/);
     expect(createMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a confirmed charge with no saved assessment, leaving enough", "FAILED", 0.02, null, 0.04, true],
+    ["a confirmed charge with no saved assessment, leaving too little", "FAILED", 0.02, null, 0.03, false],
+    ["a saved assessment", "SUCCEEDED", 0.01, "gen-1", 0.02, false],
+    ["a saved assessment once only", "SUCCEEDED", 0.01, "gen-1", 0.03, true],
+  ])("counts %s", async (_name, status, costUsd, assessmentGenerationId, reservedUsd, allowed) => {
+    const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
+    assessmentGenerationFindFirst.mockResolvedValue({ pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1" });
+    requireAiTaskPolicy.mockReturnValue({
+      allowedProviderFamilies: ["anthropic-premium"], requiresTenantContext: true,
+      requiresUsageLogging: true, requiresBudgetCheck: true, allowsFallback: false,
+      maxInputTokens: 120_000, maxOutputTokens: 400, maxEstimatedCostUsd: 0.02,
+    });
+    budgetFindFirst.mockResolvedValue({
+      id: "reservation-1", reservedUsd, judgeCostUsd: 0, adjusterCostUsd: 0,
+      failedAttemptCostUsd: 0, assessmentGenerations: assessmentGenerationId ? [{ id: assessmentGenerationId, costEstimateUsd: costUsd }] : [],
+      generationReceipts: [{ status, costUsd, assessmentGenerationId, authorisedMaxCostUsd: 0.05 }],
+      judgeReceipts: [], adjusterReceipts: [],
+    });
+    createMessage.mockRejectedValue(new Error("reached the provider"));
+    await expect(judgePilotAssessment({
+      workspaceId: "ws-pilot", inspectionId: "inspection-1", assessmentGenerationId: "gen-1",
+      assessmentSha256: sha256Json(payload), idempotencyKey: "judge-committed-123",
+    })).rejects.toThrow(allowed ? /provider request failed/ : /cannot guarantee/);
+    expect(createMessage).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(budgetFindFirst).toHaveBeenCalledWith(expect.objectContaining({ include: PILOT_COMMITTED_ROWS }));
   });
 
   it("counts an in-flight generation maximum before allowing a judge claim", async () => {
@@ -155,7 +186,7 @@ describe("judgePilotAssessment", () => {
     budgetFindFirst.mockResolvedValue({
       id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
       failedAttemptCostUsd: 0, assessmentGenerations: [],
-      generationReceipts: [{ authorisedMaxCostUsd: 0.02 }], judgeReceipts: [], adjusterReceipts: [],
+      generationReceipts: [{ authorisedMaxCostUsd: 0.02, costUsd: 0.02 }], judgeReceipts: [], adjusterReceipts: [],
     });
     createMessage.mockResolvedValue({
       content: [{ type: "text", text: JSON.stringify({
@@ -194,8 +225,8 @@ describe("judgePilotAssessment", () => {
       assessmentSha256: sha256Json(secondPayload), idempotencyKey: "judge-gen-two-123",
     });
     expect(budgetUpdateMany).toHaveBeenCalledTimes(2);
-    expect(budgetUpdateMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ data: { judgeCostUsd: { increment: 0.002 } } }));
-    expect(budgetUpdateMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ data: { judgeCostUsd: { increment: 0.002 } } }));
+    expect(budgetUpdateMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ data: { reconciledAt: null } }));
+    expect(budgetUpdateMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ data: { reconciledAt: null } }));
   });
   it("rejects an actor revoked between route validation and the locked receipt claim", async () => {
     const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
@@ -242,14 +273,14 @@ describe("judgePilotAssessment", () => {
     expect(createMessage).not.toHaveBeenCalled();
   });
 
-  it("records failed-attempt provider cost before rejecting invalid JSON", async () => {
+  it.each(["not json", "null"])("records failed-attempt provider cost before rejecting invalid JSON: %s", async (text) => {
     const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
     assessmentGenerationFindFirst.mockResolvedValue({
       pilotArtefactPayload: payload,
       pilotBudgetReservationId: "reservation-1",
     });
     createMessage.mockResolvedValue({
-      content: [{ type: "text", text: "not json" }],
+      content: [{ type: "text", text }],
       usage: { input_tokens: 1_000, output_tokens: 200 },
     });
 
@@ -363,7 +394,7 @@ describe("judgePilotAssessment", () => {
     expect(budgetUpdateMany).toHaveBeenCalledTimes(1);
     expect(budgetUpdateMany).toHaveBeenCalledWith({
       where: { id: "reservation-1", workspaceId: "ws-pilot", reconciledAt: null },
-      data: { judgeCostUsd: { increment: 0.002 } },
+      data: { reconciledAt: null },
     });
     expect(receiptCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -563,7 +594,8 @@ describe("judgePilotAssessment", () => {
 
     expect(createMessage).toHaveBeenCalledTimes(1);
     expect(budgetUpdateMany).toHaveBeenCalledTimes(1);
-    expect(receiptUpdateMany).toHaveBeenCalledTimes(1);
+    const ended = receiptUpdateMany.mock.calls.filter(([{ data }]) => data.status);
+    expect(ended).toHaveLength(1);
   });
 
   it("keeps unresolved provider outcomes non-retryable by the same key before provider or cost work", async () => {

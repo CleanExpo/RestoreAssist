@@ -58,16 +58,15 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@/lib/workspace/permissions", () => ({ hasPermission }));
 
 import {
-  PilotContractError,
   claimPilotGeneration,
   finalizePilotGeneration,
   reconcilePilotBudget as reconcilePilotBudgetImpl,
   resolveUnresolvedPilotGeneration,
   reservePilotBudget as reservePilotBudgetImpl,
-  recordPilotAdjusterCost,
-  recordPilotJudgeCost,
   requirePilotWorkspace,
 } from "@/lib/pilot-tester/budget-contract";
+
+import { PILOT_COMMITTED_ROWS } from "@/lib/pilot-tester/committed-cost";
 
 const reconcilePilotBudget = (reservationId: string, workspaceId: string) =>
   reconcilePilotBudgetImpl(reservationId, workspaceId, "owner-1");
@@ -112,6 +111,28 @@ describe("pilot generation maximum hold", () => {
     actorUserId: "owner-1", workspaceId: "ws-pilot", reservationId: "reservation-1",
     inspectionId: "inspection-1", assessmentType: "MOULD",
     inputSha256: "a".repeat(64), idempotencyKey, authorisedMaxCostUsd: 0.05,
+  });
+
+  it.each([
+    ["a confirmed charge with no saved assessment, leaving enough", "FAILED", 0.04, null, 0.09, true],
+    ["a confirmed charge with no saved assessment, leaving too little", "FAILED", 0.04, null, 0.08, false],
+    ["a charge over the maximum", "OVERAGE", 0.09, null, 0.1, false],
+    ["an unresolved request at its maximum", "UNRESOLVED", 0, null, 0.09, false],
+    ["a request that was not charged", "NOT_CHARGED", 0, null, 0.05, true],
+    ["a saved assessment", "SUCCEEDED", 0.02, "a", 0.06, false],
+    ["a saved assessment once only", "SUCCEEDED", 0.02, "a", 0.07, true],
+    ["a stored cost that is not a number", "FAILED", Number.NaN, null, 5, false],
+  ])("counts %s", async (_name, status, costUsd, assessmentGenerationId, reservedUsd, allowed) => {
+    txFindFirst.mockResolvedValue({
+      reservedUsd, judgeCostUsd: 0, adjusterCostUsd: 0, failedAttemptCostUsd: 0,
+      assessmentGenerations: assessmentGenerationId ? [{ id: assessmentGenerationId, costEstimateUsd: costUsd }] : [],
+      generationReceipts: [{ status, costUsd, assessmentGenerationId, authorisedMaxCostUsd: 0.05 }],
+      judgeReceipts: [], adjusterReceipts: [],
+    });
+    const next = claim("generation-key-next");
+    if (allowed) await expect(next).resolves.toMatchObject({ kind: "claim" });
+    else await expect(next).rejects.toMatchObject({ code: "PILOT_RESERVATION_EXCEEDED" });
+    expect(txFindFirst).toHaveBeenLastCalledWith(expect.objectContaining({ include: PILOT_COMMITTED_ROWS }));
   });
 
   it("refuses the same canonical operation under a different key at a realistic maximum", async () => {
@@ -249,35 +270,6 @@ describe("pilot budget cost recording", () => {
     });
     expect(txPilotJudgeUpdateMany).not.toHaveBeenCalled();
     expect(txReservationUpdate).not.toHaveBeenCalled();
-  });
-
-  it("records judge cost only while the reservation is unreconciled and holds the workspace lock", async () => {
-    await recordPilotJudgeCost("reservation-1", 0.004);
-
-    expect(txFindUnique).toHaveBeenCalledWith({
-      where: { id: "reservation-1" },
-      select: { workspaceId: true },
-    });
-    expect(txQueryRaw).toHaveBeenCalledTimes(1);
-    expect(txUpdateMany).toHaveBeenCalledWith({
-      where: { id: "reservation-1", reconciledAt: null },
-      data: { judgeCostUsd: 0.004 },
-    });
-  });
-
-  it("rejects a post-reconcile judge cost write instead of undercounting the final total", async () => {
-    txUpdateMany.mockResolvedValue({ count: 0 });
-
-    await expect(recordPilotJudgeCost("reservation-1", 0.004)).rejects.toBeInstanceOf(PilotContractError);
-  });
-
-  it("records malformed adjuster output as failed-attempt cost under the same unreconciled guard", async () => {
-    await recordPilotAdjusterCost("reservation-1", { costUsd: 0, failedAttemptCostUsd: 0.006 });
-
-    expect(txUpdateMany).toHaveBeenCalledWith({
-      where: { id: "reservation-1", reconciledAt: null },
-      data: { adjusterCostUsd: 0, failedAttemptCostUsd: { increment: 0.006 } },
-    });
   });
 
   it("blocks reconciliation while a judge receipt is pending or unresolved", async () => {
@@ -543,7 +535,7 @@ describe("pilot budget cost recording", () => {
       .mockResolvedValueOnce({
         id: "reservation-1", workspaceId: "ws-pilot", ceilingUsd: 0.05, reservedUsd: 0.05,
         reconciledAt: null, judgeCostUsd: 0, adjusterCostUsd: 0, failedAttemptCostUsd: 0,
-        generationReceipts: [{ costUsd: 0.07 }],
+        generationReceipts: [{ costUsd: 0.07 }], judgeReceipts: [], adjusterReceipts: [],
       });
     txReservationUpdate.mockResolvedValue({
       id: "reservation-1", workspaceId: "ws-pilot", reconciledAt: new Date("2026-08-25T00:00:00Z"),
@@ -556,5 +548,25 @@ describe("pilot budget cost recording", () => {
     expect(txReservationUpdate).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ generationCostUsd: 0.07, totalActualCostUsd: 0.07 }),
     }));
+  });
+
+  it.each([
+    ["generation", txPilotGenerationCount],
+    ["judge", txPilotJudgeCount],
+    ["adjuster", txPilotAdjusterCount],
+  ])("does not close over a %s request that starts between its two steps", async (_kind, count) => {
+    txFindFirst.mockResolvedValue({
+      id: "reservation-1", workspaceId: "ws-pilot", ceilingUsd: 1, reservedUsd: 1,
+      reconciledAt: null, judgeCostUsd: 0, adjusterCostUsd: 0, failedAttemptCostUsd: 0,
+      generationReceipts: [], judgeReceipts: [], adjusterReceipts: [],
+    });
+    count.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+
+    await expect(reconcilePilotBudget("reservation-1", "ws-pilot")).rejects.toMatchObject({
+      code: "PILOT_PROVIDER_OUTCOME_UNRESOLVED", status: 409,
+    });
+    // After the second step has taken the workspace lock.
+    expect(count.mock.invocationCallOrder[1]).toBeGreaterThan(txQueryRaw.mock.invocationCallOrder[1]);
+    expect(txReservationUpdate).not.toHaveBeenCalled();
   });
 });
