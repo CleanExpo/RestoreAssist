@@ -6,12 +6,17 @@ import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney } from "@/lib/auth/redact-money";
 import { auditRowsFor } from "@/lib/auth/job-history-visibility";
+import { EMAIL_LABEL } from "@/lib/crm/client-timeline";
+import { OLD_EMAIL_SELECT, clientsForOldEmails } from "@/lib/crm/old-email-client";
+
+const MAX_EMAILS = 200;
 
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-// GET - Returns AuditLog entries for an inspection (most recent first)
+// GET - Returns AuditLog entries and the client emails sent for an inspection
+// (most recent first)
 export async function GET(request: NextRequest, context: RouteContext) {
   try {
     const session = await getServerSession(authOptions);
@@ -62,7 +67,32 @@ export async function GET(request: NextRequest, context: RouteContext) {
       userMap[u.id] = u.name;
     }
 
-    const activity = entries.map((entry) => ({
+    // RA-9187: an email stays on the job it was sent for, even when no client's
+    // history can show it. The address is not returned.
+    const emails = await prisma.clientCommsLog.findMany({
+      where: { inspectionId: id, channel: "EMAIL", status: "SENT" },
+      select: { ...OLD_EMAIL_SELECT, recipientClientId: true, eventType: true },
+      orderBy: { createdAt: "desc" },
+      take: MAX_EMAILS,
+    });
+    const oldEmailClients = await clientsForOldEmails(
+      emails.filter((e) => e.recipientClientId === null),
+    );
+    const emailActivity = emails.map((e) => {
+      const label = EMAIL_LABEL[e.eventType] ?? "Update emailed";
+      const known = e.recipientClientId ?? oldEmailClients.get(e.id);
+      return {
+        id: `email-${e.id}`,
+        action: known ? label : `${label} (client not recorded)`,
+        entityType: null,
+        entityId: null,
+        device: null,
+        createdAt: e.createdAt.toISOString(),
+        userName: null,
+      };
+    });
+
+    const auditActivity = entries.map((entry) => ({
       id: entry.id,
       action: entry.action,
       entityType: entry.entityType,
@@ -71,6 +101,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
       createdAt: entry.timestamp.toISOString(),
       userName: userMap[entry.userId] ?? null,
     }));
+
+    const activity = [...auditActivity, ...emailActivity].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt),
+    );
 
     return NextResponse.json({ activity });
   } catch (error) {

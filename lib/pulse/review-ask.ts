@@ -136,6 +136,7 @@ export async function dispatchReviewAskNotification(
     inspectionId,
     channel: CHANNEL_EMAIL,
     eventType: EVENT_TYPE,
+    recipientClientId: client?.id ?? null,
     recipient,
     templateKey: TEMPLATE_KEY,
   };

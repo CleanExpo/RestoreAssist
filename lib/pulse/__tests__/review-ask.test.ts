@@ -160,6 +160,7 @@ describe("dispatchReviewAskNotification — sends", () => {
     expect(sent.templateKey).toBe("pulse-review-ask");
     expect(sent.eventType).toBe("REVIEW_ASK");
     expect(sent.recipient).toBe("home@owner.test");
+    expect(sent.recipientClientId).toBe("client_1");
     expect(sent.idempotencyKey).toBe("reviewask:insp_1");
     expect(commsUpdate).toHaveBeenCalledWith({
       where: { id: "log_1" },

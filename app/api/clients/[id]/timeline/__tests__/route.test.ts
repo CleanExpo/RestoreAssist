@@ -33,12 +33,12 @@ const req = () => new NextRequest("http://localhost/api/clients/c1/timeline");
 beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: "owner1" } });
-  clientFindFirst.mockResolvedValue({ id: "c1" });
+  clientFindFirst.mockResolvedValue({ id: "c1", email: "c1@example.test" });
   inspectionFindMany.mockResolvedValue([
     { id: "i1", inspectionNumber: "NIR-2026-11-0001", propertyAddress: "1 Harbour St", claimType: "WATER", createdAt: new Date("2026-11-01T00:00:00Z"), completedAt: new Date("2026-11-08T00:00:00Z") },
   ]);
   commsFindMany.mockResolvedValue([
-    { inspectionId: "i1", createdAt: new Date("2026-11-03T00:00:00Z"), status: "SENT", eventType: "DRYING_GOAL_CHANGE" },
+    { id: "m1", recipientClientId: "c1", inspectionId: "i1", createdAt: new Date("2026-11-03T00:00:00Z"), status: "SENT", eventType: "DRYING_GOAL_CHANGE" },
   ]);
 });
 
