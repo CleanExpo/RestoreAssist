@@ -58,8 +58,7 @@ export default function ClaimTypePicker({
           "text-neutral-600 dark:text-slate-400",
         )}
       >
-        Which IICRC standard governs this job? Selection determines which
-        evidence-capture fields render below.
+        Choose the loss you are inspecting. This sets the evidence fields below.
       </p>
 
       <RadioGroup
@@ -72,6 +71,8 @@ export default function ClaimTypePicker({
       >
         {CLAIM_TYPE_PICKER_OPTIONS.map((opt) => {
           const inputId = `claim-type-${opt.value}`;
+          // The job starts with a loss type, not a declaration of compliance.
+          const label = opt.value === "WATER" ? "Water Damage" : opt.label;
           return (
             <label
               key={opt.value}
@@ -87,7 +88,7 @@ export default function ClaimTypePicker({
               <RadioGroupItem
                 id={inputId}
                 value={opt.value}
-                aria-label={opt.label}
+                aria-label={label}
                 className="mt-1"
               />
               <div className="flex-1">
@@ -97,7 +98,7 @@ export default function ClaimTypePicker({
                     "text-neutral-900 dark:text-white",
                   )}
                 >
-                  {opt.label}
+                  {label}
                 </div>
                 <div
                   className={cn(
