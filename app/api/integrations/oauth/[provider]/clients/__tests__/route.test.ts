@@ -151,7 +151,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
         return { id: "client_legacy", email: legacyEmail, workspaceId: null };
       }
       if (emailFilter === legacyEmail) {
-        return { workspaceId: null };
+        return { workspaceId: null, userId: "user_1", createdAt: new Date() };
       }
       return null;
     });
@@ -333,7 +333,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     expect(response.status).toBe(422);
     expect((await response.json()).imported).toBe(0);
     expect(clientFindFirst).toHaveBeenCalledWith({
-      where: { userId: "user_1", email: "shared@example.com" }, select: { workspaceId: true },
+      where: { userId: "user_1", email: "shared@example.com" }, select: { workspaceId: true, userId: true, createdAt: true },
     });
     expect(clientUpsert).not.toHaveBeenCalled();
     expect(externalClientUpdate).not.toHaveBeenCalled();

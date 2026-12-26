@@ -4,6 +4,7 @@
  * Returns analyses with filtering and pagination
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -39,9 +40,7 @@ export async function GET(request: NextRequest) {
     const skip = (page - 1) * limit;
 
     const where: any = {
-      batch: {
-        userId,
-      },
+      batch: await ownRecords(userId),
     };
 
     if (batchId) {

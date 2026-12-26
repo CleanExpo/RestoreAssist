@@ -1,3 +1,4 @@
+import { ownsRecord } from "@/lib/auth/own-records";
 import type { Prisma } from "@prisma/client";
 
 export interface ReportClientInput {
@@ -37,9 +38,18 @@ export async function matchClientForReport(
           isSample: false,
           email: { equals: input.email, mode: "insensitive" },
         },
-        select: { id: true, phone: true },
+        select: { id: true, phone: true, userId: true, createdAt: true },
       })
     : null;
+  if (existing && !(await ownsRecord(userId, existing, tx))) {
+    // It stays with the business it was made for, and the database allows an
+    // email once per person, so there is no client to link or create.
+    return {
+      clientId: null,
+      warning:
+        "Report saved without a client link. This email is already used by a client record you can no longer open. Use a different email to create a client record.",
+    };
+  }
   if (existing) {
     if (!existing.phone && input.phone) {
       await tx.client.update({

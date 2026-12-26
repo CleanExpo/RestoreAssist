@@ -471,14 +471,16 @@ export async function PUT(
           mutation: "edit",
         });
 
+        const own = await ownRecords(session.user.id, tx);
+
         // Delete existing line items
         await tx.invoiceLineItem.deleteMany({
-          where: { invoiceId: id, invoice: { ...(await ownRecords(session.user.id)) } },
+          where: { invoiceId: id, invoice: own },
         });
 
         // Update invoice and create new line items
         const updated = await tx.invoice.update({
-          where: { id, ...(await ownRecords(session.user.id)) },
+          where: { id, ...own },
           data: {
             ...updateData,
             lineItems: {
@@ -558,7 +560,7 @@ export async function PUT(
           mutation: "edit",
         });
         const updated = await tx.invoice.update({
-          where: { id, ...(await ownRecords(session.user.id)) },
+          where: { id, ...(await ownRecords(session.user.id, tx)) },
           data: updateData,
           include: {
             lineItems: {
@@ -681,7 +683,9 @@ export async function DELETE(
         userId: session.user.id,
         mutation: "delete",
       });
-      await tx.invoice.delete({ where: { id, ...(await ownRecords(session.user.id)) } });
+      await tx.invoice.delete({
+        where: { id, ...(await ownRecords(session.user.id, tx)) },
+      });
     });
 
     await recordMutationAudit({

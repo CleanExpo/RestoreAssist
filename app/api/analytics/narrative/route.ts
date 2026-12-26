@@ -12,6 +12,7 @@
  * (~1-2k input tokens on Haiku ≈ A$0.002) and an in-memory Map keeps the PR surgical.
  * Cold starts will miss the cache but users will still see a response within ~2s.
  */
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -252,10 +253,11 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true } },
     } as const;
 
+    const own = await ownRecords(userId);
     const [currentReports, previousReports] = await Promise.all([
       prisma.report.findMany({
         where: {
-          userId,
+          ...own,
           createdAt: { gte: currentStart, lte: currentEnd },
         },
         take: 5000, // CLAUDE.md rule 4
@@ -263,7 +265,7 @@ export async function GET(request: NextRequest) {
       }),
       prisma.report.findMany({
         where: {
-          userId,
+          ...own,
           createdAt: { gte: previousStart, lte: previousEnd },
         },
         take: 5000,

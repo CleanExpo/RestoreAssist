@@ -764,7 +764,7 @@ export async function POST(request: NextRequest) {
         }
         if (reportId && needsClientLink) {
           const linked = await tx.report.updateMany({
-            where: { id: reportId, ...(await ownRecords(userId)), clientId: null },
+            where: { id: reportId, ...(await ownRecords(userId, tx)), clientId: null },
             data: { clientId: requestedClientId },
           });
           if (linked.count !== 1) throw new ReportClientChangedError();

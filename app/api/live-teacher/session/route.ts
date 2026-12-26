@@ -169,10 +169,13 @@ export async function GET(request: NextRequest) {
     });
     if (rateLimited) return rateLimited;
 
+    // Sessions carry startedAt where other records carry createdAt.
+    const own = await ownRecords(session.user.id);
     // Rule 4: explicit select + take limit
     const sessions = await prisma.liveTeacherSession.findMany({
       where: {
         userId: session.user.id,
+        ...(own.NOT ? { NOT: { startedAt: own.NOT.createdAt } } : {}),
         endedAt: null, // active only
       },
       select: {

@@ -2,6 +2,7 @@
  * V1 Phase 3 (P3-1) — link inspection ↔ report without address-string joins.
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 type Tx = Prisma.TransactionClient | PrismaClient;
@@ -17,7 +18,7 @@ export async function userOwnsClient(
   clientId: string,
 ): Promise<boolean> {
   const row = await tx.client.findFirst({
-    where: { id: clientId, userId },
+    where: { id: clientId, ...(await ownRecords(userId, tx)) },
     select: { id: true },
   });
   return row !== null;
@@ -41,8 +42,9 @@ export async function linkInspectionToReport(
     clientId?: string | null;
   },
 ): Promise<{ linked: boolean }> {
+  const own = await ownRecords(args.userId, tx);
   const report = await tx.report.findFirst({
-    where: { id: args.reportId, userId: args.userId },
+    where: { id: args.reportId, ...own },
     select: { id: true, clientId: true },
   });
   if (!report) return { linked: false };
@@ -60,7 +62,7 @@ export async function linkInspectionToReport(
   const updated = await tx.inspection.updateMany({
     where: {
       id: args.inspectionId,
-      userId: args.userId,
+      ...own,
       OR: [{ reportId: null }, { reportId: args.reportId }],
     },
     data: {

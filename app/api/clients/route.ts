@@ -10,7 +10,6 @@ import {
   resolveClientReach,
   resolveInvoiceReach,
 } from "@/lib/auth/assert-tenancy";
-import { ownRecords } from "@/lib/auth/own-records";
 import { EXCLUDED_FROM_REVENUE } from "@/lib/invoice-status";
 import { scheduleZohoCustomerPush } from "@/lib/integrations/zoho/queue";
 import { moneySafe } from "@/lib/auth/redact-money";
@@ -228,7 +227,8 @@ export async function POST(request: NextRequest) {
       // different capitalisation. The email is stored as typed.
       const existingClient = await prisma.client.findFirst({
         where: {
-          ...(await ownRecords(userId)),
+          // Every client they ever made: the database allows an email once each.
+          userId,
           email: { equals: email, mode: "insensitive" },
         },
         select: { id: true },

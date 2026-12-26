@@ -21,6 +21,9 @@ const MockPilotContractError = vi.hoisted(() => class extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
 });
 const requireAiTaskPolicy = vi.hoisted(() => vi.fn());
+const recordLateCheckCost = vi.hoisted(() => vi.fn());
+const holdCheckCost = vi.hoisted(() => vi.fn());
+const endUnsentCheck = vi.hoisted(() => vi.fn());
 
 // ── Mock Prisma ───────────────────────────────────────────────────────────────
 
@@ -48,13 +51,16 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   requirePilotWorkspace,
   requirePilotWorkspaceActorInTransaction,
   withPilotWorkspaceProviderAuthority,
+  provenPilotCostUsd: () => 0,
   PilotContractError: MockPilotContractError,
 }));
+vi.mock("@/lib/pilot-tester/check-cost", () => ({ recordLateCheckCost, holdCheckCost, keepCheckCost: vi.fn(), requireOpenCheck: vi.fn(), endUnsentCheck, WAIT_FOR_PILOT_LOCK: {} }));
 vi.mock("@/lib/ai/task-policy", () => ({ requireAiTaskPolicy }));
 
 import { prisma } from "@/lib/prisma";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
 import { resolveUnresolvedPilotAdjuster, runAdjusterAgent } from "@/lib/ai/adjuster-agent";
+import { PILOT_COMMITTED_ROWS } from "@/lib/pilot-tester/committed-cost";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -170,7 +176,7 @@ beforeEach(() => {
   budgetUpdateMany.mockResolvedValue({ count: 1 });
   budgetFindFirst.mockResolvedValue({
     id: "reservation-1", reservedUsd: 5, judgeCostUsd: 0, adjusterCostUsd: 0,
-    failedAttemptCostUsd: 0, assessmentGenerations: [], judgeReceipts: [], adjusterReceipts: [],
+    failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [], judgeReceipts: [], adjusterReceipts: [],
   });
   transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn({
     $queryRaw: vi.fn(),
@@ -263,18 +269,42 @@ it("counts unresolved provider maxima as held capacity", async () => {
   requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
   budgetFindFirst.mockResolvedValue({
     id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
-    failedAttemptCostUsd: 0, assessmentGenerations: [],
-    judgeReceipts: [{ authorisedMaxCostUsd: 0.02 }], adjusterReceipts: [],
+    failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [],
+    judgeReceipts: [{ status: "PENDING", authorisedMaxCostUsd: 0.02, costUsd: 0.02 }], adjusterReceipts: [],
   });
   await expect(runAdjusterAgent("insp-001", {
     assessmentGenerationId: "gen-1", assessmentSha256, workspaceId: "ws-pilot", actorUserId: "pilot-owner",
   })).rejects.toThrow(/cannot guarantee/);
-  expect(budgetFindFirst).toHaveBeenCalledWith(expect.objectContaining({
-    include: expect.objectContaining({
-      judgeReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-    }),
-  }));
+  expect(budgetFindFirst).toHaveBeenCalledWith(expect.objectContaining({ include: PILOT_COMMITTED_ROWS }));
   expect(mockDispatch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a confirmed charge with no saved assessment, leaving enough", "FAILED", 0.02, null, 0.04, true],
+  ["a confirmed charge with no saved assessment, leaving too little", "FAILED", 0.02, null, 0.03, false],
+  ["a saved assessment", "SUCCEEDED", 0.01, "gen-1", 0.02, false],
+  ["a saved assessment once only", "SUCCEEDED", 0.01, "gen-1", 0.03, true],
+])("counts %s", async (_name, status, costUsd, assessmentGenerationId, reservedUsd, allowed) => {
+  const payload = { assessmentGenerationId: "gen-1" };
+  mockFindGeneration.mockResolvedValue({
+    id: "gen-1", workspaceId: "ws-pilot", pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1",
+  });
+  requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
+  budgetFindFirst.mockResolvedValue({
+    id: "reservation-1", reservedUsd, judgeCostUsd: 0, adjusterCostUsd: 0,
+    failedAttemptCostUsd: 0, assessmentGenerations: assessmentGenerationId ? [{ id: assessmentGenerationId, costEstimateUsd: costUsd }] : [],
+    generationReceipts: [{ status, costUsd, assessmentGenerationId, authorisedMaxCostUsd: 0.05 }],
+    judgeReceipts: [], adjusterReceipts: [],
+  });
+  const refusal = await runAdjusterAgent("insp-001", {
+    assessmentGenerationId: "gen-1",
+    assessmentSha256: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+    workspaceId: "ws-pilot", actorUserId: "pilot-owner",
+  }).then(() => "", (error: Error) => error.message);
+  if (allowed) expect(refusal).not.toMatch(/cannot guarantee/);
+  else expect(refusal).toMatch(/cannot guarantee/);
+  expect(receiptCreate).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  expect(budgetFindFirst).toHaveBeenCalledWith(expect.objectContaining({ include: PILOT_COMMITTED_ROWS }));
 });
 
 it("increments accounting for two successful assessment generations", async () => {
@@ -296,8 +326,8 @@ it("increments accounting for two successful assessment generations", async () =
     assessmentGenerationId: "gen-2", assessmentSha256: createHash("sha256").update('{"assessmentGenerationId":"gen-2"}').digest("hex"),
     workspaceId: "ws-pilot", actorUserId: "pilot-owner",
   });
-  expect(budgetUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { adjusterCostUsd: { increment: 0.003 } } }));
-  expect(budgetUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { adjusterCostUsd: { increment: 0.004 } } }));
+  expect(receiptUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "SUCCEEDED", costUsd: 0.003 }) }));
+  expect(receiptUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "SUCCEEDED", costUsd: 0.004 }) }));
 });
 
   it("records an adjuster recovery charge above the immutable held maximum as overage", async () => {
@@ -339,7 +369,7 @@ describe("runAdjusterAgent", () => {
     requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
     budgetFindFirst.mockResolvedValue({
       id: "reservation-1", reservedUsd: 0.01, judgeCostUsd: 0, adjusterCostUsd: 0,
-      failedAttemptCostUsd: 0, assessmentGenerations: [], judgeReceipts: [], adjusterReceipts: [],
+      failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [], judgeReceipts: [], adjusterReceipts: [],
     });
     await expect(runAdjusterAgent("insp-001", {
       assessmentGenerationId: "gen-1", assessmentSha256, workspaceId: "ws-pilot", actorUserId: "pilot-owner",
@@ -375,9 +405,31 @@ describe("runAdjusterAgent", () => {
 
     const result = await runAdjusterAgent("insp-001", { assessmentGenerationId: "gen-1", assessmentSha256, workspaceId: "ws-pilot", actorUserId: "pilot-owner" });
     expect(result).toMatchObject({ assessmentGenerationId: "gen-1", assessmentSha256, costUsd: 0.003, failedAttemptCostUsd: 0 });
-    expect(budgetUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { adjusterCostUsd: { increment: 0.003 } } }));
+    expect(budgetUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { reconciledAt: null } }));
     expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({
       userPrompt: expect.stringContaining(JSON.stringify(payload)),
+    }));
+  });
+
+  it("settles the receipt at the real cost when it is over the maximum", async () => {
+    const payload = { assessmentGenerationId: "gen-1" };
+    requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
+    mockFindGeneration.mockResolvedValueOnce({
+      id: "gen-1", workspaceId: "ws-pilot", pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1",
+    });
+    mockFindUnique.mockResolvedValueOnce(makeInspection());
+    mockDispatch.mockResolvedValueOnce({
+      text: aiJson("approve"), model: "gemma-4-31b-it", tier: "restoreassist", fellBackToBYOK: false,
+      durationMs: 500, estimatedCostUsd: 0.5, usage: { inputTokens: 100, outputTokens: 50 },
+    });
+
+    await expect(runAdjusterAgent("insp-001", {
+      assessmentGenerationId: "gen-1",
+      assessmentSha256: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+      workspaceId: "ws-pilot", actorUserId: "pilot-owner",
+    })).rejects.toThrow(/exceeded the reserved maximum/);
+    expect(recordLateCheckCost).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "ADJUSTER", receiptId: "adjuster-receipt-1", costUsd: 0.5,
     }));
   });
 
@@ -401,9 +453,7 @@ describe("runAdjusterAgent", () => {
     })).rejects.toThrow(/authority revoked/);
     expect(requirePilotWorkspace).toHaveBeenNthCalledWith(2, "pilot-owner", "ws-pilot");
     expect(mockDispatch).not.toHaveBeenCalled();
-    expect(receiptUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ status: "FAILED", costUsd: 0 }),
-    }));
+    expect(endUnsentCheck).toHaveBeenCalledWith("ADJUSTER", expect.any(String));
   });
 
   it("replays a durable adjuster result after an ambiguous lost response without another provider call or cost write", async () => {

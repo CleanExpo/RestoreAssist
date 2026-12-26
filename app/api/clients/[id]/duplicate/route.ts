@@ -5,7 +5,6 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveClientReach } from "@/lib/auth/assert-tenancy";
-import { ownRecords } from "@/lib/auth/own-records";
 
 /**
  * RA-8535: copy a client into a new record of the caller's own.
@@ -80,7 +79,8 @@ export async function POST(
       }
 
       const emailTaken = await prisma.client.findFirst({
-        where: { ...(await ownRecords(userId)), email: { equals: email, mode: "insensitive" } },
+        // Every client they ever made: the database allows an email once each.
+        where: { userId, email: { equals: email, mode: "insensitive" } },
         select: { id: true },
       });
       if (emailTaken) {

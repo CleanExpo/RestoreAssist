@@ -7,6 +7,10 @@ import {
   type WorkContextClient,
 } from "../grounding";
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
+
 function stub(opts: { inspections?: unknown[]; reports?: unknown[] }) {
   const inspFind = vi.fn(async () => opts.inspections ?? []);
   const repFind = vi.fn(async () => opts.reports ?? []);

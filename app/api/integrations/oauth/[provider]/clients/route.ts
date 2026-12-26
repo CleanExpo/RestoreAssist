@@ -10,7 +10,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { ownRecords } from "@/lib/auth/own-records";
+import { isOwnRecord, ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import {
   PROVIDER_CONFIG,
@@ -219,13 +219,14 @@ export async function POST(
     const imported: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];
 
+    const own = await ownRecords(session.user.id);
     for (const externalClient of externalClients) {
       try {
         // Idempotent re-import: if this external record is already linked to
         // a Client that still exists, don't create another one.
         if (externalClient.contactId) {
           const existingLink = await prisma.client.findFirst({
-            where: { id: externalClient.contactId, ...(await ownRecords(session.user.id)), workspaceId },
+            where: { id: externalClient.contactId, ...own, workspaceId },
             select: { id: true },
           });
           if (existingLink) {
@@ -246,7 +247,7 @@ export async function POST(
         if (!email) {
           const existingPlaceholder = await prisma.client.findFirst({
             where: {
-              ...(await ownRecords(session.user.id)),
+              ...own,
               workspaceId,
               email: { in: [invalidPlaceholder, localPlaceholder] },
             },
@@ -259,9 +260,12 @@ export async function POST(
         // same-email row owned by another workspace before any update; the
         // scoped upsert below also protects a collision created after this read.
         const sameEmail = await prisma.client.findFirst({
-          where: { ...(await ownRecords(session.user.id)), email },
-          select: { workspaceId: true },
+          where: { userId: session.user.id, email },
+          select: { workspaceId: true, userId: true, createdAt: true },
         });
+        if (sameEmail && !isOwnRecord(own, sameEmail)) {
+          throw new Error("Client email belongs to another business");
+        }
         if (sameEmail && sameEmail.workspaceId !== workspaceId) {
           throw new Error("Client email belongs to another workspace");
         }

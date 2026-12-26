@@ -247,7 +247,8 @@ export async function PUT(
       const emailConflict = await prisma.client.findFirst({
         where: {
           email: { equals: email, mode: "insensitive" },
-          ...(await ownRecords(session.user.id)),
+          // Every client they ever made: the database allows an email once each.
+          userId: session.user.id,
           id: { not: id },
         },
       });

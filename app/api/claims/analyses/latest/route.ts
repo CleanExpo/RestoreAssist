@@ -3,6 +3,7 @@
  * Returns the most recent completed batch as results + summary in UI shape.
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -132,7 +133,7 @@ export async function GET(request: NextRequest) {
 
     const batch = await prisma.claimAnalysisBatch.findFirst({
       where: {
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
         status: { in: ["COMPLETED", "PARTIAL"] },
       },
       orderBy: { completedAt: "desc" },

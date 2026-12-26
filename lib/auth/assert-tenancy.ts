@@ -235,6 +235,24 @@ async function resolveTenantScope(
   };
 }
 
+/**
+ * Did the caller make this record, and is it still theirs? Not once they have
+ * left the business they made it for.
+ */
+async function stillOwn(
+  userId: string,
+  record: { userId: string; createdAt: Date },
+  db: Prisma.TransactionClient = prisma,
+): Promise<boolean> {
+  if (record.userId !== userId) return false;
+  const user = await db.user.findUnique({
+    where: { id: userId },
+    select: { email: true, organizationLeftAt: true, organizationLeftId: true },
+  });
+  const left = user ? await ownLeftWindow(userId, user, db) : undefined;
+  return !left || record.createdAt < left.from || record.createdAt >= left.until;
+}
+
 /** The window a removed member spent in the business they left, if any. */
 export async function ownLeftWindow(
   userId: string,
@@ -243,12 +261,14 @@ export async function ownLeftWindow(
     organizationLeftAt: Date | null;
     organizationLeftId: string | null;
   },
+  db: Prisma.TransactionClient = prisma,
 ): Promise<MembershipWindow | undefined> {
   if (!user.organizationLeftAt || !user.organizationLeftId) return undefined;
   const from = await getMembershipStart(
     userId,
     user.email,
     user.organizationLeftId,
+    db,
   );
   // No provable start: treat the whole history before the leave as the
   // organisation's, never as theirs (same stance as getResourceTenant).
@@ -397,12 +417,17 @@ export async function assertReportLinkable(
     }),
     prisma.report.findUnique({
       where: { id: reportId },
-      select: { id: true, userId: true, user: { select: { organizationId: true } } },
+      select: {
+        id: true,
+        userId: true,
+        createdAt: true,
+        user: { select: { organizationId: true } },
+      },
     }),
   ]);
   if (!report) return { ok: false, status: 404, reason: "Report not found" };
   const reachable =
-    report.userId === userId ||
+    (await stillOwn(userId, report)) ||
     (actor !== null &&
       (await canLinkColleagueReport(
         userId,
@@ -433,10 +458,14 @@ export async function reportLinkableInTx(
   >`SELECT "role"::text AS "role", "organizationId" FROM "User" WHERE "id" = ${userId} FOR SHARE`;
   const report = await tx.report.findUnique({
     where: { id: reportId },
-    select: { userId: true, user: { select: { organizationId: true } } },
+    select: {
+      userId: true,
+      createdAt: true,
+      user: { select: { organizationId: true } },
+    },
   });
   if (actor.length !== 1 || !report) return false;
-  if (report.userId === userId) return true;
+  if (await stillOwn(userId, report, tx)) return true;
   const { role, organizationId } = actor[0];
   return await canLinkColleagueReport(userId, role, organizationId, report.user?.organizationId);
 }
