@@ -1102,7 +1102,7 @@ const s540 = (section: string): StandardRef => ({ std: "S540", section });
  * by stepKey, these reach every job of the type and block nothing.
  *
  * Wording is ours; only clause numbers come from the brain-1 clause maps
- * (grade A1): S500 in 2021 numbering for water (RA-9007), the 2023 S540 for
+ * (grade A1): S500 clause numbering for water (RA-9007), the 2023 S540 for
  * trauma and biohazard (RA-9008). The S540 map is a draft that covers
  * recognition and safe response, so the checks stay at the clauses it names.
  */

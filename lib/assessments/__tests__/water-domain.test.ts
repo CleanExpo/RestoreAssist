@@ -78,7 +78,7 @@ describe("waterDomain — happy path", () => {
     // Citations aggregate IICRC S500 references.
     expect(r.data.citations.length).toBeGreaterThan(0);
     expect(
-      r.data.citations.every((c) => c.standard === "IICRC S500:2021"),
+      r.data.citations.every((c) => c.standard === "IICRC S500:2025"),
     ).toBe(true);
 
     // Scope has at least the prelims set; every item carries an IICRC ref.

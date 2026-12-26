@@ -6,7 +6,7 @@
  * AdjusterRecommendation object. Does NOT persist AI output.
  *
  * Legal references:
- *   - ANSI/IICRC S500:2021 §10.4.1 (water category), §10.4.3 (water class), §12.5 (drying)
+ *   - AS-IICRC S500:2025 §10.4.1 (water category), §10.4.3 (water class), §12.5 (drying)
  *   - General Insurance Code of Practice 2020 (claims handling, make-safe)
  *   - Insurance Contracts Act 1984 (Cth) §13 (duty of utmost good faith)
  */
@@ -35,7 +35,7 @@ export const FindingSchema = z.object({
 });
 
 export const ClauseComplianceSchema = z.object({
-  citation: z.string(), // e.g. "ANSI/IICRC S500:2021 §4.1"
+  citation: z.string(), // e.g. "AS-IICRC S500:2025 §4.1"
   status: z.enum(["compliant", "non-compliant", "not-applicable"]),
   note: z.string().optional(),
 });
@@ -79,7 +79,7 @@ const ADJUSTER_SYSTEM_PROMPT = `You are an expert insurance adjuster AI for Aust
 Your task: perform a single-pass structured audit of the provided claim data and return a JSON object matching the schema exactly.
 
 Legal framework:
-- ANSI/IICRC S500:2021 (Water Damage Restoration Standard): §10.4.1 water category, §10.4.3 water class, §12.5.7 drying targets, §9 documentation requirements
+- AS-IICRC S500:2025 (Water Damage Restoration Standard): §10.4.1 water category, §10.4.3 water class, §12.5.7 drying targets, §9 documentation requirements
 - General Insurance Code of Practice 2020 (claims handling timeliness; make-safe / stabilisation). Name the Code only. Do not cite a paragraph or section number for it.
 - Insurance Contracts Act 1984 (Cth) §13 (duty of utmost good faith)
 
@@ -203,7 +203,7 @@ function detectAnomalies(
         .reduce((s, r) => s + r.moistureLevel, 0) / 4;
     if (avgRecent > avgEarly * 1.05) {
       anomalies.push(
-        "Moisture readings show ascending trend — drying not progressing (ANSI/IICRC S500:2021 §12.5)",
+        "Moisture readings show ascending trend — drying not progressing (AS-IICRC S500:2025 §12.5)",
       );
     }
   }
@@ -254,7 +254,7 @@ Count: ${inspection.scopeVariations.length}
 Net delta: ${(variationNetCents / 100).toFixed(2)} AUD
 Details: ${JSON.stringify(inspection.scopeVariations)}
 
-MOISTURE READINGS (ANSI/IICRC S500:2021 §10)
+MOISTURE READINGS (AS-IICRC S500:2025 §10)
 Count: ${inspection.moistureReadings.length}
 Readings: ${JSON.stringify(inspection.moistureReadings.slice(-20))}
 

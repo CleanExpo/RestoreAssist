@@ -279,7 +279,7 @@ export function buildReportPrefill(
       text(inspection.propertyWallMaterial),
   );
 
-  // The dedicated classification row is the newer, gated record (IICRC S500:2021
+  // The dedicated classification row is the newer, gated record (IICRC S500:2025
   // §7), so it wins. The Classification table is the older AI-classifier output
   // and only a row marked final may stand in for it.
   const wdc = inspection.waterDamageClassification;

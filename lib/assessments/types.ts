@@ -18,7 +18,7 @@
  * reference S500 / S520 / S700 / AS-NZS 3012 / WHS Act §19 / GICOP / etc.
  */
 export interface StandardCitation {
-  /** e.g. "IICRC S500:2021" or "AS/NZS 3012:2019". */
+  /** e.g. "IICRC S500:2025" or "AS/NZS 3012:2019". */
   standard: string;
   /** e.g. "§12.5" or "Annex B Table 2". */
   section: string;
