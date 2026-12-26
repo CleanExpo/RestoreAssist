@@ -457,7 +457,8 @@ export default function InspectionsPage() {
         params.set("status", statusFilter);
       const res = await fetch(`/api/inspections/export?${params}`);
       if (!res.ok) {
-        toast.error("Failed to export inspections");
+        const data = await res.json().catch(() => null);
+        toast.error(apiErrorMessage(data) || "Failed to export inspections");
         return;
       }
       const blob = await res.blob();

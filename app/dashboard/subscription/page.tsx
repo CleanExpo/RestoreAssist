@@ -505,7 +505,10 @@ function SubscriptionPageContent() {
                           — we retain cancelled-account data for 90 days.
                           If you have ever belonged to another business, you
                           get your profile only. Ask the owner of that business
-                          for job records.
+                          for job records. The limit is
+                          three downloads every 15 minutes from one internet
+                          connection. If a download fails, wait 15 minutes
+                          and try again.
                         </span>
                       </div>
                     </>

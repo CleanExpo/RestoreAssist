@@ -575,7 +575,7 @@ export default function SettingsPage() {
                 <Download className="w-4 h-4" />
                 <span>
                   Export Data
-                  <span className="block text-xs text-slate-600 dark:text-slate-400">Up to 1,000 reports per download. If you have ever belonged to another business, you get your profile only. Ask the owner of that business for job records.</span>
+                  <span className="block text-xs text-slate-600 dark:text-slate-400">Up to 1,000 reports per download, and three downloads every 15 minutes from one internet connection. If a download fails, wait 15 minutes and try again. If you have ever belonged to another business, you get your profile only. Ask the owner of that business for job records.</span>
                 </span>
               </a>
 

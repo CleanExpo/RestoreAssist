@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/auth/own-records", () =>
   import("@/lib/auth/__tests__/helpers/own-records-current-member"),
 );
+vi.mock("@/lib/account/export-scope", () => ({ resolveExportScope: async () => "full" }));
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({

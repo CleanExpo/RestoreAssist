@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
-import { fromException } from "@/lib/api-errors";
+import { resolveExportScope } from "@/lib/account/export-scope";
+import { apiError, fromException } from "@/lib/api-errors";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { INACTIVE_INSPECTION_STATUSES } from "@/lib/inspections/active-status";
 
@@ -12,6 +13,27 @@ export async function GET(request: NextRequest) {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id)
       return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+
+    // RA-9294: `ownRecords` below needs a full leave record, which people
+    // removed before 04/10/2026 do not have. Any trace of another business, or
+    // membership that cannot be read, and no jobs come out.
+    const scope = await resolveExportScope(session.user.id);
+    if (scope === "unconfirmed") {
+      return apiError(request, {
+        code: "UPSTREAM_FAILED",
+        message:
+          "We could not confirm which business your jobs belong to, so no jobs were exported. Try again later.",
+        status: 503,
+      });
+    }
+    if (scope !== "full") {
+      return apiError(request, {
+        code: "FORBIDDEN",
+        message:
+          "You cannot export jobs, because you have belonged to another business. Ask the owner of that business for job records.",
+        status: 403,
+      });
+    }
 
     const { searchParams } = new URL(request.url);
     const from = searchParams.get("from");
