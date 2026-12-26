@@ -15,6 +15,7 @@ import {
   FIRST_TOUCH_COOKIE,
   parseFirstTouch,
 } from "@/lib/analytics/attribution";
+import { recordPublicFunnelEvent } from "@/lib/analytics/record-signup-funnel";
 import { apiError } from "@/lib/api-errors";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { canonicalEmail, lockEmailIdentity } from "@/lib/email-identity";
@@ -321,6 +322,13 @@ export async function POST(request: NextRequest) {
           attribution: parseFirstTouch(
             request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
           ),
+        }).catch(() => {}),
+        recordPublicFunnelEvent({
+          eventName: "signup_succeeded",
+          attribution: parseFirstTouch(
+            request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
+          ),
+          userId: updatedUser.id,
         }).catch(() => {}),
       ]);
       let capTimer: ReturnType<typeof setTimeout> | undefined;

@@ -129,7 +129,6 @@ test("a new owner signs up, stops part way, and setup resumes", async ({ page })
   await page.locator("#name").fill("One Setup Owner");
   await page.locator("#email").fill(OWNER_EMAIL);
   await page.locator("#password").fill(PASSWORD);
-  await page.locator("#confirmPassword").fill(PASSWORD);
   await page.getByRole("checkbox", { name: /i agree/i }).check();
   await page.getByRole("button", { name: /create account/i }).click();
   await page.waitForURL(/\/setup/);

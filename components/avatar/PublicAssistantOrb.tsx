@@ -30,15 +30,44 @@ export function PublicAssistantOrb() {
   const pathname = usePathname() || "/";
   const [mounted, setMounted] = useState(false);
   const [iosShell, setIosShell] = useState(false);
+  const [signupReady, setSignupReady] = useState(false);
+  const onSignup = pathname === "/signup";
 
   useEffect(() => {
     setIosShell(isCapacitorIOS());
     setMounted(true);
   }, []);
 
+  // On /signup the launcher waits for a click or for the browser to go
+  // idle, so it is not the thing the first paint has to draw.
+  useEffect(() => {
+    if (!onSignup) return;
+    let shown = false;
+    const show = () => {
+      if (shown) return;
+      shown = true;
+      setSignupReady(true);
+    };
+    window.addEventListener("pointerdown", show, { once: true, passive: true });
+    window.addEventListener("keydown", show, { once: true });
+    const idle =
+      "requestIdleCallback" in window
+        ? window.requestIdleCallback(show, { timeout: 8000 })
+        : setTimeout(show, 8000);
+    return () => {
+      window.removeEventListener("pointerdown", show);
+      window.removeEventListener("keydown", show);
+      if ("cancelIdleCallback" in window && typeof idle === "number") {
+        window.cancelIdleCallback(idle);
+      } else {
+        clearTimeout(idle);
+      }
+    };
+  }, [onSignup]);
+
   // Apple 3.1.1: its chat offers "Get Started" (/signup), which the iOS
   // shell must not show. Mount-gated, so it never paints before this check.
-  if (!mounted || iosShell) return null;
+  if (!mounted || iosShell || (onSignup && !signupReady)) return null;
 
   const hidden = HIDDEN_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
