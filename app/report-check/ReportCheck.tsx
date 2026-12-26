@@ -113,7 +113,7 @@ export function ReportCheck() {
         {complete && (
           <div className="mt-6 border-t border-slate-200 pt-5 motion-safe:animate-in motion-safe:fade-in">
             <p className="mb-4">Try this kitchen job in RestoreAssist. Attach a photo, record the reading and review the draft before sharing it.</p>
-            <a href={`${TRIAL_ENTRY_PATH}?ref=report_check`} className={`${CTA_PRIMARY} motion-reduce:transition-none`}>
+            <a href={`${TRIAL_ENTRY_PATH}?ref=report_check`} referrerPolicy="no-referrer" className={`${CTA_PRIMARY} motion-reduce:transition-none`}>
               Start a {PRICING_CONFIG.free.trialDays}-day free trial
             </a>
             {wantsHelp && (

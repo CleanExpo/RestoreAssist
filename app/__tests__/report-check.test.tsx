@@ -59,6 +59,7 @@ describe("Report check", () => {
           answer(reading, limits, next);
           const trial = screen.getByRole("link", { name: /free trial/i });
           expect(trial.getAttribute("href")).toBe("/start?ref=report_check");
+          expect(trial.getAttribute("referrerpolicy")).toBe("no-referrer");
           const learning = screen.queryByRole("link", { name: /CARSI/ });
           if ([reading, limits, next].includes("Need help")) {
             expect(learning?.getAttribute("href")).toBe(
