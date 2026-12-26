@@ -9,18 +9,19 @@
  *      type (judgeMakeSafe); a missing row is open, and rows kept from the
  *      other list are history that never blocks.
  *    - SwmsDraft.signedAt not null
- *    - No open HIGH/CRITICAL WHSIncident on the inspection
+ *    - No unresolved HIGH/CRITICAL WHSIncident on the inspection (RA-8808)
  *
  *  STABILISATION_ACTIVE → WHS_HOLD (whs_incident_raised)
- *    - At least one HIGH/CRITICAL WHSIncident with status=OPEN
+ *    - At least one unresolved HIGH/CRITICAL WHSIncident
  *
  *  WHS_HOLD → STABILISATION_ACTIVE (whs_cleared)
- *    - No open HIGH/CRITICAL WHSIncident
+ *    - No unresolved HIGH/CRITICAL WHSIncident
  */
 
 import type { PrismaClient } from "@prisma/client";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
 import { isSwmsSigned, loadSwmsSignature } from "@/lib/swms/sign-swms";
+import { unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
 import type { GuardFn } from "./types";
 
 type Db = Pick<
@@ -48,11 +49,7 @@ export const attestStabilisationGuard: GuardFn = async (db, ctx) => {
     // RA-8798: the SWMS owner answers "is it signed"; no second copy here.
     loadSwmsSignature(prisma, ctx.inspectionId),
     prisma.wHSIncident.findMany({
-      where: {
-        inspectionId: ctx.inspectionId,
-        severity: { in: ["HIGH", "CRITICAL"] },
-        status: "OPEN",
-      },
+      where: unresolvedBlockingIncidents(ctx.inspectionId),
       select: { id: true, severity: true },
       // Fail-closed presence check (blocks on length > 0): a bound only caps
       // the reported count, never flips the decision.
@@ -86,7 +83,7 @@ export const attestStabilisationGuard: GuardFn = async (db, ctx) => {
   if (whs.length > 0) {
     return {
       passed: false,
-      reason: `${whs.length} open HIGH/CRITICAL WHSIncident(s) must be resolved first`,
+      reason: `${whs.length} unresolved HIGH/CRITICAL WHSIncident(s) must be resolved first`,
       snapshot: { openWhsIncidents: whs },
     };
   }
@@ -132,11 +129,7 @@ export const whsIncidentRaisedGuard: GuardFn = async (db, ctx) => {
   }
   const prisma = db as Db;
   const open = await prisma.wHSIncident.findMany({
-    where: {
-      inspectionId: ctx.inspectionId,
-      severity: { in: ["HIGH", "CRITICAL"] },
-      status: "OPEN",
-    },
+    where: unresolvedBlockingIncidents(ctx.inspectionId),
     select: { id: true, severity: true },
     // Presence check (length === 0); a bound never changes whether at least
     // one open incident exists.
@@ -146,7 +139,7 @@ export const whsIncidentRaisedGuard: GuardFn = async (db, ctx) => {
     return {
       passed: false,
       reason:
-        "whs_incident_raised requires at least one open HIGH/CRITICAL WHSIncident on this inspection",
+        "whs_incident_raised requires at least one unresolved HIGH/CRITICAL WHSIncident on this inspection",
       snapshot: {},
     };
   }
@@ -166,11 +159,7 @@ export const whsClearedGuard: GuardFn = async (db, ctx) => {
   }
   const prisma = db as Db;
   const stillOpen = await prisma.wHSIncident.findMany({
-    where: {
-      inspectionId: ctx.inspectionId,
-      severity: { in: ["HIGH", "CRITICAL"] },
-      status: "OPEN",
-    },
+    where: unresolvedBlockingIncidents(ctx.inspectionId),
     select: { id: true, severity: true },
     // Fail-closed: blocks on length > 0, so a bound only caps the reported
     // count, never lets a still-open incident clear the hold.
@@ -179,7 +168,7 @@ export const whsClearedGuard: GuardFn = async (db, ctx) => {
   if (stillOpen.length > 0) {
     return {
       passed: false,
-      reason: `Cannot clear WHS hold — ${stillOpen.length} HIGH/CRITICAL incident(s) remain OPEN`,
+      reason: `Cannot clear WHS hold — ${stillOpen.length} HIGH/CRITICAL incident(s) remain unresolved`,
       snapshot: { stillOpen },
     };
   }
