@@ -564,6 +564,7 @@ export default function Tier3Questions({
                         accept="image/*"
                         multiple
                         onChange={(e) => {
+                          if (someoneElses) return;
                           const files = Array.from(e.target.files || []);
                           if (files.length > 0) {
                             const newPhotos = files.map((file) => ({

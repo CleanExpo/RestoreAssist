@@ -10,7 +10,7 @@
  */
 
 import {
-  beginCapture,
+  beginReplacement,
   CaptureAccountChangedError,
   sendAs,
   type CaptureOwner,
@@ -131,17 +131,23 @@ export default function ThirdPartyReportReader({
   const base = `/api/inspections/${encodeURIComponent(inspectionId)}/third-party-reports`;
 
   async function upload(file: File) {
+    const chosenBy = beginReplacement(capturedBy.current);
+    if (!chosenBy) return;
+    capturedBy.current = chosenBy;
+    // Nothing is held once a read has failed, so the next person may choose.
+    const letGo = () => {
+      capturedBy.current = null;
+      setPhase("idle");
+    };
     setError(null);
     setPhase("reading");
-    const chosenBy = beginCapture();
-    capturedBy.current = chosenBy;
     try {
       const form = new FormData();
       form.append("file", file);
       const res = await sendAs(chosenBy)(`${base}/extract`, { method: "POST", body: form });
       if (!res.ok) {
         setError((await finishedJobMessage(res)) ?? readErrorMessage(res.status));
-        setPhase("idle");
+        letGo();
         return;
       }
       const json = (await res.json()) as { proposal: Proposal };
@@ -151,7 +157,7 @@ export default function ThirdPartyReportReader({
       setPhase("review");
     } catch (cause) {
       setError(cause instanceof CaptureAccountChangedError ? cause.message : readErrorMessage(0));
-      setPhase("idle");
+      letGo();
     }
   }
 

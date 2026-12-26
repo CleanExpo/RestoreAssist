@@ -6,7 +6,7 @@ import toast from "react-hot-toast";
 import { computeSha256, getCurrentGps } from "@/lib/capture/cocoa-client";
 import { queueEvidenceUpload } from "@/lib/evidence-upload-queue";
 import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
-import { beginCapture, CaptureAccountChangedError, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
+import { beginReplacement, CaptureAccountChangedError, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { prepareInspectionPhoto, verifyInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { FINISHED_JOB_KEPT_ON_DEVICE, isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 import {
@@ -37,6 +37,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
   const [sha256, setSha256] = useState<string | null>(null);
   const [gps, setGps] = useState<{ lat: number; lng: number } | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [preparing, setPreparing] = useState(false);
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     if (pendingSubmitRef.current) {
@@ -46,20 +47,30 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
     }
     const selected = e.target.files?.[0];
     if (!selected) return;
-    const capturedBy = beginCapture();
+    const held = capturedByRef.current;
+    const capturedBy = beginReplacement(held);
+    if (!capturedBy) {
+      e.target.value = "";
+      return;
+    }
+    // Claimed before the wait: a photo being prepared already has its author.
+    capturedByRef.current = capturedBy;
+    setPreparing(true);
     try {
       const f = await prepareInspectionPhoto(selected);
       const [hash, location] = await Promise.all([
         computeSha256(f),
         getCurrentGps(),
       ]);
-      capturedByRef.current = capturedBy;
       setFile(f);
       setSha256(hash);
       setGps(location ? { lat: location.lat, lng: location.lng } : null);
     } catch (cause) {
+      capturedByRef.current = held;
       toast.error(cause instanceof Error ? cause.message : "Could not prepare photo");
       if (fileInputRef.current) fileInputRef.current.value = "";
+    } finally {
+      setPreparing(false);
     }
   }
 
@@ -219,6 +230,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
         accept="image/*"
         capture="environment"
         onChange={handleFileChange}
+        disabled={uploading || preparing || someoneElses}
         className="hidden"
       />
       <button
@@ -226,7 +238,7 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
         aria-label="Capture photo"
         title="Take photo"
         onClick={() => fileInputRef.current?.click()}
-        disabled={uploading}
+        disabled={uploading || preparing || someoneElses}
         className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-4 right-4 z-50 w-14 h-14 rounded-full bg-brand-navy text-white shadow-lg flex items-center justify-center hover:bg-brand-navy-hover disabled:opacity-50"
       >
         <Camera className="w-6 h-6" />

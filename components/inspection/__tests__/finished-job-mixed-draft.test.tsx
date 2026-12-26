@@ -251,6 +251,84 @@ describe("RA-7968 only its author can throw a draft away", () => {
   });
 });
 
+describe("RA-7968 only its author can replace a held file", () => {
+  const photo = (name: string) => new File([new Uint8Array([0xff, 0xd8, 0xff])], name, { type: "image/jpeg" });
+  const caption = () => screen.getByPlaceholderText(/^Description/);
+  const sentFile = (init?: RequestInit) => ((init?.body as FormData).get("file") as File).name;
+
+  it("[camera-button] the next person's photo does not take its place", async () => {
+    const app = await boot(server);
+    const { CapturePhotoFab } = await import("../CapturePhotoFab");
+    render(<CapturePhotoFab inspectionId="done" inspectionStatus="SUBMITTED" />);
+    choose(photo("from-a.jpg"));
+    type(await screen.findByPlaceholderText(/^Description/), "A caption");
+    await act(() => app.signInAs(ownerB));
+    expect(screen.getByLabelText("Capture photo")).toBeDisabled();
+    await act(async () => choose(photo("from-b.jpg")));
+    expect(notice()).toBeInTheDocument();
+    expect(caption()).toBeDisabled();
+    await act(() => app.signInAs(ownerA));
+    fireEvent.click(button(/^Save photo/i));
+    await waitFor(() => expect(app.posts("/photos")).toHaveLength(1));
+    expect(sentFile(app.posts("/photos")[0][1])).toBe("from-a.jpg");
+  });
+
+  it("[camera-button] a photo still being prepared is already its author's", async () => {
+    const app = await boot(server);
+    const { computeSha256 } = await import("@/lib/capture/cocoa-client");
+    let finish = (_hash: string) => {};
+    vi.mocked(computeSha256).mockImplementationOnce(() => new Promise((done) => { finish = done; }));
+    const { CapturePhotoFab } = await import("../CapturePhotoFab");
+    render(<CapturePhotoFab inspectionId="done" inspectionStatus="SUBMITTED" />);
+    choose(photo("from-a.jpg"));
+    await waitFor(() => expect(computeSha256).toHaveBeenCalled());
+    await act(() => app.signInAs(ownerB));
+    await act(async () => choose(photo("from-b.jpg")));
+    expect(screen.queryByPlaceholderText(/^Description/)).not.toBeInTheDocument();
+    await act(async () => finish("a".repeat(64)));
+    expect(await screen.findByPlaceholderText(/^Description/)).toBeDisabled();
+    expect(notice()).toBeInTheDocument();
+  });
+
+  it("[camera-button] a photo that could not be prepared leaves the camera free", async () => {
+    const app = await boot(server);
+    const { computeSha256 } = await import("@/lib/capture/cocoa-client");
+    vi.mocked(computeSha256).mockRejectedValueOnce(new Error("bad photo"));
+    const { CapturePhotoFab } = await import("../CapturePhotoFab");
+    render(<CapturePhotoFab inspectionId="done" inspectionStatus="SUBMITTED" />);
+    await act(async () => choose(photo("from-a.jpg")));
+    await act(() => app.signInAs(ownerB));
+    await waitFor(() => expect(screen.getByLabelText("Capture photo")).toBeEnabled());
+    choose(photo("from-b.jpg"));
+    expect(await screen.findByPlaceholderText(/^Description/)).toBeEnabled();
+  });
+
+  it("[meter-photo] the next person cannot read a number off it", async () => {
+    const app = await boot(server);
+    await openMeter("moisture");
+    const read = () => button(/Analyse meter photo with AI/i);
+    await screen.findByAltText(/preview/i);
+    await act(() => app.signInAs(ownerB));
+    expect(read()).toBeDisabled();
+    await act(() => app.signInAs(ownerA));
+    expect(read()).toBeEnabled();
+  });
+
+  it("[report-reader] a report that could not be read leaves the picker free", async () => {
+    let answers = 0;
+    const app = await boot((url, init) =>
+      url.endsWith("/extract") && answers++ === 0 ? json({ error: "down" }, 503) : server(url, init));
+    const { default: Reader } = await import("@/components/third-party-report/ThirdPartyReportReader");
+    render(<Reader inspectionId="done" />);
+    const pdf = () => new File(["%PDF-1.4"], "lab.pdf", { type: "application/pdf" });
+    choose(pdf());
+    await screen.findByTestId("third-party-report-error");
+    await act(() => app.signInAs(ownerB));
+    choose(pdf());
+    expect(await screen.findByRole("button", { name: "Accept" })).toBeEnabled();
+  });
+});
+
 describe("RA-7968 the next person cannot add to a draft that is not theirs", () => {
   it.each(screens)("[%s] is locked while they are signed in, and opens for its author", async (_name, open) => {
     const app = await boot(server);

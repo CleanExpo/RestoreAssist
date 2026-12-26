@@ -192,6 +192,28 @@ describe("RA-7968 guided capture when the account changes", () => {
 });
 
 describe("RA-7968 reading form", () => {
+  it("[metadata-form] starting another capture does not drop the open entry", async () => {
+    const step = { ...workflow.steps[0], requiredEvidenceClasses: JSON.stringify(["MOISTURE_READING", "AMBIENT_ENVIRONMENTAL"]) };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      url.endsWith("/workflow") ? json({ workflow: { ...workflow, steps: [step] } }) : json({ inspection: { status: "CLOSED" } })));
+    await act(async () => {
+      render(
+        <Suspense fallback={null}>
+          <CaptureWorkflowPage params={Promise.resolve({ id: "done" })} />
+        </Suspense>,
+      );
+    });
+    await screen.findByText(/Required Evidence/);
+    const starts = screen.getAllByRole("button").filter((el) => /^\s*(capture|record|add|enter)\b/i.test(el.textContent ?? ""));
+    expect(starts.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(starts[0]);
+    await waitFor(() => expect(document.getElementById("metadata-location")).toBeInTheDocument());
+    fireEvent.change(document.getElementById("metadata-location") as HTMLElement, { target: { value: "Lounge" } });
+    fireEvent.click(starts[1]);
+    await act(async () => {});
+    expect(document.getElementById("metadata-location")).toHaveValue("Lounge");
+  });
+
   it("[metadata-form] keeps the entry, so Retry sends the same capture time and content", async () => {
     const refused = await finishedJob().json();
     const submit = vi.fn(async (_draft: MetadataEvidenceDraft) => ({

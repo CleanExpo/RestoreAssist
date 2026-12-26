@@ -17,7 +17,7 @@ import {
   prepareInspectionPhoto,
   uploadInspectionPhoto,
 } from "@/lib/inspection-photo-upload";
-import { beginCapture, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
+import { beginReplacement, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
 import { DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
 import { saveFileCopy } from "@/lib/save-file-copy";
@@ -95,8 +95,9 @@ export function ContentsItemPhoto({
 
   function choose(files: FileList | null) {
     const file = files?.[0];
-    if (!file || someoneElses) return;
-    void upload(file, `contents-photo-${crypto.randomUUID()}`, beginCapture());
+    const capturedBy = beginReplacement(retry?.capturedBy ?? null);
+    if (!file || !capturedBy) return;
+    void upload(file, `contents-photo-${crypto.randomUUID()}`, capturedBy);
   }
 
   async function remove() {

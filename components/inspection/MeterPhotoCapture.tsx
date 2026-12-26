@@ -39,7 +39,7 @@ import type { MeterReadingResult } from "@/lib/vision/meter-prompts";
 import { queueWrite } from "@/lib/nir-sync-queue";
 import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
 import { DraftAuthorLock, DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
-import { beginCapture, CaptureAccountChangedError, isSameSignIn, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
+import { beginReplacement, CaptureAccountChangedError, isSameSignIn, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 import { PhotoUploadError, prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload, retryQueuedEvidence } from "@/lib/evidence-upload-queue";
 import {
@@ -1091,7 +1091,9 @@ export function MeterPhotoCapture({
 
   // Handle a selected/captured file
   const handleFileSelect = (f: File) => {
-    setCapturedBy(beginCapture());
+    const chosenBy = beginReplacement(capturedBy);
+    if (!chosenBy) return;
+    setCapturedBy(chosenBy);
     setFile(f);
     preparedVisionFileRef.current = null;
     setExtraction(null);
@@ -1378,7 +1380,7 @@ export function MeterPhotoCapture({
           {/* Analyse button */}
           <button
             onClick={analyse}
-            disabled={analysing}
+            disabled={analysing || someoneElses}
             aria-label={
               analysing
                 ? "Reading meter with AI…"

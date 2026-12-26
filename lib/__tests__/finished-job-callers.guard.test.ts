@@ -350,7 +350,64 @@ const discardProblems = (files: Map<string, string>) =>
         .map((element) => `anyone can discard: ${file}: ${element.replace(/\s+/g, " ").slice(0, 80)}`);
     });
 
+/**
+ * `beginCapture()` starts a new capture whatever the screen already holds, so a
+ * screen that holds one replaceable file must call `beginReplacement` instead.
+ * `held ??= beginCapture()` and `held ?? beginCapture()` keep what is held.
+ */
+const FRESH_STARTS: Record<string, string> = {
+  "app/dashboard/inspections/[id]/capture/page.tsx": "refuses a new capture while a photo or a form is open",
+  "app/dashboard/inspections/[id]/voice/page.tsx": "each spoken note is kept beside the others",
+  "components/inspection/InspectionPhotoUploadControl.tsx": "chosen photos are added to the list",
+  "components/sketch/SketchEditorV2.tsx": "refuses a new pin while one is waiting; edits are saved for their author",
+};
+const freshStartProblems = (files: Map<string, string>, allowed = FRESH_STARTS) => {
+  const starts = (file: string, source: string) =>
+    source.includes("beginCapture") &&
+    nodesOf(file, source).some(
+      (node) =>
+        ts.isIdentifier(node) &&
+        node.text === "beginCapture" &&
+        !ts.isImportSpecifier(node.parent) &&
+        !(
+          ts.isCallExpression(node.parent) &&
+          ts.isBinaryExpression(node.parent.parent) &&
+          ["??", "??="].includes(node.parent.parent.operatorToken.getText()) &&
+          node.parent.parent.right === node.parent
+        ),
+    );
+  return [
+    ...[...files]
+      .filter(([file, source]) => isScreen(file) && !allowed[file] && starts(file, source))
+      .map(([file]) => `can replace a held draft: ${file}`),
+    ...Object.keys(allowed)
+      .filter((file) => !starts(file, files.get(file) ?? ""))
+      .map((file) => `no longer starts a capture: ${file}`),
+  ];
+};
+
 describe("RA-7968 one draft, one author", () => {
+  it("no screen lets the next person replace a held file", () => {
+    expect(freshStartProblems(sources())).toEqual([]);
+  });
+
+  it.each([
+    ["a new capture", "const by = beginCapture();", 1],
+    ["one handed on", "start(beginCapture);", 1],
+    ["one under another condition", "const by = ready ? beginCapture() : null;", 1],
+    ["one that keeps the holder", "held.current ??= beginCapture(); send(held ?? beginCapture());", 0],
+    ["the shared rule", "const by = beginReplacement(held);", 0],
+    ["a comment", "// beginCapture()", 0],
+  ])("on %s", (_name, source, count) => {
+    expect(freshStartProblems(new Map([["components/New.tsx", source]]), {})).toHaveLength(count);
+  });
+
+  it("catches a reason that is out of date", () => {
+    expect(freshStartProblems(new Map(), { "components/New.tsx": "gone" })).toEqual([
+      "no longer starts a capture: components/New.tsx",
+    ]);
+  });
+
   it("no screen lets the next person throw a held draft away", () => {
     expect(discardProblems(sources())).toEqual([]);
   });

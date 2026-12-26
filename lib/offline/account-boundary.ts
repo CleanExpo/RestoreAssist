@@ -134,6 +134,15 @@ export function beginCapture(): CaptureOwner {
   return { owner: owner ? { ...owner } : null, epoch: identityEpoch };
 }
 
+/**
+ * RA-7968 - as beginCapture(), on a screen that holds one file at a time.
+ * Choosing another file throws the held one away, so only its author may: null
+ * means refused, and the held file stays.
+ */
+export function beginReplacement(held: CaptureOwner | null): CaptureOwner | null {
+  return held && !isSameSignIn(held) ? null : beginCapture();
+}
+
 /** Not sent: the account signed in now is not the one that made the capture. */
 export class CaptureAccountChangedError extends Error {
   constructor() {

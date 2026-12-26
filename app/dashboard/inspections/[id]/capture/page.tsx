@@ -765,7 +765,8 @@ export default function CaptureWorkflowPage({
     stepId: string,
     evidenceClass: EvidenceClass,
   ) => {
-    if (pickerAbortRef.current || pendingRawFile || pendingCapture) return;
+    // One at a time: starting another would drop the photo or form that is open.
+    if (pickerAbortRef.current || pendingRawFile || pendingCapture || metadataCapture) return;
     const capturedBy = beginCapture();
     try {
       setUploadingEvidence(true);
