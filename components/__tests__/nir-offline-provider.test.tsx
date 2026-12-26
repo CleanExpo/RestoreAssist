@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // nir-offline-refresh-unhandled-rejection — refreshStatus fans out to three
@@ -45,6 +45,7 @@ import {
   NirSyncStatusBadge,
 } from "@/components/nir-offline-provider";
 import { notifySyncQueueChanged } from "@/lib/offline/sync-status-event";
+import { reportDraftSave, setActiveDraft } from "@/lib/offline/draft-save-status";
 
 describe("NirOfflineProvider refreshStatus resilience", () => {
   let unhandled: PromiseRejectionEvent[];
@@ -82,6 +83,8 @@ describe("NirOfflineProvider refreshStatus resilience", () => {
     // A failed queue read must not claim that writes are synced.
     const badge = await screen.findByRole("status");
     expect(badge).toHaveAttribute("aria-label", "Sync status: Sync status unavailable");
+    // RA-9198: small screens show the short label, and it must not claim it either.
+    expect(screen.getByText("Sync unknown")).toBeInTheDocument();
 
     await waitFor(() =>
       expect(warn).toHaveBeenCalledWith(
@@ -143,6 +146,60 @@ describe("NirOfflineProvider refreshStatus resilience", () => {
     await waitFor(() => expect(badge).toHaveTextContent("(3)"));
     expect(badge).toHaveAttribute("aria-label", "Sync status: Pending sync");
     expect(unhandled).toHaveLength(0);
+  });
+
+  // RA-9198: small screens show only the short label, so it must be as honest as the full one.
+  it.each([
+    ["Pending", "Pending sync", "PENDING_SYNC", { pending: 2, failed: 0, conflicts: 0 }],
+    ["Sync issue", "Sync needs attention", "SYNCED", { pending: 0, failed: 1, conflicts: 0 }],
+    ["Conflict", "Sync conflict", "SYNCED", { pending: 0, failed: 0, conflicts: 1 }],
+    ["Offline", "Offline", "OFFLINE", { pending: 0, failed: 0, conflicts: 0 }],
+  ])("shows %s on small screens when the status is %s", async (short, full, status, counts) => {
+    getSyncStatus.mockResolvedValue(status);
+    getQueueStats.mockResolvedValue({ ...counts, status });
+    getQueuedEvidenceCount.mockResolvedValue(0);
+    getQueuedVoiceNoteCount.mockResolvedValue(0);
+    render(<NirOfflineProvider><NirSyncStatusBadge /></NirOfflineProvider>);
+    const badge = await screen.findByRole("status", { name: `Sync status: ${full}` });
+    expect(badge.querySelector(".lg\\:hidden")).toHaveTextContent(short);
+    expect(badge).not.toHaveTextContent("Synced");
+  });
+
+  it("shows an unsaved draft on small screens, and never as synced", async () => {
+    getSyncStatus.mockResolvedValue("SYNCED");
+    getQueueStats.mockResolvedValue({ pending: 0, failed: 0, conflicts: 0, status: "SYNCED" });
+    getQueuedEvidenceCount.mockResolvedValue(0);
+    getQueuedVoiceNoteCount.mockResolvedValue(0);
+    const draft = { inspectionId: "synthetic-a", formKey: "form-a" };
+    render(<NirOfflineProvider><NirSyncStatusBadge /></NirOfflineProvider>);
+    const badge = await screen.findByRole("status", { name: "Sync status: Synced" });
+    try {
+      act(() => reportDraftSave(false, draft, null));
+      expect(badge.querySelector(".lg\\:hidden")).toHaveTextContent("1 not saved");
+      act(() => setActiveDraft(draft));
+      expect(badge.querySelector(".lg\\:hidden")).toHaveTextContent("Not saved");
+      expect(badge).not.toHaveTextContent("Synced");
+    } finally {
+      act(() => setActiveDraft(null));
+    }
+  });
+
+  it.each([
+    [99, ["(99)"]],
+    [100, ["(99+)", "(100)"]],
+  ])("shows a count of %i as %j, the capped one for small screens only", async (pending, shown) => {
+    getSyncStatus.mockResolvedValue("PENDING_SYNC");
+    getQueueStats.mockResolvedValue({ pending, failed: 0, conflicts: 0, status: "PENDING_SYNC" });
+    getQueuedEvidenceCount.mockResolvedValue(0);
+    getQueuedVoiceNoteCount.mockResolvedValue(0);
+    render(<NirOfflineProvider><NirSyncStatusBadge /></NirOfflineProvider>);
+    await screen.findByText(`(${pending})`);
+    const spans = [...document.querySelectorAll(".tabular-nums > span")];
+    expect(spans.map((s) => s.textContent)).toEqual(shown);
+    if (pending > 99) {
+      expect(spans[0]).toHaveClass("lg:hidden");
+      expect(spans[1]).toHaveClass("hidden", "lg:inline");
+    }
   });
 
   it("shows failed saves as needing attention even when the main queue reports synced", async () => {

@@ -885,38 +885,41 @@ export default function DashboardShell({
               <Menu size={22} />
             </button>
 
-            <div className="min-w-0 flex-1 max-w-md lg:max-w-xl">
+            <div className={cn("min-w-11 flex-1 max-w-md lg:max-w-xl", isTechnician && "@container")}>
               {isTechnician ? (
                 <Link
                   href="/dashboard/field"
-                  className="inline-flex items-center gap-2 rounded-lg border border-neutral-200 px-3 py-2 text-sm font-medium text-neutral-800 hover:bg-neutral-50 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
+                  aria-label="Field Mode"
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-neutral-200 px-3 py-2 text-sm font-medium text-neutral-800 hover:bg-neutral-50 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
                 >
                   <Smartphone className="h-4 w-4" />
-                  Field Mode
+                  <span className="hidden @min-[8.5rem]:inline">Field Mode</span>
                 </Link>
               ) : (
                 <GlobalSearch />
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            {/* The sync badge is the only part that gives way; the buttons keep their size (RA-9198). */}
+            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
               <button
                 type="button"
                 aria-label="Search help"
                 title="Search help"
                 onClick={() => window.dispatchEvent(new CustomEvent("open-help-search"))}
-                className="inline-flex size-11 items-center justify-center rounded-lg text-neutral-700 hover:bg-neutral-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-neutral-700 hover:bg-neutral-100 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <HelpCircle size={20} aria-hidden />
               </button>
               <NirSyncStatusBadge />
               <div
                 className={cn(
-                  "flex items-center gap-2 border-l pl-2 sm:gap-3 sm:pl-4",
+                  "flex shrink-0 items-center gap-2 border-l pl-2 sm:gap-3 sm:pl-4",
                   "border-neutral-200 dark:border-slate-700",
                 )}
               >
-                <div className="hidden text-right sm:block">
+                {/* Hidden on tablets: the open sidebar leaves no room (RA-9198). */}
+                <div className="hidden text-right sm:block md:hidden lg:block">
                   <p className="max-w-[11rem] truncate text-sm font-medium text-neutral-900 dark:text-slate-50 lg:max-w-[14rem]">
                     {session?.user?.name}
                   </p>
