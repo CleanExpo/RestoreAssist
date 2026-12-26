@@ -9,6 +9,19 @@
  * only accepted or edited facts are sent.
  */
 
+import {
+  beginReplacement,
+  CaptureAccountChangedError,
+  sendAs,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
+import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  FINISHED_JOB_KEPT_ON_SCREEN,
+  isFinishedJobResponse,
+} from "@/lib/inspections/finished-job";
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -58,6 +71,15 @@ const STATUS_CLASS: Record<Status, string> = {
   new: "bg-slate-100 text-slate-900",
 };
 
+/** The words for a finished-job refusal, or null for any other answer. */
+async function finishedJobMessage(res: Response): Promise<string | null> {
+  if (!(await isFinishedJobResponse(res))) return null;
+  return (
+    apiErrorMessage(await res.json().catch(() => null)) ??
+    FINISHED_JOB_KEPT_ON_SCREEN
+  );
+}
+
 export function readErrorMessage(status: number): string {
   switch (status) {
     case 504:
@@ -96,6 +118,9 @@ export default function ThirdPartyReportReader({
   onBusyChange?: (busy: boolean) => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
+  /** Who chose the report on screen; its facts are saved only as them (RA-7968). */
+  const capturedBy = useRef<CaptureOwner | null>(null);
+  const someoneElses = useDraftIsSomeoneElses(() => capturedBy.current);
   const [phase, setPhase] = useState<"idle" | "reading" | "review" | "saving" | "done">("idle");
   const [error, setError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<Proposal | null>(null);
@@ -106,15 +131,23 @@ export default function ThirdPartyReportReader({
   const base = `/api/inspections/${encodeURIComponent(inspectionId)}/third-party-reports`;
 
   async function upload(file: File) {
+    const chosenBy = beginReplacement(capturedBy.current);
+    if (!chosenBy) return;
+    capturedBy.current = chosenBy;
+    // Nothing is held once a read has failed, so the next person may choose.
+    const letGo = () => {
+      capturedBy.current = null;
+      setPhase("idle");
+    };
     setError(null);
     setPhase("reading");
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch(`${base}/extract`, { method: "POST", body: form });
+      const res = await sendAs(chosenBy)(`${base}/extract`, { method: "POST", body: form });
       if (!res.ok) {
-        setError(readErrorMessage(res.status));
-        setPhase("idle");
+        setError((await finishedJobMessage(res)) ?? readErrorMessage(res.status));
+        letGo();
         return;
       }
       const json = (await res.json()) as { proposal: Proposal };
@@ -122,9 +155,9 @@ export default function ThirdPartyReportReader({
       setDecisions({});
       setEdits({});
       setPhase("review");
-    } catch {
-      setError(readErrorMessage(0));
-      setPhase("idle");
+    } catch (cause) {
+      setError(cause instanceof CaptureAccountChangedError ? cause.message : readErrorMessage(0));
+      letGo();
     }
   }
 
@@ -148,7 +181,7 @@ export default function ThirdPartyReportReader({
     : [];
 
   async function save() {
-    if (!proposal) return;
+    if (!proposal || !capturedBy.current) return;
     setError(null);
     setPhase("saving");
     onBusyChange?.(true);
@@ -165,12 +198,18 @@ export default function ThirdPartyReportReader({
       }),
     };
     try {
-      const res = await fetch(`${base}/confirm`, {
+      const res = await sendAs(capturedBy.current)(`${base}/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       if (!res.ok) {
+        const finished = await finishedJobMessage(res);
+        if (finished) {
+          setError(finished);
+          setPhase("review");
+          return;
+        }
         let detail: string | null = null;
         if (res.status === 400) {
           try {
@@ -198,8 +237,8 @@ export default function ThirdPartyReportReader({
       setPhase("done");
       // The values the server actually wrote, typed as stored.
       onApplied?.(json.applied, json.lab ?? null);
-    } catch {
-      setError(readErrorMessage(0));
+    } catch (cause) {
+      setError(cause instanceof CaptureAccountChangedError ? cause.message : readErrorMessage(0));
       setPhase("review");
     } finally {
       onBusyChange?.(false);
@@ -207,6 +246,7 @@ export default function ThirdPartyReportReader({
   }
 
   function reset() {
+    capturedBy.current = null;
     setProposal(null);
     setSummary(null);
     setError(null);
@@ -268,6 +308,7 @@ export default function ThirdPartyReportReader({
             </p>
           )}
 
+          <DraftAuthorLock locked={someoneElses} className="space-y-3">
           <ul className="space-y-2">
             {proposal.facts.map((f, i) => {
               const d = decisions[i] ?? "undecided";
@@ -334,6 +375,7 @@ export default function ThirdPartyReportReader({
               );
             })}
           </ul>
+          </DraftAuthorLock>
 
           {proposal.gaps.length > 0 && (
             <ul data-testid="third-party-report-gaps" className="space-y-1">
@@ -358,7 +400,7 @@ export default function ThirdPartyReportReader({
             >
               {phase === "saving" ? "Saving" : `Save ${accepted.length} accepted fact(s)`}
             </Button>
-            <Button type="button" variant="outline" onClick={reset} disabled={phase === "saving"}>
+            <Button type="button" variant="outline" onClick={reset} disabled={phase === "saving" || someoneElses}>
               Cancel, save nothing
             </Button>
           </div>
