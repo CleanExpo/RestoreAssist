@@ -2,11 +2,12 @@ import { hasAcceptedInviteOutside } from "@/lib/account/accepted-invites";
 import { prisma } from "@/lib/prisma";
 
 /**
- * What `/api/user/export` may give this person (RA-9291).
+ * What an export may give this person: `/api/user/export` (RA-9291) and the
+ * jobs CSV, `/api/inspections/export` (RA-9294).
  *
  *   full         no trace of another business: everything they created
- *   profile      a trace of another business: their own profile only
- *   unconfirmed  membership could not be read: their own profile only
+ *   profile      a trace of another business: their own profile only, no jobs
+ *   unconfirmed  membership could not be read: the same
  *
  * A trace is a leave record (either half of one), or an accepted invite to any
  * business other than the one they are in now. Records a member makes belong to
@@ -34,7 +35,7 @@ export async function resolveExportScope(userId: string): Promise<ExportScope> {
     if (user.organizationLeftAt !== null || user.organizationLeftId !== null) return "profile";
     return (await hasAcceptedInviteOutside(user)) ? "profile" : "full";
   } catch (error) {
-    console.error("[user/export] membership could not be read:", error);
+    console.error("[export-scope] membership could not be read:", error);
     return "unconfirmed";
   }
 }
