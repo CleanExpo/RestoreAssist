@@ -40,8 +40,12 @@ import {
   claimPilotGeneration,
   currentPilotReservation,
   finalizePilotGeneration,
+  keepPilotGenerationCost,
+  linkPilotGeneration,
   markPilotGenerationUnresolved,
   PilotContractError,
+  releasePilotGeneration,
+  requireOpenPilotGeneration,
   requirePilotWorkspace,
   withPilotWorkspaceProviderAuthority,
 } from "@/lib/pilot-tester/budget-contract";
@@ -189,9 +193,26 @@ export async function POST(
       pilotClaim = claimed;
     }
 
+    const claim = pilotClaim && { receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId! };
+    // Until a request may have reached the provider, a failure gives the claim
+    // back. After that the claim ends with the charge, or keeps its hold while
+    // the charge is unknown.
+    let requestMayBeSent = false;
+    let cost: { costUsd: number; uncertainUsd: number } | undefined;
+    const endUnfinishedClaim = async (errorMessage: string) => {
+      if (!claim) return;
+      try {
+        if (requestMayBeSent) await markPilotGenerationUnresolved({ ...claim, errorMessage, ...cost });
+        else await releasePilotGeneration(claim);
+      } catch (error) {
+        // The claim still holds its maximum. What went wrong first is reported.
+        console.error("[assessments.generate] pilot claim was not ended", error);
+      }
+    };
+
     let result: Awaited<ReturnType<typeof generateAssessment>>;
     try {
-      const operation = () => generateAssessment({
+      result = await generateAssessment({
         inspectionId,
         domain: type as AssessmentDomain,
         workspaceId: workspace?.id ?? null,
@@ -199,24 +220,30 @@ export async function POST(
         options,
         enhanceWithAi,
         pilotBudgetReservationId: pilotReservation?.id ?? null,
-        pilotAccounting: pilotClaim ? true : false,
+        pilot: claim
+          ? {
+              withAuthority: (operation) =>
+                withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, operation),
+              beforeRequest: (tx) => requireOpenPilotGeneration(tx, claim),
+              requestStarting: () => {
+                requestMayBeSent = true;
+              },
+              costKnown: async (tx, costUsd, uncertainUsd) => {
+                cost = { costUsd, uncertainUsd };
+                await keepPilotGenerationCost(tx, { receiptId: claim.receiptId, ...cost });
+              },
+              onSave: (tx, assessmentGenerationId) =>
+                linkPilotGeneration(tx, { ...claim, assessmentGenerationId }),
+            }
+          : undefined,
       });
-      result = pilotClaim
-        ? await withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, operation)
-        : await operation();
     } catch (error) {
-      if (pilotClaim) await markPilotGenerationUnresolved({
-        receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!,
-        errorMessage: "Pilot assessment generation provider outcome is unresolved",
-      });
+      await endUnfinishedClaim("Pilot assessment generation provider outcome is unresolved");
       throw error;
     }
 
     if (!result.ok) {
-      if (pilotClaim) await markPilotGenerationUnresolved({
-        receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!,
-        errorMessage: `Pilot assessment generation failed before terminal cost evidence: ${result.code}`,
-      });
+      await endUnfinishedClaim(`Pilot assessment generation failed before terminal cost evidence: ${result.code}`);
       return NextResponse.json(
         {
           error:
@@ -231,22 +258,34 @@ export async function POST(
       assessmentGenerationId: result.persistedId,
       ...result.result,
     };
-    if (pilotClaim && pilotReservation) {
+    if (claim && cost?.uncertainUsd) {
+      // Saved, but what a request cost is unknown. An estimate is not a final
+      // charge, so the claim waits to be settled like any other unknown one.
+      await endUnfinishedClaim("Pilot assessment was saved, but the cost of a request is unknown");
+    } else if (pilotClaim && pilotReservation) {
       try {
         await finalizePilotGeneration({
           receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!, reservationId: pilotReservation.id,
           assessmentGenerationId: result.persistedId, costUsd: Number(result.result.meta.costEstimateUsd ?? 0), response,
         });
       } catch (error) {
-        await markPilotGenerationUnresolved({
-          receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!,
-          errorMessage: "Pilot assessment generation terminal cost evidence is unresolved",
-        });
+        // It is saved, so the claim stays. With nothing sent it cost nothing.
+        if (!requestMayBeSent) cost = { costUsd: 0, uncertainUsd: 0 };
+        requestMayBeSent = true;
+        await endUnfinishedClaim("Pilot assessment generation could not be completed");
         throw error;
       }
     }
     return NextResponse.json(await moneySafe(session, response));
   } catch (err) {
+    // Such as a repeat of a request that is still running.
+    if (err instanceof PilotContractError && err.status < 500) {
+      return apiError(request, {
+        code: err.status === 400 ? "VALIDATION" : err.status === 404 ? "NOT_FOUND" : "CONFLICT",
+        message: err.message,
+        status: err.status,
+      });
+    }
     return fromException(request, err, { stage: "assessments:generate" });
   }
 }
