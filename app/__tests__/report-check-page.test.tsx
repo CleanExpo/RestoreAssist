@@ -61,7 +61,6 @@ describe("Report check entry", () => {
   it("compares the manager’s equipment total with the dated log without assuming a charge", () => {
     render(<ReportCheckPage />);
     const log = screen.getByRole("region", { name: "Can you account for every equipment day?" });
-    expect(log.textContent).toContain("three days");
     const entries = Array.from(log.querySelectorAll("dt"), (time) => [
       time.textContent,
       time.nextElementSibling?.textContent,
@@ -70,10 +69,12 @@ describe("Report check entry", () => {
       ["10 May, 10 am", "Jo placed air mover A1 beside the sink."],
       ["12 May, 10 am", "Jo collected A1 from the kitchen."],
     ]);
-    expect(log.textContent).toContain("The log alone can’t tell you how long the machine ran or what to charge.");
-    expect(log.textContent).toContain("48 hours on site");
-    expect(log.textContent).toContain("Leave the third day out");
-    expect(log.textContent).not.toMatch(/[$£€]/);
+    expect(Array.from(log.querySelectorAll("p"), (line) => line.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      "Same fictional job · Equipment log",
+      "The draft lists 72 hours for one air mover in the kitchen. What does the job log show?",
+      "That’s 48 hours on site. Leave the extra 24 hours out of the report unless you can verify them. " +
+        "The log alone can’t tell you how long the machine ran or what to charge.",
+    ]);
   });
 
   it("keeps the check available in a browser and uses the approved CARSI release destination", () => {

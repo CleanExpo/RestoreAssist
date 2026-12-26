@@ -70,7 +70,7 @@ export default function ReportCheckPage() {
             <p className={SECTION_EYEBROW}>Same fictional job · Equipment log</p>
             <h2 id="equipment-check" className={SECTION_TITLE}>Can you account for every equipment day?</h2>
             <p className="mt-4 max-w-2xl text-slate-700">
-              The draft lists three days for one air mover in the kitchen. What does the job log show?
+              The draft lists 72 hours for one air mover in the kitchen. What does the job log show?
             </p>
             <dl className="mt-5 grid gap-4 rounded-2xl border border-slate-300 bg-white p-6 sm:grid-cols-2">
               <div>
@@ -83,7 +83,7 @@ export default function ReportCheckPage() {
               </div>
             </dl>
             <p className="mt-4 max-w-2xl text-slate-700">
-              That’s 48 hours on site. Leave the third day out of the report unless you can verify it.
+              That’s 48 hours on site. Leave the extra 24 hours out of the report unless you can verify them.
               The log alone can’t tell you how long the machine ran or what to charge.
             </p>
           </section>
