@@ -1,13 +1,23 @@
 "use client";
 
 import { useRef, useState } from "react";
+import toast from "react-hot-toast";
 import { PhotoUploadError, prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload } from "@/lib/evidence-upload-queue";
+import { FINISHED_JOB_KEPT_ON_DEVICE } from "@/lib/inspections/finished-job";
+import { beginCapture, CaptureAccountChangedError, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 
 /** How many photos upload at once when several are picked (RA-8534). */
 export const PHOTO_UPLOAD_CONCURRENCY = 3;
 
-type PendingPhoto = { key: string; file: File; prepared: boolean; error: string | null };
+type PendingPhoto = {
+  key: string;
+  file: File;
+  prepared: boolean;
+  error: string | null;
+  /** Who chose the photo, fixed when it was chosen (RA-7968). */
+  capturedBy: CaptureOwner;
+};
 
 /** Shares truthful upload/readback and in-page retry across both photo screens. */
 export function InspectionPhotoUploadControl({
@@ -23,41 +33,63 @@ export function InspectionPhotoUploadControl({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
+  /** When the first attempt that may have delivered a photo started, by key. */
+  const uncertainSince = useRef(new Map<string, string>());
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingPhoto[]>([]);
 
   async function attempt(entry: PendingPhoto) {
     let file = entry.file;
     let prepared = entry.prepared;
+    const update = (change: Partial<PendingPhoto>) =>
+      setPending((rows) => rows.map((row) => row.key === entry.key ? { ...row, ...change } : row));
+    const remove = () => setPending((rows) => rows.filter((row) => row.key !== entry.key));
+    const keepOnDevice = async (reason: string, finishedJob = false) => {
+      try {
+        await queueEvidenceUpload({
+          inspectionId,
+          blob: file,
+          filename: file.name,
+          mimeType: file.type,
+          directRetryKey: entry.key,
+          liveSentAt: uncertainSince.current.get(entry.key),
+          finishedJobRefusal: finishedJob || undefined,
+          capturedBy: entry.capturedBy,
+        });
+        // One message, however many photos of this job were refused.
+        if (finishedJob) toast.error(FINISHED_JOB_KEPT_ON_DEVICE, { id: `finished-job-${inspectionId}` });
+        remove();
+      } catch (queueError) {
+        const detail = queueError instanceof Error ? queueError.message : "Could not save locally";
+        update({ file, prepared, error: `${reason}. ${detail}` });
+      }
+    };
+    let sentAt: string | undefined;
     try {
       if (!entry.prepared) {
         file = await prepareInspectionPhoto(file);
         prepared = true;
-        setPending((rows) => rows.map((row) => row.key === entry.key ? { ...row, file, prepared: true } : row));
+        update({ file, prepared });
       }
-      const saved = await uploadInspectionPhoto(inspectionId, file, entry.key);
+      sentAt = new Date().toISOString();
+      const saved = await uploadInspectionPhoto(inspectionId, file, entry.key, sendAs(entry.capturedBy));
       onVerified(saved);
-      setPending((rows) => rows.filter((row) => row.key !== entry.key));
+      remove();
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Photo upload failed";
-      if (prepared && (!(cause instanceof PhotoUploadError) || cause.queueable)) {
-        try {
-          await queueEvidenceUpload({
-            inspectionId,
-            blob: file,
-            filename: file.name,
-            mimeType: file.type,
-            directRetryKey: entry.key,
-          });
-          setPending((rows) => rows.filter((row) => row.key !== entry.key));
-          return;
-        } catch (queueError) {
-          const detail = queueError instanceof Error ? queueError.message : "Could not save locally";
-          setPending((rows) => rows.map((row) => row.key === entry.key ? { ...row, file, prepared, error: `${message}. ${detail}` } : row));
-          return;
-        }
+      if (cause instanceof CaptureAccountChangedError) {
+        // Someone else signed in since: not theirs to send, so it waits on the
+        // device for the person who chose it.
+        await keepOnDevice("The account on this device changed");
+        return;
       }
-      setPending((rows) => rows.map((row) => row.key === entry.key ? { ...row, file, prepared, error: message } : row));
+      const message = cause instanceof Error ? cause.message : "Photo upload failed";
+      const uncertain = !(cause instanceof PhotoUploadError) || cause.queueable;
+      const finishedJob = cause instanceof PhotoUploadError && cause.finishedJob;
+      if (sentAt && uncertain && !uncertainSince.current.has(entry.key)) {
+        uncertainSince.current.set(entry.key, sentAt);
+      }
+      if (prepared && (uncertain || finishedJob)) await keepOnDevice(message, finishedJob);
+      else update({ file, prepared, error: message });
     }
   }
 
@@ -87,11 +119,13 @@ export function InspectionPhotoUploadControl({
 
   function select(files: FileList | null) {
     if (!files?.length) return;
+    const capturedBy = beginCapture();
     const rows = Array.from(files).map((file) => ({
       key: `photo-${crypto.randomUUID()}`,
       file,
       prepared: false,
       error: null,
+      capturedBy,
     }));
     setPending((current) => [...current, ...rows]);
     void run(rows);

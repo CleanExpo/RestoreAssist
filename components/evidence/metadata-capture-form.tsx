@@ -40,6 +40,7 @@
  * data-loss bug this component removes.
  */
 
+import { isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -75,6 +76,13 @@ import {
 } from "@/lib/evidence/submit-metadata-evidence";
 import { isTimeLimitError } from "@/lib/evidence/capture-submit";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  CaptureAccountChangedError,
+  isSameSignIn,
+  sendAs,
+} from "@/lib/offline/account-boundary";
+import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { reportClientError } from "@/lib/observability";
 
 /**
@@ -160,11 +168,12 @@ export interface MetadataCaptureFormProps {
    * Injected so this component never holds a second opinion about how a
    * submission is built. The page passes `submitMetadataEvidence` with its
    * device-key dependencies; the test passes a fake fetch through the same
-   * real function.
+   * real function. `send` posts only as the person who made the entry (RA-7968).
    */
   submit: (
     draft: MetadataEvidenceDraft,
     signedCache: Map<string, SignedRequestBytes>,
+    send: typeof fetch,
   ) => Promise<MetadataSubmitResult>;
   onSaved: (result: MetadataSubmitResult) => void;
   /**
@@ -194,6 +203,9 @@ export function MetadataCaptureForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<FormStatus>("editing");
   const [formMessage, setFormMessage] = useState<string | null>(null);
+  const { captureOwner, someoneElses, onEdit, release } = useCaptureOwner(
+    Object.values(values).some((value) => value !== ""),
+  );
 
   /**
    * The draft in flight. Non-null from the moment the entry is confirmed
@@ -237,6 +249,7 @@ export function MetadataCaptureForm({
   const sendStartedRef = useRef(false);
 
   const reset = useCallback(() => {
+    release();
     setValues({});
     setErrors({});
     setFormMessage(null);
@@ -246,7 +259,7 @@ export function MetadataCaptureForm({
     signedCacheRef.current = new Map();
     signingFailureReportedRef.current = false;
     sendStartedRef.current = false;
-  }, []);
+  }, [release]);
 
   /**
    * Values belong to ONE evidence class.
@@ -281,7 +294,10 @@ export function MetadataCaptureForm({
       setFormMessage(null);
       let result: MetadataSubmitResult;
       try {
-        result = await submit(draft, signedCacheRef.current);
+        // Before anything is signed: the next person's key must never sign this.
+        const capturedBy = captureOwner();
+        if (!isSameSignIn(capturedBy)) throw new CaptureAccountChangedError();
+        result = await submit(draft, signedCacheRef.current, sendAs(capturedBy));
       } catch (error) {
         // A thrown fetch leaves it unknown whether the row was written. Keep
         // the draft so the retry replays the same bytes under the same key.
@@ -292,6 +308,12 @@ export function MetadataCaptureForm({
         inFlightRef.current = false;
         setStatus("retryable");
 
+        if (error instanceof CaptureAccountChangedError) {
+          setFormMessage(
+            `${error.message} Sign in as the person who entered it, then tap Retry.`,
+          );
+          return;
+        }
         if (isDeviceSigningError(error)) {
           if (!signingFailureReportedRef.current) {
             signingFailureReportedRef.current = true;
@@ -360,6 +382,19 @@ export function MetadataCaptureForm({
         return;
       }
 
+      // RA-7968: refused only because the job is finished. The entry itself is
+      // fine, so keep the draft: after a reopen, Retry records the time it was
+      // really taken, under the same key.
+      if (isFinishedJobRefusal(result.status, result.data)) {
+        draftRef.current = draft;
+        inFlightRef.current = false;
+        setStatus("retryable");
+        setFormMessage(
+          `${serverMessage} Your entry is kept. Tap Retry once the job is reopened. It cannot be saved twice. ${CLOSE_INSTEAD_WARNING}`,
+        );
+        return;
+      }
+
       // A definite refusal: nothing was written, so the technician edits and
       // confirms again, and the next confirm mints a new draft.
       draftRef.current = null;
@@ -367,7 +402,7 @@ export function MetadataCaptureForm({
       setStatus("editing");
       setFormMessage(serverMessage);
     },
-    [submit, reset, onSaved, onClose],
+    [submit, reset, onSaved, onClose, captureOwner],
   );
 
   const handleConfirm = useCallback(async () => {
@@ -416,12 +451,13 @@ export function MetadataCaptureForm({
    * `reset`, which clears the record of whether anything was sent.
    */
   const closeUnsaved = useCallback(() => {
+    if (someoneElses) return;
     const reason: MetadataCaptureCloseReason = sendStartedRef.current
       ? "attempt-not-confirmed-saved"
       : "no-attempt";
     reset();
     onClose(reason);
-  }, [reset, onClose]);
+  }, [reset, onClose, someoneElses]);
 
   const locked =
     status === "sending" ||
@@ -451,7 +487,7 @@ export function MetadataCaptureForm({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-2">
+        <DraftAuthorLock locked={someoneElses} onEdit={onEdit} className="space-y-4 py-2">
           {fields.map((field) => {
             const id = `metadata-${field.key}`;
             const error = errors[field.key];
@@ -544,7 +580,7 @@ export function MetadataCaptureForm({
               </div>
             );
           })}
-        </div>
+        </DraftAuthorLock>
 
         {formMessage ? (
           <p role="alert" className="text-sm text-destructive">
@@ -556,7 +592,7 @@ export function MetadataCaptureForm({
           {status === "may-have-saved" ? (
             // One action only. No Discard (there is nothing in flight to
             // discard) and no Retry (retrying is the hazard).
-            <Button type="button" onClick={closeUnsaved}>
+            <Button type="button" onClick={closeUnsaved} disabled={someoneElses}>
               Close and check
             </Button>
           ) : (
@@ -565,7 +601,7 @@ export function MetadataCaptureForm({
             type="button"
             variant="outline"
             onClick={closeUnsaved}
-            disabled={status === "sending"}
+            disabled={status === "sending" || someoneElses}
           >
             {/* Not "Discard": after a lost response the reading may
                 already be recorded, and closing drops the draft that makes a

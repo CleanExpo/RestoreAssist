@@ -573,63 +573,6 @@ describe("offline ownership containment", () => {
     expect(replayCalls()).toHaveLength(0);
   });
 
-  it("clears a verify-pending moisture row via export-data without re-POST (RA-7862 B15)", async () => {
-    await login();
-    const queue = await import("../nir-sync-queue");
-    const id = await queue.queueWrite({
-      id: "moisture-pending-verify",
-      type: "moisture-reading",
-      endpoint: "/api/inspections/job-1/moisture",
-      method: "POST",
-      payload: {
-        location: "Kitchen",
-        surfaceType: "timber",
-        moistureLevel: 18,
-      },
-      inspectionId: "job-1",
-    });
-    const seeded = (await rows("nir-offline-queue", "sync-queue")).find(
-      (row) => row.id === id,
-    );
-    await put("nir-offline-queue", "sync-queue", {
-      ...seeded,
-      retryCount: 1,
-      verifyPending: true,
-      serverResourceId: "mr_1",
-    });
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
-      url === "/api/auth/offline-context"
-        ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
-        : init?.method === "POST"
-          ? new Response(JSON.stringify({ error: "must not replay POST" }), {
-              status: 400,
-            })
-          : url.includes("/export-data")
-            ? new Response(
-                JSON.stringify({
-                  moistureReadings: [
-                    {
-                      location: "Kitchen",
-                      material: "timber",
-                      moistureContent: 18,
-                    },
-                  ],
-                }),
-                { status: 200 },
-              )
-            : new Response("{}", { status: 404 }),
-    );
-    expect(await queue.drainQueue()).toBe(1);
-    expect(
-      replayCalls().filter(([, init]) => init?.method === "POST"),
-    ).toHaveLength(0);
-    expect(
-      (await rows("nir-offline-queue", "sync-queue")).some(
-        (row) => row.id === "moisture-pending-verify",
-      ),
-    ).toBe(false);
-  });
-
   // The B15 read-back must never stand between a reading and the server.
   async function seedMoisture(fields: Record<string, unknown>) {
     const queue = await import("../nir-sync-queue");
@@ -669,6 +612,19 @@ describe("offline ownership containment", () => {
     expect(await queued()).toBe(false);
   });
 
+  // RA-7968: rows saved by an earlier app version still carry these two fields. A
+  // look-alike on the job is not a receipt, so the reading is sent under its own
+  // key and leaves the device only when the server names it.
+  it("sends a row an earlier version marked verify-pending, even when the job lists its double", async () => {
+    await login();
+    const queue = await seedMoisture({ retryCount: 1, verifyPending: true, serverResourceId: "mr_1" });
+    moistureServer([{ readingDate: new Date().toISOString(), location: "Kitchen", material: "timber", moistureContent: 18 }]);
+    expect(await queue.drainQueue()).toBe(1);
+    expect(posts()).toHaveLength(1);
+    expect(new Headers(posts()[0][1]?.headers).get("Idempotency-Key")).toBe("moisture-b15");
+    expect(await queued()).toBe(false);
+  });
+
   it("clears a moisture row on a 2xx that names the committed reading (RA-7862 B15)", async () => {
     await login();
     const queue = await seedMoisture({});
@@ -681,10 +637,12 @@ describe("offline ownership containment", () => {
   it("reads back before re-POSTing a retried moisture row old enough for its key to expire (RA-7862 B15)", async () => {
     await login();
     const queue = await seedMoisture({ retryCount: 1, queuedAt: "2020-01-01T00:00:00.000Z" });
-    moistureServer([{ location: "Kitchen", material: "timber", moistureContent: 18 }]);
-    expect(await queue.drainQueue()).toBe(1);
+    moistureServer([{ readingDate: new Date().toISOString(), location: "Kitchen", material: "timber", moistureContent: 18 }]);
+    expect(await queue.drainQueue()).toBe(0);
     expect(posts()).toHaveLength(0);
-    expect(await queued()).toBe(false);
+    // RA-7968: a row that looks the same may be a second reading, so the copy on
+    // the device is kept for the user instead of being deleted.
+    expect(await queue.getFailedEntries()).toMatchObject([{ id: "moisture-b15", mayBeOnJob: true }]);
   });
 
   it("keeps the read-back window tied to the server idempotency TTL", async () => {

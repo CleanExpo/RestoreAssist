@@ -9,6 +9,13 @@ vi.mock("@/lib/evidence-upload-queue", () => ({
   getQueuedEvidenceForInspection: (...args: unknown[]) => getQueuedEvidenceForInspection(...args),
   retryQueuedEvidence: (...args: unknown[]) => retryQueuedEvidence(...args),
 }));
+vi.mock("@/lib/nir-sync-queue", () => ({
+  getFailedEntries: () => Promise.resolve([]),
+  retryFailedEntry: vi.fn(),
+  removeFailedEntry: vi.fn(),
+  isParkedByFinishedJob: () => false,
+  mayAlreadyBeOnJob: () => false,
+}));
 
 import { EvidenceQueueRecovery } from "../EvidenceQueueRecovery";
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";

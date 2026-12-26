@@ -57,6 +57,7 @@ import {
   type QueueStats,
 } from "@/lib/nir-sync-queue";
 import {
+  getFinishedJobEvidenceCount,
   getQueuedEvidenceCount,
   initEvidenceSyncOnReconnect,
 } from "@/lib/evidence-upload-queue";
@@ -89,6 +90,8 @@ interface NirOfflineContextValue {
   isServiceWorkerReady: boolean;
   /** Count of evidence (photo) uploads pending upload — RA-1462 */
   pendingEvidenceUploads: number;
+  /** RA-7968: photos kept on this device because their job is finished. */
+  finishedJobPhotos: number;
   /** Count of voice notes queued/transcribed/errored, not yet consumed — RA-1609 */
   pendingVoiceNotes: number;
   statusCheckFailed: boolean;
@@ -112,6 +115,7 @@ const NirOfflineContext = createContext<NirOfflineContextValue>({
   queueStats: { pending: 0, failed: 0, conflicts: 0, status: "OFFLINE" },
   isServiceWorkerReady: false,
   pendingEvidenceUploads: 0,
+  finishedJobPhotos: 0,
   pendingVoiceNotes: 0,
   statusCheckFailed: false,
   ownerVerificationRequired: false,
@@ -158,7 +162,7 @@ const STATUS_CONFIG: Record<
  * Satisfies OFFLINE_REQUIREMENTS.syncStatusIndicator: "Always visible — persistent status bar element"
  */
 export function NirSyncStatusBadge() {
-  const { syncStatus, queueStats, pendingEvidenceUploads, pendingVoiceNotes, statusCheckFailed, ownerVerificationRequired, ownerVerified, unsavedDrafts, activeDraft } =
+  const { syncStatus, queueStats, pendingEvidenceUploads, finishedJobPhotos, pendingVoiceNotes, statusCheckFailed, ownerVerificationRequired, ownerVerified, unsavedDrafts, activeDraft } =
     useNirOffline();
   // RA-8358: on an inspection, show that inspection's draft state. Anywhere
   // else (or when this inspection saved), count the drafts that did not save
@@ -186,7 +190,7 @@ export function NirSyncStatusBadge() {
     ? { label: draftLabel, className: STATUS_CONFIG.SYNC_CONFLICT.className, dot: STATUS_CONFIG.SYNC_CONFLICT.dot }
     : statusCheckFailed || (unverifiedOwner && typeof navigator !== "undefined" && navigator.onLine)
     ? { label: "Sync status unavailable", className: STATUS_CONFIG.PENDING_SYNC.className, dot: STATUS_CONFIG.PENDING_SYNC.dot }
-    : queueStats.failed > 0
+    : queueStats.failed > 0 || finishedJobPhotos > 0
       ? { label: "Sync needs attention", className: STATUS_CONFIG.SYNC_CONFLICT.className, dot: STATUS_CONFIG.SYNC_CONFLICT.dot }
       : syncStatus === "SYNC_CONFLICT" || queueStats.conflicts > 0
         ? STATUS_CONFIG.SYNC_CONFLICT
@@ -239,6 +243,7 @@ export function NirOfflineProvider({ children }: NirOfflineProviderProps) {
   });
   const [isServiceWorkerReady, setIsServiceWorkerReady] = useState(false);
   const [pendingEvidenceUploads, setPendingEvidenceUploads] = useState(0);
+  const [finishedJobPhotos, setFinishedJobPhotos] = useState(0);
   const [pendingVoiceNotes, setPendingVoiceNotes] = useState(0);
   const [statusCheckFailed, setStatusCheckFailed] = useState(false);
   const [ownerVerified, setOwnerVerified] = useState(false);
@@ -328,16 +333,18 @@ export function NirOfflineProvider({ children }: NirOfflineProviderProps) {
     const version = ++statusReadVersion.current;
     const owner = getOfflineOwner();
     try {
-      const [status, stats, evidenceCount, voiceNoteCount] = await Promise.all([
+      const [status, stats, evidenceCount, finishedJobCount, voiceNoteCount] = await Promise.all([
         getSyncStatus(),
         getQueueStats(),
         getQueuedEvidenceCount(true),
+        getFinishedJobEvidenceCount(true),
         getQueuedVoiceNoteCount(true),
       ]);
       if (version !== statusReadVersion.current || owner !== getOfflineOwner()) return;
       setSyncStatus(status);
       setQueueStats(stats);
       setPendingEvidenceUploads(evidenceCount);
+      setFinishedJobPhotos(finishedJobCount);
       setPendingVoiceNotes(voiceNoteCount);
       setStatusCheckFailed(false);
       setOwnerVerified(getOfflineOwner() !== null);
@@ -497,6 +504,7 @@ export function NirOfflineProvider({ children }: NirOfflineProviderProps) {
         queueStats,
         isServiceWorkerReady,
         pendingEvidenceUploads,
+        finishedJobPhotos,
         pendingVoiceNotes,
         statusCheckFailed,
         ownerVerificationRequired: sessionStatus === "authenticated",

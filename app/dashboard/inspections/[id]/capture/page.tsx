@@ -9,6 +9,9 @@
  * and renders a guided step-by-step capture interface.
  */
 
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
+import { isFinishedJobRefusal } from "@/lib/inspections/finished-job";
 import { useState, useEffect, use, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -120,6 +123,13 @@ import type {
   ExceptionReasonCode,
 } from "@/lib/types/evidence";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  beginCapture,
+  CaptureAccountChangedError,
+  isSameSignIn,
+  sendAs,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
 
 // ============================================
 // TYPES
@@ -344,13 +354,20 @@ export default function CaptureWorkflowPage({
     stepId: string;
     evidenceClass: EvidenceClass;
     file: File;
+    /** Who chose it; Retry never sends it as anyone else (RA-7968). */
+    capturedBy: CaptureOwner;
   } | null>(null);
   const [pendingCapture, setPendingCapture] = useState<{
     stepId: string;
     evidenceClass: EvidenceClass;
     capture: IOSCaptureResult;
+    capturedBy: CaptureOwner;
   } | null>(null);
-  const [pendingFailureStatus, setPendingFailureStatus] = useState<number | null>(null);
+  const someoneElses = useDraftIsSomeoneElses(
+    () => (pendingCapture ?? pendingRawFile)?.capturedBy ?? null,
+  );
+  /** True once any attempt at the pending photo ended without a clear answer. */
+  const uploadMayHaveArrived = useRef(false);
 
   useEffect(() => () => pickerAbortRef.current?.abort(), []);
 
@@ -626,8 +643,12 @@ export default function CaptureWorkflowPage({
     stepId: string,
     evidenceClass: EvidenceClass,
     capture: IOSCaptureResult,
+    capturedBy: CaptureOwner,
   ) => {
-    setPendingFailureStatus(null);
+    // Before anything is signed: the next person's key must never sign this.
+    if (!isSameSignIn(capturedBy)) throw new CaptureAccountChangedError();
+    const arrivedBefore = uploadMayHaveArrived.current;
+    uploadMayHaveArrived.current = true;
     // RA-7090: upload the captured bytes (multipart) so the server can
     // recompute and verify the evidence hash over the stored file.
     // RA-7090 slice 2 (P1): capture is SIGNED, fail-closed.
@@ -659,7 +680,7 @@ export default function CaptureWorkflowPage({
         // this idempotency key, even if device registration later changes.
         signedRequestCache.current.set(idempotencyKey, payload);
       }
-      const res = await fetch(`/api/inspections/${inspectionId}/evidence`, {
+      const res = await sendAs(capturedBy)(`/api/inspections/${inspectionId}/evidence`, {
         method: "POST",
         headers: { "Idempotency-Key": idempotencyKey },
         body: buildEvidenceFormData(
@@ -680,13 +701,23 @@ export default function CaptureWorkflowPage({
         );
         await recoverFromRejectedKey(keyMode);
       },
+    }).catch((error: unknown) => {
+      // Refused before anything was saved; only an earlier attempt can be unsure.
+      if (error instanceof CaptureAccountChangedError) {
+        uploadMayHaveArrived.current = arrivedBefore;
+      }
+      throw error;
     });
 
     if (!result.ok || !lastResponse) {
-      setPendingFailureStatus((lastResponse as Response | null)?.status ?? null);
+      const status = (lastResponse as Response | null)?.status ?? 0;
       const body = lastResponse
         ? await (lastResponse as Response).json().catch(() => null)
         : null;
+      if ([400, 413, 415, 422].includes(status) || isFinishedJobRefusal(status, body)) {
+        // This attempt was clearly refused; only an earlier one can be unsure.
+        uploadMayHaveArrived.current = arrivedBefore;
+      }
       // RA-8388: `apiErrorMessage` reads both error shapes the route can
       // answer with (the envelope and the older plain string), so a refusal
       // is never replaced by the generic line when the server said why.
@@ -697,7 +728,7 @@ export default function CaptureWorkflowPage({
       throw new Error("Evidence upload returned no item ID. Keep the pending capture and retry.");
     }
     const verified = await verifyEvidenceReadback(inspectionId, stepId, data.evidenceItem.id);
-    setPendingFailureStatus(null);
+    uploadMayHaveArrived.current = false;
     signedRequestCache.current.clear();
     evidenceListVersion.current += 1;
     setEvidenceItems((prev) =>
@@ -734,7 +765,9 @@ export default function CaptureWorkflowPage({
     stepId: string,
     evidenceClass: EvidenceClass,
   ) => {
-    if (pickerAbortRef.current || pendingRawFile || pendingCapture) return;
+    // One at a time: starting another would drop the photo or form that is open.
+    if (pickerAbortRef.current || pendingRawFile || pendingCapture || metadataCapture) return;
+    const capturedBy = beginCapture();
     try {
       setUploadingEvidence(true);
       setSelectedEvidenceClass(evidenceClass);
@@ -797,11 +830,11 @@ export default function CaptureWorkflowPage({
           pickerAbortRef.current = null;
           setPickerPending(false);
         }
-        setPendingRawFile({ stepId, evidenceClass, file: selected });
+        setPendingRawFile({ stepId, evidenceClass, file: selected, capturedBy });
         capture = await evidencePhotoFromFile(selected);
       }
-      setPendingCapture({ stepId, evidenceClass, capture });
-      await uploadSignedEvidence(stepId, evidenceClass, capture);
+      setPendingCapture({ stepId, evidenceClass, capture, capturedBy });
+      await uploadSignedEvidence(stepId, evidenceClass, capture, capturedBy);
       setPendingCapture(null);
       setPendingRawFile(null);
     } catch (err) {
@@ -821,7 +854,7 @@ export default function CaptureWorkflowPage({
     if (!pendingCapture || uploadingEvidence) return;
     setUploadingEvidence(true);
     try {
-      await uploadSignedEvidence(pendingCapture.stepId, pendingCapture.evidenceClass, pendingCapture.capture);
+      await uploadSignedEvidence(pendingCapture.stepId, pendingCapture.evidenceClass, pendingCapture.capture, pendingCapture.capturedBy);
       setPendingCapture(null);
       setPendingRawFile(null);
     } catch (cause) {
@@ -836,8 +869,8 @@ export default function CaptureWorkflowPage({
     setUploadingEvidence(true);
     try {
       const capture = await evidencePhotoFromFile(pendingRawFile.file);
-      setPendingCapture({ stepId: pendingRawFile.stepId, evidenceClass: pendingRawFile.evidenceClass, capture });
-      await uploadSignedEvidence(pendingRawFile.stepId, pendingRawFile.evidenceClass, capture);
+      setPendingCapture({ stepId: pendingRawFile.stepId, evidenceClass: pendingRawFile.evidenceClass, capture, capturedBy: pendingRawFile.capturedBy });
+      await uploadSignedEvidence(pendingRawFile.stepId, pendingRawFile.evidenceClass, capture, pendingRawFile.capturedBy);
       setPendingCapture(null);
       setPendingRawFile(null);
     } catch (cause) {
@@ -860,8 +893,8 @@ export default function CaptureWorkflowPage({
   };
 
   const discardPendingCapture = async () => {
-    if (uploadingEvidence || (!pendingCapture && !pendingRawFile)) return;
-    const uncertainUpload = pendingCapture && ![400, 413, 415, 422].includes(pendingFailureStatus ?? -1);
+    if (uploadingEvidence || someoneElses || (!pendingCapture && !pendingRawFile)) return;
+    const uncertainUpload = pendingCapture && uploadMayHaveArrived.current;
     const ok = await confirm.ask({
       title: uncertainUpload ? "Clear photo with uncertain upload?" : "Discard this unsaved photo?",
       description: uncertainUpload
@@ -873,7 +906,7 @@ export default function CaptureWorkflowPage({
     if (!ok) return;
     setPendingCapture(null);
     setPendingRawFile(null);
-    setPendingFailureStatus(null);
+    uploadMayHaveArrived.current = false;
     signedRequestCache.current.clear();
   };
 
@@ -1327,12 +1360,13 @@ export default function CaptureWorkflowPage({
       {/* MAIN STEP PANEL */}
       {/* ============================================ */}
       <main className="flex-1 overflow-y-auto p-4 lg:p-8">
+        {someoneElses && <DraftAuthorNotice />}
         {pendingCapture && (
           <div role="alert" className="mx-auto mb-4 flex w-full max-w-9xl flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
             <span className="flex-1">Photo captured but its job attachment is not verified. Keep this page open and retry, or save the original file.</span>
             <button type="button" onClick={() => void retryPendingCapture()} disabled={uploadingEvidence} className="rounded border px-2 py-1 disabled:opacity-50">Retry pending photo</button>
             <button type="button" onClick={savePendingCaptureCopy} className="rounded border px-2 py-1">Save original copy</button>
-            <button type="button" onClick={() => void discardPendingCapture()} disabled={uploadingEvidence} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending selection</button>
+            <button type="button" onClick={() => void discardPendingCapture()} disabled={uploadingEvidence || someoneElses} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending selection</button>
           </div>
         )}
         {pendingRawFile && !pendingCapture && !uploadingEvidence && (
@@ -1340,7 +1374,7 @@ export default function CaptureWorkflowPage({
             <span className="flex-1">The selected photo could not be prepared or attached. It remains on this page. Retry or save the original file.</span>
             <button type="button" onClick={() => void retryPendingRawFile()} className="rounded border px-2 py-1">Retry selected photo</button>
             <button type="button" onClick={savePendingCaptureCopy} className="rounded border px-2 py-1">Save original copy</button>
-            <button type="button" onClick={() => void discardPendingCapture()} className="rounded border border-red-500 px-2 py-1">Discard selected photo</button>
+            <button type="button" onClick={() => void discardPendingCapture()} disabled={someoneElses} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Discard selected photo</button>
           </div>
         )}
         {pickerPending && (
@@ -1896,9 +1930,11 @@ export default function CaptureWorkflowPage({
           submit={(
             draft: MetadataEvidenceDraft,
             signedCache: Map<string, SignedRequestBytes>,
+            send: typeof fetch,
           ) =>
             submitMetadataEvidence(draft, {
               userId: session?.user?.id ?? "",
+              fetchImpl: send,
               ensureKey: () =>
                 ensureDeviceKeyRegistered(isNative ? "capacitor" : "web"),
               rotateKey: async () => {

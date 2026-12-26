@@ -1,9 +1,20 @@
 "use client";
 
 import { compressImageForUpload } from "./image-compression";
+import { isFinishedJobRefusal } from "./inspections/finished-job";
+
+const UNVERIFIED =
+  "Upload may have succeeded, but could not verify that the photo attached. Retry verification.";
 
 export class PhotoUploadError extends Error {
-  constructor(message: string, readonly queueable: boolean) {
+  constructor(
+    message: string,
+    /** True when the photo may have arrived, so the same key must be reused. */
+    readonly queueable: boolean,
+    readonly status?: number,
+    /** RA-7968 - refused because the job is finished. */
+    readonly finishedJob = false,
+  ) {
     super(message);
     this.name = "PhotoUploadError";
   }
@@ -59,14 +70,22 @@ export async function uploadInspectionPhoto(
         : typeof body?.message === "string"
           ? body.message
           : `Photo upload failed (${response.status})`;
-    throw new PhotoUploadError(message, response.status >= 500 || response.status === 429);
+    throw new PhotoUploadError(
+      message,
+      response.status >= 500 || response.status === 429,
+      response.status,
+      isFinishedJobRefusal(response.status, body),
+    );
   }
   const posted = await response.json().catch(() => null);
   const photoId = posted?.photo?.id;
   if (typeof photoId !== "string" || !photoId) {
     throw new PhotoUploadError("Upload response did not identify the saved photo. Keep this file and retry to verify it.", true);
   }
-  return verifyInspectionPhoto(inspectionId, photoId, fetcher);
+  // The server has the photo. Whatever stops the check now, it is never "not sent".
+  return verifyInspectionPhoto(inspectionId, photoId, fetcher).catch((cause: unknown) => {
+    throw cause instanceof PhotoUploadError ? cause : new PhotoUploadError(UNVERIFIED, true);
+  });
 }
 
 export async function verifyInspectionPhoto(
@@ -77,14 +96,14 @@ export async function verifyInspectionPhoto(
   const path = `/api/inspections/${encodeURIComponent(inspectionId)}/photos`;
   const readback = await fetcher(path, { cache: "no-store" });
   if (!readback.ok) {
-    throw new PhotoUploadError("Upload may have succeeded, but could not verify that the photo attached. Retry verification.", true);
+    throw new PhotoUploadError(UNVERIFIED, true);
   }
   const listed = await readback.json().catch(() => null);
   const saved = Array.isArray(listed?.photos)
     ? listed.photos.find((photo: { id?: string }) => photo.id === photoId)
     : null;
   if (!saved || typeof saved.url !== "string" || !saved.url.trim()) {
-    throw new PhotoUploadError("Upload may have succeeded, but could not verify that the photo attached. Retry verification.", true);
+    throw new PhotoUploadError(UNVERIFIED, true);
   }
   return saved;
 }
