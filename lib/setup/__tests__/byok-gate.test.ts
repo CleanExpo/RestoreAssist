@@ -102,7 +102,7 @@ describe("byokKeysCheck — operating key gate", () => {
 
     expect(result.status).toBe("red");
     expect(result.capability).toBe("byok_keys");
-    expect(result.note).toMatch(/Anthropic, OpenAI, or OpenRouter/i);
+    expect(result.note).toMatch(/Anthropic, OpenAI,? or OpenRouter/i);
   });
 
   it("returns GREEN when one ACTIVE ANTHROPIC connection validates successfully", async () => {
@@ -215,7 +215,7 @@ describe("byokKeysCheck — operating key gate", () => {
 
     expect(result.status).toBe("red");
     expect(result.capability).toBe("byok_keys");
-    expect(result.note).toMatch(/Anthropic, OpenAI, or OpenRouter/i);
+    expect(result.note).toMatch(/Anthropic, OpenAI,? or OpenRouter/i);
     // Should not have called validateProviderKey for GOOGLE/GEMMA
     expect(mockValidateProviderKey).not.toHaveBeenCalled();
   });
@@ -226,7 +226,7 @@ describe("byokKeysCheck — operating key gate", () => {
     const result = await byokKeysCheck(FAKE_ORG_ID);
 
     expect(result.status).toBe("red");
-    expect(result.note).toMatch(/Anthropic, OpenAI, or OpenRouter/i);
+    expect(result.note).toMatch(/Anthropic, OpenAI,? or OpenRouter/i);
   });
 
   it("treats undefined trial coverage as paid BYOK-required (no throw)", async () => {
@@ -236,7 +236,7 @@ describe("byokKeysCheck — operating key gate", () => {
     const result = await byokKeysCheck(FAKE_ORG_ID);
 
     expect(result.status).toBe("red");
-    expect(result.note).toMatch(/Anthropic, OpenAI, or OpenRouter/i);
+    expect(result.note).toMatch(/Anthropic, OpenAI,? or OpenRouter/i);
     expect(mockValidateProviderKey).not.toHaveBeenCalled();
   });
 
@@ -247,7 +247,7 @@ describe("byokKeysCheck — operating key gate", () => {
     const result = await byokKeysCheck(FAKE_ORG_ID);
 
     expect(result.status).toBe("red");
-    expect(result.note).toMatch(/Anthropic, OpenAI, or OpenRouter/i);
+    expect(result.note).toMatch(/Anthropic, OpenAI,? or OpenRouter/i);
   });
 
   it("returns RED when org is not found", async () => {
@@ -256,7 +256,7 @@ describe("byokKeysCheck — operating key gate", () => {
     const result = await byokKeysCheck(FAKE_ORG_ID);
 
     expect(result.status).toBe("red");
-    expect(result.note).toMatch(/Anthropic, OpenAI, or OpenRouter/i);
+    expect(result.note).toMatch(/Anthropic, OpenAI,? or OpenRouter/i);
   });
 
   it("RA-6801 / RA-8908: a funded trial with no key is YELLOW and told AI reports need its own key", async () => {

@@ -5,12 +5,15 @@
  *        own business's feedback; only allowlisted platform staff see every business.
  */
 
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import { saveAppFeedback } from "@/lib/founding-trial/feedback";
+import { fileFeedbackById } from "@/lib/founding-trial/planning";
+import { reportError } from "@/lib/observability";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isPlatformSupportOperator } from "@/lib/auth/assert-tenancy";
@@ -48,22 +51,28 @@ export async function POST(request: NextRequest) {
       }
       const { rating, whatDoing, whatHappened, page } = body;
 
-      const feedback = await prisma.feedback.create({
-        data: {
-          userId,
-          rating:
-            typeof rating === "number" && rating >= 1 && rating <= 5
-              ? rating
-              : null,
-          whatDoing:
-            typeof whatDoing === "string" ? whatDoing.slice(0, 2000) : null,
-          whatHappened:
-            typeof whatHappened === "string"
-              ? whatHappened.slice(0, 5000)
-              : null,
-          page: typeof page === "string" ? page.slice(0, 500) : null,
-        },
+      const author = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { organizationId: true, ownedOrganizations: { select: { id: true }, take: 50 } },
       });
+      const feedback = await saveAppFeedback(prisma, {
+        userId,
+        organizationIds: [author?.organizationId, ...(author?.ownedOrganizations ?? []).map((o) => o.id)].filter(
+          (id): id is string => !!id,
+        ),
+        rating,
+        whatDoing,
+        whatHappened,
+        page,
+      });
+
+      // Trial businesses' feedback also goes to the planning board. The person
+      // is not kept waiting on it; the daily founding-trial run retries a miss.
+      after(() =>
+        fileFeedbackById(prisma, feedback.id).catch((err) =>
+          reportError(err, { stage: "feedback.file-for-planning" }),
+        ),
+      );
 
       return NextResponse.json({ id: feedback.id, success: true });
     } catch (err) {
@@ -100,6 +109,8 @@ export async function GET(request: NextRequest) {
     //   ADMIN in an organisation                          -> that organisation
     //   anyone else                                       -> their own rows
     let inboxWhere: Prisma.FeedbackWhereInput | null = null;
+    /** The business whose inbox this is. Null for platform staff, who see them all. */
+    let inboxOf: string | null = null;
     if (inbox) {
       const dbUser = await prisma.user.findUnique({
         where: { id: session.user.id },
@@ -112,7 +123,11 @@ export async function GET(request: NextRequest) {
         } else if (typeof orgId === "string" && orgId.length > 0) {
           // A non-empty string only: an undefined that reached Prisma would be
           // dropped from the filter and match every business.
-          inboxWhere = { user: { organizationId: orgId } };
+          // The business it was given for decides, not where its author works
+          // now. Feedback from before that was kept names no business, so here
+          // only its author sees it; platform staff still see it all.
+          inboxOf = orgId;
+          inboxWhere = { OR: [{ organizationId: orgId }, { organizationId: null, userId: session.user.id }] };
         }
       }
     }
@@ -123,7 +138,13 @@ export async function GET(request: NextRequest) {
           where: inboxWhere,
           include: {
             user: {
-              select: { id: true, name: true, email: true },
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                organizationId: true,
+                ownedOrganizations: { where: { id: inboxOf ?? undefined }, select: { id: true }, take: 1 },
+              },
             },
           },
           orderBy: { createdAt: "desc" },
@@ -133,7 +154,17 @@ export async function GET(request: NextRequest) {
         prisma.feedback.count({ where: inboxWhere }),
       ]);
       return NextResponse.json({
-        feedback: items,
+        // The name and email are read live. Once an author has left the business
+        // these are no longer its to see; what they said to it still is.
+        feedback: items.map(({ user, ...item }) => {
+          const { id, name, email } = user;
+          const theirs =
+            inboxOf === null ||
+            id === session.user.id ||
+            user.organizationId === inboxOf ||
+            user.ownedOrganizations.length > 0;
+          return { ...item, user: theirs ? { id, name, email } : { id, name: "No longer in this business", email: "" } };
+        }),
         pagination: {
           page,
           limit,

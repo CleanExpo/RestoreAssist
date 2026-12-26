@@ -23,7 +23,7 @@ vi.mock("@/lib/invoices/online-payment-availability", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     invoice: { findFirst: vi.fn(), findUnique: vi.fn() },
-    invoiceAuditLog: { create: vi.fn(), findMany: vi.fn(async () => []) },
+    invoiceAuditLog: { create: vi.fn(), findMany: vi.fn(async () => []), findFirst: vi.fn(async () => null) },
   },
 }));
 

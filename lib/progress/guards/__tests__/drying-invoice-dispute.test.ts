@@ -275,6 +275,7 @@ describe("recordPaymentGuard", () => {
           return row ? [row] : [];
         },
       },
+      invoiceAuditLog: { findMany: async () => [] },
       invoicePayment: {
         findMany: async () =>
           (opts.paymentCount ?? 1) > 0 ? [{ invoiceId: "inv_1" }] : [],

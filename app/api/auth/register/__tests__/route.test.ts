@@ -279,7 +279,7 @@ describe("POST /api/auth/register — trial credit grant", () => {
     expect(createData).toMatchObject({
       role: "ADMIN",
       subscriptionStatus: "TRIAL",
-      creditsRemaining: 50,
+      creditsRemaining: 10, // founder ruling 17/12/2026
       totalCreditsUsed: 0,
       quickFillCreditsRemaining: 30,
       totalQuickFillUsed: 0,

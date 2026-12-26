@@ -16,7 +16,9 @@
  *  INVOICE_ISSUED → INVOICE_PAID (record_payment)
  *    - Every invoice of the Report that is not cancelled is paid, or is
  *      issued with nothing left to pay
- *    - At least one InvoicePayment row against each of them
+ *    - At least one InvoicePayment row against each of them, or proof that
+ *      credit notes in the accounting system covered the whole of it
+ *      (founder ruling 25/12/2026, RA-8807)
  *
  *  CLOSEOUT → DRYING_ACTIVE (reopen_drying)
  *  No DB gate — admin-only transition enforced by permissions.
@@ -29,6 +31,7 @@ import type { PrismaClient } from "@prisma/client";
 import type { GuardFn } from "./types";
 import {
   invoiceLabel,
+  invoicesSettledByCredit,
   invoicesWithoutPayment,
   issuedInvoiceOf,
   loadClaimInvoices,
@@ -157,7 +160,9 @@ export const recordPaymentGuard: GuardFn = async (db, ctx) => {
 
   // The payment-row rule is unchanged by RA-8806: a payment must be recorded
   // against each invoice. It now names the invoice that has none.
-  const unrecorded = await invoicesWithoutPayment(db, settlement.invoices);
+  const withoutPayment = await invoicesWithoutPayment(db, settlement.invoices);
+  const credited = await invoicesSettledByCredit(db, withoutPayment);
+  const unrecorded = withoutPayment.filter((invoice) => !credited.includes(invoice));
   if (unrecorded.length > 0) {
     const first = unrecorded[unrecorded.length - 1];
     return {
@@ -178,7 +183,10 @@ export const recordPaymentGuard: GuardFn = async (db, ctx) => {
       status: newest.status,
       amountDue: newest.amountDue,
       invoiceIds: settlement.invoices.map((invoice) => invoice.id),
-      invoicesWithPayment: settlement.invoices.length,
+      invoicesWithPayment: settlement.invoices.length - credited.length,
+      ...(credited.length > 0
+        ? { invoicesSettledByCredit: credited.map((invoice) => invoice.id) }
+        : {}),
     },
   };
 };

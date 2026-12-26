@@ -802,7 +802,15 @@ test("semantic workflow inspection covers the current workflow population", () =
     .filter((name) => /\.ya?ml$/i.test(name));
   // A deliberate review tripwire: adding a workflow must force someone to
   // re-confirm the inspection below still holds over the new population.
-  // Reviewed 2026-12-21 at 36 -> 37: learning-harness-nightly.yml (PR 2953). Runs on a
+  // Reviewed 2026-12-25 at 37 -> 38: tier2-auto-merge.yml (UNI-4306). Runs on status,
+  // pull_request_target and merge_group, so only main's copy runs, on a GitHub-hosted runner.
+  // Its one job calls the CleanExpo/skills-library reusable workflow at a full commit, with
+  // contents/pull-requests/statuses: write and checks/actions: read, no secrets beyond the job
+  // token, no environment, no install, no migrate. Pull request code is never checked out or
+  // run. It may merge a Tier 2 pull request, and a merge to main publishes the site.
+  // findReleaseBootstrapViolations returned 0 over all 38, and on an exported copy flagged
+  // both the caller pinned to `@main` and a planted `actions/checkout@v4` in this file.
+  // Prior review 2026-12-21 at 36 -> 37: learning-harness-nightly.yml (PR 2953). Runs on a
   // nightly schedule and workflow_dispatch only, never on a pull request; contents and
   // actions: read. One secret, TYPESAFE_API_KEY, on the learning-harness environment and
   // passed only to the key check and the paid step, which stops at a dollar limit. Checkout
@@ -871,7 +879,7 @@ test("semantic workflow inspection covers the current workflow population", () =
   // Prior review 2026-11-02 at 26 -> 27: check-visuals.yml (PR 2483).
   // Prior reviews 2026-09-21 at 25 -> 26 (RA-7466) and 24 -> 25 (RA-7597);
   // 2026-09-06 at 20 -> 24.
-  assert.equal(workflowPopulation.length, 37);
+  assert.equal(workflowPopulation.length, 38);
   assert.deepEqual(findReleaseBootstrapViolations(process.cwd()), []);
 });
 

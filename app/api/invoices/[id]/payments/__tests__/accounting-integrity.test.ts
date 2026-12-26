@@ -15,7 +15,7 @@ const tx = vi.hoisted(() => ({
   invoice: { findUnique: vi.fn(), updateMany: vi.fn() },
   invoicePayment: { create: vi.fn() },
   invoicePaymentAllocation: { create: vi.fn() },
-  invoiceAuditLog: { create: vi.fn() },
+  invoiceAuditLog: { create: vi.fn(), findFirst: vi.fn(async () => null as object | null) },
 }));
 
 vi.mock("next-auth", () => ({
@@ -229,6 +229,17 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
     expect(tx.invoice.updateMany).not.toHaveBeenCalled();
     expect(tx.invoicePayment.create).not.toHaveBeenCalled();
     expect(tx.invoicePaymentAllocation.create).not.toHaveBeenCalled();
+  });
+
+  it("records the rest of an invoice partly credited in Xero (RA-8807)", async () => {
+    tx.invoice.findUnique.mockResolvedValue(invoice(4_000, 4_000));
+    tx.invoiceAuditLog.findFirst.mockResolvedValueOnce({ metadata: { creditCents: 2_000, otherCents: 0 } });
+    await POST(request(4_000), params);
+    expect(tx.invoice.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ amountPaid: 8_000, amountDue: 0, status: "PAID" }),
+      }),
+    );
   });
 
   it("fails closed when the stored invoice balance is inconsistent", async () => {

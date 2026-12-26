@@ -23,6 +23,7 @@
 import type { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
 import { isChargeable } from "@/lib/invoices/chargeable";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { raiseCheckoutNotClosed } from "@/lib/invoices/payment-alerts";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
@@ -172,9 +173,9 @@ function isSameCheckout(
 async function stillOwes(invoice: { id: string; amountDue: number }): Promise<boolean> {
   const now = await prisma.invoice.findUnique({
     where: { id: invoice.id },
-    select: { status: true, totalIncGST: true, amountPaid: true, amountDue: true },
+    select: { id: true, status: true, totalIncGST: true, amountPaid: true, amountDue: true },
   });
-  return now !== null && isChargeable(now) && now.amountDue === invoice.amountDue;
+  return now !== null && isChargeable(await withAppliedCredit(prisma, now)) && now.amountDue === invoice.amountDue;
 }
 
 export async function openInvoiceCheckout(
@@ -284,7 +285,7 @@ export async function closeStaleCheckouts(invoiceId: string): Promise<void> {
       },
     });
     if (!invoice) return;
-    const chargeable = isChargeable(invoice);
+    const chargeable = isChargeable(await withAppliedCredit(prisma, invoice));
 
     await Promise.all(
       sessions

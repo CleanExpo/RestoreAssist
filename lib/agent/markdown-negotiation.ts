@@ -65,6 +65,7 @@ export const KNOWN_APP_ROOTS = new Set([
   "support",
   "terms",
   "trial",
+  "trial-feedback",
 ]);
 
 /**

@@ -33,6 +33,7 @@ function invoice(
     userId,
     status,
     totalIncGST: cents,
+    amountPaid: status === "PAID" ? cents : 0,
     amountDue: 0,
     invoiceDate: when,
     dueDate: FUTURE,

@@ -16,6 +16,8 @@ const getValidXeroAccessToken = vi.fn();
 const integrationFindMany = vi.fn();
 const invoiceFindMany = vi.fn();
 const invoiceUpdate = vi.fn();
+const invoicePaymentCreate = vi.fn();
+let invoiceTotal = 0;
 const cronJobRunFindFirst = vi.fn();
 const cronJobRunCreate = vi.fn();
 const cronJobRunUpdate = vi.fn();
@@ -44,7 +46,16 @@ vi.mock("@/lib/prisma", () => ({
     invoice: {
       findMany: (...a: unknown[]) => invoiceFindMany(...a),
       update: (...a: unknown[]) => invoiceUpdate(...a),
+      // RA-8807: the settle owner re-reads the invoice under a row lock.
+      findFirst: async () => ({ status: "SENT", amountPaid: 0, totalIncGST: invoiceTotal, currency: "AUD", userId: "user-1" }),
     },
+    invoicePayment: {
+      create: (...a: unknown[]) => invoicePaymentCreate(...a),
+      findMany: async () => [],
+      aggregate: async () => ({ _sum: { amount: null } }),
+    },
+    invoiceAuditLog: { create: async () => ({}) },
+    $queryRaw: async () => [],
     cronJobRun: {
       findFirst: (...a: unknown[]) => cronJobRunFindFirst(...a),
       create: (...a: unknown[]) => cronJobRunCreate(...a),
@@ -75,7 +86,7 @@ function xeroReturns(invoice: Record<string, unknown>) {
     vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ Invoices: [invoice] }),
+      json: async () => ({ Invoices: [{ InvoiceID: "xero-inv-1", AmountCredited: 0, ...invoice }] }),
     }),
   );
 }
@@ -95,6 +106,8 @@ beforeEach(() => {
   ]);
   invoiceFindMany.mockResolvedValue([{ id: "inv-1", externalInvoiceId: "xero-inv-1" }]);
   invoiceUpdate.mockResolvedValue({});
+  invoiceTotal = 100_000;
+  invoicePaymentCreate.mockResolvedValue({ id: "payment-row" });
 });
 
 afterEach(() => {
@@ -127,13 +140,17 @@ describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
   it("takes Xero's paid figure, not the invoice total, when a credit covered part of it", async () => {
     // $1,000 invoice: $250 credit note applied, $750 paid. AmountDue is 0 so
     // the poll settles it, but only $750 was paid.
-    xeroReturns({ Status: "PAID", Total: 1000, AmountPaid: 750, AmountCredited: 250, AmountDue: 0 });
+    xeroReturns({ Status: "PAID", Total: 1000, AmountPaid: 750, AmountCredited: 250, AmountDue: 0,
+      CreditNotes: [{ CreditNoteID: "cn-1", AppliedAmount: 250 }] });
 
     await GET(authorisedRequest());
 
     const data = invoiceUpdate.mock.calls[0]?.[0]?.data as Record<string, unknown>;
     expect(data.amountPaid).toBe(75000);
     expect(data.amountDue).toBe(0);
+    expect(invoicePaymentCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ amount: 75000 }) }),
+    );
   });
 
   it("does not touch an invoice Xero still shows as unpaid", async () => {
