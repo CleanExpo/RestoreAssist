@@ -97,6 +97,9 @@
     },
     "components/sketch/SketchViewer.tsx": { "unchanged": "Read only." },
     "components/third-party-report/ThirdPartyReportReader.tsx": { "handled": ["report-reader"] },
+    "lib/drying-goal/client.ts": {
+      "unchanged": "Starts or signs off the drying goal, no capture. The Drying goal panel shows the server's message and keeps the choices on screen."
+    },
     "lib/evidence-upload-queue.ts": { "handled": ["photo-queue"] },
     "lib/evidence/ios-capture.ts": {
       "unchanged": "Prepares a photo file. The screen that calls it sends the photo."

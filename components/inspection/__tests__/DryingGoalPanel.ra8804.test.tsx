@@ -91,6 +91,23 @@ describe("DryingGoalPanel", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(/job owner or a manager/);
   });
 
+  it("keeps the choices and shows why when the job is finished (RA-7968)", async () => {
+    const real = await vi.importActual<typeof import("@/lib/drying-goal/client")>("@/lib/drying-goal/client");
+    api.start.mockImplementation(real.startDryingGoal);
+    api.load.mockResolvedValue(null);
+    const refused = "This job is finished, so nothing can be added.";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error: { code: "JOB_FINISHED", message: refused } }, { status: 423 })),
+    );
+    show([{ category: "Category 3", class: "Class 4" }]);
+    fireEvent.click(await screen.findByRole("button", { name: "Start drying goal" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(refused);
+    expect(screen.getByLabelText("Water category")).toHaveProperty("value", "Category 3");
+    expect(screen.getByLabelText("Drying class")).toHaveProperty("value", "Class 4");
+    vi.unstubAllGlobals();
+  });
+
   it("says so when a goal was met with no sign-off", async () => {
     api.load.mockResolvedValue(met);
     show();
