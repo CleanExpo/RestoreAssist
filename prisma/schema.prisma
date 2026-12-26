@@ -331,11 +331,75 @@ model Feedback {
   whatDoing    String? @db.Text // What were you trying to do?
   whatHappened String? @db.Text // What happened? / Suggestion
   page         String? // Optional: page/URL when submitted
+  /// The business it was given for, fixed when it was given, so it stays with
+  /// that business when the author moves. Null on rows from before this column.
+  organizationId String?
 
   createdAt DateTime @default(now())
 
+  planningTicket FeedbackPlanningTicket?
+
   @@index([userId])
   @@index([createdAt])
+  @@index([organizationId, createdAt])
+}
+
+/// Founding Trial programme: one row per business on the Founding Trial. It
+/// holds only what the business's own records cannot say. The trial's end date
+/// is the owner's User.trialEndsAt, the last feedback is the newest Feedback
+/// row, and which emails went out is OutboundEmailDelivery. Rules:
+/// lib/founding-trial/policy.ts.
+model FoundingTrialEnrolment {
+  id               String       @id @default(cuid())
+  organizationId   String       @unique
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  startedAt        DateTime
+  /// Silence is counted from the latest of startedAt, the last feedback and this.
+  silenceResetAt   DateTime?
+  /// Founder paused the feedback emails. End-of-trial notices still go out.
+  feedbackPausedAt DateTime?
+  /// The business turned these emails off. They go on again only at its word.
+  emailsStoppedAt  DateTime?
+  /// Set when the final-week email was delivered, never before.
+  finalWeekUntil   DateTime?
+  /// Silent past the final week: waiting for the founder to close or extend.
+  readyToCloseAt   DateTime?
+  /// When the founder was last emailed about this business. Older than
+  /// readyToCloseAt means that email is still owed.
+  founderToldAt    DateTime?
+  closedAt         DateTime?
+  /// What the close changed, so reopening puts it back.
+  closedPrior      Json?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@index([closedAt])
+}
+
+/// Which trial a piece of feedback was given in, and its way to the planning
+/// board in Linear. Written with the feedback and never worked out again, so a
+/// later move, sale or new trial cannot change whose it was. Retried daily
+/// until filed.
+model FeedbackPlanningTicket {
+  id               String    @id @default(cuid())
+  feedbackId       String    @unique
+  feedback         Feedback  @relation(fields: [feedbackId], references: [id], onDelete: Cascade)
+  organizationId   String
+  /// The trials it counts for (trialKey in lib/founding-trial/records.ts). Two
+  /// only when its author belongs to two trial businesses and did not say which.
+  trials           String[]
+  /// It asks for something, so it goes to the planning board.
+  toFile           Boolean   @default(true)
+  linearIdentifier String?
+  linearUrl        String?
+  filedAt          DateTime?
+  attempts         Int       @default(0)
+  lastError        String?
+  createdAt        DateTime  @default(now())
+
+  @@index([filedAt, attempts])
+  @@index([organizationId])
+  @@index([trials], type: Gin)
 }
 
 // Australian restoration documentation (tax invoices, estimates) — specific legal wording
@@ -1033,6 +1097,7 @@ model Organization {
   owner              User                @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   members            User[]
   invites            UserInvite[]
+  foundingTrial      FoundingTrialEnrolment?
   // Text the Job In (S1)
   inboundJobMessages InboundJobMessage[]
 

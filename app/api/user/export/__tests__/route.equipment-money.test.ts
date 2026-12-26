@@ -16,7 +16,18 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    user: { findUnique: async () => ({ id: "user-1", name: "Synthetic User" }) },
+    user: {
+      findUnique: async () => ({
+        id: "user-1",
+        name: "Synthetic User",
+        email: "user-1@test.local",
+        createdAt: new Date(),
+        organizationId: null,
+        organizationLeftAt: null,
+        organizationLeftId: null,
+      }),
+    },
+    userInvite: { findFirst: async () => null },
     report: { findMany: (...a: unknown[]) => reportFindMany(...a) },
     client: { findMany: async () => [] },
     inspection: { findMany: async () => [] },

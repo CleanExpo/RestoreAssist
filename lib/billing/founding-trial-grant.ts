@@ -47,22 +47,21 @@ import {
   type PrismaClient,
   type SubscriptionStatus,
 } from "@prisma/client";
+import { enrolWithGrant } from "@/lib/founding-trial/enrolment";
 import { getRecurringAddonBySubscriptionType } from "./addon-registry";
+import {
+  COMPLIMENTARY_PRICE_ID,
+  FOUNDING_TRIAL_GRANTED_EVENT,
+  isComplimentaryEntitlement,
+} from "./complimentary";
 import { ownerAllows, type HolderAccount } from "./live-base-subscription";
+
+export { COMPLIMENTARY_PRICE_ID, FOUNDING_TRIAL_GRANTED_EVENT, isComplimentaryEntitlement };
 
 type GrantDb = PrismaClient | Prisma.TransactionClient;
 
 /** Seat count for a Founding Trial: effectively unlimited, still an Int. */
 export const FOUNDING_TRIAL_SEATS = 999;
-
-/** `stripePriceId` value that marks an entitlement as a free grant. */
-export const COMPLIMENTARY_PRICE_ID = "complimentary:founding-trial";
-
-export function isComplimentaryEntitlement(
-  row: { stripePriceId?: string | null } | null | undefined,
-): boolean {
-  return row?.stripePriceId === COMPLIMENTARY_PRICE_ID;
-}
 
 export interface FoundingTrialGrantResult {
   workspaceId: string;
@@ -730,13 +729,6 @@ async function grantIdentity(
 }
 
 /**
- * Written on the owner with every grant that puts them on the free base plan.
- * The add-on rows cannot carry this alone: a business that pays for every
- * add-on keeps its own rows, so the grant leaves no complimentary one.
- */
-export const FOUNDING_TRIAL_GRANTED_EVENT = "FOUNDING_TRIAL_GRANTED";
-
-/**
  * Whether this owner was granted a Founding Trial. Says nothing about whether
  * it is still running: callers check the trial's status and end date too.
  * Grants made before the event existed are known by their complimentary rows.
@@ -1065,6 +1057,9 @@ export async function runFoundingTrialGrant(deps: {
           },
         });
       }
+      // On the programme exactly when it holds the trial: end-of-trial notices
+      // and weekly feedback start with the grant (founder ruling 23/12/2026).
+      await enrolWithGrant(tx, organizationId, basePlan, deps.now ?? new Date());
       if (still.entity.source === "founder_override" && abnOverride) {
         await tx.subscriptionEvent.create({
           data: {
