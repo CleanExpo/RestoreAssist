@@ -1,11 +1,11 @@
 /**
  * SP-A Task 5 — on-close AI lifecycle hook tests.
  *
- * Covers the four §5.2 paths:
- *   1. happy AI draft (TRIAL with credits)
+ * Covers the §5.2 paths:
+ *   1. happy AI draft on the business's own key, no credit charge
  *   2. CANCELED subscription → SUBSCRIPTION_REQUIRED
- *   3. zero credits → fallback template (not an error)
- *   4. BYOK provider configured → routes through user's key, no credit charge
+ *   3. no key → fallback template (not an error)
+ * The key lookup itself is covered by on-close.own-key.ra9188.test.ts.
  *
  * All assert the AuditLog row written via runLifecycleHook regardless of path.
  *
@@ -39,19 +39,23 @@ vi.mock("@/lib/prisma", () => {
   };
 });
 
-vi.mock("@/lib/ai/model-router", () => ({
-  routeAiRequest: vi.fn().mockResolvedValue({
-    text: "Inspection NIR-2026-05-0001 at 12 Main St completed on 2026-05-14. Scope completed includes Cat 2 water remediation per IICRC S500:2021 §10.5. Total billed: $1,210 inc GST (10%). 90-day workmanship warranty applies.",
-    model: "gemma-4-31b-it",
-    tier: "basic",
-    fellBack: false,
-    durationMs: 1234,
-    taskType: "close_summary",
-  }),
+vi.mock("@/lib/ai-provider", () => ({
+  getLatestAIIntegration: vi.fn(),
+  callAIProvider: vi.fn(),
 }));
 
 import { prisma } from "@/lib/prisma";
+import { callAIProvider, getLatestAIIntegration } from "@/lib/ai-provider";
 import { buildCloseSummary } from "../on-close";
+
+const ownKey = {
+  id: "pc_1",
+  name: "Anthropic Claude",
+  apiKey: "sk-ant-synthetic",
+  provider: "anthropic" as const,
+};
+const keyLookup = vi.mocked(getLatestAIIntegration);
+const aiCall = vi.mocked(callAIProvider);
 
 const inspectionFixture = {
   id: "ins_1",
@@ -86,8 +90,10 @@ beforeEach(() => {
   (prisma.invoice.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
     invoiceFixture,
   );
-  // Re-prime the router mock since some tests override it with mockResolvedValueOnce.
-  // Imported in the closure below; resetting via dynamic re-import is heavy.
+  keyLookup.mockResolvedValue(ownKey);
+  aiCall.mockResolvedValue(
+    "Inspection NIR-2026-05-0001 at 12 Main St completed on 2026-05-14. Scope completed includes Cat 2 water remediation per IICRC S500:2021 §10.5. Total billed: $1,210 inc GST (10%). 90-day workmanship warranty applies.",
+  );
 });
 
 describe("buildCloseSummary — subscription gate", () => {
@@ -100,7 +106,6 @@ describe("buildCloseSummary — subscription gate", () => {
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "u_1",
-      orgId: "org_1",
     });
 
     expect(out.ok).toBe(false);
@@ -111,54 +116,42 @@ describe("buildCloseSummary — subscription gate", () => {
 });
 
 describe("buildCloseSummary — happy path", () => {
-  it("returns AI draft on TRIAL with credits", async () => {
+  it("returns an AI draft on the business's own key, no credit charge", async () => {
     (prisma.user.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
       subscriptionStatus: "TRIAL",
       trialEndsAt: new Date("2099-01-01"),
       organizationId: "org_1",
       role: "ADMIN",
     });
-    (prisma.user.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
-      count: 1,
-    });
-    (
-      prisma.providerConnection.findFirst as ReturnType<typeof vi.fn>
-    ).mockResolvedValue(null);
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "u_1",
-      orgId: "org_1",
     });
 
     expect(out.ok).toBe(true);
     if (out.ok) {
-      expect(out.source).toBe("ai");
+      expect(out.source).toBe("byok");
       expect(out.draft.text).toContain("NIR-2026-05-0001");
     }
     expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 });
 
-describe("buildCloseSummary — zero credits", () => {
-  it("returns fallback template (NOT an error) when credits exhausted on TRIAL", async () => {
+describe("buildCloseSummary — no key", () => {
+  it("returns fallback template (NOT an error) when the business has no AI key", async () => {
     (prisma.user.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
       subscriptionStatus: "TRIAL",
       trialEndsAt: new Date("2099-01-01"),
       organizationId: "org_1",
       role: "ADMIN",
     });
-    (prisma.user.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
-      count: 0,
-    });
-    (
-      prisma.providerConnection.findFirst as ReturnType<typeof vi.fn>
-    ).mockResolvedValue(null);
+    keyLookup.mockResolvedValue(null);
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "u_1",
-      orgId: "org_1",
     });
 
     expect(out.ok).toBe(true);
@@ -170,33 +163,6 @@ describe("buildCloseSummary — zero credits", () => {
   });
 });
 
-describe("buildCloseSummary — BYOK", () => {
-  it("routes through BYOK when org has an ACTIVE ProviderConnection — no credit charge", async () => {
-    (prisma.user.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
-      subscriptionStatus: "TRIAL",
-      trialEndsAt: new Date("2099-01-01"),
-      organizationId: "org_1",
-      role: "ADMIN",
-    });
-    (
-      prisma.providerConnection.findFirst as ReturnType<typeof vi.fn>
-    ).mockResolvedValue({ id: "pc_1" });
-
-    const out = await buildCloseSummary({
-      inspectionId: "ins_1",
-      userId: "u_1",
-      orgId: "org_1",
-    });
-
-    expect(out.ok).toBe(true);
-    if (out.ok) {
-      expect(out.source).toBe("byok");
-    }
-    // BYOK skips platform credit deduction.
-    expect(prisma.user.updateMany).not.toHaveBeenCalled();
-  });
-});
-
 describe("buildCloseSummary — IICRC citation guard", () => {
   it("appends a stock IICRC citation when missing AND claim type is WATER", async () => {
     (prisma.user.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -205,27 +171,14 @@ describe("buildCloseSummary — IICRC citation guard", () => {
       organizationId: "org_1",
       role: "ADMIN",
     });
-    (prisma.user.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
-      count: 1,
-    });
-    (
-      prisma.providerConnection.findFirst as ReturnType<typeof vi.fn>
-    ).mockResolvedValue(null);
-    // Override the router mock to return a draft WITHOUT an IICRC citation.
-    const { routeAiRequest } = await import("@/lib/ai/model-router");
-    (routeAiRequest as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      text: "Inspection complete. Scope finished. Total $1,210 inc GST.",
-      model: "gemma-4-31b-it",
-      tier: "basic",
-      fellBack: false,
-      durationMs: 100,
-      taskType: "close_summary",
-    });
+    // A draft WITHOUT an IICRC citation.
+    aiCall.mockResolvedValueOnce(
+      "Inspection complete. Scope finished. Total $1,210 inc GST.",
+    );
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "u_1",
-      orgId: "org_1",
     });
 
     expect(out.ok).toBe(true);
@@ -247,7 +200,6 @@ describe("buildCloseSummary — ended trial (RA-7893 review P1)", () => {
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "u_1",
-      orgId: "org_1",
     });
 
     expect(out.ok).toBe(false);
@@ -257,7 +209,7 @@ describe("buildCloseSummary — ended trial (RA-7893 review P1)", () => {
 });
 
 describe("buildCloseSummary — technician who moved organisations (RA-7893 moved-member)", () => {
-  it("does not charge or gate on org B's owner for an inspection created in org A before the move", async () => {
+  it("does not use org B's owner's key or plan for an inspection created in org A before the move", async () => {
     // u_1 created ins_1 on 10 May in org A, then accepted an invite into
     // org B on 1 July. owner_b has a current trial with credits.
     const rows: Record<string, Record<string, unknown>> = {
@@ -285,20 +237,13 @@ describe("buildCloseSummary — technician who moved organisations (RA-7893 move
     (prisma.userInvite.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
       { usedAt: new Date("2026-07-01T00:00:00.000Z") },
     );
-    (prisma.user.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
-      count: 1,
-    });
-    (
-      prisma.providerConnection.findFirst as ReturnType<typeof vi.fn>
-    ).mockResolvedValue(null);
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "u_1",
-      orgId: null,
     });
 
-    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(keyLookup).not.toHaveBeenCalled();
     expect(out.ok).toBe(false);
     if (!out.ok) expect(out.code).toBe("SUBSCRIPTION_REQUIRED");
   });
@@ -366,12 +311,6 @@ describe("buildCloseSummary — caller is not the creator (RA-7893 colleague)", 
         return at ? { usedAt: at } : null;
       },
     );
-    (prisma.user.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
-      count: 1,
-    });
-    (
-      prisma.providerConnection.findFirst as ReturnType<typeof vi.fn>
-    ).mockResolvedValue(null);
   });
 
   function job(userId: string, createdAt: string) {
@@ -384,41 +323,34 @@ describe("buildCloseSummary — caller is not the creator (RA-7893 colleague)", 
     });
   }
 
-  it("does not charge anyone when owner-b closes a job tech-b created in org A before joining org B", async () => {
+  it("uses nobody's key when owner-b closes a job tech-b created in org A before joining org B", async () => {
     // tech-b's job predates tech-b joining org B.
     job("tech-b", "2026-06-01T00:00:00.000Z");
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "owner-b",
-      orgId: null,
     });
-    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(keyLookup).not.toHaveBeenCalled();
     expect(out.ok).toBe(false);
   });
 
-  it("does not charge org A's owner when a caller from org B closes an org A job", async () => {
+  it("does not use org A's key when a caller from org B closes an org A job", async () => {
     job("tech-a", "2026-06-01T00:00:00.000Z");
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "owner-b",
-      orgId: null,
     });
-    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(keyLookup).not.toHaveBeenCalled();
     expect(out.ok).toBe(false);
   });
 
-  it("charges owner-b once when owner-b closes a job tech-b created after joining org B", async () => {
+  it("uses owner-b's key when owner-b closes a job tech-b created after joining org B", async () => {
     job("tech-b", "2026-07-02T00:00:00.000Z");
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "owner-b",
-      orgId: null,
     });
     expect(out.ok).toBe(true);
-    expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
-    expect(
-      (prisma.user.updateMany as ReturnType<typeof vi.fn>).mock.calls[0][0]
-        .where,
-    ).toEqual({ id: "owner-b", creditsRemaining: { gte: 1 } });
+    expect(keyLookup.mock.calls).toEqual([["owner-b"]]);
   });
 });

@@ -2,14 +2,14 @@
  * SP-A Task 5 — Close-summary AI lifecycle hook.
  *
  * Drafts a short client-facing summary of a closed inspection. Routed
- * through `runLifecycleHook` so the §5.2 invariants (subscription gate,
- * atomic credit deduction, BYOK fallback, AuditLog) are honoured uniformly.
+ * through `runLifecycleHook` so the §5.2 invariants (subscription gate, own AI
+ * key or the template, AuditLog) are honoured uniformly.
  *
  * Plan ref: docs/superpowers/plans/2026-05-14-sp-a-job-close.md Task 5.
  * Spec ref: docs/superpowers/specs/2026-05-14-signin-jobclose-audit-design.md §5.3.
  */
 import { prisma } from "@/lib/prisma";
-import { routeAiRequest } from "@/lib/ai/model-router";
+import { callAIProvider } from "@/lib/ai-provider";
 import { canSeeMoney } from "@/lib/auth/redact-money";
 import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
 import {
@@ -27,7 +27,6 @@ export interface BuildCloseSummaryArgs {
    * job's own invoice, and reads it only when this user may see prices.
    */
   userId: string;
-  orgId: string | null;
 }
 
 export interface CloseSummaryDraft {
@@ -113,28 +112,18 @@ export async function buildCloseSummary(
   const result = await runLifecycleHook<BuildInput, CloseSummaryDraft>({
     feature: "close_summary",
     userId: args.userId,
-    orgId: args.orgId,
     inspectionId: args.inspectionId,
     resource: { creatorId: inspection.userId, createdAt: inspection.createdAt },
     input,
-    build: async ({ input: i }) => {
-      const prompt = buildPrompt(i);
-      const ai = await routeAiRequest(
-        {
-          taskType: "close_summary",
-          systemPrompt: SYSTEM_PROMPT,
-          userPrompt: prompt,
-          maxTokens: 400,
-          temperature: 0.3,
-        },
-        // Minimal RouterConfig — close_summary is "basic" tier so RestoreAssist AI
-        // handles it; BYOK fields are placeholders, never consulted for basic.
-        {
-          byokModel: "claude-sonnet-4-6",
-          byokApiKey: "",
-        },
-      );
-      const text = applyCitationGuard(ai.text, i.inspection.claimType).trim();
+    build: async ({ input: i, ownKey }) => {
+      const written = await callAIProvider(ownKey, {
+        system: SYSTEM_PROMPT,
+        prompt: buildPrompt(i),
+        maxTokens: 400,
+        temperature: 0.3,
+      });
+      if (!written.trim()) throw new Error("Empty close summary");
+      const text = applyCitationGuard(written, i.inspection.claimType).trim();
       return {
         text,
         inspectionNumber: i.inspection.inspectionNumber,
@@ -147,7 +136,11 @@ export async function buildCloseSummary(
   // Drafting can outlive the caller's role: ask the money rule again on the
   // way out, whichever path wrote the draft.
   if (result.ok && invoiceCents && !(await mayPrice())) {
-    return { ...result, draft: template({ inspection, invoiceCents: null }) };
+    return {
+      ...result,
+      draft: template({ inspection, invoiceCents: null }),
+      source: "fallback",
+    };
   }
   return result;
 }
