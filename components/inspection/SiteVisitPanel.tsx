@@ -19,6 +19,7 @@ import {
   type EquipmentOutcome,
   type MetOnSite,
 } from "@/lib/site-visits/visit-gate";
+import { EquipmentUnitsField } from "./EquipmentUnitsField";
 
 /** Photos shown in the front photo picker before "Show all". */
 const PHOTO_PAGE = 24;
@@ -508,6 +509,8 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
               </div>
             )}
           </fieldset>
+
+          <EquipmentUnitsField inspectionId={inspectionId} visitId={open.id} />
 
           <button
             type="button"
