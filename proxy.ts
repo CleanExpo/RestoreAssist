@@ -180,6 +180,8 @@ const SETUP_WIZARD_API_DESTINATIONS: Readonly<Record<string, ReadonlySet<string>
   "/api/workspace/status": new Set(["GET"]),
   "/api/workspace/provider-connections": new Set(["GET", "POST", "DELETE"]),
   "/api/workspace/provider-connections/validate": new Set(["POST"]),
+  // Founder 17/12/2026: "Your business email" is part of onboarding.
+  "/api/settings/business-email": new Set(["GET", "PUT", "DELETE"]),
 };
 
 function isWizardDestination(pathname: string): boolean {
@@ -197,6 +199,13 @@ function isSetupOAuthRoute(pathname: string, method: string): boolean {
       "/api/oauth/microsoft-onedrive/start",
       "/api/oauth/microsoft-onedrive/callback",
     ].includes(pathname)
+  ) {
+    return true;
+  }
+
+  if (
+    method === "GET" &&
+    /^\/api\/oauth\/business-email\/(google|microsoft)\/(start|callback)$/.test(pathname)
   ) {
     return true;
   }

@@ -208,6 +208,9 @@ export const SERVICE_ONLY = new Set<string>([
   "EmailConnection",
   "EmailAudit",
   "OAuthStateNonce",
+  // Founder 17/12/2026: the business's own mailbox OAuth tokens (send-only).
+  // Same boundary as EmailConnection: RLS on, zero client policies.
+  "BusinessEmailSender",
   // Migration-owned physical database identity marker. It must remain
   // server-only/default-deny: deployment verification reads it through the
   // Prisma/direct connection, never through a browser or PostgREST role.
