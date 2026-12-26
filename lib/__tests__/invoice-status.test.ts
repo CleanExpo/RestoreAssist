@@ -25,6 +25,20 @@ describe("invoice overdue rule", () => {
     expect(isOverdueByDate("SENT", due, 100)).toBe(overdue);
   });
 
+  it.each([
+    ["SENT", true],
+    ["VIEWED", true],
+    ["PARTIALLY_PAID", true],
+    ["OVERDUE", true],
+    ["DRAFT", false],
+    ["PAID", false],
+    ["CANCELLED", false],
+    ["WRITTEN_OFF", false],
+    ["REFUNDED", false],
+  ])("a %s invoice past its due date: overdue is %s", (status, overdue) => {
+    expect(isOverdueByDate(status, endOfYesterday, 1)).toBe(overdue);
+  });
+
   it("is not overdue when nothing is owing", () => {
     expect(isOverdueByDate("SENT", endOfYesterday, 0)).toBe(false);
   });

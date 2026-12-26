@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseRetryAfter } from "../fetch-with-retry";
+import { parseApiError } from "../client/parse-api-error";
+import { fetchWithRetry, parseRetryAfter } from "../fetch-with-retry";
 
 describe("parseRetryAfter (RA-9287)", () => {
   afterEach(() => {
@@ -13,7 +14,7 @@ describe("parseRetryAfter (RA-9287)", () => {
     },
   );
 
-  it.each([null, "", "not-a-date"])("ignores the unusable value %s", (header) => {
+  it.each([null, "", " ", "not-a-date"])("ignores the unusable value %j", (header) => {
     expect(parseRetryAfter(header)).toBeNull();
   });
 
@@ -33,5 +34,43 @@ describe("parseRetryAfter (RA-9287)", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00.500Z"));
     expect(parseRetryAfter(header)).toBe(expected);
+  });
+});
+
+describe("callers of parseRetryAfter (RA-9287)", () => {
+  const limited = (retryAfter: string) =>
+    new Response(null, { status: 429, headers: { "retry-after": retryAfter } });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("does not retry when the wait is negative", async () => {
+    const fetchMock = vi.fn(async () => limited("-5"));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await fetchWithRetry("/api/invoices");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ retried: false, retryAfterSeconds: null });
+    expect(result.response.status).toBe(429);
+  });
+
+  it("retries once when the wait is zero", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(limited("0"))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await fetchWithRetry("/api/invoices");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ retried: true, retryAfterSeconds: 0 });
+    expect(result.response.status).toBe(200);
+  });
+
+  it("tells the user to wait a moment, not a second, when the wait is negative", async () => {
+    const parsed = await parseApiError(limited("-5"));
+    expect(parsed.retryAfterSeconds).toBeUndefined();
+    expect(parsed.message).toBe(
+      "You're sending requests too quickly. Please wait a moment and try again.",
+    );
   });
 });
