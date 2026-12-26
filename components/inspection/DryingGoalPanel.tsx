@@ -116,6 +116,7 @@ export default function DryingGoalPanel({
 
         {state === "ready" && !goal && (
           <form
+            method="post"
             className="space-y-3"
             onSubmit={(event) => {
               event.preventDefault();
