@@ -315,16 +315,16 @@ export const STANDARDS_CROSS_REFERENCE: StandardsCrossReference[] = [
     usTerm: "NIOSH (National Institute for Occupational Safety and Health)",
     hasDirectEquivalent: false,
     notes:
-      "No direct AU/NZ equivalent research institute. Closest parallel is Safe Work Australia's guidance-material function (workplace exposure standards, codes of practice), but this is a policy body, not a dedicated OHS research institute like NIOSH. Left unmapped rather than substituting a non-equivalent body.",
+      "No direct AU/NZ equivalent research institute. Closest parallel is Safe Work Australia's guidance-material function (workplace exposure limits, codes of practice), but this is a policy body, not a dedicated OHS research institute like NIOSH. Left unmapped rather than substituting a non-equivalent body.",
   },
   {
     usTerm: "ACGIH TLVs (Threshold Limit Values)",
     auEquivalent:
-      "Safe Work Australia Workplace Exposure Standards (WES) for airborne contaminants",
+      "Safe Work Australia Workplace Exposure Limits for airborne contaminants (WEL list; replaced the Workplace Exposure Standards (WES) on 1 December 2026)",
     nzEquivalent: "WorkSafe New Zealand Workplace Exposure Standards (WES)",
     hasDirectEquivalent: true,
     notes:
-      "AU/NZ WES figures are independently set and do not always numerically match ACGIH TLVs for the same substance — cite the AU/NZ WES value, not a converted ACGIH figure.",
+      "AU WEL and NZ WES figures are independently set and do not always numerically match ACGIH TLVs for the same substance — cite the AU WEL or NZ WES value, not a converted ACGIH figure.",
   },
   {
     usTerm: "ANSI/IICRC mould air sampling guidance",

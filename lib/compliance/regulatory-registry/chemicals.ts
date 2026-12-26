@@ -12,8 +12,9 @@ import type { RegulatoryEntry } from "./types";
  *    with its transition closing 30 April 2025.
  *
  * 2. "VOC levels are within the limit" cannot be true as written, because
- *    THERE IS NO EXPOSURE STANDARD FOR TOTAL VOCs. Standards are
- *    substance-specific. A hand-held TVOC meter reading has no legal threshold
+ *    THERE IS NO EXPOSURE LIMIT FOR TOTAL VOCs. Australia's workplace
+ *    exposure limits (WEL list, in force 1 December 2026, replacing the
+ *    exposure standards) are substance-specific. A hand-held TVOC meter reading has no legal threshold
  *    to be compared against, and presenting one as compliance is inventing a
  *    limit.
  *
@@ -118,13 +119,13 @@ export const CHEMICALS_ENTRIES: RegulatoryEntry[] = [
     domain: "chemicals",
     jurisdiction: "AU",
     instrument:
-      "Workplace Exposure Standards for Airborne Contaminants (Safe Work Australia)",
+      "Workplace exposure limits for airborne contaminants (WEL list, Safe Work Australia), replacing the Workplace Exposure Standards from 1 December 2026",
     effectiveFrom: "2022",
     requirement:
-      "There is NO workplace exposure standard for total volatile organic compounds. Exposure standards are set substance by substance, so a total-VOC or TVOC reading from a hand-held meter has no legal threshold to be compared against. Do not report a TVOC figure as being within or above 'the limit', and do not derive a clearance decision from one: identify the specific compounds of concern and compare each against its own standard. This entry records an absence deliberately, because an invented limit is easier to write than a missing one is to notice.",
+      "There is NO workplace exposure limit for total volatile organic compounds (the WEL list, which replaced the workplace exposure standards on 1 December 2026, has none, and neither did the standards before it). Exposure limits are set substance by substance, so a total-VOC or TVOC reading from a hand-held meter has no legal threshold to be compared against. Do not report a TVOC figure as being within or above 'the limit', and do not derive a clearance decision from one: identify the specific compounds of concern and compare each against its own limit. This entry records an absence deliberately, because an invented limit is easier to write than a missing one is to notice.",
     sourceUrl:
-      "https://www.safeworkaustralia.gov.au/safety-topic/hazards/chemicals/exposure-standards",
-    verifiedAt: "2026-09-01",
+      "https://www.safeworkaustralia.gov.au/doc/workplace-exposure-limits-airborne-contaminants",
+    verifiedAt: "2026-12-17",
     verification: "secondary-quoting-primary",
   },
   {
