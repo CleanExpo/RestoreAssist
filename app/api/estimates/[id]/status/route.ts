@@ -9,9 +9,10 @@
  *   { status: "INTERNAL_REVIEW" | "SENT" | "CLIENT_REVIEW" | "APPROVED" | "LOCKED" | "DRAFT" | "REJECTED" | "EXPIRED" | "WITHDRAWN" }
  *
  * RA-1365 (2026-04-21) — enum expanded. SENT separates "emailed" from
- * "under active client review"; REJECTED/EXPIRED/WITHDRAWN are terminal
- * outcomes for declined / timed-out / retracted quotes (previously
- * stranded in CLIENT_REVIEW or force-LOCKED).
+ * "under active client review"; REJECTED/EXPIRED/WITHDRAWN are the outcomes
+ * for declined / timed-out / retracted quotes (previously stranded in
+ * CLIENT_REVIEW or force-LOCKED). RA-9326: each can go back to DRAFT, to be
+ * priced again.
  *
  * Auth: getServerSession required, and the caller must be able to price the
  * estimate's report (RA-8809).
@@ -29,6 +30,7 @@ import { recordMutationAudit } from "@/lib/audit-log";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   ALLOWED_STATUSES,
+  CLOSED_STATUSES,
   LEGAL_TRANSITIONS,
   isEstimateStatus,
   type EstimateStatus,
@@ -276,6 +278,20 @@ export async function PATCH(
         },
       });
       if (transitioned.count === 0) return { refused: changedMeanwhile };
+
+      // RA-9326: a yes with no figure on it was a yes to the quote that just
+      // closed. Put that total on it, so it cannot approve the next price.
+      if (nextStatus === "DRAFT" && CLOSED_STATUSES.has(currentStatus)) {
+        await tx.reportApproval.updateMany({
+          where: {
+            reportId: estimate.reportId,
+            approvalType: "COST_ESTIMATE",
+            status: "APPROVED",
+            amount: null,
+          },
+          data: { amount: estimate.totalIncGST ?? 0 },
+        });
+      }
 
       if (nextStatus === "APPROVED") {
         await freezeEstimateApprovalSnapshot(tx, {

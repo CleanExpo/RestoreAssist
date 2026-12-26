@@ -32,10 +32,20 @@ export const LEGAL_TRANSITIONS: Record<
   CLIENT_REVIEW: ["APPROVED", "REJECTED", "EXPIRED", "WITHDRAWN"],
   APPROVED: ["LOCKED"],
   LOCKED: [],
-  REJECTED: [],
-  EXPIRED: [],
-  WITHDRAWN: [],
+  // RA-9326: a job keeps one estimate, so a closed quote has to be able to go
+  // back to draft or the job can never be priced again. It goes no further than
+  // draft: the new total still needs its own yes from the client.
+  REJECTED: ["DRAFT"],
+  EXPIRED: ["DRAFT"],
+  WITHDRAWN: ["DRAFT"],
 };
+
+/** The quote came to an end without a yes. */
+export const CLOSED_STATUSES: ReadonlySet<EstimateStatus> = new Set([
+  "REJECTED",
+  "EXPIRED",
+  "WITHDRAWN",
+]);
 
 export function isEstimateStatus(v: unknown): v is EstimateStatus {
   return (
