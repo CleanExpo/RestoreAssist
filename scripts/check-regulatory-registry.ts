@@ -364,7 +364,7 @@ for (const spec of AUTHORITY_TEMPLATES) {
   // A standard's designation or edition year written into template prose. The
   // standards analogue of the year-threshold rule below: which IICRC document
   // governs depends on the country -- AS-IICRC S500:2025 in Australia, the
-  // ANSI/IICRC S500-2021 it adopts in New Zealand -- so a designation typed here
+  // AS-IICRC S500:2025 it adopts in New Zealand -- so a designation typed here
   // is wrong for one of them and goes stale on the next adoption.
   if (STANDARD_DESIGNATION_IN_PROSE.test(prose)) {
     violations.push({

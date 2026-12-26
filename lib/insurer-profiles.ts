@@ -8,7 +8,7 @@
  *   - Preferred evidence classes (what strengthens the claim)
  *   - Report formatting requirements (section order, mandatory sections, branding)
  *   - Claim submission preferences (file formats, naming conventions, portals)
- *   - S500:2021 emphasis areas per insurer
+ *   - S500:2025 emphasis areas per insurer
  *
  * The guided capture workflow (Sprint G) adapts dynamically based on
  * the selected insurer profile — surfacing insurer-specific requirements
@@ -114,7 +114,7 @@ export interface InsurerEvidenceRequirement {
   minimumCount: number;
   /** Insurer-specific instructions for this evidence type */
   instructions: string;
-  /** S500:2021 section reference relevant to this requirement */
+  /** S500:2025 section reference relevant to this requirement */
   s500Reference?: string;
 }
 
@@ -132,7 +132,7 @@ export interface InsurerReportSpec {
   headerText: string;
   /** Maximum report length guidance (pages) — 0 = no limit */
   maxPagesGuidance: number;
-  /** Whether to include the IICRC S500:2021 alignment matrix */
+  /** Whether to include the IICRC S500:2025 alignment matrix */
   includeComplianceMatrix: boolean;
   /** Photo requirements */
   photoRequirements: {
@@ -190,7 +190,7 @@ export interface InsurerProfileTemplate {
   submissionSpec: InsurerSubmissionSpec;
   /** Job-type-specific overrides */
   jobTypeOverrides: InsurerJobTypeOverride[];
-  /** S500:2021 emphasis areas this insurer cares most about */
+  /** S500:2025 emphasis areas this insurer cares most about */
   s500EmphasisAreas: string[];
   /** General notes about working with this insurer */
   notes: string;

@@ -170,16 +170,16 @@ const C_LIGHT = rgb(0.94, 0.96, 0.98);
 const C_WHITE = rgb(1, 1, 1);
 
 const WATER_CATEGORIES: Record<string, string> = {
-  "1": "Category 1 — Clean Water (S500:2021 §10.4.1)",
-  "2": "Category 2 — Significantly Contaminated (S500:2021 §10.4.1)",
-  "3": "Category 3 — Grossly Contaminated (S500:2021 §10.4.1)",
+  "1": "Category 1 — Clean Water (S500:2025 §10.4.1)",
+  "2": "Category 2 — Significantly Contaminated (S500:2025 §10.4.1)",
+  "3": "Category 3 — Grossly Contaminated (S500:2025 §10.4.1)",
 };
 
 const DAMAGE_CLASSES: Record<string, string> = {
-  "1": "Class 1 — Least Amount of Water Absorption (S500:2021 §10.4.3)",
-  "2": "Class 2 — Significant Amount of Absorption (S500:2021 §10.4.3)",
-  "3": "Class 3 — Greatest Amount of Absorption (S500:2021 §10.4.3)",
-  "4": "Class 4 — Specialty Drying Situations (S500:2021 §10.4.3)",
+  "1": "Class 1 — Least Amount of Water Absorption (S500:2025 §10.4.3)",
+  "2": "Class 2 — Significant Amount of Absorption (S500:2025 §10.4.3)",
+  "3": "Class 3 — Greatest Amount of Absorption (S500:2025 §10.4.3)",
+  "4": "Class 4 — Specialty Drying Situations (S500:2025 §10.4.3)",
 };
 
 // ─── Table cells ──────────────────────────────────────────────────────────────
@@ -426,14 +426,14 @@ export function fmtCurrency(n: number | null | undefined): string {
 
 // ─── Header + Footer ──────────────────────────────────────────────────────────
 
-/** Page header strap, e.g. "Inspection Report | Aligned to IICRC S500:2021". */
+/** Page header strap, e.g. "Inspection Report | Aligned to IICRC S500:2025". */
 export function reportPdfHeaderStrap(std: StandardKey | null): string {
   return std
     ? `Inspection Report | Aligned to IICRC ${standardCite(std)}`
     : "Inspection Report";
 }
 
-/** Page footer line, e.g. "References ANSI/IICRC S500-2021 | Alignment, not certification". */
+/** Page footer line, e.g. "References AS-IICRC S500:2025 | Alignment, not certification". */
 export function reportPdfFooterLine(std: StandardKey | null): string {
   return std
     ? `References ${standardDesignation(std)} | Alignment, not certification`
@@ -640,7 +640,7 @@ export async function generateIICRCReportPDF(
   // ── SECTION 2: Water Damage Classification ───────────────────────────────────
   if (waterClassification) {
     w.sectionHeader(
-      "SECTION 2 — WATER DAMAGE CLASSIFICATION (S500:2021 §10.4)",
+      "SECTION 2 — WATER DAMAGE CLASSIFICATION (S500:2025 §10.4)",
     );
     w.gap(4);
 
@@ -751,7 +751,7 @@ export async function generateIICRCReportPDF(
     w.gap(8);
   }
 
-  // ── SECTION 4: Moisture Readings (S500:2021 §10) ──────────────────────────────
+  // ── SECTION 4: Moisture Readings (S500:2025 §10) ──────────────────────────────
   const moistureArr = Array.isArray(data.moistureReadings)
     ? data.moistureReadings
     : data.moistureReadings && typeof data.moistureReadings === "object"
@@ -761,10 +761,10 @@ export async function generateIICRCReportPDF(
   // RA-8899: Sections 4 to 6 are S500 water sections; a non-water claim
   // profile does not print them, whatever is stored.
   if (waterClassification && moistureArr.length > 0) {
-    w.sectionHeader("SECTION 4 — MOISTURE READINGS (S500:2021 §10)");
+    w.sectionHeader("SECTION 4 — MOISTURE READINGS (S500:2025 §10)");
     w.gap(2);
     w.text(
-      "Moisture content measured per IICRC S500:2021 §10 using calibrated moisture meter equipment.",
+      "Moisture content measured using calibrated moisture meter equipment. Reference standard: AS-IICRC S500:2025 §10.",
       {
         size: 8,
         color: C_MUTED,
@@ -831,12 +831,12 @@ export async function generateIICRCReportPDF(
     w.gap(8);
   }
 
-  // ── SECTION 5: Equipment Deployment Log (S500:2021 §6) ─────────────────────
+  // ── SECTION 5: Equipment Deployment Log (S500:2025 §6) ─────────────────────
   // RA-8281 B1 round 13: read by the one reader of the stored value.
   const eqArr = readEquipmentDeploymentLog(data.equipmentSelection);
 
   if (waterClassification && eqArr.length > 0) {
-    w.sectionHeader("SECTION 5 — EQUIPMENT DEPLOYMENT LOG (S500:2021 §6)");
+    w.sectionHeader("SECTION 5 — EQUIPMENT DEPLOYMENT LOG (S500:2025 §6)");
     w.gap(4);
     const eCols = [
       "Equipment Type",
@@ -864,13 +864,13 @@ export async function generateIICRCReportPDF(
     w.gap(8);
   }
 
-  // ── SECTION 6: Psychrometric Data (S500:2021 §5) ────────────────────────────
+  // ── SECTION 6: Psychrometric Data (S500:2025 §5) ────────────────────────────
   const psychArr = Array.isArray(data.psychrometricReadings)
     ? data.psychrometricReadings
     : (data.psychrometricAssessment?.readings ?? []);
 
   if (waterClassification && psychArr.length > 0) {
-    w.sectionHeader("SECTION 6 — PSYCHROMETRIC CONDITIONS (S500:2021 §5)");
+    w.sectionHeader("SECTION 6 — PSYCHROMETRIC CONDITIONS (S500:2025 §5)");
     w.gap(4);
     const pCols = [
       "Location",
@@ -1151,9 +1151,8 @@ export async function generateIICRCReportPDF(
   w.text(
     waterClassification
       ? "I declare that the information contained in this report is accurate and complete to the best of my " +
-          "knowledge, and that all restoration work has been, or will be, carried out in accordance with the " +
-          "IICRC S500:2021 Standard and Reference Guide for Professional Water Damage Restoration and applicable " +
-          "Australian standards. This report has been prepared for insurance claims purposes."
+          "knowledge, and that all restoration work has been, or will be, carried out with reference to " +
+          "AS-IICRC S500:2025 and applicable Australian standards. This report has been prepared for insurance claims purposes."
       : "I declare that the information contained in this report is accurate and complete to the best of my " +
           "knowledge, and that all restoration work has been, or will be, carried out with reference to " +
           `${pdfStandard ? standardDesignation(pdfStandard) : "the applicable IICRC standard"} and applicable ` +
