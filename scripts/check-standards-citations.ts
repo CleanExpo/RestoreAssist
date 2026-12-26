@@ -7,18 +7,18 @@
  *   1. STALE EDITION (source + content literals) — fails if any scanned file
  *      hard-codes an IICRC `S###:YYYY` OR `S###-YYYY` citation whose year
  *      disagrees with STANDARDS_VERSIONS in lib/nir-standards-mapping.ts. Stops
- *      fabricated/stale editions (e.g. the old "S500:2025" / "S520:2023" — standards-cite-ignore)
+ *      fabricated/stale editions (e.g. the old "S520:2023" — standards-cite-ignore)
  *      from creeping back into code OR the JSON content corpus.
  *
  *   1a. AUSTRALIAN ADOPTION — `AS-IICRC S###:YYYY` is a Standards Australia
  *      publication, a DIFFERENT document from the ANSI original it adopts and with
- *      a different year (AS-IICRC S500:2025 adopts ANSI/IICRC S500:2021). Validated
+ *      a different year (AS-IICRC S520:2025 adopts ANSI/IICRC S520:2024). Validated
  *      against AS_IICRC_ADOPTIONS, and matched BEFORE check 1 so the nested ANSI
  *      form inside it is not read as a stale year. Two ways to fail: a wrong
  *      adoption year, and an `AS-IICRC` designation for a standard Standards
  *      Australia has not adopted — the second caught 29 live instances of a
- *      fabricated "AS-IICRC S500:2021" on its first run (standards-cite-ignore:
- *      naming the defect, not committing it), including a published video title.
+ *      fabricated Australian S500 designation with the wrong year on its first run,
+ *      including a published video title.
  *      Australia only; NZ cites the ANSI publication.
  *
  *   2. STALE EDITION (structured JSON corpus) — fails if any object in
@@ -80,12 +80,12 @@ const EXT = /\.(ts|tsx|md|mdx|json|jsonl|txt|toml|prisma)$/;
 // Accept both `S###:YYYY` and the formal `S###-YYYY` designation form.
 const CITE = /\bS(100|500|520|540|700)[-:](\d{4})\b/gi;
 // The Standards Australia adoption is a DIFFERENT document with a different year
-// (e.g. AS-IICRC S500:2025 adopts ANSI/IICRC S500:2021). It must be matched first
+// (e.g. AS-IICRC S520:2025 adopts ANSI/IICRC S520:2024). It must be matched first
 // and validated against its own registry, or check 1 reads the AS year as a stale
 // ANSI year — which is what used to force `standards-cite-ignore` onto correct
 // Australian citations.
 // Case-SENSITIVE on purpose, and the one flag on this line that matters: with
-// /i the English "…structured as IICRC S500:2021-compliant…"
+// /i the English "…structured as IICRC S500:2025-compliant…"
 // (lib/ai/byok-vision-client.ts:9) matches as though "as IICRC" were the
 // designation, and the gate demands 2025 for a correct ANSI citation. A real
 // designation is always uppercase "AS-IICRC" / "AS IICRC".
@@ -160,7 +160,7 @@ function scanText(file: string, text: string): void {
 
     // Check 1a — Standards Australia adoptions. Matched BEFORE check 1 so the
     // spans can be excluded from it; `AS-IICRC S500:2025` is correct and must not
-    // be read as a stale `S500:2021`.
+    // be read as a stale ANSI year.
     const asSpans: Array<[number, number]> = [];
     for (const m of line.matchAll(AS_CITE)) {
       const [literal, std, year] = m;
@@ -238,7 +238,11 @@ function walk(dir: string, ext: RegExp, onFile: (f: string) => void): void {
       entry === "node_modules" ||
       entry === ".next" ||
       entry === "dist" ||
-      entry === "migrations"
+      entry === "migrations" ||
+      // Archived docs are historical records, not live citations. They keep the
+      // wording they were written with; only live files must match the registry.
+      entry === "archive" ||
+      entry === "root-archive"
     )
       continue;
     const full = join(dir, entry);
