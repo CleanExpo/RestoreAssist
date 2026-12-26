@@ -50,7 +50,9 @@ function write(doc: CookieJar, page: Page, name: string, value: string) {
 }
 
 function clearTouch(doc: CookieJar, page: Page) {
-  if (cookieValue(doc, FIRST_TOUCH_COOKIE) !== undefined) {
+  // Expire our root cookie even if another path also has one. The caller
+  // checks for leftovers and warns if we cannot confirm removal.
+  if (doc.cookie.split(/;\s*/).some((pair) => pair.startsWith(FIRST_TOUCH_COOKIE + "="))) {
     write(doc, page, FIRST_TOUCH_COOKIE, "");
   }
 }

@@ -61,6 +61,7 @@ describe("RestoreAssist marketing choice on public routes", () => {
       expect(document.cookie).not.toContain("ra_ft=");
       expect(document.cookie).not.toContain("ra_marketing=");
       fireEvent.click(panel.getByRole("button", { name: "Decline" }));
+      expect(panel.getByRole("status").textContent).toContain("declined");
       await visit("/signup", "later");
       expect(document.cookie).not.toContain("ra_ft=");
       expect(readAtSignup()).toBeNull();

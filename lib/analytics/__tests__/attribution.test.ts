@@ -54,6 +54,30 @@ function browser(initial: Record<string, string> = {}) {
 
 describe("marketing consent", () => {
   const origin = "https://restoreassist.app";
+  it.each(["", "decline-v1", "invalid"])("ignores a valid touch without permission %s", (pref) => {
+    const { signup } = browser({
+      ra_marketing: pref,
+      ra_ft: "v1." + encodeURIComponent(JSON.stringify({ source: "stale" })),
+    });
+    expect(signup()).toBeNull();
+  });
+
+  it("attempts root expiry even if a second touch is visible", () => {
+    const writes: string[] = [];
+    let pref = "allow-v1";
+    const doc = {
+      referrer: "",
+      get cookie() { return "ra_marketing=" + pref + "; ra_ft=v1.one; ra_ft=v1.two"; },
+      set cookie(value: string) {
+        writes.push(value);
+        if (value.startsWith("ra_marketing=decline-v1")) pref = "decline-v1";
+      },
+    };
+    expect(setMarketing(doc, new URL("/signup", origin), "decline")).toBe("unset");
+    expect(pref).toBe("decline-v1");
+    expect(writes).toContain("ra_ft=; Max-Age=0; Path=/; SameSite=Lax; Secure");
+  });
+
   for (const path of ["/report-check", "/signup", "/pricing"]) {
     const page = new URL(path + "?utm_source=synthex&gclid=discard-me", origin);
     it("leaves " + path + " untracked until a choice", () => {

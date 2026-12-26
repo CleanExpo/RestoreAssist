@@ -34,7 +34,32 @@ vi.mock("@/lib/security-audit", () => ({
 }));
 vi.mock("@/lib/billing/constants", () => ({ TRIAL_DAYS: 15 }));
 
+const signup = vi.hoisted(() => ({ cookies: vi.fn(), track: vi.fn() }));
+vi.mock("next/headers", () => ({ cookies: signup.cookies }));
+vi.mock("@/lib/analytics/track", () => ({ track: signup.track }));
+
 import { authOptions } from "@/lib/auth";
+
+describe("OAuth signup marketing permission", () => {
+  it.each(["allow-v1", "decline-v1", "invalid", "", "unavailable"])(
+    "tracks only the permitted campaign for %s",
+    async (pref) => {
+      vi.clearAllMocks();
+      const touch = { source: "test", campaign: "10%25", landing: "/report-check" };
+      const jar = new Map([["ra_ft", { value: "v1." + JSON.stringify(touch) }]]);
+      if (pref) jar.set("ra_marketing", { value: pref });
+      if (pref === "unavailable") signup.cookies.mockRejectedValueOnce(new Error("no request"));
+      else signup.cookies.mockResolvedValueOnce(jar);
+
+      await authOptions.events!.createUser!({ user: { id: "oauth-1", email: "test@example.com" } });
+      expect(signup.track).toHaveBeenCalledTimes(1);
+      expect(signup.track).toHaveBeenCalledWith("oauth-1", "signup_completed", {
+        method: "oauth", hasOrganization: false,
+        attribution: pref === "allow-v1" ? touch : null,
+      });
+    },
+  );
+});
 
 describe("NextAuth OAuth account identity boundary", () => {
   beforeEach(() => {

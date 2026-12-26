@@ -55,7 +55,9 @@ export function MarketingChoicePanel() {
           ? "We couldn’t confirm the change. Clear site cookies in your browser to turn off marketing."
           : choice === "allow"
             ? "Marketing cookies are on."
-            : "Marketing cookies are off."}
+            : choice === "decline"
+              ? "You declined marketing cookies. They are off."
+              : "Marketing cookies are off."}
       </p>
     </section>
   );

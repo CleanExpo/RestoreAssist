@@ -252,6 +252,27 @@ describe("POST /api/auth/register — active invitation identity", () => {
   });
 });
 
+describe("POST /api/auth/register — marketing permission", () => {
+  it.each(["allow-v1", "decline-v1", "invalid", ""])("tracks only the permitted campaign for %s", async (pref) => {
+    userFindUnique.mockResolvedValue(null);
+    txUserCreate.mockResolvedValue({ id: "user-1" });
+    txOrgCreate.mockResolvedValue({ id: "org-1" });
+    txUserUpdate.mockResolvedValue({
+      id: "user-1", email: VALID_BODY.email, name: VALID_BODY.name, organizationId: "org-1",
+    });
+    const request = makeRequest(VALID_BODY);
+    const touch = { source: "test", campaign: "10%25", landing: "/report-check" };
+    request.cookies.set("ra_ft", "v1." + JSON.stringify(touch));
+    if (pref) request.cookies.set("ra_marketing", pref);
+    expect((await POST(request)).status).toBe(201);
+    expect(track).toHaveBeenCalledTimes(1);
+    expect(track).toHaveBeenCalledWith("user-1", "signup_completed", {
+      method: "credentials", hasOrganization: true,
+      attribution: pref === "allow-v1" ? touch : null,
+    });
+  });
+});
+
 describe("POST /api/auth/register — trial credit grant", () => {
   it("creates the user with TRIAL subscription state sourced from PRICING_CONFIG.free", async () => {
     userFindUnique.mockResolvedValue(null); // no existing account
