@@ -225,9 +225,11 @@ export default function InspectionsPage() {
   // The data on screen when the URL last changed. Until useFetch replaces it,
   // its cursor belongs to the previous query and must not be followed.
   const staleData = useRef<JobsPage | null>(null);
+  const latestData = useRef(inspectionsData);
+  latestData.current = inspectionsData;
   useEffect(() => {
     setRequestedUrl(inspectionsUrl);
-    staleData.current = inspectionsData;
+    staleData.current = latestData.current;
     setExtraInspections([]);
     setMoreCursor(undefined);
     setLoadingMore(false);
