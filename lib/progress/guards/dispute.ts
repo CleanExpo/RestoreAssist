@@ -18,7 +18,7 @@
  *    - Every invoice of the Report that is not cancelled must be PAID
  *      (belt-and-braces check over invoice guard; RA-8806: which invoices
  *      belong to the claim is owned by ./claim-invoices)
- *    - No open WHSIncident HIGH/CRITICAL
+ *    - No unresolved WHSIncident HIGH/CRITICAL
  *    - No PENDING ScopeVariation
  *
  *  any non-terminal → WITHDRAWN (withdraw)
@@ -26,6 +26,7 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
+import { unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
 import type { GuardFn } from "./types";
 import { loadClaimInvoices, settlementOf } from "./claim-invoices";
 
@@ -82,11 +83,7 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
       where: { inspectionId: ctx.inspectionId, status: "PENDING" },
     }),
     prisma.wHSIncident.count({
-      where: {
-        inspectionId: ctx.inspectionId,
-        severity: { in: ["HIGH", "CRITICAL"] },
-        status: "OPEN",
-      },
+      where: unresolvedBlockingIncidents(ctx.inspectionId),
     }),
   ]);
 
@@ -100,7 +97,7 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
   if (openWhs > 0) {
     return {
       passed: false,
-      reason: `${openWhs} open HIGH/CRITICAL WHSIncident(s) must be resolved before claim close`,
+      reason: `${openWhs} unresolved HIGH/CRITICAL WHSIncident(s) must be resolved before claim close`,
       snapshot: { invoiceId: invoice.id, openWhs },
     };
   }
