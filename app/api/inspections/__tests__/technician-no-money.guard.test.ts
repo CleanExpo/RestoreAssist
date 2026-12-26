@@ -105,6 +105,8 @@ const MONEY_MODELS = [
   // owner call passed this guard.
   "costLibrary",
   "costItem",
+  // RA-9215: an insurer's invoice holds what the business was paid.
+  "insurerIssuedInvoice",
 ];
 
 /**
@@ -177,6 +179,7 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/billing/connect/return/route.ts#GET": "refuseNonOwner: business owner only; redirects, no body",
   "api/chatbot/route.ts#POST": "static system prompt and the user's message; no job data reaches the model",
   "api/clients/[id]/route.ts#DELETE": "answers { success } or an error",
+  "api/clients/bulk-delete/route.ts#DELETE": "reads only whether an insurer invoice exists (its id); answers a count or an error",
   "api/clients/route.ts#POST": "a new client has no revenue yet (literal 0); answers the client row",
   "api/contractors/reviews/route.ts#POST": "always 503 FEATURE_UNAVAILABLE",
   "api/cron/backfill-progress/route.ts": "CRON_SECRET only",
@@ -618,7 +621,7 @@ describe("RA-8494 static guard: every money handler is classified", () => {
 
   // RA-8602: pins the two price-list models, so dropping either from
   // MONEY_MODELS fails here instead of passing silently.
-  it.each(["costLibrary", "costItem"])(
+  it.each(["costLibrary", "costItem", "insurerIssuedInvoice"])(
     "planted: a route changing a price list (%s) with no owner call is caught",
     (model) => {
       const planted = {

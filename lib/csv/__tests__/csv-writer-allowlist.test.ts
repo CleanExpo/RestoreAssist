@@ -19,6 +19,8 @@ const EXCEPTIONS: Record<string, string> = {
   "lib/google-drive.ts": "names the type for a Drive download; writes no cells",
   "app/api/admin/restoration-insights/annual-report/route.ts":
     "serves toAnnualReportCsv from lib/analytics/annualReport.ts, which uses csvField",
+  "lib/onboarding-import/read-file.ts":
+    "recognises an uploaded CSV by its type to read it; writes no cells",
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
