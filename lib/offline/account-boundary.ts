@@ -120,6 +120,9 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
     try {
       const response = await fetch("/api/auth/offline-context", { credentials: "same-origin", cache: "no-store", signal: controller.signal });
       if (generation !== started) return null;
+      // No signal, answered by our own service worker (public/sw.js): the same as
+      // a failed request, so the verified account may go on saving here (RA-9325).
+      if (response.headers?.get("x-nir-offline") === "true") return null;
       const owner = response.ok ? parseOfflineOwner((await response.json()).owner) : null;
       if (generation !== started) return null;
       if (!owner || owner.userId !== userId) {
