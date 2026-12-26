@@ -9,7 +9,12 @@ import {
   invokeClaudeCloud,
   type TeacherTurn,
 } from "@/lib/live-teacher/claude-cloud";
+import {
+  invokeGeminiCloud,
+  invokeOpenRouterCloud,
+} from "@/lib/live-teacher/openrouter-cloud";
 import { buildTeacherContext } from "@/lib/live-teacher/build-teacher-context";
+import { getProviderCredentials } from "@/lib/workspace/provider-connections";
 import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
@@ -149,19 +154,48 @@ export async function POST(request: NextRequest) {
   // workspace's own Anthropic key after the subscription gate and pass it into
   // invokeClaudeCloud. Never spend the platform ANTHROPIC_API_KEY. On no key,
   // return the 402 NoWorkspaceKeyError shape (chatbot sibling pattern).
-  let workspaceKey: { workspaceId: string; apiKey: string };
-  try {
-    workspaceKey = await resolveWorkspaceAiKey(session.user.id, "ANTHROPIC");
-  } catch (err) {
-    if (err instanceof NoWorkspaceKeyError) {
-      return apiError(request, {
-        code: "PAYMENT_REQUIRED",
-        message: err.message,
-        status: 402,
-      });
+  //
+  // Founder ruling 17/12/2026 (BYOK): Live Teacher runs on whichever key the
+  // workspace brought, in this order: Anthropic, then the workspace's own
+  // Gemini API key direct to Google, then OpenRouter with the model chosen in
+  // AI key settings. Anthropic first keeps existing workspaces unchanged. No
+  // key at all -> 402, naming every option.
+  const FALLBACK_PROVIDERS = ["ANTHROPIC", "GOOGLE", "OPENROUTER"] as const;
+  type TurnProvider = (typeof FALLBACK_PROVIDERS)[number];
+  let workspaceKey:
+    | {
+        workspaceId: string;
+        apiKey: string;
+        provider: TurnProvider;
+        model?: string;
+      }
+    | undefined;
+  for (const provider of FALLBACK_PROVIDERS) {
+    try {
+      const resolved = await resolveWorkspaceAiKey(session.user.id, provider);
+      const model =
+        provider === "ANTHROPIC"
+          ? undefined
+          : (await getProviderCredentials(resolved.workspaceId, provider))
+              ?.model;
+      workspaceKey = { ...resolved, provider, model };
+      break;
+    } catch (err) {
+      if (!(err instanceof NoWorkspaceKeyError)) {
+        return fromException(request, err, { stage: "turn-key" });
+      }
     }
-    return fromException(request, err, { stage: "turn-key" });
   }
+  if (!workspaceKey) {
+    return apiError(request, {
+      code: "PAYMENT_REQUIRED",
+      message:
+        "No active Anthropic, Gemini or OpenRouter API key configured for this workspace. Add your own key in Workspace Settings -> AI Providers.",
+      status: 402,
+    });
+  }
+  // const binding so the narrowing survives into the stream callback below.
+  const resolvedKey = workspaceKey;
 
   let body: TurnBody;
   try {
@@ -254,14 +288,26 @@ export async function POST(request: NextRequest) {
         // Get assistant response from the real cloud client (RA-6731).
         // invokeClaudeCloud handles its own API errors (Rule 7) and returns a
         // safe fallback rather than throwing.
-        const result = await invokeClaudeCloud({
+        const cloudInput = {
           sessionId: body.sessionId,
           context,
           history,
           userUtterance: body.utterance.trim(),
-          apiKey: workspaceKey.apiKey,
+          apiKey: resolvedKey.apiKey,
           readOnlyTools: body.readOnlyTools === true,
-        });
+        };
+        const result =
+          resolvedKey.provider === "OPENROUTER"
+            ? await invokeOpenRouterCloud({
+                ...cloudInput,
+                model: resolvedKey.model,
+              })
+            : resolvedKey.provider === "GOOGLE"
+              ? await invokeGeminiCloud({
+                  ...cloudInput,
+                  model: resolvedKey.model,
+                })
+              : await invokeClaudeCloud(cloudInput);
 
         // invokeClaudeCloud grades confidence 0–100; TeacherUtterance.confidence
         // is a 0..1 Float, so normalise before persisting/streaming.
