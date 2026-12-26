@@ -66,6 +66,27 @@ export default function ReportCheckPage() {
               </article>
             </div>
           </section>
+          <section aria-labelledby="equipment-check" className="border-t border-slate-300 py-10">
+            <p className={SECTION_EYEBROW}>Same fictional job · Equipment log</p>
+            <h2 id="equipment-check" className={SECTION_TITLE}>Can you account for every equipment day?</h2>
+            <p className="mt-4 max-w-2xl text-slate-700">
+              The draft lists three days for one air mover in the kitchen. What does the job log show?
+            </p>
+            <dl className="mt-5 grid gap-4 rounded-2xl border border-slate-300 bg-white p-6 sm:grid-cols-2">
+              <div>
+                <dt className="font-bold">10 May, 10 am</dt>
+                <dd>Jo placed air mover A1 beside the sink.</dd>
+              </div>
+              <div>
+                <dt className="font-bold">12 May, 10 am</dt>
+                <dd>Jo collected A1 from the kitchen.</dd>
+              </div>
+            </dl>
+            <p className="mt-4 max-w-2xl text-slate-700">
+              That’s 48 hours on site. Leave the third day out of the report unless you can verify it.
+              The log alone can’t tell you how long the machine ran or what to charge.
+            </p>
+          </section>
           <section id="check" data-pv-motion aria-labelledby="check-heading" className="scroll-mt-24 border-t border-slate-300 pt-10">
             <p className={SECTION_EYEBROW}>Your turn</p>
             <h2 id="check-heading" className={SECTION_TITLE}>Check your last handover</h2>

@@ -58,6 +58,17 @@ describe("Report check entry", () => {
     }
   });
 
+  it("compares the manager’s equipment total with the dated log without assuming a charge", () => {
+    render(<ReportCheckPage />);
+    const log = screen.getByRole("region", { name: "Can you account for every equipment day?" });
+    expect(log.textContent).toContain("three days");
+    expect(log.textContent).toContain("10 May, 10 am");
+    expect(log.textContent).toContain("12 May, 10 am");
+    expect(log.textContent).toContain("48 hours on site");
+    expect(log.textContent).toContain("Leave the third day out");
+    expect(log.textContent).not.toMatch(/[$£€]/);
+  });
+
   it("keeps the check available in a browser and uses the approved CARSI release destination", () => {
     render(<ReportCheckPage />);
     expect(replace).not.toHaveBeenCalled();
