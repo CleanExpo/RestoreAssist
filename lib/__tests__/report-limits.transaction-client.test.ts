@@ -4,8 +4,9 @@ const globalDb = vi.hoisted(() => ({ find: vi.fn(), updateMany: vi.fn(), update:
 vi.mock("@/lib/prisma", () => ({ prisma: {
   user: { findUnique: globalDb.find, updateMany: globalDb.updateMany, update: globalDb.update },
 } }));
-vi.mock("@/lib/organization-credits", () => ({
-  getOrganizationOwner: async () => null,
+vi.mock("@/lib/organization-credits", async (actual) => ({
+  // The real lookup, so that one made on the shared connection shows up below.
+  getOrganizationOwner: (await actual<typeof import("@/lib/organization-credits")>()).getOrganizationOwner,
   getEffectiveSubscription: vi.fn(),
 }));
 vi.mock("@/lib/trial-handling", () => ({ checkAndUpdateTrialStatus: vi.fn() }));

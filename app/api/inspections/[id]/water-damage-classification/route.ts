@@ -337,11 +337,12 @@ export async function DELETE(
     }
 
     await prisma.$transaction(async (tx) => {
+      const own = await ownRecords(session.user.id, tx);
       await tx.waterDamageClassification.deleteMany({
-        where: { inspectionId: id, inspection: { ...(await ownRecords(session.user.id)) } },
+        where: { inspectionId: id, inspection: own },
       });
       await tx.inspection.update({
-        where: { id, ...(await ownRecords(session.user.id)) },
+        where: { id, ...own },
         data: { claimType: null },
       });
       // RA-7709: removing the panel record removes the pick it carried.

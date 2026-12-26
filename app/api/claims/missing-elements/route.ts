@@ -4,6 +4,7 @@
  * Aggregates missing elements across all analyses
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -29,20 +30,15 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const batchId = searchParams.get("batchId");
 
+    const own = await ownRecords(userId);
     const where: any = {
-      analysis: {
-        batch: {
-          userId,
-        },
-      },
+      analysis: { batch: own },
     };
 
     if (batchId) {
       where.analysis = {
         batchId,
-        batch: {
-          userId,
-        },
+        batch: own,
       };
     }
 

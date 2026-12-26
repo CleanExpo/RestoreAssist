@@ -59,6 +59,9 @@ const invoiceFindFirst = vi.hoisted(() =>
   }),
 );
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     invoiceSyncJob: { findUnique, updateMany },

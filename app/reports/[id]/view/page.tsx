@@ -11,6 +11,7 @@
  * Secondary: PDF export via /api/reports/[id]/pdf (existing IICRC PDF route).
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import { notFound } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -56,7 +57,7 @@ export default async function ReportViewPage({
 
   if (!authorised && session?.user?.id) {
     const owns = await prisma.report.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       select: { id: true },
     });
     if (owns) authorised = true;

@@ -20,6 +20,7 @@
  *   - GET: ADMIN role only
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -98,7 +99,7 @@ export async function POST(request: NextRequest) {
       const inspection = await prisma.inspection.findFirst({
         where: {
           id: obs.inspectionId,
-          userId: session.user.id,
+          ...(await ownRecords(session.user.id)),
         },
         select: { id: true },
       });

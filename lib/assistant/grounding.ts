@@ -9,6 +9,7 @@
  * live admin path, so it is not refactored here.)
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import type { PrismaClient } from "@prisma/client";
 import type { UIMessage } from "ai";
 
@@ -78,8 +79,8 @@ export type WorkContextClient = Pick<PrismaClient, "inspection" | "report">;
 
 /**
  * RA-7026 Phase 2 inc 2 — ground the assistant on the CALLER'S OWN recent work.
- * Strictly `where: { userId }` (the signed-in user's own records only — the
- * tenant boundary), bounded reads, minimal fields. Best-effort: returns "" on
+ * Strictly the signed-in user's own records (`ownRecords`, the tenant
+ * boundary), bounded reads, minimal fields. Best-effort: returns "" on
  * no records or any error, so it can never break the chat.
  */
 export async function buildWorkContext(
@@ -88,9 +89,10 @@ export async function buildWorkContext(
 ): Promise<string> {
   if (!userId) return "";
   try {
+    const own = await ownRecords(userId);
     const [inspections, reports] = await Promise.all([
       prisma.inspection.findMany({
-        where: { userId },
+        where: own,
         orderBy: { createdAt: "desc" },
         take: 5,
         select: {
@@ -101,7 +103,7 @@ export async function buildWorkContext(
         },
       }),
       prisma.report.findMany({
-        where: { userId },
+        where: own,
         orderBy: { createdAt: "desc" },
         take: 5,
         select: { title: true, status: true, createdAt: true },

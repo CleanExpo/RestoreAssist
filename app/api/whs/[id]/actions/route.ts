@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { z } from "zod";
@@ -37,7 +38,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     const incident = await prisma.wHSIncident.findFirst({
-      where: { id: incidentId, userId: session.user.id },
+      where: { id: incidentId, ...(await ownRecords(session.user.id)) },
       select: { id: true },
     });
     if (!incident) {

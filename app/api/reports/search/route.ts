@@ -1,3 +1,4 @@
+import { ownRecordsSql } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -53,7 +54,7 @@ export async function GET(request: NextRequest) {
     // RA-892 / RA-1167: Build WHERE via Prisma.sql fragments so all values are
     // parameterized. Previous string-interpolated whereClause was SQL-injectable
     // via ?status=' OR 1=1-- and similar payloads (CLAUDE.md rule 6).
-    let whereFragment = Prisma.sql`"userId" = ${userId}
+    let whereFragment = Prisma.sql`${await ownRecordsSql(userId)}
       AND search_vector @@ to_tsquery('english', ${tsquery})`;
 
     if (status && status !== "all") {
