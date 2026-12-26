@@ -1,6 +1,7 @@
 {
   "_about": "Every body.<x>Id read in app/api/**/route.ts, with why it is safe. Read by body-foreign-ids.guard.test.ts. covered = the named token must appear in the named file; exempt = not a tenant-owned record, with the reason; open = a known gap tracked by the ticket. Audited 04/12/2026 (RA-8886, RA-8887). Named limits are in the guard test header: destructured and schema-parsed ids are not scanned.",
   "entries": [
+    { "file": "app/api/inspections/[id]/client-plans/route.ts", "field": "submissionId", "status": "covered", "check": "inspectionId: id, inspection: tenancy.data.inspectionManyWhere" },
     { "file": "app/api/admin/founding-trial/route.ts", "field": "organizationId", "status": "covered", "check": "verifyPlatformSupportOperator" },
     { "file": "app/api/admin/founding-trial/cohort/route.ts", "field": "organizationId", "status": "covered", "check": "verifyPlatformSupportOperator" },
     { "file": "app/api/admin/impersonate/route.ts", "field": "targetUserId", "status": "covered", "check": "verifyPlatformSupportOperator" },

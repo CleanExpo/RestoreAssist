@@ -26,13 +26,18 @@ function redirectResponse(status: number, location?: string): Response {
 }
 
 describe("isAllowedScrapeUrl", () => {
-  it("allows https onthehouse, domain, and realestate hosts", () => {
+  it("allows https onthehouse and domain hosts", () => {
     expect(isAllowedScrapeUrl("https://www.onthehouse.com.au/x")).toBe(true);
     expect(isAllowedScrapeUrl("https://onthehouse.com.au/x")).toBe(true);
     expect(isAllowedScrapeUrl("https://www.domain.com.au/x")).toBe(true);
     expect(isAllowedScrapeUrl("https://domain.com.au/x")).toBe(true);
-    expect(isAllowedScrapeUrl("https://www.realestate.com.au/x")).toBe(true);
-    expect(isAllowedScrapeUrl("https://realestate.com.au/x")).toBe(true);
+  });
+
+  // 17/12/2026: realestate.com.au publishes no API and its terms forbid
+  // scraping, so it is off the allowlist for good.
+  it("refuses realestate.com.au", () => {
+    expect(isAllowedScrapeUrl("https://www.realestate.com.au/x")).toBe(false);
+    expect(isAllowedScrapeUrl("https://realestate.com.au/x")).toBe(false);
   });
 
   it("rejects other hosts, http, lookalikes, credentials and garbage", () => {
