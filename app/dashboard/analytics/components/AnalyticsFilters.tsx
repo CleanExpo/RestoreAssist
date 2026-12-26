@@ -99,30 +99,35 @@ export default function AnalyticsFilters({
     }
   }, [canFilterByTeamMember, isAdmin, isManager, session?.user?.id]);
 
-  const handleDateRangeChange = (newRange: string) => {
-    setDateRange(newRange);
+  const applyFilters = (changed: Partial<AnalyticsFiltersValue>) => {
+    const next = {
+      dateRange,
+      customFrom,
+      customTo,
+      hazardType,
+      status,
+      userId: selectedUserId,
+      ...changed,
+    };
+    const custom = next.dateRange === "custom";
+    // A custom range counts once it has both dates, in order.
+    if (custom && !(next.customFrom && next.customTo && next.customFrom <= next.customTo)) return;
     onFiltersChange({
-      dateRange: newRange,
-      customFrom: newRange === "custom" ? customFrom : undefined,
-      customTo: newRange === "custom" ? customTo : undefined,
-      hazardType: hazardType || undefined,
-      status: status || undefined,
-      userId: selectedUserId || undefined,
+      dateRange: next.dateRange,
+      customFrom: custom ? next.customFrom : undefined,
+      customTo: custom ? next.customTo : undefined,
+      hazardType: next.hazardType || undefined,
+      status: next.status || undefined,
+      userId: next.userId || undefined,
     });
   };
 
-  const handleCustomDateChange = () => {
-    if (customFrom && customTo) {
-      onFiltersChange({
-        dateRange: "custom",
-        customFrom,
-        customTo,
-        hazardType: hazardType || undefined,
-        status: status || undefined,
-        userId: selectedUserId || undefined,
-      });
-    }
+  const handleDateRangeChange = (newRange: string) => {
+    setDateRange(newRange);
+    applyFilters({ dateRange: newRange });
   };
+
+  const handleCustomDateChange = () => applyFilters({});
 
   const handleFilterChange = (
     newHazard?: string,
@@ -132,21 +137,10 @@ export default function AnalyticsFilters({
     if (newHazard !== undefined) setHazardType(newHazard);
     if (newStatus !== undefined) setStatus(newStatus);
     if (newUserId !== undefined) setSelectedUserId(newUserId);
-
-    onFiltersChange({
-      dateRange,
-      customFrom: dateRange === "custom" ? customFrom : undefined,
-      customTo: dateRange === "custom" ? customTo : undefined,
-      hazardType:
-        newHazard !== undefined
-          ? newHazard || undefined
-          : hazardType || undefined,
-      status:
-        newStatus !== undefined ? newStatus || undefined : status || undefined,
-      userId:
-        newUserId !== undefined
-          ? newUserId || undefined
-          : selectedUserId || undefined,
+    applyFilters({
+      hazardType: newHazard ?? hazardType,
+      status: newStatus ?? status,
+      userId: newUserId ?? selectedUserId,
     });
   };
 
@@ -201,6 +195,7 @@ export default function AnalyticsFilters({
             <input
               type="date"
               value={customFrom}
+              max={customTo || undefined}
               onChange={(e) => setCustomFrom(e.target.value)}
               onBlur={handleCustomDateChange}
               className={controlClass}
@@ -209,6 +204,7 @@ export default function AnalyticsFilters({
             <input
               type="date"
               value={customTo}
+              min={customFrom || undefined}
               onChange={(e) => setCustomTo(e.target.value)}
               onBlur={handleCustomDateChange}
               className={controlClass}
@@ -266,9 +262,7 @@ export default function AnalyticsFilters({
               disabled={isLoading || loadingMembers}
               className={cn(controlClass, "min-w-[180px]")}
             >
-              <option value="">
-                All {isManager ? "technicians" : "team members"}
-              </option>
+              <option value="">My own reports</option>
               {loadingMembers ? (
                 <option value="" disabled>
                   Loading…

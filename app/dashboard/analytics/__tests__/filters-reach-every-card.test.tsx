@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+// One period, one person and one set of filters for every card and the export:
+// a card that keeps its own answers for different reports than the one beside it.
+
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: { user: { id: "boss", role: "ADMIN" } } }),
+}));
+vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
+const stub = vi.hoisted(() => () => ({ default: () => null }));
+vi.mock("../components/KPICards", stub);
+vi.mock("../components/RevenueChart", stub);
+vi.mock("../components/DamageTypesChart", stub);
+vi.mock("../components/RevenueProjection", stub);
+vi.mock("../components/TopClientsTable", stub);
+vi.mock("../components/CompletionMetrics", stub);
+vi.mock("../components/BillingOverview", stub);
+vi.mock("../components/ActivityFeed", stub);
+vi.mock("../components/StatusPipeline", stub);
+vi.mock("../components/ActivityByDay", stub);
+vi.mock("../components/PeriodComparison", stub);
+vi.mock("../components/InsightsMovers", stub);
+
+import AnalyticsPage from "../page";
+
+const kpi = { value: 1, formatted: "1", change: "0%" };
+const ANALYTICS = {
+  kpis: { totalReports: kpi, totalRevenue: kpi, avgReportValue: kpi, avgCompletion: { ...kpi, value: "1" } },
+  reportTrendData: [{ date: "1 Dec", reports: 1, revenue: 1 }],
+  hazardDistribution: [], insuranceTypeData: [], statePerformance: [], turnaroundTime: [], topClients: [],
+};
+const CARDS = ["", "/completion-metrics", "/insights", "/revenue-projections", "/monthly-volume", "/narrative"];
+
+let asked: URL[] = [];
+let exported: Record<string, unknown> | null = null;
+beforeEach(() => {
+  asked = [];
+  exported = null;
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost");
+    asked.push(url);
+    const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    if (url.pathname === "/api/analytics") return reply(ANALYTICS);
+    if (url.pathname === "/api/team/members") {
+      return reply({ members: [{ id: "tech", name: "Tess", email: "tess@example.com", role: "USER" }] });
+    }
+    if (url.pathname === "/api/analytics/export") {
+      exported = JSON.parse(String(init?.body));
+      return reply({}, 500);
+    }
+    return reply({}, 404);
+  }));
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const last = (card: string) => asked.filter((u) => u.pathname === `/api/analytics${card}`).at(-1)?.searchParams;
+const field = (label: string) =>
+  screen.getByText(label).parentElement!.querySelector("select") as HTMLSelectElement;
+const ready = () => waitFor(() => expect(field("Date range")).toBeEnabled());
+
+it("sends the same filters to every card and the export", async () => {
+  render(<AnalyticsPage />);
+  await ready();
+  await screen.findByText(/Tess/);
+
+  for (const [label, value] of [["Status", "APPROVED"], ["Hazard", "Water"], ["Team member", "tech"], ["Date range", "14days"]]) {
+    fireEvent.change(field(label), { target: { value } });
+    await ready();
+  }
+
+  const chosen = { status: "APPROVED", hazardType: "Water", userId: "tech", dateRange: "14days" };
+  await waitFor(() => {
+    for (const card of CARDS) {
+      expect(Object.fromEntries(last(card) ?? []), `card ${card || "main"}`).toMatchObject(chosen);
+    }
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: /export/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Export as CSV" }));
+  await waitFor(() => expect(exported).not.toBeNull());
+  expect(exported).toMatchObject({ status: "APPROVED", hazardType: "Water", userId: "tech" });
+  const range = exported!.dateRange as { from: string; to: string };
+  expect(Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86_400_000)).toBe(14);
+});
+
+it("asks for a custom range only once it has two dates in order", async () => {
+  const { container } = render(<AnalyticsPage />);
+  await ready();
+  const before = asked.length;
+  fireEvent.change(field("Date range"), { target: { value: "custom" } });
+  const dates = container.querySelectorAll<HTMLInputElement>('input[type="date"]');
+  fireEvent.change(dates[0], { target: { value: "2026-12-01" } });
+  fireEvent.blur(dates[0]);
+  expect(asked).toHaveLength(before);
+
+  fireEvent.change(dates[1], { target: { value: "2026-12-05" } });
+  fireEvent.blur(dates[1]);
+  await waitFor(() => expect(last("")?.get("dateRange")).toBe("custom"));
+  expect(last("")?.get("from")).toBe(new Date(2026, 11, 1).toISOString());
+  expect(last("")?.get("to")).toBe(new Date(2026, 11, 5, 23, 59, 59, 999).toISOString());
+});

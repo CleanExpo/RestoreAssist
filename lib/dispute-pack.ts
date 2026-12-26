@@ -951,7 +951,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
 
   w.heading("Evidence Timeline");
   w.drawText(
-    "All evidence items captured during the inspection, ordered chronologically. Each item includes IICRC S500:2021 section references and chain-of-custody hash.",
+    "All evidence items captured during the inspection, ordered chronologically. Each item includes IICRC S500:2021 section references, and its chain-of-custody hash where one was recorded.",
     { size: 8, color: SECONDARY },
   );
   // RA-7090 round 2 (MUST-FIX 1): make the distinction explicit in the
@@ -1184,6 +1184,21 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
   }
 }
 
+/** Says how many evidence items carry a hash, and names those that do not. */
+function custodyHashStatement(data: DisputePackData): string {
+  const items = data.evidenceItems;
+  if (items.length === 0) return "No evidence items are included in this report.";
+  const without = items.filter((item) => !item.hashSha256);
+  if (without.length === 0) {
+    return "Every evidence item is cryptographically hashed (SHA-256) for chain-of-custody integrity.";
+  }
+  return (
+    `${items.length - without.length} of ${items.length} evidence items are cryptographically hashed ` +
+    "(SHA-256) for chain-of-custody integrity. No hash is recorded for: " +
+    `${without.map((item) => sanitize(item.title)).join("; ")}.`
+  );
+}
+
 function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
   w.heading("Standards Attestation");
   w.skip(8);
@@ -1191,8 +1206,7 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
   const attestation =
     "This report was prepared in accordance with IICRC S500:2021 Standard and Reference Guide " +
     "for Professional Water Damage Restoration. All evidence items are time-stamped, GPS-tagged " +
-    "where device capabilities permit, and cryptographically hashed (SHA-256) for chain-of-custody " +
-    "integrity. The inspection methodology follows the procedures outlined in IICRC S500:2021 " +
+    `where device capabilities permit. ${custodyHashStatement(data)} The inspection methodology follows the procedures outlined in IICRC S500:2021 ` +
     "\u00A710 (Documentation) and \u00A77 (Monitoring and Evaluation).";
 
   w.drawText(attestation, { size: 9, color: TEXT_COLOR });
@@ -1239,7 +1253,7 @@ function drawChainOfCustody(w: PDFWriter, data: DisputePackData): void {
 
   w.heading("Appendix: Chain of Custody — SHA-256 Hashes");
   w.drawText(
-    "Full cryptographic hashes for all evidence items. These hashes can be used to verify " +
+    "Full cryptographic hashes for the evidence items that have one. These hashes can be used to verify " +
       "that evidence has not been modified since capture (IICRC S500:2021 \u00A710.6).",
     { size: 8, color: SECONDARY },
   );

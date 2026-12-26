@@ -4,28 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
-
-function getDateFilter(dateRange: string) {
-  const now = new Date();
-  let startDate: Date;
-  switch (dateRange) {
-    case "7days":
-      startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      break;
-    case "30days":
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      break;
-    case "90days":
-      startDate = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-      break;
-    case "ytd":
-      startDate = new Date(now.getFullYear(), 0, 1);
-      break;
-    default:
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-  }
-  return { startDate, endDate: now };
-}
+import { reportPeriod, reportRevenue, turnaroundHours } from "@/lib/analytics/report-period";
+import { everyRow, reportFilters } from "@/lib/analytics/report-query";
 
 export async function GET(request: NextRequest) {
   try {
@@ -103,14 +83,27 @@ export async function GET(request: NextRequest) {
       targetUserId = userIdParam;
     }
 
-    const { startDate, endDate } = getDateFilter(dateRange);
-    const periodMs = endDate.getTime() - startDate.getTime();
-    const previousEndDate = new Date(startDate.getTime() - 1);
-    const previousStartDate = new Date(previousEndDate.getTime() - periodMs);
+    const period = reportPeriod({
+      dateRange,
+      from: searchParams.get("from"),
+      to: searchParams.get("to"),
+    });
+    if (!period) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Choose a listed date range, or a start date on or before the end date",
+        status: 400,
+      });
+    }
+    const filters = reportFilters({
+      hazardType: searchParams.get("hazardType"),
+      status: searchParams.get("status"),
+    });
 
     // Explicit select (not include) so we don't pull the ~40 @db.Text Report
     // columns we never read — only the 7 scalars used below + 2 relations.
     const baseSelect = {
+      id: true,
       createdAt: true,
       updatedAt: true,
       completionDate: true,
@@ -126,37 +119,26 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true } },
     };
 
+    const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
+      everyRow((page) =>
+        prisma.report.findMany({
+          where: { userId: targetUserId, createdAt, ...filters },
+          ...page,
+          select: baseSelect,
+        }),
+      );
     const [currentReports, previousReports] = await Promise.all([
-      prisma.report.findMany({
-        where: {
-          userId: targetUserId,
-          createdAt: { gte: startDate, lte: endDate },
-        },
-        take: 5000, // CLAUDE.md rule 4
-        select: baseSelect,
-      }),
-      prisma.report.findMany({
-        where: {
-          userId: targetUserId,
-          createdAt: { gte: previousStartDate, lt: startDate },
-        },
-        take: 5000, // CLAUDE.md rule 4
-        select: baseSelect,
-      }),
+      reportsBetween({ gte: period.start, lte: period.end }),
+      reportsBetween({ gte: period.previousStart, lt: period.start }),
     ]);
-
-    const cost = (r: {
-      estimates?: { totalIncGST: number | null }[];
-      totalCost: number | null;
-    }) => r.estimates?.[0]?.totalIncGST ?? r.totalCost ?? 0;
 
     const currentWithCost = currentReports.map((r) => ({
       ...r,
-      revenue: cost(r),
+      revenue: reportRevenue(r),
     }));
     const previousWithCost = previousReports.map((r) => ({
       ...r,
-      revenue: cost(r),
+      revenue: reportRevenue(r),
     }));
 
     const totalCurrentRevenue = currentWithCost.reduce(
@@ -195,21 +177,14 @@ export async function GET(request: NextRequest) {
     const topHazardCount = topHazardEntry ? topHazardEntry[1] : 0;
 
     // Completion times (current period, completed only)
-    const completedCurrent = currentWithCost.filter(
-      (r) =>
-        r.status === "COMPLETED" || r.status === "APPROVED" || r.completionDate,
-    );
     const completionHoursByHazard = new Map<string, number[]>();
-    completedCurrent.forEach((r) => {
-      const completionDate = r.completionDate || r.updatedAt;
-      const hours =
-        (completionDate.getTime() - r.createdAt.getTime()) / (1000 * 60 * 60);
-      if (hours > 0 && hours < 720) {
-        const hazard = r.hazardType || "Other";
-        const arr = completionHoursByHazard.get(hazard) || [];
-        arr.push(hours);
-        completionHoursByHazard.set(hazard, arr);
-      }
+    currentWithCost.forEach((r) => {
+      const hours = turnaroundHours(r);
+      if (hours === null) return;
+      const hazard = r.hazardType || "Other";
+      const arr = completionHoursByHazard.get(hazard) || [];
+      arr.push(hours);
+      completionHoursByHazard.set(hazard, arr);
     });
     const hazardAvgHours = Array.from(completionHoursByHazard.entries()).map(
       ([hazard, hours]) => ({

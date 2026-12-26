@@ -25,10 +25,11 @@ import { generateAnalyticsNarrative } from "@/lib/services/ai/analytics-narrativ
 import { apiError, fromException } from "@/lib/api-errors";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { periodLabel, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
+import { analyticsTarget, everyRow, reportFilters } from "@/lib/analytics/report-query";
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
-type Period = "month" | "quarter" | "year";
 
 interface CacheEntry {
   narrative: string;
@@ -39,27 +40,6 @@ interface CacheEntry {
 // Module-level in-memory cache. Per-serverless-instance; acceptable for a
 // 1-hour narrative that users re-render on filter change.
 const narrativeCache = new Map<string, CacheEntry>();
-
-function getDateRanges(period: Period) {
-  const now = new Date();
-  let days: number;
-  switch (period) {
-    case "month":
-      days = 30;
-      break;
-    case "quarter":
-      days = 90;
-      break;
-    case "year":
-      days = 365;
-      break;
-  }
-  const ms = days * 24 * 60 * 60 * 1000;
-  const currentStart = new Date(now.getTime() - ms);
-  const previousEnd = new Date(currentStart.getTime() - 1);
-  const previousStart = new Date(previousEnd.getTime() - ms);
-  return { currentStart, currentEnd: now, previousStart, previousEnd };
-}
 
 interface PeriodAggregates {
   reportCount: number;
@@ -91,7 +71,7 @@ function aggregate(
   };
 
   for (const r of reports) {
-    const rev = r.estimates?.[0]?.totalIncGST ?? r.totalCost ?? 0;
+    const rev = reportRevenue(r);
     agg.revenue += rev;
 
     const hazard = r.hazardType || "Other";
@@ -169,13 +149,18 @@ export async function GET(request: NextRequest) {
     if (rateLimited) return rateLimited;
 
     const { searchParams } = new URL(request.url);
-    const periodParam = (searchParams.get("period") || "month") as Period;
+    const dateRange = searchParams.get("dateRange") || "30days";
+    const from = searchParams.get("from");
+    const to = searchParams.get("to");
+    const hazardType = searchParams.get("hazardType");
+    const status = searchParams.get("status");
     const compareTo = searchParams.get("compareTo") || "previous";
 
-    if (!["month", "quarter", "year"].includes(periodParam)) {
+    const period = reportPeriod({ dateRange, from, to });
+    if (!period) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "period must be month, quarter, or year",
+        message: "Choose a listed date range, or a start date on or before the end date",
         status: 400,
       });
     }
@@ -187,7 +172,12 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const cacheKey = `${userId}:${periodParam}:${compareTo}`;
+    const target = await analyticsTarget(userId, searchParams.get("userId"));
+    if (!target.ok) return apiError(request, target);
+
+    const cacheKey = JSON.stringify([
+      userId, target.userId, dateRange, from, to, hazardType, status, compareTo,
+    ]);
     const cached = narrativeCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return NextResponse.json({
@@ -235,10 +225,8 @@ export async function GET(request: NextRequest) {
       throw err;
     }
 
-    const { currentStart, currentEnd, previousStart, previousEnd } =
-      getDateRanges(periodParam);
-
     const reportSelect = {
+      id: true,
       hazardType: true,
       clientName: true,
       propertyPostcode: true,
@@ -252,23 +240,21 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true } },
     } as const;
 
+    const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
+      everyRow((page) =>
+        prisma.report.findMany({
+          where: {
+            userId: target.userId,
+            createdAt,
+            ...reportFilters({ hazardType, status }),
+          },
+          ...page,
+          select: reportSelect,
+        }),
+      );
     const [currentReports, previousReports] = await Promise.all([
-      prisma.report.findMany({
-        where: {
-          userId,
-          createdAt: { gte: currentStart, lte: currentEnd },
-        },
-        take: 5000, // CLAUDE.md rule 4
-        select: reportSelect,
-      }),
-      prisma.report.findMany({
-        where: {
-          userId,
-          createdAt: { gte: previousStart, lte: previousEnd },
-        },
-        take: 5000,
-        select: reportSelect,
-      }),
+      reportsBetween({ gte: period.start, lte: period.end }),
+      reportsBetween({ gte: period.previousStart, lt: period.start }),
     ]);
 
     if (currentReports.length === 0 && previousReports.length === 0) {
@@ -283,8 +269,9 @@ export async function GET(request: NextRequest) {
     const current = aggregate(currentReports);
     const previous = aggregate(previousReports);
 
+    const label = periodLabel(dateRange, period);
     const deltas = {
-      period: periodParam,
+      period: label,
       reports: {
         current: current.reportCount,
         previous: previous.reportCount,
@@ -306,7 +293,7 @@ export async function GET(request: NextRequest) {
 
     const result = await generateAnalyticsNarrative({
       apiKey: anthropicApiKey,
-      input: { period: periodParam, deltas },
+      input: { period: label, deltas },
     });
 
     if (!result.ok) {

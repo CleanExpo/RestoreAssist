@@ -24,7 +24,8 @@ const SYSTEM_PROMPT = [
 export type AnalyticsNarrativeReason = AnthropicReason | "PARSE_FAILED";
 
 export interface AnalyticsNarrativeInput {
-  period: "month" | "quarter" | "year";
+  /** The period in words, such as "Last 14 days". */
+  period: string;
   deltas: Record<string, unknown>;
 }
 
@@ -49,7 +50,7 @@ export async function generateAnalyticsNarrative(args: {
       messages: [
         {
           role: "user",
-          content: `Period-over-period deltas (current vs previous ${args.input.period}):\n\n${JSON.stringify(args.input.deltas, null, 2)}`,
+          content: `Period-over-period deltas (${args.input.period}, compared with the same length of time before it):\n\n${JSON.stringify(args.input.deltas, null, 2)}`,
         },
       ],
     },

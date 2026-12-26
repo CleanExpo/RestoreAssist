@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import {
+  analyticsQuery,
+  calendarDay,
+  dayKey,
+  periodLabel,
+  reportCompletedAt,
+  reportPeriod,
+  reportState,
+  turnaroundHours,
+} from "@/lib/analytics/report-period";
+
+const DAY = 24 * 60 * 60 * 1000;
+const now = new Date("2026-12-27T02:00:00Z");
+
+describe("reportPeriod", () => {
+  it.each([["7days", 7], ["14days", 14], ["30days", 30], ["90days", 90]])(
+    "%s is %i days, compared with the same length before it",
+    (dateRange, days) => {
+      const period = reportPeriod({ dateRange }, now)!;
+      expect(now.getTime() - period.start.getTime()).toBe(days * DAY);
+      expect(period.start.getTime() - period.previousStart.getTime()).toBe(days * DAY);
+      expect(periodLabel(dateRange, period)).toBe(`Last ${days} days`);
+    },
+  );
+
+  it("runs from 1 January for the year to date", () => {
+    expect(reportPeriod({ dateRange: "ytd" }, now)!.start).toEqual(new Date(2026, 0, 1));
+  });
+
+  it("covers the whole of a custom range's last day", () => {
+    const period = reportPeriod({ dateRange: "custom", from: "2026-12-01", to: "2026-12-05" }, now)!;
+    expect(period.start).toEqual(new Date(2026, 11, 1));
+    expect(period.end).toEqual(new Date(2026, 11, 5, 23, 59, 59, 999));
+    expect(periodLabel("custom", period)).toBe("The chosen 5 days");
+  });
+
+  it.each([
+    { dateRange: "custom" },
+    { dateRange: "custom", from: "2026-12-01" },
+    { dateRange: "custom", from: "2026-12-05", to: "2026-12-01" },
+    { dateRange: "custom", from: "soon", to: "later" },
+    { dateRange: "fortnight" },
+    { dateRange: "constructor" },
+  ])("refuses %o instead of quietly using another range", (filters) => {
+    expect(reportPeriod(filters, now)).toBeNull();
+  });
+
+  it("reads back what the page sends as the same range", () => {
+    const sent = analyticsQuery({ dateRange: "custom", customFrom: "2026-12-01", customTo: "2026-12-05", status: "" });
+    expect(reportPeriod(sent as { dateRange: string })).toEqual(
+      reportPeriod({ dateRange: "custom", from: "2026-12-01", to: "2026-12-05" }),
+    );
+    expect(sent).not.toHaveProperty("status");
+    expect(sent).not.toHaveProperty("userId");
+    expect(analyticsQuery({ dateRange: "14days" })).not.toHaveProperty("from");
+    expect(analyticsQuery({ dateRange: "ytd" })).not.toHaveProperty("to");
+  });
+});
+
+describe("calendarDay", () => {
+  const morning = new Date("2026-11-30T22:00:00Z"); // 8 am on 1 December in Brisbane
+  it("uses the reader's day, not the server's", () => {
+    expect(dayKey(calendarDay("Australia/Brisbane")(morning))).toBe("2026-12-01");
+    expect(dayKey(calendarDay("UTC")(morning))).toBe("2026-11-30");
+  });
+  it("falls back when the time zone is unknown", () => {
+    expect(dayKey(calendarDay("Nowhere/Real")(morning))).toBe(dayKey(calendarDay()(morning)));
+  });
+});
+
+describe("completion", () => {
+  const createdAt = new Date("2026-12-01T00:00:00Z");
+  const updatedAt = new Date("2026-12-02T00:00:00Z");
+  const report = (status: string, completionDate: Date | null = null) => ({
+    status, completionDate, createdAt, updatedAt,
+  });
+  it("doesn't count an edited draft as finished", () => {
+    expect(reportCompletedAt(report("DRAFT"))).toBeNull();
+    expect(turnaroundHours(report("PENDING"))).toBeNull();
+  });
+  it("counts completed and approved reports, from their own date when they have one", () => {
+    expect(turnaroundHours(report("APPROVED"))).toBe(24);
+    expect(turnaroundHours(report("COMPLETED", new Date("2026-12-01T06:00:00Z")))).toBe(6);
+  });
+});
+
+describe("reportState", () => {
+  it.each([
+    ["1 Victoria Street, Brisbane QLD 4000", null, "AU", "QLD"],
+    ["5 Wattle Street, Hobart TAS 7000", null, "AU", "TAS"],
+    ["5 Wattle Street, Hobart", "7000", "AU", "TAS"],
+    ["12 Queensland Ave, Perth, Western Australia 6000, Australia", null, "AU", "WA"],
+    ["1 Victoria Street, Brisbane 4000", null, null, "QLD"],
+    ["3 Queen Street, Auckland 1010", "1010", "NZ", null],
+    ["9 Unknown Road", null, "AU", null],
+    [null, null, "AU", null],
+  ])("puts %s (%s, %s) in %s", (propertyAddress, propertyPostcode, country, state) => {
+    expect(reportState({ propertyAddress, propertyPostcode, country })).toBe(state);
+  });
+});

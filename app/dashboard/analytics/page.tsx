@@ -68,6 +68,7 @@ import ActivityByDay from "./components/ActivityByDay";
 import PeriodComparison from "./components/PeriodComparison";
 import InsightsMovers from "./components/InsightsMovers";
 import AINarrativeCard from "./components/AINarrativeCard";
+import { analyticsQuery, periodLabel, reportPeriod } from "@/lib/analytics/report-period";
 import { useIsPlatformOperator } from "@/app/dashboard/PlatformOperatorContext";
 import {
   CHART_ACCENT,
@@ -286,6 +287,11 @@ export default function AnalyticsPage() {
     (data.kpis?.totalReports?.value ?? 0) === 0 ||
     ((data.reportTrendData?.length ?? 0) === 0 &&
       (data.statePerformance?.length ?? 0) === 0);
+  // A quiet period after a busy one is a fall to show, not an empty account.
+  const hadReportsBefore = (data?.periodComparison?.previous.reports ?? 0) > 0;
+
+  // Every card and the export answer for the same period, person and filters.
+  const query = useMemo(() => analyticsQuery(filters), [filters]);
 
   // Fetch analytics data
   useEffect(() => {
@@ -294,48 +300,13 @@ export default function AnalyticsPage() {
         setLoading(true);
         setError(null);
 
-        // Fetch main analytics
-        const analyticsUrl = new URL("/api/analytics", window.location.origin);
-        analyticsUrl.searchParams.set("dateRange", filters.dateRange);
-        if (filters.customFrom)
-          analyticsUrl.searchParams.set("from", filters.customFrom);
-        if (filters.customTo)
-          analyticsUrl.searchParams.set("to", filters.customTo);
-        if (filters.userId)
-          analyticsUrl.searchParams.set("userId", filters.userId);
-
-        // Build URLs for projections and completion metrics
-        const projectionsUrl = new URL(
-          "/api/analytics/revenue-projections",
-          window.location.origin,
-        );
-        projectionsUrl.searchParams.set("days", "90");
-        if (filters.userId)
-          projectionsUrl.searchParams.set("userId", filters.userId);
-
-        const completionUrl = new URL(
-          "/api/analytics/completion-metrics",
-          window.location.origin,
-        );
-        completionUrl.searchParams.set("dateRange", filters.dateRange);
-        if (filters.userId)
-          completionUrl.searchParams.set("userId", filters.userId);
-
-        const activityFeedUrl = new URL(
-          "/api/analytics/activity-feed",
-          window.location.origin,
-        );
-        activityFeedUrl.searchParams.set("limit", "50");
-        if (filters.userId)
-          activityFeedUrl.searchParams.set("userId", filters.userId);
-
-        const insightsUrl = new URL(
-          "/api/analytics/insights",
-          window.location.origin,
-        );
-        insightsUrl.searchParams.set("dateRange", filters.dateRange);
-        if (filters.userId)
-          insightsUrl.searchParams.set("userId", filters.userId);
+        const load = (path: string, extra: Record<string, string> = {}) => {
+          const url = new URL(path, window.location.origin);
+          for (const [name, value] of Object.entries({ ...query, ...extra })) {
+            url.searchParams.set(name, value);
+          }
+          return fetch(url);
+        };
 
         const [
           analyticsRes,
@@ -344,11 +315,11 @@ export default function AnalyticsPage() {
           activityFeedRes,
           insightsRes,
         ] = await Promise.all([
-          fetch(analyticsUrl),
-          fetch(projectionsUrl),
-          fetch(completionUrl),
-          fetch(activityFeedUrl),
-          fetch(insightsUrl),
+          load("/api/analytics"),
+          load("/api/analytics/revenue-projections", { days: "90" }),
+          load("/api/analytics/completion-metrics"),
+          load("/api/analytics/activity-feed", { limit: "50" }),
+          load("/api/analytics/insights"),
         ]);
 
         if (!analyticsRes.ok) throw new Error("Failed to load analytics");
@@ -399,24 +370,24 @@ export default function AnalyticsPage() {
     };
 
     fetchAnalytics();
-  }, [filters, isAdmin]);
+  }, [query, isAdmin]);
 
   const handleExport = async (format: "csv" | "excel" | "pdf") => {
     try {
-      const now = new Date();
-      const from =
-        filters.customFrom ||
-        new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
-          .toISOString()
-          .split("T")[0];
-      const to = filters.customTo || now.toISOString().split("T")[0];
+      const period = reportPeriod(query as { dateRange: string });
+      if (!period) throw new Error("No complete date range to export");
+      const { userId, hazardType, status, timeZone } = query;
 
       const response = await fetch("/api/analytics/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           format,
-          dateRange: { from, to },
+          dateRange: { from: period.start.toISOString(), to: period.end.toISOString() },
+          userId,
+          hazardType,
+          status,
+          timeZone,
           includeCharts: true,
         }),
       });
@@ -441,21 +412,15 @@ export default function AnalyticsPage() {
     }
   };
 
-  const periodLabel =
-    filters.dateRange === "7days"
-      ? "Last 7 days"
-      : filters.dateRange === "30days"
-        ? "Last 30 days"
-        : filters.dateRange === "90days"
-          ? "Last 90 days"
-          : "Year to date";
+  const currentPeriod = reportPeriod(query as { dateRange: string });
+  const periodName = currentPeriod ? periodLabel(filters.dateRange, currentPeriod) : "";
 
   return (
     <DashboardPageFrame className="w-full space-y-6 pb-10 pt-2">
       <DashboardListPageHeader
         eyebrow={ADVANCED_WORKSPACE_EYEBROW}
         title="Analytics"
-        description="Reports, revenue, and completion trends across your team."
+        description="Reports, revenue, and completion trends for you or a team member."
         icon={<BarChart3 className="h-7 w-7 text-brand-harbour-700 dark:text-brand-harbour-400" aria-hidden />}
         secondaryLinks={workspaceHubLinks({ omitHref: "/dashboard/analytics" })}
       />
@@ -543,7 +508,7 @@ export default function AnalyticsPage() {
         <p className="py-12 text-center text-sm text-muted-foreground">
           Analytics could not be loaded for this period.
         </p>
-      ) : isEmpty ? (
+      ) : isEmpty && !hadReportsBefore ? (
         <div className="rounded-lg border border-border bg-card p-8 sm:p-12 text-center space-y-4">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-muted">
             <BarChart3 className="h-7 w-7 text-muted-foreground" />
@@ -644,19 +609,11 @@ export default function AnalyticsPage() {
             </div>
           )}
 
-          <AINarrativeCard
-            period={
-              filters.dateRange === "90days"
-                ? "quarter"
-                : filters.dateRange === "ytd"
-                  ? "year"
-                  : "month"
-            }
-          />
+          <AINarrativeCard filters={query} />
 
           <ExecutiveSummary
             summary={insightsData?.summary ?? ""}
-            periodLabel={periodLabel}
+            periodLabel={periodName}
             loading={loading}
           />
 
@@ -686,7 +643,7 @@ export default function AnalyticsPage() {
           <DashboardPanel>
             <RevenueChart
               data={data?.reportTrendData || []}
-              dateRange={filters.dateRange}
+              dateRange={periodName}
             />
           </DashboardPanel>
 
@@ -773,13 +730,9 @@ export default function AnalyticsPage() {
                       />
                       <TooltipAny
                         contentStyle={CHART_TOOLTIP_STYLE}
-                        // Let recharts infer the type. An explicit `number | string`
-                        // is narrower than recharts' ValueType (which includes
-                        // undefined) and fails to satisfy the overload; `?? 0` keeps
-                        // an undefined value from rendering as "undefined reports".
-                        formatter={(value) => [`${value ?? 0} reports`, "Count"]}
+                        formatter={(value) => [`$${Number(value ?? 0).toLocaleString("en-AU")}`, "Revenue"]}
                       />
-                      {/* One series (reports per state): one colour. The axis names
+                      {/* One series (revenue per state): one colour. The axis names
                           each bar, so colouring bars by state would only
                           repeat the label. */}
                       <Bar
@@ -875,7 +828,7 @@ export default function AnalyticsPage() {
           </DashboardPanel>
 
           <DashboardPanel padded={false}>
-            <MonthlyVolumeChart userId={filters.userId} months={12} />
+            <MonthlyVolumeChart filters={query} months={12} />
           </DashboardPanel>
 
           {completionData && (

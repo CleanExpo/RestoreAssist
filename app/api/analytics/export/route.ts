@@ -9,6 +9,8 @@ import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { calendarDay, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
+import { analyticsTarget, everyRow, reportFilters } from "@/lib/analytics/report-query";
 
 interface ExportRequest {
   format: "csv" | "excel" | "pdf";
@@ -16,6 +18,10 @@ interface ExportRequest {
     from: string;
     to: string;
   };
+  userId?: string;
+  hazardType?: string;
+  status?: string;
+  timeZone?: string;
   includeCharts?: boolean;
 }
 
@@ -77,21 +83,34 @@ export async function POST(request: NextRequest) {
       }
       const { format, dateRange, includeCharts: _includeCharts = false } = body;
 
-      // Parse dates
-      const fromDate = new Date(dateRange.from);
-      const toDate = new Date(dateRange.to);
-      toDate.setHours(23, 59, 59, 999);
+      const period = reportPeriod({
+        dateRange: "custom",
+        from: dateRange?.from,
+        to: dateRange?.to,
+      });
+      if (!period) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Choose a start date on or before the end date",
+          status: 400,
+        });
+      }
+      const { start, end } = period;
+      const dayOf = calendarDay(body.timeZone);
+      const fromDate = dayOf(start);
+      const toDate = dayOf(end);
+
+      const target = await analyticsTarget(userId, body.userId);
+      if (!target.ok) return apiError(request, target);
 
       // Fetch reports for the date range
-      const reports = await prisma.report.findMany({
+      const reports = await everyRow((page) => prisma.report.findMany({
         where: {
-          userId,
-          createdAt: {
-            gte: fromDate,
-            lte: toDate,
-          },
+          userId: target.userId,
+          createdAt: { gte: start, lte: end },
+          ...reportFilters(body),
         },
-        take: 10000, // CLAUDE.md rule 4 — export is higher-cap than list views
+        ...page,
         // Explicit select (not include) so we don't pull the ~40 @db.Text Report
         // columns; only the 8 scalars used by the export rows + 2 relations.
         select: {
@@ -117,21 +136,19 @@ export async function POST(request: NextRequest) {
             },
           },
         },
-        orderBy: { createdAt: "desc" },
-      });
+      }));
+      reports.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
       // Transform data for export
       const exportData = reports.map((report) => ({
         "Report ID": report.id,
-        "Created Date": formatDate(report.createdAt),
+        "Created Date": formatDate(dayOf(report.createdAt)),
         Title: report.title,
         Client: report.client?.name || report.clientName,
         "Hazard Type": report.hazardType || "-",
         "Insurance Type": report.insuranceType || "-",
         Status: report.status,
-        Revenue: formatCurrency(
-          report.estimates?.[0]?.totalIncGST || report.totalCost || 0,
-        ),
+        Revenue: formatCurrency(reportRevenue(report)),
       }));
 
       if (format === "csv") {
@@ -195,7 +212,7 @@ async function handleExcelExport(
   ];
 
   const totalRevenue = reports.reduce(
-    (sum, r) => sum + (r.estimates?.[0]?.totalIncGST || r.totalCost || 0),
+    (sum, r) => sum + reportRevenue(r),
     0,
   );
 
@@ -304,7 +321,7 @@ function handlePDFExport(
   yPosition += 8;
 
   const totalRevenue = reports.reduce(
-    (sum, r) => sum + (r.estimates?.[0]?.totalIncGST || r.totalCost || 0),
+    (sum, r) => sum + reportRevenue(r),
     0,
   );
 

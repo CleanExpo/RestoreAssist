@@ -456,6 +456,8 @@ export async function POST(request: NextRequest) {
                   estimatedMissingRevenue: r.estimatedMissingRevenue ?? null,
                   fullAnalysisData: JSON.stringify({
                     issues: r.issues,
+                    scores: r.scores,
+                    missingElements: r.missingElements,
                     reportStructure: r.reportStructure,
                     technicianPattern: r.technicianPattern,
                   }),
@@ -612,6 +614,8 @@ export async function POST(request: NextRequest) {
             estimatedMissingRevenue: r.estimatedMissingRevenue ?? null,
             fullAnalysisData: JSON.stringify({
               issues: r.issues,
+              scores: r.scores,
+              missingElements: r.missingElements,
               reportStructure: r.reportStructure,
               technicianPattern: r.technicianPattern,
             }),

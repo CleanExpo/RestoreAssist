@@ -57,12 +57,15 @@ interface Summary {
 }
 
 interface MonthlyVolumeChartProps {
-  userId?: string;
+  /** The page's filters. The months shown don't follow its date range. */
+  filters?: Record<string, string>;
   months?: number;
 }
 
+const NO_FILTERS: Record<string, string> = {};
+
 export default function MonthlyVolumeChart({
-  userId,
+  filters = NO_FILTERS,
   months = 12,
 }: MonthlyVolumeChartProps) {
   const [data, setData] = useState<MonthlyData[]>([]);
@@ -81,8 +84,10 @@ export default function MonthlyVolumeChart({
           "/api/analytics/monthly-volume",
           window.location.origin,
         );
+        for (const [name, value] of Object.entries(filters)) {
+          url.searchParams.set(name, value);
+        }
         url.searchParams.set("months", String(months));
-        if (userId) url.searchParams.set("userId", userId);
 
         const res = await fetch(url);
         if (!res.ok) throw new Error("Failed to fetch monthly data");
@@ -99,7 +104,7 @@ export default function MonthlyVolumeChart({
     };
 
     fetchData();
-  }, [userId, months]);
+  }, [filters, months]);
 
   if (loading) {
     return (

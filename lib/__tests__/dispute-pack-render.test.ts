@@ -157,3 +157,26 @@ describe("dispute pack rendering — server receipt time (MUST-FIX A)", () => {
     expect(joined).toContain("-33.8688");
   });
 });
+
+describe("dispute pack rendering: what it says about custody hashes", () => {
+  const withItems = (...items: Record<string, unknown>[]) => {
+    const inspection = inspectionFixture();
+    const [first] = inspection.evidenceItems;
+    return { ...inspection, evidenceItems: items.map((item) => ({ ...first, ...item })) };
+  };
+
+  it("says every item is hashed when every item is", async () => {
+    const joined = (await drawnTextFor(withItems({}, {}))).join(" ");
+    expect(joined).toContain("Every evidence item is cryptographically hashed");
+    expect(joined).not.toContain("No hash is recorded for");
+  });
+
+  it("counts the hashed items and names the one without a hash", async () => {
+    const joined = (
+      await drawnTextFor(withItems({}, { title: "older-photo.jpg", hashSha256: null }))
+    ).join(" ");
+    expect(joined).toContain("1 of 2 evidence items are cryptographically hashed");
+    expect(joined).toContain("No hash is recorded for: older-photo.jpg.");
+    expect(joined).not.toContain("Every evidence item is cryptographically hashed");
+  });
+});

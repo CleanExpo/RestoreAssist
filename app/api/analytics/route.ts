@@ -4,91 +4,26 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
-
-// Helper function to get date range filter
-function getDateFilter(dateRange: string) {
-  const now = new Date();
-  let startDate: Date;
-
-  switch (dateRange) {
-    case "7days":
-      startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      break;
-    case "30days":
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      break;
-    case "90days":
-      startDate = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-      break;
-    case "ytd":
-      startDate = new Date(now.getFullYear(), 0, 1);
-      break;
-    default:
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-  }
-
-  return {
-    createdAt: {
-      gte: startDate,
-    },
-  };
-}
-
-// Helper function to extract state from address
-function extractState(address: string | null): string | null {
-  if (!address) return null;
-
-  const statePatterns = [
-    /NSW|New South Wales/i,
-    /VIC|Victoria/i,
-    /QLD|Queensland/i,
-    /WA|Western Australia/i,
-    /SA|South Australia/i,
-    /TAS|Tasmania/i,
-    /NT|Northern Territory/i,
-    /ACT|Australian Capital Territory/i,
-  ];
-
-  const stateMap: { [key: string]: string } = {
-    NSW: "NSW",
-    "NEW SOUTH WALES": "NSW",
-    VIC: "VIC",
-    VICTORIA: "VIC",
-    QLD: "QLD",
-    QUEENSLAND: "QLD",
-    WA: "WA",
-    "WESTERN AUSTRALIA": "WA",
-    SA: "SA",
-    "SOUTH AUSTRALIA": "SA",
-    TAS: "TAS",
-    TASMANIA: "TAS",
-    NT: "NT",
-    "NORTHERN TERRITORY": "NT",
-    ACT: "ACT",
-    "AUSTRALIAN CAPITAL TERRITORY": "ACT",
-  };
-
-  for (const pattern of statePatterns) {
-    const match = address.match(pattern);
-    if (match) {
-      const matched = match[0].toUpperCase();
-      return stateMap[matched] || matched;
-    }
-  }
-
-  return null;
-}
+import {
+  calendarDay,
+  reportPeriod,
+  reportRevenue,
+  reportState,
+  turnaroundHours,
+  type ReportPeriod,
+} from "@/lib/analytics/report-period";
+import { everyRow, reportFilters } from "@/lib/analytics/report-query";
 
 // Helper function to format date for grouping
-function formatDateForGrouping(date: Date, dateRange: string): string {
-  const d = new Date(date);
-
-  if (dateRange === "7days" || dateRange === "30days") {
-    return d.toLocaleDateString("en-AU", { month: "short", day: "numeric" });
-  } else {
-    const weekNumber = Math.ceil(d.getDate() / 7);
-    return `${d.toLocaleDateString("en-AU", { month: "short" })} Week ${weekNumber}`;
+// By day for up to a month, then by week. The year is named once a period
+// spans more than one, so the same week of two years never shares a point.
+function formatDateForGrouping(date: Date, { start, end }: ReportPeriod): string {
+  const days = (end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000);
+  if (days <= 31) {
+    return date.toLocaleDateString("en-AU", { month: "short", day: "numeric" });
   }
+  const year = start.getFullYear() === end.getFullYear() ? "" : ` ${date.getFullYear()}`;
+  return `${date.toLocaleDateString("en-AU", { month: "short" })} Week ${Math.ceil(date.getDate() / 7)}${year}`;
 }
 
 export async function GET(request: NextRequest) {
@@ -193,10 +128,27 @@ export async function GET(request: NextRequest) {
       targetUserId = userIdParam;
     }
 
-    const dateFilter = getDateFilter(dateRange);
+    const period = reportPeriod({
+      dateRange,
+      from: searchParams.get("from"),
+      to: searchParams.get("to"),
+    });
+    if (!period) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Choose a listed date range, or a start date on or before the end date",
+        status: 400,
+      });
+    }
+    const filters = reportFilters({
+      hazardType: searchParams.get("hazardType"),
+      status: searchParams.get("status"),
+    });
+    const dayOf = calendarDay(searchParams.get("timeZone"));
     const where = {
       userId: targetUserId,
-      ...dateFilter,
+      createdAt: { gte: period.start, lte: period.end },
+      ...filters,
     };
 
     // RA-1322 — switch to an explicit select so we transfer ~500 bytes
@@ -206,9 +158,9 @@ export async function GET(request: NextRequest) {
     // request, and this runs twice (current + previous period) for a
     // 200 MB footprint. Vercel fn default is 1 GB.
     // Only the fields actually consumed downstream are selected.
-    const reports = await prisma.report.findMany({
+    const reports = await everyRow((page) => prisma.report.findMany({
       where,
-      take: 5000, // CLAUDE.md rule 4
+      ...page,
       select: {
         id: true,
         createdAt: true,
@@ -216,6 +168,8 @@ export async function GET(request: NextRequest) {
         completionDate: true,
         totalCost: true,
         propertyAddress: true,
+        propertyPostcode: true,
+        user: { select: { organization: { select: { country: true } } } },
         hazardType: true,
         insuranceType: true,
         clientName: true,
@@ -229,14 +183,14 @@ export async function GET(request: NextRequest) {
           select: { name: true, company: true },
         },
       },
-      orderBy: { createdAt: "asc" },
-    });
+    }));
+    reports.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
     // Process reports data
     const reportsWithCost = reports.map((report) => ({
       ...report,
-      cost: report.estimates?.[0]?.totalIncGST || report.totalCost || 0,
-      state: extractState(report.propertyAddress),
+      cost: reportRevenue(report),
+      state: reportState({ ...report, country: report.user?.organization?.country }),
     }));
 
     // Calculate KPIs
@@ -247,52 +201,10 @@ export async function GET(request: NextRequest) {
     );
     const avgReportValue = totalReports > 0 ? totalRevenue / totalReports : 0;
 
-    // Handle empty data case
-    if (totalReports === 0) {
-      return NextResponse.json(await moneySafe(session, {
-        kpis: {
-          totalReports: {
-            value: 0,
-            change: "0%",
-          },
-          totalRevenue: {
-            value: 0,
-            formatted: "$0K",
-            change: "0%",
-          },
-          avgReportValue: {
-            value: 0,
-            formatted: "$0",
-            change: "0%",
-          },
-          avgCompletion: {
-            value: "0.0",
-            formatted: "0.0 hrs",
-            change: "0%",
-          },
-        },
-        reportTrendData: [],
-        hazardDistribution: [],
-        insuranceTypeData: [],
-        statePerformance: [],
-        turnaroundTime: [],
-        topClients: [],
-        statusDistribution: [],
-        byDayOfWeek: [],
-        periodComparison: null,
-      }));
-    }
-
-    // Calculate average turnaround time (hours between createdAt and updatedAt/completionDate)
+    // Average turnaround (creation to completion) of the finished reports
     const turnaroundTimes = reportsWithCost
-      .map((report) => {
-        const completionDate = report.completionDate || report.updatedAt;
-        const hours =
-          (completionDate.getTime() - report.createdAt.getTime()) /
-          (1000 * 60 * 60);
-        return hours > 0 && hours < 720 ? hours : null; // Filter out invalid times (0 or >30 days)
-      })
-      .filter((hours) => hours !== null) as number[];
+      .map(turnaroundHours)
+      .filter((hours) => hours !== null);
 
     const avgCompletionTime =
       turnaroundTimes.length > 0
@@ -306,7 +218,7 @@ export async function GET(request: NextRequest) {
       { reports: number; revenue: number; date: Date }
     >();
     reportsWithCost.forEach((report) => {
-      const dateKey = formatDateForGrouping(report.createdAt, dateRange);
+      const dateKey = formatDateForGrouping(dayOf(report.createdAt), period);
       const existing = trendMap.get(dateKey);
       if (existing) {
         trendMap.set(dateKey, {
@@ -393,12 +305,8 @@ export async function GET(request: NextRequest) {
     const hazardTurnaround = new Map<string, number[]>();
     reportsWithCost.forEach((report) => {
       const hazard = report.hazardType || "Other";
-      const completionDate = report.completionDate || report.updatedAt;
-      const hours =
-        (completionDate.getTime() - report.createdAt.getTime()) /
-        (1000 * 60 * 60);
-
-      if (hours > 0 && hours < 720) {
+      const hours = turnaroundHours(report);
+      if (hours !== null) {
         const existing = hazardTurnaround.get(hazard) || [];
         existing.push(hours);
         hazardTurnaround.set(hazard, existing);
@@ -470,7 +378,7 @@ export async function GET(request: NextRequest) {
     const byDayMap = new Map<number, { reports: number; revenue: number }>();
     for (let i = 0; i < 7; i++) byDayMap.set(i, { reports: 0, revenue: 0 });
     reportsWithCost.forEach((report) => {
-      const day = report.createdAt.getDay();
+      const day = dayOf(report.createdAt).getDay();
       const existing = byDayMap.get(day)!;
       byDayMap.set(day, {
         reports: existing.reports + 1,
@@ -488,27 +396,20 @@ export async function GET(request: NextRequest) {
     });
 
     // Calculate change percentages (compared to previous period)
-    // Previous period is the same duration but before the current period
-    const currentStartDate = getDateFilter(dateRange).createdAt.gte;
-    const periodDuration = new Date().getTime() - currentStartDate.getTime();
-    const previousStartDate = new Date(
-      currentStartDate.getTime() - periodDuration,
-    );
-
+    // Previous period is the same duration but before the current period.
     const previousPeriodFilter = {
-      userId: targetUserId,
-      createdAt: {
-        gte: previousStartDate,
-        lt: currentStartDate,
-      },
+      ...where,
+      createdAt: { gte: period.previousStart, lt: period.start },
     };
 
     // RA-1322 — same explicit-select treatment as the primary query.
     // Previous-period aggregation only uses dates + first-estimate value.
-    const previousReports = await prisma.report.findMany({
+    const previousReports = await everyRow((page) => prisma.report.findMany({
       where: previousPeriodFilter,
-      take: 5000, // CLAUDE.md rule 4
+      ...page,
       select: {
+        id: true,
+        status: true,
         createdAt: true,
         updatedAt: true,
         completionDate: true,
@@ -519,24 +420,19 @@ export async function GET(request: NextRequest) {
           select: { totalIncGST: true },
         },
       },
-    });
+    }));
 
     const prevTotalReports = previousReports.length;
     const prevTotalRevenue = previousReports.reduce(
-      (sum, r) => sum + (r.estimates?.[0]?.totalIncGST || r.totalCost || 0),
+      (sum, r) => sum + reportRevenue(r),
       0,
     );
     const prevAvgReportValue =
       prevTotalReports > 0 ? prevTotalRevenue / prevTotalReports : 0;
 
     const prevTurnaroundTimes = previousReports
-      .map((r) => {
-        const completionDate = r.completionDate || r.updatedAt;
-        const hours =
-          (completionDate.getTime() - r.createdAt.getTime()) / (1000 * 60 * 60);
-        return hours > 0 && hours < 720 ? hours : null;
-      })
-      .filter((h) => h !== null) as number[];
+      .map(turnaroundHours)
+      .filter((hours) => hours !== null);
 
     const prevAvgCompletion =
       prevTurnaroundTimes.length > 0

@@ -12,6 +12,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { resolveReportReach } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
+import { ClaimState } from "@prisma/client";
 import Link from "next/link";
 import { FolderKanban } from "lucide-react";
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
@@ -25,7 +26,38 @@ export const metadata = {
 
 export const dynamic = "force-dynamic";
 
-export default async function ClaimsIndexPage() {
+const PAGE_SIZE = 100;
+const BOARD_CARDS = 6;
+
+const allStates = Object.values(ClaimState);
+const BOARD_COLUMNS = [
+  { state: "INTAKE", label: "Intake", states: allStates.filter((s) => s === "INTAKE") },
+  {
+    state: "STABILISATION_ACTIVE",
+    label: "Stabilisation",
+    states: allStates.filter((s) => s.startsWith("STABILISATION")),
+  },
+  {
+    state: "DRYING_ACTIVE",
+    label: "Drying",
+    states: allStates.filter(
+      (s) => s.startsWith("DRYING") || s.startsWith("SCOPE") || s === "VARIATION_REVIEW",
+    ),
+  },
+  {
+    state: "CLOSEOUT",
+    label: "Closeout",
+    states: allStates.filter(
+      (s) => s === "CLOSEOUT" || s.startsWith("INVOICE") || s === "CLOSED",
+    ),
+  },
+];
+
+export default async function ClaimsIndexPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ page?: string | string[] }>;
+} = {}) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) redirect("/login");
 
@@ -42,8 +74,22 @@ export default async function ClaimsIndexPage() {
 
   // Joined to ClaimProgress so the index shows only rows that have a progress
   // record (the rest are read-only reports that haven't entered the lifecycle).
+  const where = { report: reportScope };
+
+  // Counted in the database, never from the page of rows below, so the figures
+  // stay right once a workspace has more claims than one page holds.
+  const [total, openCount, reviewCount, byState] = await Promise.all([
+    prisma.claimProgress.count({ where }),
+    prisma.claimProgress.count({ where: { ...where, closedAt: null } }),
+    prisma.claimProgress.count({ where: { ...where, managerReviewRequired: true } }),
+    prisma.claimProgress.groupBy({ by: ["currentState"], where, _count: { _all: true } }),
+  ]);
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const askedFor = Number((await searchParams)?.page);
+  const page = Number.isInteger(askedFor) ? Math.min(Math.max(askedFor, 1), pageCount) : 1;
+
   const claims = await prisma.claimProgress.findMany({
-    where: { report: reportScope },
+    where,
     select: {
       id: true,
       reportId: true,
@@ -62,12 +108,31 @@ export default async function ClaimsIndexPage() {
         },
       },
     },
-    orderBy: { updatedAt: "desc" },
-    take: 100,
+    orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+    skip: (page - 1) * PAGE_SIZE,
+    take: PAGE_SIZE,
   });
 
-  const openCount = claims.filter((c) => !c.closedAt).length;
-  const reviewCount = claims.filter((c) => c.managerReviewRequired).length;
+  const board = await Promise.all(
+    BOARD_COLUMNS.map(async ({ state, label, states }) => ({
+      state,
+      label,
+      count: byState
+        .filter((row) => states.includes(row.currentState))
+        .reduce((sum, row) => sum + row._count._all, 0),
+      cards: await prisma.claimProgress.findMany({
+        where: { ...where, currentState: { in: states } },
+        select: {
+          id: true,
+          reportId: true,
+          currentState: true,
+          report: { select: { propertyAddress: true, title: true } },
+        },
+        orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
+        take: BOARD_CARDS,
+      }),
+    })),
+  );
 
   return (
     <SimpleDashboardPageFrame className="space-y-6 pb-10 pt-2">
@@ -82,10 +147,10 @@ export default async function ClaimsIndexPage() {
         icon={<FolderKanban className="h-7 w-7 text-brand-harbour-700 dark:text-brand-harbour-400" aria-hidden />}
         secondaryLinks={workspaceHubLinks({ omitHref: "/dashboard/claims" })}
         primaryAction={
-          claims.length > 0 ? (
+          total > 0 ? (
             <div className="flex flex-wrap justify-end gap-2 text-xs">
               <span className="rounded-full border border-brand-mist dark:border-white/20 bg-brand-navy/5 dark:bg-white/5 px-2.5 py-1 text-brand-navy dark:text-white/80">
-                {claims.length} total
+                {total} total
               </span>
               <span className="rounded-full border border-brand-mist dark:border-white/20 bg-brand-navy/5 dark:bg-white/5 px-2.5 py-1 text-brand-navy dark:text-white/80">
                 {openCount} open
@@ -100,7 +165,7 @@ export default async function ClaimsIndexPage() {
         }
       />
 
-      {claims.length === 0 ? (
+      {total === 0 ? (
         <div className="rounded-lg border p-8 space-y-4 text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-muted">
             <FolderKanban className="h-7 w-7 text-muted-foreground" />
@@ -141,28 +206,7 @@ export default async function ClaimsIndexPage() {
         <div className="space-y-6">
           {/* Minimal job status board */}
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            {(
-              [
-                ["INTAKE", "Intake"],
-                ["STABILISATION_ACTIVE", "Stabilisation"],
-                ["DRYING_ACTIVE", "Drying"],
-                ["CLOSEOUT", "Closeout"],
-              ] as const
-            ).map(([state, label]) => {
-              const cards = claims.filter(
-                (c) =>
-                  c.currentState === state ||
-                  (state === "STABILISATION_ACTIVE" &&
-                    c.currentState.startsWith("STABILISATION")) ||
-                  (state === "DRYING_ACTIVE" &&
-                    (c.currentState.startsWith("DRYING") ||
-                      c.currentState.startsWith("SCOPE") ||
-                      c.currentState === "VARIATION_REVIEW")) ||
-                  (state === "CLOSEOUT" &&
-                    (c.currentState === "CLOSEOUT" ||
-                      c.currentState.startsWith("INVOICE") ||
-                      c.currentState === "CLOSED")),
-              );
+            {board.map(({ state, label, cards, count }) => {
               return (
                 <div
                   key={state}
@@ -173,11 +217,11 @@ export default async function ClaimsIndexPage() {
                       {label}
                     </p>
                     <span className="text-[10px] text-muted-foreground">
-                      {cards.length}
+                      {count}
                     </span>
                   </div>
                   <div className="space-y-1.5">
-                    {cards.slice(0, 6).map((c) => (
+                    {cards.map((c) => (
                       <Link
                         key={c.id}
                         href={`/dashboard/claims/${c.reportId}`}
@@ -248,6 +292,27 @@ export default async function ClaimsIndexPage() {
             </tbody>
           </table>
         </div>
+        {pageCount > 1 ? (
+          <nav aria-label="Claims pages" className="flex items-center justify-between text-sm">
+            {page > 1 ? (
+              <Link href={`/dashboard/claims?page=${page - 1}`} className="hover:underline">
+                ← Newer
+              </Link>
+            ) : (
+              <span />
+            )}
+            <span className="text-muted-foreground">
+              Page {page} of {pageCount}
+            </span>
+            {page < pageCount ? (
+              <Link href={`/dashboard/claims?page=${page + 1}`} className="hover:underline">
+                Older →
+              </Link>
+            ) : (
+              <span />
+            )}
+          </nav>
+        ) : null}
         </div>
       )}
     </SimpleDashboardPageFrame>

@@ -1,0 +1,184 @@
+/**
+ * One reading of the analytics filters, shared by the page, every card and the
+ * export, so that no two figures on the screen answer for different reports.
+ */
+import { stateFromPostcode } from "@/lib/anz/postcode-state";
+
+const DAY = 24 * 60 * 60 * 1000;
+const PRESET_DAYS: Record<string, number> = {
+  "7days": 7,
+  "14days": 14,
+  "30days": 30,
+  "90days": 90,
+};
+
+export interface ReportPeriod {
+  start: Date;
+  end: Date;
+  /** The same length of time, ending where this period starts. */
+  previousStart: Date;
+}
+
+/** The first or last moment of a plain date; any other timestamp stands as given. */
+function moment(value: string, edge: "start" | "end"): Date {
+  const plainDate = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  return new Date(
+    plainDate ? `${value}T${edge === "start" ? "00:00:00.000" : "23:59:59.999"}` : value,
+  );
+}
+
+/** Null when the range is unknown, or custom without two valid dates in order. */
+export function reportPeriod(
+  { dateRange, from, to }: { dateRange: string; from?: string | null; to?: string | null },
+  now = new Date(),
+): ReportPeriod | null {
+  let start: Date;
+  let end = now;
+  if (from && (to || dateRange === "ytd")) {
+    start = moment(from, "start");
+    if (to) end = moment(to, "end");
+  } else if (dateRange === "ytd") {
+    start = new Date(now.getFullYear(), 0, 1);
+  } else if (Object.hasOwn(PRESET_DAYS, dateRange)) {
+    start = new Date(now.getTime() - PRESET_DAYS[dateRange] * DAY);
+  } else {
+    return null;
+  }
+  const length = end.getTime() - start.getTime();
+  if (Number.isNaN(length) || length < 0) return null;
+  return { start, end, previousStart: new Date(start.getTime() - length) };
+}
+
+/** The period in words, such as "Last 14 days". */
+export function periodLabel(dateRange: string, { start, end }: ReportPeriod): string {
+  if (dateRange === "ytd") return "Year to date";
+  const days = Math.round((end.getTime() - start.getTime()) / DAY);
+  if (Object.hasOwn(PRESET_DAYS, dateRange)) return `Last ${PRESET_DAYS[dateRange]} days`;
+  return days === 1 ? "The chosen day" : `The chosen ${days} days`;
+}
+
+/**
+ * The calendar day of a moment where the reader is, as a local date. The server
+ * keeps UTC, where a report made before 10 am in Brisbane is still yesterday's.
+ * An unknown time zone falls back to the server's.
+ */
+export function calendarDay(timeZone?: string | null): (at: Date) => Date {
+  let format: Intl.DateTimeFormat;
+  const parts = { year: "numeric", month: "numeric", day: "numeric" } as const;
+  try {
+    format = new Intl.DateTimeFormat("en-AU", { ...parts, timeZone: timeZone || undefined });
+  } catch {
+    format = new Intl.DateTimeFormat("en-AU", parts);
+  }
+  return (at) => {
+    const part = Object.fromEntries(format.formatToParts(at).map((p) => [p.type, Number(p.value)]));
+    return new Date(part.year, part.month - 1, part.day);
+  };
+}
+
+/** A calendar day as YYYY-MM-DD. */
+export function dayKey(day: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+}
+
+/**
+ * The filters every analytics request sends. A custom range and the start of
+ * the year go as exact moments, so they begin at midnight where the reader is.
+ */
+export function analyticsQuery(filters: {
+  dateRange: string;
+  customFrom?: string;
+  customTo?: string;
+  userId?: string;
+  hazardType?: string;
+  status?: string;
+}): Record<string, string> {
+  const { dateRange, customFrom, customTo, userId, hazardType, status } = filters;
+  const custom = dateRange === "custom" && customFrom && customTo;
+  const from = custom
+    ? moment(customFrom, "start")
+    : dateRange === "ytd"
+      ? new Date(new Date().getFullYear(), 0, 1)
+      : null;
+  return Object.fromEntries(
+    Object.entries({
+      dateRange,
+      from: from?.toISOString(),
+      to: custom ? moment(customTo, "end").toISOString() : undefined,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      userId,
+      hazardType,
+      status,
+    }).filter((entry): entry is [string, string] => Boolean(entry[1])),
+  );
+}
+
+/** What a report is worth: its latest estimate, or the cost recorded on it. */
+export function reportRevenue(report: {
+  estimates?: Array<{ totalIncGST: number | null }> | null;
+  totalCost?: number | null;
+}): number {
+  return report.estimates?.[0]?.totalIncGST || report.totalCost || 0;
+}
+
+/**
+ * When a report was finished, or null while it isn't. An edit to a draft
+ * finishes nothing; an approved or completed report with no completion date of
+ * its own falls back to its last change.
+ */
+export function reportCompletedAt(report: {
+  status: string;
+  completionDate: Date | null;
+  updatedAt: Date;
+}): Date | null {
+  if (report.completionDate) return report.completionDate;
+  return report.status === "COMPLETED" || report.status === "APPROVED"
+    ? report.updatedAt
+    : null;
+}
+
+/** Hours from creation to completion, or null if unfinished or past 30 days. */
+export function turnaroundHours(
+  report: Parameters<typeof reportCompletedAt>[0] & { createdAt: Date },
+): number | null {
+  const completed = reportCompletedAt(report);
+  if (!completed) return null;
+  const hours = (completed.getTime() - report.createdAt.getTime()) / (60 * 60 * 1000);
+  return hours > 0 && hours < 720 ? hours : null;
+}
+
+const STATES: Record<string, string> = {
+  "new south wales": "NSW",
+  victoria: "VIC",
+  queensland: "QLD",
+  "western australia": "WA",
+  "south australia": "SA",
+  tasmania: "TAS",
+  "northern territory": "NT",
+  "australian capital territory": "ACT",
+};
+const STATE_AT_END = new RegExp(
+  `\\b(${[...Object.values(STATES), ...Object.keys(STATES)].join("|")})[\\s,.]*(?:\\d{4})?[\\s,.]*(?:Australia)?[\\s,.]*$`,
+  "i",
+);
+
+/**
+ * The state a job is in. An address names it at the end, beside the postcode:
+ * a state earlier on is a street or suburb (Victoria Street, Brisbane QLD).
+ * Without one, an Australian business's postcode decides. A New Zealand
+ * postcode can match an Australian one, so it never does.
+ */
+export function reportState(report: {
+  propertyAddress: string | null;
+  propertyPostcode: string | null;
+  country?: string | null;
+}): string | null {
+  const address = report.propertyAddress?.trim() ?? "";
+  const named = address.match(STATE_AT_END)?.[1];
+  if (named) return STATES[named.toLowerCase()] ?? named.toUpperCase();
+  if ((report.country ?? "AU") !== "AU") return null;
+  return stateFromPostcode(
+    report.propertyPostcode || address.match(/\b(\d{4})[\s,.]*(?:Australia)?[\s,.]*$/i)?.[1],
+  );
+}

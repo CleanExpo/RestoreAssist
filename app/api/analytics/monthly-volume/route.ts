@@ -4,6 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
+import { calendarDay, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
+import { analyticsTarget, everyRow, reportFilters } from "@/lib/analytics/report-query";
 
 interface MonthlyData {
   month: string;
@@ -33,65 +35,12 @@ export async function GET(request: NextRequest) {
       60,
       Math.max(1, parseInt(searchParams.get("months") || "12") || 12),
     );
-    const userIdParam = searchParams.get("userId");
-
-    // Validate user access for team member analytics
-    let targetUserId = session.user.id;
-    if (userIdParam && userIdParam !== session.user.id) {
-      const isAdmin = session.user.role === "ADMIN";
-      const isManager = session.user.role === "MANAGER";
-
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' analytics",
-          status: 403,
-        });
-      }
-
-      const currentUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { organizationId: true },
-      });
-
-      if (!currentUser?.organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-
-      const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
-        select: { id: true, organizationId: true, role: true },
-      });
-
-      if (
-        !targetUser ||
-        targetUser.organizationId !== currentUser.organizationId
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User not found or not in your organization",
-          status: 403,
-        });
-      }
-
-      if (isManager && targetUser.role !== "USER") {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "Managers can only view Technicians' analytics",
-          status: 403,
-        });
-      }
-
-      targetUserId = userIdParam;
-    }
+    const target = await analyticsTarget(session.user.id, searchParams.get("userId"));
+    if (!target.ok) return apiError(request, target);
 
     // Calculate date range
-    const now = new Date();
+    const dayOf = calendarDay(searchParams.get("timeZone"));
+    const now = dayOf(new Date());
     const startDate = new Date(
       now.getFullYear(),
       now.getMonth() - months + 1,
@@ -99,21 +48,32 @@ export async function GET(request: NextRequest) {
     );
 
     // Fetch reports grouped by month
-    const reports = await prisma.report.findMany({
+    const reports = await everyRow((page) => prisma.report.findMany({
       where: {
-        userId: targetUserId,
-        createdAt: {
-          gte: startDate,
-        },
+        userId: target.userId,
+        // A day early, for time zones ahead of the server. A report from the
+        // month before has no month below to land in.
+        createdAt: { gte: new Date(startDate.getTime() - 24 * 60 * 60 * 1000) },
+        ...reportFilters({
+          hazardType: searchParams.get("hazardType"),
+          status: searchParams.get("status"),
+        }),
       },
-      take: 5000, // CLAUDE.md rule 4
+      ...page,
       select: {
         id: true,
         createdAt: true,
+        updatedAt: true,
+        completionDate: true,
         status: true,
-      } as any,
-      orderBy: { createdAt: "asc" },
-    });
+        totalCost: true,
+        estimates: {
+          take: 1,
+          orderBy: { createdAt: "desc" },
+          select: { totalIncGST: true },
+        },
+      },
+    }));
 
     // Group by month
     const monthlyMap = new Map<string, MonthlyData>();
@@ -143,21 +103,15 @@ export async function GET(request: NextRequest) {
 
     // Aggregate report data
     reports.forEach((report) => {
-      const date =
-        report.createdAt instanceof Date
-          ? report.createdAt
-          : new Date(report.createdAt as any);
+      const date = dayOf(report.createdAt);
       const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 
       const data = monthlyMap.get(monthKey);
       if (data) {
         data.reports += 1;
-        data.revenue += (report as any).totalEstimate || 0;
+        data.revenue += reportRevenue(report);
 
-        if (
-          (report as any).status === "COMPLETED" ||
-          (report as any).status === "APPROVED"
-        ) {
+        if (reportCompletedAt(report)) {
           data.completed += 1;
         } else {
           data.pending += 1;

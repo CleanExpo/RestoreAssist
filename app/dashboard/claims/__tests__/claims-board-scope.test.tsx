@@ -10,6 +10,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 const viewer = vi.hoisted(() => ({ role: "USER" }));
 const reportReach = vi.hoisted(() => vi.fn());
 const progressFindMany = vi.hoisted(() => vi.fn());
+const progressCount = vi.hoisted(() => vi.fn());
+const progressGroupBy = vi.hoisted(() => vi.fn());
 
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next-auth", () => ({
@@ -20,7 +22,13 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
   resolveReportReach: (...a: unknown[]) => reportReach(...a),
 }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { claimProgress: { findMany: (...a: unknown[]) => progressFindMany(...a) } },
+  prisma: {
+    claimProgress: {
+      findMany: (...a: unknown[]) => progressFindMany(...a),
+      count: (...a: unknown[]) => progressCount(...a),
+      groupBy: (...a: unknown[]) => progressGroupBy(...a),
+    },
+  },
 }));
 
 import ClaimsIndexPage from "../page";
@@ -71,6 +79,10 @@ beforeEach(() => {
   viewer.role = "USER";
   reportReach.mockReset().mockResolvedValue({ ok: true, data: ORG_REACH });
   progressFindMany.mockReset().mockImplementation(fakeDb);
+  progressCount.mockReset().mockImplementation(async (args: unknown) => (await fakeDb(args)).length);
+  progressGroupBy.mockReset().mockImplementation(async (args: unknown) => [
+    { currentState: "DRYING_ACTIVE", _count: { _all: (await fakeDb(args)).length } },
+  ]);
 });
 
 describe("claims board scope (RA-8043)", () => {
@@ -109,5 +121,69 @@ describe("claims board scope (RA-8043)", () => {
     const html = await boardAs("ADMIN");
     expect(whereSent()).toEqual({ report: { userId: "u1" } });
     expect(html).not.toContain("9 Bravo Firm St");
+  });
+});
+
+describe("claims board past one page", () => {
+  // 101 claims: the oldest, on page 2, is the only one still open and in need of review.
+  const many = Array.from({ length: 101 }, (_, i) => ({
+    id: `cp-${i}`,
+    reportId: `rep-${i}`,
+    currentState: i === 100 ? "INTAKE" : "CLOSED",
+    version: 1,
+    closedAt: i === 100 ? null : new Date("2026-10-19T01:00:00Z"),
+    managerReviewRequired: i === 100,
+    createdAt: new Date("2026-10-18T01:00:00Z"),
+    updatedAt: new Date("2026-10-20T01:00:00Z"),
+    report: { id: `rep-${i}`, propertyAddress: `Claim number ${i}.`, hazardType: "Water", title: null },
+  }));
+  type Args = {
+    where: { closedAt?: null; managerReviewRequired?: boolean; currentState?: { in: string[] } };
+    skip?: number;
+    take?: number;
+  };
+  const matching = ({ where }: Args) =>
+    many.filter(
+      (c) =>
+        (where.closedAt === undefined || c.closedAt === null) &&
+        (where.managerReviewRequired === undefined || c.managerReviewRequired) &&
+        (!where.currentState || where.currentState.in.includes(c.currentState)),
+    );
+
+  beforeEach(() => {
+    progressFindMany.mockImplementation(async (args: Args) =>
+      matching(args).slice(args.skip ?? 0, (args.skip ?? 0) + (args.take ?? Infinity)),
+    );
+    progressCount.mockImplementation(async (args: Args) => matching(args).length);
+    progressGroupBy.mockResolvedValue([
+      { currentState: "CLOSED", _count: { _all: 100 } },
+      { currentState: "INTAKE", _count: { _all: 1 } },
+    ]);
+  });
+
+  const table = (html: string) => html.slice(html.indexOf("<table"));
+
+  it("counts every claim, not only the page shown", async () => {
+    const html = (await boardAs("USER")).replaceAll("<!-- -->", "");
+    expect(html).toContain("101 total");
+    expect(html).toContain("1 open");
+    expect(html).toContain("1 need review");
+    // The board still shows the open job, though it isn't in the first 100 rows.
+    expect(html).toContain("Claim number 100.");
+    expect(table(html)).not.toContain("Claim number 100.");
+    expect(html).toContain("/dashboard/claims?page=2");
+  });
+
+  it("reaches the older claims on the next page", async () => {
+    const html = renderToStaticMarkup(
+      await ClaimsIndexPage({ searchParams: Promise.resolve({ page: "2" }) }),
+    );
+    expect(table(html)).toContain("Claim number 100.");
+    expect(table(html)).not.toContain("Claim number 0.");
+  });
+
+  it.each(["0", "-3", "99", "abc"])("shows a real page when asked for page %s", async (page) => {
+    await ClaimsIndexPage({ searchParams: Promise.resolve({ page }) });
+    expect([0, 100]).toContain((progressFindMany.mock.calls[0][0] as Args).skip);
   });
 });

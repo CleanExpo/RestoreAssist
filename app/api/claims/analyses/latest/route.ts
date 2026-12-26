@@ -26,6 +26,55 @@ function mapCategoryToUi(category: string): string {
   return CATEGORY_TO_UI[category] ?? category;
 }
 
+/**
+ * What analyze-batch saves beside the columns. Analyses saved before scores and
+ * missingElements were added lack them: those figures are unknown, not zero.
+ */
+type SavedAnalysis = {
+  scores?: { scopeAccuracy?: number };
+  missingElements?: {
+    australianStandards?: number;
+    whs?: number;
+    scopeOfWorks?: number;
+    equipment?: number;
+    monitoring?: number;
+  };
+  reportStructure?: unknown;
+  technicianPattern?: unknown;
+};
+
+function readSavedAnalysis(json: string | null): SavedAnalysis {
+  if (!json) return {};
+  try {
+    return (JSON.parse(json) as SavedAnalysis | null) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+type MissingCounts = {
+  iicrc: number;
+  ohs: number;
+  billing: number;
+  documentation: number;
+} & NonNullable<SavedAnalysis["missingElements"]>;
+
+/** The total, or null when any analysis has no figure to add. */
+function totalKnown(values: Array<number | undefined>): number | null {
+  return values.reduce<number | null>(
+    (sum, v) => (sum === null || v === undefined ? null : sum + v),
+    0,
+  );
+}
+
+/** The average over the analyses that have a figure, or null when none does. */
+function averageKnown(values: Array<number | undefined>): number | null {
+  const known = values.filter((v): v is number => v !== undefined);
+  return known.length
+    ? known.reduce((sum, v) => sum + v, 0) / known.length
+    : null;
+}
+
 function buildSummaryFromResults(
   results: Array<{
     issues: Array<{
@@ -36,7 +85,7 @@ function buildSummaryFromResults(
       severity?: string;
       isBillable?: boolean;
     }>;
-    missingElements: Record<string, number>;
+    missingElements: MissingCounts;
     scores: {
       completeness: number;
       compliance: number;
@@ -47,29 +96,19 @@ function buildSummaryFromResults(
     estimatedMissingRevenue?: number;
   }>,
 ) {
+  const total = (key: keyof MissingCounts) =>
+    totalKnown(results.map((r) => r.missingElements[key]));
   const totalMissingElements = {
-    iicrc: 0,
-    australianStandards: 0,
-    ohs: 0,
-    whs: 0,
-    scopeOfWorks: 0,
-    billing: 0,
-    documentation: 0,
-    equipment: 0,
-    monitoring: 0,
+    iicrc: total("iicrc"),
+    australianStandards: total("australianStandards"),
+    ohs: total("ohs"),
+    whs: total("whs"),
+    scopeOfWorks: total("scopeOfWorks"),
+    billing: total("billing"),
+    documentation: total("documentation"),
+    equipment: total("equipment"),
+    monitoring: total("monitoring"),
   };
-  for (const r of results) {
-    totalMissingElements.iicrc += r.missingElements?.iicrc ?? 0;
-    totalMissingElements.australianStandards +=
-      r.missingElements?.australianStandards ?? 0;
-    totalMissingElements.ohs += r.missingElements?.ohs ?? 0;
-    totalMissingElements.whs += r.missingElements?.whs ?? 0;
-    totalMissingElements.scopeOfWorks += r.missingElements?.scopeOfWorks ?? 0;
-    totalMissingElements.billing += r.missingElements?.billing ?? 0;
-    totalMissingElements.documentation += r.missingElements?.documentation ?? 0;
-    totalMissingElements.equipment += r.missingElements?.equipment ?? 0;
-    totalMissingElements.monitoring += r.missingElements?.monitoring ?? 0;
-  }
   const totalIssues = results.reduce(
     (sum, r) => sum + (r.issues?.length ?? 0),
     0,
@@ -89,9 +128,7 @@ function buildSummaryFromResults(
       standardization: n
         ? results.reduce((s, r) => s + (r.scores?.standardization ?? 0), 0) / n
         : 0,
-      scopeAccuracy: n
-        ? results.reduce((s, r) => s + (r.scores?.scopeAccuracy ?? 0), 0) / n
-        : 0,
+      scopeAccuracy: averageKnown(results.map((r) => r.scores?.scopeAccuracy)),
       billingAccuracy: n
         ? results.reduce((s, r) => s + (r.scores?.billingAccuracy ?? 0), 0) / n
         : 0,
@@ -163,35 +200,25 @@ export async function GET(request: NextRequest) {
         estimatedHours: me.estimatedHours ?? undefined,
         suggestedLineItem: me.suggestedLineItem ?? undefined,
       }));
+      const saved = readSavedAnalysis(a.fullAnalysisData);
       const missingElements = {
         iicrc: a.missingIICRCElements ?? 0,
-        australianStandards: 0,
+        australianStandards: saved.missingElements?.australianStandards,
         ohs: a.missingOHSElements ?? 0,
-        whs: 0,
-        scopeOfWorks: 0,
+        whs: saved.missingElements?.whs,
+        scopeOfWorks: saved.missingElements?.scopeOfWorks,
         billing: a.missingBillingItems ?? 0,
         documentation: a.missingDocumentation ?? 0,
-        equipment: 0,
-        monitoring: 0,
+        equipment: saved.missingElements?.equipment,
+        monitoring: saved.missingElements?.monitoring,
       };
       const scores = {
         completeness: a.completenessScore ?? 0,
         compliance: a.complianceScore ?? 0,
         standardization: a.standardizationScore ?? 0,
-        scopeAccuracy: 0,
+        scopeAccuracy: saved.scores?.scopeAccuracy,
         billingAccuracy: a.billingAccuracyScore ?? 0,
       };
-      let reportStructure: any;
-      let technicianPattern: any;
-      if (a.fullAnalysisData) {
-        try {
-          const parsed = JSON.parse(a.fullAnalysisData);
-          reportStructure = parsed.reportStructure;
-          technicianPattern = parsed.technicianPattern;
-        } catch {
-          // ignore
-        }
-      }
       return {
         fileName: a.fileName,
         fileId: a.googleDriveFileId,
@@ -201,8 +228,8 @@ export async function GET(request: NextRequest) {
         estimatedMissingRevenue: a.estimatedMissingRevenue ?? undefined,
         standardsReferenced: undefined as string[] | undefined,
         complianceGaps: undefined as string[] | undefined,
-        reportStructure,
-        technicianPattern,
+        reportStructure: saved.reportStructure,
+        technicianPattern: saved.technicianPattern,
       };
     });
 

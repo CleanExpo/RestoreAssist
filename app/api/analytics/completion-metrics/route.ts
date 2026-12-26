@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
+import { calendarDay, dayKey, reportCompletedAt, reportPeriod } from "@/lib/analytics/report-period";
+import { everyRow, reportFilters } from "@/lib/analytics/report-query";
 import { average, median, calculatePercentiles } from "@/lib/analytics-utils";
 
 export async function GET(request: NextRequest) {
@@ -101,33 +103,33 @@ export async function GET(request: NextRequest) {
       targetUserId = userIdParam;
     }
 
-    // Get date filter
-    const now = new Date();
-    let startDate: Date;
-
-    switch (dateRange) {
-      case "7days":
-        startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-        break;
-      case "30days":
-        startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-        break;
-      case "90days":
-        startDate = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-        break;
-      default:
-        startDate = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+    const period = reportPeriod({
+      dateRange,
+      from: searchParams.get("from"),
+      to: searchParams.get("to"),
+    });
+    if (!period) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Choose a listed date range, or a start date on or before the end date",
+        status: 400,
+      });
     }
+    const filters = reportFilters({
+      hazardType: searchParams.get("hazardType"),
+      status: searchParams.get("status"),
+    });
+
+    const dayOf = calendarDay(searchParams.get("timeZone"));
 
     // Fetch all reports (for completion rate calculation)
-    const allReports = await prisma.report.findMany({
+    const allReports = await everyRow((page) => prisma.report.findMany({
       where: {
         userId: targetUserId,
-        createdAt: {
-          gte: startDate,
-        },
+        createdAt: { gte: period.start, lte: period.end },
+        ...filters,
       },
-      take: 5000, // CLAUDE.md rule 4
+      ...page,
       select: {
         id: true,
         status: true,
@@ -136,14 +138,13 @@ export async function GET(request: NextRequest) {
         completionDate: true,
         hazardType: true,
       },
-      orderBy: { createdAt: "asc" },
-    });
+    }));
 
     // Filter completed reports for time calculations
-    const reports = allReports.filter(
-      (r) =>
-        r.status === "COMPLETED" || r.status === "APPROVED" || r.completionDate,
-    );
+    const reports = allReports.flatMap((r) => {
+      const completedAt = reportCompletedAt(r);
+      return completedAt ? [{ ...r, completedAt }] : [];
+    });
 
     // Calculate completion rate
     const totalReports = allReports.length;
@@ -160,7 +161,9 @@ export async function GET(request: NextRequest) {
           avgDays: 0,
           medianDays: 0,
           p95Days: 0,
-          totalReports: 0,
+          totalReports,
+          completedReports: 0,
+          completionRate: 0,
         },
         byHazardType: [],
         timeSeries: [],
@@ -173,9 +176,8 @@ export async function GET(request: NextRequest) {
     const timeSeriesData = new Map<string, number[]>();
 
     reports.forEach((report) => {
-      const completionDate = report.completionDate || report.updatedAt;
       const days =
-        (completionDate.getTime() - report.createdAt.getTime()) /
+        (report.completedAt.getTime() - report.createdAt.getTime()) /
         (1000 * 60 * 60 * 24);
 
       if (days > 0 && days < 365) {
@@ -183,9 +185,9 @@ export async function GET(request: NextRequest) {
         completionTimes.push(days);
 
         // Group by week
-        const weekStart = new Date(report.createdAt);
+        const weekStart = dayOf(report.createdAt);
         weekStart.setDate(weekStart.getDate() - weekStart.getDay());
-        const weekKey = weekStart.toISOString().split("T")[0];
+        const weekKey = dayKey(weekStart);
 
         const weekData = timeSeriesData.get(weekKey) || [];
         weekData.push(days);
@@ -210,9 +212,8 @@ export async function GET(request: NextRequest) {
     >();
 
     reports.forEach((report) => {
-      const completionDate = report.completionDate || report.updatedAt;
       const days =
-        (completionDate.getTime() - report.createdAt.getTime()) /
+        (report.completedAt.getTime() - report.createdAt.getTime()) /
         (1000 * 60 * 60 * 24);
 
       if (days > 0 && days < 365) {

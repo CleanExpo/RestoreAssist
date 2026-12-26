@@ -17,8 +17,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
-export type NarrativePeriod = "month" | "quarter" | "year";
-
 interface NarrativeResponse {
   narrative: string;
   generatedAt: string;
@@ -26,7 +24,8 @@ interface NarrativeResponse {
 }
 
 interface AINarrativeCardProps {
-  period?: NarrativePeriod;
+  /** The page's filters, as every other card sends them. */
+  filters?: Record<string, string>;
 }
 
 /**
@@ -53,8 +52,10 @@ async function hasNoAnthropicConnection(): Promise<boolean> {
   }
 }
 
+const NO_FILTERS: Record<string, string> = {};
+
 export default function AINarrativeCard({
-  period = "month",
+  filters = NO_FILTERS,
 }: AINarrativeCardProps) {
   const [narrative, setNarrative] = useState<string | null>(null);
   const [generatedAt, setGeneratedAt] = useState<string | null>(null);
@@ -74,7 +75,9 @@ export default function AINarrativeCard({
         return;
       }
       const url = new URL("/api/analytics/narrative", window.location.origin);
-      url.searchParams.set("period", period);
+      for (const [name, value] of Object.entries(filters)) {
+        url.searchParams.set(name, value);
+      }
       url.searchParams.set("compareTo", "previous");
 
       const res = await fetch(url);
@@ -102,7 +105,7 @@ export default function AINarrativeCard({
     } finally {
       setLoading(false);
     }
-  }, [period]);
+  }, [filters]);
 
   useEffect(() => {
     fetchNarrative();
@@ -257,7 +260,7 @@ export default function AINarrativeCard({
                   "text-brand-navy dark:text-brand-gold",
                 )}
               >
-                What changed this {period}
+                What changed in this period
               </h3>
               <button
                 type="button"
