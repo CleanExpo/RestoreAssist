@@ -1,5 +1,6 @@
 /**
- * RA-1349 — structured error reporting for Vercel Observability.
+ * RA-1349 — structured error reporting. Production runs on DigitalOcean, whose
+ * runtime log holds these lines; lib/ops/error-alert.ts emails a digest of them.
  *
  * Vercel Observability auto-indexes `console.error` from Functions, but
  * the grouping + alerting works much better when we emit a consistent
@@ -53,6 +54,19 @@ const scrubValue = (value: unknown): unknown =>
  * toString is not a plain string falls back to a fixed line with no raw
  * content, so nothing unscrubbed reaches the log.
  */
+type ErrorSink = (payload: Record<string, unknown>) => void;
+let errorSink: ErrorSink | undefined;
+
+/**
+ * Registers the one process-wide listener for reported errors (the error
+ * alert digest, lib/ops/error-alert.ts). It receives the payload after it has
+ * been scrubbed. Kept as a registration so this module, which the browser
+ * also loads, imports nothing server-only.
+ */
+export function setErrorSink(sink: ErrorSink | undefined): void {
+  errorSink = sink;
+}
+
 export function reportError(error: unknown, context: ErrorContext = {}): void {
   try {
     const scrubbedContext = Object.fromEntries(
@@ -70,9 +84,14 @@ export function reportError(error: unknown, context: ErrorContext = {}): void {
       timestamp: new Date().toISOString(),
       ...scrubbedContext,
     };
-    // Prefix lets Vercel Observability filter on `[error]` and alert
-    // policies group by payload.route / payload.stage.
+    // One searchable line per error in the runtime log (DigitalOcean in
+    // production), grouped by payload.route / payload.stage.
     console.error("[error]", JSON.stringify(payload));
+    try {
+      errorSink?.(payload);
+    } catch {
+      // The alert digest is best-effort; the log line is already written.
+    }
   } catch {
     try {
       console.error(

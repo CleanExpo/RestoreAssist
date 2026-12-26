@@ -38,6 +38,15 @@ export async function register() {
   } catch (error) {
     reportError(error, { stage: "scheduler-backup-start" });
   }
+  // Errors reported anywhere in the app are emailed as a digest to
+  // CRON_ALERT_EMAIL (lib/ops/error-alert.ts), so a failing route is not
+  // only a line in a log nobody reads.
+  try {
+    const { startErrorAlerts } = await import("@/lib/ops/error-alert");
+    startErrorAlerts();
+  } catch (error) {
+    reportError(error, { stage: "error-alerts-start" });
+  }
   // The app checks its own /api/health and emails CRON_ALERT_EMAIL when it
   // keeps failing (lib/ops/health-watch.ts).
   try {
