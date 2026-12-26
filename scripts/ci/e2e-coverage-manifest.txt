@@ -112,6 +112,7 @@ trial-no-paywall.spec.ts                 smoke
 v1-reference-claim.spec.ts               workflow:sketch-e2e.yml
 v2-sketch-workflow.spec.ts               a1
 walkthrough/client.spec.ts               unrun:three-persona walkthrough; runs only against an already-running localhost server via walkthrough.config.ts, which refuses non-local URLs and starts no server; no pipeline boots one
+walkthrough/finished-job.spec.ts         unrun:RA-7968 recorded walk; runs only against an already-running localhost server and photo stand-in via walkthrough.config.ts, which refuses non-local URLs and starts no server; no pipeline boots one
 walkthrough/owner.spec.ts                unrun:three-persona walkthrough; runs only against an already-running localhost server via walkthrough.config.ts, which refuses non-local URLs and starts no server; no pipeline boots one
 walkthrough/technician.spec.ts           unrun:three-persona walkthrough; runs only against an already-running localhost server via walkthrough.config.ts, which refuses non-local URLs and starts no server; no pipeline boots one
 warehouse.spec.ts                        workflow:sketch-e2e.yml
