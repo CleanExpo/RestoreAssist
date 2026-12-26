@@ -21,7 +21,7 @@ export interface ApiRouteAuditReport {
   findings: ApiRouteFinding[];
 }
 
-const EXEMPT_ROUTE_PREFIXES = [
+export const EXEMPT_ROUTE_PREFIXES = [
   "app/api/auth/",
   "app/api/cron/",
   "app/api/webhooks/",
@@ -90,11 +90,11 @@ function walkRouteFiles(dir: string): string[] {
   return files.sort();
 }
 
-function isPrefixMatch(file: string, prefixes: string[]): boolean {
+export function isPrefixMatch(file: string, prefixes: string[]): boolean {
   return prefixes.some((prefix) => file.startsWith(prefix));
 }
 
-function isPublicTokenRoute(file: string): boolean {
+export function isPublicTokenRoute(file: string): boolean {
   return (
     PUBLIC_TOKEN_ROUTE_PATHS.has(file) ||
     isPrefixMatch(file, PUBLIC_TOKEN_ROUTE_PREFIXES)
@@ -156,13 +156,13 @@ export function reviewedContentHash(content: string): string {
 // The one answer to "is this route gated?". A pinned path is decided by its pin
 // alone: it never falls back to the name matches in hasAuth(), so a comment
 // naming another gate cannot stand in for the reviewed bytes.
-function isGated(file: string, content: string): boolean {
+export function isGated(file: string, content: string): boolean {
   const pin = REVIEWED_ROUTE_GATES.get(file);
   if (pin !== undefined) return reviewedContentHash(content) === pin;
   return hasAuth(content);
 }
 
-function hasTestHelperEnvGuard(content: string): boolean {
+export function hasTestHelperEnvGuard(content: string): boolean {
   // Inline guard (historical form) OR the centralized two-key predicate
   // testHelpersBlocked() from app/api/test/_helpers.ts, which performs the same
   // ALLOW_TEST_HELPERS check plus the VERCEL_ENV production hard-block. Both are
