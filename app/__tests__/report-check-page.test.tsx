@@ -62,8 +62,15 @@ describe("Report check entry", () => {
     render(<ReportCheckPage />);
     const log = screen.getByRole("region", { name: "Can you account for every equipment day?" });
     expect(log.textContent).toContain("three days");
-    expect(log.textContent).toContain("10 May, 10 am");
-    expect(log.textContent).toContain("12 May, 10 am");
+    const entries = Array.from(log.querySelectorAll("dt"), (time) => [
+      time.textContent,
+      time.nextElementSibling?.textContent,
+    ]);
+    expect(entries).toEqual([
+      ["10 May, 10 am", "Jo placed air mover A1 beside the sink."],
+      ["12 May, 10 am", "Jo collected A1 from the kitchen."],
+    ]);
+    expect(log.textContent).toContain("The log alone can’t tell you how long the machine ran or what to charge.");
     expect(log.textContent).toContain("48 hours on site");
     expect(log.textContent).toContain("Leave the third day out");
     expect(log.textContent).not.toMatch(/[$£€]/);
