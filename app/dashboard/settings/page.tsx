@@ -572,10 +572,10 @@ export default function SettingsPage() {
 
             <div className="space-y-4">
               <a href="/api/user/export" download className="w-full flex items-center gap-3 px-4 py-3 border border-slate-600 rounded-lg hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors touch-manipulation">
-                <Download className="w-4 h-4" />
+                <Download className="w-4 h-4 shrink-0" />
                 <span>
                   Export Data
-                  <span className="block text-xs text-slate-600 dark:text-slate-400">Up to 1,000 reports per download. If you have ever belonged to another business, you get your profile only. Ask the owner of that business for job records.</span>
+                  <span className="block text-xs text-slate-600 dark:text-slate-400">Up to 1,000 reports per download, and three downloads every 15 minutes from one internet connection. After three, wait 15 minutes. If you have ever belonged to another business, you get your profile only. Ask the owner of that business for job records.</span>
                 </span>
               </a>
 
