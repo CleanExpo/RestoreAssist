@@ -130,7 +130,12 @@ export async function runPulseDigest(): Promise<CronJobResult> {
     await Promise.all([
       prisma.dryingGoalRecord.findMany({
         where: { inspectionId: { in: inspectionIds } },
-        select: { inspectionId: true, targetCategory: true, targetClass: true },
+        select: {
+          inspectionId: true,
+          targetCategory: true,
+          targetClass: true,
+          materialTargets: true,
+        },
       }),
       prisma.inspectionWorkflow.findMany({
         where: { inspectionId: { in: inspectionIds } },
@@ -171,6 +176,10 @@ export async function runPulseDigest(): Promise<CronJobResult> {
       readings: job.moistureReadings,
       targetCategory: dryingGoal?.targetCategory,
       targetClass: dryingGoal?.targetClass,
+      storedTargets: dryingGoal?.materialTargets as
+        | Record<string, number>
+        | null
+        | undefined,
       now,
     });
 

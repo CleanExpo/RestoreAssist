@@ -35,6 +35,8 @@ type MoistureReadingSuccess = {
   location: string;
   surfaceType: string;
   moistureLevel: number;
+  /** RA-9240: null for a moisture reading; otherwise what the number measures. */
+  unit: string | null;
   depth: string;
   notes: string | null;
   photoUrl: string | null;
@@ -59,6 +61,30 @@ interface MoistureReadingEntryFormProps {
 const DEPTH_OPTIONS = ["Surface", "Subsurface"];
 const NOT_ON_PLAN = "__not_on_plan__";
 
+/** RA-9240: the meters on this form that do not measure moisture. */
+const METER_UNITS: Readonly<Record<string, "RH" | "CELSIUS">> = {
+  hygrometer: "RH",
+  infrared: "CELSIUS",
+};
+
+/** One reading as it was taken. The parts change together or not at all. */
+type TakenReading = {
+  value: string;
+  unit: "RH" | "CELSIUS" | null;
+  /** RA-1611: "ble" when a paired meter filled the value in. */
+  source: "manual" | "ble";
+};
+const emptyReading = (meterType: string): TakenReading => ({
+  value: "",
+  unit: METER_UNITS[meterType] ?? null,
+  source: "manual",
+});
+
+const LEVEL_LABELS = {
+  RH: "Relative Humidity (%)",
+  CELSIUS: "Temperature (°C)",
+} as const;
+
 export function MoistureReadingEntryForm({
   inspectionId,
   onSuccess,
@@ -71,13 +97,14 @@ export function MoistureReadingEntryForm({
   const [material, setMaterial] = useState("timber");
   const [meterType, setMeterType] = useState("pin");
   const [depth, setDepth] = useState("Surface");
-  const [moistureLevel, setMoistureLevel] = useState("");
+  // RA-9240: value, unit and source in one state, so a number typed or read for
+  // one meter can never be saved as another meter's reading.
+  const [taken, setTaken] = useState<TakenReading>(() => emptyReading("pin"));
+  const { value: moistureLevel, unit, source } = taken;
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [queuedLocally, setQueuedLocally] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // RA-1611: BLE meter integration — "ble" when value was pre-filled from a paired meter
-  const [source, setSource] = useState<"manual" | "ble">("manual");
   const [isBaseline, setIsBaseline] = useState(false);
   const [isMonitoringPoint, setIsMonitoringPoint] = useState(false);
   const ble = useBluetoothMeter("testo-605");
@@ -85,7 +112,7 @@ export function MoistureReadingEntryForm({
   const std = getDryStandard(material);
   const level = parseFloat(moistureLevel);
   const hasLevel = !isNaN(level) && moistureLevel !== "";
-  const status = hasLevel ? getMoistureStatus(level, material) : null;
+  const status = hasLevel && !unit ? getMoistureStatus(level, material) : null;
   const statusColors = status ? STATUS_COLORS[status] : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -121,6 +148,7 @@ export function MoistureReadingEntryForm({
       sketchRoomId,
       surfaceType: material,
       moistureLevel: level,
+      ...(unit && { unit }),
       depth,
       notes: notes.trim() || null,
       source,
@@ -136,9 +164,8 @@ export function MoistureReadingEntryForm({
       onSuccess(reading);
       setLocation("");
       setRoomChoice("");
-      setMoistureLevel("");
+      setTaken(emptyReading(meterType));
       setNotes("");
-      setSource("manual");
       setIsBaseline(false);
       setIsMonitoringPoint(false);
     };
@@ -148,6 +175,7 @@ export function MoistureReadingEntryForm({
       location: payload.location,
       surfaceType: payload.surfaceType,
       moistureLevel: payload.moistureLevel,
+      unit: unit as string | null,
       depth: payload.depth,
       notes: payload.notes,
       photoUrl: null as string | null,
@@ -217,6 +245,7 @@ export function MoistureReadingEntryForm({
         location: record.location ?? payload.location,
         surfaceType: record.surfaceType ?? payload.surfaceType,
         moistureLevel: record.moistureLevel ?? payload.moistureLevel,
+        unit: record.unit ?? unit,
         depth: record.depth ?? payload.depth,
         notes: record.notes ?? payload.notes,
         photoUrl: record.photoUrl ?? null,
@@ -389,7 +418,11 @@ export function MoistureReadingEntryForm({
         <select
           id="moisture-meter-type"
           value={meterType}
-          onChange={(e) => setMeterType(e.target.value)}
+          onChange={(e) => {
+            setMeterType(e.target.value);
+            // The number on screen came from the other meter, so it goes.
+            setTaken(emptyReading(e.target.value));
+          }}
           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-brand-harbour-500"
         >
           {METER_TYPES.map((m) => (
@@ -407,7 +440,7 @@ export function MoistureReadingEntryForm({
             htmlFor="moisture-level"
             className="text-xs font-medium text-slate-700 dark:text-slate-300"
           >
-            Moisture Reading (%) <span className="text-destructive">*</span>
+            {unit ? LEVEL_LABELS[unit] : "Moisture Reading (%)"} <span className="text-destructive">*</span>
           </label>
           {/* RA-1611: BLE meter connect button */}
           {ble.availability === "available" && (
@@ -426,15 +459,18 @@ export function MoistureReadingEntryForm({
                   const result = await ble.read();
                   if (result) {
                     if (isEnvironmentalReading(result)) {
-                      setMoistureLevel(
-                        String(result.relativeHumidityPercent.toFixed(1)),
-                      );
+                      setTaken({
+                        value: result.relativeHumidityPercent.toFixed(1),
+                        unit: "RH",
+                        source: "ble",
+                      });
                     } else if (isMoistureReading(result)) {
-                      setMoistureLevel(
-                        String(result.moistureContentPercent.toFixed(1)),
-                      );
+                      setTaken({
+                        value: result.moistureContentPercent.toFixed(1),
+                        unit: null,
+                        source: "ble",
+                      });
                     }
-                    setSource("ble");
                   }
                 }
               }}
@@ -478,8 +514,12 @@ export function MoistureReadingEntryForm({
             step={0.1}
             value={moistureLevel}
             onChange={(e) => {
-              setMoistureLevel(e.target.value);
-              setSource("manual"); // user edited — revert to manual
+              const value = e.target.value;
+              // An edited meter value keeps what it measures; a cleared one
+              // starts again as the chosen meter's.
+              setTaken((t) =>
+                value === "" ? emptyReading(meterType) : { ...t, value, source: "manual" },
+              );
             }}
             placeholder="0.0"
             className={cn(

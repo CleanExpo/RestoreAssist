@@ -28,6 +28,7 @@ export function formatClaimContextForPrompt(args: {
   if (isWater) {
     lines.push(
       `Wet monitoring points (latest): ${context.wetReadingCount}`,
+      `Readings that could not be assessed as moisture: ${context.notAssessedCount}`,
       `Baseline captured: ${context.baselineCaptured ? "yes" : "no"}`,
     );
   }

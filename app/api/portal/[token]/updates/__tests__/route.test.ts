@@ -97,4 +97,12 @@ describe("GET /api/portal/[token]/updates", () => {
     const serialized = JSON.stringify(feed.dryingTimeline);
     expect(serialized).not.toContain("1.2"); // the raw moistureLevel reading
   });
+
+  // RA-9240: the portal judges on the same stored target as the certificate.
+  it("does not show an area complete when it is above the job's stored target", async () => {
+    p.dryingGoalRecord.findUnique.mockResolvedValue({ materialTargets: { plasterboard: 1 } });
+    const feed = (await (await GET(req(), params)).json()).data;
+    expect(feed.dryingTimeline[0].estimateLabel).not.toMatch(/complete/);
+    expect(p.dryingGoalRecord.findUnique.mock.calls[0][0].select.materialTargets).toBe(true);
+  });
 });

@@ -16,6 +16,8 @@ export type ClaimContext = {
    * reference reading, else the guide value), judged by readingGoalStatus.
    */
   wetReadingCount: number;
+  /** RA-9240: readings nobody could judge, so 0 wet is not read as all dry. */
+  notAssessedCount: number;
   baselineCaptured: boolean;
   monitoringPointCount: number;
   completenessHint: string | null;
@@ -81,13 +83,10 @@ export async function loadClaimContext(
   // RA-8517: no fixed number here. The drying goal owner decides, using the
   // job's reference readings first and the guide only without one.
   const references = pickReferenceReadings(readings);
-  const wetReadingCount = latest.filter(
-    (r) =>
-      readingGoalStatus(
-        { surfaceType: r.surfaceType, moistureLevel: r.moistureLevel, unit: r.unit },
-        references,
-      ).status !== "dry",
-  ).length;
+  // RA-9240: a reading that is not moisture is not counted as a wet one.
+  const statuses = latest.map((r) => readingGoalStatus(r, references).status);
+  const wetReadingCount = statuses.filter((s) => s === "wet" || s === "drying").length;
+  const notAssessedCount = statuses.filter((s) => s === "not-assessed").length;
   const { baselineCaptured, monitoringPointCount } = moistureFacts(readings);
 
   const wdc = await prisma.waterDamageClassification.findUnique({
@@ -110,6 +109,7 @@ export async function loadClaimContext(
     claimType: inspection.claimType,
     missingFields,
     wetReadingCount,
+    notAssessedCount,
     baselineCaptured,
     monitoringPointCount,
     completenessHint:

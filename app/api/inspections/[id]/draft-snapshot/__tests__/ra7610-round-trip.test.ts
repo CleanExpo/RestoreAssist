@@ -111,4 +111,34 @@ describe("PUT inspection draft snapshot — RA-7610 room-link round trip", () =>
     ).data[0];
     expect(written.sketchRoomId).toBe("sr-living");
   });
+
+  // RA-9240: a humidity reading saved without its unit reads as moisture.
+  async function saveNewReading(unit: unknown) {
+    return PUT(
+      new NextRequest("http://localhost/api/inspections/insp_1/draft-snapshot", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          baseIds: { moistureReadings: [] },
+          environmentalData: null,
+          moistureReadings: [
+            { location: "Hall", surfaceType: "timber", moistureLevel: 10, depth: "Surface", unit },
+          ],
+          affectedAreas: [],
+          scopeItems: [],
+        }),
+      }),
+      { params: Promise.resolve({ id: "insp_1" }) },
+    );
+  }
+
+  it("keeps the unit of a new reading", async () => {
+    expect((await saveNewReading("RH")).status).toBe(200);
+    expect(tx.moistureReading.createMany.mock.calls[0][0].data[0].unit).toBe("RH");
+  });
+
+  it("refuses a new reading whose unit it does not know", async () => {
+    expect((await saveNewReading("fathoms")).status).toBe(400);
+    expect(tx.moistureReading.createMany).not.toHaveBeenCalled();
+  });
 });

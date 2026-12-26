@@ -13,6 +13,7 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { assertInspectionCapturable } from "@/lib/auth/assert-tenancy";
+import { UNKNOWN_UNIT_MESSAGE, unitToStore } from "@/lib/moisture/units";
 
 function parseMoistureFlag(value: unknown): boolean {
   if (value === true || value === "true" || value === 1 || value === "1") {
@@ -120,6 +121,16 @@ export async function POST(
           });
         }
 
+        // RA-9240: without its unit, a humidity value reads back as moisture.
+        const unit = unitToStore(body.unit);
+        if (unit === undefined) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: UNKNOWN_UNIT_MESSAGE,
+            status: 400,
+          });
+        }
+
         // Create moisture reading
         // Note: mapX/mapY are set separately when user places reading on the floor plan map
         //
@@ -142,6 +153,7 @@ export async function POST(
           location: sanitizeString(body.location.trim(), 200),
           surfaceType: sanitizeString(body.surfaceType, 100),
           moistureLevel: rawLevel,
+          unit,
           depth: sanitizeString(body.depth || "Surface", 50),
           notes: body.notes ? sanitizeString(body.notes, 2000) : null,
           photoUrl,
@@ -152,15 +164,9 @@ export async function POST(
           isBaseline: parseMoistureFlag(body.isBaseline),
           isMonitoringPoint: parseMoistureFlag(body.isMonitoringPoint),
         };
-        // Meter identity and unit (RA-1141 columns). A meter-photo reading now
-        // keeps what the photo showed instead of dropping it. Unit is an
-        // allow-list; vendor and model are sanitised free text.
-        if (
-          typeof body.unit === "string" &&
-          ["PERCENT_MC", "WME", "RH", "CELSIUS"].includes(body.unit)
-        ) {
-          createData.unit = body.unit;
-        }
+        // Meter identity (RA-1141 columns). A meter-photo reading keeps what
+        // the photo showed instead of dropping it. Sanitised free text; the
+        // unit is checked above.
         if (typeof body.deviceVendor === "string" && body.deviceVendor.trim()) {
           createData.deviceVendor = sanitizeString(body.deviceVendor.trim(), 100);
         }

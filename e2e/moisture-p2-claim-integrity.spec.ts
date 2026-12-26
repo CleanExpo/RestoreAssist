@@ -11,7 +11,7 @@ test.describe("P2 moisture claim integrity", () => {
     "Set ALLOW_TEST_HELPERS=true",
   );
 
-  test("POST persists baseline/monitoring; drying goal uses latest per point", async ({
+  test("POST persists baseline/monitoring; a dry reading does not hide a wet one from the same visit", async ({
     page,
   }) => {
     const inspectionId = `p2-moisture-${Date.now()}`;
@@ -81,8 +81,12 @@ test.describe("P2 moisture claim integrity", () => {
     );
     expect(evaluate.ok()).toBeTruthy();
     const evalJson = await evaluate.json();
-    expect(evalJson.status).toBe("ACHIEVED");
+    // RA-9240: both readings are seconds apart, so they are one visit and the
+    // wettest stands. Nothing records that the 8% spot is the 28% spot.
+    expect(evalJson.status).toBe("IN_PROGRESS");
     expect(evalJson.readingsChecked).toBe(1);
+    expect(evalJson.failingReadings).toHaveLength(1);
+    expect(evalJson.failingReadings[0].moistureLevel).toBe(28);
   });
 
   test("invalidation retains row and excludes from drying evaluation", async ({

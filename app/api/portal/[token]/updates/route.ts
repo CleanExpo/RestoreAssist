@@ -92,7 +92,7 @@ export async function GET(
         : Promise.resolve([]),
       prisma.dryingGoalRecord.findUnique({
         where: { inspectionId: inspection.id },
-        select: { targetCategory: true, targetClass: true },
+        select: { targetCategory: true, targetClass: true, materialTargets: true },
       }),
     ]);
 
@@ -108,6 +108,10 @@ export async function GET(
       readings: inspection.moistureReadings,
       targetCategory: dryingGoal?.targetCategory,
       targetClass: dryingGoal?.targetClass,
+      storedTargets: dryingGoal?.materialTargets as
+        | Record<string, number>
+        | null
+        | undefined,
     });
 
     return NextResponse.json({
