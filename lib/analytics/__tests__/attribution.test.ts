@@ -129,6 +129,40 @@ describe("marketing consent", () => {
     syncMarketing(doc, new URL("/signup", origin));
     expect(jar.has(FIRST_TOUCH_COOKIE)).toBe(false);
   });
+  it.each([
+    ["gclid", "google-ads"],
+    ["fbclid", "meta"],
+  ])("drops every campaign label containing a decoded %s", (provider, source) => {
+    const keys = ["source", "medium", "campaign", "content", "term"];
+    for (const key of keys) {
+      for (const label of ["synthetic ID", "prefix-synthetic ID-suffix", "x".repeat(124) + "synthetic ID"]) {
+        const page = new URL("/report-check", origin);
+        page.searchParams.append(provider, "");
+        page.searchParams.append(provider, "synthetic ID");
+        page.searchParams.append("utm_" + key, label);
+        const { doc, jar, signup } = browser();
+        expect(setMarketing(doc, page, "allow")).toBe("allow");
+        const cookie = decodeURIComponent(jar.get(FIRST_TOUCH_COOKIE)!);
+        expect(cookie).not.toContain("synthetic ID");
+        expect(JSON.stringify(signup())).not.toContain("synthetic ID");
+        expect(signup()?.source).toBe(source);
+        if (key !== "source") expect(signup()).not.toHaveProperty(key);
+      }
+    }
+  });
+
+  it.each(["/report-check", "/signup", "/pricing"])("preserves distinct Unicode campaign labels on %s", (path) => {
+    const page = new URL(path, origin);
+    page.searchParams.set("utm_source", "café");
+    page.searchParams.set("utm_campaign", "caf");
+    page.searchParams.set("utm_content", "bad\u0000label");
+    page.searchParams.set("utm_term", "😀".repeat(121));
+    const { doc, signup } = browser();
+    expect(setMarketing(doc, page, "allow")).toBe("allow");
+    expect(signup()).toMatchObject({ source: "café", campaign: "caf", term: "😀".repeat(120) });
+    expect(signup()).not.toHaveProperty("content");
+  });
+
   it("rejects invalid choices without changing or collecting anything", () => {
     for (const value of [undefined, null, [], 0, -1, 1.5, NaN, Infinity, Number.MAX_VALUE, "", "invalid", "USD"]) {
       const { doc, writes, signup } = browser({ ra_marketing: "decline-v1" });

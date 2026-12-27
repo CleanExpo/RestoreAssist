@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { __setCapacitorForTesting, isCapacitorIOS, isCapacitorAndroid } from "@/lib/capacitor";
+import { BiometricLockScreen } from "@/components/capacitor/BiometricLockScreen";
 import { CapacitorProvider } from "@/components/providers/CapacitorProvider";
 import { PwaInstallPrompt } from "@/components/pwa-install-prompt";
 import { PublicAssistantOrb } from "@/components/avatar/PublicAssistantOrb";
@@ -15,10 +16,12 @@ vi.mock("@/components/landing/home/MarketingShell", () => ({
   MarketingShell: ({ children }: { children: ReactNode }) => <main>{children}</main>,
 }));
 
-vi.mock("next-auth/react", () => ({ useSession: () => ({ status: "unauthenticated" }) }));
+const auth = vi.hoisted(() => ({ status: "unauthenticated" }));
+vi.mock("next-auth/react", () => ({ useSession: () => ({ status: auth.status }) }));
 vi.mock("@/components/avatar/AvatarOrb", () => ({ AvatarOrb: () => null }));
 
 afterEach(() => {
+  auth.status = "unauthenticated";
   __setCapacitorForTesting(null);
   history.replaceState(null, "", "/");
   cleanup();
@@ -85,18 +88,32 @@ describe("Report check entry", () => {
     expect(new URL(link.href).pathname).toBe("/pathway");
   });
 
-  it("registers the primary image and falls back when the entry is unavailable", async () => {
-    const primary = "/landing/hero-flooded-home.avif";
-    expect(manifest.entries.map(entry => entry.src), primary).toContain(primary);
+  const primary = "/landing/hero-flooded-home.avif";
+  const fallback = "/landing/field-capture.avif";
+
+  it("uses the approved primary hero image in the normal render", () => {
+    const image = manifest.entries.find(entry => entry.src === primary);
+    expect(image?.kind).toBe("image");
+    expect(["client", "stock", "generated", "blender"]).toContain(image?.source);
+    render(<ReportCheckPage />);
+    expect(decodeURIComponent(screen.getByRole("img").getAttribute("src") ?? "")).toContain(primary);
+  });
+
+  it.each([false, true])("keeps the report usable when the hero is missing (fallback absent: %s)", async (noFallback) => {
     vi.resetModules();
     vi.doMock("@/media.manifest.json", () => ({
-      default: { entries: manifest.entries.filter(entry => entry.src !== primary) },
+      default: { entries: manifest.entries.filter(entry => entry.src !== primary &&
+        (!noFallback || entry.src !== fallback)) },
     }));
     try {
       const { default: WithoutPrimary } = await import("../report-check/page");
       render(<WithoutPrimary />);
       expect(screen.getByRole("heading", { name: /one visit/i })).toBeTruthy();
-      expect(screen.getByRole("img").getAttribute("alt")).toContain("driveway");
+      if (noFallback) {
+        expect(screen.queryByRole("img")).toBeNull();
+      } else {
+        expect(decodeURIComponent(screen.getByRole("img").getAttribute("src") ?? "")).toContain(fallback);
+      }
     } finally {
       vi.doUnmock("@/media.manifest.json");
     }
@@ -122,6 +139,13 @@ describe("public report check under the shared root", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("iPhone Safari");
     sessionStorage.removeItem("ra-pwa-install-dismissed");
+  });
+
+  it("rechecks an unreadable biometric preference when the session becomes authenticated", () => {
+    vi.spyOn(window, "localStorage", "get").mockImplementation(unavailable);
+    const { rerender } = render(<BiometricLockScreen />);
+    auth.status = "authenticated";
+    expect(() => rerender(<BiometricLockScreen />)).toThrow("storage or bridge denied");
   });
 
   it.each(["local", "session", "both"])("keeps three groups usable without %s storage", (denied) => {

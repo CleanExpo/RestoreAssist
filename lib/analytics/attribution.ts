@@ -16,16 +16,20 @@ export type FirstTouch = {
   at?: string;
 };
 
+const CAMPAIGN_KEYS = ["source", "medium", "campaign", "content", "term"] as const;
+const CLICK_ID_KEYS = ["gclid", "fbclid"] as const;
+
 const KEYS: (keyof FirstTouch)[] = [
-  "source",
-  "medium",
-  "campaign",
-  "content",
-  "term",
+  ...CAMPAIGN_KEYS,
   "referrer",
   "landing",
   "at",
 ];
+
+function campaignLabel(value: string) {
+  const printable = value.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "");
+  return Array.from(printable.trim()).slice(0, MAX_LEN).join("") || undefined;
+}
 
 const PREFERENCE = "ra_marketing";
 const ALLOW = "allow-v1";
@@ -125,13 +129,17 @@ export function syncMarketing(doc: CookieJar, page: Page, capture = false): Mark
     }
     const q = new URLSearchParams(page.search);
     const touch: FirstTouch = { at: new Date().toISOString() };
-    const keys = ["source", "medium", "campaign", "content", "term"] as const;
-    for (const key of keys) {
+    const clickIds = CLICK_ID_KEYS.flatMap((key) => q.getAll(key)).filter(Boolean);
+    for (const key of CAMPAIGN_KEYS) {
       const value = q.get("utm_" + key);
-      if (value) touch[key] = value.slice(0, MAX_LEN);
+      // Check decoded values before truncation, including IDs in repeated query parameters.
+      if (value && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value) && !clickIds.some((id) => value.includes(id))) {
+        const label = campaignLabel(value);
+        if (label) touch[key] = label;
+      }
     }
-    if (!touch.source && q.get("gclid")) touch.source = "google-ads";
-    if (!touch.source && q.get("fbclid")) touch.source = "meta";
+    if (!touch.source && q.getAll("gclid").some(Boolean)) touch.source = "google-ads";
+    if (!touch.source && q.getAll("fbclid").some(Boolean)) touch.source = "meta";
     if (doc.referrer) {
       const host = new URL(doc.referrer).hostname;
       if (host && host !== page.hostname) touch.referrer = host.slice(0, MAX_LEN);
@@ -185,7 +193,9 @@ export function parseFirstTouch(raw: string | undefined | null): FirstTouch | nu
   for (const key of KEYS) {
     const value = (parsed as Record<string, unknown>)[key];
     if (typeof value !== "string") continue;
-    const clean = value.replace(/[^\x20-\x7E]/g, "").trim().slice(0, MAX_LEN);
+    const clean = CAMPAIGN_KEYS.some((campaignKey) => campaignKey === key)
+      ? campaignLabel(value)
+      : value.replace(/[^\x20-\x7E]/g, "").trim().slice(0, MAX_LEN);
     if (clean) out[key] = clean;
   }
   return Object.keys(out).length > 0 ? out : null;

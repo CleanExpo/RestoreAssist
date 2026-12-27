@@ -25,7 +25,11 @@ for (const path of ["/", "/report-check", "/signup"]) {
         Object.defineProperty(Document.prototype, "cookie", {
           ...descriptor,
           set(value: string) {
-            if (/^(?:ra_ft|ra_marketing)=\s*[^; ]/.test(value)) writes.push(value);
+            const pair = value.split(";", 1)[0] ?? "";
+            const separator = pair.indexOf("=");
+            const name = pair.slice(0, separator).trim();
+            if (separator >= 0 && (name === "ra_ft" || name === "ra_marketing") &&
+                pair.slice(separator + 1).trim()) writes.push(value);
             descriptor.set!.call(this, value);
           },
         });
@@ -41,6 +45,16 @@ for (const path of ["/", "/report-check", "/signup"]) {
       await allow.click();
       await expect(panel.getByRole("status")).toHaveText("Marketing cookies are on.");
       expect((await writes())?.some((cookie) => cookie.startsWith("ra_ft="))).toBe(true);
+
+      // Prove that an immediate expiry cannot conceal a padded write.
+      const observedBefore = (await writes())!.length;
+      const padded = [" ra_ft=probe; Path=/", "\tra_marketing = probe; Path=/"];
+      await page.evaluate((assignments) => {
+        for (const assignment of assignments) document.cookie = assignment;
+        document.cookie = "ra_ft=; Max-Age=0; Path=/";
+        document.cookie = "ra_marketing=; Max-Age=0; Path=/";
+      }, padded);
+      expect((await writes())?.slice(observedBefore)).toEqual(padded);
     } finally {
       await context.close();
     }
