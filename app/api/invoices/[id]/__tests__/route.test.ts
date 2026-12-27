@@ -72,14 +72,12 @@ beforeEach(() => {
   });
 });
 
-/** Lines are only replaced on the version the caller opened. */
+/** Only the version the caller opened is changed. */
 const OPENED = "2026-10-03T01:00:00.000Z";
 const putReq = (body: any) =>
   new NextRequest("http://localhost/api/invoices/inv_1", {
     method: "PUT",
-    body: JSON.stringify(
-      body?.lineItems ? { expectedUpdatedAt: OPENED, ...body } : body,
-    ),
+    body: JSON.stringify({ expectedUpdatedAt: OPENED, ...body }),
     headers: { "content-type": "application/json" },
   });
 
@@ -345,6 +343,7 @@ describe("PUT /api/invoices/[id] adjustment-only validation (no lineItems)", () 
 
   it("keeps a saved discount in the totals when only shipping changes", async () => {
     txSavedAdjustments.mockResolvedValue({
+      updatedAt: new Date(OPENED),
       discountAmount: 5000,
       discountPercentage: null,
       shippingAmount: 0,
@@ -361,6 +360,7 @@ describe("PUT /api/invoices/[id] adjustment-only validation (no lineItems)", () 
 
   it("clears a saved amount when a percentage replaces it", async () => {
     txSavedAdjustments.mockResolvedValue({
+      updatedAt: new Date(OPENED),
       discountAmount: 5000,
       discountPercentage: null,
       shippingAmount: null,
@@ -412,10 +412,41 @@ describe("PUT /api/invoices/[id] from a copy opened earlier", () => {
     },
   );
 
-  it("refuses new lines from a page that does not say which version it opened", async () => {
-    const res = await PUT(putReq({ lineItems, expectedUpdatedAt: undefined }), { params });
-    expect(res.status).toBe(409);
-    expect(p.$transaction).not.toHaveBeenCalled();
+  it.each([{ lineItems }, { notes: "Gate code changed" }, { discountAmount: 500 }])(
+    "refuses a page that does not say which version it opened (%o)",
+    async (body) => {
+      const res = await PUT(putReq({ ...body, expectedUpdatedAt: undefined }), { params });
+      expect(res.status).toBe(409);
+      expect(p.$transaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it("takes the public link off when the invoice goes to someone else", async () => {
+    txInvoiceUpdate.mockResolvedValue({ id: "inv_1", lineItems: [] });
+    await put({ customerEmail: "next@example.com" });
+    expect(txInvoiceUpdate.mock.calls[0][0].data).toMatchObject({
+      publicToken: null,
+      publicTokenExpiresAt: null,
+    });
+    await put({ notes: "Gate code changed" });
+    expect(txInvoiceUpdate.mock.calls[1][0].data).not.toHaveProperty("publicToken");
+  });
+
+  it("refuses the same line sent twice", async () => {
+    const line = { id: "l1", description: "Drying", quantity: 1, unitPrice: 100 };
+    expect((await put({ lineItems: [line, line] })).status).toBe(400);
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("refuses lines whose GST takes the invoice below zero", async () => {
+    const res = await put({
+      lineItems: [
+        { description: "GST-free", quantity: 1, unitPrice: 10000, gstRate: 0 },
+        { description: "Rounding", category: "Rounding", quantity: 1, unitPrice: -10000, gstRate: 10 },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 
   it("refuses a version that is not a date", async () => {
@@ -442,7 +473,7 @@ describe("PUT /api/invoices/[id] lines already on the invoice", () => {
         lineItems: [
           { ...line, id: "kept", gstRate: 10 },
           { ...line, id: "retaxed", gstRate: 0 },
-          { ...line, id: "kept", gstRate: 10 },
+          { ...line, id: "typed_just_now", gstRate: 10 },
           { ...line, id: "another_invoices_line", gstRate: 10 },
         ],
       }),

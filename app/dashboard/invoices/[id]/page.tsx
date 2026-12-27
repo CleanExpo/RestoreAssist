@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -176,6 +176,9 @@ export default function InvoiceDetailPage({
   const [deleting, setDeleting] = useState(false);
   const [variations, setVariations] = useState<VariationInvoice[]>([]);
   const [loadingVariations, setLoadingVariations] = useState(false);
+  const [variationsFailed, setVariationsFailed] = useState(false);
+  // One send, however often it is tried, until its answer arrives.
+  const sendKey = useRef<string | null>(null);
 
   useEffect(() => {
     const getParams = async () => {
@@ -191,24 +194,26 @@ export default function InvoiceDetailPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch when id changes only
   }, [invoiceId]);
 
-  useEffect(() => {
+  const fetchVariations = useCallback(async () => {
     if (!invoiceId) return;
-    const fetchVariations = async () => {
-      setLoadingVariations(true);
-      try {
-        const response = await fetch(`/api/invoices/${invoiceId}/variations`);
-        if (response.ok) {
-          const data = await response.json();
-          setVariations(data.variations ?? []);
-        }
-      } catch (error) {
-        console.error("Failed to fetch variations:", error);
-      } finally {
-        setLoadingVariations(false);
-      }
-    };
-    fetchVariations();
+    setLoadingVariations(true);
+    setVariationsFailed(false);
+    try {
+      const response = await fetch(`/api/invoices/${invoiceId}/variations`);
+      if (!response.ok) throw new Error(`Variations answered ${response.status}`);
+      const data = await response.json();
+      setVariations(data.variations ?? []);
+    } catch (error) {
+      console.error("Failed to fetch variations:", error);
+      setVariationsFailed(true);
+    } finally {
+      setLoadingVariations(false);
+    }
   }, [invoiceId]);
+
+  useEffect(() => {
+    void fetchVariations();
+  }, [fetchVariations]);
 
   const fetchInvoice = async () => {
     if (!invoiceId) return;
@@ -241,9 +246,14 @@ export default function InvoiceDetailPage({
     if (!invoiceId) return;
 
     try {
+      sendKey.current ??= `invoice-send:${crypto.randomUUID()}`;
       const response = await fetch(`/api/invoices/${invoiceId}/send`, {
         method: "POST",
+        headers: { "Idempotency-Key": sendKey.current },
       });
+      if (response.status < 500 && response.status !== 409) {
+        sendKey.current = null;
+      }
 
       if (response.ok) {
         toast.success("Invoice sent successfully");
@@ -326,11 +336,6 @@ export default function InvoiceDetailPage({
       return;
     }
 
-    if (amount > invoice.amountDue / 100) {
-      toast.error("Payment amount exceeds amount due");
-      return;
-    }
-
     const typed = {
       amount: Math.round(amount * 100), // Convert to cents
       paymentMethod,
@@ -342,6 +347,14 @@ export default function InvoiceDetailPage({
     // go out again as the same request, so they cannot be recorded twice.
     // Changed details would be a second payment, so show the list first.
     const unanswered = readPaymentIntent(invoiceId);
+    // Not for one already sent: it may be why less is owing now.
+    if (
+      unanswered?.details !== details &&
+      typed.amount > invoice.amountDue
+    ) {
+      toast.error("Payment amount exceeds amount due");
+      return;
+    }
     if (unanswered && unanswered.details !== details && !unanswered.warned) {
       savePaymentIntent(invoiceId, { ...unanswered, warned: true });
       fetchInvoice();
@@ -363,7 +376,12 @@ export default function InvoiceDetailPage({
 
     try {
       setRecordingPayment(true);
-      savePaymentIntent(invoiceId, intent);
+      if (!savePaymentIntent(invoiceId, intent)) {
+        toast.error(
+          "Nothing was recorded. This browser is not letting RestoreAssist keep a note of the payment, so it could be recorded twice. Allow site data for RestoreAssist, or use another browser.",
+        );
+        return;
+      }
 
       const response = await fetch(`/api/invoices/${invoiceId}/payments`, {
         method: "POST",
@@ -373,9 +391,10 @@ export default function InvoiceDetailPage({
         },
         body: intent.body,
       });
-      // A refusal is a clear answer. A server error or a clash is not.
-      if (response.status < 500 && response.status !== 409) {
-        clearPaymentIntent(invoiceId);
+      // Recorded, or refused after looking for this very payment. Any other
+      // answer, such as being signed out, says nothing about an earlier try.
+      if (response.ok || response.status === 400) {
+        clearPaymentIntent(invoiceId, intent.key);
       }
 
       if (response.ok) {
@@ -1001,7 +1020,7 @@ export default function InvoiceDetailPage({
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                 Variations
               </h2>
-              {!loadingVariations && (
+              {!loadingVariations && !variationsFailed && (
                 <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                   {variations.length}
                 </span>
@@ -1021,6 +1040,17 @@ export default function InvoiceDetailPage({
                     className="h-14 bg-slate-100 dark:bg-slate-700/50 rounded-lg animate-pulse"
                   />
                 ))}
+              </div>
+            ) : variationsFailed ? (
+              <div role="alert" className="text-sm text-slate-600 dark:text-slate-300">
+                The variations could not be loaded.{" "}
+                <button
+                  type="button"
+                  onClick={() => void fetchVariations()}
+                  className="font-medium text-brand-harbour-500 underline"
+                >
+                  Try again
+                </button>
               </div>
             ) : variations.length === 0 ? (
               <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -1199,7 +1229,6 @@ export default function InvoiceDetailPage({
                   value={paymentAmount}
                   onChange={(e) => setPaymentAmount(e.target.value)}
                   required
-                  max={(invoice.amountDue / 100).toFixed(2)}
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                 />
               </div>

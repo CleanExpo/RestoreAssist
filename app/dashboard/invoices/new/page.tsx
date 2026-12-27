@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
@@ -68,6 +68,8 @@ export default function NewInvoicePage() {
   );
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedClientId, setSelectedClientId] = useState("");
+  // Whose details are in the form, so choosing a client fills them in once.
+  const shownClientId = useRef("");
 
   // Manual customer details (optional prefill from Restoration Documents / Quote)
   const [customerName, setCustomerName] = useState("");
@@ -190,16 +192,17 @@ export default function NewInvoicePage() {
   }, [invoiceDate, dueInDays]);
 
   useEffect(() => {
-    // Auto-fill customer details when client is selected
-    if (selectedClientId) {
-      const client = clients.find((c) => c.id === selectedClientId);
-      if (client) {
-        setCustomerName(client.name);
-        setCustomerEmail(client.email);
-        setCustomerPhone(client.phone || "");
-        setCustomerAddress(client.address || "");
-      }
-    }
+    // Auto-fill customer details once when a client is selected
+    if (selectedClientId === shownClientId.current) return;
+    const client = clients.find((c) => c.id === selectedClientId);
+    if (!client) return;
+    shownClientId.current = client.id;
+    setCustomerName(client.name);
+    setCustomerEmail(client.email);
+    setCustomerPhone(client.phone || "");
+    setCustomerAddress(client.address || "");
+    // A client has no saved ABN, and the last customer's is not theirs.
+    setCustomerABN("");
   }, [selectedClientId, clients]);
 
   const fetchClients = async () => {
@@ -437,7 +440,11 @@ export default function NewInvoicePage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCustomerType("manual")}
+                  onClick={() => {
+                    setCustomerType("manual");
+                    setSelectedClientId("");
+                    shownClientId.current = "";
+                  }}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg border-2 transition-colors ${
                     customerType === "manual"
                       ? "border-brand-harbour-500 bg-brand-harbour-500/10 text-brand-harbour-600 dark:text-brand-harbour-400"

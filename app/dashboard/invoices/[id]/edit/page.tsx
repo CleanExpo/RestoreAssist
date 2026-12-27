@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Plus, Trash2, User, FileText } from "lucide-react";
 import toast from "react-hot-toast";
@@ -78,7 +78,13 @@ export default function EditInvoicePage({
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
   // The version on screen. A save replaces that version only.
   const [openedAt, setOpenedAt] = useState<string>();
-  const [savedClientId, setSavedClientId] = useState<string | null>(null);
+  const [savedCustomer, setSavedCustomer] = useState({
+    clientId: "",
+    name: "",
+    abn: "",
+  });
+  // Whose details are in the form, so choosing a client fills them in once.
+  const shownClientId = useRef("");
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -152,7 +158,15 @@ export default function EditInvoicePage({
         const data = await res.json();
         const inv: FetchedInvoice = data.invoice;
         setOpenedAt(inv.updatedAt);
-        setSavedClientId(inv.clientId ?? null);
+        const linkedId = inv.clientId ?? "";
+        setSavedCustomer({
+          clientId: linkedId,
+          name: inv.customerName || "",
+          abn: inv.customerABN || "",
+        });
+        shownClientId.current = linkedId;
+        setSelectedClientId(linkedId);
+        setCustomerType(linkedId ? "client" : "manual");
         const invoiceGstRate = getGstTreatmentForCurrency(inv.currency).ratePercent;
         setDefaultGstRate(invoiceGstRate);
         if (inv.status !== "DRAFT") {
@@ -229,29 +243,27 @@ export default function EditInvoicePage({
     fetchInvoice();
   }, [invoiceId]);
 
-  useEffect(() => {
+  // Only when the person changes one of these: the saved due date is theirs,
+  // and opening the invoice must not move it.
+  const moveDueDate = (from: string, days: number) => {
     // Parse the YYYY-MM-DD input as a LOCAL calendar date (not UTC).
-    const [y, m, d] = invoiceDate.split("-").map((n) => parseInt(n, 10));
+    const [y, m, d] = from.split("-").map((n) => parseInt(n, 10));
     if (!y || !m || !d) return;
-    const date = new Date(y, m - 1, d);
-    setDueDate(
-      addDaysLocalDateInputValue(date, parseInt(String(dueInDays), 10)),
-    );
-  }, [invoiceDate, dueInDays]);
+    setDueDate(addDaysLocalDateInputValue(new Date(y, m - 1, d), days));
+  };
 
   useEffect(() => {
-    if (selectedClientId && clients.length) {
-      const client = clients.find((c) => c.id === selectedClientId);
-      if (client) {
-        setCustomerName(client.name);
-        setCustomerEmail(client.email);
-        setCustomerPhone(client.phone || "");
-        setCustomerAddress(client.address || "");
-        // A client has no saved ABN, and the last customer's is not theirs.
-        if (client.id !== savedClientId) setCustomerABN("");
-      }
-    }
-  }, [selectedClientId, clients, savedClientId]);
+    if (selectedClientId === shownClientId.current) return;
+    const client = clients.find((c) => c.id === selectedClientId);
+    if (!client) return;
+    shownClientId.current = client.id;
+    setCustomerName(client.name);
+    setCustomerEmail(client.email);
+    setCustomerPhone(client.phone || "");
+    setCustomerAddress(client.address || "");
+    // A client has no saved ABN, and the last customer's is not theirs.
+    setCustomerABN(client.id === savedCustomer.clientId ? savedCustomer.abn : "");
+  }, [selectedClientId, clients, savedCustomer]);
 
   useEffect(() => {
     fetch("/api/clients?limit=100")
@@ -362,9 +374,9 @@ export default function EditInvoicePage({
         terms: terms.trim() || null,
         footer: footer.trim() || null,
       };
-      if (customerType === "client" && selectedClientId) {
-        payload.clientId = selectedClientId;
-      }
+      // Typed in by hand means no client, so an earlier link is taken off.
+      payload.clientId =
+        customerType === "client" && selectedClientId ? selectedClientId : null;
       // Always sent: an emptied field must clear the saved discount or
       // shipping, and a field left out keeps it.
       payload.discountAmount =
@@ -473,7 +485,11 @@ export default function EditInvoicePage({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCustomerType("manual")}
+                  onClick={() => {
+                    setCustomerType("manual");
+                    setSelectedClientId("");
+                    shownClientId.current = "";
+                  }}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg border-2 transition-colors ${
                     customerType === "manual"
                       ? "border-brand-harbour-500 bg-brand-harbour-500/10 text-brand-harbour-600 dark:text-brand-harbour-400"
@@ -497,6 +513,12 @@ export default function EditInvoicePage({
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white"
                 >
                   <option value="">Choose a client...</option>
+                  {savedCustomer.clientId &&
+                    !clients.some((c) => c.id === savedCustomer.clientId) && (
+                      <option value={savedCustomer.clientId}>
+                        {savedCustomer.name}
+                      </option>
+                    )}
                   {clients.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
@@ -789,7 +811,10 @@ export default function EditInvoicePage({
                 <input
                   type="date"
                   value={invoiceDate}
-                  onChange={(e) => setInvoiceDate(e.target.value)}
+                  onChange={(e) => {
+                    setInvoiceDate(e.target.value);
+                    moveDueDate(e.target.value, dueInDays);
+                  }}
                   required
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                 />
@@ -801,9 +826,11 @@ export default function EditInvoicePage({
                 <input
                   type="number"
                   value={dueInDays}
-                  onChange={(e) =>
-                    setDueInDays(parseInt(e.target.value, 10) || 0)
-                  }
+                  onChange={(e) => {
+                    const days = parseInt(e.target.value, 10) || 0;
+                    setDueInDays(days);
+                    moveDueDate(invoiceDate, days);
+                  }}
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                 />
               </div>

@@ -24,18 +24,17 @@ import {
   verifyPlatformSupportOperator,
 } from "@/lib/admin-auth";
 import { fromException } from "@/lib/api-errors";
-import { eachPage } from "@/lib/db-pages";
 import { getPilotCommandCentre } from "@/lib/pilot-readiness-command-centre";
 import {
-  SURVEY_DISMISSED,
-  countedObservations,
   generatePilotReport,
   deriveCycleTimeObservations,
-  type InspectionForCycleTime,
   type PilotObservation,
   type ObservationType,
   type PilotGroup,
 } from "@/lib/nir-pilot-measurement";
+
+const MAX_PILOT_OBSERVATIONS = 1_000;
+const MAX_COMPLETED_INSPECTIONS_FOR_CYCLE_TIME = 1_000;
 
 export async function GET(request: NextRequest) {
   try {
@@ -52,68 +51,77 @@ export async function GET(request: NextRequest) {
 
     // ── 1. Load all recorded observations from the database ─────────────────
 
-    const dbObservations: PilotObservation[] = [];
-    for await (const rows of eachPage((page) =>
-      prisma.pilotObservation.findMany({
-        where: { observationType: { not: SURVEY_DISMISSED } },
-        select: {
-          id: true,
-          claimId: true,
-          observationType: true,
-          value: true,
-          group: true,
-          inspectionId: true,
-          recordedByUserId: true,
-          context: true,
-          notes: true,
-          createdAt: true,
-        },
-        ...page,
-      }),
-    )) {
-      dbObservations.push(
-        ...rows.map((r) => ({
-          ...r,
-          observationType: r.observationType as ObservationType,
-          group: r.group as PilotGroup,
-          context: r.context as Record<string, unknown> | null,
-        })),
-      );
-    }
+    const rawObs = await prisma.pilotObservation.findMany({
+      select: {
+        id: true,
+        claimId: true,
+        observationType: true,
+        value: true,
+        group: true,
+        inspectionId: true,
+        recordedByUserId: true,
+        context: true,
+        notes: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: "asc" },
+      take: MAX_PILOT_OBSERVATIONS,
+    });
+
+    const dbObservations: PilotObservation[] = rawObs.map((r) => ({
+      id: r.id,
+      claimId: r.claimId,
+      observationType: r.observationType as ObservationType,
+      value: r.value,
+      group: r.group as PilotGroup,
+      inspectionId: r.inspectionId ?? undefined,
+      recordedByUserId: r.recordedByUserId,
+      context: r.context as Record<string, unknown> | null,
+      notes: r.notes ?? undefined,
+      createdAt: r.createdAt,
+    }));
 
     // ── 2. Auto-derive CLAIM-007 cycle time from completed inspections ───────
     //
     // Group inspections by organizationId so we can check the ≥3 companies
     // requirement. Use organizationId as the companyId proxy.
 
-    // An inspection whose owner has no organisation still counts as an
-    // inspection, but never as a company.
-    let totalCompletedInspections = 0;
-    const byOrg = new Map<string | null, InspectionForCycleTime[]>();
-    for await (const rows of eachPage((page) =>
-      prisma.inspection.findMany({
-        where: { status: "COMPLETED" },
-        select: {
-          id: true,
-          inspectionDate: true,
-          completedAt: true,
-          userId: true,
-          status: true,
-          user: { select: { organizationId: true } },
+    const completedInspections = await (prisma as any).inspection.findMany({
+      where: { status: "COMPLETED" },
+      select: {
+        id: true,
+        inspectionDate: true,
+        completedAt: true,
+        userId: true,
+        status: true,
+        user: {
+          select: { organizationId: true },
         },
-        ...page,
-      }),
-    )) {
-      totalCompletedInspections += rows.length;
-      for (const { user, ...inspection } of rows) {
-        const orgId = user?.organizationId ?? null;
-        byOrg.set(orgId, [...(byOrg.get(orgId) ?? []), inspection]);
-      }
+      },
+      orderBy: { completedAt: "desc" },
+      take: MAX_COMPLETED_INSPECTIONS_FOR_CYCLE_TIME,
+    });
+
+    // Group by organization, derive cycle time observations
+    const byOrg: Record<string, typeof completedInspections> = {};
+    for (const insp of completedInspections) {
+      const orgId = insp.user?.organizationId ?? "unknown";
+      if (!byOrg[orgId]) byOrg[orgId] = [];
+      byOrg[orgId].push(insp);
     }
 
     const derivedCycleTime: PilotObservation[] = [];
-    for (const [orgId, inspections] of byOrg) {
-      const derived = deriveCycleTimeObservations(inspections, orgId);
+    for (const [orgId, inspections] of Object.entries(byOrg)) {
+      const derived = deriveCycleTimeObservations(
+        inspections.map((i: any) => ({
+          id: i.id,
+          inspectionDate: i.inspectionDate,
+          completedAt: i.completedAt,
+          userId: i.userId,
+          status: i.status,
+        })),
+        orgId,
+      );
       derivedCycleTime.push(
         ...derived.map((d, idx) => ({
           ...d,
@@ -128,8 +136,7 @@ export async function GET(request: NextRequest) {
     const manualNonCycleTime = dbObservations.filter(
       (o) => o.claimId !== "CLAIM-007",
     );
-    const counted = countedObservations(manualNonCycleTime);
-    const allObservations = [...counted, ...derivedCycleTime];
+    const allObservations = [...manualNonCycleTime, ...derivedCycleTime];
 
     // ── 3. Generate readiness report ─────────────────────────────────────────
 
@@ -139,8 +146,8 @@ export async function GET(request: NextRequest) {
 
     const cycleTimeSummary = {
       derivedFromInspections: derivedCycleTime.length,
-      companies: [...byOrg.keys()].filter((id) => id !== null).length,
-      totalCompletedInspections,
+      companies: Object.keys(byOrg).length,
+      totalCompletedInspections: completedInspections.length,
     };
     const commandCentre = await commandCentrePromise;
 
@@ -151,7 +158,7 @@ export async function GET(request: NextRequest) {
       meta: {
         generatedAt: report.generatedAt,
         totalObservations: allObservations.length,
-        manualObservations: counted.length,
+        manualObservations: manualNonCycleTime.length,
         derivedObservations: derivedCycleTime.length,
         note: [
           "CLAIM-007 cycle time is auto-derived from completed inspections — no manual entry required.",

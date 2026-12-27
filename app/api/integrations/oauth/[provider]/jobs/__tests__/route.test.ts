@@ -32,7 +32,10 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     $transaction: (save: (tx: unknown) => unknown) =>
       save({
-        report: { create: (...args: unknown[]) => reportCreate(...args) },
+        report: {
+          create: (...args: unknown[]) => reportCreate(...args),
+          updateMany: (...args: unknown[]) => reportUpdateMany(...args),
+        },
         externalJob: { updateMany: (...args: unknown[]) => externalJobUpdate(...args) },
         activationEvent: { count: async () => 1 },
         $executeRaw: async () => 1,
@@ -65,7 +68,7 @@ function postRequest(body: unknown) {
     "http://localhost/api/integrations/oauth/xero/jobs",
     {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ jobType: "WATER", ...(body as object) }),
     },
   );
 }
@@ -259,7 +262,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     },
   );
 
-  it("fills every field a report needs, and does not guess the kind of loss", async () => {
+  it("fills every field a report needs, with the type of loss that was chosen", async () => {
     externalJobFindMany.mockResolvedValue([
       {
         id: "job_7",
@@ -272,11 +275,11 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
       },
     ]);
     externalClientFindFirst.mockResolvedValue({ name: "Mock Strata", contactId: null });
-    await POST(postRequest({ jobIds: ["xero-job-7"] }), routeContext());
+    await POST(postRequest({ jobIds: ["xero-job-7"], jobType: "BIOHAZARD" }), routeContext());
     expect(reportCreate.mock.calls[0][0].data).toMatchObject({
       clientName: "Mock Strata",
       propertyAddress: "7 Test St",
-      hazardType: "UNKNOWN",
+      hazardType: "Biohazard",
       insuranceType: "UNKNOWN",
       status: "PENDING",
     });
@@ -320,7 +323,8 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     ]);
     reportFindFirst.mockResolvedValue({ id: "report_8", clientId: null });
     externalClientFindFirst.mockResolvedValue({ name: "Mock", contactId: "client_8" });
-    clientFindFirst.mockResolvedValue({ id: "client_8" });
+    clientFindFirst.mockResolvedValue({ id: "client_8", name: "Mock Strata Pty Ltd" });
+    reportUpdateMany.mockResolvedValue({ count: 1 });
     const response = await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
     expect((await response.json()).imported).toBe(1);
     expect(reportCreate).not.toHaveBeenCalled();
@@ -328,7 +332,25 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
       where: { id: "report_8", userId: "user_1", workspaceId: null, clientId: null },
       data: { clientId: "client_8" },
     });
+    // Only over the placeholder: a name typed into the report stays.
+    expect(reportUpdateMany).toHaveBeenLastCalledWith({
+      where: {
+        id: "report_8",
+        userId: "user_1",
+        workspaceId: null,
+        clientName: { in: ["", "To be completed"] },
+      },
+      data: { clientName: "Mock Strata Pty Ltd" },
+    });
   });
+  it.each([undefined, "UNKNOWN", "MOULD", "Water"])(
+    "asks for the type of loss instead of guessing it (%s)",
+    async (jobType) => {
+      const response = await POST(postRequest({ jobIds: ["xero-job-7"], jobType }), routeContext());
+      expect(response.status).toBe(400);
+      expect(externalJobFindMany).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([["  Unit 8  ", "Unit 8"], ["   ", "Untitled job"]])(
     "titles the report from %j",
@@ -359,7 +381,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
       where: { id: "foreign-report", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true, clientId: true },
     });
     expect(clientFindFirst).toHaveBeenCalledWith({
-      where: { id: "client-a", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true },
+      where: { id: "client-a", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true, name: true },
     });
     expect(reportCreate).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ userId: "user_1", workspaceId: "workspace-a", clientId: "client-a" }),

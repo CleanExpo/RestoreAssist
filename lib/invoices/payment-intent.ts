@@ -28,19 +28,25 @@ export function readPaymentIntent(invoiceId: string): PaymentIntent | null {
   }
 }
 
-export function savePaymentIntent(invoiceId: string, intent: PaymentIntent) {
+/**
+ * True once it is really kept. Storage can be off or full, and a payment sent
+ * without this could be recorded twice after a reload, so do not send it.
+ */
+export function savePaymentIntent(invoiceId: string, intent: PaymentIntent): boolean {
   try {
     localStorage.setItem(storageKey(invoiceId), JSON.stringify(intent));
+    return readPaymentIntent(invoiceId)?.key === intent.key;
   } catch {
-    // Storage can be off or full. The server still refuses a payment that was
-    // worked out from an older balance.
+    return false;
   }
 }
 
-export function clearPaymentIntent(invoiceId: string) {
+/** Only the one that was answered: another tab may have sent a newer one. */
+export function clearPaymentIntent(invoiceId: string, key: string) {
+  if (readPaymentIntent(invoiceId)?.key !== key) return;
   try {
     localStorage.removeItem(storageKey(invoiceId));
   } catch {
-    // As above.
+    // It stays, and the same details are sent again under the same key.
   }
 }

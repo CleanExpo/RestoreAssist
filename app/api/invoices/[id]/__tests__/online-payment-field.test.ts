@@ -26,13 +26,15 @@ vi.mock("@/lib/organization-credits", async (importOriginal) => ({
   getResourceTenantOwner: tenantOwner,
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (read: (tx: unknown) => unknown) => read(prisma),
     invoice: { findUnique: vi.fn() },
     workspace: { findUnique: vi.fn() },
     featureEntitlement: { findUnique: vi.fn() },
-  },
-}));
+  };
+  return { prisma };
+});
 
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";

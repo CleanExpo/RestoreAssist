@@ -26,6 +26,8 @@ import {
   missingFromSync,
 } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
+import { offeredJobType } from "@/lib/claims/claim-profiles";
+import { unimportedPage } from "@/lib/integrations/unimported";
 import { saveFirstReportEvent } from "@/lib/analytics/first-report-saved";
 import { mirrorToPostHog } from "@/lib/analytics/track";
 
@@ -108,6 +110,22 @@ export async function GET(
     const limit = Math.min(parseInt(searchParams.get("limit") || "50"), 100);
     const search = searchParams.get("search") || "";
     const status = searchParams.get("status") || "";
+
+    if (searchParams.get("unimported") === "1") {
+      const { ids, total } = await unimportedPage("jobs", integration.id, {
+        skip: (page - 1) * limit,
+        take: limit,
+      });
+      const jobs = await prisma.externalJob.findMany({
+        where: { integrationId: integration.id, id: { in: ids } },
+        orderBy: [{ title: "asc" }, { id: "asc" }],
+        take: limit,
+      });
+      return NextResponse.json({
+        jobs,
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      });
+    }
 
     const where = {
       integrationId: integration.id,
@@ -245,6 +263,17 @@ export async function POST(
       });
     }
 
+    // The other system does not say what kind of loss a job is, and it is fixed
+    // once the job is saved here, so a guess could never be put right.
+    const lossType = offeredJobType(body.jobType);
+    if (!lossType) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Choose the type of loss for these jobs, then import them",
+        status: 400,
+      });
+    }
+
     // Get external jobs
     const externalJobs = await prisma.externalJob.findMany({
       where: {
@@ -305,26 +334,38 @@ export async function POST(
                 ...(await ownRecords(session.user.id)),
                 workspaceId,
               },
-              select: { id: true },
+              select: { id: true, name: true },
             });
             if (!scopedClient)
               throw new Error(
                 "External client link is outside the integration workspace",
               );
             clientId = scopedClient.id;
+            // The name kept here, which may have been corrected since.
+            clientName = scopedClient.name;
           }
         }
 
         if (existingReport) {
-          if (clientId) {
-            await prisma.report.updateMany({
-              where: {
-                id: existingReport.id,
-                ...(await ownRecords(session.user.id)),
-                workspaceId,
-                clientId: null,
-              },
-              data: { clientId },
+          if (clientId && clientName) {
+            const report = {
+              id: existingReport.id,
+              ...(await ownRecords(session.user.id)),
+              workspaceId,
+            };
+            const name = clientName;
+            await prisma.$transaction(async (tx) => {
+              const linked = await tx.report.updateMany({
+                where: { ...report, clientId: null },
+                data: { clientId },
+              });
+              // Somebody else linked it first, and their choice stands.
+              if (linked.count === 0) return;
+              // A name typed into the report stays.
+              await tx.report.updateMany({
+                where: { ...report, clientName: { in: ["", TO_BE_COMPLETED] } },
+                data: { clientName: name },
+              });
             });
           }
           imported.push(externalJob.externalId);
@@ -342,9 +383,8 @@ export async function POST(
               description: externalJob.description || "",
               clientName: clientName || TO_BE_COMPLETED,
               propertyAddress: externalJob.address || TO_BE_COMPLETED,
-              // The other system does not say what kind of loss this is or who
-              // insures it, and a guess would read as fact in the report.
-              hazardType: "UNKNOWN",
+              hazardType: lossType.hazardType,
+              // The other system does not say who insures it.
               insuranceType: "UNKNOWN",
               status: mapExternalStatusToReportStatus(externalJob.status),
             },

@@ -309,7 +309,10 @@ describe("RA-7896 invoice PDF — totals, payments and terms stay above the foot
       );
       expect(intoFooter(pages), `${n} lines`).toEqual([]);
       const totalsPage = pageOf(pages, "TOTAL (Inc GST):");
-      expect(pages.flat().filter((t) => /^REF-/.test(t.str))).toHaveLength(3);
+      expect(
+        pages.flat().map((t) => t.str).filter((t) => /^REF-/.test(t)),
+        `${n} lines`,
+      ).toEqual(["REF-1", "REF-2", "REF-3"]);
       // Payments follow the totals, on that page or over onto the next.
       expect(pageOf(pages, "REF-1") - totalsPage, `${n} lines`).toBeGreaterThanOrEqual(0);
       const lastRowPage = pageOf(pages, `Drying equipment day ${n}`);

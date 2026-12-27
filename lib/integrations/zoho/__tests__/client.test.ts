@@ -11,8 +11,9 @@ const { externalUpsert, clientFind, clientCreate } = vi.hoisted(() => ({
   clientCreate: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (save: (tx: unknown) => unknown) => save(prisma),
     integration: {
       findUnique: vi.fn(async ({ select }: { select?: Record<string, boolean> }) =>
         select
@@ -22,11 +23,12 @@ vi.mock("@/lib/prisma", () => ({
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => Object.assign(state.row, data)),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
-    externalClient: { upsert: externalUpsert },
+    externalClient: { upsert: externalUpsert, findUnique: vi.fn(async () => null) },
     integrationSyncLog: { create: vi.fn() },
-    client: { findFirst: clientFind, create: clientCreate, update: vi.fn() },
-  },
-}));
+    client: { findFirst: clientFind, create: clientCreate },
+  };
+  return { prisma };
+});
 vi.mock("@/lib/credential-vault", () => ({
   decrypt: (value: string) => value.replace(/^encrypted:/, ""),
   encrypt: (value: string) => `encrypted:${value}`,

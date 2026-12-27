@@ -130,17 +130,23 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
 
   it("refuses an edit made while the email is going out", async () => {
     const invoice = await draft();
-    let edit!: Response;
+    let edit!: Promise<Response>;
     sendTransactionalEmail.mockImplementation(async () => {
-      edit = await put(invoice.id, {
-        expectedUpdatedAt: (await saved(invoice.id)).updatedAt,
+      // Until the email is accepted, everyone else still sees a draft with no
+      // link, which is also what a server that stops here leaves behind.
+      const now = await saved(invoice.id);
+      expect(now).toMatchObject({ status: "DRAFT", sentDate: null, publicToken: null });
+      // Waits for the send, so it is not awaited here.
+      edit = put(invoice.id, {
+        expectedUpdatedAt: now.updatedAt,
         lineItems: [{ description: "Changed", quantity: 1, unitPrice: 99900 }],
       });
+      await new Promise((resolve) => setTimeout(resolve, 100));
       return { data: { id: "mail_1" }, error: null };
     });
 
     expect((await send(invoice.id)).status).toBe(200);
-    expect(edit.status).toBe(409);
+    expect((await edit).status).toBe(409);
     const after = await saved(invoice.id);
     expect(after).toMatchObject({ status: "SENT", totalIncGST: 11000 });
     expect(after.emails).toHaveLength(1);
@@ -166,29 +172,79 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
   it.each([
     ["is refused", () => Promise.resolve({ data: null, error: { message: "no" } })],
     ["fails", () => Promise.reject(new Error("timed out"))],
-  ])("goes back to a draft when the email %s, and keeps the link", async (_, answer) => {
+  ])("stays a draft with no link when the email %s", async (_, answer) => {
     const invoice = await draft();
     sendTransactionalEmail.mockImplementation(answer);
     expect((await send(invoice.id)).status).toBe(503);
     const after = await saved(invoice.id);
-    expect(after).toMatchObject({ status: "DRAFT", sentDate: null });
-    expect(after.publicToken).toBeTruthy();
+    expect(after).toMatchObject({ status: "DRAFT", sentDate: null, publicToken: null });
     expect(after.emails).toHaveLength(0);
   });
 
-  it("does not take back a view or a payment made before a late failure", async () => {
+  it("gives each customer of a draft their own link", async () => {
+    const invoice = await draft();
+    await prisma.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        publicToken: `${S}-first-customer`,
+        publicTokenExpiresAt: new Date(Date.now() + 864e5),
+      },
+    });
+    const { updatedAt } = await saved(invoice.id);
+    expect(
+      (await put(invoice.id, { expectedUpdatedAt: updatedAt, customerEmail: "next@example.test" })).status,
+    ).toBe(200);
+    expect((await saved(invoice.id)).publicToken).toBeNull();
+
+    // And one still on a draft is replaced when it is sent.
+    await prisma.invoice.update({
+      where: { id: invoice.id },
+      data: { publicToken: `${S}-first-customer` },
+    });
+    expect((await send(invoice.id)).status).toBe(200);
+    const first = (await saved(invoice.id)).publicToken;
+    expect(first).toBeTruthy();
+    expect(first).not.toBe(`${S}-first-customer`);
+    // Sending it again keeps the link that customer already has.
+    expect((await send(invoice.id)).status).toBe(200);
+    expect((await saved(invoice.id)).publicToken).toBe(first);
+  });
+
+  it("sends one email when two sends arrive together", async () => {
     const invoice = await draft();
     sendTransactionalEmail.mockImplementation(async () => {
-      await prisma.invoice.update({ where: { id: invoice.id }, data: { status: "VIEWED" } });
-      throw new Error("timed out");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return { data: { id: "mail_1" }, error: null };
     });
-    await send(invoice.id);
-    expect((await saved(invoice.id)).status).toBe("VIEWED");
+    const read = prisma.invoice.findUnique;
+    let waiting = 0;
+    let go!: () => void;
+    const both = new Promise<void>((resolve) => (go = resolve));
+    const spy = vi.spyOn(prisma.invoice, "findUnique").mockImplementation((async (
+      args: Parameters<typeof read>[0],
+    ) => {
+      const before = await read(args);
+      if (++waiting === 2) go();
+      await both;
+      return before;
+    }) as never);
+    const sent = await Promise.all([send(invoice.id), send(invoice.id)]);
+    spy.mockRestore();
+    expect(sent.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
   });
 
   it("answers sent when the email went but its history could not be saved", async () => {
     const invoice = await draft();
-    const spy = vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("db"));
+    const real = prisma.$transaction.bind(prisma);
+    // The history is the one saved as a list.
+    const spy = vi.spyOn(prisma, "$transaction").mockImplementation(((
+      work: unknown,
+      ...rest: unknown[]
+    ) =>
+      Array.isArray(work)
+        ? Promise.reject(new Error("db"))
+        : (real as (...args: unknown[]) => unknown)(work, ...rest)) as never);
     expect((await send(invoice.id)).status).toBe(200);
     spy.mockRestore();
     expect((await saved(invoice.id)).status).toBe("SENT");

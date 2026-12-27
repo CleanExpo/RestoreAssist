@@ -551,7 +551,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
 
     h.db.externalJob.findMany.mockResolvedValueOnce([job("A"), job("B")]);
     const first = await postImportJobs(
-      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A", "B"] }),
+      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A", "B"], jobType: "WATER" }),
       params(),
     );
     expect(first.status).toBe(200);
@@ -560,7 +560,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
 
     h.db.externalJob.findMany.mockResolvedValueOnce([job("C")]);
     const second = await postImportJobs(
-      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["C"] }),
+      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["C"], jobType: "WATER" }),
       params(),
     );
     expect(second.status).toBe(200);
@@ -577,7 +577,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     h.db.report.findFirst.mockResolvedValue({ id: "report-existing" });
 
     const res = await postImportJobs(
-      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A"] }),
+      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A"], jobType: "WATER" }),
       params(),
     );
     expect(res.status).toBe(200);

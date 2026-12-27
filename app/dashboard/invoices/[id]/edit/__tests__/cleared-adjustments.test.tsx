@@ -39,7 +39,7 @@ const clients = [
   { id: "client_b", name: "Other Customer", email: "other@example.com" },
 ];
 
-async function open() {
+async function open(changes: object = {}) {
   const sent: Array<Record<string, unknown>> = [];
   vi.stubGlobal(
     "fetch",
@@ -48,7 +48,7 @@ async function open() {
       return {
         ok: true,
         status: 200,
-        json: async () => (url.startsWith("/api/invoices/") ? { invoice } : { clients }),
+        json: async () => (url.startsWith("/api/invoices/") ? { invoice: { ...invoice, ...changes } } : { clients }),
       };
     }),
   );
@@ -88,16 +88,59 @@ it("sends each line's id, and does not fill in terms that were left empty", asyn
     terms: null,
     footer: null,
     customerABN: "11 111 111 111",
+    clientId: "client_a",
   });
-  expect(sent[0]).not.toHaveProperty("clientId");
+});
+
+const choose = (shown: string, id: string) =>
+  fireEvent.change(
+    screen
+      .getAllByDisplayValue(shown)
+      .find((field) => field.tagName === "SELECT")!,
+    { target: { value: id } },
+  );
+
+it("puts the first customer's own ABN back, never the second one's", async () => {
+  const { sent, save } = await open();
+  choose("Mock Customer", "client_b");
+  fireEvent.change(screen.getByDisplayValue("other@example.com"), {
+    target: { value: "accounts@example.com" },
+  });
+  choose("Other Customer", "client_a");
+  await save();
+  expect(sent[0]).toMatchObject({
+    clientId: "client_a",
+    customerEmail: "mock@example.com",
+    customerABN: "11 111 111 111",
+  });
+});
+
+it("takes the client off when the customer is typed in by hand", async () => {
+  const { sent, save } = await open();
+  fireEvent.click(screen.getByRole("button", { name: /manual/i }));
+  await save();
+  expect(sent[0]).toMatchObject({ clientId: null, customerName: "Mock Customer" });
+});
+
+it("keeps a client that is not in the list of clients", async () => {
+  const { sent, save } = await open({ clientId: "client_z", customerName: "Far Down" });
+  await save();
+  expect(sent[0]).toMatchObject({ clientId: "client_z", customerName: "Far Down" });
+});
+
+it("keeps a due date before the invoice date until one of them is changed", async () => {
+  const early = { invoiceDate: "2026-10-03T02:00:00.000Z", dueDate: "2026-10-01T02:00:00.000Z" };
+  const { sent, save } = await open(early);
+  await save();
+  expect(sent[0]).toMatchObject({ invoiceDate: "2026-10-03", dueDate: "2026-10-01" });
+  fireEvent.change(screen.getByDisplayValue("2026-10-03"), { target: { value: "2026-10-05" } });
+  await save();
+  expect(sent[1]).toMatchObject({ invoiceDate: "2026-10-05", dueDate: "2026-11-04" });
 });
 
 it("links the client that was picked and drops the last customer's ABN", async () => {
   const { sent, save } = await open();
-  fireEvent.click(screen.getByRole("button", { name: /existing client/i }));
-  fireEvent.change(screen.getByDisplayValue("Choose a client..."), {
-    target: { value: "client_b" },
-  });
+  choose("Mock Customer", "client_b");
   await save();
   expect(sent[0]).toMatchObject({
     clientId: "client_b",

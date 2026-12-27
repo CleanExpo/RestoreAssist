@@ -19,7 +19,7 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
 import { prisma } from "@/lib/prisma";
-import { POST } from "../route";
+import { GET, POST } from "../route";
 
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `ra7663-${Date.now().toString(36)}`;
@@ -77,7 +77,7 @@ describe.skipIf(!HAS_DB)(
           "http://localhost/api/integrations/oauth/servicem8/jobs",
           {
             method: "POST",
-            body: JSON.stringify({ jobIds: [jobId] }),
+            body: JSON.stringify({ jobIds: [jobId], jobType: "WATER" }),
           },
         ),
         { params: Promise.resolve({ provider: "servicem8" }) },
@@ -140,6 +140,7 @@ describe.skipIf(!HAS_DB)(
         propertyAddress: "1 Example St, Brisbane QLD 4000",
         clientName: "To be completed",
         status: "PENDING",
+        hazardType: "Water",
       });
       const job = await prisma.externalJob.findUnique({
         where: { id: ids.externalJob },
@@ -150,6 +151,35 @@ describe.skipIf(!HAS_DB)(
         where: { userId: ids.user, eventName: "first_report_saved" },
       });
       expect(events.map((e) => e.properties)).toEqual([{ reportId: reports[0].id }]);
+    });
+
+    it("lists what is not imported past the first page, and a job whose report was deleted", async () => {
+      const report = await prisma.report.findFirstOrThrow({ where: { userId: ids.user } });
+      const more = Array.from({ length: 5 }, (_, i) => `${S}-list-${i}`);
+      await prisma.externalJob.createMany({
+        data: more.map((externalId, i) => ({
+          integrationId: ids.integration,
+          externalId,
+          title: "Same title",
+          rawData: {},
+          claimId: i === 4 ? "report-since-deleted" : i === 3 ? report.id : null,
+        })),
+      });
+      const list = async (page: number) => {
+        getServerSession.mockResolvedValue({ user: { id: ids.user } });
+        const res = await GET(
+          new NextRequest(
+            `http://localhost/api/integrations/oauth/servicem8/jobs?unimported=1&limit=2&page=${page}`,
+          ),
+          { params: Promise.resolve({ provider: "servicem8" }) },
+        );
+        return res.json();
+      };
+      const pages = [await list(1), await list(2), await list(3)];
+      expect(pages.map((p) => p.pagination.total)).toEqual([4, 4, 4]);
+      const seen = pages.flatMap((p) => p.jobs.map((j: { externalId: string }) => j.externalId));
+      expect([...seen].sort()).toEqual([more[0], more[1], more[2], more[4]]);
+      await prisma.externalJob.deleteMany({ where: { externalId: { in: more } } });
     });
 
     it("counts the first report once when two different jobs arrive together", async () => {

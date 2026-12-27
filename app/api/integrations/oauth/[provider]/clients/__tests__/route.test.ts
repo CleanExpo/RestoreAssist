@@ -29,6 +29,7 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
 vi.mock("@/lib/prisma", () => {
   const db = {
     $transaction: (save: (tx: unknown) => unknown) => save(db),
+    $queryRaw: vi.fn(async () => []),
     integration: {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },
@@ -41,7 +42,7 @@ vi.mock("@/lib/prisma", () => {
     client: {
       findFirst: (...args: unknown[]) => clientFindFirst(...args),
       create: (...args: unknown[]) => clientCreate(...args),
-      update: (...args: unknown[]) => clientUpdate(...args),
+      updateMany: (...args: unknown[]) => clientUpdate(...args),
     },
   };
   return { prisma: db };
@@ -249,7 +250,10 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     existing({ phone: "0400000000", address: "1 Curated St" });
     const response = await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
     expect((await response.json()).imported).toBe(1);
-    expect(clientUpdate).not.toHaveBeenCalled();
+    // Every write is to a blank detail only; the database test proves it.
+    for (const [{ where }] of clientUpdate.mock.calls) {
+      expect(where.OR).toHaveLength(2);
+    }
     expect(clientCreate).not.toHaveBeenCalled();
     expect(externalClientUpdate.mock.calls[0][0].data).toEqual({ contactId: "client_existing" });
   });
@@ -258,7 +262,16 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     externalClientFindMany.mockResolvedValue([incoming]);
     existing({ phone: "0400000000" });
     await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
-    expect(clientUpdate.mock.calls[0][0].data).toEqual({ phone: undefined, address: "9 New Rd" });
+    expect(clientUpdate.mock.calls.map(([call]) => call)).toEqual([
+      {
+        where: { id: "client_existing", OR: [{ phone: null }, { phone: "" }] },
+        data: { phone: "0411111111" },
+      },
+      {
+        where: { id: "client_existing", OR: [{ address: null }, { address: "" }] },
+        data: { address: "9 New Rd" },
+      },
+    ]);
   });
 
   it("reports a second person on the same mailbox instead of folding them into the first", async () => {
@@ -313,7 +326,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     expect((await response.json()).imported).toBe(0);
     expect(clientFindFirst).toHaveBeenCalledWith({
       where: { userId: "user_1", email: "shared@example.com" },
-      select: { id: true, workspaceId: true, phone: true, address: true },
+      select: { id: true, workspaceId: true },
     });
     expect(clientCreate).not.toHaveBeenCalled();
     expect(externalClientUpdate).not.toHaveBeenCalled();

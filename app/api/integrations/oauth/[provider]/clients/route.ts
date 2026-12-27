@@ -25,6 +25,11 @@ import {
   missingFromSync,
 } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
+import {
+  fillBlankClientDetails,
+  lockClient,
+} from "@/lib/clients/keep-client-details";
+import { unimportedPage } from "@/lib/integrations/unimported";
 
 /** Refused for a reason the person can act on. The message is shown to them. */
 class ImportRefusedError extends Error {}
@@ -97,6 +102,22 @@ export async function GET(
     const page = parseInt(searchParams.get("page") || "1");
     const limit = Math.min(parseInt(searchParams.get("limit") || "50"), 100);
     const search = searchParams.get("search") || "";
+
+    if (searchParams.get("unimported") === "1") {
+      const { ids, total } = await unimportedPage("clients", integration.id, {
+        skip: (page - 1) * limit,
+        take: limit,
+      });
+      const clients = await prisma.externalClient.findMany({
+        where: { integrationId: integration.id, id: { in: ids } },
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+        take: limit,
+      });
+      return NextResponse.json({
+        clients,
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      });
+    }
 
     const where = {
       integrationId: integration.id,
@@ -245,13 +266,16 @@ export async function POST(
         select: { id: true },
       });
 
-    for (const externalClient of externalClients) {
+    const importRecord = async (
+      externalClient: (typeof externalClients)[number],
+      lastTry: boolean,
+    ): Promise<void> => {
       try {
         // Idempotent re-import: if this external record is already linked to
         // a Client that still exists, don't create another one.
         if (externalClient.contactId && (await linkedClient(externalClient.contactId))) {
           imported.push(externalClient.externalId);
-          continue;
+          return;
         }
 
         // Client.email is required and unique per (userId, email). External
@@ -280,7 +304,7 @@ export async function POST(
           // Email is unique for the user across all workspaces.
           const sameEmail = await tx.client.findFirst({
             where: { ...own, email },
-            select: { id: true, workspaceId: true, phone: true, address: true },
+            select: { id: true, workspaceId: true },
           });
           if (sameEmail && sameEmail.workspaceId !== workspaceId) {
             throw new Error("Client email belongs to another workspace");
@@ -288,6 +312,7 @@ export async function POST(
 
           let contactId: string;
           if (sameEmail) {
+            await lockClient(tx, sameEmail.id);
             // Two people can share a mailbox. The second is not the first, so
             // say so rather than fold them into one client.
             const other = await tx.externalClient.findFirst({
@@ -306,14 +331,7 @@ export async function POST(
             // This client is already in RestoreAssist. Its details are what the
             // business keeps here, so only the empty ones are filled in.
             contactId = sameEmail.id;
-            const phone = sameEmail.phone?.trim() ? undefined : externalClient.phone ?? undefined;
-            const address = sameEmail.address?.trim() ? undefined : externalClient.address ?? undefined;
-            if (phone || address) {
-              await tx.client.update({
-                where: { id: sameEmail.id, ...own, workspaceId },
-                data: { phone, address },
-              });
-            }
+            await fillBlankClientDetails(tx, contactId, externalClient);
           } else {
             const created = await tx.client.create({
               data: {
@@ -346,7 +364,7 @@ export async function POST(
       } catch (err) {
         if (err instanceof ImportRefusedError) {
           errors.push({ id: externalClient.externalId, error: err.message });
-          continue;
+          return;
         }
         // Two requests at once: the other may have linked it, or made the
         // client with this email a moment before this one could.
@@ -360,8 +378,10 @@ export async function POST(
           });
           if (now?.contactId && (await linkedClient(now.contactId))) {
             imported.push(externalClient.externalId);
-            continue;
+            return;
           }
+          // The client with this email is there now, so this try finds it.
+          if (!lastTry) return importRecord(externalClient, true);
         }
         console.error("External client import error:", err);
         errors.push({
@@ -369,6 +389,9 @@ export async function POST(
           error: INTEGRATION_IMPORT_FAILURE_MESSAGE,
         });
       }
+    };
+    for (const externalClient of externalClients) {
+      await importRecord(externalClient, false);
     }
 
     // RA-7663 — same truth-telling as the jobs import: nothing imported and at

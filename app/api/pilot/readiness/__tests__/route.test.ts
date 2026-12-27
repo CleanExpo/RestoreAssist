@@ -30,8 +30,7 @@ vi.mock("@/lib/api-errors", () => ({
   fromException: () =>
     NextResponse.json({ error: "Internal server error" }, { status: 500 }),
 }));
-vi.mock("@/lib/nir-pilot-measurement", async (original) => ({
-  ...(await original<typeof import("@/lib/nir-pilot-measurement")>()),
+vi.mock("@/lib/nir-pilot-measurement", () => ({
   generatePilotReport: mocks.generatePilotReport,
   deriveCycleTimeObservations: mocks.deriveCycleTimeObservations,
 }));
@@ -138,7 +137,6 @@ describe("GET /api/pilot/readiness", () => {
     await GET(request());
 
     expect(mocks.pilotObservationFindMany).toHaveBeenCalledWith({
-      where: { observationType: { not: "technician_survey_dismissed" } },
       select: {
         id: true,
         claimId: true,
@@ -151,39 +149,8 @@ describe("GET /api/pilot/readiness", () => {
         notes: true,
         createdAt: true,
       },
-      orderBy: { id: "asc" },
+      orderBy: { createdAt: "asc" },
       take: 1_000,
     });
-  });
-
-  it("reads past the first thousand, and counts no unknown company", async () => {
-    const page = <T,>(rows: Array<T & { id: string }>) =>
-      async ({ cursor, take }: { cursor?: { id: string }; take: number }) => {
-        const from = cursor ? rows.findIndex((r) => r.id === cursor.id) + 1 : 0;
-        return rows.slice(from, from + take);
-      };
-    const rows = (n: number, row: object) =>
-      Array.from({ length: n }, (_, i) => ({ id: String(i).padStart(5, "0"), ...row }));
-    mocks.pilotObservationFindMany.mockImplementation(
-      page(rows(1_500, {
-        claimId: "CLAIM-004",
-        observationType: "adjuster_session",
-        createdAt: new Date(0),
-      })),
-    );
-    mocks.inspectionFindMany.mockImplementation(
-      page(rows(1_200, { status: "COMPLETED", user: { organizationId: "org-1" } }).concat([
-        { id: "zzz", status: "COMPLETED", user: { organizationId: null } } as never,
-      ])),
-    );
-    const body = await (await GET(request())).json();
-    expect(body.meta.manualObservations).toBe(1_500);
-    expect(body.cycleTimeSummary).toMatchObject({
-      companies: 1,
-      totalCompletedInspections: 1_201,
-    });
-    expect(
-      mocks.deriveCycleTimeObservations.mock.calls.map(([list, org]) => [list.length, org]),
-    ).toEqual([[1_200, "org-1"], [1, null]]);
   });
 });

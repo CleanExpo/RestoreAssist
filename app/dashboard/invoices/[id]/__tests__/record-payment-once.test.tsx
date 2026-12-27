@@ -46,12 +46,18 @@ let keys: string[];
 let bodies: string[];
 let amountDue: number;
 let creditedCents: number;
+let variationsStatus: number;
+let sendKeys: string[];
+let status: string;
 
 beforeEach(async () => {
   keys = [];
   bodies = [];
   amountDue = 11000;
   creditedCents = 0;
+  variationsStatus = 200;
+  sendKeys = [];
+  status = "SENT";
   localStorage.clear();
   toast.error.mockClear();
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -74,12 +80,21 @@ beforeEach(async () => {
           json: async () => ({}),
         };
       }
+      if (url === "/api/invoices/inv_1/variations" && variationsStatus !== 200) {
+        return { ok: false, status: variationsStatus, json: async () => ({}) };
+      }
+      if (url === "/api/invoices/inv_1/send") {
+        sendKeys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+        const answer = answers.shift();
+        if (answer === "lost") throw new TypeError("network");
+        return { ok: answer === 200, status: answer, json: async () => ({}) };
+      }
       return {
         ok: true,
         status: 200,
         json: async () =>
           url === "/api/invoices/inv_1"
-            ? { invoice: { ...invoice, amountDue, creditedCents } }
+            ? { invoice: { ...invoice, status, amountDue, creditedCents } }
             : { variations: [], addons: [], owned: [] },
       };
     }),
@@ -168,12 +183,10 @@ it("says which balance the payment was worked out from", async () => {
   expect(JSON.parse(bodies[0])).toMatchObject({ amount: 3000, expectedAmountDue: 11000 });
 });
 
-it("keeps the key after a server error or a clash", async () => {
-  answers = [500, 409, 201];
+it("keeps the key after a server error, a clash, or an answer that never looked", async () => {
+  answers = [500, 409, 401, 403, 429, 201];
   await open();
-  await pay("30");
-  await pay("30");
-  await pay("30");
+  for (let i = 0; i < 6; i++) await pay("30");
   expect(new Set(keys).size).toBe(1);
 });
 
@@ -194,4 +207,67 @@ it("shows the credit and what is still due when nothing has been paid", async ()
   });
   expect((await screen.findByText("Credit Applied")).parentElement).toHaveTextContent("-$30.00");
   expect(screen.getByText("Amount Due").parentElement).toHaveTextContent("$80.00");
+});
+
+it("sends a lost payment again even when more than the rest was paid", async () => {
+  answers = ["lost", 201];
+  await open();
+  await pay("70");
+  cleanup();
+  amountDue = 4000;
+  await act(async () => {
+    render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+  });
+  await open();
+  await pay("70");
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+  // A new one is still held to what is owed.
+  await open();
+  await pay("71");
+  expect(keys).toHaveLength(2);
+  expect(toast.error).toHaveBeenLastCalledWith("Payment amount exceeds amount due");
+});
+
+it("sends nothing when the browser cannot keep a note of the payment", async () => {
+  answers = [201];
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("blocked", "SecurityError");
+  });
+  await open();
+  await pay("30");
+  expect(keys).toHaveLength(0);
+  expect(toast.error).toHaveBeenLastCalledWith(expect.stringMatching(/^Nothing was recorded/));
+});
+
+it("says the variations could not be loaded, never that there are none", async () => {
+  cleanup();
+  variationsStatus = 500;
+  await act(async () => {
+    render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+  });
+  expect(screen.getByText(/variations could not be loaded/i)).toBeInTheDocument();
+  expect(screen.queryByText("No variations for this invoice")).toBeNull();
+  variationsStatus = 200;
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  });
+  expect(screen.getByText("No variations for this invoice")).toBeInTheDocument();
+});
+
+it("tries a send again under the same key until it is answered", async () => {
+  cleanup();
+  status = "DRAFT";
+  await act(async () => {
+    render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+  });
+  answers = ["lost", 504, 200, 200];
+  for (let i = 0; i < 4; i++) {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send Invoice" }));
+    });
+  }
+  expect(sendKeys).toHaveLength(4);
+  expect(new Set(sendKeys.slice(0, 3)).size).toBe(1);
+  expect(sendKeys[3]).not.toBe(sendKeys[2]);
 });

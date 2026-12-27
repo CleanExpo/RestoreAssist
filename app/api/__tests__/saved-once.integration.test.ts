@@ -25,6 +25,7 @@ import { prisma } from "@/lib/prisma";
 import { InterviewAnalyticsService } from "@/lib/forms/analytics";
 import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
 import { POST as recordPayment } from "../invoices/[id]/payments/route";
+import { PATCH as changeInterview } from "@/app/api/interviews/[id]/route";
 import { POST as answerQuestion } from "../forms/interview/answer/route";
 import { POST as confirmHazard } from "../live-teacher/hazard/confirm/route";
 
@@ -252,6 +253,67 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
       );
       const { completedAt } = await read(id);
       expect(sent.map((m) => m?.endTime)).toEqual([completedAt, completedAt, completedAt]);
+    });
+
+    it("finishes with the last answer, once, and is not reopened by a page left open", async () => {
+      const { id } = await start();
+      await send(id, q1.id, "clean_water");
+      expect((await read(id)).completedAt).toBeNull();
+      await send(id, q2.id, "x");
+      const { completedAt, status } = await read(id);
+      expect(status).toBe("COMPLETED");
+      expect(completedAt).toBeInstanceOf(Date);
+
+      const patch = (body: object) =>
+        changeInterview(
+          new NextRequest(`http://localhost/api/interviews/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify(body),
+          }),
+          { params: Promise.resolve({ id }) },
+        );
+      expect((await patch({ status: "IN_PROGRESS" })).status).toBe(409);
+      expect((await patch({ status: "COMPLETED", completedAt: "2030-01-01" })).status).toBe(200);
+      expect((await patch({ autoPopulatedFields: { a: 1 } })).status).toBe(200);
+      expect(await read(id)).toMatchObject({
+        status: "COMPLETED",
+        completedAt,
+        autoPopulatedFields: '{"a":1}',
+      });
+    });
+
+    it("keeps one finishing time when two pages finish it together", async () => {
+      const { id } = await start();
+      const sent = await Promise.all(
+        ["2026-12-01", "2026-12-02"].map((completedAt) =>
+          changeInterview(
+            new NextRequest(`http://localhost/api/interviews/${id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ status: "COMPLETED", completedAt }),
+            }),
+            { params: Promise.resolve({ id }) },
+          ),
+        ),
+      );
+      expect(sent.map((r) => r.status)).toEqual([200, 200]);
+      expect(await read(id)).toMatchObject({ status: "COMPLETED", completedAt: expect.any(Date) });
+    });
+
+    it("refuses a standard question this interview did not ask", async () => {
+      const { id } = await start({ standardsReferences: JSON.stringify({ [q1.id]: [] }) });
+      expect((await send(id, q2.id, "x")).status).toBe(422);
+      expect((await send(id, q1.id, "x")).status).toBe(200);
+    });
+
+    it("counts an answer saved only as a response, and one figure with no number saved", async () => {
+      const { id } = await start({ totalQuestionsAsked: 0 });
+      await prisma.interviewResponse.create({
+        data: { interviewSessionId: id, questionId: q2.id, questionText: "Old", answerType: "TEXT", answerValue: "x" },
+      });
+      const shown = await (await send(id, q1.id, "x")).json();
+      expect(shown).toMatchObject({ totalAnswered: 2, totalQuestions: 25, progressPercentage: 8 });
+      const done = await InterviewAnalyticsService.trackSessionCompletion(id, 0, 0, 0);
+      expect(done).toMatchObject({ questionsAnswered: 2, completionRate: 8 });
     });
 
     it.each(["[1,2]", "null", '"text"', "not json"])(

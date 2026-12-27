@@ -6,12 +6,15 @@ import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoiceSentEmail } from "@/lib/invoices/email-templates";
 import { isDraft } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
-import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { mintPublicToken } from "@/lib/invoices/public-token";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
-import { getFromEmail, withEmailTimeout } from "@/lib/email";
+import {
+  EMAIL_SEND_TIMEOUT_MS,
+  getFromEmail,
+  withEmailTimeout,
+} from "@/lib/email";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   INVOICE_SELLER_USER_SELECT,
@@ -27,6 +30,20 @@ function isEmailConfigError(message: string): boolean {
     m.includes("from address") ||
     m.includes("domain is not verified")
   );
+}
+
+/** Undoes the send: the invoice is not the version that was read. */
+class ChangedWhileSendingError extends Error {}
+
+/** Undoes the send: the provider refused the email or never answered. */
+class EmailNotSentError extends Error {
+  constructor(readonly reason: unknown) {
+    super(
+      typeof (reason as { message?: unknown } | null)?.message === "string"
+        ? (reason as { message: string }).message
+        : String(reason),
+    );
+  }
 }
 
 export async function POST(
@@ -104,11 +121,13 @@ export async function POST(
 
       // RA-1596 — mint a high-entropy token + 90-day expiry on first
       // send. Previously `inv_${invoice.id}_${Date.now()}` which was
-      // predictable and had no expiry. We re-use the existing token
+      // predictable and had no expiry. A resend re-uses the existing token
       // only if it's still present AND hasn't expired; otherwise we
-      // rotate so a leaked old link can't be resurrected.
+      // rotate so a leaked old link can't be resurrected. A draft always gets
+      // a new one: whoever holds an older link may not be this customer.
       const now = Date.now();
       const existingValid =
+        !isDraft(invoice.status) &&
         invoice.publicToken &&
         (!invoice.publicTokenExpiresAt ||
           new Date(invoice.publicTokenExpiresAt).getTime() > now);
@@ -146,101 +165,77 @@ export async function POST(
         appUrl: process.env.NEXT_PUBLIC_APP_URL || "https://restoreassist.app",
       });
 
-      // Mark it sent before the email goes, and only if it is still the version
-      // read above. From here an edit is refused, so the figures in the email
-      // are the figures on the invoice. A failed send puts the draft back.
-      const reservedAt = new Date();
-      const reserved = await prisma.invoice.updateMany({
-        where: {
-          id,
-          ...(await ownRecords(userId)),
-          status: invoice.status,
-          updatedAt: invoice.updatedAt,
-        },
-        data: {
-          status: "SENT",
-          sentDate: reservedAt,
-          publicToken,
-          ...(newExpiresAt
-            ? {
-                publicTokenExpiresAt: newExpiresAt,
-                publicTokenRotatedAt: newRotatedAt,
-              }
-            : {}),
-        },
-      });
-      if (reserved.count === 0) {
-        const response = apiError(request, {
-          code: "CONFLICT",
-          message:
-            "This invoice changed while it was being sent, so it was not sent. Check it, then send it again.",
-          status: 409,
-        });
-        // The same key may send it once the invoice has been checked.
-        response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
-        return response;
-      }
-      // The link stays: a send that timed out may still have been delivered.
-      const putBack = async () => {
-        await prisma.invoice.updateMany({
-          where: {
-            id,
-            ...(await ownRecords(userId)),
-            status: "SENT",
-            sentDate: reservedAt,
-            amountPaid: invoice.amountPaid,
-          },
-          data: {
-            status: invoice.status,
-            sentDate: invoice.sentDate,
-          },
-        });
-        // The invoice was open to pay for a moment, and a draft is not.
-        await closeStaleCheckouts(id);
-      };
-
+      // The email goes while this transaction holds the invoice, already marked
+      // sent. Until it commits everyone else still sees the invoice as it was,
+      // and an edit waits, then is refused, so the figures in the email are the
+      // figures on the invoice. A refusal, a timeout or a server that stops
+      // undoes the mark and the new link together.
+      const mine = await ownRecords(userId);
       let emailId: string | undefined;
       try {
-        const sent = await withEmailTimeout(
-          sendTransactionalEmail({
-            from: fromAddress,
-            to: invoice.customerEmail,
-            subject: `Invoice ${invoice.invoiceNumber} from ${displayName}`,
-            html: emailHtml,
-            ...(replyTo ? { replyTo } : {}),
-          }),
-        );
-        const emailData = sent.data;
-        const emailError = sent.error;
+        emailId = await prisma.$transaction(
+          async (tx) => {
+            // closeStaleCheckouts is not needed: the balance does not change,
+            // and no payment page can be opened for a draft.
+            const reserved = await tx.invoice.updateMany({
+              where: {
+                id,
+                ...mine,
+                status: invoice.status,
+                updatedAt: invoice.updatedAt,
+              },
+              data: {
+                status: "SENT",
+                sentDate: new Date(),
+                publicToken,
+                ...(newExpiresAt
+                  ? {
+                      publicTokenExpiresAt: newExpiresAt,
+                      publicTokenRotatedAt: newRotatedAt,
+                    }
+                  : {}),
+              },
+            });
+            if (reserved.count === 0) throw new ChangedWhileSendingError();
 
-        if (emailError) {
-          const message = emailError.message || "Email provider rejected the send";
-          console.error("Email send error:", emailError);
-          await putBack();
-          return apiError(request, {
-            code: "UPSTREAM_FAILED",
-            message: isEmailConfigError(message)
-              ? "Email service misconfigured — check MAILTRAP_API_KEY and SENDER_EMAIL (verified domain)."
-              : "Failed to send invoice email. Please try again shortly.",
-            status: 503,
-            err: emailError,
-            stage: "send-email",
+            const sent = await withEmailTimeout(
+              sendTransactionalEmail({
+                from: fromAddress,
+                to: invoice.customerEmail,
+                subject: `Invoice ${invoice.invoiceNumber} from ${displayName}`,
+                html: emailHtml,
+                ...(replyTo ? { replyTo } : {}),
+              }),
+            ).catch((error: unknown) => {
+              throw new EmailNotSentError(error);
+            });
+            if (sent.error) throw new EmailNotSentError(sent.error);
+            return sent.data?.id;
+          },
+          { timeout: EMAIL_SEND_TIMEOUT_MS + 10_000 },
+        );
+      } catch (error: unknown) {
+        if (error instanceof ChangedWhileSendingError) {
+          const response = apiError(request, {
+            code: "CONFLICT",
+            message:
+              "This invoice changed while it was being sent, so it was not sent. Check it, then send it again.",
+            status: 409,
           });
+          // The same key may send it once the invoice has been checked.
+          response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+          return response;
         }
-        emailId = emailData?.id;
-      } catch (emailError: unknown) {
+        if (!(error instanceof EmailNotSentError)) throw error;
         // RA-786: do not leak raw provider messages to clients
-        console.error("Email send error:", emailError);
-        await putBack();
-        const raw =
-          emailError instanceof Error ? emailError.message : String(emailError);
+        console.error("Email send error:", error.reason);
         return apiError(request, {
           code: "UPSTREAM_FAILED",
-          message: isEmailConfigError(raw)
+          message: isEmailConfigError(error.message)
             ? "Email service misconfigured — check MAILTRAP_API_KEY and SENDER_EMAIL (verified domain)."
             : "Failed to send invoice email. Please try again shortly.",
           status: 503,
-          err: emailError,
+          err: error.reason,
           stage: "send-email",
         });
       }

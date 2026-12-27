@@ -38,40 +38,43 @@ export async function GET(
     }
 
     // Fetch invoice with all related data
-    const invoice = await prisma.invoice.findUnique({
-      where: {
-        id,
-        ...(await ownRecords(session.user.id)),
-      },
-      include: {
-        lineItems: {
-          orderBy: { sortOrder: "asc" },
-          select: {
-            id: true,
-            description: true,
-            category: true,
-            quantity: true,
-            unitPrice: true,
-            subtotal: true,
-            gstRate: true,
-            gstAmount: true,
-            total: true,
-            sortOrder: true,
+    // The credit is read at the same moment as the invoice, so the figures on
+    // the PDF add up.
+    const mine = await ownRecords(session.user.id);
+    const invoice = await prisma.$transaction(async (tx) => {
+      const found = await tx.invoice.findUnique({
+        where: { id, ...mine },
+        include: {
+          lineItems: {
+            orderBy: { sortOrder: "asc" },
+            select: {
+              id: true,
+              description: true,
+              category: true,
+              quantity: true,
+              unitPrice: true,
+              subtotal: true,
+              gstRate: true,
+              gstAmount: true,
+              total: true,
+              sortOrder: true,
+            },
           },
-        },
-        payments: {
-          orderBy: { paymentDate: "desc" },
-          select: {
-            id: true,
-            paymentDate: true,
-            amount: true,
-            paymentMethod: true,
-            reference: true,
+          payments: {
+            orderBy: { paymentDate: "desc" },
+            select: {
+              id: true,
+              paymentDate: true,
+              amount: true,
+              paymentMethod: true,
+              reference: true,
+            },
           },
+          user: { select: INVOICE_SELLER_USER_SELECT },
         },
-        user: { select: INVOICE_SELLER_USER_SELECT },
-      },
-    });
+      });
+      return found && withAppliedCredit(tx, found);
+    }, { isolationLevel: "RepeatableRead" });
 
     if (!invoice) {
       return apiError(request, {
@@ -108,7 +111,7 @@ export async function GET(
         totalIncGST: invoice.totalIncGST,
         amountPaid: invoice.amountPaid,
         amountDue: invoice.amountDue,
-        creditedCents: (await withAppliedCredit(prisma, invoice)).creditedCents,
+        creditedCents: invoice.creditedCents,
         terms: invoice.terms,
         footer: invoice.footer,
         discountAmount: invoice.discountAmount,

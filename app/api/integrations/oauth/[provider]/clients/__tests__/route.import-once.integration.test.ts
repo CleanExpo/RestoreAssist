@@ -15,6 +15,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
 import { prisma } from "@/lib/prisma";
 import { POST } from "../route";
+import { ZohoClient } from "@/lib/integrations/zoho/client";
 
 const S = `client-once-${Date.now().toString(36)}`;
 
@@ -69,6 +70,115 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     expect(
       await prisma.client.count({ where: { userId: ids.user, email: "office@example.com" } }),
     ).toBe(1);
+  });
+
+  it("links one of two people who share a mailbox when both are sent at once", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await prisma.client.create({
+      data: { userId: ids.user, name: "Shared", email: "shared@example.com" },
+    });
+    for (const [email, names] of [
+      ["shared@example.com", ["day", "night"]],
+      ["unseen@example.com", ["early", "late"]],
+    ] as const) {
+      for (const name of names) await add(name, email);
+      const sent = await Promise.all(names.map((name) => send([name])));
+      expect(sent.map((r) => r.imported).sort()).toEqual([0, 1]);
+      const linked = await prisma.externalClient.findMany({
+        where: { externalId: { in: [...names] }, contactId: { not: null } },
+      });
+      expect(linked).toHaveLength(1);
+    }
+  });
+
+  it("keeps details kept here, and fills in only the blank ones", async () => {
+    const kept = await prisma.client.create({
+      data: { userId: ids.user, name: "Kept Name", email: "kept@example.com", phone: "0400 000 000", address: "" },
+    });
+    await add("kept", "kept@example.com");
+    await prisma.externalClient.updateMany({
+      where: { externalId: "kept" },
+      data: { phone: "0499 999 999", address: "9 New Rd" },
+    });
+    expect(await send(["kept"])).toMatchObject({ imported: 1, failed: 0 });
+    expect(await prisma.client.findUnique({ where: { id: kept.id } })).toMatchObject({
+      name: "Kept Name",
+      phone: "0400 000 000",
+      address: "9 New Rd",
+    });
+  });
+
+  it("does not replace details kept here when Zoho syncs again", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const zoho = await prisma.integration.create({
+      data: {
+        userId: ids.user,
+        provider: "ZOHO",
+        name: "Zoho CRM",
+        icon: "/integrations/zoho-logo.svg",
+        status: "CONNECTED",
+        tenantId: "https://www.zohoapis.com.au",
+        companyId: "AU",
+      },
+    });
+    const client = new ZohoClient(zoho.id);
+    const incoming = (over: object = {}) => ({
+      externalId: "contact:1",
+      name: "Zoho Name",
+      email: "Zed@Example.com",
+      phone: "1",
+      address: "1 Zoho St",
+      ...over,
+    });
+    const list = vi.spyOn(client, "fetchClients");
+    list.mockResolvedValue([incoming(), incoming({ externalId: "contact:2", name: "Same Mailbox" })]);
+    await client.syncClients();
+    const made = await prisma.client.findFirstOrThrow({
+      where: { userId: ids.user, email: "zed@example.com" },
+    });
+    expect(made).toMatchObject({ name: "Zoho Name", phone: "1" });
+
+    // Corrected here, email and all.
+    await prisma.client.update({
+      where: { id: made.id },
+      data: { name: "Corrected", phone: "2", address: null, email: "new@example.com" },
+    });
+    list.mockResolvedValue([incoming({ address: "2 Zoho St" })]);
+    await client.syncClients();
+    expect(await prisma.client.findUnique({ where: { id: made.id } })).toMatchObject({
+      name: "Corrected",
+      phone: "2",
+      address: "2 Zoho St",
+      email: "new@example.com",
+    });
+    expect(
+      await prisma.client.count({ where: { userId: ids.user, email: "zed@example.com" } }),
+    ).toBe(0);
+    const links = await prisma.externalClient.findMany({
+      where: { integrationId: zoho.id },
+      orderBy: { externalId: "asc" },
+      select: { contactId: true },
+    });
+    expect(links).toEqual([{ contactId: made.id }, { contactId: null }]);
+  });
+
+  it("names a client made from a lead after the person, not the job", async () => {
+    const zoho = await prisma.integration.findFirstOrThrow({
+      where: { userId: ids.user, provider: "ZOHO" },
+    });
+    const client = new ZohoClient(zoho.id);
+    vi.spyOn(client, "fetchJobs").mockResolvedValue([
+      {
+        externalId: "lead:1",
+        title: "Burst pipe at Unit 4",
+        rawData: { Email: "lead@example.com", First_Name: "Jo", Last_Name: "Mock" },
+      },
+    ]);
+    await client.syncJobs();
+    expect(
+      await prisma.client.findFirst({ where: { userId: ids.user, email: "lead@example.com" } }),
+    ).toMatchObject({ name: "Jo Mock" });
+    await prisma.historicalJob.deleteMany({ where: { tenantId: ids.user } });
   });
 
   it("leaves no client behind when the link cannot be saved", async () => {

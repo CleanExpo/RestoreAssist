@@ -35,7 +35,7 @@ function jsonResponse(body: JsonBody, status = 200): Response {
 /** Drive the modal to "one ServiceM8 job ticked", with `importReply` as the POST answer. */
 function mockFetch(importReply: Response) {
   global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
-    const u = String(url);
+    const u = String(url).split("?")[0];
     if (u === "/api/integrations") {
       return jsonResponse({
         integrations: [
@@ -65,6 +65,7 @@ async function tickTheJobAndImport() {
   fireEvent.click(await screen.findByText("ServiceM8"));
   fireEvent.click(await screen.findByText(/^Jobs \(/));
   fireEvent.click(await screen.findByText("Synthetic burst pipe job"));
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "WATER" } });
   fireEvent.click(screen.getByText("Import Selected"));
 }
 
@@ -145,7 +146,7 @@ describe("ImportModal imports in an order that links", () => {
     let clientsDone!: () => void;
     const waiting = new Promise<void>((resolve) => (clientsDone = resolve));
     global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
-      const u = String(url);
+      const u = String(url).split("?")[0];
       if (u === "/api/integrations") {
         return jsonResponse({
           integrations: [
@@ -179,13 +180,75 @@ describe("ImportModal imports in an order that links", () => {
     fireEvent.click(screen.getByText(/^Jobs \(/));
     fireEvent.click(await screen.findByText("Burst pipe"));
     fireEvent.click(screen.getByText("Import Selected"));
+    // Nothing goes until the type of loss is chosen.
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/type of loss/));
+    expect(order).toEqual([]);
+    vi.mocked(toast.error).mockClear();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "BIOHAZARD" } });
+    fireEvent.click(screen.getByText("Import Selected"));
     await waitFor(() => expect(order).toEqual(["clients"]));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(order).toEqual(["clients"]);
     clientsDone();
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(order).toEqual(["clients", "jobs"]);
-    expect(allToastText()).toContain("Mock Strata: Uses the same email as Jane.");
+    expect(await screen.findByText("Mock Strata: Uses the same email as Jane")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a reply that was cut off", () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("cut"); } })],
+    ["counts that do not add up", () => jsonResponse({ imported: 0, failed: 0, errors: [] })],
+    ["a server error", () => jsonResponse({}, 502)],
+    ["no reply", () => { throw new TypeError("network"); }],
+  ])("says the outcome is not known after %s, and loads the list again", async (_, reply) => {
+    mockFetch(null as never);
+    const served = global.fetch;
+    let lists = 0;
+    global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") return reply() as unknown as Response;
+      if (String(url).includes("/jobs")) lists++;
+      return served(url, init);
+    }) as unknown as typeof fetch;
+    await tickTheJobAndImport();
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(allToastText()).toMatch(/No clear answer came back for 1/);
+    expect(allToastText()).not.toMatch(/could not be imported|Nothing was imported/);
+    await waitFor(() => expect(lists).toBe(2));
+  });
+
+  it("shows how many there are and loads the rest", async () => {
+    const all = Array.from({ length: 101 }, (_, i) => ({
+      id: `c${i}`, externalId: `c-${i}`, name: `Customer ${i}`,
+    }));
+    const posted: number[] = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/integrations") {
+        return jsonResponse({ integrations: [
+          { id: "s", provider: "SERVICEM8", name: "ServiceM8", status: "CONNECTED", hasOAuthCredentials: true },
+        ] });
+      }
+      if (init?.method === "POST") {
+        const count = JSON.parse(String(init.body)).clientIds.length;
+        posted.push(count);
+        return jsonResponse({ imported: count, failed: 0, errors: [] });
+      }
+      if (url.pathname.endsWith("/jobs")) return jsonResponse({ jobs: [] });
+      expect(url.searchParams.get("unimported")).toBe("1");
+      const page = Number(url.searchParams.get("page"));
+      return jsonResponse({
+        clients: all.slice((page - 1) * 100, page * 100),
+        pagination: { total: 101 },
+      });
+    }) as unknown as typeof fetch;
+    render(<ImportModal isOpen onClose={() => {}} />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    expect(await screen.findByText("Showing 100 of 101")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("Customer 100")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Select All"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    await waitFor(() => expect(posted).toEqual([100, 1]));
   });
 });
 

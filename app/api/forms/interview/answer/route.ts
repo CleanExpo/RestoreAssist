@@ -14,7 +14,14 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
-import { savedAnswers } from "@/lib/interview/saved-answers";
+import { completeInterview } from "@/lib/interview/complete-interview";
+import {
+  answeredCount,
+  interviewProgress,
+  questionTotal,
+  savedAnswers,
+} from "@/lib/interview/saved-answers";
+import { ownRecords } from "@/lib/auth/own-records";
 
 /** The question being answered, or null when there is no such question. */
 async function findQuestion(
@@ -31,6 +38,15 @@ async function findQuestion(
     where: { id, isActive: true },
     select: { text: true, type: true },
   });
+}
+
+/**
+ * The questions this interview was made of, from the question to standards list
+ * saved when it started. Null for an interview started before that was saved.
+ */
+function askedQuestions(stored: string | null): Set<string> | null {
+  const ids = Object.keys(savedAnswers(stored));
+  return ids.length > 0 ? new Set(ids) : null;
 }
 
 export async function POST(request: NextRequest) {
@@ -89,9 +105,10 @@ export async function POST(request: NextRequest) {
       }
 
       // Get interview session from database
+      const mine = await ownRecords(user.id);
       const interviewSession = await prisma.interviewSession.findUnique({
-        where: { id: sessionId },
-        select: { userId: true, totalQuestionsAsked: true },
+        where: { id: sessionId, ...mine },
+        select: { totalQuestionsAsked: true, standardsReferences: true },
       });
 
       if (!interviewSession) {
@@ -102,17 +119,9 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Verify session belongs to user
-      if (interviewSession.userId !== user.id) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "Unauthorized: session does not belong to user",
-          status: 403,
-        });
-      }
-
       const question = await findQuestion(questionId);
-      if (!question) {
+      const asked = askedQuestions(interviewSession.standardsReferences);
+      if (!question || (asked && !asked.has(questionId))) {
         return apiError(request, {
           code: "VALIDATION",
           message:
@@ -120,7 +129,7 @@ export async function POST(request: NextRequest) {
           status: 422,
         });
       }
-      const totalQuestions = interviewSession.totalQuestionsAsked;
+      const totalQuestions = questionTotal(interviewSession.totalQuestionsAsked);
 
       const saved = await prisma.$transaction(async (tx) => {
         // One answer at a time per interview. Two answers read and written
@@ -133,22 +142,24 @@ export async function POST(request: NextRequest) {
         if (!locked) return null;
         const answers = savedAnswers(locked.answers);
         answers[questionId] = answer;
-        const totalAnswered = Object.keys(answers).length;
+        const responses = await tx.interviewResponse.findMany({
+          where: { interviewSessionId: sessionId },
+          select: { questionId: true },
+        });
+        const totalAnswered = answeredCount(answers, responses);
         // A finished interview stays finished when an answer is corrected.
-        const status =
-          locked.status === "COMPLETED" ||
-          (totalQuestions > 0 && totalAnswered >= totalQuestions)
-            ? ("COMPLETED" as const)
-            : ("IN_PROGRESS" as const);
+        const wasFinished = locked.status === "COMPLETED";
+        const finished = wasFinished || totalAnswered >= totalQuestions;
 
         await tx.interviewSession.update({
-          where: { id: sessionId },
+          where: { id: sessionId, ...mine },
           data: {
             answers: JSON.stringify(answers),
             totalAnswersGiven: totalAnswered,
-            status,
+            ...(finished ? {} : { status: "IN_PROGRESS" as const }),
           },
         });
+        if (finished && !wasFinished) await completeInterview(tx, sessionId);
 
         // A changed or repeated answer replaces the earlier one.
         await tx.interviewResponse.deleteMany({
@@ -167,7 +178,10 @@ export async function POST(request: NextRequest) {
             answeredAt: new Date(),
           },
         });
-        return { totalAnswered, status };
+        return {
+          totalAnswered,
+          status: finished ? ("COMPLETED" as const) : ("IN_PROGRESS" as const),
+        };
       });
       if (!saved) {
         return apiError(request, {
@@ -182,13 +196,10 @@ export async function POST(request: NextRequest) {
         sessionId,
         totalAnswered: saved.totalAnswered,
         totalQuestions,
-        progressPercentage:
-          totalQuestions > 0
-            ? Math.min(
-                100,
-                Math.round((saved.totalAnswered / totalQuestions) * 100),
-              )
-            : 0,
+        progressPercentage: interviewProgress(
+          saved.totalAnswered,
+          totalQuestions,
+        ),
         sessionStatus: saved.status,
         message: "Answer recorded successfully",
       });

@@ -138,8 +138,8 @@ export async function POST(request: NextRequest) {
 
       // Use the tiered questions directly - they're already filtered by userTierLevel
       const filteredTieredQuestions = questionResponse.tieredQuestions;
-      const totalAvailable = Object.values(filteredTieredQuestions).flat()
-        .length;
+      const allQuestions = Object.values(filteredTieredQuestions).flat();
+      const totalAvailable = allQuestions.length;
 
       if (totalAvailable === 0) {
         // Safer than 500 — the client renders "Please check your subscription tier"
@@ -173,11 +173,14 @@ export async function POST(request: NextRequest) {
           technicianExperience: experienceLevel || "experienced",
           estimatedTimeMinutes: questionResponse.estimatedDurationMinutes,
           totalQuestionsAsked: totalAvailable,
+          // Also says which questions this interview was made of.
+          standardsReferences: JSON.stringify(
+            Object.fromEntries(
+              allQuestions.map((q) => [q.id, q.standardsReference ?? []]),
+            ),
+          ),
         },
       });
-
-      // Flatten all questions for the questions array
-      const allQuestions = Object.values(filteredTieredQuestions).flat();
 
       // Ensure tier1 has questions, otherwise use first questions from all tiers
       const tier1Questions =

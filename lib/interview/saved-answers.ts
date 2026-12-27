@@ -15,3 +15,27 @@ export function savedAnswers(
     return {};
   }
 }
+
+/**
+ * How many questions have been answered. Older interviews can hold an answer
+ * with no response saved, or several responses to one question.
+ */
+export function answeredCount(
+  answers: Record<string, unknown>,
+  responses: Array<{ questionId: string }>,
+): number {
+  return new Set([
+    ...Object.keys(answers),
+    ...responses.map((response) => response.questionId),
+  ]).size;
+}
+
+/** How many there are to answer. Older interviews did not save the number. */
+export function questionTotal(totalQuestionsAsked: number): number {
+  return totalQuestionsAsked > 0 ? totalQuestionsAsked : 25;
+}
+
+/** Progress through an interview, from 0 to 100. */
+export function interviewProgress(answered: number, total: number): number {
+  return Math.min(100, Math.round((answered / total) * 100));
+}

@@ -57,168 +57,171 @@ export async function GET(
       });
     }
 
-    const invoice = await prisma.invoice.findUnique({
-      where: {
-        id,
-        ...(await ownRecords(session.user.id)),
-      },
-      include: {
-        lineItems: {
-          orderBy: { sortOrder: "asc" },
-          select: {
-            id: true,
-            description: true,
-            category: true,
-            quantity: true,
-            unitPrice: true,
-            xeroAccountCode: true,
-            subtotal: true,
-            gstRate: true,
-            gstAmount: true,
-            total: true,
-            discountAmount: true,
-            sortOrder: true,
-            invoiceId: true,
-            estimateLineItemId: true,
-            createdAt: true,
+    // The credit is read at the same moment as the invoice, so a payment or
+    // credit saved between the two cannot make the figures disagree.
+    const mine = await ownRecords(session.user.id);
+    const invoice = await prisma.$transaction(async (tx) => {
+      const found = await tx.invoice.findUnique({
+        where: { id, ...mine },
+        include: {
+          lineItems: {
+            orderBy: { sortOrder: "asc" },
+            select: {
+              id: true,
+              description: true,
+              category: true,
+              quantity: true,
+              unitPrice: true,
+              xeroAccountCode: true,
+              subtotal: true,
+              gstRate: true,
+              gstAmount: true,
+              total: true,
+              discountAmount: true,
+              sortOrder: true,
+              invoiceId: true,
+              estimateLineItemId: true,
+              createdAt: true,
+            },
           },
-        },
-        payments: {
-          orderBy: { paymentDate: "desc" },
-          select: {
-            id: true,
-            amount: true,
-            currency: true,
-            paymentMethod: true,
-            paymentDate: true,
-            reference: true,
-            notes: true,
-            stripePaymentIntentId: true,
-            stripeChargeId: true,
-            externalPaymentId: true,
-            externalProvider: true,
-            webhookEventId: true,
-            reconciled: true,
-            reconciledAt: true,
-            reconciledBy: true,
-            invoiceId: true,
-            userId: true,
-            createdAt: true,
-            updatedAt: true,
-            allocations: {
-              select: {
-                id: true,
-                allocatedAmount: true,
-                paymentId: true,
-                invoiceId: true,
-                createdAt: true,
+          payments: {
+            orderBy: { paymentDate: "desc" },
+            select: {
+              id: true,
+              amount: true,
+              currency: true,
+              paymentMethod: true,
+              paymentDate: true,
+              reference: true,
+              notes: true,
+              stripePaymentIntentId: true,
+              stripeChargeId: true,
+              externalPaymentId: true,
+              externalProvider: true,
+              webhookEventId: true,
+              reconciled: true,
+              reconciledAt: true,
+              reconciledBy: true,
+              invoiceId: true,
+              userId: true,
+              createdAt: true,
+              updatedAt: true,
+              allocations: {
+                select: {
+                  id: true,
+                  allocatedAmount: true,
+                  paymentId: true,
+                  invoiceId: true,
+                  createdAt: true,
+                },
               },
             },
           },
-        },
-        paymentAllocations: {
-          select: {
-            id: true,
-            allocatedAmount: true,
-            paymentId: true,
-            invoiceId: true,
-            createdAt: true,
+          paymentAllocations: {
+            select: {
+              id: true,
+              allocatedAmount: true,
+              paymentId: true,
+              invoiceId: true,
+              createdAt: true,
+            },
           },
-        },
-        creditNotes: {
-          orderBy: { createdAt: "desc" },
-          select: {
-            id: true,
-            creditNoteNumber: true,
-            status: true,
-            creditDate: true,
-            appliedDate: true,
-            subtotalExGST: true,
-            gstAmount: true,
-            totalIncGST: true,
-            reason: true,
-            reasonNotes: true,
-            refundMethod: true,
-            refundReference: true,
-            refundedAt: true,
-            invoiceId: true,
-            userId: true,
-            pdfUrl: true,
-            pdfGeneratedAt: true,
-            createdAt: true,
-            updatedAt: true,
-            lineItems: {
-              orderBy: { sortOrder: "asc" },
-              select: {
-                id: true,
-                description: true,
-                quantity: true,
-                unitPrice: true,
-                subtotal: true,
-                gstRate: true,
-                gstAmount: true,
-                total: true,
-                sortOrder: true,
-                creditNoteId: true,
-                createdAt: true,
+          creditNotes: {
+            orderBy: { createdAt: "desc" },
+            select: {
+              id: true,
+              creditNoteNumber: true,
+              status: true,
+              creditDate: true,
+              appliedDate: true,
+              subtotalExGST: true,
+              gstAmount: true,
+              totalIncGST: true,
+              reason: true,
+              reasonNotes: true,
+              refundMethod: true,
+              refundReference: true,
+              refundedAt: true,
+              invoiceId: true,
+              userId: true,
+              pdfUrl: true,
+              pdfGeneratedAt: true,
+              createdAt: true,
+              updatedAt: true,
+              lineItems: {
+                orderBy: { sortOrder: "asc" },
+                select: {
+                  id: true,
+                  description: true,
+                  quantity: true,
+                  unitPrice: true,
+                  subtotal: true,
+                  gstRate: true,
+                  gstAmount: true,
+                  total: true,
+                  sortOrder: true,
+                  creditNoteId: true,
+                  createdAt: true,
+                },
               },
             },
           },
-        },
-        auditLogs: {
-          orderBy: { createdAt: "desc" },
-          select: {
-            id: true,
-            action: true,
-            description: true,
-            metadata: true,
-            userId: true,
-            invoiceId: true,
-            createdAt: true,
-            user: {
-              select: { id: true, name: true, email: true },
+          auditLogs: {
+            orderBy: { createdAt: "desc" },
+            select: {
+              id: true,
+              action: true,
+              description: true,
+              metadata: true,
+              userId: true,
+              invoiceId: true,
+              createdAt: true,
+              user: {
+                select: { id: true, name: true, email: true },
+              },
             },
           },
-        },
-        emails: {
-          orderBy: { sentAt: "desc" },
-          select: {
-            id: true,
-            emailType: true,
-            recipientEmail: true,
-            subject: true,
-            sentAt: true,
-            deliveredAt: true,
-            openedAt: true,
-            clickedAt: true,
-            bouncedAt: true,
-            resendEmailId: true,
-            invoiceId: true,
+          emails: {
+            orderBy: { sentAt: "desc" },
+            select: {
+              id: true,
+              emailType: true,
+              recipientEmail: true,
+              subject: true,
+              sentAt: true,
+              deliveredAt: true,
+              openedAt: true,
+              clickedAt: true,
+              bouncedAt: true,
+              resendEmailId: true,
+              invoiceId: true,
+            },
+          },
+          reminders: {
+            orderBy: { scheduledFor: "desc" },
+            select: {
+              id: true,
+              reminderType: true,
+              scheduledFor: true,
+              sentAt: true,
+              status: true,
+              invoiceId: true,
+              createdAt: true,
+            },
+          },
+          client: {
+            select: { id: true, name: true, email: true, phone: true },
+          },
+          report: {
+            select: { id: true, title: true, clientName: true },
+          },
+          estimate: {
+            select: { id: true, totalIncGST: true },
           },
         },
-        reminders: {
-          orderBy: { scheduledFor: "desc" },
-          select: {
-            id: true,
-            reminderType: true,
-            scheduledFor: true,
-            sentAt: true,
-            status: true,
-            invoiceId: true,
-            createdAt: true,
-          },
-        },
-        client: {
-          select: { id: true, name: true, email: true, phone: true },
-        },
-        report: {
-          select: { id: true, title: true, clientName: true },
-        },
-        estimate: {
-          select: { id: true, totalIncGST: true },
-        },
-      },
-    });
+      });
+      return found && withAppliedCredit(tx, found);
+    }, { isolationLevel: "RepeatableRead" });
 
     if (!invoice) {
       return apiError(request, {
@@ -237,7 +240,7 @@ export async function GET(
       : { available: false as const, reason: online.reason };
 
     return NextResponse.json({
-      invoice: { ...(await withAppliedCredit(prisma, invoice)), onlinePayment },
+      invoice: { ...invoice, onlinePayment },
     });
   } catch (error: any) {
     return fromException(request, error, { stage: "invoice-get" });
@@ -352,9 +355,9 @@ export async function PUT(
       expectedUpdatedAt,
     } = body;
 
-    // The lines are replaced as a set, so the caller must say which version it
-    // is replacing: a page opened before this rule would undo a newer save.
-    if (lineItems?.length > 0 && expectedUpdatedAt === undefined) {
+    // The caller must say which version it is changing: a page opened before
+    // this rule would undo a newer save.
+    if (expectedUpdatedAt === undefined) {
       return apiError(request, {
         code: "CONFLICT",
         message:
@@ -377,10 +380,9 @@ export async function PUT(
     }
 
     // The editor sends every field, so saving over a newer version would undo
-    // it. When it says which version it opened, only that version is replaced.
-    const openedAt =
-      expectedUpdatedAt === undefined ? null : new Date(expectedUpdatedAt);
-    if (openedAt && Number.isNaN(openedAt.getTime())) {
+    // it. Only the version it opened is replaced.
+    const openedAt = new Date(expectedUpdatedAt);
+    if (Number.isNaN(openedAt.getTime())) {
       return apiError(request, {
         code: "VALIDATION",
         message: "expectedUpdatedAt must be a date",
@@ -389,7 +391,6 @@ export async function PUT(
     }
     /** Call under the row lock. */
     const refuseIfChanged = async (tx: Prisma.TransactionClient) => {
-      if (!openedAt) return;
       const saved = await tx.invoice.findUniqueOrThrow({
         where: { id },
         select: { updatedAt: true },
@@ -416,6 +417,11 @@ export async function PUT(
       notes,
       terms,
       footer,
+      // A link made for the former customer must not open this one's invoice.
+      ...((customerEmail !== undefined && customerEmail !== existing.customerEmail) ||
+      (clientId !== undefined && clientId !== existing.clientId)
+        ? { publicToken: null, publicTokenExpiresAt: null }
+        : {}),
     };
 
     // Discount and shipping are settled under the row lock, from the saved
@@ -452,6 +458,16 @@ export async function PUT(
         adjustments,
         gstTreatment.ratePercent,
       );
+      // A Rounding line can take more off the taxed lines than they come to.
+      if (totals.totalIncGST < 0 || totals.gstAmount < 0) {
+        throw new AdjustmentsRefusedError(
+          apiError(request, {
+            code: "VALIDATION",
+            message: "An invoice cannot total less than zero",
+            status: 400,
+          }),
+        );
+      }
       if (totals.totalIncGST > MAX_CENTS) {
         throw new AdjustmentsRefusedError(totalTooLarge(request));
       }
@@ -474,6 +490,17 @@ export async function PUT(
         return apiError(request, {
           code: "VALIDATION",
           message: "lineItems must be a list of lines",
+          status: 400,
+        });
+      }
+
+      const sentIds = lineItems.flatMap((item: { id?: unknown }) =>
+        typeof item.id === "string" ? [item.id] : [],
+      );
+      if (new Set(sentIds).size !== sentIds.length) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "The same line was sent twice",
           status: 400,
         });
       }
