@@ -16,6 +16,9 @@ import {
 import { initiateCloseoutGuard } from "../invoice";
 import { closeClaimGuard } from "../dispute";
 import type { GuardContext, GuardFn } from "../types";
+import { guardFor } from "..";
+import { TRANSITION_KEYS } from "../../state-machine";
+import { INCIDENT_CHECKED_STEPS } from "../../service";
 
 type Incident = {
   id: string;
@@ -144,7 +147,34 @@ describe("raise a WHS incident on the claim", () => {
   });
 });
 
+describe("the count in the message", () => {
+  it.each([
+    [499, "499 HIGH"],
+    [500, "at least 500 HIGH"],
+  ])("%i rows reads as %s", async (rows, text) => {
+    const many = Array.from({ length: rows }, (_, i) => incident({ id: `w_${i}` }));
+    expect((await whsClearedGuard(db(many), ctx)).reason).toContain(text);
+  });
+});
+
 describe("one owner for the rule", () => {
+  it("every step whose guard reads incidents is checked again as it is saved", async () => {
+    const reads: string[] = [];
+    for (const key of TRANSITION_KEYS) {
+      const fake = db([]);
+      let read = false;
+      const watched = new Proxy(fake, {
+        get(target, name) {
+          if (name === "wHSIncident") read = true;
+          return target[name as keyof typeof target];
+        },
+      });
+      await Promise.resolve(guardFor(key)(watched, { ...ctx, key })).catch(() => undefined);
+      if (read) reads.push(key);
+    }
+    expect(reads.sort()).toEqual([...INCIDENT_CHECKED_STEPS].sort());
+  });
+
   it("every WHS read in the guards uses the shared filter", () => {
     const dir = path.resolve(__dirname, "..");
     let reads = 0;

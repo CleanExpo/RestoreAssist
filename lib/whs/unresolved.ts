@@ -10,6 +10,11 @@ export const RESOLVED_WHS_STATUS = "CLOSED";
 
 export const CLAIM_BLOCKING_SEVERITIES = ["HIGH", "CRITICAL"] as const;
 
+/** "at least 100" when the read stopped at its limit, the exact number otherwise. */
+export function incidentCount(found: number, limit: number): string {
+  return found >= limit ? `at least ${limit}` : String(found);
+}
+
 /** Prisma filter for the incidents that must stop a claim step. */
 export function unresolvedBlockingIncidents(inspectionId: string) {
   return {

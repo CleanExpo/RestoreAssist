@@ -21,8 +21,10 @@
 import type { PrismaClient } from "@prisma/client";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
 import { isSwmsSigned, loadSwmsSignature } from "@/lib/swms/sign-swms";
-import { unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
+import { incidentCount, unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
 import type { GuardFn } from "./types";
+
+const INCIDENT_READ_LIMIT = 500;
 
 type Db = Pick<
   PrismaClient,
@@ -53,7 +55,7 @@ export const attestStabilisationGuard: GuardFn = async (db, ctx) => {
       select: { id: true, severity: true },
       // Fail-closed presence check (blocks on length > 0): a bound only caps
       // the reported count, never flips the decision.
-      take: 500,
+      take: INCIDENT_READ_LIMIT,
     }),
   ]);
 
@@ -83,7 +85,7 @@ export const attestStabilisationGuard: GuardFn = async (db, ctx) => {
   if (whs.length > 0) {
     return {
       passed: false,
-      reason: `${whs.length} unresolved HIGH/CRITICAL WHSIncident(s) must be resolved first`,
+      reason: `${incidentCount(whs.length, INCIDENT_READ_LIMIT)} unresolved HIGH/CRITICAL WHSIncident(s) must be resolved first`,
       snapshot: { openWhsIncidents: whs },
     };
   }
@@ -133,7 +135,7 @@ export const whsIncidentRaisedGuard: GuardFn = async (db, ctx) => {
     select: { id: true, severity: true },
     // Presence check (length === 0); a bound never changes whether at least
     // one open incident exists.
-    take: 500,
+    take: INCIDENT_READ_LIMIT,
   });
   if (open.length === 0) {
     return {
@@ -163,12 +165,12 @@ export const whsClearedGuard: GuardFn = async (db, ctx) => {
     select: { id: true, severity: true },
     // Fail-closed: blocks on length > 0, so a bound only caps the reported
     // count, never lets a still-open incident clear the hold.
-    take: 500,
+    take: INCIDENT_READ_LIMIT,
   });
   if (stillOpen.length > 0) {
     return {
       passed: false,
-      reason: `Cannot clear WHS hold — ${stillOpen.length} HIGH/CRITICAL incident(s) remain unresolved`,
+      reason: `Cannot clear WHS hold — ${incidentCount(stillOpen.length, INCIDENT_READ_LIMIT)} HIGH/CRITICAL incident(s) remain unresolved`,
       snapshot: { stillOpen },
     };
   }

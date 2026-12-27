@@ -28,7 +28,7 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
-import { unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
+import { incidentCount, unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
 import type { GuardFn } from "./types";
 import {
   invoiceLabel,
@@ -38,6 +38,8 @@ import {
   loadClaimInvoices,
   settlementOf,
 } from "./claim-invoices";
+
+const INCIDENT_READ_LIMIT = 100;
 
 type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident">;
 
@@ -60,7 +62,7 @@ export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
     prisma.wHSIncident.findMany({
       where: unresolvedBlockingIncidents(ctx.inspectionId),
       select: { id: true, severity: true },
-      take: 100,
+      take: INCIDENT_READ_LIMIT,
     }),
   ]);
 
@@ -74,7 +76,7 @@ export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
   if (openWhs.length > 0) {
     return {
       passed: false,
-      reason: `${openWhs.length} unresolved HIGH/CRITICAL WHSIncident(s) must be resolved before closeout`,
+      reason: `${incidentCount(openWhs.length, INCIDENT_READ_LIMIT)} unresolved HIGH/CRITICAL WHSIncident(s) must be resolved before closeout`,
       snapshot: { openWhs },
     };
   }
