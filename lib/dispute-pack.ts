@@ -1184,6 +1184,12 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
   }
 }
 
+/** An item's name in running text: never blank, never one word wider than the page. */
+function evidenceName(title: string | null | undefined): string {
+  const name = sanitize(title) || "an item with no name";
+  return name.length > 60 ? `${name.slice(0, 57)}...` : name;
+}
+
 /** Says how many evidence items carry a hash, and names those that do not. */
 function custodyHashStatement(data: DisputePackData): string {
   const items = data.evidenceItems;
@@ -1195,7 +1201,7 @@ function custodyHashStatement(data: DisputePackData): string {
   return (
     `${items.length - without.length} of ${items.length} evidence items are cryptographically hashed ` +
     "(SHA-256) for chain-of-custody integrity. No hash is recorded for: " +
-    `${without.map((item) => sanitize(item.title)).join("; ")}.`
+    `${without.map((item) => evidenceName(item.title)).join("; ")}.`
   );
 }
 

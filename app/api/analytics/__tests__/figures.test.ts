@@ -10,6 +10,7 @@ const db = vi.hoisted(() => ({
   reports: [] as Row[],
   users: {} as Record<string, { organizationId: string | null; role: string }>,
   pages: [] as number[],
+  transactions: [] as unknown[],
 }));
 const writeNarrative = vi.hoisted(() => vi.fn());
 
@@ -27,20 +28,24 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
   NoWorkspaceKeyError: class extends Error {},
 }));
 vi.mock("@/lib/services/ai/analytics-narrative", () => ({ generateAnalyticsNarrative: writeNarrative }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (run: (tx: unknown) => unknown, options: unknown) => {
+      db.transactions.push(options);
+      return run(prisma);
+    },
     user: {
       findUnique: async ({ where }: { where: { id: string } }) => db.users[where.id] ?? null,
+      findMany: async () => Object.keys(db.users).map((id) => ({ id })),
     },
     report: {
       findMany: async ({ where, take, cursor, skip = 0 }: Query) => {
         const rows = db.reports
           .filter(
             (r) =>
-              r.userId === where.userId &&
-              (!where.createdAt.gte || r.createdAt >= where.createdAt.gte) &&
-              (!where.createdAt.lte || r.createdAt <= where.createdAt.lte) &&
-              (!where.createdAt.lt || r.createdAt < where.createdAt.lt) &&
+              (typeof where.userId === "string" ? r.userId === where.userId : where.userId.in.includes(r.userId)) &&
+              within(r.createdAt, where.createdAt) &&
+              within(r.updatedAt, where.updatedAt) &&
               (where.AND ?? []).every((c) => !c.status || c.status === r.status),
           )
           .sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -50,13 +55,19 @@ vi.mock("@/lib/prisma", () => ({
         return page;
       },
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
+type Between = { gte?: Date; lte?: Date; lt?: Date };
+function within(at: Date, { gte, lte, lt }: Between = {}) {
+  return (!gte || at >= gte) && (!lte || at <= lte) && (!lt || at < lt);
+}
 interface Query {
   where: {
-    userId: string;
-    createdAt: { gte?: Date; lte?: Date; lt?: Date };
+    userId: string | { in: string[] };
+    createdAt?: Between;
+    updatedAt?: Between;
     AND?: Array<{ status?: string }>;
   };
   take: number;
@@ -70,6 +81,7 @@ import { GET as insights } from "../insights/route";
 import { GET as monthly } from "../monthly-volume/route";
 import { GET as projections } from "../revenue-projections/route";
 import { GET as narrative } from "../narrative/route";
+import { GET as activity } from "../activity-feed/route";
 import { POST as exportReports } from "../export/route";
 
 const NOW = new Date("2026-12-27T02:00:00Z");
@@ -114,6 +126,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   db.reports = [];
   db.pages = [];
+  db.transactions = [];
   db.users = {
     boss: { organizationId: "org", role: "ADMIN" },
     tech: { organizationId: "org", role: "USER" },
@@ -205,6 +218,8 @@ describe("analytics figures", () => {
     db.reports = Array.from({ length: 2300 }, () => report(daysAgo(2)));
     expect((await get(main)).body.kpis.totalReports.value).toBe(2300);
     expect(db.pages.slice(0, 3)).toEqual([1000, 1000, 300]);
+    // All three pages are read as the database stood at one moment.
+    expect(db.transactions[0]).toMatchObject({ isolationLevel: "RepeatableRead" });
     expect((await get(monthly)).body.summary.totalReports).toBe(2300);
     expect((await get(insights)).body.periodComparison.currentReports).toBe(2300);
     const { text } = await csv({ format: "csv", dateRange: { from: daysAgo(5), to: NOW } });
@@ -212,7 +227,75 @@ describe("analytics figures", () => {
   });
 });
 
+describe("what the figures say", () => {
+  it("averages over every day of the period, and finds the highest calendar day", async () => {
+    db.reports = [report(daysAgo(50), { totalCost: 9000 }), report(daysAgo(49), { totalCost: 100.4 })];
+    const { body } = await get(main, "dateRange=90days&timeZone=UTC");
+    expect(body.daily).toEqual({ average: { revenue: 101 }, highest: { revenue: 9000 } });
+  });
+
+  it("keeps the cents in the parts, so they add up to the total", async () => {
+    db.reports = [report(daysAgo(1), { totalCost: 0.4 }), report(daysAgo(3), { totalCost: 0.4 })];
+    const { body } = await get(main);
+    const parts = body.reportTrendData.map((d: { revenue: number }) => d.revenue);
+    expect(parts).toEqual([0.4, 0.4]);
+    expect(body.kpis.totalRevenue.value).toBe(1);
+  });
+
+  it("counts an estimate revised to $0 as $0", async () => {
+    db.reports = [report(daysAgo(1), { estimates: [{ totalIncGST: 0 }], totalCost: 700 })];
+    expect((await get(main)).body.kpis.totalRevenue.value).toBe(0);
+    expect((await get(monthly)).body.summary.totalRevenue).toBe(0);
+  });
+
+  it("counts a job that took 39 days", async () => {
+    db.reports = [report(daysAgo(40), { status: "COMPLETED", completionDate: daysAgo(1) })];
+    expect((await get(main, "dateRange=90days")).body.kpis.avgCompletion.value).toBe("936.0");
+    expect((await get(completion, "dateRange=90days")).body.overall.avgDays).toBe(39);
+  });
+
+  it("lists only clients that grew as growing", async () => {
+    db.reports = [
+      report(daysAgo(40), { clientName: "Halved", totalCost: 200 }), report(daysAgo(1), { clientName: "Halved" }),
+      report(daysAgo(40), { clientName: "Doubled" }), report(daysAgo(1), { clientName: "Doubled", totalCost: 200 }),
+    ];
+    const { topGrowingClients } = (await get(insights)).body;
+    expect(topGrowingClients.map((c: { name: string }) => c.name)).toEqual(["Doubled"]);
+  });
+
+  it("shows growth from nothing as a rise", async () => {
+    db.reports = [report(daysAgo(1))];
+    expect((await get(monthly)).body.summary.growthRate).toBe(100);
+  });
+
+  it("names the period it answered for, for the export to ask for", async () => {
+    const { period } = (await get(main, "dateRange=7days")).body;
+    expect(period).toEqual({ from: daysAgo(7).toISOString(), to: NOW.toISOString() });
+  });
+
+  it("applies the filters and period to the recent activity", async () => {
+    db.reports = [
+      report(daysAgo(1), { title: "Approved", status: "APPROVED" }),
+      report(daysAgo(1), { title: "Draft" }),
+      report(daysAgo(20), { title: "Old", status: "APPROVED" }),
+    ];
+    const { activities } = (await get(activity, "dateRange=7days&status=APPROVED&userId=boss")).body;
+    expect(activities.map((a: { report: { title: string } }) => a.report.title)).toEqual(["Approved"]);
+  });
+});
+
 describe("the revenue forecast", () => {
+  it("learns from the reader's last 90 days, today included", async () => {
+    // 28 September is 90 days before 27 December, so it is one day too old.
+    db.reports = [
+      report(new Date("2026-09-28T13:59:00Z")), // 11:59 pm, 28 September, Brisbane
+      report(new Date("2026-09-28T14:00:00Z")), // midnight, 29 September, Brisbane
+    ];
+    const { historical } = (await get(projections, "days=30&timeZone=Australia/Brisbane")).body;
+    expect(historical).toHaveLength(90);
+    expect(historical[0]).toMatchObject({ date: "2026-09-29", revenue: 100 });
+  });
+
   it("starts tomorrow, however old the last report is, and has three different totals", async () => {
     db.reports = [report(daysAgo(60), { totalCost: 6100 })];
     const { body } = await get(projections, "days=30&timeZone=UTC");
@@ -237,7 +320,11 @@ describe("the revenue forecast", () => {
 
 describe("whose reports", () => {
   beforeEach(() => {
-    db.reports = [report(daysAgo(1), { userId: "tech", title: "Tech job" }), report(daysAgo(1), { title: "Own job" })];
+    db.reports = [
+      report(daysAgo(1), { userId: "tech", title: "Tech job" }),
+      report(daysAgo(2), { userId: "tech", title: "Second tech job" }),
+      report(daysAgo(1), { title: "Own job" }),
+    ];
   });
   const range = { from: daysAgo(5).toISOString(), to: NOW.toISOString() };
 
@@ -246,7 +333,7 @@ describe("whose reports", () => {
     expect(text).toContain("Tech job");
     expect(text).not.toContain("Own job");
     await get(narrative, "userId=tech");
-    expect(writeNarrative.mock.calls[0][0].input.deltas.reports.current).toBe(1);
+    expect(writeNarrative.mock.calls[0][0].input.deltas.reports.current).toBe(2);
   });
 
   it.each([["someone in another business", "stranger", "ADMIN"], ["anyone, for a technician", "tech", "USER"]])(

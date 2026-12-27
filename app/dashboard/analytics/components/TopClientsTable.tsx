@@ -8,7 +8,8 @@ interface ClientData {
   clientId?: string;
   name: string;
   reports: number;
-  revenue: number | string;
+  /** Null for a reader who may not see prices. */
+  revenue: number | string | null;
   avgValue?: number | string;
 }
 
@@ -89,7 +90,8 @@ export default function TopClientsTable({
   };
 
   // Convert revenue to numbers for sorting
-  const parseRevenue = (rev: number | string): number => {
+  const parseRevenue = (rev: number | string | null): number => {
+    if (rev === null) return 0;
     if (typeof rev === "number") return rev;
     return parseInt(rev.toString().replace(/\D/g, ""), 10);
   };
@@ -146,6 +148,8 @@ export default function TopClientsTable({
       <ChevronDown size={16} />
     );
   };
+
+  const pricesHidden = data.every((client) => client.revenue === null);
 
   return (
     <div
@@ -266,7 +270,7 @@ export default function TopClientsTable({
                   <p className="font-semibold text-success">
                     {typeof client.revenue === "number"
                       ? `$${client.revenue.toLocaleString()}`
-                      : client.revenue}
+                      : (client.revenue ?? "-")}
                   </p>
                 </td>
                 <td
@@ -286,22 +290,24 @@ export default function TopClientsTable({
       </div>
 
       {/* Summary footer */}
-      <div
-        className={cn(
-          "mt-4 pt-4 border-t flex justify-between text-sm",
-          "border-neutral-200 dark:border-slate-700/60",
-        )}
-      >
-        <span className={cn("text-muted-foreground")}>
-          Total for top clients
-        </span>
-        <span className="font-semibold text-success">
-          $
-          {sortedData
-            .reduce((sum, client) => sum + parseRevenue(client.revenue), 0)
-            .toLocaleString()}
-        </span>
-      </div>
+      {!pricesHidden && (
+        <div
+          className={cn(
+            "mt-4 pt-4 border-t flex justify-between text-sm",
+            "border-neutral-200 dark:border-slate-700/60",
+          )}
+        >
+          <span className={cn("text-muted-foreground")}>
+            Total for top clients
+          </span>
+          <span className="font-semibold text-success">
+            $
+            {sortedData
+              .reduce((sum, client) => sum + parseRevenue(client.revenue), 0)
+              .toLocaleString()}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

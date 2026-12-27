@@ -104,7 +104,7 @@ export async function POST(request: NextRequest) {
       if (!target.ok) return apiError(request, target);
 
       // Fetch reports for the date range
-      const reports = await everyRow((page) => prisma.report.findMany({
+      const reports = await everyRow((page, db) => db.report.findMany({
         where: {
           userId: target.userId,
           createdAt: { gte: start, lte: end },

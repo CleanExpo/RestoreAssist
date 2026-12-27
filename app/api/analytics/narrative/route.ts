@@ -156,7 +156,8 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get("status");
     const compareTo = searchParams.get("compareTo") || "previous";
 
-    const period = reportPeriod({ dateRange, from, to });
+    const timeZone = searchParams.get("timeZone");
+    const period = reportPeriod({ dateRange, from, to, timeZone });
     if (!period) {
       return apiError(request, {
         code: "VALIDATION",
@@ -176,7 +177,7 @@ export async function GET(request: NextRequest) {
     if (!target.ok) return apiError(request, target);
 
     const cacheKey = JSON.stringify([
-      userId, target.userId, dateRange, from, to, hazardType, status, compareTo,
+      userId, target.userId, dateRange, from, to, timeZone, hazardType, status, compareTo,
     ]);
     const cached = narrativeCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -241,8 +242,8 @@ export async function GET(request: NextRequest) {
     } as const;
 
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
-      everyRow((page) =>
-        prisma.report.findMany({
+      everyRow((page, db) =>
+        db.report.findMany({
           where: {
             userId: target.userId,
             createdAt,

@@ -123,7 +123,7 @@ export async function GET(request: NextRequest) {
     const dayOf = calendarDay(searchParams.get("timeZone"));
 
     // Fetch all reports (for completion rate calculation)
-    const allReports = await everyRow((page) => prisma.report.findMany({
+    const allReports = await everyRow((page, db) => db.report.findMany({
       where: {
         userId: targetUserId,
         createdAt: { gte: period.start, lte: period.end },

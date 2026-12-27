@@ -120,13 +120,15 @@ export async function GET(request: NextRequest) {
       targetUserId = userIdParam;
     }
 
-    // Get last 90 days of data for regression
+    // The forecast always learns from the last 90 days where the reader is, today
+    // included. Read two days more: the server's midnight is not the reader's.
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const today = dayOf(new Date());
-    const reports = await everyRow((page) => prisma.report.findMany({
+    const firstDay = dayKey(daysAfter(today, -89));
+    const read = await everyRow((page, db) => db.report.findMany({
       where: {
         userId: targetUserId,
-        createdAt: { gte: daysAfter(today, -90) },
+        createdAt: { gte: daysAfter(today, -91) },
         ...reportFilters({
           hazardType: searchParams.get("hazardType"),
           status: searchParams.get("status"),
@@ -145,6 +147,8 @@ export async function GET(request: NextRequest) {
       },
     }));
 
+    const reports = read.filter((report) => dayKey(dayOf(report.createdAt)) >= firstDay);
+
     const dailyRevenue = new Map<string, number>();
     reports.forEach((report) => {
       const key = dayKey(dayOf(report.createdAt));
@@ -156,7 +160,7 @@ export async function GET(request: NextRequest) {
     const historical: Array<{ date: string; revenue: number; isProjected: boolean }> = [];
     if (reports.length > 0) {
       const first = [...dailyRevenue.keys()].sort()[0];
-      for (let day = daysAfter(today, -91); day <= today; day = daysAfter(day, 1)) {
+      for (let day = daysAfter(today, -89); day <= today; day = daysAfter(day, 1)) {
         const date = dayKey(day);
         if (date < first) continue;
         historical.push({ date, revenue: dailyRevenue.get(date) || 0, isProjected: false });

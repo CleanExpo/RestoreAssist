@@ -27,9 +27,38 @@ function moment(value: string, edge: "start" | "end"): Date {
   );
 }
 
+/** How far a time zone's clock is ahead of UTC at a moment. Unknown zones use the server's. */
+function clockAhead(at: Date, timeZone?: string | null): number {
+  const parts = {
+    year: "numeric", month: "numeric", day: "numeric",
+    hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23",
+  } as const;
+  let format: Intl.DateTimeFormat;
+  try {
+    format = new Intl.DateTimeFormat("en-AU", { ...parts, timeZone: timeZone || undefined });
+  } catch {
+    format = new Intl.DateTimeFormat("en-AU", parts);
+  }
+  const part = Object.fromEntries(format.formatToParts(at).map((p) => [p.type, Number(p.value)]));
+  const shown = Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute, part.second);
+  return shown - Math.floor(at.getTime() / 1000) * 1000;
+}
+
+/** The same time on the reader's clock a number of days earlier, whatever daylight saving did between. */
+function daysBefore(at: Date, days: number, timeZone?: string | null): Date {
+  const earlier = new Date(at.getTime() - days * DAY);
+  const moved = clockAhead(at, timeZone) - clockAhead(earlier, timeZone);
+  return new Date(earlier.getTime() + moved);
+}
+
 /** Null when the range is unknown, or custom without two valid dates in order. */
 export function reportPeriod(
-  { dateRange, from, to }: { dateRange: string; from?: string | null; to?: string | null },
+  { dateRange, from, to, timeZone }: {
+    dateRange: string;
+    from?: string | null;
+    to?: string | null;
+    timeZone?: string | null;
+  },
   now = new Date(),
 ): ReportPeriod | null {
   let start: Date;
@@ -46,7 +75,12 @@ export function reportPeriod(
   }
   const length = end.getTime() - start.getTime();
   if (Number.isNaN(length) || length < 0) return null;
-  return { start, end, previousStart: new Date(start.getTime() - length) };
+  // Chosen dates are whole days, so the days before them are counted as days.
+  const previousStart =
+    dateRange === "custom"
+      ? daysBefore(start, Math.max(1, Math.round((length + 1) / DAY)), timeZone)
+      : new Date(start.getTime() - length);
+  return { start, end, previousStart };
 }
 
 /** The period in words, such as "Last 14 days". */
@@ -114,12 +148,15 @@ export function analyticsQuery(filters: {
   );
 }
 
-/** What a report is worth: its latest estimate, or the cost recorded on it. */
+/**
+ * What a report is worth: its latest estimate, or the cost recorded on it when
+ * the estimate has no total. An estimate revised to $0 is worth $0.
+ */
 export function reportRevenue(report: {
   estimates?: Array<{ totalIncGST: number | null }> | null;
   totalCost?: number | null;
 }): number {
-  return report.estimates?.[0]?.totalIncGST || report.totalCost || 0;
+  return report.estimates?.[0]?.totalIncGST ?? report.totalCost ?? 0;
 }
 
 /**
@@ -138,14 +175,14 @@ export function reportCompletedAt(report: {
     : null;
 }
 
-/** Hours from creation to completion, or null if unfinished or past 30 days. */
+/** Hours from creation to completion, or null if unfinished or dated before it began. */
 export function turnaroundHours(
   report: Parameters<typeof reportCompletedAt>[0] & { createdAt: Date },
 ): number | null {
   const completed = reportCompletedAt(report);
   if (!completed) return null;
   const hours = (completed.getTime() - report.createdAt.getTime()) / (60 * 60 * 1000);
-  return hours > 0 && hours < 720 ? hours : null;
+  return hours > 0 ? hours : null;
 }
 
 const STATES: Record<string, string> = {
@@ -167,7 +204,9 @@ const STATE_AT_END = new RegExp(
  * The state a job is in. An address names it at the end, beside the postcode:
  * a state earlier on is a street or suburb (Victoria Street, Brisbane QLD).
  * Without one, an Australian business's postcode decides. A New Zealand
- * postcode can match an Australian one, so it never does.
+ * postcode can match an Australian one, so it never does. The postcode also
+ * decides against a state's full name that is part of a suburb's: Mount
+ * Victoria 2786 is in New South Wales.
  */
 export function reportState(report: {
   propertyAddress: string | null;
@@ -176,9 +215,9 @@ export function reportState(report: {
 }): string | null {
   const address = report.propertyAddress?.trim() ?? "";
   const named = address.match(STATE_AT_END)?.[1];
-  if (named) return STATES[named.toLowerCase()] ?? named.toUpperCase();
-  if ((report.country ?? "AU") !== "AU") return null;
-  return stateFromPostcode(
-    report.propertyPostcode || address.match(/\b(\d{4})[\s,.]*(?:Australia)?[\s,.]*$/i)?.[1],
-  );
+  const inFull = named ? STATES[named.toLowerCase()] : undefined;
+  if (named && !inFull) return named.toUpperCase();
+  if ((report.country ?? "AU") !== "AU") return inFull ?? null;
+  const postcode = address.match(/\b(\d{4})[\s,.]*(?:Australia)?[\s,.]*$/i)?.[1];
+  return stateFromPostcode(report.propertyPostcode || postcode) ?? inFull ?? null;
 }

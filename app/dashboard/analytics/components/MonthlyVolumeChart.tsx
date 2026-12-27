@@ -338,7 +338,7 @@ export default function MonthlyVolumeChart({
                   "text-muted-foreground",
                 )}
               >
-                vs previous quarter
+                last 3 months vs the 3 before
               </p>
             </div>
 
@@ -493,7 +493,7 @@ export default function MonthlyVolumeChart({
               "text-foreground",
             )}
           >
-            Year-to-Date Summary
+            Totals
           </h4>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div>
@@ -536,7 +536,7 @@ export default function MonthlyVolumeChart({
                   "text-muted-foreground",
                 )}
               >
-                Total Reports
+                Last {data.length} months: Reports
               </p>
               <p
                 className={cn(
@@ -555,7 +555,7 @@ export default function MonthlyVolumeChart({
                   "text-muted-foreground",
                 )}
               >
-                Total Revenue
+                Last {data.length} months: Revenue
               </p>
               <p className={cn("text-xl font-bold text-success")}>
                 ${summary.totalRevenue.toLocaleString()}

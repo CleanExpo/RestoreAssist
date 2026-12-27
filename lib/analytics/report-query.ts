@@ -6,28 +6,41 @@ const PAGE = 1000;
 
 /**
  * Every matching row, read a page at a time. A single capped query left the
- * rest out of the totals without saying so. Callers sort the result: the pages
- * themselves are in id order.
+ * rest out of the totals without saying so. The pages are read as the database
+ * stood at one moment, so a change made meanwhile is wholly in the total or
+ * wholly out of it. Read them through the client handed to `read`. Callers sort
+ * the result: the pages themselves are in id order.
  */
 export async function everyRow<T extends { id: string }>(
-  read: (page: {
-    take: number;
-    orderBy: { id: "asc" };
-    skip?: number;
-    cursor?: { id: string };
-  }) => Promise<T[]>,
+  read: (
+    page: {
+      take: number;
+      orderBy: { id: "asc" };
+      skip?: number;
+      cursor?: { id: string };
+    },
+    db: Prisma.TransactionClient,
+  ) => Promise<T[]>,
 ): Promise<T[]> {
-  const rows: T[] = [];
-  for (;;) {
-    const last = rows.at(-1);
-    const page = await read({
-      take: PAGE,
-      orderBy: { id: "asc" },
-      ...(last ? { skip: 1, cursor: { id: last.id } } : {}),
-    });
-    for (const row of page) rows.push(row);
-    if (page.length < PAGE) return rows;
-  }
+  return prisma.$transaction(
+    async (tx) => {
+      const rows: T[] = [];
+      for (;;) {
+        const last = rows.at(-1);
+        const page = await read(
+          {
+            take: PAGE,
+            orderBy: { id: "asc" },
+            ...(last ? { skip: 1, cursor: { id: last.id } } : {}),
+          },
+          tx,
+        );
+        for (const row of page) rows.push(row);
+        if (page.length < PAGE) return rows;
+      }
+    },
+    { isolationLevel: "RepeatableRead", maxWait: 10_000, timeout: 30_000 },
+  );
 }
 
 const NAMED_HAZARDS = ["water", "fire", "mould", "storm"];

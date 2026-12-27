@@ -18,7 +18,8 @@ import { EmptyState } from "@/components/EmptyState";
 interface StatusItem {
   status: string;
   count: number;
-  revenue: number;
+  /** Null for a reader who may not see prices. */
+  revenue: number | null;
 }
 
 interface StatusPipelineProps {
@@ -149,10 +150,12 @@ export default function StatusPipeline({
               ((
                 value: number,
                 _name: string,
-                props: { payload?: { count?: number; revenue?: number } },
+                props: { payload?: { count?: number; revenue?: number | null } },
               ) => [
-                `${value} reports · $${(props?.payload?.revenue ?? 0).toLocaleString()}`,
-                "Count · Revenue",
+                props?.payload?.revenue == null
+                  ? `${value} reports`
+                  : `${value} reports · $${props.payload.revenue.toLocaleString()}`,
+                props?.payload?.revenue == null ? "Count" : "Count · Revenue",
               ]) as any
             }
             labelFormatter={(label) => `Status: ${label}`}
@@ -184,7 +187,8 @@ export default function StatusPipeline({
             <span
               className={cn("text-xs", "text-muted-foreground")}
             >
-              {d.name}: {d.count} · ${(d.revenue / 1000).toFixed(1)}K
+              {d.name}: {d.count}
+              {d.revenue != null && ` · $${(d.revenue / 1000).toFixed(1)}K`}
             </span>
           </div>
         ))}

@@ -87,6 +87,7 @@ export async function GET(request: NextRequest) {
       dateRange,
       from: searchParams.get("from"),
       to: searchParams.get("to"),
+      timeZone: searchParams.get("timeZone"),
     });
     if (!period) {
       return apiError(request, {
@@ -120,8 +121,8 @@ export async function GET(request: NextRequest) {
     };
 
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
-      everyRow((page) =>
-        prisma.report.findMany({
+      everyRow((page, db) =>
+        db.report.findMany({
           where: { userId: targetUserId, createdAt, ...filters },
           ...page,
           select: baseSelect,
@@ -250,7 +251,7 @@ export async function GET(request: NextRequest) {
           reportChangePct: Math.round(reportChangePct),
         };
       })
-      .filter((c) => c.revenueChangePct > 0 || c.currentRevenue > 0)
+      .filter((c) => c.revenueChangePct > 0)
       .sort((a, b) => b.revenueChangePct - a.revenueChangePct)
       .slice(0, 5);
 

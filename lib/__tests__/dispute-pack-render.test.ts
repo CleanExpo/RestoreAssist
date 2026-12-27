@@ -179,4 +179,14 @@ describe("dispute pack rendering: what it says about custody hashes", () => {
     expect(joined).toContain("No hash is recorded for: older-photo.jpg.");
     expect(joined).not.toContain("Every evidence item is cryptographically hashed");
   });
+
+  it("names an item with a blank or very long title so that it fits", async () => {
+    const joined = (
+      await drawnTextFor(
+        withItems({ title: " ", hashSha256: null }, { title: "x".repeat(300), hashSha256: null }),
+      )
+    ).join(" ");
+    expect(joined).toContain("an item with no name");
+    expect(joined).toContain(`${"x".repeat(57)}...`);
+  });
 });

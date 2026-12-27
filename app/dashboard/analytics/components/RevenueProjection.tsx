@@ -75,7 +75,8 @@ export default function RevenueProjection({
     ...projected.map((d) => ({ ...d, type: "projected" })),
   ];
 
-  if (!combinedData || combinedData.length === 0) {
+  // One day makes no trend: without two there is nothing to forecast from.
+  if (historical.length < 2) {
     return (
       <div
         className={cn(
@@ -280,7 +281,8 @@ export default function RevenueProjection({
       </div>
 
       <p className={cn("text-xs mt-4", "text-muted-foreground")}>
-        Projections are based on linear regression analysis of historical data.
+        Projections are based on linear regression analysis of the last 90 days,
+        whichever date range is chosen above.
         Confidence decreases as predictions extend further into the future.
       </p>
     </div>

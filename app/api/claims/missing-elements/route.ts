@@ -84,44 +84,8 @@ export async function GET(request: NextRequest) {
     // Aggregate by category
     const byCategory = new Map<string, any>();
     const byElement = new Map<string, any>();
-    // The same element can be billable on one job and not on another, so the
-    // billable list is totalled from the billable rows alone.
-    const byBillableElement = new Map<string, any>();
     const totalBillableValue = billableTotals._sum.estimatedCost ?? 0;
     const totalBillableHours = billableTotals._sum.estimatedHours ?? 0;
-
-    const addElement = (
-      totals: Map<string, any>,
-      element: (typeof missingElements)[number],
-    ) => {
-      const elementKey = `${element.category}:${element.elementName}`;
-      if (!totals.has(elementKey)) {
-        totals.set(elementKey, {
-          category: element.category,
-          elementName: element.elementName,
-          elementType: element.elementType,
-          count: 0,
-          severity: element.severity,
-          isBillable: element.isBillable,
-          totalEstimatedCost: 0,
-          totalEstimatedHours: 0,
-          occurrences: [],
-        });
-      }
-      const elementData = totals.get(elementKey)!;
-      elementData.count++;
-      elementData.isBillable = elementData.isBillable || element.isBillable;
-      elementData.totalEstimatedCost += element.estimatedCost || 0;
-      elementData.totalEstimatedHours += element.estimatedHours || 0;
-      elementData.occurrences.push({
-        analysisId: element.analysisId,
-        fileName: element.analysis.fileName,
-        technicianName: element.analysis.technicianName,
-        description: element.description,
-        estimatedCost: element.estimatedCost,
-        estimatedHours: element.estimatedHours,
-      });
-    };
 
     missingElements.forEach((element) => {
       // Aggregate by category
@@ -150,8 +114,32 @@ export async function GET(request: NextRequest) {
       }
 
       // Aggregate by specific element
-      addElement(byElement, element);
-      if (element.isBillable) addElement(byBillableElement, element);
+      const elementKey = `${element.category}:${element.elementName}`;
+      if (!byElement.has(elementKey)) {
+        byElement.set(elementKey, {
+          category: element.category,
+          elementName: element.elementName,
+          elementType: element.elementType,
+          count: 0,
+          severity: element.severity,
+          isBillable: element.isBillable,
+          totalEstimatedCost: 0,
+          totalEstimatedHours: 0,
+          occurrences: [],
+        });
+      }
+      const elementData = byElement.get(elementKey)!;
+      elementData.count++;
+      elementData.totalEstimatedCost += element.estimatedCost || 0;
+      elementData.totalEstimatedHours += element.estimatedHours || 0;
+      elementData.occurrences.push({
+        analysisId: element.analysisId,
+        fileName: element.analysis.fileName,
+        technicianName: element.analysis.technicianName,
+        description: element.description,
+        estimatedCost: element.estimatedCost,
+        estimatedHours: element.estimatedHours,
+      });
     });
 
     // Get top missing elements
@@ -160,7 +148,8 @@ export async function GET(request: NextRequest) {
       .slice(0, 20);
 
     // Get top billable missing items
-    const topBillable = Array.from(byBillableElement.values())
+    const topBillable = Array.from(byElement.values())
+      .filter((e) => e.isBillable)
       .sort((a, b) => (b.totalEstimatedCost || 0) - (a.totalEstimatedCost || 0))
       .slice(0, 20);
 

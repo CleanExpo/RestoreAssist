@@ -6,6 +6,7 @@ import {
   periodLabel,
   reportCompletedAt,
   reportPeriod,
+  reportRevenue,
   reportState,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
@@ -33,6 +34,21 @@ describe("reportPeriod", () => {
     expect(period.start).toEqual(new Date(2026, 11, 1));
     expect(period.end).toEqual(new Date(2026, 11, 5, 23, 59, 59, 999));
     expect(periodLabel("custom", period)).toBe("The chosen 5 days");
+  });
+
+  it("compares a custom range with the same whole days before it, to the midnight", () => {
+    const sent = { dateRange: "custom", from: "2026-11-30T14:00:00.000Z", to: "2026-12-05T13:59:59.999Z" };
+    expect(reportPeriod({ ...sent, timeZone: "Australia/Brisbane" })!.previousStart).toEqual(
+      new Date("2026-11-25T14:00:00.000Z"),
+    );
+  });
+
+  it("keeps to midnight when daylight saving starts in between", () => {
+    // Sydney's clocks went forward on 4 October 2026: 5 to 8 October, against 1 to 4.
+    const sent = { dateRange: "custom", from: "2026-10-04T13:00:00.000Z", to: "2026-10-08T12:59:59.999Z" };
+    expect(reportPeriod({ ...sent, timeZone: "Australia/Sydney" })!.previousStart).toEqual(
+      new Date("2026-09-30T14:00:00.000Z"),
+    );
   });
 
   it.each([
@@ -94,8 +110,18 @@ describe("reportState", () => {
     ["1 Victoria Street, Brisbane 4000", null, null, "QLD"],
     ["3 Queen Street, Auckland 1010", "1010", "NZ", null],
     ["9 Unknown Road", null, "AU", null],
+    ["4 Station Street, Mount Victoria 2786", null, "AU", "NSW"],
+    ["4 Station Street, Victoria", null, "AU", "VIC"],
     [null, null, "AU", null],
   ])("puts %s (%s, %s) in %s", (propertyAddress, propertyPostcode, country, state) => {
     expect(reportState({ propertyAddress, propertyPostcode, country })).toBe(state);
+  });
+});
+
+describe("reportRevenue", () => {
+  it("takes the latest estimate, and the recorded cost only when it has no total", () => {
+    expect(reportRevenue({ estimates: [{ totalIncGST: 0 }], totalCost: 700 })).toBe(0);
+    expect(reportRevenue({ estimates: [{ totalIncGST: null }], totalCost: 700 })).toBe(700);
+    expect(reportRevenue({ estimates: [], totalCost: null })).toBe(0);
   });
 });

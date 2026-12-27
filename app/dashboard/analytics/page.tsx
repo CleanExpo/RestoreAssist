@@ -88,27 +88,30 @@ interface AnalyticsData {
     avgReportValue: { value: number; formatted: string; change: string } | null;
     avgCompletion: { value: string; formatted: string; change: string };
   };
+  period?: { from: string; to: string };
+  daily?: ComponentProps<typeof RevenueChart>["daily"];
   reportTrendData: Array<{ date: string; reports: number; revenue: number }>;
   hazardDistribution: Array<{ name: string; value: number; color: string }>;
   insuranceTypeData: Array<{ type: string; count: number }>;
   statePerformance: Array<{ state: string; value: number }>;
   turnaroundTime: Array<{ hazard: string; hours: number }>;
-  topClients: Array<{ name: string; reports: number; revenue: string }>;
+  // RA-8494: every revenue below is null for a user who may not see prices.
+  topClients: Array<{ name: string; reports: number; revenue: string | null }>;
   statusDistribution?: Array<{
     status: string;
     count: number;
-    revenue: number;
+    revenue: number | null;
   }>;
   byDayOfWeek?: Array<{
     day: string;
     dayNumber: number;
     reports: number;
-    revenue: number;
+    revenue: number | null;
   }>;
   periodComparison?: {
-    current: { reports: number; revenue: number };
-    previous: { reports: number; revenue: number };
-    changes: { reports: string; revenue: string };
+    current: { reports: number; revenue: number | null };
+    previous: { reports: number; revenue: number | null };
+    changes: { reports: string; revenue: string | null };
   } | null;
 }
 
@@ -125,9 +128,9 @@ interface InsightsData {
   topHazard?: { name: string; count: number };
   topGrowingClients?: Array<{
     name: string;
-    currentRevenue: number;
+    currentRevenue: number | null;
     currentReports: number;
-    revenueChangePct: number;
+    revenueChangePct: number | null;
     reportChangePct: number;
   }>;
   slowestHazards?: Array<{ hazard: string; avgHours: number; count: number }>;
@@ -204,6 +207,7 @@ export default function AnalyticsPage() {
 
   // Fetch selected member info when userId filter changes (for Admin and Manager)
   useEffect(() => {
+    let current = true;
     const isAdmin = session?.user?.role === "ADMIN";
     const isManager = session?.user?.role === "MANAGER";
 
@@ -213,6 +217,7 @@ export default function AnalyticsPage() {
           const res = await fetch("/api/team/members");
           if (res.ok) {
             const json = await res.json();
+            if (!current) return;
             let members = json.members || [];
 
             // Manager can only see Technicians
@@ -228,6 +233,7 @@ export default function AnalyticsPage() {
             }
           }
         } catch (err) {
+          if (!current) return;
           console.error("Failed to fetch member info:", err);
           setSelectedMember(null);
         }
@@ -236,6 +242,9 @@ export default function AnalyticsPage() {
     } else {
       setSelectedMember(null);
     }
+    return () => {
+      current = false;
+    };
   }, [filters.userId, session?.user?.role]);
 
   // Calculate additional insights
@@ -270,7 +279,8 @@ export default function AnalyticsPage() {
       avgValuePerReport: avgValue,
       totalValue: totalRevenue,
       reportCount: totalReports,
-      isGrowing: (revenueChange ?? reportsChange) > 0 && reportsChange > 0,
+      // The arrow agrees with the figure beside it.
+      isGrowing: (revenueChange ?? reportsChange) > 0,
       topHazard: data.hazardDistribution[0]?.name || "N/A",
       topHazardCount: data.hazardDistribution[0]?.value || 0,
     };
@@ -290,11 +300,15 @@ export default function AnalyticsPage() {
   // A quiet period after a busy one is a fall to show, not an empty account.
   const hadReportsBefore = (data?.periodComparison?.previous.reports ?? 0) > 0;
 
+  const isFiltered = Boolean(filters.userId || filters.hazardType || filters.status);
+
   // Every card and the export answer for the same period, person and filters.
   const query = useMemo(() => analyticsQuery(filters), [filters]);
 
   // Fetch analytics data
   useEffect(() => {
+    // A slower answer to an earlier choice must not replace this one's.
+    let current = true;
     const fetchAnalytics = async () => {
       try {
         setLoading(true);
@@ -322,13 +336,16 @@ export default function AnalyticsPage() {
           load("/api/analytics/insights"),
         ]);
 
+        if (!current) return;
         if (!analyticsRes.ok) throw new Error("Failed to load analytics");
 
         const analyticsJson = await analyticsRes.json();
+        if (!current) return;
         setData(analyticsJson);
 
         if (projectionsRes.ok) {
           const projectionsJson = await projectionsRes.json();
+          if (!current) return;
           setProjectionData(projectionsJson);
           setProjectionUnavailable(false);
         } else {
@@ -338,6 +355,7 @@ export default function AnalyticsPage() {
 
         if (completionRes.ok) {
           const completionJson = await completionRes.json();
+          if (!current) return;
           setCompletionData(completionJson);
         } else {
           setCompletionData(null);
@@ -345,6 +363,7 @@ export default function AnalyticsPage() {
 
         if (activityFeedRes.ok) {
           const activityFeedJson = await activityFeedRes.json();
+          if (!current) return;
           setActivityFeedData(activityFeedJson);
         } else {
           setActivityFeedData(null);
@@ -352,11 +371,13 @@ export default function AnalyticsPage() {
 
         if (insightsRes.ok) {
           const insightsJson = await insightsRes.json();
+          if (!current) return;
           setInsightsData(insightsJson);
         } else {
           setInsightsData(null);
         }
       } catch (err) {
+        if (!current) return;
         console.error("Error fetching analytics:", err);
         // RA-8084: the previous filter's numbers are not this filter's result.
         setData(null);
@@ -365,17 +386,21 @@ export default function AnalyticsPage() {
         );
         toast.error("Error loading analytics");
       } finally {
-        setLoading(false);
+        if (current) setLoading(false);
       }
     };
 
     fetchAnalytics();
+    return () => {
+      current = false;
+    };
   }, [query, isAdmin]);
 
   const handleExport = async (format: "csv" | "excel" | "pdf") => {
     try {
-      const period = reportPeriod(query as { dateRange: string });
-      if (!period) throw new Error("No complete date range to export");
+      // The period the figures on the page answer for, not a later "now".
+      const dateRange = data?.period;
+      if (!dateRange) throw new Error("No figures to export");
       const { userId, hazardType, status, timeZone } = query;
 
       const response = await fetch("/api/analytics/export", {
@@ -383,7 +408,7 @@ export default function AnalyticsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           format,
-          dateRange: { from: period.start.toISOString(), to: period.end.toISOString() },
+          dateRange,
           userId,
           hazardType,
           status,
@@ -514,17 +539,20 @@ export default function AnalyticsPage() {
             <BarChart3 className="h-7 w-7 text-muted-foreground" />
           </div>
           <div className="space-y-2">
-            <h2 className="text-lg font-semibold text-foreground">No reports yet</h2>
+            <h2 className="text-lg font-semibold text-foreground">
+              {isFiltered ? "No reports match these filters" : "No reports in this period"}
+            </h2>
             <p className="text-sm text-muted-foreground max-w-md mx-auto">
-              Create your first report to see revenue trends, performance
-              metrics, and analytics insights here.
+              {isFiltered
+                ? "Try another hazard, status or person, or a longer date range."
+                : "Try a longer date range, or create a report to see revenue trends and performance here."}
             </p>
           </div>
           <div className="flex flex-wrap justify-center gap-2 pt-1">
             <Button asChild>
               <Link href="/dashboard/reports/new">
                 <FileText className="h-4 w-4 mr-2" />
-                Create your first report
+                Create a report
               </Link>
             </Button>
             <Button variant="outline" asChild>
@@ -644,6 +672,7 @@ export default function AnalyticsPage() {
             <RevenueChart
               data={data?.reportTrendData || []}
               dateRange={periodName}
+              daily={data?.daily}
             />
           </DashboardPanel>
 
@@ -850,7 +879,10 @@ export default function AnalyticsPage() {
 
           {activityFeedData && (
             <DashboardPanel padded={false}>
-              <ActivityFeed activities={activityFeedData.activities} />
+              <ActivityFeed
+                activities={activityFeedData.activities}
+                whose={filters.userId ? undefined : "everyone in your business"}
+              />
             </DashboardPanel>
           )}
 
@@ -926,7 +958,7 @@ export default function AnalyticsPage() {
                   <TooltipAny
                     contentStyle={CHART_TOOLTIP_STYLE}
                     formatter={(value, name) => {
-                      if (String(name) === "revenue")
+                      if (name === "Revenue")
                         return [
                           `$${Number(value).toLocaleString()}`,
                           "Revenue",

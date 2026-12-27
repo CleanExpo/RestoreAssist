@@ -31,12 +31,15 @@ interface RevenueChartProps {
   data: RevenueChartData[];
   loading?: boolean;
   dateRange?: string;
+  /** Revenue by calendar day, whatever the chart groups by. Null when prices are hidden. */
+  daily?: { average: { revenue: number | null }; highest: { revenue: number | null } };
 }
 
 export default function RevenueChart({
   data,
   loading = false,
   dateRange = "30days",
+  daily,
 }: RevenueChartProps) {
   if (loading) {
     return (
@@ -139,9 +142,9 @@ export default function RevenueChart({
           <TooltipAny
             contentStyle={CHART_TOOLTIP_STYLE}
             className=""
-            formatter={(value: any) => [
-              typeof value === "number" ? `$${value.toLocaleString()}` : value,
-              "Revenue",
+            formatter={(value: any, name: any) => [
+              name === "Revenue" ? `$${Number(value).toLocaleString()}` : value,
+              name,
             ]}
           />
           <Legend />
@@ -194,7 +197,10 @@ export default function RevenueChart({
               "text-foreground",
             )}
           >
-            ${data.reduce((sum, d) => sum + d.revenue, 0).toLocaleString()}
+            $
+            {Math.round(
+              data.reduce((sum, d) => sum + d.revenue, 0),
+            ).toLocaleString()}
           </p>
         </div>
         <div>
@@ -212,10 +218,9 @@ export default function RevenueChart({
               "text-foreground",
             )}
           >
-            $
-            {Math.round(
-              data.reduce((sum, d) => sum + d.revenue, 0) / data.length,
-            ).toLocaleString()}
+            {daily?.average.revenue == null
+              ? "-"
+              : `$${daily.average.revenue.toLocaleString()}`}
           </p>
         </div>
         <div>
@@ -233,7 +238,9 @@ export default function RevenueChart({
               "text-foreground",
             )}
           >
-            ${Math.max(...data.map((d) => d.revenue)).toLocaleString()}
+            {daily?.highest.revenue == null
+              ? "-"
+              : `$${daily.highest.revenue.toLocaleString()}`}
           </p>
         </div>
       </div>

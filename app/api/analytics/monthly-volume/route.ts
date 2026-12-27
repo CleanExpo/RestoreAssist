@@ -48,7 +48,7 @@ export async function GET(request: NextRequest) {
     );
 
     // Fetch reports grouped by month
-    const reports = await everyRow((page) => prisma.report.findMany({
+    const reports = await everyRow((page, db) => db.report.findMany({
       where: {
         userId: target.userId,
         // A day early, for time zones ahead of the server. A report from the
@@ -137,10 +137,14 @@ export async function GET(request: NextRequest) {
     const recentTotal = recentMonths.reduce((sum, m) => sum + m.reports, 0);
     const previousTotal = previousMonths.reduce((sum, m) => sum + m.reports, 0);
 
-    let growthRate = 0;
-    if (previousTotal > 0) {
-      growthRate = ((recentTotal - previousTotal) / previousTotal) * 100;
-    }
+    // From nothing to something has no percentage: 100% stands for it, as on
+    // the other cards.
+    const growthRate =
+      previousTotal > 0
+        ? ((recentTotal - previousTotal) / previousTotal) * 100
+        : recentTotal > 0
+          ? 100
+          : 0;
 
     // Find best and worst months
     const sortedByReports = [...monthlyData].sort(

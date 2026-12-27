@@ -12,7 +12,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { resolveReportReach } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
-import { ClaimState } from "@prisma/client";
+import { ClaimState, type Prisma } from "@prisma/client";
 import Link from "next/link";
 import { FolderKanban } from "lucide-react";
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
@@ -51,44 +51,42 @@ const BOARD_COLUMNS = [
       (s) => s === "CLOSEOUT" || s.startsWith("INVOICE") || s === "CLOSED",
     ),
   },
+  // Every state sits in one column, so the columns add up to the total.
+  {
+    state: "ON_HOLD",
+    label: "On hold, disputed or withdrawn",
+    states: allStates.filter(
+      (s) => s === "WHS_HOLD" || s === "DISPUTED" || s === "WITHDRAWN",
+    ),
+  },
 ];
 
-export default async function ClaimsIndexPage({
-  searchParams,
-}: {
-  searchParams?: Promise<{ page?: string | string[] }>;
-} = {}) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id) redirect("/login");
-
-  const role = (session.user as { role?: string }).role ?? "USER";
-  const isAdmin = role === "ADMIN";
-
-  // RA-8043: an admin gets the tenancy helper's report reach (their workspace;
-  // platform-wide only for the platform allowlist); anyone else gets their own
-  // reports. If the reach cannot be resolved, an admin falls back to their own
-  // reports, never to every tenant.
-  const ownOnly = { userId: session.user.id };
-  const reach = isAdmin ? await resolveReportReach(session).catch(() => null) : null;
-  const reportScope = reach?.ok ? reach.data : ownOnly;
-
-  // Joined to ClaimProgress so the index shows only rows that have a progress
-  // record (the rest are read-only reports that haven't entered the lifecycle).
-  const where = { report: reportScope };
-
+/**
+ * Every figure, card and row on the page, read as the database stood at one
+ * moment: a claim that moves meanwhile can't be counted in one column and shown
+ * in another.
+ */
+async function readClaims(
+  db: Prisma.TransactionClient,
+  where: Prisma.ClaimProgressWhereInput,
+  askedFor: number,
+) {
   // Counted in the database, never from the page of rows below, so the figures
   // stay right once a workspace has more claims than one page holds.
-  const [total, openCount, reviewCount, byState] = await Promise.all([
-    prisma.claimProgress.count({ where }),
-    prisma.claimProgress.count({ where: { ...where, closedAt: null } }),
-    prisma.claimProgress.count({ where: { ...where, managerReviewRequired: true } }),
-    prisma.claimProgress.groupBy({ by: ["currentState"], where, _count: { _all: true } }),
-  ]);
+  const total = await db.claimProgress.count({ where });
+  const openCount = await db.claimProgress.count({ where: { ...where, closedAt: null } });
+  const reviewCount = await db.claimProgress.count({
+    where: { ...where, managerReviewRequired: true },
+  });
+  const byState = await db.claimProgress.groupBy({
+    by: ["currentState"],
+    where,
+    _count: { _all: true },
+  });
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const askedFor = Number((await searchParams)?.page);
   const page = Number.isInteger(askedFor) ? Math.min(Math.max(askedFor, 1), pageCount) : 1;
 
-  const claims = await prisma.claimProgress.findMany({
+  const claims = await db.claimProgress.findMany({
     where,
     select: {
       id: true,
@@ -113,14 +111,15 @@ export default async function ClaimsIndexPage({
     take: PAGE_SIZE,
   });
 
-  const board = await Promise.all(
-    BOARD_COLUMNS.map(async ({ state, label, states }) => ({
+  const board = [];
+  for (const { state, label, states } of BOARD_COLUMNS) {
+    board.push({
       state,
       label,
       count: byState
         .filter((row) => states.includes(row.currentState))
         .reduce((sum, row) => sum + row._count._all, 0),
-      cards: await prisma.claimProgress.findMany({
+      cards: await db.claimProgress.findMany({
         where: { ...where, currentState: { in: states } },
         select: {
           id: true,
@@ -131,8 +130,42 @@ export default async function ClaimsIndexPage({
         orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
         take: BOARD_CARDS,
       }),
-    })),
-  );
+    });
+  }
+
+  return { total, openCount, reviewCount, pageCount, page, claims, board };
+}
+
+export default async function ClaimsIndexPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ page?: string | string[] }>;
+} = {}) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) redirect("/login");
+
+  const role = (session.user as { role?: string }).role ?? "USER";
+  const isAdmin = role === "ADMIN";
+
+  // RA-8043: an admin gets the tenancy helper's report reach (their workspace;
+  // platform-wide only for the platform allowlist); anyone else gets their own
+  // reports. If the reach cannot be resolved, an admin falls back to their own
+  // reports, never to every tenant.
+  const ownOnly = { userId: session.user.id };
+  const reach = isAdmin ? await resolveReportReach(session).catch(() => null) : null;
+  const reportScope = reach?.ok ? reach.data : ownOnly;
+
+  // Joined to ClaimProgress so the index shows only rows that have a progress
+  // record (the rest are read-only reports that haven't entered the lifecycle).
+  const where = { report: reportScope };
+
+  const askedFor = Number((await searchParams)?.page);
+  const { total, openCount, reviewCount, pageCount, page, claims, board } =
+    await prisma.$transaction((tx) => readClaims(tx, where, askedFor), {
+      isolationLevel: "RepeatableRead",
+      maxWait: 10_000,
+      timeout: 20_000,
+    });
 
   return (
     <SimpleDashboardPageFrame className="space-y-6 pb-10 pt-2">
@@ -140,9 +173,11 @@ export default async function ClaimsIndexPage({
         eyebrow={ADVANCED_WORKSPACE_EYEBROW}
         title="Claims"
         description={
-          isAdmin
-            ? "All claims across the workspace — intake through closeout."
-            : "Claims you have progress access to."
+          isAdmin && !reach?.ok
+            ? "Only your own claims. The rest of the workspace couldn't be loaded; refresh to try again."
+            : isAdmin
+              ? "All claims across the workspace — intake through closeout."
+              : "Claims you have progress access to."
         }
         icon={<FolderKanban className="h-7 w-7 text-brand-harbour-700 dark:text-brand-harbour-400" aria-hidden />}
         secondaryLinks={workspaceHubLinks({ omitHref: "/dashboard/claims" })}
@@ -205,7 +240,7 @@ export default async function ClaimsIndexPage({
       ) : (
         <div className="space-y-6">
           {/* Minimal job status board */}
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
             {board.map(({ state, label, cards, count }) => {
               return (
                 <div

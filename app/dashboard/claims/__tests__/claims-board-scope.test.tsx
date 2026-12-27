@@ -21,16 +21,23 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   resolveReportReach: (...a: unknown[]) => reportReach(...a),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+const transaction = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (run: (tx: unknown) => unknown, options: unknown) => {
+      transaction(options);
+      return run(prisma);
+    },
     claimProgress: {
       findMany: (...a: unknown[]) => progressFindMany(...a),
       count: (...a: unknown[]) => progressCount(...a),
       groupBy: (...a: unknown[]) => progressGroupBy(...a),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
+import { ClaimState } from "@prisma/client";
 import ClaimsIndexPage from "../page";
 
 // The workspace reach the tenancy helper gives an admin of org-1.
@@ -121,6 +128,28 @@ describe("claims board scope (RA-8043)", () => {
     const html = await boardAs("ADMIN");
     expect(whereSent()).toEqual({ report: { userId: "u1" } });
     expect(html).not.toContain("9 Bravo Firm St");
+  });
+});
+
+describe("claims board figures", () => {
+  it("shows a claim in every state in one column, read at one moment", async () => {
+    progressGroupBy.mockResolvedValue(
+      Object.values(ClaimState).map((currentState) => ({ currentState, _count: { _all: 1 } })),
+    );
+    const html = (await boardAs("USER")).replaceAll("<!-- -->", "");
+    const counts = [...html.matchAll(/<span class="text-\[10px\] text-muted-foreground">(\d+)<\/span>/g)];
+    expect(counts).toHaveLength(5);
+    expect(counts.reduce((sum, [, n]) => sum + Number(n), 0)).toBe(Object.values(ClaimState).length);
+    expect(html).toContain("On hold, disputed or withdrawn");
+    expect(transaction).toHaveBeenLastCalledWith(expect.objectContaining({ isolationLevel: "RepeatableRead" }));
+  });
+
+  it("says so when it could load only the admin's own claims", async () => {
+    expect(await boardAs("ADMIN")).toContain("All claims across the workspace");
+    reportReach.mockRejectedValue(new Error("db down"));
+    const html = await boardAs("ADMIN");
+    expect(html).toContain("Only your own claims");
+    expect(html).not.toContain("All claims across the workspace");
   });
 });
 

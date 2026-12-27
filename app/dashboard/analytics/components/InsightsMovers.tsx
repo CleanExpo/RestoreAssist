@@ -5,9 +5,10 @@ import { cn } from "@/lib/utils";
 
 interface TopGrowingClient {
   name: string;
-  currentRevenue: number;
+  /** Null for a reader who may not see prices. */
+  currentRevenue: number | null;
   currentReports: number;
-  revenueChangePct: number;
+  revenueChangePct: number | null;
   reportChangePct: number;
 }
 
@@ -130,17 +131,19 @@ export default function InsightsMovers({
                 >
                   {c.name}
                 </span>
-                <span
-                  className={cn(
-                    "font-semibold shrink-0",
-                    c.revenueChangePct >= 0
-                      ? "text-success"
-                      : "text-destructive",
-                  )}
-                >
-                  {c.revenueChangePct >= 0 ? "+" : ""}
-                  {c.revenueChangePct}%
-                </span>
+                {c.revenueChangePct != null && (
+                  <span
+                    className={cn(
+                      "font-semibold shrink-0",
+                      c.revenueChangePct >= 0
+                        ? "text-success"
+                        : "text-destructive",
+                    )}
+                  >
+                    {c.revenueChangePct >= 0 ? "+" : ""}
+                    {c.revenueChangePct}%
+                  </span>
+                )}
               </li>
             ))}
           </ul>

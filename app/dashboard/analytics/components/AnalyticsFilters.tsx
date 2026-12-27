@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useSession } from "next-auth/react";
 import { Download, Loader2, ChevronDown, Users } from "lucide-react";
 import toast from "react-hot-toast";
@@ -38,6 +38,9 @@ const statuses = [
   { value: "COMPLETED", label: "Completed" },
 ];
 
+/** Both dates are there, and in order. */
+const isRange = (from: string, to: string) => Boolean(from && to && from <= to);
+
 type TeamMember = {
   id: string;
   name: string | null;
@@ -61,6 +64,10 @@ export default function AnalyticsFilters({
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [exportLoading, setExportLoading] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  // The period the page shows now. It stays while a custom range is incomplete.
+  const shownPeriod = useRef<
+    Pick<AnalyticsFiltersValue, "dateRange" | "customFrom" | "customTo">
+  >({ dateRange: "30days" });
 
   const isAdmin = session?.user?.role === "ADMIN";
   const isManager = session?.user?.role === "MANAGER";
@@ -110,12 +117,19 @@ export default function AnalyticsFilters({
       ...changed,
     };
     const custom = next.dateRange === "custom";
-    // A custom range counts once it has both dates, in order.
-    if (custom && !(next.customFrom && next.customTo && next.customFrom <= next.customTo)) return;
+    // A custom range counts once it has both dates, in order. Until then the
+    // period stays as it was, and every other choice still applies.
+    if (!custom || isRange(next.customFrom, next.customTo)) {
+      shownPeriod.current = {
+        dateRange: next.dateRange,
+        customFrom: custom ? next.customFrom : undefined,
+        customTo: custom ? next.customTo : undefined,
+      };
+    } else if (!("hazardType" in changed)) {
+      return;
+    }
     onFiltersChange({
-      dateRange: next.dateRange,
-      customFrom: custom ? next.customFrom : undefined,
-      customTo: custom ? next.customTo : undefined,
+      ...shownPeriod.current,
       hazardType: next.hazardType || undefined,
       status: next.status || undefined,
       userId: next.userId || undefined,
@@ -209,6 +223,11 @@ export default function AnalyticsFilters({
               onBlur={handleCustomDateChange}
               className={controlClass}
             />
+            {!isRange(customFrom, customTo) && (
+              <span className="text-xs text-muted-foreground" role="status">
+                Choose both dates to change the period
+              </span>
+            )}
           </div>
         )}
 

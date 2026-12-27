@@ -27,7 +27,9 @@ vi.mock("../components/InsightsMovers", stub);
 import AnalyticsPage from "../page";
 
 const kpi = { value: 1, formatted: "1", change: "0%" };
+const PERIOD = { from: "2026-12-01T00:00:00.000Z", to: "2026-12-15T00:00:00.000Z" };
 const ANALYTICS = {
+  period: PERIOD,
   kpis: { totalReports: kpi, totalRevenue: kpi, avgReportValue: kpi, avgCompletion: { ...kpi, value: "1" } },
   reportTrendData: [{ date: "1 Dec", reports: 1, revenue: 1 }],
   hazardDistribution: [], insuranceTypeData: [], statePerformance: [], turnaroundTime: [], topClients: [],
@@ -86,8 +88,8 @@ it("sends the same filters to every card and the export", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Export as CSV" }));
   await waitFor(() => expect(exported).not.toBeNull());
   expect(exported).toMatchObject({ status: "APPROVED", hazardType: "Water", userId: "tech" });
-  const range = exported!.dateRange as { from: string; to: string };
-  expect(Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86_400_000)).toBe(14);
+  // The period the figures on the page answered for.
+  expect(exported!.dateRange).toEqual(PERIOD);
 });
 
 it("asks for a custom range only once it has two dates in order", async () => {
@@ -99,10 +101,41 @@ it("asks for a custom range only once it has two dates in order", async () => {
   fireEvent.change(dates[0], { target: { value: "2026-12-01" } });
   fireEvent.blur(dates[0]);
   expect(asked).toHaveLength(before);
+  expect(screen.getByRole("status")).toHaveTextContent("Choose both dates to change the period");
+
+  // Another choice still applies, to the period the page shows.
+  fireEvent.change(field("Status"), { target: { value: "APPROVED" } });
+  await waitFor(() => expect(last("")?.get("status")).toBe("APPROVED"));
+  expect(last("")?.get("dateRange")).toBe("30days");
+  await ready();
 
   fireEvent.change(dates[1], { target: { value: "2026-12-05" } });
   fireEvent.blur(dates[1]);
   await waitFor(() => expect(last("")?.get("dateRange")).toBe("custom"));
   expect(last("")?.get("from")).toBe(new Date(2026, 11, 1).toISOString());
   expect(last("")?.get("to")).toBe(new Date(2026, 11, 5, 23, 59, 59, 999).toISOString());
+});
+
+it("keeps the newer figures when an older request answers late", async () => {
+  const answers: Array<(value: number) => void> = [];
+  const others = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname !== "/api/analytics") return others(input, init);
+    return new Promise<Response>((resolve) => {
+      answers.push((reports) =>
+        resolve(new Response(JSON.stringify({
+          ...ANALYTICS, hazardDistribution: [{ name: "Water", value: reports, color: "" }],
+        }))));
+    });
+  }));
+  const { container } = render(<AnalyticsPage />);
+  fireEvent.change(container.querySelector("select")!, { target: { value: "7days" } });
+  await waitFor(() => expect(answers).toHaveLength(2));
+  answers[1](7);
+  await screen.findByText("7 reports");
+  answers[0](30);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.getByText("7 reports")).toBeInTheDocument();
+  expect(screen.queryByText("30 reports")).not.toBeInTheDocument();
 });

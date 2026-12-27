@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
+import { reportPeriod } from "@/lib/analytics/report-period";
+import { reportFilters } from "@/lib/analytics/report-query";
 
 /**
  * GET /api/analytics/activity-feed
@@ -105,6 +107,29 @@ export async function GET(request: NextRequest) {
       });
       where.userId = { in: orgUsers.map((u) => u.id) };
     }
+
+    // The same period and filters as the figures beside it. An update belongs to
+    // the day it was made, not to the day the report began.
+    const period = reportPeriod({
+      dateRange: searchParams.get("dateRange") || "30days",
+      from: searchParams.get("from"),
+      to: searchParams.get("to"),
+    });
+    if (!period) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Choose a listed date range, or a start date on or before the end date",
+        status: 400,
+      });
+    }
+    where.updatedAt = { gte: period.start, lte: period.end };
+    Object.assign(
+      where,
+      reportFilters({
+        hazardType: searchParams.get("hazardType"),
+        status: searchParams.get("status"),
+      }),
+    );
 
     // Fetch recent reports with user info
     const reports = await prisma.report.findMany({

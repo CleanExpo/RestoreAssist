@@ -61,32 +61,23 @@ import { apiErrorMessage } from "@/lib/api-error-message";
 /** Most documents analyze-batch accepts in one batch (RA-8043e). */
 const MAX_DOCUMENTS_PER_BATCH = 100;
 
-/** null: at least one analysis was saved without this figure. */
 interface MissingElementsSummary {
   iicrc: number;
-  australianStandards: number | null;
+  australianStandards: number;
   ohs: number;
-  whs: number | null;
-  scopeOfWorks: number | null;
+  whs: number;
+  scopeOfWorks: number;
   billing: number;
   documentation: number;
-  equipment: number | null;
-  monitoring: number | null;
-}
-
-/** Adds the counts, or shows a dash when one of them was never saved. */
-function countOrDash(...counts: Array<number | null | undefined>) {
-  return counts.reduce<number | string>(
-    (sum, n) => (typeof sum === "string" || n == null ? "—" : sum + n),
-    0,
-  );
+  equipment: number;
+  monitoring: number;
 }
 
 interface ScoresSummary {
   completeness: number;
   compliance: number;
   standardization: number;
-  scopeAccuracy: number | null;
+  scopeAccuracy: number;
   billingAccuracy: number;
 }
 
@@ -1129,32 +1120,26 @@ export default function ClaimsAnalysisPage() {
                     {
                       label: "AU Standards",
                       value:
-                        countOrDash(
-                          (
-                            summary.totalMissingElements as MissingElementsSummary
-                          ).australianStandards,
-                        ),
+                        (
+                          summary.totalMissingElements as MissingElementsSummary
+                        ).australianStandards || 0,
                       tone: "text-success",
                     },
                     {
                       label: "OH&S/WHS",
                       value:
-                        countOrDash(
-                          summary.totalMissingElements.ohs,
-                          (
-                            summary.totalMissingElements as MissingElementsSummary
-                          ).whs,
-                        ),
+                        (summary.totalMissingElements.ohs || 0) +
+                        ((
+                          summary.totalMissingElements as MissingElementsSummary
+                        ).whs || 0),
                       tone: "text-destructive",
                     },
                     {
                       label: "Scope",
                       value:
-                        countOrDash(
-                          (
-                            summary.totalMissingElements as MissingElementsSummary
-                          ).scopeOfWorks,
-                        ),
+                        (
+                          summary.totalMissingElements as MissingElementsSummary
+                        ).scopeOfWorks || 0,
                       tone: "text-amber-600 dark:text-amber-400",
                     },
                     {
@@ -1170,21 +1155,17 @@ export default function ClaimsAnalysisPage() {
                     {
                       label: "Equipment",
                       value:
-                        countOrDash(
-                          (
-                            summary.totalMissingElements as MissingElementsSummary
-                          ).equipment,
-                        ),
+                        (
+                          summary.totalMissingElements as MissingElementsSummary
+                        ).equipment || 0,
                       tone: "text-orange-600 dark:text-orange-400",
                     },
                     {
                       label: "Monitoring",
                       value:
-                        countOrDash(
-                          (
-                            summary.totalMissingElements as MissingElementsSummary
-                          ).monitoring,
-                        ),
+                        (
+                          summary.totalMissingElements as MissingElementsSummary
+                        ).monitoring || 0,
                       tone: "text-sky-600 dark:text-sky-400",
                     },
                   ].map((cell) => (
@@ -1285,17 +1266,15 @@ export default function ClaimsAnalysisPage() {
                           IICRC {result.missingElements.iicrc}
                         </span>
                         <span className="rounded-full border border-border px-2.5 py-1 text-muted-foreground">
-                          AU {countOrDash(result.missingElements.australianStandards)}
+                          AU {result.missingElements.australianStandards || 0}
                         </span>
                         <span className="rounded-full border border-border px-2.5 py-1 text-muted-foreground">
                           OH&S/WHS{" "}
-                          {countOrDash(
-                            result.missingElements.ohs,
-                            result.missingElements.whs,
-                          )}
+                          {(result.missingElements.ohs || 0) +
+                            (result.missingElements.whs || 0)}
                         </span>
                         <span className="rounded-full border border-border px-2.5 py-1 text-muted-foreground">
-                          Scope {countOrDash(result.missingElements.scopeOfWorks)}
+                          Scope {result.missingElements.scopeOfWorks || 0}
                         </span>
                       </div>
                       {result.issues.length > 0 && (

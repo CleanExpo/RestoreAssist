@@ -6,6 +6,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
 import {
   calendarDay,
+  dayKey,
   reportPeriod,
   reportRevenue,
   reportState,
@@ -13,6 +14,9 @@ import {
   type ReportPeriod,
 } from "@/lib/analytics/report-period";
 import { everyRow, reportFilters } from "@/lib/analytics/report-query";
+
+/** To the cent. Parts rounded to the dollar would not add up to the total shown. */
+const cents = (amount: number) => Math.round(amount * 100) / 100;
 
 // Helper function to format date for grouping
 // By day for up to a month, then by week. The year is named once a period
@@ -132,6 +136,7 @@ export async function GET(request: NextRequest) {
       dateRange,
       from: searchParams.get("from"),
       to: searchParams.get("to"),
+      timeZone: searchParams.get("timeZone"),
     });
     if (!period) {
       return apiError(request, {
@@ -158,7 +163,7 @@ export async function GET(request: NextRequest) {
     // request, and this runs twice (current + previous period) for a
     // 200 MB footprint. Vercel fn default is 1 GB.
     // Only the fields actually consumed downstream are selected.
-    const reports = await everyRow((page) => prisma.report.findMany({
+    const reports = await everyRow((page, db) => db.report.findMany({
       where,
       ...page,
       select: {
@@ -240,11 +245,27 @@ export async function GET(request: NextRequest) {
       .map(([dateKey, data]) => ({
         date: dateKey,
         reports: data.reports,
-        revenue: Math.round(data.revenue),
+        revenue: cents(data.revenue),
         sortDate: data.date,
       }))
       .sort((a, b) => a.sortDate.getTime() - b.sortDate.getTime())
       .map(({ sortDate: _sortDate, ...rest }) => rest);
+
+    // By calendar day, whatever the chart groups by. Every day of the period
+    // counts towards the average, with or without a report.
+    const revenueByDay = new Map<string, number>();
+    reportsWithCost.forEach((report) => {
+      const day = dayKey(dayOf(report.createdAt));
+      revenueByDay.set(day, (revenueByDay.get(day) ?? 0) + report.cost);
+    });
+    const daysInPeriod = Math.max(
+      1,
+      Math.round((period.end.getTime() - period.start.getTime()) / (24 * 60 * 60 * 1000)),
+    );
+    const daily = {
+      average: { revenue: Math.round(totalRevenue / daysInPeriod) },
+      highest: { revenue: cents(Math.max(0, ...revenueByDay.values())) },
+    };
 
     // Hazard distribution
     const hazardCounts = new Map<string, number>();
@@ -297,7 +318,7 @@ export async function GET(request: NextRequest) {
     const statePerformance = Array.from(stateRevenue.entries())
       .map(([state, value]) => ({
         state,
-        value: Math.round(value),
+        value: cents(value),
       }))
       .sort((a, b) => b.value - a.value);
 
@@ -369,7 +390,7 @@ export async function GET(request: NextRequest) {
     const statusDistribution = statusOrder
       .map((status) => {
         const data = statusCounts.get(status)!;
-        return { status, count: data.count, revenue: Math.round(data.revenue) };
+        return { status, count: data.count, revenue: cents(data.revenue) };
       })
       .filter((d) => d.count > 0);
 
@@ -391,7 +412,7 @@ export async function GET(request: NextRequest) {
         day,
         dayNumber: i,
         reports: data.reports,
-        revenue: Math.round(data.revenue),
+        revenue: cents(data.revenue),
       };
     });
 
@@ -404,7 +425,7 @@ export async function GET(request: NextRequest) {
 
     // RA-1322 — same explicit-select treatment as the primary query.
     // Previous-period aggregation only uses dates + first-estimate value.
-    const previousReports = await everyRow((page) => prisma.report.findMany({
+    const previousReports = await everyRow((page, db) => db.report.findMany({
       where: previousPeriodFilter,
       ...page,
       select: {
@@ -480,6 +501,9 @@ export async function GET(request: NextRequest) {
           change: calculateChange(avgCompletionTime, prevAvgCompletion),
         },
       },
+      // The export asks for exactly this period.
+      period: { from: period.start.toISOString(), to: period.end.toISOString() },
+      daily,
       reportTrendData,
       hazardDistribution,
       insuranceTypeData,
