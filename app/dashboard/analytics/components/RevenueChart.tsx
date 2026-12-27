@@ -23,7 +23,8 @@ const TooltipAny = Tooltip as any;
 
 interface RevenueChartData {
   date: string;
-  revenue: number;
+  /** Null for a reader who may not see prices: the chart then counts reports. */
+  revenue: number | null;
   reports?: number;
 }
 
@@ -93,6 +94,9 @@ export default function RevenueChart({
     );
   }
 
+  const pricesHidden = data.every((d) => d.revenue === null);
+  const hasReports = data[0]?.reports !== undefined;
+
   return (
     <div
       className={cn(
@@ -108,7 +112,7 @@ export default function RevenueChart({
             "text-foreground",
           )}
         >
-          Revenue Trend
+          {pricesHidden ? "Report Trend" : "Revenue Trend"}
         </h3>
         <span className={cn("text-xs", "text-muted-foreground")}>
           {dateRange}
@@ -135,10 +139,12 @@ export default function RevenueChart({
             textAnchor={data.length > 10 ? "end" : "middle"}
             height={data.length > 10 ? 80 : 30}
           />
-          <YAxis
-            className="text-muted-foreground"
-            style={{ fontSize: "12px" }}
-          />
+          {!pricesHidden && (
+            <YAxis
+              className="text-muted-foreground"
+              style={{ fontSize: "12px" }}
+            />
+          )}
           <TooltipAny
             contentStyle={CHART_TOOLTIP_STYLE}
             className=""
@@ -148,15 +154,17 @@ export default function RevenueChart({
             ]}
           />
           <Legend />
-          <Area
-            type="monotone"
-            dataKey="revenue"
-            stroke={REVENUE_COLOUR}
-            fillOpacity={1}
-            fill="url(#colorRevenueTrend)"
-            name="Revenue"
-          />
-          {data[0]?.reports !== undefined && (
+          {!pricesHidden && (
+            <Area
+              type="monotone"
+              dataKey="revenue"
+              stroke={REVENUE_COLOUR}
+              fillOpacity={1}
+              fill="url(#colorRevenueTrend)"
+              name="Revenue"
+            />
+          )}
+          {hasReports && (
             <Bar
               dataKey="reports"
               fill={REPORTS_COLOUR}
@@ -165,7 +173,7 @@ export default function RevenueChart({
               yAxisId="right"
             />
           )}
-          {data[0]?.reports !== undefined && (
+          {hasReports && (
             <YAxis
               yAxisId="right"
               className="text-muted-foreground"
@@ -176,6 +184,7 @@ export default function RevenueChart({
       </ResponsiveContainer>
 
       {/* Stats below chart */}
+      {!pricesHidden && (
       <div
         className={cn(
           "grid grid-cols-3 gap-4 mt-6 pt-6 border-t",
@@ -199,7 +208,7 @@ export default function RevenueChart({
           >
             $
             {Math.round(
-              data.reduce((sum, d) => sum + d.revenue, 0),
+              data.reduce((sum, d) => sum + (d.revenue ?? 0), 0),
             ).toLocaleString()}
           </p>
         </div>
@@ -244,6 +253,7 @@ export default function RevenueChart({
           </p>
         </div>
       </div>
+      )}
     </div>
   );
 }

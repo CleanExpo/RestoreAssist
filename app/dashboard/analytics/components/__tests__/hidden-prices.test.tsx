@@ -8,7 +8,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import ActivityByDay from "../ActivityByDay";
 import InsightsMovers from "../InsightsMovers";
+import KPICards from "../KPICards";
 import PeriodComparison from "../PeriodComparison";
+import RevenueChart from "../RevenueChart";
 import RevenueProjection from "../RevenueProjection";
 import StatusPipeline from "../StatusPipeline";
 import TopClientsTable from "../TopClientsTable";
@@ -32,10 +34,26 @@ it.each([
   ["top movers", "Client", <InsightsMovers key="e" slowestHazards={[]} fastestHazards={[]} topGrowingClients={[{
     name: "Client", currentRevenue: null, currentReports: 7, revenueChangePct: null, reportChangePct: 250,
   }]} />],
+  ["trend chart", "Report Trend", <RevenueChart key="f" data={[{ date: "1 Dec", reports: 7, revenue: null }]} />],
 ])("shows the %s without prices", (_name, shown, card) => {
   const { container } = render(card);
   expect(screen.getByText(shown)).toBeInTheDocument();
   expect(container.textContent).not.toMatch(/\$|NaN|null/);
+});
+
+it("adds clients' revenue up to the cent, credits included", () => {
+  render(<TopClientsTable data={[
+    { name: "First", reports: 2, revenue: 1000.45 }, { name: "Second", reports: 1, revenue: -200.2 },
+  ]} />);
+  expect(screen.getByText("$800.25")).toBeInTheDocument();
+  expect(screen.getByText("$500.23")).toBeInTheDocument(); // First's average, a report
+  expect(screen.getAllByText("-$200.20")).toHaveLength(2);
+});
+
+it("shows no change as neither good nor bad", () => {
+  const same = { value: 1, formatted: "$1", change: "0%" };
+  render(<KPICards data={{ totalReports: same, totalRevenue: same, avgReportValue: same, avgCompletion: { ...same, value: "1" } }} />);
+  for (const change of screen.getAllByText("0%")) expect(change).toHaveClass("text-muted-foreground");
 });
 
 it("says there isn't enough history instead of forecasting a stable $0", () => {

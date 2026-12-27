@@ -180,6 +180,16 @@ export async function replaceCompletedIdempotentResponse({
   return updated.count === 1;
 }
 
+/**
+ * Marks an answer that a retry with the same key must make again: one that
+ * depends on what the caller may see now, or a file, which the store would
+ * keep as text.
+ */
+export function notStored(response: NextResponse): NextResponse {
+  response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  return response;
+}
+
 function responseFromCache(cached: CachedResponse): NextResponse {
   return new NextResponse(cached.body, {
     status: cached.status,

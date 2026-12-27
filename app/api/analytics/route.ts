@@ -8,6 +8,8 @@ import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
 import {
   calendarDay,
   dayKey,
+  daysInPeriod,
+  hazardName,
   reportPeriod,
   reportRevenue,
   reportState,
@@ -139,17 +141,19 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    if (!period) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "Choose a listed date range, or a start date on or before the end date",
-        status: 400,
-      });
-    }
     const filters = reportFilters({
       hazardType: searchParams.get("hazardType"),
       status: searchParams.get("status"),
     });
+    if (!period || !filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: filters
+          ? "Choose a listed date range, or a start date on or before the end date"
+          : "Choose a listed status",
+        status: 400,
+      });
+    }
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const own = await ownRecords(targetUserId);
     const where = {
@@ -260,19 +264,15 @@ export async function GET(request: NextRequest) {
       const day = dayKey(dayOf(report.createdAt));
       revenueByDay.set(day, (revenueByDay.get(day) ?? 0) + report.cost);
     });
-    const daysInPeriod = Math.max(
-      1,
-      Math.round((period.end.getTime() - period.start.getTime()) / (24 * 60 * 60 * 1000)),
-    );
     const daily = {
-      average: { revenue: Math.round(totalRevenue / daysInPeriod) },
+      average: { revenue: Math.round(totalRevenue / daysInPeriod(dateRange, period, dayOf)) },
       highest: { revenue: cents(Math.max(0, ...revenueByDay.values())) },
     };
 
     // Hazard distribution
     const hazardCounts = new Map<string, number>();
     reportsWithCost.forEach((report) => {
-      const hazard = report.hazardType || "Other";
+      const hazard = hazardName(report.hazardType);
       hazardCounts.set(hazard, (hazardCounts.get(hazard) || 0) + 1);
     });
 
@@ -307,27 +307,25 @@ export async function GET(request: NextRequest) {
       .sort((a, b) => b.count - a.count);
 
     // State performance
-    const stateRevenue = new Map<string, number>();
+    const byState = new Map<string, { reports: number; revenue: number }>();
     reportsWithCost.forEach((report) => {
       if (report.state) {
-        stateRevenue.set(
-          report.state,
-          (stateRevenue.get(report.state) || 0) + (report.cost || 0),
-        );
+        const existing = byState.get(report.state) ?? { reports: 0, revenue: 0 };
+        byState.set(report.state, {
+          reports: existing.reports + 1,
+          revenue: existing.revenue + report.cost,
+        });
       }
     });
 
-    const statePerformance = Array.from(stateRevenue.entries())
-      .map(([state, value]) => ({
-        state,
-        value: cents(value),
-      }))
+    const statePerformance = Array.from(byState.entries())
+      .map(([state, { reports, revenue }]) => ({ state, reports, value: cents(revenue) }))
       .sort((a, b) => b.value - a.value);
 
     // Turnaround time by hazard type
     const hazardTurnaround = new Map<string, number[]>();
     reportsWithCost.forEach((report) => {
-      const hazard = report.hazardType || "Other";
+      const hazard = hazardName(report.hazardType);
       const hours = turnaroundHours(report);
       if (hours !== null) {
         const existing = hazardTurnaround.get(hazard) || [];
@@ -368,7 +366,7 @@ export async function GET(request: NextRequest) {
       .map((client) => ({
         name: client.name,
         reports: client.reports,
-        revenue: `$${Math.round(client.revenue).toLocaleString()}`,
+        revenue: cents(client.revenue),
       }));
 
     // Status distribution (report pipeline)
@@ -466,7 +464,8 @@ export async function GET(request: NextRequest) {
     const calculateChange = (current: number, previous: number) => {
       if (previous === 0) return current > 0 ? "+100%" : "0%";
       const change = ((current - previous) / previous) * 100;
-      return `${change >= 0 ? "+" : ""}${change.toFixed(0)}%`;
+      const rounded = Math.round(change);
+      return `${rounded > 0 ? "+" : ""}${rounded || 0}%`;
     };
 
     const periodComparison = {
@@ -509,10 +508,12 @@ export async function GET(request: NextRequest) {
       reportTrendData,
       hazardDistribution,
       insuranceTypeData,
-      // RA-8494: each state's figure is revenue; a technician gets the states only.
+      // RA-8494: each state's value is revenue; a technician gets the counts, most first.
       statePerformance: (await canSeeMoney(session))
         ? statePerformance
-        : statePerformance.map(({ state }) => ({ state })),
+        : statePerformance
+            .map(({ state, reports }) => ({ state, reports }))
+            .sort((a, b) => b.reports - a.reports),
       turnaroundTime,
       topClients,
       statusDistribution,

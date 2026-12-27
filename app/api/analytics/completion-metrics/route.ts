@@ -4,7 +4,14 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
-import { calendarDay, dayKey, reportCompletedAt, reportPeriod } from "@/lib/analytics/report-period";
+import {
+  calendarDay,
+  dayKey,
+  hazardName,
+  reportCompletedAt,
+  reportPeriod,
+  turnaroundHours,
+} from "@/lib/analytics/report-period";
 import { everyRow, reportFilters } from "@/lib/analytics/report-query";
 import { average, median, calculatePercentiles } from "@/lib/analytics-utils";
 
@@ -109,17 +116,19 @@ export async function GET(request: NextRequest) {
       from: searchParams.get("from"),
       to: searchParams.get("to"),
     });
-    if (!period) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "Choose a listed date range, or a start date on or before the end date",
-        status: 400,
-      });
-    }
     const filters = reportFilters({
       hazardType: searchParams.get("hazardType"),
       status: searchParams.get("status"),
     });
+    if (!period || !filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: filters
+          ? "Choose a listed date range, or a start date on or before the end date"
+          : "Choose a listed status",
+        status: 400,
+      });
+    }
 
     const dayOf = calendarDay(searchParams.get("timeZone"));
 
@@ -143,9 +152,9 @@ export async function GET(request: NextRequest) {
     }));
 
     // Filter completed reports for time calculations
-    const reports = allReports.flatMap((r) => {
-      const completedAt = reportCompletedAt(r);
-      return completedAt ? [{ ...r, completedAt }] : [];
+    const reports = allReports.filter(reportCompletedAt).map((r) => {
+      const hours = turnaroundHours(r);
+      return { ...r, days: hours === null ? null : hours / 24 };
     });
 
     // Calculate completion rate
@@ -178,12 +187,8 @@ export async function GET(request: NextRequest) {
     const timeSeriesData = new Map<string, number[]>();
 
     reports.forEach((report) => {
-      const days =
-        (report.completedAt.getTime() - report.createdAt.getTime()) /
-        (1000 * 60 * 60 * 24);
-
-      if (days > 0 && days < 365) {
-        // Reasonable completion time
+      const { days } = report;
+      if (days !== null) {
         completionTimes.push(days);
 
         // Group by week
@@ -214,12 +219,9 @@ export async function GET(request: NextRequest) {
     >();
 
     reports.forEach((report) => {
-      const days =
-        (report.completedAt.getTime() - report.createdAt.getTime()) /
-        (1000 * 60 * 60 * 24);
-
-      if (days > 0 && days < 365) {
-        const hazard = report.hazardType || "Other";
+      const { days } = report;
+      if (days !== null) {
+        const hazard = hazardName(report.hazardType);
         const existing = hazardMetrics.get(hazard) || {
           hazardType: hazard,
           avgDays: 0,

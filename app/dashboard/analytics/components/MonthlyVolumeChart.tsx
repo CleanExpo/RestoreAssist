@@ -16,6 +16,7 @@ import {
   Loader2,
   TrendingUp,
   TrendingDown,
+  Minus,
   Calendar,
   Target,
   Award,
@@ -75,6 +76,8 @@ export default function MonthlyVolumeChart({
   const [viewMode, setViewMode] = useState<"reports" | "revenue">("reports");
 
   useEffect(() => {
+    // A slower answer to an earlier choice must not replace this one's.
+    let current = true;
     const fetchData = async () => {
       try {
         setLoading(true);
@@ -93,17 +96,22 @@ export default function MonthlyVolumeChart({
         if (!res.ok) throw new Error("Failed to fetch monthly data");
 
         const json = await res.json();
+        if (!current) return;
         setData(json.monthlyData || []);
         setSummary(json.summary || null);
       } catch (err) {
+        if (!current) return;
         console.error("Error fetching monthly volume:", err);
         setError(err instanceof Error ? err.message : "Failed to load data");
       } finally {
-        setLoading(false);
+        if (current) setLoading(false);
       }
     };
 
     fetchData();
+    return () => {
+      current = false;
+    };
   }, [filters, months]);
 
   if (loading) {
@@ -148,7 +156,10 @@ export default function MonthlyVolumeChart({
     );
   }
 
-  const isGrowing = (summary?.growthRate || 0) > 0;
+  const growth = summary?.growthRate ?? 0;
+  const GrowthIcon = growth > 0 ? TrendingUp : growth < 0 ? TrendingDown : Minus;
+  const growthColour =
+    growth > 0 ? "text-success" : growth < 0 ? "text-destructive" : "text-muted-foreground";
   const currentMonth = data[data.length - 1];
   const previousMonth = data[data.length - 2];
 
@@ -253,13 +264,15 @@ export default function MonthlyVolumeChart({
                 <p
                   className={cn(
                     "text-xs mt-1",
-                    currentMonth?.reports >= previousMonth.reports
+                    currentMonth.reports > previousMonth.reports
                       ? "text-success"
-                      : "text-destructive",
+                      : currentMonth.reports < previousMonth.reports
+                        ? "text-destructive"
+                        : "text-muted-foreground",
                   )}
                 >
-                  {currentMonth?.reports >= previousMonth.reports ? "+" : ""}
-                  {currentMonth?.reports - previousMonth.reports} vs last month
+                  {currentMonth.reports > previousMonth.reports ? "+" : ""}
+                  {currentMonth.reports - previousMonth.reports} vs last month
                 </p>
               )}
             </div>
@@ -303,17 +316,15 @@ export default function MonthlyVolumeChart({
             <div
               className={cn(
                 "p-4 rounded-lg border",
-                isGrowing
+                growth > 0
                   ? "bg-success/10 border-success/30"
-                  : "bg-destructive/10 border-destructive/30",
+                  : growth < 0
+                    ? "bg-destructive/10 border-destructive/30"
+                    : "border-neutral-200 dark:border-slate-700/60",
               )}
             >
               <div className="flex items-center gap-2 mb-2">
-                {isGrowing ? (
-                  <TrendingUp className="w-4 h-4 text-success" />
-                ) : (
-                  <TrendingDown className="w-4 h-4 text-destructive" />
-                )}
+                <GrowthIcon className={cn("w-4 h-4", growthColour)} />
                 <p
                   className={cn(
                     "text-xs",
@@ -326,10 +337,10 @@ export default function MonthlyVolumeChart({
               <p
                 className={cn(
                   "text-2xl font-bold",
-                  isGrowing ? "text-success" : "text-destructive",
+                  growthColour,
                 )}
               >
-                {isGrowing ? "+" : ""}
+                {growth > 0 ? "+" : ""}
                 {summary.growthRate}%
               </p>
               <p

@@ -43,6 +43,8 @@ const CONTENT_WIDTH = PAGE_W - MARGIN * 2;
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 interface DisputePackData {
+  /** False for a reader who may not see prices: the pack leaves them out. */
+  prices: boolean;
   gstTreatment: GstTreatment;
   inspection: {
     id: string;
@@ -588,6 +590,7 @@ export async function generateDisputePack(
   inspectionId: string,
   userId: string,
   prisma: PrismaClient,
+  { prices }: { prices: boolean },
 ): Promise<Uint8Array> {
   // ── Fetch all data in a single query with select ─────────────────────────
   const inspection = await prisma.inspection.findUnique({
@@ -693,6 +696,7 @@ export async function generateDisputePack(
   }
 
   const data: DisputePackData = {
+    prices,
     gstTreatment: getGstTreatment(
       inspection.user?.organization?.country === "NZ" ? "NZ" : "AU",
     ),
@@ -928,7 +932,7 @@ function drawExecutiveSummary(w: PDFWriter, data: DisputePackData): void {
   }
 
   // Cost summary
-  if (data.costEstimates.length > 0) {
+  if (data.prices && data.costEstimates.length > 0) {
     const totalValue = data.costEstimates.reduce((s, c) => s + c.total, 0);
     const gst = totalValue * data.gstTreatment.rate;
     w.subHeading("Estimated Value");
@@ -1081,6 +1085,9 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
   if (data.costEstimates.length === 0 && data.scopeItems.length === 0) return;
 
   w.heading("Scope of Works");
+  if (!data.prices) {
+    w.drawText("Prices are left out of this copy.", { size: 8, color: SECONDARY });
+  }
   w.drawText(
     "All selected scope items with quantities, rates, and IICRC S500:2021 references. Rates sourced from cost library or manual entry.",
     { size: 8, color: SECONDARY },
@@ -1116,8 +1123,8 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
         { text: item.description, x: cols[0].x, width: cols[0].width },
         { text: item.quantity.toString(), x: cols[1].x, width: cols[1].width },
         { text: item.unit, x: cols[2].x, width: cols[2].width },
-        { text: fmtCurrency(item.rate), x: cols[3].x, width: cols[3].width },
-        { text: fmtCurrency(item.total), x: cols[4].x, width: cols[4].width },
+        { text: data.prices ? fmtCurrency(item.rate) : "-", x: cols[3].x, width: cols[3].width },
+        { text: data.prices ? fmtCurrency(item.total) : "-", x: cols[4].x, width: cols[4].width },
         {
           text: scopeMatch?.justification ?? "IICRC S500:2021",
           x: cols[5].x,
@@ -1127,6 +1134,7 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
     }
 
     // Totals
+    if (!data.prices) return;
     w.skip(4);
     w.hr();
     const total = data.costEstimates.reduce((s, c) => s + c.total, 0);

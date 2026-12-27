@@ -19,6 +19,7 @@ vi.mock("@/lib/rate-limiter", () => ({
   applyRateLimit: vi.fn(async () => null),
 }));
 vi.mock("@/lib/idempotency", () => ({
+  notStored: vi.fn((response: Response) => response),
   withIdempotency: vi.fn(
     async (_req: unknown, _userId: string, handler: (b: string) => unknown) =>
       handler(JSON.stringify({ format: "csv", dateRange: { from: "2026-01-01", to: "2026-01-02" } })),
@@ -30,6 +31,7 @@ vi.mock("@/lib/prisma", () => ({
 
 import { POST } from "../route";
 import { getServerSession } from "next-auth";
+import { notStored } from "@/lib/idempotency";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { prisma } from "@/lib/prisma";
 
@@ -46,6 +48,12 @@ describe("POST /api/analytics/export rate-limit key", () => {
       user: { id: "u1", email: "owner@example.com" },
     } as never);
     vi.mocked(prisma.report.findMany).mockResolvedValue([] as never);
+  });
+
+  it("makes the file again on a retry, never replaying a stored one", async () => {
+    vi.mocked(notStored).mockClear();
+    const response = await POST(makeRequest());
+    expect(notStored).toHaveBeenCalledWith(response);
   });
 
   it("keys the rate limit on the authenticated userId", async () => {

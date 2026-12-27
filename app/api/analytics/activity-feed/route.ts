@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -24,7 +25,14 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get("limit") || "50");
+    const limit = Number(searchParams.get("limit") || "50");
+    if (!Number.isInteger(limit) || limit < 1) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "limit must be a whole number above 0",
+        status: 400,
+      });
+    }
     const userIdParam = searchParams.get("userId");
 
     // Get user's organization
@@ -96,7 +104,7 @@ export async function GET(request: NextRequest) {
     }
 
     // Build where clause
-    const where: any = {};
+    const where: Prisma.ReportWhereInput = {};
     if (targetUserId) {
       Object.assign(where, await ownRecords(targetUserId));
     } else {
@@ -115,53 +123,67 @@ export async function GET(request: NextRequest) {
       ];
     }
 
-    // The same period and filters as the figures beside it. An update belongs to
-    // the day it was made, not to the day the report began.
+    // The same period and filters as the figures beside it.
     const period = reportPeriod({
       dateRange: searchParams.get("dateRange") || "30days",
       from: searchParams.get("from"),
       to: searchParams.get("to"),
     });
-    if (!period) {
+    const filters = reportFilters({
+      hazardType: searchParams.get("hazardType"),
+      status: searchParams.get("status"),
+    });
+    if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "Choose a listed date range, or a start date on or before the end date",
+        message: filters
+          ? "Choose a listed date range, or a start date on or before the end date"
+          : "Choose a listed status",
         status: 400,
       });
     }
-    where.updatedAt = { gte: period.start, lte: period.end };
-    Object.assign(
-      where,
-      reportFilters({
-        hazardType: searchParams.get("hazardType"),
-        status: searchParams.get("status"),
-      }),
-    );
+    // Each report shows one event, on the day it happened: its completion, or
+    // else its last change. The newest are chosen by that day, whichever it is.
+    const during = { gte: period.start, lte: period.end };
+    const completed = { status: "COMPLETED" as const, completionDate: { not: null } };
+    const shown = (event: Prisma.ReportWhereInput) => ({ AND: [where, filters, event] });
 
     // Fetch recent reports with user info
-    const reports = await prisma.report.findMany({
-      where,
-      select: {
-        id: true,
-        title: true,
-        clientName: true,
-        status: true,
-        createdAt: true,
-        updatedAt: true,
-        completionDate: true,
-        userId: true,
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            role: true,
-          },
+    const select = {
+      id: true,
+      title: true,
+      clientName: true,
+      status: true,
+      createdAt: true,
+      updatedAt: true,
+      completionDate: true,
+      userId: true,
+      user: {
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
         },
       },
-      orderBy: { updatedAt: "desc" },
-      take: limit,
-    });
+    };
+    const take = Math.min(limit, 100);
+    const reports = (
+      await Promise.all([
+        prisma.report.findMany({
+          where: shown({ AND: [completed, { completionDate: during }] }),
+          select,
+          orderBy: { completionDate: "desc" },
+          take,
+        }),
+        prisma.report.findMany({
+          where: shown({ NOT: completed, updatedAt: during }),
+          select,
+          orderBy: { updatedAt: "desc" },
+          take,
+        }),
+      ])
+    ).flat();
 
     // Format activity feed items
     const activities = reports.map((report) => {
@@ -213,6 +235,7 @@ export async function GET(request: NextRequest) {
       (a, b) =>
         new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
     );
+    activities.splice(take);
 
     return NextResponse.json({
       activities,

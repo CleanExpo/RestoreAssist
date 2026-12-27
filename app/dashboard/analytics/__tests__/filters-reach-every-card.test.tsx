@@ -34,7 +34,9 @@ const ANALYTICS = {
   reportTrendData: [{ date: "1 Dec", reports: 1, revenue: 1 }],
   hazardDistribution: [], insuranceTypeData: [], statePerformance: [], turnaroundTime: [], topClients: [],
 };
-const CARDS = ["", "/completion-metrics", "/insights", "/revenue-projections", "/monthly-volume", "/narrative"];
+const CARDS = [
+  "", "/completion-metrics", "/insights", "/revenue-projections", "/monthly-volume", "/narrative", "/activity-feed",
+];
 
 let asked: URL[] = [];
 let exported: Record<string, unknown> | null = null;
@@ -84,6 +86,13 @@ it("sends the same filters to every card and the export", async () => {
     }
   });
 
+  // One period, to the millisecond: no card works out its own "now".
+  const { from, to } = Object.fromEntries(last("") ?? []);
+  expect(new Date(to).getTime() - new Date(from).getTime()).toBe(14 * 24 * 60 * 60 * 1000);
+  for (const card of CARDS) {
+    expect(Object.fromEntries(last(card) ?? []), `card ${card || "main"}`).toMatchObject({ from, to });
+  }
+
   fireEvent.click(screen.getByRole("button", { name: /export/i }));
   fireEvent.click(screen.getByRole("button", { name: "Export as CSV" }));
   await waitFor(() => expect(exported).not.toBeNull());
@@ -99,7 +108,6 @@ it("asks for a custom range only once it has two dates in order", async () => {
   fireEvent.change(field("Date range"), { target: { value: "custom" } });
   const dates = container.querySelectorAll<HTMLInputElement>('input[type="date"]');
   fireEvent.change(dates[0], { target: { value: "2026-12-01" } });
-  fireEvent.blur(dates[0]);
   expect(asked).toHaveLength(before);
   expect(screen.getByRole("status")).toHaveTextContent("Choose both dates to change the period");
 
@@ -109,11 +117,61 @@ it("asks for a custom range only once it has two dates in order", async () => {
   expect(last("")?.get("dateRange")).toBe("30days");
   await ready();
 
+  // A year half typed is not a range yet; the whole date is, without leaving the box.
+  const waiting = asked.length;
+  fireEvent.change(dates[0], { target: { value: "0202-12-01" } });
+  fireEvent.change(dates[1], { target: { value: "0202-12-05" } });
+  expect(asked).toHaveLength(waiting);
+  fireEvent.change(dates[0], { target: { value: "2026-12-01" } });
   fireEvent.change(dates[1], { target: { value: "2026-12-05" } });
-  fireEvent.blur(dates[1]);
   await waitFor(() => expect(last("")?.get("dateRange")).toBe("custom"));
   expect(last("")?.get("from")).toBe(new Date(2026, 11, 1).toISOString());
   expect(last("")?.get("to")).toBe(new Date(2026, 11, 5, 23, 59, 59, 999).toISOString());
+});
+
+it("offers no export while the figures are changing", async () => {
+  render(<AnalyticsPage />);
+  await ready();
+  fireEvent.click(screen.getByRole("button", { name: /export/i }));
+  fireEvent.change(field("Status"), { target: { value: "APPROVED" } });
+  expect(screen.getByRole("button", { name: "Export as CSV" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Export as CSV" }));
+  expect(exported).toBeNull();
+  await ready();
+  expect(screen.getByRole("button", { name: "Export as CSV" })).toBeEnabled();
+});
+
+it("names a person only while the page shows their reports", async () => {
+  const others = globalThis.fetch;
+  let refuse = false;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).includes("/api/team/members")
+      ? refuse
+        ? new Response("{}", { status: 500 })
+        : new Response(JSON.stringify({ members: ["Tess", "Uma"].map((name) => ({
+            id: name, name, email: `${name}@example.com`, role: "USER",
+          })) }))
+      : others(input, init)));
+  render(<AnalyticsPage />);
+  await ready();
+  await screen.findByText(/Uma/);
+  fireEvent.change(field("Team member"), { target: { value: "Tess" } });
+  await screen.findByText(/Viewing analytics for/);
+  await ready();
+  refuse = true;
+  fireEvent.change(field("Team member"), { target: { value: "Uma" } });
+  await ready();
+  expect(screen.queryByText(/Viewing analytics for/)).not.toBeInTheDocument();
+});
+
+it("says when the summary couldn't be loaded, and tries again", async () => {
+  render(<AnalyticsPage />);
+  await ready();
+  const before = asked.filter((u) => u.pathname === "/api/analytics/insights").length;
+  expect(screen.getByText(/top movers and turnaround couldn't be loaded/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(asked.filter((u) => u.pathname === "/api/analytics/insights")).toHaveLength(before + 1));
 });
 
 it("keeps the newer figures when an older request answers late", async () => {

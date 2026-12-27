@@ -2,16 +2,15 @@
  * Claims index — RA-1704.
  *
  * Lists ClaimProgress rows the current user has access to. Server-rendered.
- * Tenancy (RA-8043): an admin sees their workspace's reports through
- * resolveReportReach (platform-wide only for the platform allowlist); anyone
- * else sees their own.
+ * Tenancy (RA-8043): an admin sees their business's reports through
+ * resolveTotalsReach, which never spans businesses; anyone else sees their own.
  */
 
-import { ownRecords } from "@/lib/auth/own-records";
+import { madeElsewhere, ownRecords } from "@/lib/auth/own-records";
 import { redirect } from "next/navigation";
-import { getServerSession } from "next-auth";
+import { getServerSession, type Session } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { resolveReportReach } from "@/lib/auth/assert-tenancy";
+import { resolveTotalsReach } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
 import { ClaimState, type Prisma } from "@prisma/client";
 import Link from "next/link";
@@ -137,6 +136,26 @@ async function readClaims(
   return { total, openCount, reviewCount, pageCount, page, claims, board };
 }
 
+/**
+ * An admin's whole business: its people's reports, less what they made for
+ * another business before joining. Null when they are in no business.
+ */
+async function businessReports(
+  session: Session,
+): Promise<Prisma.ReportWhereInput | null> {
+  const admin = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { organizationId: true, role: true },
+  });
+  if (admin?.role !== "ADMIN" || !admin.organizationId) return null;
+  const [reach, elsewhere] = await Promise.all([
+    resolveTotalsReach<Prisma.ReportWhereInput>(session, "read"),
+    madeElsewhere(admin.organizationId),
+  ]);
+  if (!reach.ok) throw new Error(reach.reason);
+  return { AND: [reach.data, { NOT: elsewhere }] };
+}
+
 export default async function ClaimsIndexPage({
   searchParams,
 }: {
@@ -145,16 +164,18 @@ export default async function ClaimsIndexPage({
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) redirect("/login");
 
-  const role = (session.user as { role?: string }).role ?? "USER";
-  const isAdmin = role === "ADMIN";
-
-  // RA-8043: an admin gets the tenancy helper's report reach (their workspace;
-  // platform-wide only for the platform allowlist); anyone else gets their own
-  // reports. If the reach cannot be resolved, an admin falls back to their own
-  // reports, never to every tenant.
-  const ownOnly = await ownRecords(session.user.id);
-  const reach = isAdmin ? await resolveReportReach(session).catch(() => null) : null;
-  const reportScope = reach?.ok ? reach.data : ownOnly;
+  // RA-8043: an admin gets their business's reports; anyone else gets their
+  // own. If the business's cannot be worked out, an admin falls back to their
+  // own reports, never to every tenant.
+  let business: Prisma.ReportWhereInput | null = null;
+  let businessFailed = false;
+  try {
+    business = await businessReports(session);
+  } catch (error) {
+    console.error("[claims] business reports", error);
+    businessFailed = true;
+  }
+  const reportScope = business ?? (await ownRecords(session.user.id));
 
   // Joined to ClaimProgress so the index shows only rows that have a progress
   // record (the rest are read-only reports that haven't entered the lifecycle).
@@ -174,11 +195,11 @@ export default async function ClaimsIndexPage({
         eyebrow={ADVANCED_WORKSPACE_EYEBROW}
         title="Claims"
         description={
-          isAdmin && !reach?.ok
+          businessFailed
             ? "Only your own claims. The rest of the workspace couldn't be loaded; refresh to try again."
-            : isAdmin
+            : business
               ? "All claims across the workspace — intake through closeout."
-              : "Claims you have progress access to."
+              : "Claims from your own reports."
         }
         icon={<FolderKanban className="h-7 w-7 text-brand-harbour-700 dark:text-brand-harbour-400" aria-hidden />}
         secondaryLinks={workspaceHubLinks({ omitHref: "/dashboard/claims" })}

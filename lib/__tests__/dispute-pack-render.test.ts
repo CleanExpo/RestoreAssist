@@ -98,8 +98,8 @@ function extractDrawnText(bytes: Uint8Array): string[] {
   return out;
 }
 
-async function drawnTextFor(inspection: unknown): Promise<string[]> {
-  const bytes = await generateDisputePack("i1", "u1", fakePrisma(inspection));
+async function drawnTextFor(inspection: unknown, prices = true): Promise<string[]> {
+  const bytes = await generateDisputePack("i1", "u1", fakePrisma(inspection), { prices });
   return extractDrawnText(bytes);
 }
 
@@ -159,6 +159,29 @@ describe("dispute pack rendering — server receipt time (MUST-FIX A)", () => {
     // Short custody hash (first 8 of the sha256) and the GPS fix.
     expect(joined).toContain("aaaaaaaa");
     expect(joined).toContain("-33.8688");
+  });
+});
+
+describe("dispute pack rendering: prices", () => {
+  const priced = {
+    ...inspectionFixture(),
+    costEstimates: [{
+      category: "Labour", description: "Extract water", quantity: 3, unit: "hr",
+      rate: 111, subtotal: 333, total: 333,
+    }],
+  };
+
+  it("prints them for a reader who may see them", async () => {
+    const joined = (await drawnTextFor(priced)).join(" ");
+    expect(joined).toContain("$111.00");
+    expect(joined).toContain("Total (inc GST)");
+  });
+
+  it("leaves every one out for a reader who may not, and says so", async () => {
+    const joined = (await drawnTextFor(priced, false)).join(" ");
+    expect(joined).toContain("Extract water");
+    expect(joined).toContain("Prices are left out of this copy.");
+    expect(joined).not.toMatch(/\$|111|333|Total \(inc GST\)|Estimated Value/);
   });
 });
 

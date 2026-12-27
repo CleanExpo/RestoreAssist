@@ -56,6 +56,8 @@ describe("reportPeriod", () => {
     { dateRange: "custom", from: "2026-12-01" },
     { dateRange: "custom", from: "2026-12-05", to: "2026-12-01" },
     { dateRange: "custom", from: "soon", to: "later" },
+    { dateRange: "custom", from: "2026-02-01", to: "2026-02-30" },
+    { dateRange: "custom", from: "2026-02-30T00:00:00.000Z", to: "2026-03-05T00:00:00.000Z" },
     { dateRange: "fortnight" },
     { dateRange: "constructor" },
   ])("refuses %o instead of quietly using another range", (filters) => {
@@ -69,8 +71,12 @@ describe("reportPeriod", () => {
     );
     expect(sent).not.toHaveProperty("status");
     expect(sent).not.toHaveProperty("userId");
-    expect(analyticsQuery({ dateRange: "14days" })).not.toHaveProperty("from");
-    expect(analyticsQuery({ dateRange: "ytd" })).not.toHaveProperty("to");
+  });
+
+  it.each(["14days", "ytd"])("sends one pair of moments for %s, so every card answers for the same one", (dateRange) => {
+    const sent = analyticsQuery({ dateRange }, now) as { dateRange: string };
+    const later = new Date(now.getTime() + 60_000);
+    expect(reportPeriod(sent, later)).toEqual(reportPeriod({ dateRange }, now));
   });
 });
 
@@ -112,6 +118,14 @@ describe("reportState", () => {
     ["9 Unknown Road", null, "AU", null],
     ["4 Station Street, Mount Victoria 2786", null, "AU", "NSW"],
     ["4 Station Street, Victoria", null, "AU", "VIC"],
+    ["4 Station Street, Mt Victoria", "2786", "AU", "NSW"],
+    ["4 Station Street, Mount Victoria", null, "AU", "VIC"],
+    ["2 Kent Terrace, Mount Victoria 6011", "6011", "NZ", null],
+    // The address wins over a postcode left behind by an earlier address.
+    ["1 Collins Street, Melbourne, Victoria", "2000", "AU", "VIC"],
+    ["1 Collins Street, Melbourne, Victoria 3000", "2000", "AU", "VIC"],
+    ["1 Queen Street, Brisbane, Queensland", "2000", "AU", "QLD"],
+    ["1 Queen Street, Brisbane 4000", "2000", "AU", "QLD"],
     [null, null, "AU", null],
   ])("puts %s (%s, %s) in %s", (propertyAddress, propertyPostcode, country, state) => {
     expect(reportState({ propertyAddress, propertyPostcode, country })).toBe(state);

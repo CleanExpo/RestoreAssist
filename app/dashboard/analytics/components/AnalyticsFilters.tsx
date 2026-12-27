@@ -38,8 +38,11 @@ const statuses = [
   { value: "COMPLETED", label: "Completed" },
 ];
 
-/** Both dates are there, and in order. */
-const isRange = (from: string, to: string) => Boolean(from && to && from <= to);
+/**
+ * Both dates are there, and in order. A year still being typed reads as one
+ * long ago (0002, 0020, 0202), so it isn't a date yet.
+ */
+const isRange = (from: string, to: string) => from >= "2000" && to !== "" && from <= to;
 
 type TeamMember = {
   id: string;
@@ -141,8 +144,6 @@ export default function AnalyticsFilters({
     applyFilters({ dateRange: newRange });
   };
 
-  const handleCustomDateChange = () => applyFilters({});
-
   const handleFilterChange = (
     newHazard?: string,
     newStatus?: string,
@@ -210,8 +211,11 @@ export default function AnalyticsFilters({
               type="date"
               value={customFrom}
               max={customTo || undefined}
-              onChange={(e) => setCustomFrom(e.target.value)}
-              onBlur={handleCustomDateChange}
+              aria-label="From"
+              onChange={(e) => {
+                setCustomFrom(e.target.value);
+                applyFilters({ customFrom: e.target.value });
+              }}
               className={controlClass}
             />
             <span className="text-muted-foreground text-xs">to</span>
@@ -219,8 +223,11 @@ export default function AnalyticsFilters({
               type="date"
               value={customTo}
               min={customFrom || undefined}
-              onChange={(e) => setCustomTo(e.target.value)}
-              onBlur={handleCustomDateChange}
+              aria-label="To"
+              onChange={(e) => {
+                setCustomTo(e.target.value);
+                applyFilters({ customTo: e.target.value });
+              }}
               className={controlClass}
             />
             {!isRange(customFrom, customTo) && (
@@ -334,21 +341,24 @@ export default function AnalyticsFilters({
             <button
               type="button"
               onClick={() => handleExport("csv")}
-              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted"
+              disabled={exportLoading || isLoading}
+              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted disabled:opacity-50"
             >
               Export as CSV
             </button>
             <button
               type="button"
               onClick={() => handleExport("excel")}
-              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted"
+              disabled={exportLoading || isLoading}
+              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted disabled:opacity-50"
             >
               Export as Excel
             </button>
             <button
               type="button"
               onClick={() => handleExport("pdf")}
-              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted"
+              disabled={exportLoading || isLoading}
+              className="block w-full text-left px-4 py-2 text-sm text-foreground hover:bg-muted disabled:opacity-50"
             >
               Export as PDF
             </button>

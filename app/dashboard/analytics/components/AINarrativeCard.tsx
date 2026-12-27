@@ -8,7 +8,7 @@
  * and error (muted toast + retry) states per ticket spec. A business with no
  * AI key of its own gets a quiet note with a link instead (RA-8908).
  */
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Sparkles, RefreshCw, AlertCircle } from "lucide-react";
 import toast from "react-hot-toast";
 import Link from "next/link";
@@ -65,12 +65,18 @@ export default function AINarrativeCard({
   const [empty, setEmpty] = useState(false);
   const [needsKey, setNeedsKey] = useState(false);
 
-  const fetchNarrative = useCallback(async () => {
+  // A slower answer to an earlier choice must not replace this one's.
+  const latest = useRef(0);
+
+  const fetchNarrative = useCallback(async (refresh = false) => {
+    const mine = ++latest.current;
     setLoading(true);
     setError(null);
     setNeedsKey(false);
     try {
-      if (await hasNoAnthropicConnection()) {
+      const noConnection = await hasNoAnthropicConnection();
+      if (mine !== latest.current) return;
+      if (noConnection) {
         setNeedsKey(true);
         return;
       }
@@ -79,10 +85,12 @@ export default function AINarrativeCard({
         url.searchParams.set(name, value);
       }
       url.searchParams.set("compareTo", "previous");
+      if (refresh) url.searchParams.set("refresh", "1");
 
       const res = await fetch(url);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        if (mine !== latest.current) return;
         // Not a fault, and nobody clicked anything: no toast.
         if (body?.code === "AI_KEY_REQUIRED") {
           setNeedsKey(true);
@@ -91,6 +99,7 @@ export default function AINarrativeCard({
         throw new Error(apiErrorMessage(body) || `Request failed (${res.status})`);
       }
       const data: NarrativeResponse = await res.json();
+      if (mine !== latest.current) return;
       setNarrative(data.narrative);
       setGeneratedAt(data.generatedAt);
       setCacheHit(data.cacheHit);
@@ -98,12 +107,13 @@ export default function AINarrativeCard({
         data.narrative.toLowerCase().includes("no reports in the selected"),
       );
     } catch (err) {
+      if (mine !== latest.current) return;
       const message =
         err instanceof Error ? err.message : "Failed to load narrative";
       setError(message);
       toast.error(message, { id: "narrative-error" });
     } finally {
-      setLoading(false);
+      if (mine === latest.current) setLoading(false);
     }
   }, [filters]);
 
@@ -216,7 +226,7 @@ export default function AINarrativeCard({
             </div>
             <button
               type="button"
-              onClick={fetchNarrative}
+              onClick={() => fetchNarrative()}
               aria-label="Retry loading AI narrative"
               className={cn(
                 "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium",
@@ -264,7 +274,7 @@ export default function AINarrativeCard({
               </h3>
               <button
                 type="button"
-                onClick={fetchNarrative}
+                onClick={() => fetchNarrative(true)}
                 aria-label="Refresh AI narrative"
                 className={cn(
                   "p-1.5 rounded-md transition-colors",

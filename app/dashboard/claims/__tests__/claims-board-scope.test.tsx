@@ -7,7 +7,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const viewer = vi.hoisted(() => ({ role: "USER" }));
+const viewer = vi.hoisted(() => ({ role: "USER", organizationId: "org-1" as string | null }));
 const reportReach = vi.hoisted(() => vi.fn());
 const progressFindMany = vi.hoisted(() => vi.fn());
 const progressCount = vi.hoisted(() => vi.fn());
@@ -19,11 +19,13 @@ vi.mock("next-auth", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
-  resolveReportReach: (...a: unknown[]) => reportReach(...a),
+  resolveTotalsReach: (...a: unknown[]) => reportReach(...a),
 }));
-vi.mock("@/lib/auth/own-records", () =>
-  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
-);
+const madeElsewhere = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/auth/own-records", () => ({
+  ownRecords: async (userId: string) => ({ userId }),
+  madeElsewhere,
+}));
 const transaction = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/prisma", () => {
   const prisma = {
@@ -31,6 +33,7 @@ vi.mock("@/lib/prisma", () => {
       transaction(options);
       return run(prisma);
     },
+    user: { findUnique: async () => viewer },
     claimProgress: {
       findMany: (...a: unknown[]) => progressFindMany(...a),
       count: (...a: unknown[]) => progressCount(...a),
@@ -45,6 +48,7 @@ import ClaimsIndexPage from "../page";
 
 // The workspace reach the tenancy helper gives an admin of org-1.
 const ORG_REACH = { AND: [{ OR: [{ userId: "u1" }, { user: { organizationId: "org-1" } }] }] };
+const ORG_SCOPE = { AND: [ORG_REACH, { NOT: [] }] };
 
 // Active claims in two workspaces: org-1 (the viewer u1 and member u2) and org-9.
 const rows = [
@@ -61,9 +65,8 @@ const fakeDb = async (args: unknown) => {
       ? true
       : report.userId !== undefined
         ? r.userId === report.userId
-        : JSON.stringify(report) === JSON.stringify(ORG_REACH)
-          ? r.userId === "u1" || r.org === "org-1"
-          : JSON.stringify(report) === "{}",
+        : JSON.stringify(report) === JSON.stringify(ORG_SCOPE) &&
+          (r.userId === "u1" || r.org === "org-1"),
   );
   return visible.map((r) => ({
     id: r.id,
@@ -87,6 +90,8 @@ async function boardAs(role: string) {
 
 beforeEach(() => {
   viewer.role = "USER";
+  viewer.organizationId = "org-1";
+  madeElsewhere.mockReset().mockResolvedValue([]);
   reportReach.mockReset().mockResolvedValue({ ok: true, data: ORG_REACH });
   progressFindMany.mockReset().mockImplementation(fakeDb);
   progressCount.mockReset().mockImplementation(async (args: unknown) => (await fakeDb(args)).length);
@@ -98,16 +103,23 @@ beforeEach(() => {
 describe("claims board scope (RA-8043)", () => {
   it("scopes a firm admin to their own workspace's claims, never another firm's [r8-c55]", async () => {
     const html = await boardAs("ADMIN");
-    expect(whereSent()).toEqual({ report: ORG_REACH });
+    expect(whereSent()).toEqual({ report: ORG_SCOPE });
     expect(html).toContain("2 Alpha Member St");
     expect(html).not.toContain("9 Bravo Firm St");
   });
 
-  it("gives platform-wide reach only when the tenancy helper grants it [r8-c55]", async () => {
-    reportReach.mockResolvedValue({ ok: true, data: {} });
+  it("asks for a reach that stays in one business, even for platform support [r8-c55]", async () => {
+    // resolveTotalsReach is that reach (lib/auth/__tests__/totals-reach.test.ts).
+    await boardAs("ADMIN");
+    expect(reportReach).toHaveBeenCalledWith(expect.anything(), "read");
+  });
+
+  it("shows an admin in no business their own claims, and calls them that", async () => {
+    viewer.organizationId = null;
     const html = await boardAs("ADMIN");
-    expect(whereSent()).toEqual({ report: {} });
-    expect(html).toContain("9 Bravo Firm St");
+    expect(whereSent()).toEqual({ report: { userId: "u1" } });
+    expect(html).toContain("Claims from your own reports.");
+    expect(html).not.toContain("workspace —");
   });
 
   it("scopes a non-admin to their own claims [r8-c55]", async () => {
@@ -145,6 +157,32 @@ describe("claims board figures", () => {
     expect(counts.reduce((sum, [, n]) => sum + Number(n), 0)).toBe(Object.values(ClaimState).length);
     expect(html).toContain("On hold, disputed or withdrawn");
     expect(transaction).toHaveBeenLastCalledWith(expect.objectContaining({ isolationLevel: "RepeatableRead" }));
+  });
+
+  it.each(Object.values(ClaimState))("shows a claim in %s as a card in the column that counts it", async (state) => {
+    progressGroupBy.mockResolvedValue([{ currentState: state, _count: { _all: 1 } }]);
+    progressCount.mockResolvedValue(1);
+    progressFindMany.mockImplementation(async ({ where }: { where: { currentState?: { in: string[] } } }) =>
+      !where.currentState || where.currentState.in.includes(state)
+        ? [{
+            id: "cp", reportId: "rep", currentState: state, version: 1, closedAt: null, managerReviewRequired: false,
+            createdAt: new Date(), updatedAt: new Date(),
+            report: { id: "rep", propertyAddress: "The one claim", hazardType: "Water", title: null },
+          }]
+        : [],
+    );
+    const html = (await boardAs("USER")).replaceAll("<!-- -->", "");
+    const columns = html.slice(0, html.indexOf("<table")).split("min-h-[8rem]").slice(1);
+    const holding = columns.filter((column) => column.includes("The one claim"));
+    expect(holding).toHaveLength(1);
+    expect(holding[0]).toMatch(/text-\[10px\] text-muted-foreground">1</);
+    const name =
+      state === "INTAKE" ? "Intake"
+      : /^STABILISATION/.test(state) ? "Stabilisation"
+      : /^(DRYING|SCOPE|VARIATION)/.test(state) ? "Drying"
+      : /^(CLOSEOUT|INVOICE|CLOSED)/.test(state) ? "Closeout"
+      : "On hold, disputed or withdrawn";
+    expect(holding[0]).toContain(`>${name}</p>`);
   });
 
   it("says so when it could load only the admin's own claims", async () => {

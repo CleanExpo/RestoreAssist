@@ -1,6 +1,7 @@
 /** The database side of the analytics filters: whose reports, which, and all of them. */
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { NAMED_HAZARDS } from "@/lib/analytics/report-period";
 
 const PAGE = 1000;
 
@@ -43,30 +44,35 @@ export async function everyRow<T extends { id: string }>(
   );
 }
 
-const NAMED_HAZARDS = ["water", "fire", "mould", "storm"];
 const STATUSES = ["DRAFT", "PENDING", "APPROVED", "COMPLETED", "ARCHIVED"] as const;
 
 /**
  * The hazard and status filters as a condition. Hazards are stored in more than
  * one form ("Water", "WATER", "water damage"), so they match on how they start.
+ * Null for a status there isn't: leaving it out would answer for every report.
  */
 export function reportFilters(filters: {
   hazardType?: string | null;
   status?: string | null;
-}): Prisma.ReportWhereInput {
+}): Prisma.ReportWhereInput | null {
   const and: Prisma.ReportWhereInput[] = [];
   const startsWith = (hazard: string): Prisma.ReportWhereInput => ({
     hazardType: { startsWith: hazard, mode: "insensitive" },
   });
-  if (filters.hazardType) {
+  const hazard = filters.hazardType?.toLowerCase();
+  if (hazard) {
+    const named = Object.values(NAMED_HAZARDS);
     and.push(
-      filters.hazardType.toLowerCase() === "other"
-        ? { NOT: { OR: NAMED_HAZARDS.map(startsWith) } }
-        : startsWith(filters.hazardType),
+      hazard === "other"
+        ? { NOT: { OR: named.flat().map(startsWith) } }
+        : { OR: (named.find((starts) => starts.includes(hazard)) ?? [hazard]).map(startsWith) },
     );
   }
-  const status = STATUSES.find((s) => s === filters.status);
-  if (status) and.push({ status });
+  if (filters.status) {
+    const status = STATUSES.find((s) => s === filters.status);
+    if (!status) return null;
+    and.push({ status });
+  }
   return and.length > 0 ? { AND: and } : {};
 }
 

@@ -126,15 +126,23 @@ export async function GET(request: NextRequest) {
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const today = dayOf(new Date());
     const firstDay = dayKey(daysAfter(today, -89));
+    const filters = reportFilters({
+      hazardType: searchParams.get("hazardType"),
+      status: searchParams.get("status"),
+    });
+    if (!filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Choose a listed status",
+        status: 400,
+      });
+    }
     const own = await ownRecords(targetUserId);
     const read = await everyRow((page, db) => db.report.findMany({
       where: {
         ...own,
         createdAt: { gte: daysAfter(today, -91) },
-        ...reportFilters({
-          hazardType: searchParams.get("hazardType"),
-          status: searchParams.get("status"),
-        }),
+        ...filters,
       },
       ...page,
       select: {
@@ -157,14 +165,12 @@ export async function GET(request: NextRequest) {
       dailyRevenue.set(key, (dailyRevenue.get(key) || 0) + reportRevenue(report));
     });
 
-    // One point for every day from the first report to today. A day without a
-    // report earned nothing: leaving it out would forecast a report every day.
+    // One point for every one of the 90 days. A day without a report earned
+    // nothing: leaving it out would forecast a report every day.
     const historical: Array<{ date: string; revenue: number; isProjected: boolean }> = [];
     if (reports.length > 0) {
-      const first = [...dailyRevenue.keys()].sort()[0];
       for (let day = daysAfter(today, -89); day <= today; day = daysAfter(day, 1)) {
         const date = dayKey(day);
-        if (date < first) continue;
         historical.push({ date, revenue: dailyRevenue.get(date) || 0, isProjected: false });
       }
     }

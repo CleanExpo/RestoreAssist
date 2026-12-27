@@ -6,6 +6,7 @@ import {
   Loader2,
   TrendingUp,
   TrendingDown,
+  Minus,
   Clock,
   DollarSign,
   FileText,
@@ -93,10 +94,10 @@ interface AnalyticsData {
   reportTrendData: Array<{ date: string; reports: number; revenue: number }>;
   hazardDistribution: Array<{ name: string; value: number; color: string }>;
   insuranceTypeData: Array<{ type: string; count: number }>;
-  statePerformance: Array<{ state: string; value: number }>;
+  statePerformance: Array<{ state: string; reports: number; value?: number }>;
   turnaroundTime: Array<{ hazard: string; hours: number }>;
   // RA-8494: every revenue below is null for a user who may not see prices.
-  topClients: Array<{ name: string; reports: number; revenue: string | null }>;
+  topClients: Array<{ name: string; reports: number; revenue: number | null }>;
   statusDistribution?: Array<{
     status: string;
     count: number;
@@ -180,6 +181,8 @@ export default function AnalyticsPage() {
     dateRange: "30days",
   });
   const [data, setData] = useState<AnalyticsData | null>(null);
+  // What the figures on the page were asked for, which is what an export repeats.
+  const [answered, setAnswered] = useState<Record<string, string>>({});
   const [projectionData, setProjectionData] = useState<ProjectionData | null>(
     null,
   );
@@ -280,7 +283,7 @@ export default function AnalyticsPage() {
       totalValue: totalRevenue,
       reportCount: totalReports,
       // The arrow agrees with the figure beside it.
-      isGrowing: (revenueChange ?? reportsChange) > 0,
+      growth: revenueChange ?? reportsChange,
       topHazard: data.hazardDistribution[0]?.name || "N/A",
       topHazardCount: data.hazardDistribution[0]?.value || 0,
     };
@@ -342,6 +345,7 @@ export default function AnalyticsPage() {
         const analyticsJson = await analyticsRes.json();
         if (!current) return;
         setData(analyticsJson);
+        setAnswered(query);
 
         if (projectionsRes.ok) {
           const projectionsJson = await projectionsRes.json();
@@ -401,7 +405,7 @@ export default function AnalyticsPage() {
       // The period the figures on the page answer for, not a later "now".
       const dateRange = data?.period;
       if (!dateRange) throw new Error("No figures to export");
-      const { userId, hazardType, status, timeZone } = query;
+      const { userId, hazardType, status, timeZone } = answered;
 
       const response = await fetch("/api/analytics/export", {
         method: "POST",
@@ -413,7 +417,6 @@ export default function AnalyticsPage() {
           hazardType,
           status,
           timeZone,
-          includeCharts: true,
         }),
       });
 
@@ -437,6 +440,8 @@ export default function AnalyticsPage() {
     }
   };
 
+  const reload = () => setFilters((f) => ({ ...f }));
+
   const currentPeriod = reportPeriod(query as { dateRange: string });
   const periodName = currentPeriod ? periodLabel(filters.dateRange, currentPeriod) : "";
 
@@ -458,7 +463,7 @@ export default function AnalyticsPage() {
         />
       </DashboardPanel>
 
-      {selectedMember &&
+      {selectedMember?.id === filters.userId && selectedMember &&
         (session?.user?.role === "ADMIN" ||
           session?.user?.role === "MANAGER") && (
           <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-4">
@@ -498,7 +503,7 @@ export default function AnalyticsPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setFilters((f) => ({ ...f }))}
+            onClick={reload}
           >
             Retry
           </Button>
@@ -573,17 +578,23 @@ export default function AnalyticsPage() {
                     <p
                       className={cn(
                         "text-2xl font-semibold tabular-nums mt-1",
-                        insights.isGrowing ? "text-success" : "text-destructive",
+                        insights.growth > 0
+                          ? "text-success"
+                          : insights.growth < 0
+                            ? "text-destructive"
+                            : "text-foreground",
                       )}
                     >
-                      {(insights.revenueGrowth ?? insights.reportsGrowth) > 0 ? "+" : ""}
-                      {(insights.revenueGrowth ?? insights.reportsGrowth).toFixed(1)}%
+                      {insights.growth > 0 ? "+" : ""}
+                      {insights.growth.toFixed(1)}%
                     </p>
                   </div>
-                  {insights.isGrowing ? (
+                  {insights.growth > 0 ? (
                     <TrendingUp className="h-7 w-7 text-success shrink-0" />
-                  ) : (
+                  ) : insights.growth < 0 ? (
                     <TrendingDown className="h-7 w-7 text-destructive shrink-0" />
+                  ) : (
+                    <Minus className="h-7 w-7 text-muted-foreground shrink-0" />
                   )}
                 </div>
               </DashboardPanel>
@@ -639,11 +650,24 @@ export default function AnalyticsPage() {
 
           <AINarrativeCard filters={query} />
 
-          <ExecutiveSummary
-            summary={insightsData?.summary ?? ""}
-            periodLabel={periodName}
-            loading={loading}
-          />
+          {insightsData ? (
+            <ExecutiveSummary
+              summary={insightsData.summary}
+              periodLabel={periodName}
+              loading={loading}
+            />
+          ) : (
+            <DashboardPanel>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-muted-foreground">
+                  The summary, top movers and turnaround couldn&apos;t be loaded for this period.
+                </p>
+                <Button type="button" variant="outline" size="sm" onClick={reload}>
+                  Retry
+                </Button>
+              </div>
+            </DashboardPanel>
+          )}
 
           <KPICards data={data?.kpis || null} />
 
@@ -661,12 +685,14 @@ export default function AnalyticsPage() {
             <ActivityByDay data={data?.byDayOfWeek ?? []} loading={loading} />
           </div>
 
-          <InsightsMovers
-            topGrowingClients={insightsData?.topGrowingClients ?? []}
-            slowestHazards={insightsData?.slowestHazards ?? []}
-            fastestHazards={insightsData?.fastestHazards ?? []}
-            loading={loading}
-          />
+          {insightsData && (
+            <InsightsMovers
+              topGrowingClients={insightsData.topGrowingClients ?? []}
+              slowestHazards={insightsData.slowestHazards ?? []}
+              fastestHazards={insightsData.fastestHazards ?? []}
+              loading={loading}
+            />
+          )}
 
           <DashboardPanel>
             <RevenueChart
@@ -734,7 +760,7 @@ export default function AnalyticsPage() {
               {data?.statePerformance && data.statePerformance.length > 0 && (
                 <DashboardPanel className="lg:col-span-2">
                   <DashboardPanelHeader
-                    title="Performance by state"
+                    title={moneyWithheld ? "Reports by state" : "Performance by state"}
                     action={
                       <Activity className="h-5 w-5 text-muted-foreground" />
                     }
@@ -759,13 +785,18 @@ export default function AnalyticsPage() {
                       />
                       <TooltipAny
                         contentStyle={CHART_TOOLTIP_STYLE}
-                        formatter={(value) => [`$${Number(value ?? 0).toLocaleString("en-AU")}`, "Revenue"]}
+                        formatter={(value) =>
+                          moneyWithheld
+                            ? [value, "Reports"]
+                            : [`$${Number(value ?? 0).toLocaleString("en-AU")}`, "Revenue"]
+                        }
                       />
-                      {/* One series (revenue per state): one colour. The axis names
+                      {/* One series (revenue per state, or reports for a reader who
+                          may not see prices): one colour. The axis names
                           each bar, so colouring bars by state would only
                           repeat the label. */}
                       <Bar
-                        dataKey="value"
+                        dataKey={moneyWithheld ? "reports" : "value"}
                         fill={CHART_ACCENT}
                         radius={[4, 4, 0, 0]}
                       />
@@ -845,15 +876,7 @@ export default function AnalyticsPage() {
           </DashboardPanel>
 
           <DashboardPanel padded={false}>
-            <TopClientsTable
-              data={
-                data?.topClients?.map((client) => ({
-                  name: client.name,
-                  reports: client.reports,
-                  revenue: client.revenue,
-                })) || []
-              }
-            />
+            <TopClientsTable data={data?.topClients ?? []} />
           </DashboardPanel>
 
           <DashboardPanel padded={false}>

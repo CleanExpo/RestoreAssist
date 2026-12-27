@@ -29,7 +29,10 @@ vi.mock("@/lib/dispute-pack", () => ({
   generateDisputePack: (...args: unknown[]) =>
     mocks.generateDisputePack(...args),
 }));
-vi.mock("@/lib/idempotency", () => ({
+const canSeeMoney = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("@/lib/auth/redact-money", () => ({ canSeeMoney }));
+vi.mock("@/lib/idempotency", async (original) => ({
+  notStored: (await original<typeof import("@/lib/idempotency")>()).notStored,
   withIdempotency: (
     _request: NextRequest,
     _userId: string,
@@ -76,8 +79,17 @@ describe("POST /api/inspections/[id]/dispute-pack status gate", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("Content-Type")).toBe("application/pdf");
       expect(mocks.generateDisputePack).toHaveBeenCalledOnce();
+      // Made again on a retry, never replayed from the store.
+      expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
     },
   );
+
+  it.each([true, false])("asks for a pack with prices only for someone who may see them: %s", async (may) => {
+    canSeeMoney.mockResolvedValueOnce(may);
+    jobWithStatus("SUBMITTED");
+    await call();
+    expect(mocks.generateDisputePack.mock.calls[0][3]).toEqual({ prices: may });
+  });
 
   it("refuses a DRAFT job and names the allowed states", async () => {
     jobWithStatus("DRAFT");

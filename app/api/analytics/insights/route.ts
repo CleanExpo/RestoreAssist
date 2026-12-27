@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
-import { reportPeriod, reportRevenue, turnaroundHours } from "@/lib/analytics/report-period";
+import { hazardName, reportPeriod, reportRevenue, turnaroundHours } from "@/lib/analytics/report-period";
 import { everyRow, reportFilters } from "@/lib/analytics/report-query";
 
 export async function GET(request: NextRequest) {
@@ -90,17 +90,19 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    if (!period) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "Choose a listed date range, or a start date on or before the end date",
-        status: 400,
-      });
-    }
     const filters = reportFilters({
       hazardType: searchParams.get("hazardType"),
       status: searchParams.get("status"),
     });
+    if (!period || !filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: filters
+          ? "Choose a listed date range, or a start date on or before the end date"
+          : "Choose a listed status",
+        status: 400,
+      });
+    }
 
     // Explicit select (not include) so we don't pull the ~40 @db.Text Report
     // columns we never read — only the 7 scalars used below + 2 relations.
@@ -170,7 +172,7 @@ export async function GET(request: NextRequest) {
     // Top hazard by count (current period)
     const hazardCounts = new Map<string, number>();
     currentWithCost.forEach((r) => {
-      const h = r.hazardType || "Other";
+      const h = hazardName(r.hazardType);
       hazardCounts.set(h, (hazardCounts.get(h) || 0) + 1);
     });
     const topHazardEntry = Array.from(hazardCounts.entries()).sort(
@@ -184,7 +186,7 @@ export async function GET(request: NextRequest) {
     currentWithCost.forEach((r) => {
       const hours = turnaroundHours(r);
       if (hours === null) return;
-      const hazard = r.hazardType || "Other";
+      const hazard = hazardName(r.hazardType);
       const arr = completionHoursByHazard.get(hazard) || [];
       arr.push(hours);
       completionHoursByHazard.set(hazard, arr);
@@ -196,11 +198,12 @@ export async function GET(request: NextRequest) {
         count: hours.length,
       }),
     );
-    const slowestHazards = [...hazardAvgHours]
+    // One job says little about its hazard, at either end of the list.
+    const compared = hazardAvgHours.filter((h) => h.count >= 2);
+    const slowestHazards = [...compared]
       .sort((a, b) => b.avgHours - a.avgHours)
       .slice(0, 5);
-    const fastestHazards = [...hazardAvgHours]
-      .filter((h) => h.count >= 2)
+    const fastestHazards = [...compared]
       .sort((a, b) => a.avgHours - b.avgHours)
       .slice(0, 5);
 

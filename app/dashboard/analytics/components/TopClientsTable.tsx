@@ -5,20 +5,23 @@ import { ChevronUp, ChevronDown, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface ClientData {
-  clientId?: string;
   name: string;
   reports: number;
-  /** Null for a reader who may not see prices. */
-  revenue: number | string | null;
-  avgValue?: number | string;
+  /** In dollars, to the cent. Null for a reader who may not see prices. */
+  revenue: number | null;
 }
+
+const money = (amount: number | null) =>
+  amount === null
+    ? "-"
+    : amount.toLocaleString("en-AU", { style: "currency", currency: "AUD" });
 
 interface TopClientsTableProps {
   data: ClientData[];
   loading?: boolean;
 }
 
-type SortField = "name" | "reports" | "revenue" | "avgValue";
+type SortField = "name" | "reports" | "revenue";
 type SortDirection = "asc" | "desc";
 
 export default function TopClientsTable({
@@ -89,19 +92,6 @@ export default function TopClientsTable({
     }
   };
 
-  // Convert revenue to numbers for sorting
-  const parseRevenue = (rev: number | string | null): number => {
-    if (rev === null) return 0;
-    if (typeof rev === "number") return rev;
-    return parseInt(rev.toString().replace(/\D/g, ""), 10);
-  };
-
-  const parseValue = (val: any): number => {
-    if (typeof val === "number") return val;
-    if (typeof val === "string") return parseInt(val.replace(/\D/g, ""), 10);
-    return 0;
-  };
-
   const sortedData = [...data].sort((a, b) => {
     let aVal: number | string;
     let bVal: number | string;
@@ -116,16 +106,9 @@ export default function TopClientsTable({
         bVal = b.reports;
         break;
       case "revenue":
-        aVal = parseRevenue(a.revenue);
-        bVal = parseRevenue(b.revenue);
+        aVal = a.revenue ?? 0;
+        bVal = b.revenue ?? 0;
         break;
-      case "avgValue":
-        aVal = parseValue(a.avgValue);
-        bVal = parseValue(b.avgValue);
-        break;
-      default:
-        aVal = parseRevenue(a.revenue);
-        bVal = parseRevenue(b.revenue);
     }
 
     if (typeof aVal === "string" && typeof bVal === "string") {
@@ -268,9 +251,7 @@ export default function TopClientsTable({
                 </td>
                 <td className="px-4 py-3 text-right">
                   <p className="font-semibold text-success">
-                    {typeof client.revenue === "number"
-                      ? `$${client.revenue.toLocaleString()}`
-                      : (client.revenue ?? "-")}
+                    {money(client.revenue)}
                   </p>
                 </td>
                 <td
@@ -279,9 +260,7 @@ export default function TopClientsTable({
                     "text-foreground/90",
                   )}
                 >
-                  {typeof client.avgValue === "number"
-                    ? `$${client.avgValue.toLocaleString()}`
-                    : client.avgValue || "-"}
+                  {money(client.revenue === null ? null : client.revenue / client.reports)}
                 </td>
               </tr>
             ))}
@@ -301,10 +280,7 @@ export default function TopClientsTable({
             Total for top clients
           </span>
           <span className="font-semibold text-success">
-            $
-            {sortedData
-              .reduce((sum, client) => sum + parseRevenue(client.revenue), 0)
-              .toLocaleString()}
+            {money(sortedData.reduce((sum, client) => sum + (client.revenue ?? 0), 0))}
           </span>
         </div>
       )}

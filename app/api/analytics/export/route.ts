@@ -6,25 +6,22 @@ import { prisma } from "@/lib/prisma";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import ExcelJS from "exceljs";
 import jsPDF from "jspdf";
-import { withIdempotency } from "@/lib/idempotency";
+import { z } from "zod";
+import { notStored, withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
-import { calendarDay, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
+import { calendarDay, hazardName, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
 import { analyticsTarget, everyRow, reportFilters } from "@/lib/analytics/report-query";
 
-interface ExportRequest {
-  format: "csv" | "excel" | "pdf";
-  dateRange: {
-    from: string;
-    to: string;
-  };
-  userId?: string;
-  hazardType?: string;
-  status?: string;
-  timeZone?: string;
-  includeCharts?: boolean;
-}
+const exportRequest = z.object({
+  format: z.enum(["csv", "excel", "pdf"]),
+  dateRange: z.object({ from: z.string(), to: z.string() }),
+  userId: z.string().nullish(),
+  hazardType: z.string().nullish(),
+  status: z.string().nullish(),
+  timeZone: z.string().nullish(),
+});
 
 // Helper to format currency
 function formatCurrency(amount: number): string {
@@ -69,107 +66,108 @@ export async function POST(request: NextRequest) {
   if (rateLimited) return rateLimited;
 
   // RA-1266: analytics export runs expensive aggregation + PDF/Excel
-  // generation. Retry returns the cached export instead of re-computing.
-  return withIdempotency(request, userId, async (rawBody) => {
+  // generation, so one key runs one export at a time. A later retry makes the
+  // file again: it is checked afresh, and a stored copy would hold an Excel or
+  // PDF file as text.
+  return withIdempotency(request, userId, async (rawBody) =>
+    notStored(await exportReports(request, userId, rawBody)),
+  );
+}
+
+async function exportReports(
+  request: NextRequest,
+  userId: string,
+  rawBody: string,
+): Promise<NextResponse> {
+  try {
+    let json: unknown;
     try {
-      let body: ExportRequest;
-      try {
-        body = (rawBody ? JSON.parse(rawBody) : {}) as ExportRequest;
-      } catch {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "Invalid JSON body",
-          status: 400,
-        });
-      }
-      const { format, dateRange, includeCharts: _includeCharts = false } = body;
-
-      const period = reportPeriod({
-        dateRange: "custom",
-        from: dateRange?.from,
-        to: dateRange?.to,
-      });
-      if (!period) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "Choose a start date on or before the end date",
-          status: 400,
-        });
-      }
-      const { start, end } = period;
-      const dayOf = calendarDay(body.timeZone);
-      const fromDate = dayOf(start);
-      const toDate = dayOf(end);
-
-      const target = await analyticsTarget(userId, body.userId);
-      if (!target.ok) return apiError(request, target);
-
-      // Fetch reports for the date range
-      const own = await ownRecords(target.userId);
-      const reports = await everyRow((page, db) => db.report.findMany({
-        where: {
-          ...own,
-          createdAt: { gte: start, lte: end },
-          ...reportFilters(body),
-        },
-        ...page,
-        // Explicit select (not include) so we don't pull the ~40 @db.Text Report
-        // columns; only the 8 scalars used by the export rows + 2 relations.
-        select: {
-          id: true,
-          createdAt: true,
-          title: true,
-          clientName: true,
-          hazardType: true,
-          insuranceType: true,
-          status: true,
-          totalCost: true,
-          estimates: {
-            take: 1,
-            orderBy: { createdAt: "desc" },
-            select: {
-              totalIncGST: true,
-            },
-          },
-          client: {
-            select: {
-              name: true,
-              company: true,
-            },
-          },
-        },
-      }));
-      reports.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-
-      // Transform data for export
-      const exportData = reports.map((report) => ({
-        "Report ID": report.id,
-        "Created Date": formatDate(dayOf(report.createdAt)),
-        Title: report.title,
-        Client: report.client?.name || report.clientName,
-        "Hazard Type": report.hazardType || "-",
-        "Insurance Type": report.insuranceType || "-",
-        Status: report.status,
-        Revenue: formatCurrency(reportRevenue(report)),
-      }));
-
-      if (format === "csv") {
-        return handleCSVExport(request, exportData);
-      } else if (format === "excel") {
-        return await handleExcelExport(exportData, reports, fromDate, toDate);
-      } else if (format === "pdf") {
-        return handlePDFExport(exportData, reports, fromDate, toDate);
-      }
-
+      json = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
       return apiError(request, {
         code: "VALIDATION",
-        message: "Invalid format",
+        message: "Invalid JSON body",
         status: 400,
       });
-    } catch (err) {
-      return fromException(request, err, { stage: "export" });
     }
-  });
+    const parsed = exportRequest.safeParse(json);
+    const body = parsed.data;
+    const period = body && reportPeriod({ dateRange: "custom", ...body.dateRange });
+    const filters = body && reportFilters(body);
+    if (!body || !period || !filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message:
+          "Choose a format, a start date on or before the end date, and listed filters",
+        status: 400,
+      });
+    }
+    const { start, end } = period;
+    const dayOf = calendarDay(body.timeZone);
+    const fromDate = dayOf(start);
+    const toDate = dayOf(end);
+
+    const target = await analyticsTarget(userId, body.userId);
+    if (!target.ok) return apiError(request, target);
+
+    // Fetch reports for the date range
+    const own = await ownRecords(target.userId);
+    const reports = await everyRow((page, db) => db.report.findMany({
+      where: {
+        ...own,
+        createdAt: { gte: start, lte: end },
+        ...filters,
+      },
+      ...page,
+      // Explicit select (not include) so we don't pull the ~40 @db.Text Report
+      // columns; only the 8 scalars used by the export rows + 2 relations.
+      select: {
+        id: true,
+        createdAt: true,
+        title: true,
+        clientName: true,
+        hazardType: true,
+        insuranceType: true,
+        status: true,
+        totalCost: true,
+        estimates: {
+          take: 1,
+          orderBy: { createdAt: "desc" },
+          select: {
+            totalIncGST: true,
+          },
+        },
+        client: {
+          select: {
+            name: true,
+            company: true,
+          },
+        },
+      },
+    }));
+    reports.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    // Transform data for export
+    const exportData = reports.map((report) => ({
+      "Report ID": report.id,
+      "Created Date": formatDate(dayOf(report.createdAt)),
+      Title: report.title,
+      Client: report.client?.name || report.clientName,
+      "Hazard Type": report.hazardType || "-",
+      "Insurance Type": report.insuranceType || "-",
+      Status: report.status,
+      Revenue: formatCurrency(reportRevenue(report)),
+    }));
+
+    if (body.format === "csv") {
+      return handleCSVExport(request, exportData);
+    } else if (body.format === "excel") {
+      return await handleExcelExport(exportData, reports, fromDate, toDate);
+    }
+    return handlePDFExport(exportData, reports, fromDate, toDate);
+  } catch (err) {
+    return fromException(request, err, { stage: "export" });
+  }
 }
 
 function handleCSVExport(
@@ -257,7 +255,7 @@ async function handleExcelExport(
   const hazardSheet = workbook.addWorksheet("Hazard Analysis");
   const hazardCounts = new Map<string, number>();
   reports.forEach((r) => {
-    const hazard = r.hazardType || "Other";
+    const hazard = hazardName(r.hazardType);
     hazardCounts.set(hazard, (hazardCounts.get(hazard) || 0) + 1);
   });
 

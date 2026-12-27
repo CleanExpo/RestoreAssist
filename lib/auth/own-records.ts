@@ -24,6 +24,37 @@ export async function ownRecords(userId: string): Promise<{
   return { userId, NOT: { createdAt: { gte: left.from, lt: left.until } } };
 }
 
+/** Bounds the people one filter can carry. */
+const MAX_JOINED = 500;
+
+/**
+ * What the people in a business made for another business before joining it.
+ * That work stays with the business it was made for, so a list of everything a
+ * business's people made leaves it out: `NOT: await madeElsewhere(id)`.
+ */
+export async function madeElsewhere(
+  organizationId: string,
+): Promise<Array<{ userId: string; createdAt: { gte: Date; lt: Date } }>> {
+  const joined = await prisma.user.findMany({
+    where: {
+      organizationId,
+      organizationLeftAt: { not: null },
+      NOT: { organizationLeftId: organizationId },
+    },
+    select: { id: true, email: true, organizationLeftAt: true, organizationLeftId: true },
+    take: MAX_JOINED,
+  });
+  // Part of the list would let the rest through.
+  if (joined.length === MAX_JOINED) throw new Error("Too many people to check");
+  const windows = await Promise.all(
+    joined.map(async (user) => {
+      const left = await ownLeftWindow(user.id, user);
+      return left ? [{ userId: user.id, createdAt: { gte: left.from, lt: left.until } }] : [];
+    }),
+  );
+  return windows.flat();
+}
+
 /** `ownRecords` for a record already loaded: is it still the caller's own? */
 export async function ownsRecord(
   userId: string,

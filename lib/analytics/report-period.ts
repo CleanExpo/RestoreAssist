@@ -19,8 +19,13 @@ export interface ReportPeriod {
   previousStart: Date;
 }
 
-/** The first or last moment of a plain date; any other timestamp stands as given. */
+/**
+ * The first or last moment of a plain date; any other timestamp stands as given.
+ * A day its month doesn't have is refused: JavaScript reads 30 February as 2 March.
+ */
 function moment(value: string, edge: "start" | "end"): Date {
+  const [, year, month, day] = /^(\d{4})-(\d{2})-(\d{2})/.exec(value)?.map(Number) ?? [];
+  if (day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return new Date(NaN);
   const plainDate = /^\d{4}-\d{2}-\d{2}$/.test(value);
   return new Date(
     plainDate ? `${value}T${edge === "start" ? "00:00:00.000" : "23:59:59.999"}` : value,
@@ -83,6 +88,19 @@ export function reportPeriod(
   return { start, end, previousStart };
 }
 
+/**
+ * How many days an average is over: the days a preset names, or every calendar
+ * day of the period, today included.
+ */
+export function daysInPeriod(
+  dateRange: string,
+  { start, end }: ReportPeriod,
+  dayOf: (at: Date) => Date,
+): number {
+  if (end.getTime() - start.getTime() === PRESET_DAYS[dateRange] * DAY) return PRESET_DAYS[dateRange];
+  return Math.round((dayOf(end).getTime() - dayOf(start).getTime()) / DAY) + 1;
+}
+
 /** The period in words, such as "Last 14 days". */
 export function periodLabel(dateRange: string, { start, end }: ReportPeriod): string {
   if (dateRange === "ytd") return "Year to date";
@@ -117,8 +135,9 @@ export function dayKey(day: Date): string {
 }
 
 /**
- * The filters every analytics request sends. A custom range and the start of
- * the year go as exact moments, so they begin at midnight where the reader is.
+ * The filters every analytics request sends. The period goes as two exact
+ * moments, so that every card answers for the same one, and so that a custom
+ * range and the year begin at midnight where the reader is.
  */
 export function analyticsQuery(filters: {
   dateRange: string;
@@ -127,19 +146,15 @@ export function analyticsQuery(filters: {
   userId?: string;
   hazardType?: string;
   status?: string;
-}): Record<string, string> {
+}, now = new Date()): Record<string, string> {
   const { dateRange, customFrom, customTo, userId, hazardType, status } = filters;
-  const custom = dateRange === "custom" && customFrom && customTo;
-  const from = custom
-    ? moment(customFrom, "start")
-    : dateRange === "ytd"
-      ? new Date(new Date().getFullYear(), 0, 1)
-      : null;
+  const chosen = dateRange === "custom" ? { from: customFrom, to: customTo } : {};
+  const period = reportPeriod({ dateRange, ...chosen }, now);
   return Object.fromEntries(
     Object.entries({
       dateRange,
-      from: from?.toISOString(),
-      to: custom ? moment(customTo, "end").toISOString() : undefined,
+      from: period?.start.toISOString(),
+      to: period?.end.toISOString(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       userId,
       hazardType,
@@ -185,6 +200,26 @@ export function turnaroundHours(
   return hours > 0 ? hours : null;
 }
 
+/** How each hazard the filter names can begin where it is stored. */
+export const NAMED_HAZARDS: Record<string, string[]> = {
+  Water: ["water"],
+  Fire: ["fire"],
+  Mould: ["mould", "mold"],
+  Storm: ["storm"],
+};
+
+/**
+ * One name for a hazard however it was stored: "WATER", "water damage" and
+ * "Water" are the same, and are what the filter calls Water.
+ */
+export function hazardName(stored: string | null | undefined): string {
+  const words = (stored ?? "").replace(/[_\s]+/g, " ").trim().toLowerCase();
+  const named = Object.entries(NAMED_HAZARDS).find(([, starts]) =>
+    starts.some((start) => words.startsWith(start)),
+  );
+  return named?.[0] ?? (words ? words[0].toUpperCase() + words.slice(1) : "Other");
+}
+
 const STATES: Record<string, string> = {
   "new south wales": "NSW",
   victoria: "VIC",
@@ -203,10 +238,11 @@ const STATE_AT_END = new RegExp(
 /**
  * The state a job is in. An address names it at the end, beside the postcode:
  * a state earlier on is a street or suburb (Victoria Street, Brisbane QLD).
- * Without one, an Australian business's postcode decides. A New Zealand
- * postcode can match an Australian one, so it never does. The postcode also
- * decides against a state's full name that is part of a suburb's: Mount
- * Victoria 2786 is in New South Wales.
+ * Without one, an Australian business's postcode decides, the address's own
+ * before the one stored beside it, which can be out of date. A New Zealand
+ * postcode can match an Australian one, so it never does. Only Victoria is also
+ * the end of a suburb's name: the address's postcode decides against it, and in
+ * Mount Victoria the stored one may.
  */
 export function reportState(report: {
   propertyAddress: string | null;
@@ -214,10 +250,14 @@ export function reportState(report: {
   country?: string | null;
 }): string | null {
   const address = report.propertyAddress?.trim() ?? "";
-  const named = address.match(STATE_AT_END)?.[1];
-  const inFull = named ? STATES[named.toLowerCase()] : undefined;
-  if (named && !inFull) return named.toUpperCase();
-  if ((report.country ?? "AU") !== "AU") return inFull ?? null;
-  const postcode = address.match(/\b(\d{4})[\s,.]*(?:Australia)?[\s,.]*$/i)?.[1];
-  return stateFromPostcode(report.propertyPostcode || postcode) ?? inFull ?? null;
+  const named = address.match(STATE_AT_END)?.[1].toLowerCase();
+  const state = named ? (STATES[named] ?? named.toUpperCase()) : null;
+  const suburb = /\b(?:mount|mt\.?|port|lake)\s+victoria[\s,.\d]*(?:Australia)?[\s,.]*$/i.test(address);
+  if (state && named !== "victoria") return state;
+  if ((report.country ?? "AU") !== "AU") return suburb ? null : state;
+  const written = stateFromPostcode(
+    address.match(/\b(\d{4})[\s,.]*(?:Australia)?[\s,.]*$/i)?.[1],
+  );
+  const stored = stateFromPostcode(report.propertyPostcode);
+  return written ?? (suburb ? stored : (state ?? stored)) ?? state;
 }

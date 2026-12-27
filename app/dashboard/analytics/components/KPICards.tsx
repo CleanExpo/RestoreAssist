@@ -61,10 +61,9 @@ function TrendIcon({ change }: { change: string }): React.ReactNode {
 }
 
 function getTrendColor(change: string): string {
-  if (change.startsWith("+") || change === "0%") {
-    return "text-success";
-  }
-  return "text-destructive";
+  if (change.startsWith("+")) return "text-success";
+  if (change.startsWith("-")) return "text-destructive";
+  return "text-muted-foreground";
 }
 
 export default function KPICards({ data, loading = false }: KPICardsProps) {

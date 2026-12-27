@@ -3,8 +3,9 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownsRecord } from "@/lib/auth/own-records";
+import { canSeeMoney } from "@/lib/auth/redact-money";
 import { generateDisputePack } from "@/lib/dispute-pack";
-import { withIdempotency } from "@/lib/idempotency";
+import { notStored, withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   DISPUTE_PACK_INSPECTION_STATUSES,
@@ -40,8 +41,7 @@ export async function POST(
 
   // RA-1266: dispute-pack PDF generation is expensive (evidence
   // aggregation + pdf-lib rendering). Pending-slot guard blocks
-  // double-runs; the binary PDF body bypasses cache via the 1MB cap
-  // (same pattern as generate-detailed).
+  // double-runs. A later retry makes the pack again (see notStored).
   return withIdempotency(request, userId, async () => {
     try {
       const inspection = await prisma.inspection.findUnique({
@@ -79,17 +79,21 @@ export async function POST(
         });
       }
 
-      const pdfBytes = await generateDisputePack(id, userId, prisma);
+      const pdfBytes = await generateDisputePack(id, userId, prisma, {
+        prices: await canSeeMoney(session),
+      });
 
       const filename = `dispute-pack-${inspection.inspectionNumber}.pdf`;
 
-      return new NextResponse(Buffer.from(pdfBytes), {
-        headers: {
-          "Content-Type": "application/pdf",
-          "Content-Disposition": `attachment; filename="${filename}"`,
-          "Content-Length": String(pdfBytes.length),
-        },
-      });
+      return notStored(
+        new NextResponse(Buffer.from(pdfBytes), {
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": `attachment; filename="${filename}"`,
+            "Content-Length": String(pdfBytes.length),
+          },
+        }),
+      );
     } catch (error: unknown) {
       return fromException(request, error, {
         stage: "inspection-dispute-pack",

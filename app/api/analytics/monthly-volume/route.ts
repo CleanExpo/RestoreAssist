@@ -38,15 +38,25 @@ export async function GET(request: NextRequest) {
     );
     const target = await analyticsTarget(session.user.id, searchParams.get("userId"));
     if (!target.ok) return apiError(request, target);
+    const filters = reportFilters({
+      hazardType: searchParams.get("hazardType"),
+      status: searchParams.get("status"),
+    });
+    if (!filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Choose a listed status",
+        status: 400,
+      });
+    }
 
     // Calculate date range
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const now = dayOf(new Date());
-    const startDate = new Date(
-      now.getFullYear(),
-      now.getMonth() - months + 1,
-      1,
-    );
+    // Read from January at least: the year's totals don't depend on the months shown.
+    const shownFrom = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
+    const yearStart = new Date(now.getFullYear(), 0, 1);
+    const startDate = shownFrom < yearStart ? shownFrom : yearStart;
 
     // Fetch reports grouped by month
     const own = await ownRecords(target.userId);
@@ -56,10 +66,7 @@ export async function GET(request: NextRequest) {
         // A day early, for time zones ahead of the server. A report from the
         // month before has no month below to land in.
         createdAt: { gte: new Date(startDate.getTime() - 24 * 60 * 60 * 1000) },
-        ...reportFilters({
-          hazardType: searchParams.get("hazardType"),
-          status: searchParams.get("status"),
-        }),
+        ...filters,
       },
       ...page,
       select: {
@@ -104,8 +111,14 @@ export async function GET(request: NextRequest) {
     }
 
     // Aggregate report data
+    let ytdReports = 0;
+    let ytdRevenue = 0;
     reports.forEach((report) => {
       const date = dayOf(report.createdAt);
+      if (date.getFullYear() === now.getFullYear()) {
+        ytdReports += 1;
+        ytdRevenue += reportRevenue(report);
+      }
       const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 
       const data = monthlyMap.get(monthKey);
@@ -154,14 +167,6 @@ export async function GET(request: NextRequest) {
     );
     const bestMonth = sortedByReports[0];
     const worstMonth = sortedByReports[sortedByReports.length - 1];
-
-    // Year-to-date
-    const currentYear = now.getFullYear();
-    const ytdData = monthlyData.filter((m) =>
-      m.month.startsWith(String(currentYear)),
-    );
-    const ytdReports = ytdData.reduce((sum, m) => sum + m.reports, 0);
-    const ytdRevenue = ytdData.reduce((sum, m) => sum + m.revenue, 0);
 
     return NextResponse.json(await moneySafe(session, {
       monthlyData,

@@ -195,7 +195,7 @@ export default function InsightsMovers({
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              No completion data
+              Needs two finished jobs of the same type
             </p>
           )}
         </div>
@@ -239,7 +239,7 @@ export default function InsightsMovers({
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              No completion data
+              Needs two finished jobs of the same type
             </p>
           )}
         </div>

@@ -1,13 +1,13 @@
 /**
  * RA-1208: AI-generated "what changed this period" narrative for /dashboard/analytics.
  *
- * GET /api/analytics/narrative?period=month|quarter|year&compareTo=previous
+ * GET /api/analytics/narrative with the page's filters (see report-period.ts); refresh=1 writes it again
  *
  * Reuses the same period-over-period deltas that power `/api/analytics/insights`
  * (reports, revenue, hazard mix, client movers) and asks Claude Haiku for a
  * plain-English summary in Australian English.
  *
- * Cache: in-memory Map keyed by `${userId}:${period}:${compareTo}` with 1-hour TTL.
+ * Cache: in-memory Map keyed by the reader, period and filters with 1-hour TTL.
  * A DB-backed cache was considered but deferred — narratives are cheap to regenerate
  * (~1-2k input tokens on Haiku ≈ A$0.002) and an in-memory Map keeps the PR surgical.
  * Cold starts will miss the cache but users will still see a response within ~2s.
@@ -26,7 +26,7 @@ import { generateAnalyticsNarrative } from "@/lib/services/ai/analytics-narrativ
 import { apiError, fromException } from "@/lib/api-errors";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
-import { periodLabel, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
+import { hazardName, periodLabel, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
 import { analyticsTarget, everyRow, reportFilters } from "@/lib/analytics/report-query";
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -75,7 +75,7 @@ function aggregate(
     const rev = reportRevenue(r);
     agg.revenue += rev;
 
-    const hazard = r.hazardType || "Other";
+    const hazard = hazardName(r.hazardType);
     agg.hazardCounts.set(hazard, (agg.hazardCounts.get(hazard) || 0) + 1);
 
     const client = r.client?.name || r.clientName || "Unknown";
@@ -150,7 +150,13 @@ export async function GET(request: NextRequest) {
     if (rateLimited) return rateLimited;
 
     const { searchParams } = new URL(request.url);
-    const dateRange = searchParams.get("dateRange") || "30days";
+    // `period` is the older name. A year isn't a listed range, so it is refused
+    // below rather than answered with 30 days.
+    const older = searchParams.get("period");
+    const dateRange =
+      searchParams.get("dateRange") ||
+      (older === "month" ? "30days" : older === "quarter" ? "90days" : older) ||
+      "30days";
     const from = searchParams.get("from");
     const to = searchParams.get("to");
     const hazardType = searchParams.get("hazardType");
@@ -159,10 +165,13 @@ export async function GET(request: NextRequest) {
 
     const timeZone = searchParams.get("timeZone");
     const period = reportPeriod({ dateRange, from, to, timeZone });
-    if (!period) {
+    const filters = reportFilters({ hazardType, status });
+    if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "Choose a listed date range, or a start date on or before the end date",
+        message: filters
+          ? "Choose a listed date range, or a start date on or before the end date"
+          : "Choose a listed status",
         status: 400,
       });
     }
@@ -177,11 +186,19 @@ export async function GET(request: NextRequest) {
     const target = await analyticsTarget(userId, searchParams.get("userId"));
     if (!target.ok) return apiError(request, target);
 
+    // Every page load ends its period at a new "now". A summary stands for the
+    // hour, so those share one; chosen dates are the same moments each time.
+    const kept = (at: Date) =>
+      dateRange === "custom" ? at.getTime() : Math.floor(at.getTime() / CACHE_TTL_MS);
     const cacheKey = JSON.stringify([
-      userId, target.userId, dateRange, from, to, timeZone, hazardType, status, compareTo,
+      userId, target.userId, dateRange, kept(period.start), kept(period.end),
+      timeZone, hazardType, status, compareTo,
     ]);
+    for (const [key, entry] of narrativeCache) {
+      if (entry.expiresAt <= Date.now()) narrativeCache.delete(key);
+    }
     const cached = narrativeCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && searchParams.get("refresh") !== "1") {
       return NextResponse.json({
         narrative: cached.narrative,
         generatedAt: cached.generatedAt,
@@ -249,7 +266,7 @@ export async function GET(request: NextRequest) {
           where: {
             ...own,
             createdAt,
-            ...reportFilters({ hazardType, status }),
+            ...filters,
           },
           ...page,
           select: reportSelect,

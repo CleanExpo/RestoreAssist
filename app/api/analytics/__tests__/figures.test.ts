@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { matches } from "@/lib/__tests__/helpers/where-matches";
 
 type Row = ReturnType<typeof report>;
 const db = vi.hoisted(() => ({
@@ -24,6 +25,7 @@ vi.mock("@/lib/auth/own-records", () => ({
 }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
 vi.mock("@/lib/idempotency", () => ({
+  notStored: (response: Response) => response,
   withIdempotency: async (request: Request, _id: string, run: (body: string) => unknown) =>
     run(await request.text()),
 }));
@@ -44,20 +46,11 @@ vi.mock("@/lib/prisma", () => {
       findMany: async () => Object.entries(db.users).map(([id, user]) => ({ id, ...user })),
     },
     report: {
-      findMany: async ({ where, take, cursor, skip = 0 }: Query) => {
+      findMany: async ({ where, orderBy, take, cursor, skip = 0 }: Query) => {
+        const [[by, way]] = Object.entries(orderBy) as Array<[keyof Row, string]>;
         const rows = db.reports
-          .filter(
-            (r) =>
-              (where.OR ?? [where]).some(
-                ({ userId, NOT }) =>
-                  (typeof userId === "string" ? r.userId === userId : userId!.in.includes(r.userId)) &&
-                  !(NOT && within(r.createdAt, NOT.createdAt)),
-              ) &&
-              within(r.createdAt, where.createdAt) &&
-              within(r.updatedAt, where.updatedAt) &&
-              (where.AND ?? []).every((c) => !c.status || c.status === r.status),
-          )
-          .sort((a, b) => (a.id < b.id ? -1 : 1));
+          .filter((r) => matches(r, where))
+          .sort((a, b) => (a[by]! < b[by]! ? -1 : 1) * (way === "desc" ? -1 : 1));
         const from = cursor ? rows.findIndex((r) => r.id === cursor.id) + skip : 0;
         const page = rows.slice(from, from + take);
         db.pages.push(page.length);
@@ -68,21 +61,9 @@ vi.mock("@/lib/prisma", () => {
   return { prisma };
 });
 
-type Between = { gte?: Date; lte?: Date; lt?: Date };
-function within(at: Date, { gte, lte, lt }: Between = {}) {
-  return (!gte || at >= gte) && (!lte || at <= lte) && (!lt || at < lt);
-}
-interface Whose {
-  userId?: string | { in: string[] };
-  NOT?: { createdAt: Between };
-}
 interface Query {
-  where: Whose & {
-    OR?: Whose[];
-    createdAt?: Between;
-    updatedAt?: Between;
-    AND?: Array<{ status?: string }>;
-  };
+  where: Record<string, unknown>;
+  orderBy: Record<string, string>;
   take: number;
   skip?: number;
   cursor?: { id: string };
@@ -191,6 +172,59 @@ describe("analytics figures", () => {
     expect((await get(monthly, "status=APPROVED")).body.summary.totalRevenue).toBe(250);
   });
 
+  const HAZARDS = ["Water", "WATER_DAMAGE", "water damage", "mold growth", "Mould", "sewage_overflow"];
+
+  it.each([["Water", 3], ["Mould", 2], ["Fire", 0], ["Other", 1]])(
+    "totals %s reports however they were stored, on every card and in the export",
+    async (hazardType, count) => {
+      // Finished today, begun and changed on other days.
+      db.reports = HAZARDS.map((hazard, i) =>
+        report(daysAgo(i + 2), { hazardType: hazard, status: "COMPLETED", completionDate: daysAgo(0.5), updatedAt: daysAgo(0.25) }),
+      );
+      const query = `hazardType=${hazardType}`;
+      expect((await get(main, query)).body.kpis.totalReports.value).toBe(count);
+      expect((await get(completion, query)).body.overall.totalReports).toBe(count);
+      expect((await get(insights, query)).body.periodComparison.currentReports).toBe(count);
+      expect((await get(monthly, query)).body.summary.ytd.reports).toBe(count);
+      expect((await get(activity, query)).body.activities).toHaveLength(count);
+      const { historical } = (await get(projections, query)).body;
+      expect(historical.reduce((sum: number, d: { revenue: number }) => sum + d.revenue, 0)).toBe(count * 100);
+      if (count > 0) {
+        await get(narrative, query);
+        expect(writeNarrative.mock.calls[0][0].input.deltas.reports.current).toBe(count);
+        const range = { from: daysAgo(30).toISOString(), to: NOW.toISOString() };
+        const { text } = await csv({ format: "csv", dateRange: range, hazardType });
+        expect(text.trim().split("\n")).toHaveLength(count + 1);
+      }
+    },
+  );
+
+  it("names a hazard the same way on every card", async () => {
+    db.reports = HAZARDS.map((hazardType) =>
+      report(daysAgo(3), { hazardType, status: "COMPLETED", completionDate: daysAgo(1) }),
+    );
+    const { hazardDistribution, turnaroundTime } = (await get(main)).body;
+    expect(hazardDistribution.map((h: { name: string; value: number }) => [h.name, h.value])).toEqual([
+      ["Water", 3], ["Mould", 2], ["Sewage overflow", 1],
+    ]);
+    expect(turnaroundTime).toHaveLength(3);
+    expect((await get(completion)).body.byHazardType).toHaveLength(3);
+    const { topHazard, slowestHazards, fastestHazards } = (await get(insights)).body;
+    expect(topHazard).toEqual({ name: "Water", count: 3 });
+    // One sewage job is too few to call its kind the fastest or the slowest.
+    for (const list of [slowestHazards, fastestHazards]) {
+      expect(list.map((h: { hazard: string }) => h.hazard).sort()).toEqual(["Mould", "Water"]);
+    }
+  });
+
+  it("refuses a status there isn't, instead of answering for every report", async () => {
+    for (const route of [main, completion, insights, monthly, projections, narrative, activity]) {
+      expect((await get(route, "status=FINISHED")).status).toBe(400);
+    }
+    const range = { from: daysAgo(5).toISOString(), to: NOW.toISOString() };
+    expect((await csv({ format: "csv", dateRange: range, status: "FINISHED" })).status).toBe(400);
+  });
+
   it("shows a quiet period after a busy one as a fall", async () => {
     db.reports = [report(daysAgo(40)), report(daysAgo(41))];
     const { body } = await get(main, "dateRange=30days");
@@ -210,7 +244,7 @@ describe("analytics figures", () => {
 
   it("puts revenue in the state the address ends with", async () => {
     db.reports = [report(daysAgo(1))];
-    expect((await get(main)).body.statePerformance).toEqual([{ state: "QLD", value: 100 }]);
+    expect((await get(main)).body.statePerformance).toEqual([{ state: "QLD", reports: 1, value: 100 }]);
   });
 
   it("adds up monthly and year-to-date revenue, estimates first", async () => {
@@ -268,6 +302,40 @@ describe("what the figures say", () => {
     expect((await get(completion, "dateRange=90days")).body.overall.avgDays).toBe(39);
   });
 
+  it("counts a job that took more than a year", async () => {
+    db.reports = [report(daysAgo(400), { status: "COMPLETED", completionDate: daysAgo(1) })];
+    const range = `dateRange=custom&from=${daysAgo(401).toISOString()}&to=${NOW.toISOString()}`;
+    const { overall, byHazardType } = (await get(completion, range)).body;
+    expect(overall.avgDays).toBe(399);
+    expect(byHazardType).toEqual([{ hazardType: "Water", avgDays: 399, count: 1 }]);
+  });
+
+  it("averages the year to date over every day so far, today included", async () => {
+    // 2 am UTC on 27 December, the 361st day: noon in Brisbane.
+    db.reports = [report(daysAgo(1), { totalCost: 361_000 })];
+    const { body } = await get(main, "dateRange=ytd&timeZone=UTC");
+    expect(body.daily.average.revenue).toBe(1000);
+  });
+
+  it("shows no change as no change", async () => {
+    db.reports = [report(daysAgo(40), { totalCost: 1000 }), report(daysAgo(1), { totalCost: 1001 })];
+    const { body } = await get(main);
+    expect(body.kpis.totalReports.change).toBe("0%");
+    expect(body.kpis.totalRevenue.change).toBe("0%");
+  });
+
+  it("gives a client's revenue as an amount, to the cent", async () => {
+    db.reports = [report(daysAgo(1), { totalCost: 100.45 }), report(daysAgo(2), { totalCost: -300.2 })];
+    expect((await get(main)).body.topClients).toEqual([{ name: "Client", reports: 2, revenue: -199.75 }]);
+  });
+
+  it("totals the whole year to date, however few months are shown", async () => {
+    db.reports = [report(daysAgo(1)), report(daysAgo(200)), report(daysAgo(400))];
+    const { summary, monthlyData } = (await get(monthly, "months=2")).body;
+    expect(monthlyData).toHaveLength(2);
+    expect(summary).toMatchObject({ totalReports: 1, ytd: { reports: 2, revenue: 200 } });
+  });
+
   it("lists only clients that grew as growing", async () => {
     db.reports = [
       report(daysAgo(40), { clientName: "Halved", totalCost: 200 }), report(daysAgo(1), { clientName: "Halved" }),
@@ -295,6 +363,55 @@ describe("what the figures say", () => {
     ];
     const { activities } = (await get(activity, "dateRange=7days&status=APPROVED&userId=boss")).body;
     expect(activities.map((a: { report: { title: string } }) => a.report.title)).toEqual(["Approved"]);
+  });
+});
+
+describe("recent activity", () => {
+  const titles = async (query: string) =>
+    (await get(activity, query)).body.activities.map((a: { report: { title: string } }) => a.report.title);
+
+  it("goes by the day it shows: the completion, or else the last change", async () => {
+    db.reports = [
+      report(daysAgo(60), { title: "Finished long ago, edited today", status: "COMPLETED", completionDate: daysAgo(50), updatedAt: daysAgo(0) }),
+      report(daysAgo(60), { title: "Finished this week", status: "COMPLETED", completionDate: daysAgo(3), updatedAt: daysAgo(3) }),
+      report(daysAgo(60), { title: "Edited this week", updatedAt: daysAgo(2) }),
+      report(daysAgo(4), { title: "Begun this week" }),
+      report(daysAgo(40), { title: "Untouched" }),
+    ];
+    expect(await titles("dateRange=7days")).toEqual(["Edited this week", "Finished this week", "Begun this week"]);
+    expect(await titles("dateRange=7days&limit=2")).toEqual(["Edited this week", "Finished this week"]);
+    expect(await titles("dateRange=90days&limit=1")).toEqual(["Edited this week"]);
+  });
+
+  it.each(["soon", "0", "-1", "1.5"])("refuses limit=%s", async (limit) => {
+    expect((await get(activity, `limit=${limit}`)).status).toBe(400);
+  });
+});
+
+describe("the written summary", () => {
+  const ask = (query: string) => get(narrative, `timeZone=Etc/GMT%2B1&${query}`);
+  beforeEach(() => {
+    db.reports = [report(daysAgo(1))];
+  });
+
+  it("is kept for the hour, and written again when asked", async () => {
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000).toISOString();
+    const page = (minutes: number) => {
+      const to = new Date(NOW.getTime() + minutes * 60_000);
+      return `dateRange=30days&from=${new Date(to.getTime() - 30 * 86_400_000).toISOString()}&to=${at(minutes)}`;
+    };
+    expect((await ask(page(0))).body.cacheHit).toBe(false);
+    expect((await ask(page(5))).body.cacheHit).toBe(true);
+    expect((await ask(`${page(5)}&refresh=1`)).body.cacheHit).toBe(false);
+    vi.setSystemTime(at(66));
+    expect((await ask(page(66))).body.cacheHit).toBe(false);
+    expect(writeNarrative).toHaveBeenCalledTimes(3);
+  });
+
+  it("answers the older period names for their own length, or not at all", async () => {
+    await ask("period=quarter");
+    expect(writeNarrative.mock.calls[0][0].input.period).toBe("Last 90 days");
+    expect((await ask("period=year")).status).toBe(400);
   });
 });
 
@@ -337,6 +454,8 @@ describe("the revenue forecast", () => {
     const { body } = await get(projections, "days=30&timeZone=UTC");
     expect(body.projected).toHaveLength(30);
     expect(body.projected[0].date).toBe("2026-12-28");
+    expect(body.historical).toHaveLength(90);
+    expect(body.historical[0]).toMatchObject({ date: "2026-09-29", revenue: 0 });
     expect(body.historical.at(-1)).toMatchObject({ date: "2026-12-27", revenue: 0 });
   });
 
@@ -381,6 +500,16 @@ describe("whose reports", () => {
       expect((await get(monthly, `userId=${userId}`)).status).toBe(403);
     },
   );
+
+  it.each([
+    null,
+    { format: "word", dateRange: range },
+    { format: "csv", dateRange: range, hazardType: 7 },
+    { format: "csv", dateRange: range, userId: { not: "boss" } },
+    { format: "csv", dateRange: { from: "2026-02-01", to: "2026-02-30" } },
+  ])("refuses an export asked for with %o", async (body) => {
+    expect((await csv(body)).status).toBe(400);
+  });
 
   it.each([undefined, {}, { from: "2026-12-05", to: "2026-12-01" }])(
     "asks for dates when an export has %o",
