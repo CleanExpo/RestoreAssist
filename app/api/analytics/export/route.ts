@@ -92,7 +92,7 @@ async function exportReports(
     }
     const parsed = exportRequest.safeParse(json);
     const body = parsed.data;
-    const period = body && reportPeriod({ dateRange: "custom", ...body.dateRange });
+    const period = body && reportPeriod({ dateRange: "custom", ...body.dateRange, timeZone: body.timeZone });
     const filters = body && reportFilters(body);
     if (!body || !period || !filters) {
       return apiError(request, {

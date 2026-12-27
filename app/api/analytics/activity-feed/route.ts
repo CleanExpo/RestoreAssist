@@ -128,6 +128,7 @@ export async function GET(request: NextRequest) {
       dateRange: searchParams.get("dateRange") || "30days",
       from: searchParams.get("from"),
       to: searchParams.get("to"),
+      timeZone: searchParams.get("timeZone"),
     });
     const filters = reportFilters({
       hazardType: searchParams.get("hazardType"),

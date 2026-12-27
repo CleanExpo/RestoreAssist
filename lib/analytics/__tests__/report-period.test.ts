@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   analyticsQuery,
   calendarDay,
@@ -27,6 +27,41 @@ describe("reportPeriod", () => {
 
   it("runs from 1 January for the year to date", () => {
     expect(reportPeriod({ dateRange: "ytd" }, now)!.start).toEqual(new Date(2026, 0, 1));
+  });
+
+  // Whatever clock the server keeps: a year and a plain date begin at midnight
+  // where the reader is.
+  describe.each(["UTC", "Australia/Brisbane", "America/Los_Angeles"])("on a server in %s", (server) => {
+    const before = process.env.TZ;
+    beforeAll(() => void (process.env.TZ = server));
+    afterAll(() => {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    });
+
+    it.each([
+      ["UTC", "2026-01-01T00:00:00.000Z"],
+      ["Australia/Brisbane", "2025-12-31T14:00:00.000Z"],
+      ["Australia/Sydney", "2025-12-31T13:00:00.000Z"],
+      ["America/Los_Angeles", "2026-01-01T08:00:00.000Z"],
+    ])("the year in %s starts at %s", (timeZone, start) => {
+      expect(reportPeriod({ dateRange: "ytd", timeZone }, now)!.start.toISOString()).toBe(start);
+    });
+
+    it("is already next year where the reader is", () => {
+      const newYear = new Date("2026-12-31T20:00:00Z"); // 6 am on 1 January in Brisbane
+      expect(
+        reportPeriod({ dateRange: "ytd", timeZone: "Australia/Brisbane" }, newYear)!.start.toISOString(),
+      ).toBe("2026-12-31T14:00:00.000Z");
+    });
+
+    it("reads plain dates across a clock change", () => {
+      const period = reportPeriod({
+        dateRange: "custom", from: "2026-10-04", to: "2026-10-04", timeZone: "Australia/Sydney",
+      })!;
+      expect(period.start.toISOString()).toBe("2026-10-03T14:00:00.000Z");
+      expect(period.end.toISOString()).toBe("2026-10-04T12:59:59.999Z");
+    });
   });
 
   it("covers the whole of a custom range's last day", () => {

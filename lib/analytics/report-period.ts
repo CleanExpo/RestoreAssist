@@ -19,19 +19,6 @@ export interface ReportPeriod {
   previousStart: Date;
 }
 
-/**
- * The first or last moment of a plain date; any other timestamp stands as given.
- * A day its month doesn't have is refused: JavaScript reads 30 February as 2 March.
- */
-function moment(value: string, edge: "start" | "end"): Date {
-  const [, year, month, day] = /^(\d{4})-(\d{2})-(\d{2})/.exec(value)?.map(Number) ?? [];
-  if (day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return new Date(NaN);
-  const plainDate = /^\d{4}-\d{2}-\d{2}$/.test(value);
-  return new Date(
-    plainDate ? `${value}T${edge === "start" ? "00:00:00.000" : "23:59:59.999"}` : value,
-  );
-}
-
 /** How far a time zone's clock is ahead of UTC at a moment. Unknown zones use the server's. */
 function clockAhead(at: Date, timeZone?: string | null): number {
   const parts = {
@@ -47,6 +34,25 @@ function clockAhead(at: Date, timeZone?: string | null): number {
   const part = Object.fromEntries(format.formatToParts(at).map((p) => [p.type, Number(p.value)]));
   const shown = Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute, part.second);
   return shown - Math.floor(at.getTime() / 1000) * 1000;
+}
+
+/** The moment a time zone's clock shows a time, given as if that time were UTC. */
+function whenClockShows(shown: number, timeZone?: string | null): Date {
+  const near = new Date(shown - clockAhead(new Date(shown), timeZone));
+  return new Date(shown - clockAhead(near, timeZone));
+}
+
+/**
+ * The first or last moment of a plain date where the reader is; any other
+ * timestamp stands as given. A day its month doesn't have is refused:
+ * JavaScript reads 30 February as 2 March.
+ */
+function moment(value: string, edge: "start" | "end", timeZone?: string | null): Date {
+  const [, year, month, day] = /^(\d{4})-(\d{2})-(\d{2})/.exec(value)?.map(Number) ?? [];
+  if (day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return new Date(NaN);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return new Date(value);
+  const shown = Date.parse(`${value}T${edge === "start" ? "00:00:00.000" : "23:59:59.999"}Z`);
+  return Number.isNaN(shown) ? new Date(NaN) : whenClockShows(shown, timeZone);
 }
 
 /** The same time on the reader's clock a number of days earlier, whatever daylight saving did between. */
@@ -69,10 +75,12 @@ export function reportPeriod(
   let start: Date;
   let end = now;
   if (from && (to || dateRange === "ytd")) {
-    start = moment(from, "start");
-    if (to) end = moment(to, "end");
+    start = moment(from, "start", timeZone);
+    if (to) end = moment(to, "end", timeZone);
   } else if (dateRange === "ytd") {
-    start = new Date(now.getFullYear(), 0, 1);
+    // Midnight on 1 January where the reader is, not where the server is.
+    const year = new Date(now.getTime() + clockAhead(now, timeZone)).getUTCFullYear();
+    start = whenClockShows(Date.UTC(year, 0, 1), timeZone);
   } else if (Object.hasOwn(PRESET_DAYS, dateRange)) {
     start = new Date(now.getTime() - PRESET_DAYS[dateRange] * DAY);
   } else {
