@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
+import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
 import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
@@ -74,42 +76,56 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       }
     }
 
-    const updated = await prisma.wHSIncident.update({
-      where: { id },
-      data: {
-        ...(parsed.data.status !== undefined
-          ? { status: parsed.data.status }
-          : {}),
-        ...(parsed.data.severity !== undefined
-          ? { severity: parsed.data.severity }
-          : {}),
-        ...(parsed.data.location !== undefined
-          ? { location: parsed.data.location }
-          : {}),
-        ...(parsed.data.description !== undefined
-          ? { description: parsed.data.description }
-          : {}),
-        ...(parsed.data.injuredParty !== undefined
-          ? { injuredParty: parsed.data.injuredParty }
-          : {}),
-        ...(parsed.data.injuryDescription !== undefined
-          ? { injuryDescription: parsed.data.injuryDescription }
-          : {}),
-        ...(parsed.data.inspectionId !== undefined
-          ? { inspectionId: parsed.data.inspectionId }
-          : {}),
-      },
-      select: {
-        id: true,
-        status: true,
-        severity: true,
-        location: true,
-        description: true,
-        injuredParty: true,
-        injuryDescription: true,
-        inspectionId: true,
-        updatedAt: true,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      // Hold the row so the job it is on cannot change, then queue behind any
+      // claim step on that job and on the job it is moving to.
+      const [current] = await tx.$queryRaw<
+        Array<{ inspectionId: string | null }>
+      >(
+        Prisma.sql`SELECT "inspectionId" FROM "WHSIncident" WHERE "id" = ${id} FOR UPDATE`,
+      );
+      await lockInspectionIncidents(
+        tx,
+        current?.inspectionId,
+        parsed.data.inspectionId,
+      );
+      return tx.wHSIncident.update({
+        where: { id },
+        data: {
+          ...(parsed.data.status !== undefined
+            ? { status: parsed.data.status }
+            : {}),
+          ...(parsed.data.severity !== undefined
+            ? { severity: parsed.data.severity }
+            : {}),
+          ...(parsed.data.location !== undefined
+            ? { location: parsed.data.location }
+            : {}),
+          ...(parsed.data.description !== undefined
+            ? { description: parsed.data.description }
+            : {}),
+          ...(parsed.data.injuredParty !== undefined
+            ? { injuredParty: parsed.data.injuredParty }
+            : {}),
+          ...(parsed.data.injuryDescription !== undefined
+            ? { injuryDescription: parsed.data.injuryDescription }
+            : {}),
+          ...(parsed.data.inspectionId !== undefined
+            ? { inspectionId: parsed.data.inspectionId }
+            : {}),
+        },
+        select: {
+          id: true,
+          status: true,
+          severity: true,
+          location: true,
+          description: true,
+          injuredParty: true,
+          injuryDescription: true,
+          inspectionId: true,
+          updatedAt: true,
+        },
+      });
     });
 
     return NextResponse.json({
