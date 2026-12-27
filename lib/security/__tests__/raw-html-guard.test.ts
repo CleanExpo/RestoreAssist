@@ -29,7 +29,7 @@ const STATIC = "a constant or a value the code makes, with no typed text";
 const EXCEPTIONS: Record<string, { sink: string; count: number; reason: string }> = {
   "lib/html/safe-html.ts": { sink: "innerHTML", count: 1, reason: "the one writer; takes only SafeHtml" },
   "app/billing/success/page.tsx": { sink: "dangerouslySetInnerHTML", count: 1, reason: STATIC },
-  "app/layout.tsx": { sink: "dangerouslySetInnerHTML", count: 3, reason: STATIC },
+  "app/layout.tsx": { sink: "dangerouslySetInnerHTML", count: 2, reason: STATIC },
   "app/dashboard/settings/email-templates/page.tsx": { sink: "srcDoc", count: 1, reason: "iframe sandboxed without allow-scripts" },
   "components/InspectionReportViewer.tsx": { sink: "dangerouslySetInnerHTML", count: 1, reason: "print stylesheet" },
   "components/ProfessionalDocumentViewer.tsx": { sink: "dangerouslySetInnerHTML", count: 1, reason: "cleaned by DOMPurify first" },
