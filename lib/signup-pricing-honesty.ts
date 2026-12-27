@@ -125,7 +125,7 @@ export function signupNoJsFallbackText(): string {
       "Trial catalogue no longer says a credit card is not required",
     );
   }
-  return `Free trial: ${days} days. No credit card required. ${afterTrialPlanNote()}`;
+  return `Free trial: ${days} days and ${PRICING_CONFIG.free.trialReportCredits} report credits. No credit card required. JavaScript is required to start. ${afterTrialPlanNote()}`;
 }
 
 export type PublicPricingCtaKind =
