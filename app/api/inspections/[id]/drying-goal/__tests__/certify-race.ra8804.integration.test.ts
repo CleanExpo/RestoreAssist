@@ -1,0 +1,131 @@
+/**
+ * RA-8804: a wet reading saved while the drying goal is being certified still
+ * stops the certification.
+ *
+ * Real route, real database, two real transactions, with the order forced by
+ * watching Postgres. Runs only with DATABASE_URL (CI Unit Tests job,
+ * npm run test:db).
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import type { Prisma } from "@prisma/client";
+
+const getServerSession = vi.fn();
+vi.mock("next-auth", () => ({
+  getServerSession: (...a: unknown[]) => getServerSession(...a),
+}));
+vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/pulse/notify-client-change", () => ({
+  notifyClientDryingChange: async () => undefined,
+}));
+
+import { prisma } from "@/lib/prisma";
+import { waitsBehind } from "@/lib/__tests__/helpers/waits-behind";
+import { PUT } from "../route";
+
+const S = `ra8804-${Date.now().toString(36)}`;
+const TX = { timeout: 20_000, maxWait: 10_000 };
+let ownerId = "";
+let orgId = "";
+
+const reading = (inspectionId: string, over: Partial<Prisma.MoistureReadingUncheckedCreateInput>) => ({
+  inspectionId,
+  location: "Hall",
+  surfaceType: "timber",
+  moistureLevel: 10,
+  depth: "Surface",
+  isMonitoringPoint: true,
+  ...over,
+});
+
+async function seedDryJob(tag: string) {
+  const { id } = await prisma.inspection.create({
+    data: {
+      userId: ownerId,
+      inspectionNumber: `${S}-${tag}`,
+      propertyAddress: "1 Drying St, Brisbane QLD",
+      propertyPostcode: "4000",
+    },
+  });
+  await prisma.moistureReading.create({
+    data: reading(id, { location: "Study", moistureLevel: 12, isBaseline: true, isMonitoringPoint: false }),
+  });
+  const hall = await prisma.moistureReading.create({ data: reading(id, {}) });
+  await prisma.dryingGoalRecord.create({
+    data: {
+      inspectionId: id,
+      targetCategory: "Category 1",
+      targetClass: "Class 2",
+      materialTargets: { timber: 12 },
+    },
+  });
+  return { id, hall: hall.id };
+}
+
+const certify = async (id: string) => {
+  const res = await PUT(
+    new NextRequest(`http://localhost/api/inspections/${id}/drying-goal`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ signedOffBy: true }),
+    }),
+    { params: Promise.resolve({ id }) },
+  );
+  return { status: res.status, json: await res.json() };
+};
+const goalOf = (inspectionId: string) =>
+  prisma.dryingGoalRecord.findUniqueOrThrow({
+    where: { inspectionId },
+    select: { goalAchieved: true, signedOffBy: true },
+  });
+
+describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings take turns", () => {
+  beforeAll(async () => {
+    const owner = await prisma.user.create({
+      data: { email: `${S}@test.local`, role: "ADMIN", subscriptionStatus: "ACTIVE" },
+    });
+    ownerId = owner.id;
+    const org = await prisma.organization.create({ data: { name: S, ownerId, country: "AU" } });
+    orgId = org.id;
+    await prisma.user.update({ where: { id: ownerId }, data: { organizationId: orgId } });
+    getServerSession.mockResolvedValue({ user: { id: ownerId, name: "Owner", role: "ADMIN" } });
+  });
+
+  afterAll(async () => {
+    await prisma.inspection.deleteMany({ where: { userId: ownerId } });
+    await prisma.organization.deleteMany({ where: { id: orgId } });
+    await prisma.user.deleteMany({ where: { id: ownerId } });
+  });
+
+  it.each([
+    [
+      "a new wet reading",
+      (tx: Prisma.TransactionClient, job: { id: string }) =>
+        tx.moistureReading.create({ data: reading(job.id, { location: "Kitchen", moistureLevel: 30 }) }),
+    ],
+    [
+      "a reading corrected to wet",
+      (tx: Prisma.TransactionClient, job: { hall: string }) =>
+        tx.moistureReading.update({ where: { id: job.hall }, data: { moistureLevel: 30 } }),
+    ],
+  ])("%s being saved at the same moment stops the sign-off", async (what, save) => {
+    const job = await seedDryJob(what);
+    let signing: ReturnType<typeof certify> | undefined;
+    await prisma.$transaction(async (tx) => {
+      await save(tx, job);
+      signing = certify(job.id);
+      await waitsBehind(tx, signing);
+    }, TX);
+    const res = await signing!;
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ status: "IN_PROGRESS", failingReadings: [{ moistureLevel: 30 }] });
+    expect(await goalOf(job.id)).toEqual({ goalAchieved: false, signedOffBy: null });
+  });
+
+  it("two people signing at once record one sign-off", async () => {
+    const job = await seedDryJob("twice");
+    const both = await Promise.all([certify(job.id), certify(job.id)]);
+    expect(both.filter((r) => r.json.signedOffBy === ownerId)).toHaveLength(1);
+    expect(await goalOf(job.id)).toEqual({ goalAchieved: true, signedOffBy: ownerId });
+  });
+});

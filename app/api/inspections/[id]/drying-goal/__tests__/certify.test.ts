@@ -33,6 +33,9 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     (await m.claim(scope, data))
       ? work({
           dryingGoalRecord: { updateMany: m.txUpdateMany, findUnique: m.txFindUnique },
+          moistureReading: {
+            findMany: async () => (await m.inspectionFindFirst()).moistureReadings,
+          },
         })
       : null,
 }));

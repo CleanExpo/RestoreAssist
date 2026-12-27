@@ -45,6 +45,59 @@ function buildMaterialTargets(): Record<string, number> {
   return targets;
 }
 
+const READING_SELECT = {
+  id: true,
+  location: true,
+  surfaceType: true,
+  moistureLevel: true,
+  isBaseline: true,
+  isMonitoringPoint: true,
+  unit: true,
+  invalidatedAt: true,
+  recordedAt: true,
+  createdAt: true,
+} satisfies Prisma.MoistureReadingSelect;
+
+type GoalReading = Prisma.MoistureReadingGetPayload<{ select: typeof READING_SELECT }>;
+
+/** Reference reading (unaffected like material, same building) first; the
+ * stored guide snapshot only where no reference exists. */
+function judgeReadings(rows: GoalReading[], materialTargets: Record<string, number>) {
+  const readings = latestMonitoringReadingsForDryingGoal(rows);
+  const evaluation = evaluateDryingGoal(readings, materialTargets, pickReferenceReadings(rows));
+  return { readings, evaluation, met: readings.length > 0 && evaluation.failing.length === 0 };
+}
+
+/** The answer for a goal that is not met: nothing recorded, and what is still wet. */
+function notMetResponse({ readings, evaluation }: ReturnType<typeof judgeReadings>) {
+  if (readings.length === 0) {
+    return NextResponse.json({
+      status: "IN_PROGRESS",
+      message: "No moisture readings recorded yet.",
+      readingsChecked: 0,
+      failingReadings: [],
+    });
+  }
+  return NextResponse.json({
+    status: "IN_PROGRESS",
+    message: dryingGoalProgressMessage(evaluation.failing.length),
+    readingsChecked: readings.length,
+    failingReadings: evaluation.failing,
+    goalBases: evaluation.bases,
+  });
+}
+
+/**
+ * RA-8804: holds the job's readings still while the goal is certified.
+ * Every new reading points at its Inspection row, and Postgres makes that
+ * insert wait for this lock, whichever screen or tool saves it. Locking the
+ * existing readings does the same for a correction.
+ */
+async function holdReadings(tx: Prisma.TransactionClient, inspectionId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "Inspection" WHERE "id" = ${inspectionId} FOR UPDATE`;
+  await tx.$queryRaw`SELECT "id" FROM "MoistureReading" WHERE "inspectionId" = ${inspectionId} ORDER BY "id" FOR UPDATE`;
+}
+
 interface RouteParams {
   params: Promise<{ id: string }>;
 }
@@ -314,20 +367,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const inspection = await prisma.inspection.findFirst({
       where: tenancy.data.inspectionManyWhere,
       include: {
-        moistureReadings: {
-          select: {
-            id: true,
-            location: true,
-            surfaceType: true,
-            moistureLevel: true,
-            isBaseline: true,
-            isMonitoringPoint: true,
-            unit: true,
-            invalidatedAt: true,
-            recordedAt: true,
-            createdAt: true,
-          },
-        },
+        moistureReadings: { select: READING_SELECT },
       },
     });
     if (!inspection) {
@@ -359,35 +399,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
 
     const materialTargets = record.materialTargets as Record<string, number>;
-    const readings = latestMonitoringReadingsForDryingGoal(
-      inspection.moistureReadings,
-    );
-
-    if (readings.length === 0) {
-      return NextResponse.json({
-        status: "IN_PROGRESS",
-        message: "No moisture readings recorded yet.",
-        readingsChecked: 0,
-        failingReadings: [],
-      });
-    }
-
-    // Reference reading (unaffected like material, same building) first;
-    // the stored guide snapshot only where no reference exists.
-    const references = pickReferenceReadings(inspection.moistureReadings);
-    const evaluation = evaluateDryingGoal(readings, materialTargets, references);
-    const failingReadings = evaluation.failing;
-    const readingSnapshot = evaluation.snapshot;
-
-    if (failingReadings.length > 0) {
-      return NextResponse.json({
-        status: "IN_PROGRESS",
-        message: dryingGoalProgressMessage(failingReadings.length),
-        readingsChecked: readings.length,
-        failingReadings,
-        goalBases: evaluation.bases,
-      });
-    }
+    const firstLook = judgeReadings(inspection.moistureReadings, materialTargets);
+    if (!firstLook.met) return notMetResponse(firstLook);
 
     // ALL readings are at or below target. Marking the goal ACHIEVED is a
     // certification that goes into the report, so it stays with the owner's
@@ -409,33 +422,46 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const totalDryingDays = Math.ceil(dryingMs / (1000 * 60 * 60 * 24));
 
     // Scoped and conditional: a reassignment, or a concurrent certify, between
-    // the read above and this write changes 0 rows.
-    const updated = await writeWithinInspectionScope(
+    // the read above and this write changes 0 rows. The readings are held and
+    // judged again here, so a wet reading saved since the first look still
+    // stops the certification.
+    const outcome = await writeWithinInspectionScope(
       tenancy.data.inspectionManyWhere,
       { updatedAt: now },
       async (tx) => {
+        const judged = judgeReadings(
+          await tx.moistureReading.findMany({ where: { inspectionId }, select: READING_SELECT }),
+          materialTargets,
+        );
+        if (!judged.met) return { judged, record: null };
         const claimed = await tx.dryingGoalRecord.updateMany({
           where: { inspectionId, goalAchieved: false },
           data: {
             goalAchieved: true,
             goalAchievedAt: now,
             totalDryingDays,
-            finalReadingsSnapshot: readingSnapshot as unknown as Prisma.InputJsonValue,
+            finalReadingsSnapshot: judged.evaluation.snapshot as unknown as Prisma.InputJsonValue,
             signedOffBy: signOffRequested ? session.user.id : null,
             signedOffAt: signOffRequested ? now : null,
           },
         });
         if (claimed.count === 0) return null;
-        return tx.dryingGoalRecord.findUnique({ where: { inspectionId } });
+        const certified = await tx.dryingGoalRecord.findUnique({ where: { inspectionId } });
+        return certified && { judged, record: certified };
       },
+      { lockFirst: (tx) => holdReadings(tx, inspectionId) },
     );
-    if (!updated) {
+    if (outcome && !outcome.record) return notMetResponse(outcome.judged);
+    if (!outcome?.record) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Drying goal not found or already certified",
         status: 404,
       });
     }
+
+    const { record: updated } = outcome;
+    const { readings, evaluation } = outcome.judged;
 
     void notifyClientDryingChange(inspectionId);
 
