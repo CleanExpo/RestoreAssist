@@ -90,12 +90,12 @@ describe("RestoreAssist marketing choice on public routes", () => {
       expect(setMarketing(document, new URL("/?utm_source=prior", location.origin), "allow")).toBe("allow");
       history.replaceState(null, "", path);
       const container = document.createElement("div");
-      document.body.appendChild(container);
       container.innerHTML = renderToString(<MarketingChoicePanel />);
       const panel = within(container);
       const buttons = panel.getAllByRole("button") as HTMLButtonElement[];
       expect(buttons).toHaveLength(2);
       expect(buttons.every((button) => button.disabled)).toBe(true);
+      document.body.appendChild(container);
       render(<MarketingChoicePanel />, { container, hydrate: true });
       const withdraw = await panel.findByRole("button", { name: "Withdraw consent" });
       expect((withdraw as HTMLButtonElement).disabled).toBe(false);
