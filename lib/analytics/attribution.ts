@@ -4,6 +4,8 @@
 export const FIRST_TOUCH_COOKIE = "ra_ft";
 
 const MAX_LEN = 120;
+// Leave headroom below the browser limit for the cookie name and attributes.
+const MAX_TOUCH_VALUE_LENGTH = 3800;
 
 export type FirstTouch = {
   source?: string;
@@ -17,7 +19,9 @@ export type FirstTouch = {
 };
 
 const CAMPAIGN_KEYS = ["source", "medium", "campaign", "content", "term"] as const;
-const CLICK_ID_KEYS = ["gclid", "fbclid"] as const;
+const GOOGLE_CLICK_KEYS = ["gclid", "gbraid", "wbraid"] as const;
+const CLICK_ID_KEYS = [...GOOGLE_CLICK_KEYS, "fbclid"] as const;
+const UNSUPPORTED_LABEL_CHAR = /(?![\u200C\u200D])[\p{C}\p{Zl}\p{Zp}]/u;
 
 const KEYS: (keyof FirstTouch)[] = [
   ...CAMPAIGN_KEYS,
@@ -27,8 +31,8 @@ const KEYS: (keyof FirstTouch)[] = [
 ];
 
 function campaignLabel(value: string) {
-  const printable = value.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "");
-  return Array.from(printable.trim()).slice(0, MAX_LEN).join("") || undefined;
+  const printable = value.replace(new RegExp(UNSUPPORTED_LABEL_CHAR, "gu"), "");
+  return Array.from(printable.trim()).slice(0, MAX_LEN).join("").trimEnd() || undefined;
 }
 
 const PREFERENCE = "ra_marketing";
@@ -133,12 +137,12 @@ export function syncMarketing(doc: CookieJar, page: Page, capture = false): Mark
     for (const key of CAMPAIGN_KEYS) {
       const value = q.get("utm_" + key);
       // Check decoded values before truncation, including IDs in repeated query parameters.
-      if (value && !/[\p{C}\p{Zl}\p{Zp}]/u.test(value) && !clickIds.some((id) => value.includes(id))) {
+      if (value && !UNSUPPORTED_LABEL_CHAR.test(value) && !clickIds.some((id) => value.includes(id))) {
         const label = campaignLabel(value);
         if (label) touch[key] = label;
       }
     }
-    if (!touch.source && q.getAll("gclid").some(Boolean)) touch.source = "google-ads";
+    if (!touch.source && GOOGLE_CLICK_KEYS.some((key) => q.getAll(key).some(Boolean))) touch.source = "google-ads";
     if (!touch.source && q.getAll("fbclid").some(Boolean)) touch.source = "meta";
     if (doc.referrer) {
       const host = new URL(doc.referrer).hostname;
@@ -149,7 +153,13 @@ export function syncMarketing(doc: CookieJar, page: Page, capture = false): Mark
       touch.landing = page.pathname;
     }
     if (cookieValue(doc, PREFERENCE) === ALLOW) {
-      const value = MARKER + encodeURIComponent(JSON.stringify(touch));
+      let value = MARKER + encodeURIComponent(JSON.stringify(touch));
+      // Keep the source and core campaign fields before lower-priority labels.
+      for (const key of [...CAMPAIGN_KEYS].reverse()) {
+        if (value.length <= MAX_TOUCH_VALUE_LENGTH) break;
+        delete touch[key];
+        value = MARKER + encodeURIComponent(JSON.stringify(touch));
+      }
       write(doc, page, FIRST_TOUCH_COOKIE, value);
       if (cookieValue(doc, FIRST_TOUCH_COOKIE) !== value) return "unset";
     }

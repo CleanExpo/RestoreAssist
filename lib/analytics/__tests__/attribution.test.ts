@@ -132,6 +132,8 @@ describe("marketing consent", () => {
   it.each([
     ["gclid", "google-ads"],
     ["fbclid", "meta"],
+    ["gbraid", "google-ads"],
+    ["wbraid", "google-ads"],
   ])("drops every campaign label containing a decoded %s", (provider, source) => {
     const keys = ["source", "medium", "campaign", "content", "term"];
     for (const key of keys) {
@@ -161,6 +163,45 @@ describe("marketing consent", () => {
     expect(setMarketing(doc, page, "allow")).toBe("allow");
     expect(signup()).toMatchObject({ source: "café", campaign: "caf", term: "😀".repeat(120) });
     expect(signup()).not.toHaveProperty("content");
+  });
+
+  it("keeps attribution when encoded Unicode labels exceed the browser cookie limit", () => {
+    const page = new URL("/report-check", origin);
+    const label = "😀".repeat(120);
+    for (const key of ["source", "medium", "campaign", "content", "term"]) {
+      page.searchParams.set("utm_" + key, label);
+    }
+    const { doc, jar, signup } = browser();
+    const bounded = {
+      referrer: "",
+      get cookie() { return doc.cookie; },
+      set cookie(value: string) {
+        if (value.split(";", 1)[0].length <= 4096) doc.cookie = value;
+      },
+    };
+    expect(setMarketing(bounded, page, "allow")).toBe("allow");
+    expect(jar.get(FIRST_TOUCH_COOKIE)!.length).toBeLessThanOrEqual(3800);
+    expect(signup()).toMatchObject({ source: label, medium: label, landing: "/report-check" });
+    expect(signup()).not.toHaveProperty("term");
+  });
+
+  it("preserves joining characters in printable campaign labels", () => {
+    const page = new URL("/report-check", origin);
+    page.searchParams.set("utm_source", "👩‍🔧");
+    page.searchParams.set("utm_term", "داده‌نما");
+    const { doc, signup } = browser();
+    expect(setMarketing(doc, page, "allow")).toBe("allow");
+    expect(signup()).toMatchObject({ source: "👩‍🔧", term: "داده‌نما" });
+  });
+
+  it("normalises a label identically before storage and on signup", () => {
+    const page = new URL("/report-check", origin);
+    page.searchParams.set("utm_source", "x".repeat(119) + " z");
+    const { doc, jar, signup } = browser();
+    expect(setMarketing(doc, page, "allow")).toBe("allow");
+    const raw = jar.get(FIRST_TOUCH_COOKIE)!.slice("v1.".length);
+    expect(JSON.parse(decodeURIComponent(raw)).source).toBe("x".repeat(119));
+    expect(signup()?.source).toBe("x".repeat(119));
   });
 
   it("rejects invalid choices without changing or collecting anything", () => {
