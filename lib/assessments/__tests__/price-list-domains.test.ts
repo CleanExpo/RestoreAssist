@@ -370,6 +370,7 @@ describe("biohazard sanitation is priced on 20 m2, not 215.28 (review round 2)",
 
 it("the water moisture summary leaves out humidity and temperature readings (RA-8804)", async () => {
   const reading = (moistureLevel: number, unit: string | null) => ({
+    location: "Hall",
     surfaceType: "timber floor",
     moistureLevel,
     unit,
