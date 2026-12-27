@@ -37,7 +37,9 @@ import {
   recordTransitionBlocked,
   recordTransitionSuccess,
 } from "@/lib/telemetry/progress";
+import type { GuardContext, GuardResult } from "./guards/types";
 import { classifyGaps } from "./gate-policy";
+import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
 import {
   assertInspectionTenancy,
   assertReportTenancy,
@@ -296,35 +298,61 @@ export async function transition(
 
   // Run guard (M-21 v1 ships a minimal guard; M-2 Stage×Evidence contract
   // fleshes this out in a follow-up PR — see .claude/board-2026-04-18/00-board-minutes.md §5.2)
-  const guardSnapshot = await runGuard({
+  const guardContext = {
     claimProgressId: cp.id,
     reportId: cp.reportId,
     inspectionId: cp.inspectionId,
     fromState: cp.currentState,
     toState,
     key: args.key,
-  });
-  if (!guardSnapshot.passed) {
+  };
+  const guardRefused = (reason: string | undefined) => {
     void recordTransitionBlocked({
       claimProgressId: cp.id,
       transitionKey: args.key,
       userId: args.actorUserId,
-      payload: {
-        code: "GUARD_FAILED",
-        reason: guardSnapshot.reason ?? null,
-      },
+      payload: { code: "GUARD_FAILED", reason: reason ?? null },
+    });
+    return {
+      ok: false as const,
+      code: "GUARD_FAILED" as const,
+      message: reason ?? "Guard function rejected transition",
+    };
+  };
+  let firstCheck: GuardResult;
+  try {
+    firstCheck = await runGuard(prisma, guardContext);
+  } catch (err) {
+    // Nothing was written: the step is safe to try again.
+    console.error("[progress.transition] guard read failed", err);
+    void recordTransitionBlocked({
+      claimProgressId: cp.id,
+      transitionKey: args.key,
+      userId: args.actorUserId,
+      payload: { code: "INTERNAL", stage: "guard" },
     });
     return {
       ok: false,
-      code: "GUARD_FAILED",
-      message: guardSnapshot.reason ?? "Guard function rejected transition",
+      code: "INTERNAL",
+      message: "The checks for this step could not be completed; try again",
     };
   }
+  if (!firstCheck.passed) return guardRefused(firstCheck.reason);
 
   // Optimistic-locked write (CLAUDE.md rule 9 analogue — never read-then-write).
   const expectedVersion = args.expectedVersion ?? cp.version;
   try {
     const result = await prisma.$transaction(async (tx) => {
+      // RA-8808: an incident saved since the first check must still hold the
+      // claim, so steps that depend on incidents are checked again here, in
+      // the transaction that moves the claim and with incident writes queued.
+      let guardSnapshot = firstCheck;
+      if (cp.inspectionId && INCIDENT_CHECKED_STEPS.has(args.key)) {
+        await lockInspectionIncidents(tx, cp.inspectionId);
+        guardSnapshot = await runGuard(tx, guardContext);
+        if (!guardSnapshot.passed) throw new GuardRefusedError(guardSnapshot.reason);
+      }
+
       const updated = await tx.claimProgress.updateMany({
         where: { id: cp.id, version: expectedVersion },
         data: {
@@ -434,6 +462,7 @@ export async function transition(
 
     return { ok: true, data: result.trans };
   } catch (err) {
+    if (err instanceof GuardRefusedError) return guardRefused(err.reason);
     if (err instanceof StaleVersionError) {
       void recordTransitionBlocked({
         claimProgressId: cp.id,
@@ -552,17 +581,28 @@ function computeIntegrityHash(args: {
  * Guards implement the Stage × Required Evidence matrix from Board
  * minutes §5.2 — see lib/progress/guards/ for the 20 per-key handlers.
  */
-async function runGuard(ctx: {
-  claimProgressId: string;
-  reportId: string;
-  inspectionId: string | null;
-  fromState: ClaimState;
-  toState: ClaimState;
-  key: TransitionKey;
-}): Promise<import("./guards/types").GuardResult> {
+/** The steps whose guards read WHS incidents. */
+export const INCIDENT_CHECKED_STEPS: ReadonlySet<TransitionKey> = new Set<TransitionKey>([
+  "attest_stabilisation",
+  "whs_incident_raised",
+  "whs_cleared",
+  "initiate_closeout",
+  "close_claim",
+]);
+
+class GuardRefusedError extends Error {
+  constructor(readonly reason: string | undefined) {
+    super("guard_refused");
+  }
+}
+
+async function runGuard(
+  db: typeof prisma | Prisma.TransactionClient,
+  ctx: GuardContext,
+): Promise<GuardResult> {
   const { guardFor } = await import("./guards");
   const guard = guardFor(ctx.key);
-  return guard(prisma, ctx);
+  return guard(db, ctx);
 }
 
 async function dispatchIntegrations(transitionId: string, key: TransitionKey) {
