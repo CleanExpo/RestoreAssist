@@ -10,13 +10,14 @@ import {
 } from "@/lib/analytics/attribution";
 
 export function MarketingChoicePanel() {
-  const [choice, setChoice] = useState<MarketingChoice>("unset");
-  const [failed, setFailed] = useState(false);
+  const [choice, setChoice] = useState<MarketingChoice | "checking">("checking");
+  const [failed, setFailed] = useState<"allow" | "decline" | null>(null);
 
   useEffect(() => {
     const refresh = () => {
-      setChoice(syncMarketing(document, location, false));
-      if (marketingIsOff(document)) setFailed(false);
+      const current = syncMarketing(document, location, false);
+      setChoice(current);
+      if (current !== "allow") setFailed(marketingIsOff(document) ? null : "decline");
     };
     queueMicrotask(refresh);
     window.addEventListener("pageshow", refresh);
@@ -32,7 +33,7 @@ export function MarketingChoicePanel() {
   function choose(next: "allow" | "decline") {
     const saved = setMarketing(document, location, next);
     setChoice(syncMarketing(document, location));
-    setFailed(saved !== next);
+    setFailed(saved === next ? null : next);
   }
 
   return (
@@ -55,8 +56,12 @@ export function MarketingChoicePanel() {
         </Button>
       </div>
       <p role="status" className="mt-2">
-        {failed
-          ? "We couldn’t confirm the change. Clear site cookies in your browser to turn off marketing."
+        {choice === "checking"
+          ? "Checking your marketing cookie settings…"
+          : failed === "allow"
+          ? "We couldn’t confirm your opt-in. Check your browser’s cookie settings and try again."
+          : failed === "decline"
+          ? "We couldn’t confirm your settings. Clear site cookies in your browser to turn off marketing."
           : choice === "allow"
             ? "Marketing cookies are on."
             : choice === "decline"

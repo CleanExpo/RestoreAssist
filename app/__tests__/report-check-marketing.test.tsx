@@ -100,6 +100,40 @@ describe("RestoreAssist marketing choice on public routes", () => {
     }
   });
 
+  it("explains a blocked opt-in without confirming it", async () => {
+    const panel = await visit("/report-check", "first");
+    const blocked = vi.spyOn(document, "cookie", "set").mockImplementation(() => {});
+    try {
+      fireEvent.click(panel.getByRole("button", { name: "Allow marketing cookies" }));
+      expect(panel.getByRole("status").textContent).toContain("couldn’t confirm your opt-in");
+      expect(readAtSignup()).toBeNull();
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
+  it.each([
+    "allow-v1; ra_marketing=decline-v1",
+    "decline-v1; ra_marketing=allow-v1",
+    "decline-v1; ra_ft=v1.surviving",
+  ])(
+    "warns after a reload with conflicting choices in the order %s",
+    async (choices) => {
+      const read = vi.spyOn(document, "cookie", "get").mockReturnValue("ra_marketing=" + choices);
+      try {
+        const first = await visit("/signup", "first");
+        expect(first.getByRole("status").textContent).toContain("couldn’t confirm");
+        const reloaded = await visit("/report-check", "later");
+        expect(reloaded.getByRole("status").textContent).toContain("couldn’t confirm");
+        read.mockReturnValue("");
+        const cleared = await visit("/signup", "cleared");
+        expect(cleared.getByRole("status").textContent).toBe("Marketing cookies are off.");
+      } finally {
+        read.mockRestore();
+      }
+    },
+  );
+
   it("refreshes a withdrawal made in another tab without collecting again", async () => {
     const panel = await visit("/report-check", "first");
     fireEvent.click(panel.getByRole("button", { name: "Allow marketing cookies" }));
