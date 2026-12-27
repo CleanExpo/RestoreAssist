@@ -101,6 +101,8 @@ function JobDryingGoal({
       if (request !== newest.current) return null;
       setGoal(latest);
       setState("ready");
+      // Someone else may have signed off since this person was refused.
+      if (latest && isSigned(latest)) setError(null);
       return latest;
     } catch (err) {
       if (request !== newest.current) return null;

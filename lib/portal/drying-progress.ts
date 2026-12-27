@@ -14,7 +14,7 @@
 import { prisma } from "@/lib/prisma";
 import {
   isProgressReading,
-  materialKey,
+  surfaceKey,
   pickReferenceReadings,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
@@ -104,7 +104,7 @@ export function buildPortalDryingProgress(
     const days = new Map<string, Map<string, PortalDryingReadingInput>>();
     const latest = new Map<string, PortalDryingReadingInput>();
     for (const r of list) {
-      const material = label(materialKey(r.surfaceType));
+      const material = label(surfaceKey(r.surfaceType));
       const key = dayKey(r.recordedAt);
       const day = days.get(key) ?? new Map<string, PortalDryingReadingInput>();
       day.set(material, r);

@@ -367,3 +367,20 @@ describe("biohazard sanitation is priced on 20 m2, not 215.28 (review round 2)",
     }
   });
 });
+
+it("the water moisture summary leaves out humidity and temperature readings (RA-8804)", async () => {
+  const reading = (moistureLevel: number, unit: string | null) => ({
+    surfaceType: "timber floor",
+    moistureLevel,
+    unit,
+    isBaseline: false,
+    invalidatedAt: null,
+  });
+  inspectionFindUnique.mockResolvedValue({
+    ...INSPECTION,
+    moistureReadings: [reading(10, null), reading(70, "RH"), reading(24, "CELSIUS")],
+  });
+  resolvePricing.mockResolvedValue(FULL_PRICE_LIST);
+  const r = await waterDomain.generate({ ...baseInput, options: null });
+  expect(JSON.stringify(r)).toContain("1 moisture readings logged: 0 wet, 0 drying, 1 at or below");
+});

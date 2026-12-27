@@ -23,6 +23,7 @@ import { prisma } from "@/lib/prisma";
 import { waitsBehind } from "@/lib/__tests__/helpers/waits-behind";
 import { transition } from "@/lib/progress/service";
 import { PUT } from "../route";
+import { PATCH as groupReadings } from "../../group-readings/route";
 
 const S = `ra8804-${Date.now().toString(36)}`;
 const TX = { timeout: 20_000, maxWait: 10_000 };
@@ -177,6 +178,32 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     await certify(job.id);
     expect(await step(job.report)).toMatchObject({ ok: true });
     expect(await stateOf(job.report)).toBe("DRYING_CERTIFIED");
+  });
+
+  it("grouping readings takes its turn behind a sign-off, so neither blocks the other", async () => {
+    const job = await seedDryJob("group");
+    let grouping: Promise<Response> | undefined;
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Inspection" WHERE "id" = ${job.id} FOR UPDATE`;
+      grouping = groupReadings(
+        new NextRequest(`http://localhost/api/inspections/${job.id}/group-readings`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ assignments: [{ name: "Ground floor", readingIds: [job.hall] }] }),
+        }),
+        { params: Promise.resolve({ id: job.id }) },
+      );
+      expect(await waitsBehind(tx, grouping)).toBe("waiting");
+      // Nothing is written before its turn: the audit entry waits here too, so
+      // waiting alone doesn't show that the readings did.
+      expect(await prisma.moistureReading.findUniqueOrThrow({ where: { id: job.hall } })).toMatchObject({
+        affectedArea: null,
+      });
+    }, TX);
+    expect((await grouping!).status).toBe(200);
+    expect(await prisma.moistureReading.findUniqueOrThrow({ where: { id: job.hall } })).toMatchObject({
+      affectedArea: "Ground floor",
+    });
   });
 
   it("the same person pressing twice records one sign-off", async () => {

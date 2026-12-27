@@ -39,10 +39,12 @@ import {
 } from "@/lib/drying-goal/evidence";
 import { pointNames } from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
+import { resolveTimeZone, wallClockAt } from "@/lib/calendar/zoned-time";
 
-/** Format a Date to a YYYY-MM-DD string in local time */
-function toDateKey(date: Date): string {
-  return date.toISOString().substring(0, 10);
+/** The YYYY-MM-DD day of a reading where the business works. */
+function toDateKey(date: Date, timeZone: string): string {
+  const { year, month, day } = wallClockAt(date, timeZone);
+  return [year, month, day].map((part) => String(part).padStart(2, "0")).join("-");
 }
 
 // ── Internal DB row type (matches Prisma select shape) ───────────────────────
@@ -136,6 +138,7 @@ async function buildReport(
         select: { ...DRYING_READING_SELECT, notes: true },
       },
       dryingGoalRecord: { select: { materialTargets: true } },
+      user: { select: { organization: { select: { timezone: true } } } },
       affectedAreas: {
         select: {
           roomZoneId: true,
@@ -162,12 +165,13 @@ async function buildReport(
   // a room read on an earlier day is still wet.
   const judged = judgeDrying(allReadings, materialTargets);
   const names = pointNames(judged.evidence.rows);
+  const timeZone = resolveTimeZone(inspection.user?.organization?.timezone);
   const byDate = new Map<string, RawReading[]>();
   const byTime = allReadings
     .filter(isProgressReading)
     .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
   for (const r of byTime) {
-    const key = toDateKey(new Date(r.recordedAt));
+    const key = toDateKey(new Date(r.recordedAt), timeZone);
     if (!byDate.has(key)) byDate.set(key, []);
     byDate.get(key)!.push(r);
   }
@@ -399,6 +403,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     }
 
     const report = await buildReport(inspectionId, { date, notes });
+    if (!report.dailyLogs.some((log) => log.date === date)) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "There are no readings on that date. Use a day in the log, as YYYY-MM-DD.",
+        status: 400,
+      });
+    }
     return NextResponse.json({ report });
   } catch (error) {
     return fromException(request, error, {

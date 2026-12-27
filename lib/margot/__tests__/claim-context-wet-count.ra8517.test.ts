@@ -32,7 +32,7 @@ function row(p: Partial<Row> & Pick<Row, "id" | "location" | "surfaceType" | "mo
   };
 }
 
-function prismaWith(readings: Row[]) {
+function prismaWith(readings: Row[], materialTargets?: Record<string, number>) {
   return {
     inspection: {
       findFirst: async () => ({
@@ -42,6 +42,7 @@ function prismaWith(readings: Row[]) {
         claimNumber: "C-1",
         clientId: "client-1",
         report: { incidentDate: at("15"), waterCategory: "1" },
+        dryingGoalRecord: materialTargets ? { materialTargets } : null,
       }),
     },
     moistureReading: { findMany: async () => readings },
@@ -95,6 +96,14 @@ describe("loadClaimContext wetReadingCount (RA-8517 item 6)", () => {
       { inspectionId: "insp-1" },
     );
     expect(ctx).toMatchObject({ wetReadingCount: 1, baselineCaptured: false, monitoringPointCount: 1 });
+  });
+
+  it("counts a reading above the goal set for the job (RA-8804)", async () => {
+    const hall = [row({ id: "m1", location: "Hall", surfaceType: "timber", moistureLevel: 10 })];
+    const wet = async (goals?: Record<string, number>) =>
+      (await loadClaimContext(prismaWith(hall, goals), { inspectionId: "insp-1" }))?.wetReadingCount;
+    expect(await wet()).toBe(0);
+    expect(await wet({ Timber: 9 })).toBe(1);
   });
 
   it("counts a reading above the job's reference reading even when it is under 15%", async () => {

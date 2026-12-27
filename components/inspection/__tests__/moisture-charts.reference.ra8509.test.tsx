@@ -74,6 +74,65 @@ it("the trend chart judges mixed materials each by its own guide, with no shared
   expect(container.textContent).not.toContain("Guide ≤19%");
 });
 
+it("the progress chart draws no shared line across materials with different guides", () => {
+  const { container } = render(
+    <DryingProgressChart
+      readings={[
+        { ...progressReadings[0], id: "a" },
+        { ...progressReadings[1], id: "b", location: "Lounge wall", surfaceType: "Drywall", moistureLevel: 8 },
+      ]}
+    />,
+  );
+  expect(container.textContent).toContain("Guide: each material's own");
+  expect(container.textContent).not.toContain("Guide ≤");
+});
+
+it("both charts count the wetter of two readings taken at the same time", () => {
+  const at = "2026-11-20T09:00:00Z";
+  const pair = [10, 30].map((moistureLevel, i) => ({ ...progressReadings[0], id: `s${i}`, recordedAt: at, moistureLevel }));
+  for (const readings of [pair, [...pair].reverse()]) {
+    const trend = render(<MoistureTrendChart readings={readings} references={REFERENCES} />);
+    expect(screen.getByText(/1 location above/)).toBeInTheDocument();
+    trend.unmount();
+    const progress = render(<DryingProgressChart readings={readings} references={REFERENCES} />);
+    expect(screen.getByRole("row", { name: /Hall floor/ })).toHaveTextContent("30%");
+    progress.unmount();
+  }
+});
+
+it("the progress chart keeps one line for a point whose material was typed two ways", () => {
+  render(
+    <DryingProgressChart
+      readings={[
+        { ...progressReadings[0], point: "Hall floor", surfaceType: "Drywall" },
+        { ...progressReadings[1], point: "Hall floor", surfaceType: "Gyprock", moistureLevel: 1 },
+      ]}
+    />,
+  );
+  expect(screen.getAllByRole("row", { name: /Hall floor/ })).toHaveLength(1);
+  expect(screen.getByText(/1 location dry/)).toBeInTheDocument();
+  expect(screen.queryByText(/still wet/)).not.toBeInTheDocument();
+});
+
+it("both charts judge a reading by the goal the report gives it", () => {
+  // The job's own goal for timber is 9%, well under the guide's 19%.
+  const withGoal = <T extends object>(rows: T[]) => rows.map((r) => ({ ...r, target: 9 }));
+  const trend = render(<MoistureTrendChart readings={withGoal(trendReadings)} />);
+  expect(trend.container.textContent).toContain("Hall floor (guide ≤9%)");
+  expect(trend.container.textContent).toContain("Guide ≤9%");
+  trend.unmount();
+  const progress = render(<DryingProgressChart readings={withGoal(progressReadings)} />);
+  const line = screen.getByRole("row", { name: /Hall floor/ });
+  expect(line).toHaveTextContent("≤9%");
+  expect(line).toHaveTextContent("Drying");
+  expect(progress.container.textContent).toContain("Guide ≤9%");
+  expect(progress.container.textContent).not.toContain("≤19%");
+  progress.unmount();
+  // A reference reading still wins over it.
+  render(<MoistureTrendChart readings={withGoal(trendReadings)} references={REFERENCES} />);
+  expect(screen.getByText(/Hall floor \(reference ≤12%\)/)).toBeInTheDocument();
+});
+
 const progressReadings = [
   { id: "p1", location: "Hall floor", surfaceType: "timber", moistureLevel: 22, depth: "Surface", recordedAt: "2026-11-18T09:00:00Z" },
   { id: "p2", location: "Hall floor", surfaceType: "timber", moistureLevel: 14, depth: "Surface", recordedAt: "2026-11-20T09:00:00Z" },

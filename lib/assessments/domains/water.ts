@@ -19,6 +19,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { gstForInspection } from "@/lib/assessments/gst";
 import { resolveInspectionPriceList } from "@/lib/assessments/inspection-price-list";
 import type { CompanyPricingRates } from "@/lib/nir-cost-estimation";
@@ -32,7 +33,6 @@ import {
 import {
   getDryStandard,
   isProgressReading,
-  materialKey,
   pickReferenceReadings,
   readingGoalStatus,
 } from "@/lib/iicrc-dry-standards";
@@ -323,14 +323,15 @@ export const waterDomain: DomainPlugin = {
       // guide value. Unknown materials without a reference count toward total only.
       const references = pickReferenceReadings(inspection.moistureReadings);
       const moistureSummary = inspection.moistureReadings
-        .filter(isProgressReading)
+        .filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit))
         .reduce(
           (acc, r) => {
             acc.total += 1;
-            const key = materialKey(r.surfaceType);
-            const known = key === "other" || getDryStandard(key).material !== "other";
+            const surface = r.surfaceType ?? "";
+            const known =
+              surface.trim().toLowerCase() === "other" || getDryStandard(surface).material !== "other";
             const { goal, status } = readingGoalStatus(
-              { surfaceType: key, moistureLevel: r.moistureLevel ?? 0, unit: r.unit },
+              { surfaceType: surface, moistureLevel: r.moistureLevel ?? 0, unit: r.unit },
               references,
             );
             if (goal.basis === "guide" && !known) return acc;

@@ -106,4 +106,41 @@ describe("points and their names (RA-8804)", () => {
       6: "Den",
     });
   });
+
+  it("a place typed like another point's full name still gets its own name", () => {
+    const names = pointNames([
+      row("1"),
+      row("2", { depth: "Deep" }),
+      row("3", { location: "Hall, timber, Surface" }),
+    ]);
+    expect(new Set(names.values()).size).toBe(3);
+  });
+
+  it("text typed with a divider never joins two points", () => {
+    const latest = latestMonitoringReadingsForDryingGoal([
+      row("1", { location: "Hall|timber", surfaceType: "Surface", depth: "Deep", mapY: null, moistureLevel: 30 }),
+      row("2", { location: "Hall", surfaceType: "timber", depth: "Surface|Deep", mapY: null }),
+    ]);
+    expect(latest.map((r) => r.id)).toEqual(["1", "2"]);
+  });
+
+  it("gives the same points whatever order the readings arrive in", () => {
+    const at = (id: string, mapX: number, time: number, moistureLevel: number) =>
+      row("0", { id, mapX, recordedAt: new Date(time), moistureLevel });
+    const [a, b, c] = [at("a", 0.2, 1, 30), at("b", 0.24, 1, 30), at("c", 0.28, 1, 30)];
+    const later = [at("d", 0.16, 2, 10), at("e", 0.24, 3, 10)];
+    const latest = (first: Array<ReturnType<typeof row>>) =>
+      latestMonitoringReadingsForDryingGoal([...first, ...later]).map((r) => r.id).sort();
+    expect(latest([c, b, a])).toEqual(latest([a, c, b]));
+  });
+
+  it("a dry wall never stands in for a wet floor of the same material, but a respelling is the same surface", () => {
+    const latest = (first: string, then: string) =>
+      latestMonitoringReadingsForDryingGoal([
+        row("1", { surfaceType: first, moistureLevel: 30 }),
+        row("2", { surfaceType: then }),
+      ]).map((r) => r.id);
+    expect(latest("Timber floor", "Timber wall")).toEqual(["1", "2"]);
+    expect(latest("Drywall", "Gyprock")).toEqual(["2"]);
+  });
 });

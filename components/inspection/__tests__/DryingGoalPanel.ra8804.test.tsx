@@ -153,6 +153,26 @@ describe("DryingGoalPanel", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(/job owner or a manager/);
   });
 
+  it("drops a refusal once someone else's sign-off is showing", async () => {
+    api.load.mockResolvedValue(open);
+    api.certify.mockRejectedValue(new Error("The job owner or a manager certifies the drying goal."));
+    show();
+    const button = await certifyButton();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(button);
+    await screen.findByRole("alert");
+    // Coming back while still unsigned keeps the reason on screen.
+    const before = api.load.mock.calls.length;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(api.load.mock.calls.length).toBe(before + 1));
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
+    expect(screen.getByRole("alert")).toBeTruthy();
+    api.load.mockResolvedValue(signed);
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(await screen.findByText(/Certified and signed off/i)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("keeps the choices and shows why when the job is finished (RA-7968)", async () => {
     const real = await vi.importActual<typeof import("@/lib/drying-goal/client")>("@/lib/drying-goal/client");
     api.start.mockImplementation(real.startDryingGoal);

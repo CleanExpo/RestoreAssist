@@ -117,6 +117,40 @@ describe("kind 1: every reader gets the goal from the owner", () => {
     expect(result.failing[0]).toMatchObject({ target: 1.5, basis: "guide" });
   });
 
+  it.each([
+    ["Wood-look vinyl", "vinyl"],
+    ["wood fibre insulation", "insulation"],
+    ["Plasterboard on timber frame", "plasterboard"],
+    ["Dry wall", "plasterboard"],
+    ["plaster-board", "plasterboard"],
+    ["Plaster  board", "plasterboard"],
+    ["Softwood", "softwood"],
+    ["Plywood", "timber"],
+    ["Tile", "other"],
+  ])("%s uses the %s guide row (RA-8804)", (name, material) => {
+    expect(getDryStandard(name).material).toBe(material);
+  });
+
+  it.each([
+    ["Plasterboard", "Plaster  board"],
+    ["Gyprock", "gyprock wall"],
+    ["Timber", "timber floor"],
+    ["Timber wall", "Timber-floor"],
+    ["Gyprock (plasterboard)", "drywall"],
+  ])("a %s reference sets the goal for %s", (reference, monitored) => {
+    const refs = pickReferenceReadings([
+      { surfaceType: reference, moistureLevel: 1, isBaseline: true, unit: null, invalidatedAt: null },
+    ]);
+    expect(resolveDryingGoal(monitored, refs)).toEqual({ target: 1, basis: "reference" });
+  });
+
+  it("the same surface's reference wins, then the lowest of the same material, never another product", () => {
+    const refs = { "timber floor": 12, "timber wall": 9, plywood: 5 };
+    expect(resolveDryingGoal("Timber floor", refs).target).toBe(12);
+    expect(resolveDryingGoal("Timber ceiling", refs).target).toBe(9);
+    expect(resolveDryingGoal("Plywood", { timber: 12 }).basis).toBe("guide");
+  });
+
   it("PDF Section 4 rows judge a reading against the job's reference, not fixed bands", () => {
     const refs = { timber: 12.5 };
     const row = moistureRowGoal({ material: "timber", moistureLevel: 15 }, refs);

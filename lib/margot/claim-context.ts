@@ -8,7 +8,12 @@ import {
   latestMonitoringReadingsForDryingGoal,
 } from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
-import { pickReferenceReadings, readingGoalStatus } from "@/lib/iicrc-dry-standards";
+import {
+  pickReferenceReadings,
+  readingGoalStatus,
+  storedTargetFor,
+  storedTargetsByMaterial,
+} from "@/lib/iicrc-dry-standards";
 
 export type ClaimContext = {
   inspectionId: string;
@@ -68,6 +73,7 @@ export async function loadClaimContext(
       claimNumber: true,
       clientId: true,
       report: { select: { incidentDate: true, waterCategory: true } },
+      dryingGoalRecord: { select: { materialTargets: true } },
     },
   });
   if (!inspection) return null;
@@ -97,13 +103,15 @@ export async function loadClaimContext(
 
   const latest = latestMonitoringReadingsForDryingGoal(readings);
   // RA-8517: no fixed number here. The drying goal owner decides, using the
-  // job's reference readings first and the guide only without one.
+  // job's reference readings first, then the goals set for it, then the guide.
   const references = pickReferenceReadings(readings);
+  const stored = storedTargetsByMaterial(inspection.dryingGoalRecord?.materialTargets);
   const wetReadingCount = latest.filter(
     (r) =>
       readingGoalStatus(
         { surfaceType: r.surfaceType, moistureLevel: r.moistureLevel, unit: r.unit },
         references,
+        storedTargetFor(stored, r.surfaceType),
       ).status !== "dry",
   ).length;
   const { baselineCaptured } = moistureFacts(readings);

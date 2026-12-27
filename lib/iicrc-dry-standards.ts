@@ -119,16 +119,23 @@ export const METER_TYPES = [
   { value: "infrared", label: "Infrared Thermometer" },
 ];
 
+/** Lower case, with every dash, bracket, slash and extra space made one space. */
+const words = (text: string | null | undefined) =>
+  (text ?? "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
 /**
  * The guide row a free-text surface type belongs to, by the words in it: the
  * job form lets people type "Drywall" or "timber floor". Every reader finds its
  * guide value through here, so a chart and a sign-off can't disagree.
  */
 const GUIDE_WORDS: ReadonlyArray<readonly [material: string, words: RegExp]> = [
-  ["softwood", /softwood|pine/],
-  ["particleboard", /particle ?board|mdf|chipboard/],
-  ["plasterboard", /plaster ?board|drywall|gypsum|gyprock|\bgib\b/],
-  ["timber", /timber|wood/],
+  ["softwood", /softwood|\bpine\b/],
+  ["particleboard", /particle ?board|\bmdf\b|chip ?board/],
+  ["plasterboard", /plaster ?board|dry ?wall|gypsum|gyprock|\bgib\b/],
+  ["timber", /timber|(?<!soft)wood/],
   ["concrete", /concrete|masonry|slab/],
   ["carpet", /carpet/],
   ["vinyl", /vinyl|lvt|lvp/],
@@ -136,9 +143,17 @@ const GUIDE_WORDS: ReadonlyArray<readonly [material: string, words: RegExp]> = [
   ["brick", /brick|render/],
 ];
 
+/**
+ * A name can hold two materials' words: "wood-look vinyl", "wood fibre
+ * insulation". The one with the lowest guide value is used, so an unclear name
+ * never makes a wet reading pass.
+ */
 export function guideMaterial(surfaceType: string | null | undefined): string {
-  const text = (surfaceType ?? "").toLowerCase();
-  return GUIDE_WORDS.find(([, words]) => words.test(text))?.[0] ?? "other";
+  const text = words(surfaceType);
+  const dry = (material: string) =>
+    MOISTURE_GUIDE_VALUES.find((s) => s.material === material)!.dryThreshold;
+  const named = GUIDE_WORDS.filter(([, pattern]) => pattern.test(text)).map(([material]) => material);
+  return named.sort((a, b) => dry(a) - dry(b))[0] ?? "other";
 }
 
 /** The guide row for a material or surface type (falls back to "other"). */
@@ -200,24 +215,52 @@ export interface ReferenceCandidate {
  * Other names for the same material. Only true synonyms: a reference reading
  * sets the goal for like material, so "plywood" never stands in for "timber".
  */
-const SAME_MATERIAL: Record<string, string> = {
-  drywall: "plasterboard",
-  "plaster board": "plasterboard",
-  gyprock: "plasterboard",
-  gypsum: "plasterboard",
-  "gypsum board": "plasterboard",
-  gib: "plasterboard",
-  "gib board": "plasterboard",
-  hardwood: "timber",
-  pine: "softwood",
-  lvt: "vinyl",
-  lvp: "vinyl",
-};
+const SAME_MATERIAL: ReadonlyArray<readonly [names: RegExp, material: string]> = [
+  [/\b(plaster board|dry ?wall|gyprock|(gypsum|gib)( board)?)\b/g, "plasterboard"],
+  [/\b(hardwood|wood|wooden)\b/g, "timber"],
+  [/\bpine\b/g, "softwood"],
+  [/\b(particle board|chip ?board)\b/g, "particleboard"],
+  [/\b(lvt|lvp)\b/g, "vinyl"],
+];
 
-/** Material key used to match a reference reading to a monitored reading. */
-export function materialKey(surfaceType: string | null | undefined): string {
-  const name = (surfaceType ?? "").trim().toLowerCase();
-  return SAME_MATERIAL[name] ?? name;
+/**
+ * One spelling for a surface: "Plaster  board wall" and "Gyprock wall" are the
+ * same surface. A timber floor and a timber wall stay two surfaces, so this is
+ * what tells monitored points apart.
+ */
+export function surfaceKey(surfaceType: string | null | undefined): string {
+  const name = SAME_MATERIAL.reduce(
+    (text, [names, material]) => text.replace(names, material),
+    words(surfaceType),
+  );
+  // "Gyprock (plasterboard)" says the same thing twice.
+  return name.replace(/\b(\p{L}+)( \1\b)+/gu, "$1");
+}
+
+/** Words for where a material is, which don't change what it is. */
+const PLACE_WORDS =
+  /\b(sub ?floor|floor|flooring|floorboards?|walls?|ceilings?|skirting|skirtings|frames?|framing|studs?|joists?|sheets?|sheeting|lining)\b/g;
+
+/** The material alone: a timber floor and a timber wall are both timber. */
+function materialKey(surface: string): string {
+  return words(surfaceKey(surface).replace(PLACE_WORDS, " ")) || surfaceKey(surface);
+}
+
+/**
+ * The job's reference reading for a surface: one taken on the same surface,
+ * else the lowest taken on the same material somewhere else in the building.
+ */
+export function referenceFor(
+  references: Record<string, number>,
+  surfaceType: string | null | undefined,
+): number | undefined {
+  const usable = Object.entries(references).filter(([, mc]) => Number.isFinite(mc));
+  const surface = surfaceKey(surfaceType);
+  const same = usable.filter(([name]) => surfaceKey(name) === surface);
+  const like = same.length > 0
+    ? same
+    : usable.filter(([name]) => materialKey(name) === materialKey(surface));
+  return like.length > 0 ? Math.min(...like.map(([, mc]) => mc)) : undefined;
 }
 
 /**
@@ -241,8 +284,9 @@ function timestamp(r: ReferenceCandidate): number {
 }
 
 /**
- * Reference reading per material: the newest valid baseline reading
- * (`isBaseline`, not invalidated, moisture-content unit) for that material.
+ * Reference reading per surface: the newest valid baseline reading
+ * (`isBaseline`, not invalidated, moisture-content unit) for that surface.
+ * `referenceFor` finds the one that applies to a reading.
  * Relative-humidity and other non-MC readings are never used
  * (lib/moisture/units.ts owns that rule).
  */
@@ -255,7 +299,7 @@ export function pickReferenceReadings(
     if (!isMoistureContentUnit(r.unit)) continue;
     const mc = r.moistureLevel;
     if (typeof mc !== "number" || !Number.isFinite(mc)) continue;
-    const key = materialKey(r.surfaceType);
+    const key = surfaceKey(r.surfaceType);
     if (!key) continue;
     const at = timestamp(r);
     const prev = newest.get(key);
@@ -279,8 +323,8 @@ export function resolveDryingGoal(
   storedTarget?: number | null,
   unit?: string | null,
 ): DryingGoal {
-  const ref = isMoistureContentUnit(unit) ? references[materialKey(material)] : undefined;
-  if (typeof ref === "number" && Number.isFinite(ref)) {
+  const ref = isMoistureContentUnit(unit) ? referenceFor(references, material) : undefined;
+  if (ref !== undefined) {
     return { target: ref, basis: "reference" };
   }
   if (typeof storedTarget === "number" && Number.isFinite(storedTarget)) {
@@ -332,7 +376,7 @@ export interface DryingGoalEvaluation {
 export function storedTargetsByMaterial(storedTargets: unknown): Record<string, number> {
   const stored: Record<string, number> = {};
   for (const [k, v] of Object.entries((storedTargets ?? {}) as Record<string, number>)) {
-    stored[materialKey(k)] = v;
+    stored[surfaceKey(k)] = v;
   }
   return stored;
 }
@@ -342,7 +386,11 @@ export function storedTargetFor(
   stored: Record<string, number>,
   surfaceType: string,
 ): number | undefined {
-  return stored[materialKey(surfaceType)] ?? stored[guideMaterial(surfaceType)];
+  return (
+    stored[surfaceKey(surfaceType)] ??
+    stored[materialKey(surfaceType)] ??
+    stored[guideMaterial(surfaceType)]
+  );
 }
 
 /** Evaluates monitored readings against their drying goals (reference first). */
@@ -420,12 +468,7 @@ export function readingGoalStatus(
   storedTarget?: number | null,
 ): { goal: DryingGoal; status: MoistureStatus } {
   const goal = resolveDryingGoal(reading.surfaceType, references, storedTarget, reading.unit);
-  const status = getMoistureStatus(
-    reading.moistureLevel,
-    reading.surfaceType,
-    goal.basis === "reference" ? goal.target : undefined,
-  );
-  return { goal, status };
+  return { goal, status: getMoistureStatus(reading.moistureLevel, reading.surfaceType, goal.target) };
 }
 
 /**
@@ -477,8 +520,8 @@ export function dryingGoalTableRows(
   const seen = new Set(Object.keys(references));
   for (const r of readings) {
     if (!isProgressReading(r) || !isMoistureContentUnit(r.unit)) continue;
-    const key = materialKey(r.surfaceType);
-    if (!key || seen.has(key)) continue;
+    const key = surfaceKey(r.surfaceType);
+    if (!key || seen.has(key) || referenceFor(references, key) !== undefined) continue;
     seen.add(key);
     rows.push({ material: key, target: getDryStandard(key).dryThreshold, basis: "guide" });
   }
@@ -499,26 +542,19 @@ export interface ChartReadingGoal {
 /**
  * Goal and status of one reading on a chart or map. The job's reference
  * reading for the reading's material wins (`references` comes from
- * `pickReferenceReadings`). Without one, the material's own guide row
- * applies.
+ * `pickReferenceReadings`). Without one, the goal set for the job applies when
+ * the reading carries it as `target`, then the material's own guide row.
  */
 export function chartReadingGoal(
-  reading: { surfaceType: string; moistureLevel: number; unit?: string | null },
+  reading: { surfaceType: string; moistureLevel: number; unit?: string | null; target?: number | null },
   references: Record<string, number> = {},
 ): ChartReadingGoal {
-  const goal = resolveDryingGoal(reading.surfaceType, references, undefined, reading.unit);
-  if (goal.basis === "reference") {
-    return {
-      target: goal.target,
-      basis: "reference",
-      status: getMoistureStatus(reading.moistureLevel, reading.surfaceType, goal.target),
-    };
-  }
-  return {
-    target: goal.target,
-    basis: "guide",
-    status: getMoistureStatus(reading.moistureLevel, reading.surfaceType),
-  };
+  const { goal, status } = readingGoalStatus(
+    { ...reading, unit: reading.unit },
+    references,
+    reading.target,
+  );
+  return { ...goal, status };
 }
 
 export interface ChartReferenceLine {
@@ -539,15 +575,24 @@ export function chartReferenceLines(
   const lines: ChartReferenceLine[] = [];
   const seen = new Set<string>();
   for (const surfaceType of surfaceTypes) {
-    const key = materialKey(surfaceType);
-    if (!key || seen.has(key)) continue;
+    const target = referenceFor(references, surfaceType);
+    const key = JSON.stringify([materialKey(surfaceType), target]);
+    if (target === undefined || seen.has(key)) continue;
     seen.add(key);
-    const target = references[key];
-    if (typeof target === "number" && Number.isFinite(target)) {
-      lines.push({ material: surfaceType.trim(), target });
-    }
+    lines.push({ material: surfaceType.trim(), target });
   }
   return lines;
+}
+
+/**
+ * The one guide value every reading on a chart shares, or null when they
+ * differ: a line for timber drawn across plasterboard would call it dry.
+ */
+export function chartSharedGuide(
+  readings: ReadonlyArray<Parameters<typeof chartReadingGoal>[0]>,
+): number | null {
+  const values = new Set(readings.map((r) => chartReadingGoal(r).target));
+  return values.size === 1 ? [...values][0] : null;
 }
 
 // ── Plain-English wording for messages, certificates and reports ─────────────

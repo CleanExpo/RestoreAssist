@@ -48,7 +48,7 @@ const reading = (over: Record<string, unknown>) => ({
   ...over,
 });
 
-async function report(readings: unknown[], materialTargets?: Record<string, number>) {
+async function report(readings: unknown[], materialTargets?: Record<string, number>, timezone?: string) {
   m.findUnique.mockResolvedValue({
     id: "insp_1",
     inspectionNumber: "INS-1",
@@ -58,6 +58,7 @@ async function report(readings: unknown[], materialTargets?: Record<string, numb
     moistureReadings: readings,
     affectedAreas: [],
     dryingGoalRecord: materialTargets ? { materialTargets } : null,
+    user: { organization: timezone ? { timezone } : null },
   });
   const res = await GET(new NextRequest("http://localhost/api/inspections/insp_1/monitoring-report"), {
     params: Promise.resolve({ id: "insp_1" }),
@@ -166,3 +167,33 @@ it("names a deep point apart from the surface one in the same room", async () =>
   expect(r.dailyLogs[0].readings[0].point).toBe("Lounge, timber, Deep");
   expect(r.dailyLogs[1].readings[0].point).toBe("Lounge, timber, Surface");
 });
+
+it("puts a morning reading on that day where the business works", async () => {
+  // 9 am on 27 December in Brisbane is still 26 December in UTC.
+  const morning = { recordedAt: new Date("2026-12-26T23:00:00Z") };
+  const late = { recordedAt: new Date("2026-12-27T13:30:00Z") };
+  const days = async (zone: string) =>
+    (await report([reading({ id: "a", ...morning }), reading({ id: "b", ...late })], undefined, zone)).dailyLogs.map(
+      (log: { date: string }) => log.date,
+    );
+  expect(await days("Australia/Brisbane")).toEqual(["2026-12-27"]);
+  expect(await days("Pacific/Auckland")).toEqual(["2026-12-27", "2026-12-28"]);
+});
+
+it.each([["bogus", 400], ["2026-02-31", 400], ["2026-11-05", 400], ["2026-11-02", 200]])(
+  "a note dated %s answers %i",
+  async (date, status) => {
+    await report([reading({ id: "m" })]);
+    const res = await POST(
+      new NextRequest("http://localhost/api/inspections/insp_1/monitoring-report", {
+        method: "POST",
+        body: JSON.stringify({ date, notes: "Moved a dehumidifier" }),
+      }),
+      { params: Promise.resolve({ id: "insp_1" }) },
+    );
+    expect(res.status).toBe(status);
+    if (status === 200) {
+      expect((await res.json()).report.dailyLogs[0].technicianNotes).toBe("Moved a dehumidifier");
+    }
+  },
+);

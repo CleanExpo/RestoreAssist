@@ -14,10 +14,11 @@ import {
 import { AlertTriangle, TrendingDown, CheckCircle2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CHART_CHROME, seriesColour } from "@/lib/charts/palette";
+import { newestFirst } from "@/lib/moisture/latest-monitoring-readings";
 import {
   chartReadingGoal,
   chartReferenceLines,
-  getDryStandard,
+  chartSharedGuide,
   MOISTURE_GUIDE_LABEL,
   type ChartReadingGoal,
 } from "@/lib/iicrc-dry-standards";
@@ -26,13 +27,9 @@ import {
  * Goal line. The job's reference readings win (RA-8509): one line per material
  * on the chart that has one. Only when there is none does the chart show the
  * guide, a starting guide only, not a standard (RA-8508). Each material has its
- * own guide value, so there is one line only when they all share it.
+ * own guide value, or the goal set for the job, so there is one line only when
+ * they all share it (`chartSharedGuide`).
  */
-function sharedGuide(readings: ReadonlyArray<{ surfaceType: string }>): number | null {
-  const values = new Set(readings.map((r) => getDryStandard(r.surfaceType).dryThreshold));
-  return values.size === 1 ? [...values][0] : null;
-}
-
 const NOT_A_STANDARD = MOISTURE_GUIDE_LABEL.toLowerCase();
 
 interface MoistureReading {
@@ -43,6 +40,8 @@ interface MoistureReading {
   recordedAt: string;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit?: string | null;
+  /** The goal the report judged this reading against, when it says. */
+  target?: number | null;
 }
 
 interface MoistureTrendChartProps {
@@ -53,7 +52,7 @@ interface MoistureTrendChartProps {
 }
 
 function goalFor(
-  r: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit">,
+  r: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit" | "target">,
   references: Record<string, number>,
 ): ChartReadingGoal {
   return chartReadingGoal(r, references);
@@ -92,10 +91,8 @@ function buildChartData(readings: MoistureReading[]) {
   const byTime: SeriesData = {};
   const locations = new Set<string>();
 
-  const sorted = [...readings].sort(
-    (a, b) =>
-      new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime(),
-  );
+  // Newest last, so the wetter of two at the same time is the one drawn.
+  const sorted = [...readings].sort(newestFirst).reverse();
 
   for (const r of sorted) {
     const time = new Date(r.recordedAt).getTime();
@@ -113,21 +110,18 @@ function buildChartData(readings: MoistureReading[]) {
   };
 }
 
+function latestPerLocation(readings: MoistureReading[]) {
+  const latest: Record<string, MoistureReading> = {};
+  for (const r of [...readings].sort(newestFirst)) latest[r.location] ??= r;
+  return latest;
+}
+
 function getAlerts(
   readings: MoistureReading[],
   references: Record<string, number>,
 ) {
   // Latest reading per location — check which are above dry standard
-  const latest: Record<string, MoistureReading> = {};
-  for (const r of readings) {
-    if (
-      !latest[r.location] ||
-      new Date(r.recordedAt) > new Date(latest[r.location].recordedAt)
-    ) {
-      latest[r.location] = r;
-    }
-  }
-  return Object.values(latest).filter(
+  return Object.values(latestPerLocation(readings)).filter(
     (r) => goalFor(r, references).status !== "dry",
   );
 }
@@ -148,6 +142,7 @@ function CustomTooltip({ active, payload, label, readings, references }: any) {
             surfaceType: source?.surfaceType ?? "other",
             moistureLevel: entry.value,
             unit: source?.unit,
+            target: source?.target,
           },
           references ?? {},
         );
@@ -189,7 +184,7 @@ function goalBasisNote(
     readings.map((r) => r.surfaceType),
     references,
   );
-  const guide = sharedGuide(readings);
+  const guide = chartSharedGuide(readings);
   return (
     <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-700 flex items-center gap-1 text-slate-600 dark:text-slate-500">
       <span>
@@ -230,17 +225,10 @@ export default function MoistureTrendChart({
     references,
   );
   const usesReference = referenceLines.length > 0;
-  const guide = sharedGuide(readings);
+  const guide = chartSharedGuide(readings);
 
   // Aggregate summary: the latest reading per location, judged against its goal
-  const latestByLocation: Record<string, MoistureReading> = {};
-  for (const r of readings) {
-    const existing = latestByLocation[r.location];
-    if (!existing || new Date(r.recordedAt) > new Date(existing.recordedAt)) {
-      latestByLocation[r.location] = r;
-    }
-  }
-  const latestGoals = Object.entries(latestByLocation).map(
+  const latestGoals = Object.entries(latestPerLocation(readings)).map(
     ([loc, r]) => [loc, r, goalFor(r, references)] as const,
   );
   const dryCount = latestGoals.filter(([, , g]) => g.status === "dry").length;

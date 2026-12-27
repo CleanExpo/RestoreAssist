@@ -139,6 +139,14 @@ describe("drying-goal PUT certification (D-028)", () => {
     expect(m.txUpdateMany).not.toHaveBeenCalled();
   });
 
+  it.each(["false", "   ", "No", "0"])("the text %j is not a request to sign", async (signedOffBy) => {
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    grant(false);
+    const res = await put({ signedOffBy });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(m.txUpdateMany.mock.calls[0][0].data.signedOffBy).toBeNull();
+  });
+
   it("records the signed-in owner as signatory, never the name in the body", async () => {
     m.session.mockResolvedValue({ user: { id: "owner_1" } });
     grant(false);

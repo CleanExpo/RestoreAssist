@@ -7,10 +7,11 @@
  * X-axis: Day 1, Day 2, Day 3 … (relative to first reading per location)
  * Y-axis: Moisture level (%)
  * Goal line: the job's reference reading, one line per material on the chart
- * that has one (RA-8509). Only when there is none, the starting guide value for
- * the most common material (not a standard, RA-8508).
+ * that has one (RA-8509). Only when there is none, the starting guide value (not
+ * a standard, RA-8508), and only when every material shares it.
  *
- * Each location-material pair becomes its own series.
+ * Each monitored point becomes its own series; without point names, each
+ * location-material pair does.
  * Lines are coloured:
  *   green  — latest reading is at or below its goal (reference, else guide)
  *   amber  — latest reading is above its goal but not in the wet band
@@ -48,12 +49,13 @@ import {
 import {
   chartReadingGoal,
   chartReferenceLines,
+  chartSharedGuide,
   getDryStandard,
-  guideMaterial,
   STATUS_COLORS,
   MOISTURE_GUIDE_LABEL,
   type ChartReadingGoal,
 } from "@/lib/iicrc-dry-standards";
+import { newestFirst } from "@/lib/moisture/latest-monitoring-readings";
 import {
   computeTargetCurve,
   type TargetCurveResult,
@@ -68,9 +70,13 @@ export interface DryingMoistureReading {
   moistureLevel: number;
   depth: string;
   recordedAt: string;
+  /** The report's name for the monitored point, whatever its material was called. */
+  point?: string;
   meterType?: string;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit?: string | null;
+  /** The goal the report judged this reading against, when it says. */
+  target?: number | null;
 }
 
 interface DryingProgressChartProps {
@@ -96,14 +102,14 @@ interface DryingProgressChartProps {
 // ── Helpers ───────────────────────────────────────────────────────
 
 
-/** Build a series key from location + surfaceType */
-function seriesKey(location: string, surfaceType: string) {
-  return `${location} (${surfaceType})`;
+/** The point's own name, else its location and material. */
+function seriesKey(r: DryingMoistureReading) {
+  return r.point ?? `${r.location} (${r.surfaceType})`;
 }
 
-/** Goal for a reading: its reference when one exists, else its guide row. */
+/** Goal for a reading: its reference, else the goal set for the job, else its guide row. */
 function goalFor(
-  r: { surfaceType: string; moistureLevel: number; unit?: string | null },
+  r: { surfaceType: string; moistureLevel: number; unit?: string | null; target?: number | null },
   references: Record<string, number>,
 ): ChartReadingGoal {
   return chartReadingGoal(r, references);
@@ -127,27 +133,21 @@ function buildChartData(readings: DryingMoistureReading[], startMs: number) {
   const dayMap: Record<string, SeriesPoint> = {};
   const seriesSet = new Set<string>();
 
-  // Sort chronologically
-  const sorted = [...readings].sort(
-    (a, b) =>
-      new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime(),
-  );
+  // Newest last, so the wetter of two at the same time is the one drawn.
+  const sorted = [...readings].sort(newestFirst).reverse();
 
   for (const r of sorted) {
     const dayNum =
       Math.floor((new Date(r.recordedAt).getTime() - startMs) / 86_400_000) + 1;
     const day = `Day ${dayNum}`;
-    const key = seriesKey(r.location, r.surfaceType);
+    const key = seriesKey(r);
 
     if (!dayMap[day]) {
       dayMap[day] = { day, dayNum };
     }
 
     // If multiple readings in same day for same series, take the latest
-    const existing = dayMap[day][key] as number | undefined;
-    if (existing === undefined || r.moistureLevel > 0) {
-      dayMap[day][key] = r.moistureLevel;
-    }
+    dayMap[day][key] = r.moistureLevel;
 
     seriesSet.add(key);
   }
@@ -163,15 +163,7 @@ function buildChartData(readings: DryingMoistureReading[], startMs: number) {
 /** Latest reading per series */
 function getLatestReadings(readings: DryingMoistureReading[]) {
   const latest: Record<string, DryingMoistureReading> = {};
-  for (const r of readings) {
-    const key = seriesKey(r.location, r.surfaceType);
-    if (
-      !latest[key] ||
-      new Date(r.recordedAt) > new Date(latest[key].recordedAt)
-    ) {
-      latest[key] = r;
-    }
-  }
+  for (const r of [...readings].sort(newestFirst)) latest[seriesKey(r)] ??= r;
   return latest;
 }
 
@@ -203,15 +195,11 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
         {label}
       </p>
       {payload.map((entry: any) => {
-        // Parse location and surfaceType back from series key
-        const match = entry.dataKey.match(/^(.+) \((.+)\)$/);
-        const location = match?.[1] ?? entry.dataKey;
-        const surfaceType = match?.[2] ?? "";
         const source = (
           latestMap as Record<string, DryingMoistureReading> | undefined
         )?.[entry.dataKey];
         const goal = goalFor(
-          { surfaceType, moistureLevel: entry.value, unit: source?.unit },
+          { surfaceType: source?.surfaceType ?? "", moistureLevel: entry.value, unit: source?.unit, target: source?.target },
           references ?? {},
         );
         const colors = STATUS_COLORS[goal.status];
@@ -224,7 +212,7 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
             />
             <div className="flex-1 min-w-0">
               <p className="text-neutral-600 dark:text-slate-400 truncate">
-                {location}
+                {source?.location ?? entry.dataKey}
               </p>
               <div className="flex items-center gap-1.5">
                 <span className={cn("font-bold", colors.text)}>
@@ -298,16 +286,8 @@ export default function DryingProgressChart({
   }).length;
   const wetCount = series.length - dryCount - dryingCount;
 
-  // Find the most common material for the primary reference line
-  const materialCounts: Record<string, number> = {};
-  for (const r of readings) {
-    const m = guideMaterial(r.surfaceType);
-    materialCounts[m] = (materialCounts[m] || 0) + 1;
-  }
-  const primaryMaterial =
-    Object.entries(materialCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ??
-    "other";
-  const primaryStd = getDryStandard(primaryMaterial);
+  const guide = chartSharedGuide(readings);
+  const materials = [...new Set(readings.map((r) => getDryStandard(r.surfaceType).label))];
   // Reference readings win; the guide line is drawn only when there is none.
   const referenceLines = chartReferenceLines(
     readings.map((r) => r.surfaceType),
@@ -451,8 +431,8 @@ export default function DryingProgressChart({
             </div>
           ) : (
             <div className="text-right text-xs text-neutral-600 dark:text-slate-500 flex-shrink-0">
-              <p className="font-medium">{primaryStd.label}</p>
-              <p>Guide ≤{primaryStd.dryThreshold}%</p>
+              <p className="font-medium">{materials.join(", ")}</p>
+              <p>{guide === null ? "Guide: each material's own" : `Guide ≤${guide}%`}</p>
               <p>{MOISTURE_GUIDE_LABEL}</p>
             </div>
           )}
@@ -509,13 +489,13 @@ export default function DryingProgressChart({
                   }}
                 />
               ))
-            ) : (
+            ) : guide === null ? null : (
               <ReferenceLine
-                y={primaryStd.dryThreshold}
+                y={guide}
                 stroke={CHART_CHROME.reference}
                 strokeDasharray="6 3"
                 label={{
-                  value: `Guide ≤${primaryStd.dryThreshold}%`,
+                  value: `Guide ≤${guide}%`,
                   position: "insideTopRight",
                   fontSize: 10,
                   fill: CHART_CHROME.reference,

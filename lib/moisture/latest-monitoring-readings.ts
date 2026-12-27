@@ -4,7 +4,7 @@
  * readings are excluded from the drying-goal pass/fail set.
  */
 
-import { isProgressReading, materialKey } from "@/lib/iicrc-dry-standards";
+import { isProgressReading, surfaceKey } from "@/lib/iicrc-dry-standards";
 
 export type MoistureReadingRow = {
   id: string;
@@ -29,7 +29,9 @@ export type MoistureReadingRow = {
   createdAt?: Date | string | null;
 };
 
-function readingTimestamp(r: MoistureReadingRow): number {
+type TimedReading = Pick<MoistureReadingRow, "id" | "moistureLevel" | "recordedAt" | "createdAt">;
+
+function readingTimestamp(r: TimedReading): number {
   const raw = r.recordedAt ?? r.createdAt;
   if (!raw) return 0;
   const t = raw instanceof Date ? raw.getTime() : new Date(raw).getTime();
@@ -55,7 +57,8 @@ function spotKeys(readings: ReadonlyArray<MoistureReadingRow>) {
     const place = tidy(r.location);
     const named = rooms.get(place);
     const room = r.sketchRoomId || (named?.size === 1 ? [...named][0] : "");
-    return [room, place, materialKey(r.surfaceType), tidy(r.depth || "Surface")].join("|");
+    // As JSON, so typed text can never run from one part of the name into the next.
+    return JSON.stringify([room, place, surfaceKey(r.surfaceType), tidy(r.depth || "Surface")]);
   };
 }
 
@@ -103,9 +106,15 @@ function pointsOfSpot<T extends MoistureReadingRow>(spot: T[]): T[][] {
   return [...points.map((point) => point.readings), ...(unpinned.length > 0 ? [unpinned] : [])];
 }
 
-/** Newest first. Two readings with the same time count as the wetter one. */
-const newestFirst = (a: MoistureReadingRow, b: MoistureReadingRow) =>
-  readingTimestamp(b) - readingTimestamp(a) || b.moistureLevel - a.moistureLevel;
+/**
+ * Newest first. Two readings with the same time count as the wetter one, then
+ * go by id, so the same readings give the same points whatever order they
+ * arrive in.
+ */
+export const newestFirst = (a: TimedReading, b: TimedReading) =>
+  readingTimestamp(b) - readingTimestamp(a) ||
+  b.moistureLevel - a.moistureLevel ||
+  (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /**
  * The job's monitored points, each with its readings newest first. References
@@ -139,7 +148,8 @@ export function countMonitoringPoints(readings: MoistureReadingRow[]): number {
 
 /**
  * A name for each reading's point, for charts and lists. Points in one place
- * that would share a name also say their material and depth, then a number.
+ * that would share a name also say their material and depth, then a number. No
+ * two points ever get the same name.
  */
 export function pointNames(readings: MoistureReadingRow[]): Map<string, string> {
   const points = dryingPoints(readings);
@@ -156,15 +166,14 @@ export function pointNames(readings: MoistureReadingRow[]): Map<string, string> 
   };
   const sharesPlace = tally(place);
   const sharesDetail = tally(detail);
-  const used = new Map<string, number>();
+  const used = new Set<string>();
   const names = new Map<string, string>();
   for (const point of points) {
-    let name = sharesPlace(point) ? detail(point) : place(point);
-    if (sharesDetail(point)) {
-      const n = (used.get(tidy(name)) ?? 0) + 1;
-      used.set(tidy(name), n);
-      name = `${name}, point ${n}`;
-    }
+    const base = sharesPlace(point) ? detail(point) : place(point);
+    let name = sharesDetail(point) ? `${base}, point 1` : base;
+    // A place can be typed to look like another point's full name.
+    for (let n = 2; used.has(tidy(name)); n++) name = `${base}, point ${n}`;
+    used.add(tidy(name));
     for (const reading of point) names.set(reading.id, name);
   }
   return names;

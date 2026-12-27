@@ -367,7 +367,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         status: 400,
       });
     }
-    const signOffRequested = Boolean(signedOffBy);
+    const named = typeof signedOffBy === "string" ? signedOffBy.trim() : "";
+    const signOffRequested =
+      signedOffBy === true || (named !== "" && !/^(false|no|0|null|undefined)$/i.test(named));
 
     // Verify ownership
     // D-028: the owner's reach, plus the technician assigned to the job.
