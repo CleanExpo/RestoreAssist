@@ -26,6 +26,7 @@ vi.mock("@/lib/entitlements", () => ({
   requireAddon: (...args: unknown[]) => requireAddon(...args),
 }));
 vi.mock("@/lib/idempotency", () => ({
+  getIdempotencyKey: () => ({ ok: true, key: null }),
   withIdempotency: async (
     request: NextRequest,
     _scope: string,

@@ -107,6 +107,46 @@ export interface InvoiceCalcResult {
 }
 
 /**
+ * Take the discount off, then add shipping, for lines already added up.
+ *
+ * The per-item-weighted GST total is scaled to the discounted base (not a flat
+ * `subtotal * 0.1`, which would override mixed per-item rates). A fixed amount
+ * wins over a percentage. Shipping is taxed at the document's own rate.
+ */
+export function applyInvoiceAdjustments(
+  lines: { subtotalExGST: number; gstAmount: number },
+  adjustments: Pick<
+    InvoiceCalcInput,
+    "discountAmount" | "discountPercentage" | "shippingAmount"
+  >,
+  defaultGstRatePercent: number,
+): InvoiceCalcResult {
+  const { discountAmount, discountPercentage, shippingAmount } = adjustments;
+  let { subtotalExGST, gstAmount } = lines;
+
+  const preDiscountSubtotal = subtotalExGST;
+  const discount =
+    discountAmount ||
+    (discountPercentage
+      ? Math.round(subtotalExGST * (discountPercentage / 100))
+      : 0);
+  if (discount) {
+    subtotalExGST -= discount;
+    gstAmount =
+      preDiscountSubtotal > 0
+        ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
+        : 0;
+  }
+
+  if (shippingAmount) {
+    subtotalExGST += shippingAmount;
+    gstAmount += Math.round(shippingAmount * (defaultGstRatePercent / 100));
+  }
+
+  return { subtotalExGST, gstAmount, totalIncGST: subtotalExGST + gstAmount };
+}
+
+/**
  * Compute invoice totals identically to the create/update API routes.
  *
  * Mirrors, line-for-line, the server algorithm:
@@ -150,36 +190,11 @@ export function calculateInvoiceTotals(
     gstAmount += itemGst;
   }
 
-  // Apply discounts — matches server: scale the per-item-weighted GST total
-  // proportionally to the discounted base (NOT a flat round(subtotal * 0.1),
-  // which would override mixed per-item gstRate on a discounted invoice).
-  const preDiscountSubtotal = subtotalExGST;
-  if (discountAmount) {
-    subtotalExGST -= discountAmount;
-    gstAmount =
-      preDiscountSubtotal > 0
-        ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
-        : 0;
-  } else if (discountPercentage) {
-    const discount = Math.round(subtotalExGST * (discountPercentage / 100));
-    subtotalExGST -= discount;
-    gstAmount =
-      preDiscountSubtotal > 0
-        ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
-        : 0;
-  }
-
-  // Add shipping — server charges GST on shipping/freight.
-  if (shippingAmount) {
-    subtotalExGST += shippingAmount;
-    gstAmount += Math.round(
-      shippingAmount * (defaultGstRatePercent / 100),
-    );
-  }
-
-  const totalIncGST = subtotalExGST + gstAmount;
-
-  return { subtotalExGST, gstAmount, totalIncGST };
+  return applyInvoiceAdjustments(
+    { subtotalExGST, gstAmount },
+    { discountAmount, discountPercentage, shippingAmount },
+    defaultGstRatePercent,
+  );
 }
 
 /**

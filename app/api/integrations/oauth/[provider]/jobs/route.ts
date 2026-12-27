@@ -9,6 +9,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import type { ReportStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
@@ -20,9 +21,15 @@ import {
   checkIntegrationAccess,
   createSubscriptionRequiredResponse,
 } from "@/lib/integrations/subscription-guard";
-import { INTEGRATION_IMPORT_FAILURE_MESSAGE } from "@/lib/integrations/sync-error";
+import {
+  INTEGRATION_IMPORT_FAILURE_MESSAGE,
+  missingFromSync,
+} from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
+
+/** Shown in the report until someone fills it in, as AI drafts do. */
+const TO_BE_COMPLETED = "To be completed";
 
 export async function GET(
   request: NextRequest,
@@ -39,7 +46,10 @@ export async function GET(
     }
 
     // Check subscription status - external integrations require paid subscription
-    const subscriptionCheck = await checkIntegrationAccess(session.user.id, (await params).provider);
+    const subscriptionCheck = await checkIntegrationAccess(
+      session.user.id,
+      (await params).provider,
+    );
     if (!subscriptionCheck.isAllowed) {
       return NextResponse.json(
         createSubscriptionRequiredResponse(subscriptionCheck),
@@ -61,17 +71,21 @@ export async function GET(
 
     // Find integration
     const selection = await selectOAuthIntegration({
-      prisma, userId: session.user.id, provider, requireReady: false,
+      prisma,
+      userId: session.user.id,
+      provider,
+      requireReady: false,
       workspaceId: subscriptionCheck.foundingTrialWorkspaceId,
     });
     if (!selection.ok && selection.reason !== "NOT_FOUND") {
       return apiError(request, {
         code: "VALIDATION",
-        message: selection.reason === "AMBIGUOUS"
-          ? "Multiple connections require an explicit workspace selection."
-          : selection.reason === "NOT_READY"
-            ? "This connection needs valid credentials and an authorised organisation before syncing."
-            : "This provider is not supported by the OAuth integration route.",
+        message:
+          selection.reason === "AMBIGUOUS"
+            ? "Multiple connections require an explicit workspace selection."
+            : selection.reason === "NOT_READY"
+              ? "This connection needs valid credentials and an authorised organisation before syncing."
+              : "This provider is not supported by the OAuth integration route.",
         status: selection.reason === "INVALID_PROVIDER" ? 400 : 409,
       });
     }
@@ -146,7 +160,10 @@ export async function POST(
     }
 
     // Check subscription status - external integrations require paid subscription
-    const subscriptionCheck = await checkIntegrationAccess(session.user.id, (await params).provider);
+    const subscriptionCheck = await checkIntegrationAccess(
+      session.user.id,
+      (await params).provider,
+    );
     if (!subscriptionCheck.isAllowed) {
       return NextResponse.json(
         createSubscriptionRequiredResponse(subscriptionCheck),
@@ -168,17 +185,21 @@ export async function POST(
 
     // Find integration
     const selection = await selectOAuthIntegration({
-      prisma, userId: session.user.id, provider, requireReady: false,
+      prisma,
+      userId: session.user.id,
+      provider,
+      requireReady: false,
       workspaceId: subscriptionCheck.foundingTrialWorkspaceId,
     });
     if (!selection.ok && selection.reason !== "NOT_FOUND") {
       return apiError(request, {
         code: "VALIDATION",
-        message: selection.reason === "AMBIGUOUS"
-          ? "Multiple connections require an explicit workspace selection."
-          : selection.reason === "NOT_READY"
-            ? "This connection needs valid credentials and an authorised organisation before syncing."
-            : "This provider is not supported by the OAuth integration route.",
+        message:
+          selection.reason === "AMBIGUOUS"
+            ? "Multiple connections require an explicit workspace selection."
+            : selection.reason === "NOT_READY"
+              ? "This connection needs valid credentials and an authorised organisation before syncing."
+              : "This provider is not supported by the OAuth integration route.",
         status: selection.reason === "INVALID_PROVIDER" ? 400 : 409,
       });
     }
@@ -225,6 +246,7 @@ export async function POST(
     const imported: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];
     let firstCreatedReportId: string | null = null;
+    errors.push(...missingFromSync(jobIds, externalJobs));
 
     for (const externalJob of externalJobs) {
       try {
@@ -234,7 +256,11 @@ export async function POST(
         // every time).
         if (externalJob.claimId) {
           const existingReport = await prisma.report.findFirst({
-            where: { id: externalJob.claimId, ...(await ownRecords(session.user.id)), workspaceId },
+            where: {
+              id: externalJob.claimId,
+              ...(await ownRecords(session.user.id)),
+              workspaceId,
+            },
             select: { id: true },
           });
           if (existingReport) {
@@ -245,6 +271,7 @@ export async function POST(
 
         // Find linked client if exists
         let clientId: string | undefined;
+        let clientName: string | undefined;
         if (externalJob.clientExternalId) {
           const linkedClient = await prisma.externalClient.findFirst({
             where: {
@@ -252,39 +279,64 @@ export async function POST(
               externalId: externalJob.clientExternalId,
             },
           });
+          clientName = linkedClient?.name;
           if (linkedClient?.contactId) {
             const scopedClient = await prisma.client.findFirst({
-              where: { id: linkedClient.contactId, ...(await ownRecords(session.user.id)), workspaceId },
+              where: {
+                id: linkedClient.contactId,
+                ...(await ownRecords(session.user.id)),
+                workspaceId,
+              },
               select: { id: true },
             });
-            if (!scopedClient) throw new Error("External client link is outside the integration workspace");
+            if (!scopedClient)
+              throw new Error(
+                "External client link is outside the integration workspace",
+              );
             clientId = scopedClient.id;
           }
         }
 
         // Create a report for this job
-        const report = await prisma.report.create({
-          data: {
-            userId: session.user.id,
-            workspaceId,
-            clientId,
-            title: externalJob.title,
-            description: externalJob.description || "",
-            address: externalJob.address || "",
-            status: mapExternalStatusToReportStatus(externalJob.status) as any,
-            jobType: "WATER_DAMAGE", // Default - can be updated
-          } as any,
+        const report = await prisma.$transaction(async (tx) => {
+          const created = await tx.report.create({
+            data: {
+              userId: session.user.id,
+              workspaceId,
+              clientId,
+              title: externalJob.title,
+              description: externalJob.description || "",
+              clientName: clientName || TO_BE_COMPLETED,
+              propertyAddress: externalJob.address || TO_BE_COMPLETED,
+              // The other system does not say what kind of loss this is or who
+              // insures it, and a guess would read as fact in the report.
+              hazardType: "UNKNOWN",
+              insuranceType: "UNKNOWN",
+              status: mapExternalStatusToReportStatus(externalJob.status),
+            },
+            select: { id: true },
+          });
+
+          // Only if nobody imported it since we read it: otherwise the whole
+          // import of this job is undone, and no second report is left behind.
+          const linked = await tx.externalJob.updateMany({
+            where: {
+              id: externalJob.id,
+              claimId: externalJob.claimId ?? null,
+              integration: {
+                id: integration.id,
+                userId: session.user.id,
+                workspaceId,
+              },
+            },
+            data: { claimId: created.id },
+          });
+          if (linked.count !== 1) {
+            throw new Error("External job was imported by another request");
+          }
+          return created;
         });
         firstCreatedReportId ??= report.id;
-
-        // Link external job to the report
-        await prisma.externalJob.update({
-          where: {
-            id: externalJob.id,
-            integration: { id: integration.id, userId: session.user.id, workspaceId },
-          },
-          data: { claimId: report.id },
-        });
 
         imported.push(externalJob.externalId);
       } catch (err) {
@@ -330,16 +382,16 @@ export async function POST(
 
 function mapExternalStatusToReportStatus(
   externalStatus: string | null,
-): string {
+): ReportStatus {
   if (!externalStatus) return "DRAFT";
 
-  const statusMap: Record<string, string> = {
+  const statusMap: Record<string, ReportStatus> = {
     QUOTE: "DRAFT",
     DRAFT: "DRAFT",
     PENDING: "DRAFT",
-    SCHEDULED: "ACTIVE",
-    IN_PROGRESS: "ACTIVE",
-    ACTIVE: "ACTIVE",
+    SCHEDULED: "PENDING",
+    IN_PROGRESS: "PENDING",
+    ACTIVE: "PENDING",
     COMPLETED: "COMPLETED",
     CANCELLED: "DRAFT",
     PAID: "COMPLETED",

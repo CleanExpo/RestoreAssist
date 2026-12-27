@@ -1,15 +1,9 @@
 /**
  * RA-7663 — Real-database proof that the job import tells the truth.
  *
- * `route.test.ts` mocks `prisma.report.create` to always succeed, so it
- * cannot see that the real create is rejected: the route passes fields Report
- * lacks, omits required ones, and maps "IN_PROGRESS" to a status ReportStatus
- * does not have. On main the route caught that rejection and still answered
- * `success: true, imported: 0`.
- *
- * Here prisma is NOT mocked. One synthetic ServiceM8 job is seeded and the
- * real database decides. Making the ServiceM8 -> Report mapping work is out of
- * scope (RA-7661); this test only pins that a failed import is reported as one.
+ * `route.test.ts` mocks the database, so it cannot see a report the real one
+ * refuses. Here prisma is NOT mocked: one synthetic ServiceM8 job is seeded and
+ * the real database decides that its report is complete enough to save.
  *
  * Runs only when DATABASE_URL is set, like the neighbouring
  * `*.integration.test.ts` suites.
@@ -75,13 +69,7 @@ describe.skipIf(!HAS_DB)(
       }
     });
 
-    it("answers success: false, imported: 0, failed: 1 when the database rejects the report", async () => {
-      // The import reads the already-synced ExternalJob row; it must not call
-      // ServiceM8. Any outbound fetch fails the test.
-      const fetchSpy = vi
-        .spyOn(globalThis, "fetch")
-        .mockRejectedValue(new Error("no external calls in this test"));
-
+    const importJob = async () => {
       getServerSession.mockResolvedValue({ user: { id: ids.user } });
       const res = await POST(
         new NextRequest(
@@ -93,28 +81,40 @@ describe.skipIf(!HAS_DB)(
         ),
         { params: Promise.resolve({ provider: "servicem8" }) },
       );
-      const body = await res.json();
+      return { status: res.status, body: await res.json() };
+    };
+
+    it("saves one report for a job, however often it is imported", async () => {
+      // The import reads the already-synced ExternalJob row; it must not call
+      // ServiceM8. Any outbound fetch fails the test.
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("no external calls in this test"));
+
+      // Two at once: one of them may be told the other got there first.
+      const together = await Promise.all([importJob(), importJob()]);
+      expect(together.some((r) => r.body.imported === 1)).toBe(true);
+      const again = await importJob();
 
       expect(fetchSpy).not.toHaveBeenCalled();
       fetchSpy.mockRestore();
+      expect(again.status).toBe(200);
+      expect(again.body).toMatchObject({ success: true, imported: 1, failed: 0 });
 
-      // The database really did refuse: no report exists and the job is unlinked.
-      expect(await prisma.report.count({ where: { userId: ids.user } })).toBe(
-        0,
-      );
+      const reports = await prisma.report.findMany({
+        where: { userId: ids.user },
+      });
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({
+        title: "Synthetic burst pipe, kitchen",
+        propertyAddress: "1 Example St, Brisbane QLD 4000",
+        clientName: "To be completed",
+        status: "PENDING",
+      });
       const job = await prisma.externalJob.findUnique({
         where: { id: ids.externalJob },
       });
-      expect(job?.claimId).toBeNull();
-
-      // And the route says so.
-      expect(body.success).toBe(false);
-      expect(body.imported).toBe(0);
-      expect(body.failed).toBe(1);
-      expect(body.errors).toEqual([
-        { id: `${S}-sm8-job-1`, error: expect.any(String) },
-      ]);
-      expect(res.status).toBe(422);
+      expect(job?.claimId).toBe(reports[0].id);
     });
   },
 );

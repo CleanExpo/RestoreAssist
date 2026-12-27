@@ -2,8 +2,8 @@
  * Pilot Survey Status
  *
  * GET /api/pilot/survey-status
- *   Returns whether the authenticated technician has already submitted a
- *   CLAIM-005 ease-of-use survey response. Used by the survey UI to decide
+ *   Returns whether the authenticated technician has already answered or
+ *   closed the CLAIM-005 ease-of-use survey. Used by the survey UI to decide
  *   whether to show the prompt.
  *
  *   Response:
@@ -17,6 +17,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
+import { SURVEY_DISMISSED } from "@/lib/nir-pilot-measurement";
 
 export async function GET(request: NextRequest) {
   try {
@@ -32,7 +33,7 @@ export async function GET(request: NextRequest) {
     const count = await prisma.pilotObservation.count({
       where: {
         claimId: "CLAIM-005",
-        observationType: "technician_survey",
+        observationType: { in: ["technician_survey", SURVEY_DISMISSED] },
         recordedByUserId: session.user.id,
       },
     });

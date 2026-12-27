@@ -16,6 +16,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { Star, X, ChevronRight, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SURVEY_DISMISSED } from "@/lib/nir-pilot-measurement";
 
 interface NirPilotSurveyProps {
   inspectionId: string;
@@ -68,7 +69,7 @@ export function NirPilotSurvey({
   }, [checkSurveyStatus]);
 
   const handleDismiss = async () => {
-    // Record a dismissal so we don't ask again — value 0 = dismissed
+    // Record a dismissal so we don't ask again. It is not a rating.
     setState("hidden");
     try {
       await fetch("/api/pilot/observations", {
@@ -76,7 +77,7 @@ export function NirPilotSurvey({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           claimId: "CLAIM-005",
-          observationType: "technician_survey",
+          observationType: SURVEY_DISMISSED,
           value: 0,
           group: "nir",
           inspectionId,

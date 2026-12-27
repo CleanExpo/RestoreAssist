@@ -71,6 +71,31 @@ describe("POST /api/pilot/observations", () => {
     expect(pilotObservationCreate).not.toHaveBeenCalled();
   });
 
+  it("keeps a closed survey apart from the ratings", async () => {
+    const send = (value: number) =>
+      POST(
+        new NextRequest("http://localhost/api/pilot/observations", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            host: "localhost",
+            origin: "http://localhost",
+          },
+          body: JSON.stringify({
+            claimId: "CLAIM-005",
+            observationType: "technician_survey_dismissed",
+            value,
+            group: "nir",
+          }),
+        }),
+      );
+    expect((await send(0)).status).toBe(201);
+    expect(pilotObservationCreate.mock.calls[0][0].data.observationType).toBe(
+      "technician_survey_dismissed",
+    );
+    expect((await send(5)).status).toBe(400);
+  });
+
   it("rejects hostile Origin before auth or observation work", async () => {
     const response = await POST(request("http://evil.test"));
     expect(response.status).toBe(403);

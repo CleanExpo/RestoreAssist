@@ -7,7 +7,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { QuestionType } from "@prisma/client";
+import { Prisma, QuestionType } from "@prisma/client";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -51,12 +51,18 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
-      const { sessionId, answer, confidence: _confidence } = body;
+      const { sessionId, answer } = body;
+      const questionId: unknown = body.questionId;
 
-      if (!sessionId || answer === undefined) {
+      if (
+        !sessionId ||
+        typeof questionId !== "string" ||
+        !questionId ||
+        answer === undefined
+      ) {
         return apiError(request, {
           code: "VALIDATION",
-          message: "sessionId and answer are required",
+          message: "sessionId, questionId and answer are required",
           status: 400,
         });
       }
@@ -64,7 +70,7 @@ export async function POST(request: NextRequest) {
       // Get interview session from database
       const interviewSession = await prisma.interviewSession.findUnique({
         where: { id: sessionId },
-        include: { formTemplate: true },
+        select: { userId: true, totalQuestionsAsked: true },
       });
 
       if (!interviewSession) {
@@ -84,45 +90,47 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Parse stored session data
-      const storedAnswers = interviewSession.answers
-        ? JSON.parse(interviewSession.answers)
-        : {};
-      const _currentAutoPopulated = interviewSession.autoPopulatedFields
-        ? JSON.parse(interviewSession.autoPopulatedFields)
-        : {};
-
-      // Recreate interview state using FlowEngine
-      // Note: In production, you'd want to store InterviewSessionState in database
-      // For now, we reconstruct from stored data
-      // This is a simplified approach - in production, store full session state
-      // For now, we'll update the database and return the next question
-      storedAnswers[body.questionId] = answer;
-
-      // Update session in database
-      await prisma.interviewSession.update({
-        where: { id: sessionId },
-        data: {
-          answers: JSON.stringify(storedAnswers),
-          totalAnswersGiven: Object.keys(storedAnswers).length,
-          status:
-            Object.keys(storedAnswers).length ===
-            interviewSession.totalQuestionsAsked
-              ? "COMPLETED"
-              : "IN_PROGRESS",
-        },
+      const question = await prisma.interviewQuestion.findFirst({
+        where: { id: questionId, isActive: true },
+        select: { text: true, type: true },
       });
+      const totalQuestions = interviewSession.totalQuestionsAsked;
 
-      // Create InterviewResponse record for this answer
-      if (body.questionId) {
-        const question = await prisma.interviewQuestion.findFirst({
-          where: { id: body.questionId, isActive: true },
+      const saved = await prisma.$transaction(async (tx) => {
+        // One answer at a time per interview. Two answers read and written
+        // side by side would each drop the other.
+        const [locked] = await tx.$queryRaw<Array<{ answers: string | null }>>(
+          Prisma.sql`SELECT "answers" FROM "InterviewSession" WHERE "id" = ${sessionId} FOR UPDATE`,
+        );
+        if (!locked) return null;
+        const answers: Record<string, unknown> = locked.answers
+          ? JSON.parse(locked.answers)
+          : {};
+        answers[questionId] = answer;
+        const totalAnswered = Object.keys(answers).length;
+        const status =
+          totalAnswered === totalQuestions
+            ? ("COMPLETED" as const)
+            : ("IN_PROGRESS" as const);
+
+        await tx.interviewSession.update({
+          where: { id: sessionId },
+          data: {
+            answers: JSON.stringify(answers),
+            totalAnswersGiven: totalAnswered,
+            status,
+          },
         });
+
+        // A changed or repeated answer replaces the earlier one.
         if (question) {
-          await prisma.interviewResponse.create({
+          await tx.interviewResponse.deleteMany({
+            where: { interviewSessionId: sessionId, questionId },
+          });
+          await tx.interviewResponse.create({
             data: {
               interviewSessionId: sessionId,
-              questionId: body.questionId,
+              questionId,
               questionText: question.text,
               answerValue:
                 typeof answer === "string" ? answer : JSON.stringify(answer),
@@ -131,24 +139,29 @@ export async function POST(request: NextRequest) {
             },
           });
         }
+        return { totalAnswered, status };
+      });
+      if (!saved) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Interview session not found",
+          status: 404,
+        });
       }
 
-      // Return response with interview progress
       return NextResponse.json({
         success: true,
         sessionId,
-        totalAnswered: Object.keys(storedAnswers).length,
-        totalQuestions: interviewSession.totalQuestionsAsked,
-        progressPercentage: Math.round(
-          (Object.keys(storedAnswers).length /
-            interviewSession.totalQuestionsAsked) *
-            100,
-        ),
-        sessionStatus:
-          Object.keys(storedAnswers).length ===
-          interviewSession.totalQuestionsAsked
-            ? "COMPLETED"
-            : "IN_PROGRESS",
+        totalAnswered: saved.totalAnswered,
+        totalQuestions,
+        progressPercentage:
+          totalQuestions > 0
+            ? Math.min(
+                100,
+                Math.round((saved.totalAnswered / totalQuestions) * 100),
+              )
+            : 0,
+        sessionStatus: saved.status,
         message: "Answer recorded successfully",
       });
     } catch (error) {

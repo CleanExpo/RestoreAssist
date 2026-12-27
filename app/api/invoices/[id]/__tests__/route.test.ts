@@ -15,6 +15,8 @@ vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
 const txInvoiceUpdate = vi.fn();
 const txLineItemDeleteMany = vi.fn();
 const txAuditCreate = vi.fn();
+const txSavedAdjustments = vi.fn();
+const txLineTotals = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -24,8 +26,14 @@ vi.mock("@/lib/prisma", () => ({
         // D-025 row lock; its effect is proven in the DB integration test.
         // RA-8273: the row lock now returns the locked status row.
         $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
-        invoiceLineItem: { deleteMany: txLineItemDeleteMany },
-        invoice: { update: txInvoiceUpdate },
+        invoiceLineItem: {
+          deleteMany: txLineItemDeleteMany,
+          aggregate: txLineTotals,
+        },
+        invoice: {
+          update: txInvoiceUpdate,
+          findUniqueOrThrow: txSavedAdjustments,
+        },
         invoiceAuditLog: { create: txAuditCreate },
       }),
     ),
@@ -45,6 +53,12 @@ const p = prisma as unknown as {
 beforeEach(() => {
   vi.clearAllMocks();
   mockSession.mockResolvedValue({ user: { id: "u_1" } });
+  txSavedAdjustments.mockResolvedValue({
+    discountAmount: null,
+    discountPercentage: null,
+    shippingAmount: null,
+  });
+  txLineTotals.mockResolvedValue({ _sum: { subtotal: 20000, gstAmount: 2000 } });
   // Existing DRAFT invoice owned by the user.
   p.invoice.findUnique.mockResolvedValue({
     id: "inv_1",
@@ -281,7 +295,6 @@ describe("PUT /api/invoices/[id] adjustment-only validation (no lineItems)", () 
     const json = await res.json();
     expect(json.error.code).toBe("VALIDATION");
     // Invoice never written — no corrupt discount reaches the ledger export.
-    expect(p.$transaction).not.toHaveBeenCalled();
     expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 
@@ -300,5 +313,117 @@ describe("PUT /api/invoices/[id] adjustment-only validation (no lineItems)", () 
     expect(p.$transaction).toHaveBeenCalledOnce();
     expect(txInvoiceUpdate).toHaveBeenCalledOnce();
     expect(captured.data.discountAmount).toBe(500);
+  });
+
+  const save = async (body: unknown) => {
+    let data: any;
+    txInvoiceUpdate.mockImplementation(async (arg: any) => {
+      data = arg.data;
+      return { id: "inv_1", ...arg.data, lineItems: [] };
+    });
+    const res = await PUT(putReq(body), { params });
+    expect(res.status).toBe(200);
+    return data;
+  };
+
+  it("moves the totals and the amount due with the discount", async () => {
+    const data = await save({ discountAmount: 500 });
+    expect(data).toMatchObject({
+      discountAmount: 500,
+      subtotalExGST: 19500,
+      gstAmount: 1950,
+      totalIncGST: 21450,
+      amountDue: 21450,
+    });
+  });
+
+  it("keeps a saved discount in the totals when only shipping changes", async () => {
+    txSavedAdjustments.mockResolvedValue({
+      discountAmount: 5000,
+      discountPercentage: null,
+      shippingAmount: 0,
+    });
+    const data = await save({ shippingAmount: 1000 });
+    expect(data).toMatchObject({
+      discountAmount: 5000,
+      shippingAmount: 1000,
+      subtotalExGST: 16000,
+      gstAmount: 1600,
+      totalIncGST: 17600,
+    });
+  });
+
+  it("clears a saved amount when a percentage replaces it", async () => {
+    txSavedAdjustments.mockResolvedValue({
+      discountAmount: 5000,
+      discountPercentage: null,
+      shippingAmount: null,
+    });
+    const data = await save({ discountPercentage: 10 });
+    expect(data).toMatchObject({
+      discountAmount: null,
+      discountPercentage: 10,
+      totalIncGST: 19800,
+    });
+  });
+
+  it("leaves the totals alone when no adjustment is sent", async () => {
+    const data = await save({ notes: "Gate code changed" });
+    expect(data).not.toHaveProperty("totalIncGST");
+    expect(data).not.toHaveProperty("discountAmount");
+  });
+});
+
+describe("PUT /api/invoices/[id] new lines with a saved discount", () => {
+  const lineItems = [{ description: "Drying", quantity: 1, unitPrice: 20000 }];
+  const save = async (body: unknown) => {
+    let data: any;
+    txInvoiceUpdate.mockImplementation(async (arg: any) => {
+      data = arg.data;
+      return { id: "inv_1", ...arg.data, lineItems: [] };
+    });
+    const res = await PUT(putReq(body), { params });
+    return { status: res.status, data };
+  };
+  beforeEach(() => {
+    txSavedAdjustments.mockResolvedValue({
+      discountAmount: 5000,
+      discountPercentage: null,
+      shippingAmount: 1000,
+    });
+  });
+
+  it("takes the saved discount and shipping into the total when they are not sent", async () => {
+    const { data } = await save({ lineItems });
+    expect(data).toMatchObject({
+      discountAmount: 5000,
+      shippingAmount: 1000,
+      totalIncGST: 17600,
+      amountDue: 17600,
+    });
+  });
+
+  it("clears them when they are sent empty", async () => {
+    const { data } = await save({
+      lineItems,
+      discountAmount: null,
+      discountPercentage: null,
+      shippingAmount: null,
+    });
+    expect(data).toMatchObject({
+      discountAmount: null,
+      discountPercentage: null,
+      shippingAmount: null,
+      totalIncGST: 22000,
+    });
+  });
+
+  it("refuses new lines worth less than the saved discount, and writes nothing", async () => {
+    const { status } = await save({
+      lineItems: [{ description: "Call out", quantity: 1, unitPrice: 4000 }],
+    });
+    expect(status).toBe(400);
+    expect(txLineItemDeleteMany).not.toHaveBeenCalled();
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 });

@@ -8,7 +8,11 @@ import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { PaymentMethod } from "@prisma/client";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
-import { withIdempotency } from "@/lib/idempotency";
+import {
+  completeIdempotentSuccessInTransaction,
+  getIdempotencyKey,
+  withIdempotency,
+} from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireAddon } from "@/lib/entitlements";
 import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
@@ -21,6 +25,12 @@ function paymentConflict(): Error & { code: "P2034" } {
   return Object.assign(new Error("Invoice payment state changed"), {
     code: "P2034" as const,
   });
+}
+
+/** The answer describes this moment only: look again when the key is retried. */
+function retryable(response: NextResponse): NextResponse {
+  response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  return response;
 }
 
 export async function POST(
@@ -60,7 +70,7 @@ export async function POST(
   // RA-1266: wrap the mutation with Idempotency-Key so a retried POST
   // doesn't double-record a payment. Opt-in — clients without the
   // header behave as before.
-  return withIdempotency(request, userId, async (rawBody) => {
+  const response = await withIdempotency(request, userId, async (rawBody) => {
     try {
       let body: any;
       try {
@@ -116,8 +126,12 @@ export async function POST(
         });
       }
 
+      // The wrapper has already checked this header.
+      const keyResult = getIdempotencyKey(request);
+      const key = keyResult.ok ? keyResult.key : null;
+
       let result:
-        | { kind: "recorded"; payment: unknown; invoice: unknown }
+        | { kind: "recorded"; recorded: object }
         | { kind: "not-found" }
         | { kind: "invalid-status" }
         | { kind: "invalid-balance" }
@@ -269,11 +283,30 @@ export async function POST(
                 },
               });
 
-              return {
-                kind: "recorded" as const,
+              const recorded = {
                 payment,
                 invoice: updatedInvoice,
+                message: "Payment recorded successfully",
               };
+              // Saved with the payment, so a retry after a lost answer gets
+              // this one back instead of recording the money again.
+              if (
+                key &&
+                !(await completeIdempotentSuccessInTransaction({
+                  tx,
+                  scope: userId,
+                  key,
+                  method: "POST",
+                  path: request.nextUrl.pathname,
+                  rawBody,
+                  responseBody: JSON.stringify(recorded),
+                  responseStatus: 201,
+                }))
+              ) {
+                throw paymentConflict();
+              }
+
+              return { kind: "recorded" as const, recorded };
             },
             { isolationLevel: "Serializable" },
           );
@@ -289,11 +322,11 @@ export async function POST(
       }
 
       if (!result) {
-        return apiError(request, {
+        return retryable(apiError(request, {
           code: "CONFLICT",
           message: "Invoice payment state changed; retry the payment",
           status: 409,
-        });
+        }));
       }
       if (result.kind === "not-found") {
         return apiError(request, {
@@ -310,12 +343,12 @@ export async function POST(
         });
       }
       if (result.kind === "invalid-balance") {
-        return apiError(request, {
+        return retryable(apiError(request, {
           code: "CONFLICT",
           message:
             "Invoice balance is inconsistent; reconcile it before recording payment",
           status: 409,
-        });
+        }));
       }
       if (result.kind === "over-allocation") {
         // This can be the retry of a payment that was saved just before the
@@ -328,20 +361,22 @@ export async function POST(
         });
       }
 
-      // The balance has changed, so a payment page for the old one must go.
-      await closeStaleCheckouts(id);
-
-      return NextResponse.json(
-        {
-          payment: result.payment,
-          invoice: result.invoice,
-          message: "Payment recorded successfully",
+      return NextResponse.json(result.recorded, {
+        status: 201,
+        headers: {
+          ...(key
+            ? { "X-RestoreAssist-Idempotency-Completed-In-Transaction": "true" }
+            : {}),
         },
-        { status: 201 },
-      );
+      });
     } catch (error: any) {
       console.error("Error recording payment:", error);
       return fromException(request, error, { stage: "record-payment" });
     }
-  });
+  }, { successCompletedInHandler: "when-marked" });
+
+  // The balance has changed, so a payment page for the old one must go. A
+  // replayed answer comes here too: the first try may have stopped before this.
+  if (response.ok) await closeStaleCheckouts(id);
+  return response;
 }

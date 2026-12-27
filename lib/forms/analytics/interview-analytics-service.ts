@@ -237,7 +237,11 @@ export class InterviewAnalyticsService {
     // fields) and has no relationship to the AI-guided interview's
     // generated question set. Fall back to 25 only for legacy rows
     // predating this column (default 0).
-    const questionsAnswered = session.responses.length;
+    // Sessions saved before answers were replaced can hold several responses
+    // to one question.
+    const questionsAnswered = new Set(
+      session.responses.map((response) => response.questionId),
+    ).size;
     const totalQuestions =
       session.totalQuestionsAsked > 0 ? session.totalQuestionsAsked : 25;
     const completionRate = Math.min(
@@ -428,7 +432,10 @@ export class InterviewAnalyticsService {
           startedAt: true,
           completedAt: true,
           autoPopulatedFields: true,
-          responses: { select: { questionId: true, answerValue: true } },
+          responses: {
+            select: { questionId: true, answerValue: true },
+            orderBy: { answeredAt: "asc" },
+          },
         },
         orderBy: { createdAt: "desc" },
         take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
@@ -513,8 +520,11 @@ export class InterviewAnalyticsService {
       > = new Map();
 
       sessions.forEach((session) => {
-        session.responses.forEach((response) => {
-          const questionId = response.questionId;
+        // The last answer to each question is the one that stands.
+        const latest = new Map(
+          session.responses.map((response) => [response.questionId, response]),
+        );
+        latest.forEach((response, questionId) => {
           const stats = questionStats.get(questionId) || {
             skipCount: 0,
             totalOccurrences: 0,

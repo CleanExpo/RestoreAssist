@@ -31,6 +31,7 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { validateCsrf } from "@/lib/csrf";
 import {
+  SURVEY_DISMISSED,
   validateObservation,
   type NewPilotObservation,
   type ObservationType,
@@ -154,7 +155,10 @@ export async function GET(request: NextRequest) {
     const claimId = searchParams.get("claimId");
     const group = searchParams.get("group");
 
-    const where: Record<string, unknown> = {};
+    // A closed survey is not an observation.
+    const where: Record<string, unknown> = {
+      observationType: { not: SURVEY_DISMISSED },
+    };
     if (claimId) where.claimId = claimId;
     if (group) where.group = group;
 

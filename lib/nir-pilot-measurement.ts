@@ -32,11 +32,15 @@ import {
 // ─── OBSERVATION TYPES ────────────────────────────────────────────────────────
 
 /** The set of observation types the pilot collects. One per claim's measurement method. */
+/** The survey was closed without a rating. Kept so it is not asked again. */
+export const SURVEY_DISMISSED = "technician_survey_dismissed";
+
 export type ObservationType =
   | "cost_impact" // CLAIM-002: per-claim cost differential (AUD)
   | "reinspection_event" // CLAIM-003: 1 = re-inspection required, 0 = not required
   | "adjuster_session" // CLAIM-004: adjuster review time in minutes
   | "technician_survey" // CLAIM-005: ease-of-use rating 1–5
+  | typeof SURVEY_DISMISSED // CLAIM-005: closed without rating, never evidence
   | "cycle_time"; // CLAIM-007: claim open→scope-approval in business days
 
 export type PilotGroup = "nir" | "control";
@@ -553,6 +557,10 @@ export function generatePilotReport(
  */
 export function validateObservation(obs: NewPilotObservation): string[] {
   const errors: string[] = [];
+
+  if (obs.claimId === "CLAIM-005" && obs.observationType === SURVEY_DISMISSED) {
+    return obs.value === 0 ? [] : ["A dismissed survey must have value 0"];
+  }
 
   const validClaimIds = PILOT_CRITERIA.map((c) => c.claimId);
   if (!validClaimIds.includes(obs.claimId)) {

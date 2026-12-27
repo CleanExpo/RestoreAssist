@@ -20,6 +20,7 @@ const transaction = vi.hoisted(() => vi.fn());
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/idempotency", () => ({
+  getIdempotencyKey: () => ({ ok: true, key: null }),
   withIdempotency: vi.fn(
     async (
       req: Request,

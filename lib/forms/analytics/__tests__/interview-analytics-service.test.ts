@@ -105,6 +105,7 @@ describe("InterviewAnalyticsService — bounded queries (RA-6968)", () => {
     expect(arg.take).toBeGreaterThan(0);
     expect(arg.select.responses).toEqual({
       select: { questionId: true, answerValue: true },
+      orderBy: { answeredAt: "asc" },
     });
   });
 
@@ -386,7 +387,11 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
       startedAt: new Date(),
       reportId: null,
       totalQuestionsAsked: 12,
-      responses: [{ id: "r1" }, { id: "r2" }, { id: "r3" }],
+      responses: [
+        { id: "r1", questionId: "q1" },
+        { id: "r2", questionId: "q2" },
+        { id: "r3", questionId: "q3" },
+      ],
     });
     interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
 
@@ -400,6 +405,30 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
     expect(metrics?.totalQuestions).toBe(12);
     expect(metrics?.questionsAnswered).toBe(3);
     expect(metrics?.completionRate).toBe(25); // 3/12
+  });
+
+  it("counts a question answered twice once", async () => {
+    interviewSessionFindUnique.mockResolvedValue({
+      id: "sess_twice",
+      userId: "user_1",
+      formTemplateId: "template_1",
+      startedAt: new Date(),
+      reportId: null,
+      totalQuestionsAsked: 4,
+      responses: [
+        { id: "r1", questionId: "q1" },
+        { id: "r2", questionId: "q1" },
+      ],
+    });
+    interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
+    const metrics = await InterviewAnalyticsService.trackSessionCompletion(
+      "sess_twice",
+      0,
+      0,
+      0,
+    );
+    expect(metrics?.questionsAnswered).toBe(1);
+    expect(metrics?.completionRate).toBe(25);
   });
 
   it("falls back to 25 when totalQuestionsAsked is 0 (legacy session predating the column)", async () => {
@@ -433,7 +462,11 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
       startedAt: new Date(),
       reportId: null,
       totalQuestionsAsked: 2,
-      responses: [{ id: "r1" }, { id: "r2" }, { id: "r3" }],
+      responses: [
+        { id: "r1", questionId: "q1" },
+        { id: "r2", questionId: "q2" },
+        { id: "r3", questionId: "q3" },
+      ],
     });
     interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
 

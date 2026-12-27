@@ -28,12 +28,16 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $transaction: (save: (tx: unknown) => unknown) =>
+      save({
+        report: { create: (...args: unknown[]) => reportCreate(...args) },
+        externalJob: { updateMany: (...args: unknown[]) => externalJobUpdate(...args) },
+      }),
     integration: {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },
     externalJob: {
       findMany: (...args: unknown[]) => externalJobFindMany(...args),
-      update: (...args: unknown[]) => externalJobUpdate(...args),
     },
     externalClient: {
       findFirst: (...args: unknown[]) => externalClientFindFirst(...args),
@@ -79,7 +83,7 @@ beforeEach(() => {
   checkIntegrationAccess.mockResolvedValue({ isAllowed: true });
   integrationFindFirst.mockResolvedValue({ id: "integration_1" });
   reportCreate.mockResolvedValue({ id: "report_1" });
-  externalJobUpdate.mockResolvedValue({});
+  externalJobUpdate.mockResolvedValue({ count: 1 });
 });
 
 describe("POST /api/integrations/oauth/[provider]/jobs", () => {
@@ -226,6 +230,50 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     expect(body.errors).toEqual([
       { id: "xero-job-6", error: expect.any(String) },
     ]);
+  });
+
+  it("fills every field a report needs, and does not guess the kind of loss", async () => {
+    externalJobFindMany.mockResolvedValue([
+      {
+        id: "job_7",
+        externalId: "xero-job-7",
+        title: "Unit 7",
+        status: "IN_PROGRESS",
+        clientExternalId: "xero-client-7",
+        address: "7 Test St",
+        description: null,
+      },
+    ]);
+    externalClientFindFirst.mockResolvedValue({ name: "Mock Strata", contactId: null });
+    await POST(postRequest({ jobIds: ["xero-job-7"] }), routeContext());
+    expect(reportCreate.mock.calls[0][0].data).toMatchObject({
+      clientName: "Mock Strata",
+      propertyAddress: "7 Test St",
+      hazardType: "UNKNOWN",
+      insuranceType: "UNKNOWN",
+      status: "PENDING",
+    });
+  });
+
+  it("lists a selected job that has no synced copy, once", async () => {
+    externalJobFindMany.mockResolvedValue([]);
+    const response = await POST(
+      postRequest({ jobIds: ["gone", "gone"] }),
+      routeContext(),
+    );
+    const body = await response.json();
+    expect(response.status).toBe(422);
+    expect(body.errors).toEqual([{ id: "gone", error: expect.any(String) }]);
+  });
+
+  it("does not count a job another request imported first", async () => {
+    externalJobFindMany.mockResolvedValue([
+      { id: "job_8", externalId: "xero-job-8", title: "Unit 8", status: null, clientExternalId: null },
+    ]);
+    externalJobUpdate.mockResolvedValue({ count: 0 });
+    const response = await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+    expect(response.status).toBe(422);
+    expect((await response.json()).imported).toBe(0);
   });
 
   it("persists the selected workspace and scopes report and client links", async () => {

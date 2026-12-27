@@ -15,19 +15,28 @@ vi.mock("@/lib/rate-limiter", () => ({
 const findUnique = vi.fn();
 const updateMany = vi.fn();
 const update = vi.fn();
+const tx = {
+  teacherToolCall: {
+    updateMany: (...a: unknown[]) => updateMany(...a),
+    update: (...a: unknown[]) => update(...a),
+  },
+};
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    teacherToolCall: {
-      findUnique: (...a: unknown[]) => findUnique(...a),
-      updateMany: (...a: unknown[]) => updateMany(...a),
-      update: (...a: unknown[]) => update(...a),
-    },
+    teacherToolCall: { findUnique: (...a: unknown[]) => findUnique(...a) },
+    $transaction: (save: (t: unknown) => unknown) => save(tx),
   },
 }));
 
-const dispatchTool = vi.fn();
+// The real dispatcher runs saveWith after its access check; its own tests and
+// the database test cover that.
+const writeIncident = vi.fn();
+const dispatchTool = vi.fn(
+  async (_n: unknown, _a: unknown, ctx: { saveWith: (w: unknown) => unknown }) =>
+    ctx.saveWith(writeIncident),
+);
 vi.mock("@/lib/live-teacher/tools", () => ({
-  dispatchTool: (...a: unknown[]) => dispatchTool(...a),
+  dispatchTool: (n: unknown, a: unknown, c: never) => dispatchTool(n, a, c),
 }));
 
 import { getServerSession } from "next-auth";
@@ -55,7 +64,7 @@ beforeEach(() => {
   findUnique.mockResolvedValue(validProposal);
   updateMany.mockResolvedValue({ count: 1 });
   update.mockResolvedValue({});
-  dispatchTool.mockResolvedValue({ id: "whs-1" });
+  writeIncident.mockResolvedValue({ id: "whs-1" });
 });
 
 async function post(b?: unknown) {
@@ -92,19 +101,21 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
     expect(dispatchTool).not.toHaveBeenCalled();
   });
 
-  it("409 when the proposal is already confirmed", async () => {
+  it("returns the saved incident when the proposal is already confirmed", async () => {
     findUnique.mockResolvedValueOnce({
       ...validProposal,
       result: { proposed: false, confirmed: true, incidentId: "whs-0" },
     });
-    expect((await post({ toolCallId: "tc-1" })).status).toBe(409);
+    const res = await post({ toolCallId: "tc-1" });
+    expect(res.status).toBe(200);
+    expect((await res.json()).data.incidentId).toBe("whs-0");
     expect(dispatchTool).not.toHaveBeenCalled();
   });
 
   it("409 when the atomic claim loses the race", async () => {
     updateMany.mockResolvedValueOnce({ count: 0 });
     expect((await post({ toolCallId: "tc-1" })).status).toBe(409);
-    expect(dispatchTool).not.toHaveBeenCalled();
+    expect(writeIncident).not.toHaveBeenCalled();
   });
 
   it("writes the incident from stored args (source=user_reported, real id) and confirms the row", async () => {
@@ -115,6 +126,7 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
 
     // dispatched with the server's stored args, forced source + injected id.
     const [name, args, ctx] = dispatchTool.mock.calls[0];
+    expect(writeIncident).toHaveBeenCalledWith(tx);
     expect(name).toBe("flag_whs_hazard");
     expect(args).toMatchObject({
       hazardType: "asbestos",
@@ -122,7 +134,7 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
       inspectionId: "insp-1",
       source: "user_reported",
     });
-    expect(ctx).toEqual({ userId: "user-1" });
+    expect(ctx).toMatchObject({ userId: "user-1" });
 
     // the row is marked confirmed with the incident id.
     const finalUpdate = update.mock.calls.at(-1)?.[0];
@@ -133,14 +145,10 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
     });
   });
 
-  it("reverts the claim and surfaces an error when the write fails", async () => {
-    dispatchTool.mockRejectedValueOnce(new Error("tenancy check failed"));
+  it("answers with an error and confirms nothing when the write fails", async () => {
+    writeIncident.mockRejectedValueOnce(new Error("write failed"));
     const res = await post({ toolCallId: "tc-1" });
     expect(res.status).toBeGreaterThanOrEqual(500);
-    // claim reverted so the tech can retry.
-    const revert = update.mock.calls.find(
-      ([arg]) => (arg as { data?: { result?: { proposed?: boolean } } }).data?.result?.proposed === true,
-    );
-    expect(revert).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
   });
 });

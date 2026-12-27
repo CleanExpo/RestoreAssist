@@ -20,7 +20,10 @@ import {
   checkIntegrationAccess,
   createSubscriptionRequiredResponse,
 } from "@/lib/integrations/subscription-guard";
-import { INTEGRATION_IMPORT_FAILURE_MESSAGE } from "@/lib/integrations/sync-error";
+import {
+  INTEGRATION_IMPORT_FAILURE_MESSAGE,
+  missingFromSync,
+} from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export async function GET(
@@ -217,7 +220,10 @@ export async function POST(
 
     // Import to contacts
     const imported: string[] = [];
-    const errors: Array<{ id: string; error: string }> = [];
+    const errors: Array<{ id: string; error: string }> = missingFromSync(
+      clientIds,
+      externalClients,
+    );
 
     for (const externalClient of externalClients) {
       try {

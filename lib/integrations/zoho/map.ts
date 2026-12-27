@@ -36,6 +36,8 @@ export interface ZohoExternalJob {
 export interface InboundPage {
   rows: Record<string, unknown>[];
   more: boolean;
+  /** Zoho needs this to go past its first 2,000 records. */
+  nextPageToken?: string;
   /** Key names only, when the body was not a record list. */
   emptyShape?: string[];
   errorCode?: string;
@@ -127,7 +129,12 @@ export function readZohoPage(body: unknown): InboundPage {
   const info = isRecord(body.info) ? body.info : {};
   const more = info.more_records === true;
   if (Array.isArray(body.data)) {
-    return { rows: body.data.filter(isRecord), more };
+    const nextPageToken = text(info.next_page_token);
+    return {
+      rows: body.data.filter(isRecord),
+      more,
+      ...(nextPageToken ? { nextPageToken } : {}),
+    };
   }
   return { rows: [], more: false, emptyShape: Object.keys(body) };
 }

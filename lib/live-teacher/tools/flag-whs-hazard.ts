@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 // WHSIncident now in Prisma schema (RA-1140).
@@ -44,6 +45,8 @@ export type FlagWhsHazardArgs = z.infer<typeof flagWhsHazardSchema>;
 // signature stays intact; falls back to "system" only when genuinely absent.
 export interface FlagWhsHazardContext {
   userId?: string;
+  /** Set when the incident is saved together with something else. */
+  tx?: Prisma.TransactionClient;
 }
 
 export async function flagWhsHazard(
@@ -68,7 +71,7 @@ export async function flagWhsHazard(
       ? "\n" + controls.map((c) => `• ${c}`).join("\n")
       : "";
 
-  const incident = await prisma.wHSIncident.create({
+  const incident = await (context?.tx ?? prisma).wHSIncident.create({
     data: {
       inspectionId,
       incidentType: hazardType,

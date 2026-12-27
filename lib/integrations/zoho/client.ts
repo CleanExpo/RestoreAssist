@@ -49,8 +49,9 @@ import {
   type ZohoModule,
 } from "./map";
 
-const MAX_PAGES = 25;
 const PER_PAGE = 200;
+/** Zoho lists at most 100,000 records, and only the first 2,000 without a page token. */
+const MAX_PAGES = 100_000 / PER_PAGE;
 
 function httpFailure(message: string, status: number): Error {
   const error = new Error(message) as Error & { status: number };
@@ -385,10 +386,15 @@ export class ZohoClient extends BaseIntegrationClient {
 
   private async listModule(module: ZohoModule): Promise<Record<string, unknown>[]> {
     const rows: Record<string, unknown>[] = [];
+    const fields = encodeURIComponent(ZOHO_MODULE_FIELDS[module]);
+    let pageToken: string | undefined;
     for (let page = 1; page <= MAX_PAGES; page++) {
-      const fields = encodeURIComponent(ZOHO_MODULE_FIELDS[module]);
+      // Zoho refuses a request that carries both.
+      const position = pageToken
+        ? `page_token=${encodeURIComponent(pageToken)}`
+        : `page=${page}`;
       const body = await this.crmRequest(
-        `/${module}?fields=${fields}&per_page=${PER_PAGE}&page=${page}`,
+        `/${module}?fields=${fields}&per_page=${PER_PAGE}&${position}`,
       );
       const parsed = readZohoPage(body);
       if (parsed.errorCode) {
@@ -398,9 +404,13 @@ export class ZohoClient extends BaseIntegrationClient {
         console.warn("[zoho] list returned no rows", { module, keys: parsed.emptyShape });
       }
       rows.push(...parsed.rows);
-      if (!parsed.more) break;
+      if (!parsed.more) return rows;
+      pageToken = parsed.nextPageToken;
     }
-    return rows;
+    // Say so rather than pass off part of the list as all of it.
+    throw new Error(
+      `Zoho ${module} has more records than can be listed (${MAX_PAGES * PER_PAGE})`,
+    );
   }
 
   private async crmRequest(path: string, init: RequestInit = {}): Promise<unknown> {

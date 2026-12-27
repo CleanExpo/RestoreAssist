@@ -360,14 +360,19 @@ export default function EditInvoicePage({
         terms: terms.trim() || null,
         footer: footer.trim() || null,
       };
-      if (discountType === "amount" && discountAmount) {
-        payload.discountAmount = dollarsToCents(parseFloat(discountAmount));
-      } else if (discountType === "percentage" && discountPercentage) {
-        payload.discountPercentage = parseFloat(discountPercentage);
-      }
-      if (shippingAmount) {
-        payload.shippingAmount = dollarsToCents(parseFloat(shippingAmount));
-      }
+      // Always sent: an emptied field must clear the saved discount or
+      // shipping, and a field left out keeps it.
+      payload.discountAmount =
+        discountType === "amount" && discountAmount
+          ? dollarsToCents(parseFloat(discountAmount))
+          : null;
+      payload.discountPercentage =
+        discountType === "percentage" && discountPercentage
+          ? parseFloat(discountPercentage)
+          : null;
+      payload.shippingAmount = shippingAmount
+        ? dollarsToCents(parseFloat(shippingAmount))
+        : null;
 
       const res = await fetch(`/api/invoices/${invoiceId}`, {
         method: "PUT",

@@ -31,6 +31,7 @@ vi.mock("@/lib/api-errors", () => ({
     NextResponse.json({ error: "Internal server error" }, { status: 500 }),
 }));
 vi.mock("@/lib/nir-pilot-measurement", () => ({
+  SURVEY_DISMISSED: "technician_survey_dismissed",
   generatePilotReport: mocks.generatePilotReport,
   deriveCycleTimeObservations: mocks.deriveCycleTimeObservations,
 }));
@@ -137,6 +138,7 @@ describe("GET /api/pilot/readiness", () => {
     await GET(request());
 
     expect(mocks.pilotObservationFindMany).toHaveBeenCalledWith({
+      where: { observationType: { not: "technician_survey_dismissed" } },
       select: {
         id: true,
         claimId: true,

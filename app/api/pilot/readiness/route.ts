@@ -26,6 +26,7 @@ import {
 import { fromException } from "@/lib/api-errors";
 import { getPilotCommandCentre } from "@/lib/pilot-readiness-command-centre";
 import {
+  SURVEY_DISMISSED,
   generatePilotReport,
   deriveCycleTimeObservations,
   type PilotObservation,
@@ -52,6 +53,7 @@ export async function GET(request: NextRequest) {
     // ── 1. Load all recorded observations from the database ─────────────────
 
     const rawObs = await prisma.pilotObservation.findMany({
+      where: { observationType: { not: SURVEY_DISMISSED } },
       select: {
         id: true,
         claimId: true,

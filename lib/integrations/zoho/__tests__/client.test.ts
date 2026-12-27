@@ -164,6 +164,34 @@ describe("Zoho CRM reads and upserts", () => {
     expect(logged).not.toContain(SECRET_ACCESS);
   });
 
+  it("follows Zoho's page token past the first page and sends it on its own", async () => {
+    const row = (n: number) => ({ id: `90000${n}`, Last_Name: `Mock ${n}` });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (!String(url).includes("/Contacts?")) return new Response(null, { status: 204 });
+        const second = String(url).includes("page_token=token-2");
+        return new Response(
+          JSON.stringify({
+            data: [row(second ? 2 : 1)],
+            info: second
+              ? { more_records: false }
+              : { more_records: true, next_page_token: "token-2" },
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+    const clients = await new ZohoClient("zoho-1").fetchClients();
+    expect(clients).toHaveLength(2);
+    const contactUrls = vi
+      .mocked(fetch)
+      .mock.calls.map(([url]) => String(url))
+      .filter((url) => url.includes("/Contacts?"));
+    expect(contactUrls).toHaveLength(2);
+    expect(new URL(contactUrls[1]).searchParams.has("page")).toBe(false);
+  });
+
   it("upserts a contact and returns the Zoho record id", async () => {
     vi.stubGlobal(
       "fetch",

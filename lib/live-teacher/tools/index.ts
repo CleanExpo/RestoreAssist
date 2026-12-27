@@ -41,6 +41,7 @@ import {
 } from "./recommend-method";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 
 // ─── Anthropic tool-use definition array ─────────────────────────────────────
 
@@ -70,6 +71,14 @@ type AnySchema = z.ZodTypeAny;
 export interface ToolDispatchContext extends FlagWhsHazardContext {
   /** Authenticated user's role; enables the admin tenancy path. */
   role?: string;
+  /**
+   * Saves the tool's write together with the caller's own. Runs after the
+   * access check, which must not hold a second connection inside a transaction.
+   * Only flag_whs_hazard writes through `tx`.
+   */
+  saveWith?: (
+    write: (tx: Prisma.TransactionClient) => Promise<unknown>,
+  ) => Promise<unknown>;
 }
 
 type Handler<S extends AnySchema> = (
@@ -128,6 +137,14 @@ export async function dispatchTool(
   if (!tenancy.ok) {
     throw new Error(
       `Live-Teacher tool "${name}" tenancy check failed (${tenancy.status}): ${tenancy.reason}`,
+    );
+  }
+  if (context.saveWith) {
+    if (name !== "flag_whs_hazard") {
+      throw new Error(`Live-Teacher tool "${name}" cannot join a transaction`);
+    }
+    return context.saveWith((tx) =>
+      TOOL_HANDLERS[name](args, { ...context, tx }),
     );
   }
   return TOOL_HANDLERS[name](args, context);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -155,6 +155,7 @@ export default function InvoiceDetailPage({
   const [showRecordPayment, setShowRecordPayment] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("BANK_TRANSFER");
+  const unansweredPayment = useRef<{ key: string; body: string } | null>(null);
   const [paymentReference, setPaymentReference] = useState("");
   const [paymentNotes, setPaymentNotes] = useState("");
   const [recordingPayment, setRecordingPayment] = useState(false);
@@ -322,22 +323,49 @@ export default function InvoiceDetailPage({
       return;
     }
 
+    const body = JSON.stringify({
+      amount: Math.round(amount * 100), // Convert to cents
+      paymentMethod,
+      reference: paymentReference || null,
+      notes: paymentNotes || null,
+    });
+    // A try whose answer never came back may have been saved. Sending the same
+    // details again reuses its key, so it cannot be recorded twice. Changed
+    // details would be a second payment, so show the list first.
+    const unanswered = unansweredPayment.current;
+    if (unanswered && unanswered.body !== body) {
+      unansweredPayment.current = null;
+      fetchInvoice();
+      toast.error(
+        "Your last try may already have been recorded. Check the payments on this invoice, then try again if it is not there.",
+      );
+      return;
+    }
+    const attempt = unanswered ?? { key: crypto.randomUUID(), body };
+    unansweredPayment.current = attempt;
+
     try {
       setRecordingPayment(true);
 
       const response = await fetch(`/api/invoices/${invoiceId}/payments`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amount: Math.round(amount * 100), // Convert to cents
-          paymentMethod,
-          reference: paymentReference || null,
-          notes: paymentNotes || null,
-        }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": attempt.key,
+        },
+        body,
       });
+      // A refusal is a clear answer. A server error or a clash is not.
+      if (response.status < 500 && response.status !== 409) {
+        unansweredPayment.current = null;
+      }
 
       if (response.ok) {
-        toast.success("Payment recorded successfully");
+        toast.success(
+          response.headers.get("Idempotent-Replayed")
+            ? "That payment was already recorded. It has not been added again."
+            : "Payment recorded successfully",
+        );
         setShowRecordPayment(false);
         setPaymentAmount("");
         setPaymentReference("");

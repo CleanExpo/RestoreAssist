@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -12,7 +13,8 @@ import {
 import { recordMutationAudit } from "@/lib/audit-log";
 import { apiError, fromException } from "@/lib/api-errors";
 import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
-import { lineSubtotalCents } from "@/lib/invoices/calc";
+import { applyInvoiceAdjustments, lineSubtotalCents } from "@/lib/invoices/calc";
+import { mergeAdjustments } from "@/lib/invoices/merge-adjustments";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
 import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
 import {
@@ -251,6 +253,13 @@ function invoiceNotMutableResponse(
   });
 }
 
+/** Rolls the edit back and carries the answer out of the transaction. */
+class AdjustmentsRefusedError extends Error {
+  constructor(readonly response: NextResponse) {
+    super("Invoice adjustments refused");
+  }
+}
+
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -331,9 +340,48 @@ export async function PUT(
       notes,
       terms,
       footer,
-      discountAmount,
-      discountPercentage,
-      shippingAmount,
+    };
+
+    // Discount and shipping are settled under the row lock, from the saved
+    // values plus what was sent, so what is stored is what the totals used.
+    const adjustmentsSent =
+      discountAmount !== undefined ||
+      discountPercentage !== undefined ||
+      shippingAmount !== undefined;
+    const settleTotals = async (
+      tx: Prisma.TransactionClient,
+      lines: { subtotalExGST: number; gstAmount: number },
+    ) => {
+      const saved = await tx.invoice.findUniqueOrThrow({
+        where: { id },
+        select: {
+          discountAmount: true,
+          discountPercentage: true,
+          shippingAmount: true,
+        },
+      });
+      const adjustments = mergeAdjustments(saved, {
+        discountAmount,
+        discountPercentage,
+        shippingAmount,
+      });
+      const refused = validateAdjustments(
+        request,
+        adjustments,
+        lines.subtotalExGST,
+      );
+      if (refused) throw new AdjustmentsRefusedError(refused);
+      const totals = applyInvoiceAdjustments(
+        lines,
+        adjustments,
+        gstTreatment.ratePercent,
+      );
+      return {
+        ...adjustments,
+        ...totals,
+        amountDue: totals.totalIncGST,
+        currency: gstTreatment.currency,
+      };
     };
 
     if (lineItems && lineItems.length > 0) {
@@ -418,45 +466,14 @@ export async function PUT(
         });
       }
 
-      // Validate adjustment fields before they touch the computed totals.
-      // Unbounded / non-finite discounts or shipping would corrupt the
-      // persisted subtotal, GST and total just like a bad line item.
+      // Refuse a bad discount or shipping before opening the transaction. The
+      // same check runs again below on the values that will be saved.
       const adjustmentError = validateAdjustments(
         request,
         { discountAmount, discountPercentage, shippingAmount },
         subtotalExGST,
       );
       if (adjustmentError) return adjustmentError;
-
-      // Apply discounts. Scale the accumulated per-item GST by the post-discount
-      // ratio instead of recomputing at a flat 10% — a mixed-GST-rate invoice
-      // (e.g. some GST-free items) would otherwise have its GST total corrupted.
-      const preDiscountSubtotal = subtotalExGST;
-      if (discountAmount) {
-        subtotalExGST -= discountAmount;
-        gstAmount = preDiscountSubtotal > 0 ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal)) : 0;
-      } else if (discountPercentage) {
-        const discount = Math.round(subtotalExGST * (discountPercentage / 100));
-        subtotalExGST -= discount;
-        gstAmount = preDiscountSubtotal > 0 ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal)) : 0;
-      }
-
-      // Add shipping
-      if (shippingAmount) {
-        subtotalExGST += shippingAmount;
-        gstAmount += Math.round(shippingAmount * gstTreatment.rate);
-      }
-
-      const totalIncGST = subtotalExGST + gstAmount;
-
-      updateData = {
-        ...updateData,
-        subtotalExGST,
-        gstAmount,
-        totalIncGST,
-        amountDue: totalIncGST,
-        currency: gstTreatment.currency,
-      };
 
       // Update invoice with line items in transaction
       const invoice = await prisma.$transaction(async (tx) => {
@@ -471,6 +488,8 @@ export async function PUT(
           mutation: "edit",
         });
 
+        const totals = await settleTotals(tx, { subtotalExGST, gstAmount });
+
         // Delete existing line items
         await tx.invoiceLineItem.deleteMany({
           where: { invoiceId: id, invoice: { ...(await ownRecords(session.user.id)) } },
@@ -481,6 +500,7 @@ export async function PUT(
           where: { id, ...(await ownRecords(session.user.id)) },
           data: {
             ...updateData,
+            ...totals,
             lineItems: {
               create: processedLineItems,
             },
@@ -538,28 +558,28 @@ export async function PUT(
       });
       return NextResponse.json({ invoice });
     } else {
-      // Update invoice without line items. lineItems (and therefore
-      // subtotalExGST) aren't being recomputed here, but discountAmount /
-      // discountPercentage / shippingAmount still flow straight into
-      // updateData and out to the Xero/QuickBooks/MYOB ledger exports, so
-      // they need the same validation as the line-item path above — bounded
-      // against the invoice's current persisted subtotal.
-      const adjustmentError = validateAdjustments(
-        request,
-        { discountAmount, discountPercentage, shippingAmount },
-        existing.subtotalExGST,
-      );
-      if (adjustmentError) return adjustmentError;
-
+      // The lines stay as they are. A discount or shipping change still moves
+      // the totals, which the ledger exports and the customer's invoice use.
       const invoice = await prisma.$transaction(async (tx) => {
         await lockInvoiceForMutation(tx, {
           id,
           userId: session.user.id,
           mutation: "edit",
         });
+        let totals = {};
+        if (adjustmentsSent) {
+          const lines = await tx.invoiceLineItem.aggregate({
+            where: { invoiceId: id },
+            _sum: { subtotal: true, gstAmount: true },
+          });
+          totals = await settleTotals(tx, {
+            subtotalExGST: lines._sum.subtotal ?? 0,
+            gstAmount: lines._sum.gstAmount ?? 0,
+          });
+        }
         const updated = await tx.invoice.update({
           where: { id, ...(await ownRecords(session.user.id)) },
-          data: updateData,
+          data: { ...updateData, ...totals },
           include: {
             lineItems: {
               orderBy: { sortOrder: "asc" },
@@ -613,6 +633,7 @@ export async function PUT(
       return NextResponse.json({ invoice });
     }
   } catch (error: any) {
+    if (error instanceof AdjustmentsRefusedError) return error.response;
     if (error instanceof InvoiceNotMutableError) {
       return invoiceNotMutableResponse(request, error);
     }
