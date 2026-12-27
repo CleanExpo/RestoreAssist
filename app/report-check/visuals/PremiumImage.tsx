@@ -34,7 +34,6 @@ export function PremiumImage({ media, hero, scrim = 'none', caption, showCredit,
         sizes={sizes ?? (hero ? '100vw' : '(min-width: 1024px) 50vw, 100vw')}
         priority={hero}
         fetchPriority={hero ? 'high' : 'auto'}
-        quality={hero ? 82 : 75}
         className="object-cover"
         {...rest}
       />

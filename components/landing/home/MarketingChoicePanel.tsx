@@ -60,7 +60,8 @@ export function MarketingChoicePanel() {
         signup? We use a cookie for up to 90 days. You can use RestoreAssist
         either way and change your choice here at any time.
       </p>
-      <div className="mt-3 grid max-w-md grid-cols-1 gap-3 sm:grid-cols-2">
+      {/* Keep the floating chat control clear of the consent buttons. */}
+      <div className="mr-[72px] mt-3 grid max-w-md grid-cols-1 gap-3 sm:mr-0 sm:grid-cols-2 [@media(scripting:none)]:hidden">
         <Button type="button" variant="outline" size="touch" className="h-auto min-h-11 whitespace-normal" disabled={choice === "checking"} onClick={() => choose("decline")}>
           <span className="grid">
             <span aria-hidden="true" className="invisible col-start-1 row-start-1">Withdraw consent</span>
@@ -71,9 +72,10 @@ export function MarketingChoicePanel() {
           Allow marketing cookies
         </Button>
       </div>
-      <p role="status" className="mt-2">
+      <noscript><p className="mt-2">JavaScript is required to change this choice here. Clear this site’s cookies in your browser to withdraw permission without JavaScript.</p></noscript>
+      <p role="status" className="mt-2 [@media(scripting:none)]:hidden">
         {choice === "checking"
-          ? "Checking your marketing cookie settings…"
+          ? "You can change your choice once the page loads."
           : failed === "allow"
           ? "We couldn’t confirm your opt-in. Check your browser’s cookie settings and try again."
           : failed === "decline"

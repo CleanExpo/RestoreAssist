@@ -138,6 +138,24 @@ describe("marketing consent", () => {
     }
   });
 
+  it.each([
+    ["fbclid", "meta"],
+    ["gclid", "google-ads"],
+  ])("keeps raw %s out of storage and preserves explicit source", (parameter, expected) => {
+    const token = "synthetic-click-id";
+    for (const explicit of [false, true]) {
+      const { doc, signup } = browser();
+      const url = new URL("/report-check", origin);
+      url.searchParams.set(parameter, token);
+      if (explicit) url.searchParams.set("utm_source", "explicit");
+      expect(syncMarketing(doc, url)).toBe("unset");
+      expect(doc.cookie).toBe("");
+      expect(setMarketing(doc, url, "allow")).toBe("allow");
+      expect(doc.cookie).not.toContain(token);
+      expect(signup()?.source).toBe(explicit ? "explicit" : expected);
+    }
+  });
+
   it("does not renew either cookie when a visitor repeats an existing opt-in", () => {
     const { doc, signup, writes } = browser();
     const first = new URL("/report-check?utm_source=first", origin);
