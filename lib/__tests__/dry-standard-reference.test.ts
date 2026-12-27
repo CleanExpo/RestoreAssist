@@ -10,6 +10,7 @@ import {
   getDryStandard,
   getMoistureStatus,
   pickReferenceReadings,
+  referencedSurfaceCount,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
 import { buildDryingTimeline, isAreaAtDryingGoal } from "@/lib/portal/drying-timeline";
@@ -30,7 +31,33 @@ describe("pickReferenceReadings", () => {
       { surfaceType: "carpet", moistureLevel: 55, isBaseline: true, unit: "RH" },
       { surfaceType: "concrete", moistureLevel: 2.2, isBaseline: true, unit: "PERCENT_MC" },
     ]);
-    expect(refs).toEqual({ timber: 12.5, concrete: 2.2 });
+    expect(refs).toEqual({ timber: 12.5, "concrete (% MC)": 2.2 });
+  });
+});
+
+describe("references and meter scales (RA-8804)", () => {
+  const base = (moistureLevel: number, unit: string | null, surfaceType = "drywall") =>
+    ({ surfaceType, moistureLevel, unit, isBaseline: true, invalidatedAt: null });
+  const target = (rows: ReturnType<typeof base>[], unit: string | null, surfaceType = "drywall") =>
+    resolveDryingGoal(surfaceType, pickReferenceReadings(rows), undefined, unit);
+
+  it("keeps one reference per scale, whichever was taken last", () => {
+    for (const rows of [[base(1, "PERCENT_MC"), base(12, "WME")], [base(12, "WME"), base(1, "PERCENT_MC")]]) {
+      expect(target(rows, "PERCENT_MC").target).toBe(1);
+      expect(target(rows, "WME").target).toBe(12);
+      // No scale recorded: held to the lowest it could be meant for.
+      expect(target(rows, null).target).toBe(1);
+    }
+  });
+
+  it("a reference with no scale applies to any reading, after one on the same scale", () => {
+    expect(target([base(9, null)], "WME")).toEqual({ target: 9, basis: "reference" });
+    expect(target([base(9, null), base(12, "WME")], "WME").target).toBe(12);
+  });
+
+  it("counts surfaces, not scales", () => {
+    const refs = pickReferenceReadings([base(1, "PERCENT_MC"), base(12, "WME"), base(12, null, "timber")]);
+    expect(referencedSurfaceCount(refs)).toBe(2);
   });
 });
 

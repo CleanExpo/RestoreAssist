@@ -72,6 +72,7 @@ describe("points and their names (RA-8804)", () => {
     mapX: null as number | null,
     mapY: 0.5 as number | null,
     moistureLevel: 10,
+    unit: null as string | null,
     isBaseline: false,
     isMonitoringPoint: false,
     invalidatedAt: null,
@@ -105,6 +106,23 @@ describe("points and their names (RA-8804)", () => {
       5: "Bath, timber, Surface, point 2",
       6: "Den",
     });
+  });
+
+  it("a reading never replaces one on another meter scale, and each has its own name", () => {
+    const rows = [
+      row("1", { unit: "WME", moistureLevel: 30 }),
+      row("2", { unit: "PERCENT_MC" }),
+      row("3", { unit: null }),
+    ];
+    // The last could be either scale, so it replaces neither.
+    expect(latestMonitoringReadingsForDryingGoal(rows).map((r) => r.id)).toEqual(["1", "2", "3"]);
+    expect(Object.fromEntries(pointNames(rows))).toEqual({
+      1: "Hall, timber, Surface, WME",
+      2: "Hall, timber, Surface, % MC",
+      3: "Hall, timber, Surface",
+    });
+    // With one scale at the spot, a reading that names none belongs to it.
+    expect(latestMonitoringReadingsForDryingGoal([rows[0], rows[2]]).map((r) => r.id)).toEqual(["3"]);
   });
 
   it("a place typed like another point's full name still gets its own name", () => {

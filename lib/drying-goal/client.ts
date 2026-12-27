@@ -37,6 +37,7 @@ export interface FailingReading {
   /** Where it is pinned on the plan, 0 to 1; null when it isn't. */
   mapX?: number | null;
   mapY?: number | null;
+  unit?: string | null;
   moistureLevel: number;
   target: number;
 }

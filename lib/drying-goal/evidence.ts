@@ -10,6 +10,7 @@ import {
   dryingGoalProgressMessage,
   evaluateDryingGoal,
   pickReferenceReadings,
+  referenceOnOtherScale,
 } from "@/lib/iicrc-dry-standards";
 import {
   countMonitoringPoints,
@@ -47,6 +48,8 @@ export type DryingReading = Prisma.MoistureReadingGetPayload<{
 
 export const REFERENCE_MISSING =
   "Add a moisture reference reading from an unaffected area.";
+export const REFERENCE_ON_OTHER_SCALE =
+  "Some readings and their reference were taken on different meter scales, so they can't be compared. Take a reference reading on the same scale.";
 export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
@@ -80,6 +83,9 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
     outstanding.push(dryingGoalProgressMessage(evaluation.failing.length));
   }
   if (referenceCount === 0) outstanding.push(REFERENCE_MISSING);
+  if (readings.some((r) => referenceOnOtherScale(references, r))) {
+    outstanding.push(REFERENCE_ON_OTHER_SCALE);
+  }
   if (monitoringPointCount === 0) outstanding.push(MONITORING_POINT_MISSING);
 
   // The floor tells two rooms of the same name apart.

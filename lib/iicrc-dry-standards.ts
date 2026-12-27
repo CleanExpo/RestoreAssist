@@ -16,7 +16,7 @@
  *   wet    = reading > wetThreshold
  */
 
-import { isMoistureContentUnit } from "@/lib/moisture/units";
+import { isMoistureContentUnit, meterScale, type MeterScale } from "@/lib/moisture/units";
 
 export interface DryStandard {
   material: string;
@@ -246,21 +246,60 @@ function materialKey(surface: string): string {
   return words(surfaceKey(surface).replace(PLACE_WORDS, " ")) || surfaceKey(surface);
 }
 
+/** A reference's name: its surface, then its meter scale: "timber (WME)". */
+const referenceName = (surface: string, scale: MeterScale | null) =>
+  scale ? `${surface} (${scale})` : surface;
+
+/** `surfaceKey` leaves no brackets in a name, so the scale always reads back. */
+function parseReferenceName(name: string): { surface: string; scale: MeterScale | null } {
+  const [, surface, scale] = /^(.*) \((WME|% MC)\)$/.exec(name) ?? [];
+  return scale
+    ? { surface: surfaceKey(surface), scale: scale as MeterScale }
+    : { surface: surfaceKey(name), scale: null };
+}
+
+/** How many different surfaces the job has a reference reading for. */
+export function referencedSurfaceCount(references: Record<string, number>): number {
+  return new Set(Object.keys(references).map((name) => parseReferenceName(name).surface)).size;
+}
+
 /**
- * The job's reference reading for a surface: one taken on the same surface,
+ * The job's reference reading for a reading: one taken on the same surface,
  * else the lowest taken on the same material somewhere else in the building.
+ *
+ * Only a reference on the reading's own meter scale applies. Where either has
+ * no scale recorded nobody can say they differ, so it may apply, but one known
+ * to be on the same scale comes first. A reading with no scale is held to the
+ * lowest it could be meant for.
  */
 export function referenceFor(
   references: Record<string, number>,
   surfaceType: string | null | undefined,
+  unit: string | null | undefined,
 ): number | undefined {
-  const usable = Object.entries(references).filter(([, mc]) => Number.isFinite(mc));
+  const scale = meterScale(unit);
+  const usable = Object.entries(references)
+    .map(([name, mc]) => ({ ...parseReferenceName(name), mc }))
+    .filter((r) => Number.isFinite(r.mc) && (!scale || !r.scale || r.scale === scale));
   const surface = surfaceKey(surfaceType);
-  const same = usable.filter(([name]) => surfaceKey(name) === surface);
+  const same = usable.filter((r) => r.surface === surface);
   const like = same.length > 0
     ? same
-    : usable.filter(([name]) => materialKey(name) === materialKey(surface));
-  return like.length > 0 ? Math.min(...like.map(([, mc]) => mc)) : undefined;
+    : usable.filter((r) => materialKey(r.surface) === materialKey(surface));
+  const exact = scale ? like.filter((r) => r.scale === scale) : [];
+  const chosen = exact.length > 0 ? exact : like;
+  return chosen.length > 0 ? Math.min(...chosen.map((r) => r.mc)) : undefined;
+}
+
+/** True when the job's only references for this material are on another meter scale. */
+export function referenceOnOtherScale(
+  references: Record<string, number>,
+  reading: { surfaceType: string | null | undefined; unit: string | null | undefined },
+): boolean {
+  return (
+    referenceFor(references, reading.surfaceType, reading.unit) === undefined &&
+    referenceFor(references, reading.surfaceType, null) !== undefined
+  );
 }
 
 /**
@@ -284,8 +323,8 @@ function timestamp(r: ReferenceCandidate): number {
 }
 
 /**
- * Reference reading per surface: the newest valid baseline reading
- * (`isBaseline`, not invalidated, moisture-content unit) for that surface.
+ * Reference reading per surface and meter scale: the newest valid baseline
+ * reading (`isBaseline`, not invalidated, moisture-content unit) for them.
  * `referenceFor` finds the one that applies to a reading.
  * Relative-humidity and other non-MC readings are never used
  * (lib/moisture/units.ts owns that rule).
@@ -299,8 +338,9 @@ export function pickReferenceReadings(
     if (!isMoistureContentUnit(r.unit)) continue;
     const mc = r.moistureLevel;
     if (typeof mc !== "number" || !Number.isFinite(mc)) continue;
-    const key = surfaceKey(r.surfaceType);
-    if (!key) continue;
+    const surface = surfaceKey(r.surfaceType);
+    if (!surface) continue;
+    const key = referenceName(surface, meterScale(r.unit));
     const at = timestamp(r);
     const prev = newest.get(key);
     // At the same time, the drier reference: the stricter goal.
@@ -323,7 +363,7 @@ export function resolveDryingGoal(
   storedTarget?: number | null,
   unit?: string | null,
 ): DryingGoal {
-  const ref = isMoistureContentUnit(unit) ? referenceFor(references, material) : undefined;
+  const ref = isMoistureContentUnit(unit) ? referenceFor(references, material, unit) : undefined;
   if (ref !== undefined) {
     return { target: ref, basis: "reference" };
   }
@@ -356,6 +396,7 @@ export interface DryingGoalGap {
   depth?: string | null;
   mapX?: number | null;
   mapY?: number | null;
+  unit?: string | null;
   moistureLevel: number;
   target: number;
   basis: DryingGoalBasis;
@@ -433,6 +474,7 @@ export function evaluateDryingGoal(
         depth: r.depth,
         mapX: r.mapX,
         mapY: r.mapY,
+        unit: r.unit,
         moistureLevel: r.moistureLevel,
         target: goal.target,
         basis: goal.basis,
@@ -521,7 +563,7 @@ export function dryingGoalTableRows(
   for (const r of readings) {
     if (!isProgressReading(r) || !isMoistureContentUnit(r.unit)) continue;
     const key = surfaceKey(r.surfaceType);
-    if (!key || seen.has(key) || referenceFor(references, key) !== undefined) continue;
+    if (!key || seen.has(key) || referenceFor(references, key, r.unit) !== undefined) continue;
     seen.add(key);
     rows.push({ material: key, target: getDryStandard(key).dryThreshold, basis: "guide" });
   }
@@ -569,13 +611,15 @@ export interface ChartReferenceLine {
  * means the chart has no reference reading and draws its guide line instead.
  */
 export function chartReferenceLines(
-  surfaceTypes: Iterable<string>,
+  readings: Iterable<{ surfaceType: string; unit?: string | null }>,
   references: Record<string, number> = {},
 ): ChartReferenceLine[] {
   const lines: ChartReferenceLine[] = [];
   const seen = new Set<string>();
-  for (const surfaceType of surfaceTypes) {
-    const target = referenceFor(references, surfaceType);
+  for (const { surfaceType, unit } of readings) {
+    const target = isMoistureContentUnit(unit)
+      ? referenceFor(references, surfaceType, unit)
+      : undefined;
     const key = JSON.stringify([materialKey(surfaceType), target]);
     if (target === undefined || seen.has(key)) continue;
     seen.add(key);

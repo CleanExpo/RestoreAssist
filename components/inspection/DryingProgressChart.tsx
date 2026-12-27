@@ -289,10 +289,7 @@ export default function DryingProgressChart({
   const guide = chartSharedGuide(readings);
   const materials = [...new Set(readings.map((r) => getDryStandard(r.surfaceType).label))];
   // Reference readings win; the guide line is drawn only when there is none.
-  const referenceLines = chartReferenceLines(
-    readings.map((r) => r.surfaceType),
-    references,
-  );
+  const referenceLines = chartReferenceLines(readings, references);
   const usesReference = referenceLines.length > 0;
 
   // ── Target curve computation (drying-rate model) ─────────────────

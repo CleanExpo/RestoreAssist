@@ -180,10 +180,7 @@ function goalBasisNote(
   references: Record<string, number>,
   readings: MoistureReading[],
 ) {
-  const lines = chartReferenceLines(
-    readings.map((r) => r.surfaceType),
-    references,
-  );
+  const lines = chartReferenceLines(readings, references);
   const guide = chartSharedGuide(readings);
   return (
     <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-700 flex items-center gap-1 text-slate-600 dark:text-slate-500">
@@ -220,10 +217,7 @@ export default function MoistureTrendChart({
 
   const { data, locations } = buildChartData(readings);
   const alerts = getAlerts(readings, references);
-  const referenceLines = chartReferenceLines(
-    readings.map((r) => r.surfaceType),
-    references,
-  );
+  const referenceLines = chartReferenceLines(readings, references);
   const usesReference = referenceLines.length > 0;
   const guide = chartSharedGuide(readings);
 

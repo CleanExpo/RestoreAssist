@@ -17,6 +17,7 @@ import {
   type DryingGoal,
   type FailingReading,
 } from "@/lib/drying-goal/client";
+import { meterScale } from "@/lib/moisture/units";
 
 interface DryingGoalPanelProps {
   inspectionId: string;
@@ -48,12 +49,13 @@ const day = (iso: string | null) =>
 const share = (part: number) => `${Math.round(part * 100)}%`;
 
 /** Enough to find the point: material, depth, floor and place on the plan. */
-const pointDetail = ({ surfaceType, depth, floor, mapX, mapY }: FailingReading) =>
+const pointDetail = ({ surfaceType, depth, floor, mapX, mapY, unit }: FailingReading) =>
   [
     surfaceType,
     depth,
     floor != null && (floor === 0 ? "ground floor" : `floor ${floor}`),
     mapX != null && mapY != null && `pin ${share(mapX)} across and ${share(mapY)} down the plan`,
+    meterScale(unit),
   ]
     .filter(Boolean)
     .join(", ");

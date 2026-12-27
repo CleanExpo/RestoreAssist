@@ -54,7 +54,7 @@ describe("kind 2: one rule for which readings count", () => {
         { surfaceType: "timber", moistureLevel: 12, isBaseline: true, unit: "WME" },
         { surfaceType: "carpet", moistureLevel: 55, isBaseline: true, unit: "RH" },
       ]),
-    ).toEqual({ timber: 12 });
+    ).toEqual({ "timber (WME)": 12 });
   });
 
   it("a reference never sets the goal for a non-moisture-content reading", () => {

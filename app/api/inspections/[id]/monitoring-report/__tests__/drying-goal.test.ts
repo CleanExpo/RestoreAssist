@@ -108,7 +108,7 @@ describe("monitoring report feeds the drying charts (RA-8590)", () => {
       reading({ id: "b", location: "Hallway", moistureLevel: 12.5, isBaseline: true, unit: "%MC", recordedAt: day("1"), createdAt: day("1") }),
       reading({ id: "m", moistureLevel: 15, unit: "%MC" }),
     ]);
-    expect(r.references).toEqual({ timber: 12.5 });
+    expect(r.references).toEqual({ "timber (% MC)": 12.5 });
     expect(r.dailyLogs[r.dailyLogs.length - 1].readings[0].unit).toBe("%MC");
   });
 });

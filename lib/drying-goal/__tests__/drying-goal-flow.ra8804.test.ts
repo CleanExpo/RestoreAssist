@@ -250,8 +250,12 @@ describe("start, certify, then the claim step", () => {
     const plain = await fetch("/api/inspections/i1/drying-goal", { method: "PUT", body: "{}" });
     expect((await plain.json()).status).toBe("IN_PROGRESS");
     expect(h.goal).toEqual(first);
+    // Nor may a sign-off that doesn't say which readings it is for.
+    expect((await certifyDryingGoal("i1")).message).toMatch(/Sign off again/);
+    expect(h.goal).toEqual(first);
 
-    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+    const shown = (await loadDryingGoal("i1"))!.evidenceVersion;
+    expect((await certifyDryingGoal("i1", shown)).status).toBe("ACHIEVED");
     expect((await guard()).passed).toBe(true);
     expect(h.history).toHaveLength(1);
     expect(JSON.parse(h.history[0].previousValue as string)).toMatchObject({
@@ -332,9 +336,15 @@ describe("one reading clears one point at most", () => {
   it.each([
     ["between two wet pins", [at(0.2, 30, 1), at(0.28, 30, 2), at(0.24, 10, 3)]],
     ["between them, in the other order", [at(0.28, 30, 1), at(0.2, 30, 2), at(0.24, 10, 3)]],
+    ["almost midway, just inside the nearer one's reach", [at(0.2, 30, 1), at(0.3, 10, 2), at(0.249, 10, 3)]],
     ["near the first pin of a point but not its latest", [at(0.24, 30, 1), at(0.2, 30, 2), at(0.28, 10, 3)]],
   ])("a dry pin %s leaves them wet", async (_what, rows) => {
     expect((await certify(rows)).status).toBe("IN_PROGRESS");
+  });
+
+  it("a dry pin back on the wet one still clears it, with another point close by", async () => {
+    const rows = [at(0.2, 30, 1), at(0.3, 10, 2), at(0.249, 10, 3), at(0.2, 10, 4)];
+    expect((await certify(rows)).status).toBe("ACHIEVED");
   });
 
   it("a dry pin nearest to another point never clears a wet one further away", async () => {
@@ -350,6 +360,45 @@ describe("one reading clears one point at most", () => {
     const rows = [at(0.2, 30, 1), at(0.28, 30, 2), at(0.24, 10, 3), at(first, 10, 4)];
     expect((await certify(rows)).failingReadings).toMatchObject([{ mapX: second, mapY: 0.5 }]);
     expect((await certify([...rows, at(second, 10, 5)])).status).toBe("ACHIEVED");
+  });
+});
+
+describe("readings on two meter scales", () => {
+  const wall = (over: Row) => reading({ location: "Wall", surfaceType: "drywall", ...over });
+  const mc = { isBaseline: true, moistureLevel: 1, unit: "PERCENT_MC" };
+  const wme = { isBaseline: true, moistureLevel: 12, unit: "WME" };
+  const early = { recordedAt: new Date(0) };
+  const certify = async (...rows: Row[]) => {
+    h.readings.push(...rows.map(wall));
+    await startDryingGoal("i1", START);
+    const res = await certifyDryingGoal("i1");
+    expect((await guard()).passed).toBe(res.status === "ACHIEVED");
+    return res;
+  };
+
+  it.each([
+    ["first", [{ ...mc, ...early }, wme]],
+    ["last", [{ ...wme, ...early }, mc]],
+  ])("a reading is held to the reference on its own scale, taken %s", async (_when, references) => {
+    const res = await certify(...references, { moistureLevel: 8, unit: "PERCENT_MC" });
+    expect(res.failingReadings).toMatchObject([{ moistureLevel: 8, target: 1, unit: "PERCENT_MC" }]);
+  });
+
+  it("asks for a reference on the same scale when the only one is on the other", async () => {
+    // 1.2 is under the plasterboard guide, so only the missing reference stops it.
+    const res = await certify(wme, { moistureLevel: 1.2, unit: "PERCENT_MC" });
+    expect(res).toMatchObject({ status: "IN_PROGRESS", failingReadings: [] });
+    expect(res.message).toMatch(/different meter scales.*same scale/);
+  });
+
+  it("a later dry reading on the other scale never hides a wet one", async () => {
+    const res = await certify(mc, wme, { moistureLevel: 30, unit: "WME", ...early }, { moistureLevel: 1, unit: "PERCENT_MC" });
+    expect(res.failingReadings).toMatchObject([{ moistureLevel: 30, target: 12, unit: "WME" }]);
+  });
+
+  it("a wet reading read again on its own scale can be signed off", async () => {
+    const res = await certify(mc, wme, { moistureLevel: 30, unit: "WME", ...early }, { moistureLevel: 11, unit: "WME" });
+    expect(res.status).toBe("ACHIEVED");
   });
 });
 

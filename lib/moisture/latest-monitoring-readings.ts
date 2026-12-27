@@ -5,6 +5,7 @@
  */
 
 import { isProgressReading, surfaceKey } from "@/lib/iicrc-dry-standards";
+import { meterScale } from "@/lib/moisture/units";
 
 export type MoistureReadingRow = {
   id: string;
@@ -19,7 +20,8 @@ export type MoistureReadingRow = {
   mapX: number | null | undefined;
   mapY: number | null | undefined;
   moistureLevel: number;
-  unit?: string | null;
+  // Required key: a reading on one meter scale never replaces one on another.
+  unit: string | null | undefined;
   // Required keys (RA-8508 review): readers select both, or pass null when
   // their query already excludes invalidated rows.
   isBaseline: boolean;
@@ -41,10 +43,11 @@ function readingTimestamp(r: TimedReading): number {
 const tidy = (text: string) => text.trim().toLowerCase();
 
 /**
- * Names a spot: the plan room it is linked to, then place, material and depth.
- * A reading with no room link belongs to the one linked room using its place
- * name. When two rooms share that name nobody can tell which it was, so it
- * stands on its own and never replaces a reading from either.
+ * Names a spot: the plan room it is linked to, then place, material, depth and
+ * the meter scale it was read on. A reading with no room link belongs to the one
+ * linked room using its place name, and one with no scale recorded to the one
+ * scale used at that spot. When there are two, nobody can tell which it was, so
+ * it stands on its own and never replaces a reading from either.
  */
 function spotKeys(readings: ReadonlyArray<MoistureReadingRow>) {
   const rooms = new Map<string, Set<string>>();
@@ -53,12 +56,24 @@ function spotKeys(readings: ReadonlyArray<MoistureReadingRow>) {
     const place = tidy(r.location);
     rooms.set(place, (rooms.get(place) ?? new Set()).add(r.sketchRoomId));
   }
-  return (r: MoistureReadingRow): string => {
+  // As JSON, so typed text can never run from one part of the name into the next.
+  const spotOf = (r: MoistureReadingRow): string => {
     const place = tidy(r.location);
     const named = rooms.get(place);
     const room = r.sketchRoomId || (named?.size === 1 ? [...named][0] : "");
-    // As JSON, so typed text can never run from one part of the name into the next.
     return JSON.stringify([room, place, surfaceKey(r.surfaceType), tidy(r.depth || "Surface")]);
+  };
+  const scales = new Map<string, Set<string>>();
+  for (const r of readings) {
+    const scale = meterScale(r.unit);
+    if (!scale) continue;
+    const spot = spotOf(r);
+    scales.set(spot, (scales.get(spot) ?? new Set()).add(scale));
+  }
+  return (r: MoistureReadingRow): string => {
+    const spot = spotOf(r);
+    const used = scales.get(spot);
+    return JSON.stringify([spot, meterScale(r.unit) ?? (used?.size === 1 ? [...used][0] : "")]);
   };
 }
 
@@ -77,7 +92,8 @@ const pinOf = (r: MoistureReadingRow) =>
  *
  * A repeat visit is pinned separately, so pins close together are the same
  * point. A reading joins the point nearest to it, and only when it is close to
- * every pin already there and clearly closer than to the next one. Otherwise it
+ * every pin already there and clearly closer than to the next one, however far
+ * off that one is. Otherwise it
  * could be either, or neither, so it stands alone: a dry reading between two
  * wet pins clears neither. An unpinned reading stands alone the same way when
  * the spot has more than one pinned point.
@@ -92,7 +108,6 @@ function pointsOfSpot<T extends MoistureReadingRow>(spot: T[]): T[][] {
         const away = point.pins.map((p) => Math.max(Math.abs(p.x - pin.x), Math.abs(p.y - pin.y)));
         return { point, nearest: Math.min(...away), furthest: Math.max(...away) };
       })
-      .filter(({ nearest }) => nearest <= SAME_PIN)
       .sort((a, b) => a.nearest - b.nearest);
     if (best && best.furthest <= SAME_PIN && (!next || best.nearest * 2 < next.nearest)) {
       best.point.pins.push(pin);
@@ -148,14 +163,18 @@ export function countMonitoringPoints(readings: MoistureReadingRow[]): number {
 
 /**
  * A name for each reading's point, for charts and lists. Points in one place
- * that would share a name also say their material and depth, then a number. No
- * two points ever get the same name.
+ * that would share a name also say their material and depth, then the meter
+ * scale, then a number. No two points ever get the same name.
  */
 export function pointNames(readings: MoistureReadingRow[]): Map<string, string> {
   const points = dryingPoints(readings);
   const place = ([r]: MoistureReadingRow[]) => r.location.trim();
   const detail = (point: MoistureReadingRow[]) =>
     `${place(point)}, ${point[0].surfaceType}, ${point[0].depth || "Surface"}`;
+  const measured = (point: MoistureReadingRow[]) => {
+    const scale = point.map((r) => meterScale(r.unit)).find(Boolean);
+    return scale ? `${detail(point)}, ${scale}` : detail(point);
+  };
   const tally = (name: (point: MoistureReadingRow[]) => string) => {
     const counts = new Map<string, number>();
     for (const point of points) {
@@ -166,11 +185,14 @@ export function pointNames(readings: MoistureReadingRow[]): Map<string, string> 
   };
   const sharesPlace = tally(place);
   const sharesDetail = tally(detail);
+  const sharesMeasured = tally(measured);
   const used = new Set<string>();
   const names = new Map<string, string>();
   for (const point of points) {
-    const base = sharesPlace(point) ? detail(point) : place(point);
-    let name = sharesDetail(point) ? `${base}, point 1` : base;
+    const base = sharesDetail(point)
+      ? measured(point)
+      : sharesPlace(point) ? detail(point) : place(point);
+    let name = sharesMeasured(point) ? `${base}, point 1` : base;
     // A place can be typed to look like another point's full name.
     for (let n = 2; used.has(tidy(name)); n++) name = `${base}, point ${n}`;
     used.add(tidy(name));

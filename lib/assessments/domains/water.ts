@@ -35,6 +35,7 @@ import {
   isProgressReading,
   pickReferenceReadings,
   readingGoalStatus,
+  referencedSurfaceCount,
 } from "@/lib/iicrc-dry-standards";
 import type {
   AssessmentReport,
@@ -348,7 +349,7 @@ export const waterDomain: DomainPlugin = {
         affectedAreaM2,
         estimatedDays: days,
         moistureSummary,
-        referenceMaterials: Object.keys(references).length,
+        referenceMaterials: referencedSurfaceCount(references),
       });
 
       return {

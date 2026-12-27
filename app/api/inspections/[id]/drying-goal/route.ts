@@ -79,6 +79,13 @@ const notAnObject = (request: NextRequest) =>
     status: 400,
   });
 
+/** Refuses a sign-off from inside its transaction, so the job is left untouched. */
+class SignOffRefused extends Error {
+  constructor(readonly judged: DryingJudgement) {
+    super("Drying sign-off refused");
+  }
+}
+
 interface RouteParams {
   params: Promise<{ id: string }>;
 }
@@ -421,8 +428,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       });
     }
     if (!firstLook.met) return notMetResponse(firstLook);
-    // A plain check must never replace a recorded sign-off with an unsigned one.
-    if (record.goalAchieved && !signOffRequested) {
+    // A plain check must never replace a recorded sign-off with an unsigned one,
+    // and nobody replaces one without saying which readings they were shown.
+    if (record.goalAchieved && (!signOffRequested || (record.signedOffBy && !shownVersion))) {
       return notMetResponse({ ...firstLook, outstanding: [SIGN_OFF_OUT_OF_DATE] });
     }
 
@@ -461,13 +469,10 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
           }),
           record.materialTargets,
         );
-        if (!judged.met) return { judged, record: null };
+        if (!judged.met) throw new SignOffRefused(judged);
         // Dry, but not the readings the signer was shown.
         if (evidenceVersion(judged) !== (shownVersion ?? evidenceVersion(firstLook))) {
-          return {
-            judged: { ...judged, outstanding: [READINGS_CHANGED_WHILE_SIGNING] },
-            record: null,
-          };
+          throw new SignOffRefused({ ...judged, outstanding: [READINGS_CHANGED_WHILE_SIGNING] });
         }
         const claimed = await tx.dryingGoalRecord.updateMany({
           where: {
@@ -511,8 +516,11 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         return certified && { judged, record: certified };
       },
       { lockFirst: (tx) => holdDryingReadings(tx, inspectionId) },
-    );
-    if (outcome && !outcome.record) return notMetResponse(outcome.judged);
+    ).catch((error: unknown) => {
+      if (error instanceof SignOffRefused) return error;
+      throw error;
+    });
+    if (outcome instanceof SignOffRefused) return notMetResponse(outcome.judged);
     if (!outcome?.record) {
       return apiError(request, {
         code: "NOT_FOUND",

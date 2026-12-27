@@ -60,9 +60,19 @@ describe("chartReadingGoal", () => {
 });
 
 describe("chartReferenceLines", () => {
+  const on = (...surfaceTypes: string[]) => surfaceTypes.map((surfaceType) => ({ surfaceType }));
+
+  it("draws a reference only for readings on its own meter scale", () => {
+    const refs = { "timber (WME)": 12 };
+    expect(chartReferenceLines([{ surfaceType: "Timber", unit: "PERCENT_MC" }], refs)).toEqual([]);
+    expect(chartReferenceLines([{ surfaceType: "Timber", unit: "WME" }], refs)).toEqual([
+      { material: "Timber", target: 12 },
+    ]);
+  });
+
   it("returns one line per material on the chart with a reference, first spelling kept", () => {
     expect(
-      chartReferenceLines(["Timber", "timber ", "Plasterboard", "Carpet"], {
+      chartReferenceLines(on("Timber", "timber ", "Plasterboard", "Carpet"), {
         timber: 12,
         carpet: 2,
         concrete: 3,
@@ -74,7 +84,7 @@ describe("chartReferenceLines", () => {
   });
 
   it("is empty when no material on the chart has a reference (guide line case)", () => {
-    expect(chartReferenceLines(["Timber"], { concrete: 3 })).toEqual([]);
-    expect(chartReferenceLines(["Timber"])).toEqual([]);
+    expect(chartReferenceLines(on("Timber"), { concrete: 3 })).toEqual([]);
+    expect(chartReferenceLines(on("Timber"))).toEqual([]);
   });
 });

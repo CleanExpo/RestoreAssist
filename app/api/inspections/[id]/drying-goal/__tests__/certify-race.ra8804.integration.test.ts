@@ -79,12 +79,12 @@ async function seedDryJob(tag: string) {
   return { id, hall: hall.id, report: report.id };
 }
 
-const certify = async (id: string) => {
+const certify = async (id: string, evidenceVersion?: string) => {
   const res = await PUT(
     new NextRequest(`http://localhost/api/inspections/${id}/drying-goal`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ signedOffBy: true }),
+      body: JSON.stringify({ signedOffBy: true, evidenceVersion }),
     }),
     { params: Promise.resolve({ id }) },
   );
@@ -137,6 +137,9 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     ],
   ])("%s being saved at the same moment stops the sign-off", async (what, save) => {
     const job = await seedDryJob(what);
+    const touched = async () =>
+      (await prisma.inspection.findUniqueOrThrow({ where: { id: job.id } })).updatedAt;
+    const before = await touched();
     let signing: ReturnType<typeof certify> | undefined;
     await prisma.$transaction(async (tx) => {
       await save(tx, job);
@@ -147,6 +150,8 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     expect(res.status).toBe(200);
     expect(res.json).toMatchObject({ status: "IN_PROGRESS", failingReadings: [{ moistureLevel: 30 }] });
     expect(await goalOf(job.id)).toEqual({ goalAchieved: false, signedOffBy: null });
+    // A refusal leaves the job as it was, so it never looks freshly worked on.
+    expect(await touched()).toEqual(before);
   });
 
   const step = (reportId: string) =>
@@ -218,9 +223,14 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     ["signing again", 1],
   ])("two people %s at once record the one who got there first", async (what, earlier) => {
     const job = await seedDryJob(what);
+    let shown: string | undefined;
     if (earlier) {
       await certify(job.id);
       await prisma.moistureReading.create({ data: reading(job.id, { moistureLevel: 9 }) });
+      // Refused until it says which readings it is for; the answer names them.
+      const refused = await certify(job.id);
+      expect(refused.json).toMatchObject({ status: "IN_PROGRESS" });
+      shown = refused.json.evidenceVersion;
     }
     const as = (id: string) =>
       getServerSession.mockResolvedValueOnce({ user: { id, name: id, role: "ADMIN" } });
@@ -230,7 +240,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
       await tx.$queryRaw`SELECT "id" FROM "Inspection" WHERE "id" = ${job.id} FOR UPDATE`;
       as(ownerId);
       as(colleagueId);
-      signing = [certify(job.id), certify(job.id)];
+      signing = [certify(job.id, shown), certify(job.id, shown)];
       expect(await waitsBehind(tx, Promise.race(signing), 2)).toBe("waiting");
     }, TX);
     const answers = await Promise.all(signing);
