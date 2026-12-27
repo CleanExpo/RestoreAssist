@@ -39,6 +39,9 @@ vi.mock("@/lib/live-teacher/tools", () => ({
   dispatchTool: (n: unknown, a: unknown, c: never) => dispatchTool(n, a, c),
 }));
 
+const access = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/auth/assert-tenancy", () => ({ assertInspectionTenancy: access }));
+
 import { getServerSession } from "next-auth";
 const mockSession = vi.mocked(getServerSession);
 
@@ -62,6 +65,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockSession.mockResolvedValue({ user: { id: "user-1" } } as never);
   findUnique.mockResolvedValue(validProposal);
+  access.mockResolvedValue({ ok: true });
   updateMany.mockResolvedValue({ count: 1 });
   update.mockResolvedValue({});
   writeIncident.mockResolvedValue({ id: "whs-1" });
@@ -110,6 +114,14 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
     expect(res.status).toBe(200);
     expect((await res.json()).data.incidentId).toBe("whs-0");
     expect(dispatchTool).not.toHaveBeenCalled();
+    expect(access).toHaveBeenCalledWith(expect.anything(), "insp-1");
+
+    access.mockResolvedValue({ ok: false, status: 404, reason: "Inspection not found" });
+    findUnique.mockResolvedValueOnce({
+      ...validProposal,
+      result: { proposed: false, confirmed: true, incidentId: "whs-0" },
+    });
+    expect((await post({ toolCallId: "tc-1" })).status).toBe(404);
   });
 
   it("409 when the atomic claim loses the race", async () => {

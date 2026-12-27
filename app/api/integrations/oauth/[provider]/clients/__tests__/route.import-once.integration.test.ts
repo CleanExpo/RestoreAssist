@@ -108,6 +108,64 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     });
   });
 
+  it("gives a client to the jobs of theirs that were imported first", async () => {
+    await prisma.externalClient.create({
+      data: {
+        integrationId: ids.integration,
+        externalId: "came-later",
+        name: "Late Client",
+        email: "came-later@example.com",
+        rawData: {},
+      },
+    });
+    const kept = await prisma.client.create({
+      data: { userId: ids.user, name: "Chosen Here", email: "chosen@example.com" },
+    });
+    const reports = [];
+    for (const over of [{ clientName: "To be completed" }, { clientName: "Typed" }, { clientId: kept.id, clientName: "Chosen Here" }]) {
+      const report = await prisma.report.create({
+        data: {
+          userId: ids.user,
+          title: "Job",
+          description: "",
+          propertyAddress: "1 Example St",
+          hazardType: "Water",
+          insuranceType: "UNKNOWN",
+          ...over,
+        },
+      });
+      reports.push(report.id);
+      await prisma.externalJob.create({
+        data: {
+          integrationId: ids.integration,
+          externalId: `late-${report.id}`,
+          title: "Job",
+          clientExternalId: "came-later",
+          claimId: report.id,
+          rawData: {},
+        },
+      });
+    }
+    expect(await send(["came-later"])).toMatchObject({ imported: 1, failed: 0 });
+    const { contactId } = await prisma.externalClient.findFirstOrThrow({
+      where: { integrationId: ids.integration, externalId: "came-later" },
+    });
+    const after = await Promise.all(
+      reports.map((id) =>
+        prisma.report.findUniqueOrThrow({
+          where: { id },
+          select: { clientId: true, clientName: true },
+        }),
+      ),
+    );
+    expect(after).toEqual([
+      { clientId: contactId, clientName: "Late Client" },
+      { clientId: contactId, clientName: "Typed" },
+      { clientId: kept.id, clientName: "Chosen Here" },
+    ]);
+    await prisma.report.deleteMany({ where: { id: { in: reports } } });
+  });
+
   const connectZoho = () =>
     prisma.integration.create({
         data: {

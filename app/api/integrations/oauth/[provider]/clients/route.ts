@@ -29,6 +29,7 @@ import {
   fillBlankClientDetails,
   lockClient,
 } from "@/lib/clients/keep-client-details";
+import { linkLateClient } from "@/lib/clients/link-late-client";
 import { unimportedPage } from "@/lib/integrations/unimported";
 
 /** Refused for a reason the person can act on. The message is shown to them. */
@@ -358,6 +359,27 @@ export async function POST(
             data: { contactId },
           });
           if (linked.count !== 1) throw new ImportedByAnotherRequestError();
+
+          // Their jobs that were imported first get them now.
+          const jobs = await tx.externalJob.findMany({
+            where: {
+              integrationId: integration.id,
+              clientExternalId: externalClient.externalId,
+              claimId: { not: null },
+            },
+            select: { claimId: true },
+          });
+          if (jobs.length > 0) {
+            const client = await tx.client.findUniqueOrThrow({
+              where: { id: contactId },
+              select: { id: true, name: true },
+            });
+            await linkLateClient(
+              tx,
+              { ...own, workspaceId, id: { in: jobs.flatMap((job) => job.claimId ?? []) } },
+              client,
+            );
+          }
         });
 
         imported.push(externalClient.externalId);

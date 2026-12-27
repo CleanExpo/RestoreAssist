@@ -44,6 +44,8 @@ vi.mock("@/lib/prisma", () => {
       create: (...args: unknown[]) => clientCreate(...args),
       updateMany: (...args: unknown[]) => clientUpdate(...args),
     },
+    // The database test covers the jobs that were waiting for a client.
+    externalJob: { findMany: vi.fn(async () => []) },
   };
   return { prisma: db };
 });

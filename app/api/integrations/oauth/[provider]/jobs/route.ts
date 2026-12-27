@@ -27,12 +27,10 @@ import {
 } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
 import { offeredJobType } from "@/lib/claims/claim-profiles";
+import { TO_BE_COMPLETED, linkLateClient } from "@/lib/clients/link-late-client";
 import { unimportedPage } from "@/lib/integrations/unimported";
 import { saveFirstReportEvent } from "@/lib/analytics/first-report-saved";
 import { mirrorToPostHog } from "@/lib/analytics/track";
-
-/** Shown in the report until someone fills it in, as AI drafts do. */
-const TO_BE_COMPLETED = "To be completed";
 
 /** Undoes this import: another request imported the job first. */
 class ImportedByAnotherRequestError extends Error {}
@@ -296,34 +294,34 @@ export async function POST(
           ...(await ownRecords(session.user.id)),
           workspaceId,
         },
-        select: { id: true, clientId: true },
+        select: { id: true, clientId: true, hazardType: true },
       });
 
-    /** A job imported before its client gets the client now. */
-    const linkLateClient = async (
-      reportId: string,
+    /** Counts a job whose report is already here, and gives it its client. */
+    const alreadyImported = async (
+      externalId: string,
+      report: { id: string; hazardType: string },
       clientId: string | undefined,
-      name: string | undefined,
+      clientName: string | undefined,
     ) => {
-      if (!clientId || !name) return;
-      const report = {
-        id: reportId,
-        ...(await ownRecords(session.user.id)),
-        workspaceId,
-      };
-      await prisma.$transaction(async (tx) => {
-        const linked = await tx.report.updateMany({
-          where: { ...report, clientId: null },
-          data: { clientId },
+      // The type of loss is fixed once saved, so say the choice was not used.
+      if (report.hazardType !== lossType.hazardType) {
+        errors.push({
+          id: externalId,
+          error: `Already imported as ${report.hazardType}. The type of loss cannot be changed after that`,
         });
-        // Somebody else linked it first, and their choice stands.
-        if (linked.count === 0) return;
-        // A name typed into the report stays.
-        await tx.report.updateMany({
-          where: { ...report, clientName: { in: ["", TO_BE_COMPLETED] } },
-          data: { clientName: name },
-        });
-      });
+        return;
+      }
+      if (clientId && clientName) {
+        const where = {
+          id: report.id,
+          ...(await ownRecords(session.user.id)),
+          workspaceId,
+        };
+        const client = { id: clientId, name: clientName };
+        await prisma.$transaction((tx) => linkLateClient(tx, where, client));
+      }
+      imported.push(externalId);
     };
 
     const importJob = async (
@@ -344,7 +342,7 @@ export async function POST(
           existingReport &&
           (existingReport.clientId || !externalJob.clientExternalId)
         ) {
-          imported.push(externalJob.externalId);
+          await alreadyImported(externalJob.externalId, existingReport, undefined, undefined);
           return;
         }
 
@@ -377,8 +375,7 @@ export async function POST(
         }
 
         if (existingReport) {
-          await linkLateClient(existingReport.id, clientId, clientName);
-          imported.push(externalJob.externalId);
+          await alreadyImported(externalJob.externalId, existingReport, clientId, clientName);
           return;
         }
 
@@ -444,8 +441,7 @@ export async function POST(
           const theirs = now?.claimId ? await importedReport(now.claimId) : null;
           if (theirs) {
             // It may have been made before this job's client was here.
-            await linkLateClient(theirs.id, clientId, clientName);
-            imported.push(externalJob.externalId);
+            await alreadyImported(externalJob.externalId, theirs, clientId, clientName);
             return;
           }
         }

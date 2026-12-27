@@ -22,7 +22,7 @@ vi.mock("@/lib/email/resolve-platform-config", async (original) => ({
   isEmailServiceConfigured: () => true,
 }));
 
-import { prisma, prismaIfInitialised } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma";
 import { POST } from "../route";
 import { PUT } from "../[id]/route";
 import { POST as SEND } from "../[id]/send/route";
@@ -178,6 +178,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     expect((await send(invoice.id)).status).toBe(503);
     const after = await saved(invoice.id);
     expect(after).toMatchObject({ status: "DRAFT", sentDate: null, publicToken: null });
+    expect(await prisma.invoiceEmail.count({ where: { invoiceId: invoice.id } })).toBe(0);
     expect(after.emails).toHaveLength(0);
   });
 
@@ -235,22 +236,16 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
   });
 
-  it("answers sent when the email went but its history could not be saved", async () => {
+  it("answers sent, with its history, when the email's reference could not be saved", async () => {
     const invoice = await draft();
-    // The client itself: the shared one hands its methods straight through.
-    const client = prismaIfInitialised()!;
-    const real = client.$transaction.bind(client);
-    let refused = 0;
-    // The history is the one saved as a list.
-    const spy = vi.spyOn(client, "$transaction").mockImplementation(((
-      work: unknown,
-      ...rest: unknown[]
-    ) =>
-      Array.isArray(work)
-        ? (refused++, Promise.reject(new Error("db")))
-        : (real as (...args: unknown[]) => unknown)(work, ...rest)) as never);
+    const spy = vi.spyOn(prisma.invoiceEmail, "update").mockRejectedValue(new Error("db"));
     expect((await send(invoice.id)).status).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(1);
     spy.mockRestore();
     expect((await saved(invoice.id)).status).toBe("SENT");
+    expect(await prisma.invoiceEmail.count({ where: { invoiceId: invoice.id } })).toBe(1);
+    expect(
+      await prisma.invoiceAuditLog.count({ where: { invoiceId: invoice.id, action: "sent" } }),
+    ).toBe(1);
   });
 });

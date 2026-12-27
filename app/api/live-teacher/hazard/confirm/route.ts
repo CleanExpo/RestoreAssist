@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { dispatchTool } from "@/lib/live-teacher/tools";
@@ -97,6 +98,17 @@ export async function POST(request: NextRequest) {
     // Already confirmed: this is a second tap, or a retry after the answer was
     // lost. The hazard is recorded, so say which incident it is.
     if (state.confirmed === true && typeof state.incidentId === "string") {
+      const access = await assertInspectionTenancy(
+        session,
+        proposal.session.inspectionId,
+      );
+      if (!access.ok) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Proposal not found",
+          status: 404,
+        });
+      }
       return Response.json({ data: { incidentId: state.incidentId } });
     }
     if (state.proposed !== true || state.confirmed === true) {

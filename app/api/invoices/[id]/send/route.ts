@@ -171,9 +171,9 @@ export async function POST(
       // figures on the invoice. A refusal, a timeout or a server that stops
       // undoes the mark and the new link together.
       const mine = await ownRecords(userId);
-      let emailId: string | undefined;
+      let sent: { historyId: string; emailId: string | undefined };
       try {
-        emailId = await prisma.$transaction(
+        sent = await prisma.$transaction(
           async (tx) => {
             // closeStaleCheckouts is not needed: the balance does not change,
             // and no payment page can be opened for a draft.
@@ -198,6 +198,25 @@ export async function POST(
             });
             if (reserved.count === 0) throw new ChangedWhileSendingError();
 
+            // Written before the email goes, so a sent invoice always has it.
+            const history = await tx.invoiceEmail.create({
+              data: {
+                invoiceId: id,
+                emailType: "SENT",
+                recipientEmail: invoice.customerEmail,
+                subject: `Invoice ${invoice.invoiceNumber}`,
+              },
+              select: { id: true },
+            });
+            await tx.invoiceAuditLog.create({
+              data: {
+                invoiceId: id,
+                userId,
+                action: "sent",
+                description: `Invoice sent to ${invoice.customerEmail}`,
+              },
+            });
+
             const sent = await withEmailTimeout(
               sendTransactionalEmail({
                 from: fromAddress,
@@ -210,7 +229,7 @@ export async function POST(
               throw new EmailNotSentError(error);
             });
             if (sent.error) throw new EmailNotSentError(sent.error);
-            return sent.data?.id;
+            return { historyId: history.id, emailId: sent.data?.id };
           },
           { timeout: EMAIL_SEND_TIMEOUT_MS + 10_000 },
         );
@@ -240,30 +259,15 @@ export async function POST(
         });
       }
 
-      // The email has gone. A history entry that cannot be written must not
+      // The email has gone. Failing to note the provider's reference must not
       // read as a failed send, or the customer is sent it twice.
-      try {
-        await prisma.$transaction([
-          prisma.invoiceEmail.create({
-            data: {
-              invoiceId: id,
-              emailType: "SENT",
-              recipientEmail: invoice.customerEmail,
-              subject: `Invoice ${invoice.invoiceNumber}`,
-              resendEmailId: emailId,
-            },
-          }),
-          prisma.invoiceAuditLog.create({
-            data: {
-              invoiceId: id,
-              userId,
-              action: "sent",
-              description: `Invoice sent to ${invoice.customerEmail}`,
-            },
-          }),
-        ]);
-      } catch (historyError) {
-        console.error("Invoice sent, but its history was not saved:", historyError);
+      const { historyId, emailId } = sent;
+      if (emailId) {
+        await prisma.invoiceEmail
+          .update({ where: { id: historyId }, data: { resendEmailId: emailId } })
+          .catch((error: unknown) => {
+            console.error("Invoice sent, but its email reference was not saved:", error);
+          });
       }
 
       return NextResponse.json({

@@ -35,6 +35,7 @@ vi.mock("@/lib/prisma", () => ({
         report: {
           create: (...args: unknown[]) => reportCreate(...args),
           updateMany: (...args: unknown[]) => reportUpdateMany(...args),
+          findMany: async () => [{ id: "report_8" }],
         },
         externalJob: { updateMany: (...args: unknown[]) => externalJobUpdate(...args) },
         activationEvent: { count: async () => 1 },
@@ -170,7 +171,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
         claimId: "report_existing", // already imported previously
       },
     ]);
-    reportFindFirst.mockResolvedValue({ id: "report_existing" }); // link still valid
+    reportFindFirst.mockResolvedValue({ id: "report_existing", hazardType: "Water" }); // link still valid
 
     const response = await POST(
       postRequest({ jobIds: ["xero-job-3"] }),
@@ -302,10 +303,22 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     externalJobFindMany.mockResolvedValue([plainJob]);
     externalJobUpdate.mockResolvedValue({ count: 0 });
     externalJobFindUnique.mockResolvedValue({ claimId: "report_first" });
-    reportFindFirst.mockResolvedValue({ id: "report_first", clientId: null });
+    reportFindFirst.mockResolvedValue({ id: "report_first", clientId: null, hazardType: "Water" });
     const response = await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ imported: 1, failed: 0 });
+  });
+
+  it("says so when it is already here as another type of loss", async () => {
+    externalJobFindMany.mockResolvedValue([{ ...plainJob, claimId: "report_first" }]);
+    reportFindFirst.mockResolvedValue({ id: "report_first", clientId: null, hazardType: "Fire" });
+    const response = await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+    expect(await response.json()).toMatchObject({
+      imported: 0,
+      failed: 1,
+      errors: [{ id: "xero-job-8", error: expect.stringMatching(/Already imported as Fire/) }],
+    });
+    expect(reportCreate).not.toHaveBeenCalled();
   });
 
   it("does not count it when the other request's report cannot be found", async () => {
@@ -321,7 +334,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     externalJobFindMany.mockResolvedValue([
       { ...plainJob, clientExternalId: "xero-client-8", claimId: "report_8" },
     ]);
-    reportFindFirst.mockResolvedValue({ id: "report_8", clientId: null });
+    reportFindFirst.mockResolvedValue({ id: "report_8", clientId: null, hazardType: "Water" });
     externalClientFindFirst.mockResolvedValue({ name: "Mock", contactId: "client_8" });
     clientFindFirst.mockResolvedValue({ id: "client_8", name: "Mock Strata Pty Ltd" });
     reportUpdateMany.mockResolvedValue({ count: 1 });
@@ -329,15 +342,13 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     expect((await response.json()).imported).toBe(1);
     expect(reportCreate).not.toHaveBeenCalled();
     expect(reportUpdateMany).toHaveBeenCalledWith({
-      where: { id: "report_8", userId: "user_1", workspaceId: null, clientId: null },
+      where: { id: "report_8", clientId: null },
       data: { clientId: "client_8" },
     });
     // Only over the placeholder: a name typed into the report stays.
     expect(reportUpdateMany).toHaveBeenLastCalledWith({
       where: {
         id: "report_8",
-        userId: "user_1",
-        workspaceId: null,
         clientName: { in: ["", "To be completed"] },
       },
       data: { clientName: "Mock Strata Pty Ltd" },
@@ -378,7 +389,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     const response = await POST(postRequest({ jobIds: ["xero-job-a"] }), routeContext());
     expect(response.status).toBe(200);
     expect(reportFindFirst).toHaveBeenCalledWith({
-      where: { id: "foreign-report", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true, clientId: true },
+      where: { id: "foreign-report", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true, clientId: true, hazardType: true },
     });
     expect(clientFindFirst).toHaveBeenCalledWith({
       where: { id: "client-a", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true, name: true },
