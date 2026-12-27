@@ -16,6 +16,7 @@ vi.mock("@/lib/services/quickbooks/credentials", () => ({
 }));
 
 import { syncInvoiceToQuickBooks } from "../quickbooks";
+import { ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE } from "@/lib/invoices/__tests__/fixtures/adjusted-invoice";
 
 const integration = {
   provider: "QUICKBOOKS",
@@ -119,6 +120,38 @@ describe("syncInvoiceToQuickBooks — create", () => {
     // No Id on the create payload (not an update)
     expect(invoicePost!.body.Id).toBeUndefined();
   });
+});
+
+describe("syncInvoiceToQuickBooks — discount and shipping", () => {
+  it.each([ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE])(
+    "sends lines that add up to the invoice total (%#)",
+    async (adjusted) => {
+      let sent: any;
+      vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
+        const url = String(input);
+        if (url.includes("/query?query=")) return jsonResponse({ QueryResponse: {} });
+        if (url.endsWith("/customer")) return jsonResponse({ Customer: { Id: "cust_1" } });
+        sent = JSON.parse(init.body);
+        return jsonResponse({ Invoice: { Id: "inv_1", Line: [] } });
+      });
+
+      await syncInvoiceToQuickBooks(baseInvoice(adjusted), integration);
+
+      const lines = sent.Line.map((line: any) => [
+        line.Description.replace(/ \(.*/, ""),
+        Math.round(line.Amount * 100),
+        line.SalesItemLineDetail.TaxCodeRef?.value === "GST",
+      ]);
+      expect(lines).toEqual([
+        ["Drying", 11000, true],
+        ["Medical supplies", 10000, false],
+        ["Discount", -1100, true],
+        ["Discount", -1000, false],
+        ["Shipping & Delivery", 5500, true],
+      ]);
+      expect(lines.reduce((sum: number, l: any) => sum + l[1], 0)).toBe(adjusted.totalIncGST);
+    },
+  );
 });
 
 describe("syncInvoiceToQuickBooks — customer upsert", () => {

@@ -15,6 +15,7 @@ import {
 } from "pdf-lib";
 import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import { shownDiscountCents } from "@/lib/invoices/calc";
+import { OUTSTANDING_STATUSES } from "@/lib/invoice-status";
 
 interface BusinessInfo {
   businessName?: string | null;
@@ -65,6 +66,8 @@ interface InvoiceData {
     totalIncGST: number;
     amountPaid: number;
     amountDue: number;
+    /** Credit taken off the balance. It is not a payment. */
+    creditedCents?: number;
 
     // Optional
     // `notes` is internal (Prisma: `// Internal notes`, dashboard:
@@ -288,13 +291,10 @@ async function renderInvoicePage(
   yPosition = table.yPosition - 30;
 
   // Everything after the table goes on the table's last page, or on a new
-  // page when the totals (and payments) would reach the footer. The height is
+  // page when the totals would reach the footer. The height is
   // measured from what will be drawn, not guessed (RA-7896 review).
   let lastPage = table.page;
-  const tailHeight = totalsAndPaymentsHeight(
-    data.invoice,
-    data.payments?.length ?? 0,
-  );
+  const tailHeight = totalsHeight(data.invoice);
   if (yPosition - tailHeight < FOOTER_CLEARANCE) {
     lastPage = addPage();
     yPosition = height - margin;
@@ -315,7 +315,7 @@ async function renderInvoicePage(
 
   // Payments Section (if any)
   if (data.payments && data.payments.length > 0) {
-    yPosition = await renderPaymentsSection(lastPage, {
+    const payments = await renderPaymentsSection(lastPage, {
       helvetica,
       helveticaBold,
       colors,
@@ -323,8 +323,10 @@ async function renderInvoicePage(
       yPosition,
       width,
       margin,
+      addPage,
     });
-    yPosition -= 20;
+    lastPage = payments.page;
+    yPosition = payments.yPosition - 20;
   }
 
   // Terms (no notes — see InvoiceData.invoice above)
@@ -691,25 +693,17 @@ const FOOTER_CLEARANCE = 72;
 
 /**
  * Distance from the first totals baseline ("Subtotal") down to the last
- * baseline the totals block prints ("Amount Due"), plus the payments section
- * when there are payments. Mirrors renderTotalsSection and
- * renderPaymentsSection, and the gaps renderInvoicePage puts between them,
- * step for step. The totals block draws no other optional rows.
+ * baseline the totals block prints ("Amount Due"). Mirrors
+ * renderTotalsSection step for step. The totals block draws no other optional
+ * rows.
  */
-function totalsAndPaymentsHeight(
-  invoice: InvoiceData["invoice"],
-  paymentCount: number,
-): number {
+function totalsHeight(invoice: InvoiceData["invoice"]): number {
   let height = 18 + 18; // Subtotal, GST
   if (invoice.discountAmount && invoice.discountAmount > 0) height += 18;
   if (invoice.shippingAmount && invoice.shippingAmount > 0) height += 18;
   height += 5 + 20 + 35; // divider, TOTAL box, gap
   if (invoice.amountPaid > 0) height += 18; // Amount Paid
-  // `height` now reaches the Amount Due baseline.
-  if (paymentCount > 0) {
-    // totals return -10, gap -30, heading -20, then 15 per further payment
-    height += 10 + 30 + 20 + 15 * (paymentCount - 1);
-  }
+  if (invoice.creditedCents) height += 18; // Credit Applied
   return height;
 }
 
@@ -1065,6 +1059,26 @@ async function renderTotalsSection(
     yPosition -= 18;
   }
 
+  if (invoice.creditedCents) {
+    page.drawText("Credit Applied:", {
+      x: totalsX,
+      y: yPosition,
+      size: 10,
+      font: helvetica,
+      color: colors.darkGray,
+    });
+
+    page.drawText(formatCurrency(invoice.creditedCents), {
+      x: width - margin - 70,
+      y: yPosition,
+      size: 10,
+      font: helvetica,
+      color: colors.green,
+    });
+
+    yPosition -= 18;
+  }
+
   // Amount Due
   page.drawText("Amount Due:", {
     x: totalsX,
@@ -1090,7 +1104,7 @@ async function renderTotalsSection(
  * Render payments section
  */
 async function renderPaymentsSection(
-  page: PDFPage,
+  firstPage: PDFPage,
   options: {
     helvetica: PDFFont;
     helveticaBold: PDFFont;
@@ -1099,22 +1113,39 @@ async function renderPaymentsSection(
     yPosition: number;
     width: number;
     margin: number;
+    /** Starts another page when the next payment would not fit. */
+    addPage: () => PDFPage;
   },
-): Promise<number> {
+): Promise<{ page: PDFPage; yPosition: number }> {
   const { helvetica, helveticaBold, colors, payments, width, margin } = options;
+  let page = firstPage;
   let yPosition = options.yPosition;
 
-  page.drawText("PAYMENTS RECEIVED", {
-    x: margin,
-    y: yPosition,
-    size: 11,
-    font: helveticaBold,
-    color: colors.darkGray,
-  });
+  const newPage = () => {
+    page = options.addPage();
+    yPosition = page.getSize().height - margin;
+  };
+  const drawHeading = () => {
+    page.drawText("PAYMENTS RECEIVED", {
+      x: margin,
+      y: yPosition,
+      size: 11,
+      font: helveticaBold,
+      color: colors.darkGray,
+    });
+    yPosition -= 20;
+  };
 
-  yPosition -= 20;
+  // The heading stays with its first payment.
+  if (yPosition - 20 < FOOTER_CLEARANCE) newPage();
+  drawHeading();
 
   payments.forEach((payment) => {
+    if (yPosition < FOOTER_CLEARANCE) {
+      newPage();
+      drawHeading();
+    }
+
     page.drawText(formatDate(payment.paymentDate), {
       x: margin + 10,
       y: yPosition,
@@ -1152,7 +1183,7 @@ async function renderPaymentsSection(
     yPosition -= 15;
   });
 
-  return yPosition;
+  return { page, yPosition };
 }
 
 /**
@@ -1306,7 +1337,9 @@ function formatDate(date: Date): string {
  * Check if invoice is overdue
  */
 function isOverdue(invoice: InvoiceData["invoice"]): boolean {
-  if (invoice.status === "PAID") return false;
+  if (!(OUTSTANDING_STATUSES as readonly string[]).includes(invoice.status)) {
+    return false;
+  }
   return new Date(invoice.dueDate) < new Date();
 }
 
@@ -1362,9 +1395,25 @@ function getStatusBadge(status: string): {
       textColor: rgb(0.4, 0.4, 0.46),
       width: 80,
     },
+    WRITTEN_OFF: {
+      text: "WRITTEN OFF",
+      bgColor: rgb(0.83, 0.83, 0.86),
+      textColor: rgb(0.4, 0.4, 0.46),
+      width: 90,
+    },
+    REFUNDED: {
+      text: "REFUNDED",
+      bgColor: rgb(0.83, 0.83, 0.86),
+      textColor: rgb(0.4, 0.4, 0.46),
+      width: 75,
+    },
   };
 
-  return statusMap[status] || statusMap.DRAFT;
+  // A status added later says its own name, and never reads as a draft.
+  const text = status.replace(/_/g, " ");
+  return (
+    statusMap[status] ?? { ...statusMap.CANCELLED, text, width: 20 + text.length * 7 }
+  );
 }
 
 /**

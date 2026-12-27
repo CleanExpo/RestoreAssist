@@ -16,6 +16,7 @@ vi.mock("@/lib/services/myob/credentials", () => ({
 }));
 
 import { syncInvoiceToMYOB } from "../myob";
+import { ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE } from "@/lib/invoices/__tests__/fixtures/adjusted-invoice";
 
 const integration = {
   provider: "MYOB",
@@ -66,6 +67,44 @@ const BASE = "https://api.myob.com/accountright"; // sandbox default
 beforeEach(() => {
   vi.clearAllMocks();
   getValidMYOBAccessToken.mockResolvedValue({ ok: true, data: "synthetic-decrypted-access" });
+});
+
+describe("syncInvoiceToMYOB — discount and shipping", () => {
+  it.each([ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE])(
+    "sends lines and freight that add up to the invoice total (%#)",
+    async (adjusted) => {
+      let sent: any;
+      vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
+        const url = String(input);
+        if (url.includes("$filter")) return jsonResponse({ Items: [] });
+        if (url.endsWith("/Contact/Customer")) {
+          return createdResponse(`${BASE}/cf_1/Contact/Customer/cust_1`);
+        }
+        if (init?.method === "POST") {
+          sent = JSON.parse(init.body);
+          return createdResponse(`${BASE}/cf_1/Sale/Invoice/inv_1`);
+        }
+        return jsonResponse({ UID: "inv_1" });
+      });
+
+      await syncInvoiceToMYOB(baseInvoice(adjusted), integration);
+
+      const lines = sent.Lines.map((line: any) => [
+        Math.round(line.Total * 100),
+        line.TaxCode?.UID === "GST",
+      ]);
+      expect(lines).toEqual([
+        [11000, true],
+        [10000, false],
+        [-1100, true],
+        [-1000, false],
+      ]);
+      expect(sent.Freight).toBe(55);
+      expect(
+        lines.reduce((sum: number, l: any) => sum + l[0], 0) + sent.Freight * 100,
+      ).toBe(adjusted.totalIncGST);
+    },
+  );
 });
 
 describe("syncInvoiceToMYOB — create", () => {

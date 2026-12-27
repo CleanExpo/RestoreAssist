@@ -42,7 +42,9 @@ const h = vi.hoisted(() => {
             (r) => r.userId === where.userId && r.eventName === where.eventName,
           ).length,
       ),
+      create: vi.fn(),
     },
+    $executeRaw: vi.fn(),
     user: { findUnique: fn() },
     report: {
       create: fn(),
@@ -343,6 +345,9 @@ beforeEach(() => {
       ? (arg as (tx: typeof h.db) => unknown)(h.db)
       : Promise.all(arg as Promise<unknown>[]),
   );
+  h.db.activationEvent.create.mockImplementation(
+    async ({ data }: { data: (typeof h.table)[number] }) => h.table.push(data),
+  );
   // The faked withIdempotency above always grants the reservation, so the
   // route's in-transaction completion of that reservation succeeds.
   h.db.idempotencyRecord.updateMany.mockResolvedValue({ count: 1 });
@@ -518,6 +523,9 @@ describe("counted: POST /api/reports/generate-enhanced (AI report writer)", () =
 
 describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a connected job system)", () => {
   const params = () => ({ params: Promise.resolve({ provider: "xero" }) });
+  // This path saves the event with the report, not through `track`.
+  const saved = (user: string) =>
+    h.table.filter((r) => r.userId === user && r.eventName === EVENT);
   const job = (externalId: string, claimId: string | null = null) => ({
     id: `ej-${externalId}`,
     externalId,
@@ -559,7 +567,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     await settle();
 
     expect(h.db.report.create).toHaveBeenCalledTimes(3);
-    expect(emitted(user)).toHaveLength(1);
+    expect(saved(user)).toHaveLength(1);
   });
 
   it("does not record it when every job was already imported (no report created)", async () => {
@@ -577,7 +585,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     await settle();
 
     expect(h.db.report.create).not.toHaveBeenCalled();
-    expect(emitted(user)).toHaveLength(0);
+    expect(saved(user)).toHaveLength(0);
   });
 });
 

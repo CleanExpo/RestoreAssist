@@ -26,10 +26,14 @@ import {
   missingFromSync,
 } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
-import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
+import { saveFirstReportEvent } from "@/lib/analytics/first-report-saved";
+import { mirrorToPostHog } from "@/lib/analytics/track";
 
 /** Shown in the report until someone fills it in, as AI drafts do. */
 const TO_BE_COMPLETED = "To be completed";
+
+/** Undoes this import: another request imported the job first. */
+class ImportedByAnotherRequestError extends Error {}
 
 export async function GET(
   request: NextRequest,
@@ -225,6 +229,14 @@ export async function POST(
       });
     }
 
+    if (!jobIds.every((id) => typeof id === "string" && id)) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Each jobIds entry must be text",
+        status: 400,
+      });
+    }
+
     if (jobIds.length > 100) {
       return apiError(request, {
         code: "VALIDATION",
@@ -245,8 +257,17 @@ export async function POST(
     // Import to reports/claims
     const imported: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];
-    let firstCreatedReportId: string | null = null;
     errors.push(...missingFromSync(jobIds, externalJobs));
+
+    const importedReport = async (reportId: string) =>
+      prisma.report.findFirst({
+        where: {
+          id: reportId,
+          ...(await ownRecords(session.user.id)),
+          workspaceId,
+        },
+        select: { id: true, clientId: true },
+      });
 
     for (const externalJob of externalJobs) {
       try {
@@ -254,19 +275,16 @@ export async function POST(
         // Report that still exists, don't create a duplicate (RA-6968 — a
         // re-POST of the same jobIds previously created a second Report
         // every time).
-        if (externalJob.claimId) {
-          const existingReport = await prisma.report.findFirst({
-            where: {
-              id: externalJob.claimId,
-              ...(await ownRecords(session.user.id)),
-              workspaceId,
-            },
-            select: { id: true },
-          });
-          if (existingReport) {
-            imported.push(externalJob.externalId);
-            continue;
-          }
+        const existingReport = externalJob.claimId
+          ? await importedReport(externalJob.claimId)
+          : null;
+        // A job imported before its client gets the client now.
+        if (
+          existingReport &&
+          (existingReport.clientId || !externalJob.clientExternalId)
+        ) {
+          imported.push(externalJob.externalId);
+          continue;
         }
 
         // Find linked client if exists
@@ -297,14 +315,30 @@ export async function POST(
           }
         }
 
+        if (existingReport) {
+          if (clientId) {
+            await prisma.report.updateMany({
+              where: {
+                id: existingReport.id,
+                ...(await ownRecords(session.user.id)),
+                workspaceId,
+                clientId: null,
+              },
+              data: { clientId },
+            });
+          }
+          imported.push(externalJob.externalId);
+          continue;
+        }
+
         // Create a report for this job
-        const report = await prisma.$transaction(async (tx) => {
+        const { report, firstReport } = await prisma.$transaction(async (tx) => {
           const created = await tx.report.create({
             data: {
               userId: session.user.id,
               workspaceId,
               clientId,
-              title: externalJob.title,
+              title: externalJob.title?.trim() || "Untitled job",
               description: externalJob.description || "",
               clientName: clientName || TO_BE_COMPLETED,
               propertyAddress: externalJob.address || TO_BE_COMPLETED,
@@ -332,30 +366,42 @@ export async function POST(
             data: { claimId: created.id },
           });
           if (linked.count !== 1) {
-            throw new Error("External job was imported by another request");
+            throw new ImportedByAnotherRequestError();
           }
-          return created;
+          // RA-7622: saved with the report, so a stop straight after this
+          // cannot lose it, and once however many jobs or requests there are.
+          return {
+            report: created,
+            firstReport: await saveFirstReportEvent(tx, session.user.id, {
+              reportId: created.id,
+            }),
+          };
         });
-        firstCreatedReportId ??= report.id;
+        if (firstReport) {
+          mirrorToPostHog(session.user.id, "first_report_saved", {
+            reportId: report.id,
+          });
+        }
 
         imported.push(externalJob.externalId);
       } catch (err) {
+        if (err instanceof ImportedByAnotherRequestError) {
+          // It is in RestoreAssist, which is what was asked for.
+          const now = await prisma.externalJob.findUnique({
+            where: { id: externalJob.id },
+            select: { claimId: true },
+          });
+          if (now?.claimId && (await importedReport(now.claimId))) {
+            imported.push(externalJob.externalId);
+            continue;
+          }
+        }
         console.error("External job import error:", err);
         errors.push({
           id: externalJob.externalId,
           error: INTEGRATION_IMPORT_FAILURE_MESSAGE,
         });
       }
-    }
-
-    // RA-7622 — first_report_saved (first-time only, AFTER persist). Once per
-    // request, and only if a report was actually created: re-linked jobs
-    // create nothing, and a per-job emit could double-fire because `track`
-    // is fire-and-forget.
-    if (firstCreatedReportId) {
-      await recordFirstReportSaved(session.user.id, {
-        reportId: firstCreatedReportId,
-      });
     }
 
     // RA-7663 — say what actually happened. Nothing imported and at least one

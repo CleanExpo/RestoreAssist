@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
@@ -12,8 +13,16 @@ import {
 } from "@/lib/invoices/lock-invoice-for-mutation";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { apiError, fromException } from "@/lib/api-errors";
-import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
-import { applyInvoiceAdjustments, lineSubtotalCents } from "@/lib/invoices/calc";
+import {
+  MAX_CENTS,
+  totalTooLarge,
+  validateAdjustments,
+} from "@/lib/invoices/validate-adjustments";
+import {
+  applyInvoiceAdjustments,
+  gstCents,
+  lineSubtotalCents,
+} from "@/lib/invoices/calc";
 import { mergeAdjustments } from "@/lib/invoices/merge-adjustments";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
 import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
@@ -22,6 +31,7 @@ import {
   resolveLineGstRatePercent,
 } from "@/lib/gst-rules";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { canLinkRecord } from "@/lib/auth/assert-tenancy";
 
 export async function GET(
   request: NextRequest,
@@ -226,7 +236,9 @@ export async function GET(
       ? { available: true as const }
       : { available: false as const, reason: online.reason };
 
-    return NextResponse.json({ invoice: { ...invoice, onlinePayment } });
+    return NextResponse.json({
+      invoice: { ...(await withAppliedCredit(prisma, invoice)), onlinePayment },
+    });
   } catch (error: any) {
     return fromException(request, error, { stage: "invoice-get" });
   }
@@ -313,8 +325,16 @@ export async function PUT(
     }
     const gstTreatment = getGstTreatmentForCurrency(existing.currency);
 
-    const body = await request.json();
+    const body: any = await request.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Invalid JSON body",
+        status: 400,
+      });
+    }
     const {
+      clientId,
       customerName,
       customerEmail,
       customerPhone,
@@ -331,6 +351,30 @@ export async function PUT(
       shippingAmount,
       expectedUpdatedAt,
     } = body;
+
+    // The lines are replaced as a set, so the caller must say which version it
+    // is replacing: a page opened before this rule would undo a newer save.
+    if (lineItems?.length > 0 && expectedUpdatedAt === undefined) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "This page is out of date, so nothing was saved. Reload it, then make your change again.",
+        status: 409,
+      });
+    }
+
+    // D-021: a linked client is read back through this invoice.
+    if (
+      clientId &&
+      clientId !== existing.clientId &&
+      !(await canLinkRecord(session, "client", clientId))
+    ) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Client not found",
+        status: 404,
+      });
+    }
 
     // The editor sends every field, so saving over a newer version would undo
     // it. When it says which version it opened, only that version is replaced.
@@ -356,12 +400,17 @@ export async function PUT(
     };
 
     // If line items are provided, recalculate financials
-    let updateData: any = {
+    const updateData: any = {
+      clientId,
       customerName,
       customerEmail,
       customerPhone,
       customerAddress,
-      customerABN,
+      // The former client's ABN must not stay on another client's invoice.
+      customerABN:
+        customerABN === undefined && clientId && clientId !== existing.clientId
+          ? null
+          : customerABN,
       invoiceDate: invoiceDate ? new Date(invoiceDate) : undefined,
       dueDate: dueDate ? new Date(dueDate) : undefined,
       notes,
@@ -403,6 +452,9 @@ export async function PUT(
         adjustments,
         gstTreatment.ratePercent,
       );
+      if (totals.totalIncGST > MAX_CENTS) {
+        throw new AdjustmentsRefusedError(totalTooLarge(request));
+      }
       return {
         ...adjustments,
         ...totals,
@@ -414,6 +466,17 @@ export async function PUT(
     if (lineItems && lineItems.length > 0) {
       let subtotalExGST = 0;
       let gstAmount = 0;
+
+      if (
+        !Array.isArray(lineItems) ||
+        !lineItems.every((item) => item !== null && typeof item === "object")
+      ) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "lineItems must be a list of lines",
+          status: 400,
+        });
+      }
 
       // Validate numeric line-item fields BEFORE computing totals. A
       // non-numeric / missing value (e.g. quantity: "abc") would otherwise
@@ -464,23 +527,26 @@ export async function PUT(
         const unitPrice = Math.round(parseFloat(item.unitPrice));
         const subtotal = lineSubtotalCents(quantity, unitPrice);
         const gstRate = resolveLineGstRatePercent(item.gstRate, gstTreatment);
-        const itemGst = Math.round(subtotal * (gstRate / 100));
+        const itemGst = gstCents(subtotal, gstRate);
         const total = subtotal + itemGst;
 
         subtotalExGST += subtotal;
         gstAmount += itemGst;
 
         return {
-          description: item.description,
-          category: item.category,
-          quantity,
-          unitPrice,
-          subtotal,
-          gstRate,
-          gstAmount: itemGst,
-          total,
-          sortOrder: index,
-          estimateLineItemId: item.estimateLineItemId,
+          id: typeof item.id === "string" ? item.id : null,
+          fields: {
+            description: item.description,
+            category: item.category,
+            quantity,
+            unitPrice,
+            subtotal,
+            gstRate,
+            gstAmount: itemGst,
+            total,
+            sortOrder: index,
+            estimateLineItemId: item.estimateLineItemId,
+          },
         };
       });
 
@@ -518,19 +584,54 @@ export async function PUT(
 
         const totals = await settleTotals(tx, { subtotalExGST, gstAmount });
 
-        // Delete existing line items
-        await tx.invoiceLineItem.deleteMany({
-          where: { invoiceId: id, invoice: { ...(await ownRecords(session.user.id)) } },
-        });
+        // A line already on the invoice is changed in place, so what the form
+        // does not show stays with it: the estimate line it came from, its
+        // account code, unit and tax type.
+        const savedRates = new Map(
+          (
+            await tx.invoiceLineItem.findMany({
+              where: { invoiceId: id },
+              select: { id: true, gstRate: true },
+            })
+          ).map((line) => [line.id, line.gstRate]),
+        );
+        const update: Prisma.InvoiceLineItemUpdateWithWhereUniqueWithoutInvoiceInput[] =
+          [];
+        const create: Prisma.InvoiceLineItemCreateWithoutInvoiceInput[] = [];
+        for (const line of processedLineItems) {
+          const savedRate = savedRates.get(line.id ?? "");
+          if (line.id === null || savedRate === undefined) {
+            create.push(line.fields);
+            continue;
+          }
+          savedRates.delete(line.id);
+          update.push({
+            where: { id: line.id },
+            data: {
+              ...line.fields,
+              // The tax type names the rate, so it changes when the rate does.
+              ...(savedRate === line.fields.gstRate
+                ? {}
+                : {
+                    taxType:
+                      line.fields.gstRate === 0
+                        ? "EXEMPTOUTPUT"
+                        : gstTreatment.xeroTaxType,
+                  }),
+            },
+          });
+        }
 
-        // Update invoice and create new line items
+        // Update the invoice, and add or remove lines
         const updated = await tx.invoice.update({
           where: { id, ...(await ownRecords(session.user.id)) },
           data: {
             ...updateData,
             ...totals,
             lineItems: {
-              create: processedLineItems,
+              deleteMany: { id: { in: [...savedRates.keys()] } },
+              update,
+              create,
             },
           },
           include: {

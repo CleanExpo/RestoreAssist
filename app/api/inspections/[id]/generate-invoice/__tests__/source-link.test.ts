@@ -154,13 +154,14 @@ beforeEach(() => {
       invoiceSequence: { upsert: txSequenceUpsert },
       // RA-8273: the row lock returns the locked status row.
       $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
-      invoiceLineItem: { deleteMany: vi.fn() },
+      invoiceLineItem: { findMany: vi.fn().mockResolvedValue([]) },
       invoice: {
         findFirst: txInvoiceFindFirst,
         create: txInvoiceCreate,
         update: txInvoiceUpdate,
         // A generated invoice carries no discount or shipping.
         findUniqueOrThrow: vi.fn().mockResolvedValue({
+          updatedAt: new Date("2026-10-03T01:00:00.000Z"),
           discountAmount: null,
           discountPercentage: null,
           shippingAmount: null,
@@ -882,6 +883,7 @@ describe("inspection generate-invoice source link", () => {
       new NextRequest("http://localhost/api/invoices/inv_line", {
         method: "PUT",
         body: JSON.stringify({
+          expectedUpdatedAt: "2026-10-03T01:00:00.000Z",
           lineItems: created.lineItems.create.map((li: any) => ({
             description: li.description,
             category: li.category,

@@ -5,6 +5,13 @@ export interface StoredAdjustments {
   shippingAmount: number | null; // cents
 }
 
+/** What a new invoice starts from. */
+export const NO_ADJUSTMENTS: StoredAdjustments = {
+  discountAmount: null,
+  discountPercentage: null,
+  shippingAmount: null,
+};
+
 type SentAdjustments = {
   [K in keyof StoredAdjustments]?: number | string | null;
 };
@@ -27,8 +34,13 @@ export function mergeAdjustments(
   saved: StoredAdjustments,
   sent: SentAdjustments,
 ): StoredAdjustments {
+  // Older invoices can hold both discounts. Only the amount ever counted, so
+  // clearing it must not bring the percentage to life.
+  const held = saved.discountAmount
+    ? { ...saved, discountPercentage: null }
+    : saved;
   const pick = (key: keyof StoredAdjustments) =>
-    sent[key] === undefined ? saved[key] : sentValue(sent[key]);
+    sent[key] === undefined ? held[key] : sentValue(sent[key]);
 
   let discountAmount = pick("discountAmount");
   let discountPercentage = pick("discountPercentage");

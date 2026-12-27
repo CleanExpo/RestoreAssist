@@ -13,7 +13,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
 
 const txInvoiceUpdate = vi.fn();
-const txLineItemDeleteMany = vi.fn();
+const txSavedLines = vi.fn();
 const txAuditCreate = vi.fn();
 const txSavedAdjustments = vi.fn();
 const txLineTotals = vi.fn();
@@ -27,7 +27,7 @@ vi.mock("@/lib/prisma", () => ({
         // RA-8273: the row lock now returns the locked status row.
         $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
         invoiceLineItem: {
-          deleteMany: txLineItemDeleteMany,
+          findMany: txSavedLines,
           aggregate: txLineTotals,
         },
         invoice: {
@@ -53,7 +53,9 @@ const p = prisma as unknown as {
 beforeEach(() => {
   vi.clearAllMocks();
   mockSession.mockResolvedValue({ user: { id: "u_1" } });
+  txSavedLines.mockResolvedValue([]);
   txSavedAdjustments.mockResolvedValue({
+    updatedAt: new Date(OPENED),
     discountAmount: null,
     discountPercentage: null,
     shippingAmount: null,
@@ -70,10 +72,14 @@ beforeEach(() => {
   });
 });
 
-const putReq = (body: unknown) =>
+/** Lines are only replaced on the version the caller opened. */
+const OPENED = "2026-10-03T01:00:00.000Z";
+const putReq = (body: any) =>
   new NextRequest("http://localhost/api/invoices/inv_1", {
     method: "PUT",
-    body: JSON.stringify(body),
+    body: JSON.stringify(
+      body?.lineItems ? { expectedUpdatedAt: OPENED, ...body } : body,
+    ),
     headers: { "content-type": "application/json" },
   });
 
@@ -393,7 +399,6 @@ describe("PUT /api/invoices/[id] from a copy opened earlier", () => {
       savedAt("2026-10-03T01:05:00.000Z");
       expect((await put(body)).status).toBe(409);
       expect(txInvoiceUpdate).not.toHaveBeenCalled();
-      expect(txLineItemDeleteMany).not.toHaveBeenCalled();
     },
   );
 
@@ -407,9 +412,53 @@ describe("PUT /api/invoices/[id] from a copy opened earlier", () => {
     },
   );
 
+  it("refuses new lines from a page that does not say which version it opened", async () => {
+    const res = await PUT(putReq({ lineItems, expectedUpdatedAt: undefined }), { params });
+    expect(res.status).toBe(409);
+    expect(p.$transaction).not.toHaveBeenCalled();
+  });
+
   it("refuses a version that is not a date", async () => {
     const res = await PUT(putReq({ expectedUpdatedAt: "yesterday" }), { params });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("PUT /api/invoices/[id] lines already on the invoice", () => {
+  it("changes them in place, adds new ones and removes the rest", async () => {
+    txSavedLines.mockResolvedValue([
+      { id: "kept", gstRate: 10 },
+      { id: "retaxed", gstRate: 10 },
+      { id: "gone", gstRate: 10 },
+    ]);
+    let sent: any;
+    txInvoiceUpdate.mockImplementation(async (arg: any) => {
+      sent = arg.data.lineItems;
+      return { id: "inv_1", lineItems: [] };
+    });
+    const line = { description: "Drying", quantity: 1, unitPrice: 20000 };
+    const res = await PUT(
+      putReq({
+        lineItems: [
+          { ...line, id: "kept", gstRate: 10 },
+          { ...line, id: "retaxed", gstRate: 0 },
+          { ...line, id: "kept", gstRate: 10 },
+          { ...line, id: "another_invoices_line", gstRate: 10 },
+        ],
+      }),
+      { params },
+    );
+    expect(res.status).toBe(200);
+    expect(sent.deleteMany).toEqual({ id: { in: ["gone"] } });
+    expect(sent.update.map((u: any) => u.where.id)).toEqual(["kept", "retaxed"]);
+    // Nothing the form does not show is written, so the database keeps it.
+    for (const field of ["taxType", "xeroAccountCode", "unit", "discountAmount"]) {
+      expect(sent.update[0].data).not.toHaveProperty(field);
+    }
+    expect(sent.update[0].data.estimateLineItemId).toBeUndefined();
+    expect(sent.update[1].data.taxType).toBe("EXEMPTOUTPUT");
+    expect(sent.create).toHaveLength(2);
+    expect(sent.create.every((c: any) => !("id" in c))).toBe(true);
   });
 });
 
@@ -426,6 +475,7 @@ describe("PUT /api/invoices/[id] new lines with a saved discount", () => {
   };
   beforeEach(() => {
     txSavedAdjustments.mockResolvedValue({
+      updatedAt: new Date(OPENED),
       discountAmount: 5000,
       discountPercentage: null,
       shippingAmount: 1000,
@@ -462,7 +512,6 @@ describe("PUT /api/invoices/[id] new lines with a saved discount", () => {
       lineItems: [{ description: "Call out", quantity: 1, unitPrice: 4000 }],
     });
     expect(status).toBe(400);
-    expect(txLineItemDeleteMany).not.toHaveBeenCalled();
     expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 });

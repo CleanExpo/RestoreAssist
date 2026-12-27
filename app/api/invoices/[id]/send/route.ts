@@ -6,6 +6,7 @@ import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoiceSentEmail } from "@/lib/invoices/email-templates";
 import { isDraft } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { mintPublicToken } from "@/lib/invoices/public-token";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
@@ -109,8 +110,8 @@ export async function POST(
       const now = Date.now();
       const existingValid =
         invoice.publicToken &&
-        (!(invoice as any).publicTokenExpiresAt ||
-          new Date((invoice as any).publicTokenExpiresAt).getTime() > now);
+        (!invoice.publicTokenExpiresAt ||
+          new Date(invoice.publicTokenExpiresAt).getTime() > now);
       let publicToken = invoice.publicToken ?? "";
       let newExpiresAt: Date | undefined;
       let newRotatedAt: Date | undefined;
@@ -145,6 +146,60 @@ export async function POST(
         appUrl: process.env.NEXT_PUBLIC_APP_URL || "https://restoreassist.app",
       });
 
+      // Mark it sent before the email goes, and only if it is still the version
+      // read above. From here an edit is refused, so the figures in the email
+      // are the figures on the invoice. A failed send puts the draft back.
+      const reservedAt = new Date();
+      const reserved = await prisma.invoice.updateMany({
+        where: {
+          id,
+          ...(await ownRecords(userId)),
+          status: invoice.status,
+          updatedAt: invoice.updatedAt,
+        },
+        data: {
+          status: "SENT",
+          sentDate: reservedAt,
+          publicToken,
+          ...(newExpiresAt
+            ? {
+                publicTokenExpiresAt: newExpiresAt,
+                publicTokenRotatedAt: newRotatedAt,
+              }
+            : {}),
+        },
+      });
+      if (reserved.count === 0) {
+        const response = apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This invoice changed while it was being sent, so it was not sent. Check it, then send it again.",
+          status: 409,
+        });
+        // The same key may send it once the invoice has been checked.
+        response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+        return response;
+      }
+      // The link stays: a send that timed out may still have been delivered.
+      const putBack = async () => {
+        await prisma.invoice.updateMany({
+          where: {
+            id,
+            ...(await ownRecords(userId)),
+            status: "SENT",
+            sentDate: reservedAt,
+            amountPaid: invoice.amountPaid,
+          },
+          data: {
+            status: invoice.status,
+            sentDate: invoice.sentDate,
+          },
+        });
+        // The invoice was open to pay for a moment, and a draft is not.
+        await closeStaleCheckouts(id);
+      };
+
+      let emailId: string | undefined;
       try {
         const sent = await withEmailTimeout(
           sendTransactionalEmail({
@@ -161,6 +216,7 @@ export async function POST(
         if (emailError) {
           const message = emailError.message || "Email provider rejected the send";
           console.error("Email send error:", emailError);
+          await putBack();
           return apiError(request, {
             code: "UPSTREAM_FAILED",
             message: isEmailConfigError(message)
@@ -171,50 +227,11 @@ export async function POST(
             stage: "send-email",
           });
         }
-
-        // Update invoice in transaction
-        await prisma.$transaction([
-          prisma.invoice.update({
-            where: { id, ...(await ownRecords(userId)) },
-            data: {
-              status: "SENT",
-              sentDate: new Date(),
-              publicToken,
-              ...(newExpiresAt
-                ? {
-                    publicTokenExpiresAt: newExpiresAt,
-                    publicTokenRotatedAt: newRotatedAt,
-                  }
-                : {}),
-            } as any,
-          }),
-          prisma.invoiceEmail.create({
-            data: {
-              invoiceId: id,
-              emailType: "SENT",
-              recipientEmail: invoice.customerEmail,
-              subject: `Invoice ${invoice.invoiceNumber}`,
-              resendEmailId: emailData?.id,
-            },
-          }),
-          prisma.invoiceAuditLog.create({
-            data: {
-              invoiceId: id,
-              userId,
-              action: "sent",
-              description: `Invoice sent to ${invoice.customerEmail}`,
-            },
-          }),
-        ]);
-
-        return NextResponse.json({
-          success: true,
-          message: "Invoice sent successfully",
-          emailId: emailData?.id,
-        });
+        emailId = emailData?.id;
       } catch (emailError: unknown) {
         // RA-786: do not leak raw provider messages to clients
         console.error("Email send error:", emailError);
+        await putBack();
         const raw =
           emailError instanceof Error ? emailError.message : String(emailError);
         return apiError(request, {
@@ -227,6 +244,38 @@ export async function POST(
           stage: "send-email",
         });
       }
+
+      // The email has gone. A history entry that cannot be written must not
+      // read as a failed send, or the customer is sent it twice.
+      try {
+        await prisma.$transaction([
+          prisma.invoiceEmail.create({
+            data: {
+              invoiceId: id,
+              emailType: "SENT",
+              recipientEmail: invoice.customerEmail,
+              subject: `Invoice ${invoice.invoiceNumber}`,
+              resendEmailId: emailId,
+            },
+          }),
+          prisma.invoiceAuditLog.create({
+            data: {
+              invoiceId: id,
+              userId,
+              action: "sent",
+              description: `Invoice sent to ${invoice.customerEmail}`,
+            },
+          }),
+        ]);
+      } catch (historyError) {
+        console.error("Invoice sent, but its history was not saved:", historyError);
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: "Invoice sent successfully",
+        emailId,
+      });
     } catch (error: unknown) {
       console.error("Error sending invoice:", error);
       return fromException(request, error, { stage: "send" });

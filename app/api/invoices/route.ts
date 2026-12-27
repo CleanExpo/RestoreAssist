@@ -5,8 +5,17 @@ import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
-import { lineSubtotalCents, percentageDiscountCents } from "@/lib/invoices/calc";
+import {
+  MAX_CENTS,
+  totalTooLarge,
+  validateAdjustments,
+} from "@/lib/invoices/validate-adjustments";
+import {
+  applyInvoiceAdjustments,
+  gstCents,
+  lineSubtotalCents,
+} from "@/lib/invoices/calc";
+import { mergeAdjustments, NO_ADJUSTMENTS } from "@/lib/invoices/merge-adjustments";
 import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 import { resolveLineGstRatePercent } from "@/lib/gst-rules";
 import {
@@ -228,6 +237,13 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Invalid JSON body",
+          status: 400,
+        });
+      }
       const {
         estimateId,
         reportId,
@@ -281,6 +297,17 @@ export async function POST(request: NextRequest) {
         return apiError(request, {
           code: "VALIDATION",
           message: "At least one line item is required",
+          status: 400,
+        });
+      }
+
+      if (
+        !Array.isArray(lineItems) ||
+        !lineItems.every((item) => item !== null && typeof item === "object")
+      ) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "lineItems must be a list of lines",
           status: 400,
         });
       }
@@ -342,7 +369,7 @@ export async function POST(request: NextRequest) {
         const unitPrice = Math.round(parseFloat(item.unitPrice));
         const subtotal = lineSubtotalCents(quantity, unitPrice);
         const gstRate = resolveLineGstRatePercent(item.gstRate, gstTreatment);
-        const itemGst = Math.round(subtotal * (gstRate / 100));
+        const itemGst = gstCents(subtotal, gstRate);
         const total = subtotal + itemGst;
 
         subtotalExGST += subtotal;
@@ -365,42 +392,23 @@ export async function POST(request: NextRequest) {
       // Validate adjustment fields before they touch the computed totals.
       // Unbounded / non-finite discounts or shipping would corrupt the
       // persisted subtotal, GST and total just like a bad line item.
+      const sentAdjustments = { discountAmount, discountPercentage, shippingAmount };
       const adjustmentError = validateAdjustments(
         request,
-        { discountAmount, discountPercentage, shippingAmount },
+        sentAdjustments,
         subtotalExGST,
       );
       if (adjustmentError) return adjustmentError;
 
-      // Apply discounts. Scale the already per-item-weighted GST total
-      // proportionally to the discounted base instead of recomputing it at a
-      // flat 10% — a flat recompute silently overrides mixed per-item gstRate
-      // (e.g. GST-free 0% or 15% lines), producing a wrong GST figure on the
-      // tax invoice the moment any discount is applied. For an all-10% invoice
-      // this yields the identical result; for mixed rates it stays correct.
-      const preDiscountSubtotal = subtotalExGST;
-      if (discountAmount) {
-        subtotalExGST -= discountAmount;
-        gstAmount =
-          preDiscountSubtotal > 0
-            ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
-            : 0;
-      } else if (discountPercentage) {
-        const discount = percentageDiscountCents(subtotalExGST, discountPercentage);
-        subtotalExGST -= discount;
-        gstAmount =
-          preDiscountSubtotal > 0
-            ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
-            : 0;
-      }
-
-      // Add shipping
-      if (shippingAmount) {
-        subtotalExGST += shippingAmount;
-        gstAmount += Math.round(shippingAmount * gstTreatment.rate);
-      }
-
-      const totalIncGST = subtotalExGST + gstAmount;
+      // One discount, as numbers. What is stored is what the totals used.
+      const adjustments = mergeAdjustments(NO_ADJUSTMENTS, sentAdjustments);
+      const totals = applyInvoiceAdjustments(
+        { subtotalExGST, gstAmount },
+        adjustments,
+        gstTreatment.ratePercent,
+      );
+      const { totalIncGST } = totals;
+      if (totalIncGST > MAX_CENTS) return totalTooLarge(request);
       const year = new Date().getFullYear();
 
       // One number sequence per business, not per staff member.
@@ -431,14 +439,12 @@ export async function POST(request: NextRequest) {
               customerABN,
               invoiceDate: invoiceDate ? new Date(invoiceDate) : new Date(),
               dueDate: new Date(dueDate),
-              subtotalExGST,
-              gstAmount,
-              totalIncGST,
+              ...totals,
               amountDue: totalIncGST,
               currency: gstTreatment.currency,
-              discountAmount: discountAmount || 0,
-              discountPercentage,
-              shippingAmount: shippingAmount || 0,
+              discountAmount: adjustments.discountAmount ?? 0,
+              discountPercentage: adjustments.discountPercentage,
+              shippingAmount: adjustments.shippingAmount ?? 0,
               notes,
               terms,
               footer,

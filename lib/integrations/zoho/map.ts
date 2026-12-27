@@ -136,7 +136,7 @@ export function readZohoPage(body: unknown): InboundPage {
       ...(nextPageToken ? { nextPageToken } : {}),
     };
   }
-  return { rows: [], more: false, emptyShape: Object.keys(body) };
+  return { rows: [], more, emptyShape: Object.keys(body) };
 }
 
 export function mapZohoContact(row: Record<string, unknown>): ZohoExternalClient | null {

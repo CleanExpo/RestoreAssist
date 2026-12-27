@@ -62,6 +62,9 @@ beforeEach(() => {
     userId: "u_1",
     workspaceId: "ws_A",
     status: "SENT",
+    totalIncGST: 11000,
+    amountPaid: 0,
+    amountDue: 11000,
   });
   p.featureEntitlement.findUnique.mockResolvedValue({ id: "fe", active: true });
   p.workspace.findUnique.mockResolvedValue({

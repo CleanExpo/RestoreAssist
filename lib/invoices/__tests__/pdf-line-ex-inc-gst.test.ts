@@ -285,7 +285,7 @@ describe("RA-7896 invoice PDF — totals, payments and terms stay above the foot
     expect(pageOf(pages, "Amount Due:")).toBe(0);
   });
 
-  it("moves totals and payments to a new page only when they would reach the footer", async () => {
+  it("moves totals to a new page only when they would reach the footer", async () => {
     const payments = [1, 2, 3].map((n) => ({
       paymentDate: new Date(`2026-10-0${n}T00:00:00Z`),
       amount: 1000,
@@ -309,12 +309,57 @@ describe("RA-7896 invoice PDF — totals, payments and terms stay above the foot
       );
       expect(intoFooter(pages), `${n} lines`).toEqual([]);
       const totalsPage = pageOf(pages, "TOTAL (Inc GST):");
-      expect(pageOf(pages, "REF-3"), `${n} lines`).toBe(totalsPage);
+      expect(pages.flat().filter((t) => /^REF-/.test(t.str))).toHaveLength(3);
+      // Payments follow the totals, on that page or over onto the next.
+      expect(pageOf(pages, "REF-1") - totalsPage, `${n} lines`).toBeGreaterThanOrEqual(0);
       const lastRowPage = pageOf(pages, `Drying equipment day ${n}`);
       if (totalsPage > lastRowPage) movedToNewPage++;
     }
     // Some table lengths genuinely leave no room, and those move.
     expect(movedToNewPage).toBeGreaterThan(0);
+  });
+
+  it("runs a long list of payments over pages and keeps every one above the footer", async () => {
+    const payments = Array.from({ length: 90 }, (_, i) => ({
+      paymentDate: new Date("2026-10-01T00:00:00Z"),
+      amount: 100,
+      paymentMethod: "Bank transfer",
+      reference: `REF-${i + 1}`,
+    }));
+    const pages = await textItemsByPage(
+      await generateInvoicePDF({ invoice, lineItems: MIXED_GST_LINES, payments }),
+    );
+    expect(pages.length).toBeGreaterThan(1);
+    expect(intoFooter(pages)).toEqual([]);
+    const shown = pages.flat().map((t) => t.str);
+    expect(shown.filter((t) => /^REF-/.test(t))).toEqual(payments.map((x) => x.reference));
+    // Each page of payments says what the list is.
+    for (const page of pages.filter((q) => q.some((t) => /^REF-/.test(t.str)))) {
+      expect(page.some((t) => t.str === "PAYMENTS RECEIVED")).toBe(true);
+    }
+  });
+
+  it("shows credit taken off the balance, apart from money paid", async () => {
+    const text = await pdfText(
+      await generateInvoicePDF({
+        invoice: { ...invoice, creditedCents: 2000, amountDue: invoice.totalIncGST - 2000 },
+        lineItems: MIXED_GST_LINES,
+      }),
+    );
+    expect(text).toMatch(/Credit Applied:\s+\$20\.00/);
+    expect(text).not.toContain("Amount Paid:");
+  });
+
+  it.each([
+    ["WRITTEN_OFF", "WRITTEN OFF"],
+    ["REFUNDED", "REFUNDED"],
+    ["A_NEW_STATUS", "A NEW STATUS"],
+  ])("names the status %s, never DRAFT", async (status, shown) => {
+    const text = await pdfText(
+      await generateInvoicePDF({ invoice: { ...invoice, status }, lineItems: MIXED_GST_LINES }),
+    );
+    expect(text).toContain(shown);
+    expect(text).not.toContain("DRAFT");
   });
 
   it("continues long terms onto a new page instead of cutting them", async () => {

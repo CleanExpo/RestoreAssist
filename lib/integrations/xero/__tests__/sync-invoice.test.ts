@@ -24,6 +24,7 @@ vi.mock("../../gst-treatment-rules", () => ({
 
 import { syncInvoiceToXero } from "../../xero";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
+import { ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE } from "@/lib/invoices/__tests__/fixtures/adjusted-invoice";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -136,6 +137,34 @@ describe("syncInvoiceToXero", () => {
     const sent = JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].LineItems;
     expect(sent.map((l: { TaxType: string }) => l.TaxType)).toEqual(["OUTPUT", "NONE"]);
   });
+
+  it.each([ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE])(
+    "sends discount and shipping lines that add up to the invoice (%#)",
+    async (adjusted) => {
+      const fetchMock = mockFetchOnce(200, {
+        Invoices: [{ InvoiceID: "x", InvoiceNumber: "INV-001", Status: "SUBMITTED" }],
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await syncInvoiceToXero(makeInvoice(adjusted), makeIntegration());
+
+      const sent = JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].LineItems;
+      expect(
+        sent.map((l: any) => [Number(l.LineAmount), l.TaxAmount, l.TaxType]),
+      ).toEqual([
+        [100, undefined, "OUTPUT"],
+        [100, undefined, "NONE"],
+        [-10, -1, "OUTPUT"],
+        [-10, 0, "NONE"],
+        [50, 5, "OUTPUT"],
+      ]);
+      const cents = (field: string) =>
+        sent.reduce((sum: number, l: any) => sum + Math.round((l[field] ?? 0) * 100), 0);
+      expect(cents("LineAmount")).toBe(adjusted.subtotalExGST);
+      // Xero works out the GST on the first line itself: $10.
+      expect(cents("TaxAmount") + 1000).toBe(adjusted.gstAmount);
+    },
+  );
 
   it("recovers from 409 by updating the existing invoice", async () => {
     const conflictBody = {

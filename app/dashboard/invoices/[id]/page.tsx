@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -39,7 +39,11 @@ import {
 import { DetailLoadErrorPanel } from "@/components/dashboard/DetailLoadErrorPanel";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { shownDiscountCents } from "@/lib/invoices/calc";
-import { paymentKey } from "@/lib/invoices/payment-key";
+import {
+  clearPaymentIntent,
+  readPaymentIntent,
+  savePaymentIntent,
+} from "@/lib/invoices/payment-intent";
 import { AddonOffer } from "@/components/addons/AddonOffer";
 import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
 
@@ -107,6 +111,8 @@ interface Invoice {
   totalIncGST: number;
   amountPaid: number;
   amountDue: number;
+  /** Credit taken off the balance. It is not a payment. */
+  creditedCents?: number;
 
   discountAmount?: number;
   discountPercentage?: number;
@@ -158,11 +164,6 @@ export default function InvoiceDetailPage({
   const [showRecordPayment, setShowRecordPayment] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("BANK_TRANSFER");
-  const paymentTries = useRef<{
-    keys: Map<string, string>;
-    lastUnanswered: string | null;
-    answered: number;
-  }>({ keys: new Map(), lastUnanswered: null, answered: 0 });
   const [paymentReference, setPaymentReference] = useState("");
   const [paymentNotes, setPaymentNotes] = useState("");
   const [recordingPayment, setRecordingPayment] = useState(false);
@@ -330,46 +331,51 @@ export default function InvoiceDetailPage({
       return;
     }
 
-    const body = JSON.stringify({
+    const typed = {
       amount: Math.round(amount * 100), // Convert to cents
       paymentMethod,
       reference: paymentReference || null,
       notes: paymentNotes || null,
-    });
+    };
+    const details = JSON.stringify(typed);
     // A try whose answer never came back may have been saved. The same details
-    // always go out under the same key until there is a clear answer, so they
-    // cannot be recorded twice. Changed details would be a second payment, so
-    // show the list first.
-    const tries = paymentTries.current;
-    if (tries.lastUnanswered && tries.lastUnanswered !== body) {
-      tries.lastUnanswered = null;
+    // go out again as the same request, so they cannot be recorded twice.
+    // Changed details would be a second payment, so show the list first.
+    const unanswered = readPaymentIntent(invoiceId);
+    if (unanswered && unanswered.details !== details && !unanswered.warned) {
+      savePaymentIntent(invoiceId, { ...unanswered, warned: true });
       fetchInvoice();
       toast.error(
         "Your last try may already have been recorded. Check the payments on this invoice, then try again if it is not there.",
       );
       return;
     }
+    const intent =
+      unanswered?.details === details
+        ? unanswered
+        : {
+            key: `invoice-payment:${crypto.randomUUID()}`,
+            details,
+            // The balance on screen: a page left open must not add to a
+            // payment it does not show.
+            body: JSON.stringify({ ...typed, expectedAmountDue: invoice.amountDue }),
+          };
 
     try {
       setRecordingPayment(true);
-      const key =
-        tries.keys.get(body) ?? (await paymentKey(invoice, body, tries.answered));
-      tries.keys.set(body, key);
-      tries.lastUnanswered = body;
+      savePaymentIntent(invoiceId, intent);
 
       const response = await fetch(`/api/invoices/${invoiceId}/payments`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Idempotency-Key": key,
+          "Idempotency-Key": intent.key,
         },
-        body,
+        body: intent.body,
       });
       // A refusal is a clear answer. A server error or a clash is not.
       if (response.status < 500 && response.status !== 409) {
-        tries.keys.delete(body);
-        tries.answered++;
-        tries.lastUnanswered = null;
+        clearPaymentIntent(invoiceId);
       }
 
       if (response.ok) {
@@ -386,6 +392,7 @@ export default function InvoiceDetailPage({
       } else {
         const error = await response.json();
         toast.error(apiErrorMessage(error) || "Failed to record payment");
+        fetchInvoice();
       }
     } catch (error) {
       console.error("Failed to record payment:", error);
@@ -934,17 +941,21 @@ export default function InvoiceDetailPage({
                   </span>
                 </div>
                 {invoice.amountPaid > 0 && (
-                  <>
-                    <div className="flex justify-between text-sm text-success">
-                      <span>Amount Paid</span>
-                      <span>-${(invoice.amountPaid / 100).toFixed(2)}</span>
-                    </div>
-                    <div className="flex justify-between text-lg font-bold text-amber-600 dark:text-amber-400">
-                      <span>Amount Due</span>
-                      <span>${(invoice.amountDue / 100).toFixed(2)}</span>
-                    </div>
-                  </>
+                  <div className="flex justify-between text-sm text-success">
+                    <span>Amount Paid</span>
+                    <span>-${(invoice.amountPaid / 100).toFixed(2)}</span>
+                  </div>
                 )}
+                {!!invoice.creditedCents && (
+                  <div className="flex justify-between text-sm text-success">
+                    <span>Credit Applied</span>
+                    <span>-${(invoice.creditedCents / 100).toFixed(2)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between text-lg font-bold text-amber-600 dark:text-amber-400">
+                  <span>Amount Due</span>
+                  <span>${(invoice.amountDue / 100).toFixed(2)}</span>
+                </div>
               </div>
             </div>
           </div>

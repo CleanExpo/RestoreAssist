@@ -9,7 +9,7 @@ import { Integration } from "@prisma/client";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { type Country, getGstTreatment } from "../gst-rules";
 import { getGSTTreatment } from "../gst-treatment-rules";
-import { ROUNDING_LINE_CATEGORY } from "../invoices/rounding-line";
+import { invoiceAdjustmentLines } from "../invoices/adjustment-lines";
 import { isOAuthIntegration } from "./identity";
 
 async function getInvoiceAccessToken(integration: Integration): Promise<string> {
@@ -49,6 +49,7 @@ interface XeroInvoice {
     UnitAmount: number; // Excluding tax
     AccountCode?: string;
     TaxType: string;
+    TaxAmount?: number;
     LineAmount: number; // Excluding tax
     TrackingCategories?: Array<{ Name: string; Option: string }>;
   }>;
@@ -86,6 +87,8 @@ export async function syncInvoiceToXero(
   // Map invoice status to Xero status
   const xeroStatus = mapInvoiceStatusToXero(invoice.status);
 
+  const adjustments = invoiceAdjustmentLines(invoice, gst.ratePercent);
+
   // Prepare Xero invoice payload
   const xeroInvoice: XeroInvoice = {
     Type: "ACCREC",
@@ -113,14 +116,14 @@ export async function syncInvoiceToXero(
       // RA-875: Category-based GST treatment per ATO GSTR 2000/10.
       // OUTPUT classes use country-specific Xero tax type; EXEMPT/INPUT/NONE use ATO rule.
       const treatment = getGSTTreatment(item.category);
-      // RA-7650: a Rounding line follows the job, so a GST-free one says so on
-      // the line itself; its category cannot.
+      // RA-7650: a line billed without GST says so on the line itself; its
+      // category cannot.
       const taxType =
-        item.category === ROUNDING_LINE_CATEGORY && item.gstRate === 0
-          ? "NONE"
-          : treatment.taxType === "OUTPUT"
-            ? gst.xeroTaxType
-            : treatment.taxType;
+        treatment.taxType !== "OUTPUT"
+          ? treatment.taxType
+          : item.gstRate === 0
+            ? "NONE"
+            : gst.xeroTaxType;
       // RA-855: Tracking categories let Xero reports slice by Damage Type + State
       const tracking: Array<{ Name: string; Option: string }> = [];
       if (invoice.damageType)
@@ -139,27 +142,20 @@ export async function syncInvoiceToXero(
     CurrencyCode: invoice.currency || gst.currency,
   };
 
-  // Add discount as negative line item if present
-  if (invoice.discountAmount && invoice.discountAmount > 0) {
+  // Discount and shipping as lines. RA-870: a discount reduces the taxable
+  // supply, so it carries the tax type of the lines it comes off. TaxAmount is
+  // given, so rounding in Xero cannot move the total away from the invoice.
+  for (const line of [
+    ...adjustments.discount,
+    ...(adjustments.shipping ? [adjustments.shipping] : []),
+  ]) {
     xeroInvoice.LineItems.push({
-      Description: "Discount",
+      Description: line.description,
       Quantity: 1,
-      UnitAmount: -(invoice.discountAmount / 100).toFixed(2),
-      // RA-870: Discounts reduce taxable income — must use OUTPUT/OUTPUT2, not NONE.
-      // NONE would overstate net GST payable in Xero P&L reports.
-      TaxType: gst.xeroTaxType,
-      LineAmount: -(invoice.discountAmount / 100).toFixed(2),
-    });
-  }
-
-  // Add shipping as line item if present
-  if (invoice.shippingAmount && invoice.shippingAmount > 0) {
-    xeroInvoice.LineItems.push({
-      Description: "Shipping & Delivery",
-      Quantity: 1,
-      UnitAmount: parseFloat((invoice.shippingAmount / 100).toFixed(2)),
-      TaxType: gst.xeroTaxType,
-      LineAmount: parseFloat((invoice.shippingAmount / 100).toFixed(2)),
+      UnitAmount: line.unitPrice / 100,
+      TaxType: line.gstRate === 0 ? "NONE" : gst.xeroTaxType,
+      TaxAmount: line.gstAmount / 100,
+      LineAmount: line.subtotal / 100,
     });
   }
 

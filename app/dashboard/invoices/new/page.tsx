@@ -17,6 +17,7 @@ import {
   toLocalDateInputValue,
   addDaysLocalDateInputValue,
 } from "@/lib/invoices/calc";
+import { lineItemsError } from "@/lib/invoices/line-items-error";
 import { LineExIncPrices } from "@/components/invoices/LineExIncPrices";
 import { DEFAULT_GST_TREATMENT } from "@/lib/gst-rules";
 import { useOrganizationGst } from "@/hooks/use-organization-gst";
@@ -308,13 +309,9 @@ export default function NewInvoicePage() {
       return;
     }
 
-    const hasValidItems = lineItems.some(
-      (item) =>
-        item.description.trim() && item.quantity > 0 && item.unitPrice > 0,
-    );
-
-    if (!hasValidItems) {
-      toast.error("At least one valid line item is required");
+    const lineError = lineItemsError(lineItems);
+    if (lineError) {
+      toast.error(lineError);
       return;
     }
 
@@ -329,15 +326,13 @@ export default function NewInvoicePage() {
         customerABN: customerABN.trim() || null,
         invoiceDate,
         dueDate,
-        lineItems: lineItems
-          .filter((item) => item.description.trim() && item.quantity > 0)
-          .map((item) => ({
-            description: item.description.trim(),
-            category: item.category?.trim() || null,
-            quantity: item.quantity,
-            unitPrice: dollarsToCents(item.unitPrice), // Convert to cents
-            gstRate: item.gstRate,
-          })),
+        lineItems: lineItems.map((item) => ({
+          description: item.description.trim(),
+          category: item.category?.trim() || null,
+          quantity: item.quantity,
+          unitPrice: dollarsToCents(item.unitPrice), // Convert to cents
+          gstRate: item.gstRate,
+        })),
         notes: notes.trim() || null,
         terms: terms.trim() || null,
         footer: footer.trim() || null,

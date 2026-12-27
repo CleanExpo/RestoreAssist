@@ -19,6 +19,7 @@ import {
 } from "@/lib/gst-rules";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
+import { lineItemsError } from "@/lib/invoices/line-items-error";
 
 interface Client {
   id: string;
@@ -41,6 +42,7 @@ interface LineItem {
 interface FetchedInvoice {
   updatedAt?: string;
   id: string;
+  clientId?: string | null;
   invoiceNumber: string;
   status: string;
   currency: string;
@@ -76,6 +78,7 @@ export default function EditInvoicePage({
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
   // The version on screen. A save replaces that version only.
   const [openedAt, setOpenedAt] = useState<string>();
+  const [savedClientId, setSavedClientId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -123,10 +126,8 @@ export default function EditInvoicePage({
   const [shippingAmount, setShippingAmount] = useState("");
 
   const [notes, setNotes] = useState("");
-  const [terms, setTerms] = useState(
-    "Payment is due within 30 days from the date of this invoice. Late payments may incur additional charges.",
-  );
-  const [footer, setFooter] = useState("Thank you for your business!");
+  const [terms, setTerms] = useState("");
+  const [footer, setFooter] = useState("");
 
   useEffect(() => {
     const resolve = async () => {
@@ -151,6 +152,7 @@ export default function EditInvoicePage({
         const data = await res.json();
         const inv: FetchedInvoice = data.invoice;
         setOpenedAt(inv.updatedAt);
+        setSavedClientId(inv.clientId ?? null);
         const invoiceGstRate = getGstTreatmentForCurrency(inv.currency).ratePercent;
         setDefaultGstRate(invoiceGstRate);
         if (inv.status !== "DRAFT") {
@@ -216,11 +218,8 @@ export default function EditInvoicePage({
           setShippingAmount((inv.shippingAmount / 100).toFixed(2));
         }
         setNotes(inv.notes || "");
-        setTerms(
-          inv.terms ||
-            "Payment is due within 30 days from the date of this invoice. Late payments may incur additional charges.",
-        );
-        setFooter(inv.footer || "Thank you for your business!");
+        setTerms(inv.terms || "");
+        setFooter(inv.footer || "");
       } catch {
         setFetchError("Failed to load invoice");
       } finally {
@@ -248,9 +247,11 @@ export default function EditInvoicePage({
         setCustomerEmail(client.email);
         setCustomerPhone(client.phone || "");
         setCustomerAddress(client.address || "");
+        // A client has no saved ABN, and the last customer's is not theirs.
+        if (client.id !== savedClientId) setCustomerABN("");
       }
     }
-  }, [selectedClientId, clients]);
+  }, [selectedClientId, clients, savedClientId]);
 
   useEffect(() => {
     fetch("/api/clients?limit=100")
@@ -332,12 +333,9 @@ export default function EditInvoicePage({
       toast.error("Customer email is required");
       return;
     }
-    const hasValidItems = lineItems.some(
-      (item) =>
-        item.description.trim() && item.quantity > 0 && item.unitPrice > 0,
-    );
-    if (!hasValidItems) {
-      toast.error("At least one valid line item is required");
+    const lineError = lineItemsError(lineItems);
+    if (lineError) {
+      toast.error(lineError);
       return;
     }
 
@@ -352,19 +350,21 @@ export default function EditInvoicePage({
         customerABN: customerABN.trim() || null,
         invoiceDate,
         dueDate,
-        lineItems: lineItems
-          .filter((item) => item.description.trim() && item.quantity > 0)
-          .map((item) => ({
-            description: item.description.trim(),
-            category: item.category?.trim() || null,
-            quantity: item.quantity,
-            unitPrice: dollarsToCents(item.unitPrice),
-            gstRate: item.gstRate,
-          })),
+        lineItems: lineItems.map((item) => ({
+          id: item.id,
+          description: item.description.trim(),
+          category: item.category?.trim() || null,
+          quantity: item.quantity,
+          unitPrice: dollarsToCents(item.unitPrice),
+          gstRate: item.gstRate,
+        })),
         notes: notes.trim() || null,
         terms: terms.trim() || null,
         footer: footer.trim() || null,
       };
+      if (customerType === "client" && selectedClientId) {
+        payload.clientId = selectedClientId;
+      }
       // Always sent: an emptied field must clear the saved discount or
       // shipping, and a field left out keeps it.
       payload.discountAmount =

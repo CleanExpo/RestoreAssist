@@ -82,7 +82,21 @@ export async function POST(
           status: 400,
         });
       }
-      const { amount, paymentMethod, reference, notes, paymentDate } = body;
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Invalid JSON body",
+          status: 400,
+        });
+      }
+      const {
+        amount,
+        paymentMethod,
+        reference,
+        notes,
+        paymentDate,
+        expectedAmountDue,
+      } = body;
 
       if (!Number.isInteger(amount) || amount <= 0) {
         return apiError(request, {
@@ -105,6 +119,26 @@ export async function POST(
         return apiError(request, {
           code: "VALIDATION",
           message: `Unknown payment method. Use one of: ${Object.values(PaymentMethod).join(", ")}`,
+          status: 400,
+        });
+      }
+
+      for (const [field, value] of Object.entries({ reference, notes })) {
+        if (value != null && typeof value !== "string") {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: `${field} must be text`,
+            status: 400,
+          });
+        }
+      }
+      if (
+        paymentDate &&
+        (typeof paymentDate !== "string" || isNaN(Date.parse(paymentDate)))
+      ) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "paymentDate must be a date",
           status: 400,
         });
       }
@@ -136,6 +170,7 @@ export async function POST(
         | { kind: "invalid-status" }
         | { kind: "invalid-balance" }
         | { kind: "over-allocation" }
+        | { kind: "stale-balance" }
         | undefined;
 
       for (let attempt = 1; attempt <= MAX_SERIALIZABLE_ATTEMPTS; attempt++) {
@@ -166,6 +201,14 @@ export async function POST(
                 !balanceAddsUp(await withAppliedCredit(tx, invoice))
               ) {
                 return { kind: "invalid-balance" as const };
+              }
+              // The caller worked from another balance, so there is a payment
+              // or credit it has not seen. It may be this very one.
+              if (
+                expectedAmountDue !== undefined &&
+                expectedAmountDue !== invoice.amountDue
+              ) {
+                return { kind: "stale-balance" as const };
               }
               if (amount > invoice.amountDue) {
                 return { kind: "over-allocation" as const };
@@ -349,6 +392,15 @@ export async function POST(
             "Invoice balance is inconsistent; reconcile it before recording payment",
           status: 409,
         }));
+      }
+      if (result.kind === "stale-balance") {
+        await closeStaleCheckouts(id);
+        return apiError(request, {
+          code: "VALIDATION",
+          message:
+            "The balance has changed since you opened this invoice, so nothing was recorded. Check the payments, then try again if yours is not there.",
+          status: 400,
+        });
       }
       if (result.kind === "over-allocation") {
         // This can be the retry of a payment that was saved just before the

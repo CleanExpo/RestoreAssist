@@ -44,6 +44,27 @@ export function lineSubtotalCents(
     .toNumber();
 }
 
+/** GST on an amount in cents, worked out in decimal. A half cent rounds up. */
+export function gstCents(amountCents: number, ratePercent: number): number {
+  return shareCents(amountCents, ratePercent, 100);
+}
+
+/**
+ * amount × part ÷ whole in cents, in decimal. $1.65 × 1155 ÷ 1650 is $1.155; a
+ * double holds that as slightly less and so rounded it down.
+ */
+export function shareCents(
+  amountCents: number,
+  part: number,
+  whole: number,
+): number {
+  return new Decimal(amountCents)
+    .mul(part)
+    .div(whole)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_CEIL)
+    .toNumber();
+}
+
 /**
  * One line's ex-GST, GST and inc-GST amounts in cents, by the invoice rule:
  * round the line to cents first, then take GST on the rounded line. Credit
@@ -55,7 +76,7 @@ export function lineAmountsCents(
   gstRatePercent: number,
 ): { subtotal: number; gstAmount: number; total: number } {
   const subtotal = lineSubtotalCents(quantity, unitPriceCents);
-  const gstAmount = Math.round(subtotal * (gstRatePercent / 100));
+  const gstAmount = gstCents(subtotal, gstRatePercent);
   return { subtotal, gstAmount, total: subtotal + gstAmount };
 }
 
@@ -114,11 +135,7 @@ export function percentageDiscountCents(
   subtotalCents: number,
   percentage: number,
 ): number {
-  return new Decimal(subtotalCents)
-    .mul(percentage)
-    .div(100)
-    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
-    .toNumber();
+  return shareCents(subtotalCents, percentage, 100);
 }
 
 /**
@@ -169,13 +186,13 @@ export function applyInvoiceAdjustments(
     subtotalExGST -= discount;
     gstAmount =
       preDiscountSubtotal > 0
-        ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
+        ? shareCents(gstAmount, subtotalExGST, preDiscountSubtotal)
         : 0;
   }
 
   if (shippingAmount) {
     subtotalExGST += shippingAmount;
-    gstAmount += Math.round(shippingAmount * (defaultGstRatePercent / 100));
+    gstAmount += gstCents(shippingAmount, defaultGstRatePercent);
   }
 
   return { subtotalExGST, gstAmount, totalIncGST: subtotalExGST + gstAmount };
@@ -185,6 +202,7 @@ export function applyInvoiceAdjustments(
  * Compute invoice totals identically to the create/update API routes.
  *
  * Mirrors, line-for-line, the server algorithm:
+ *  (every "round" is in decimal, a half cent up)
  *  1. per-item: subtotal = round(qty * unitPrice); itemGst = round(subtotal * gstRate/100)
  *  2. discount (amount OR percentage): subtract from subtotal, then scale the
  *     weighted gstAmount proportionally — gstAmount = round(gstAmount *
@@ -219,7 +237,7 @@ export function calculateInvoiceTotals(
 
     const subtotal = lineSubtotalCents(quantity, unitPrice);
     const gstRate = item.gstRate ?? defaultGstRatePercent;
-    const itemGst = Math.round(subtotal * (gstRate / 100));
+    const itemGst = gstCents(subtotal, gstRate);
 
     subtotalExGST += subtotal;
     gstAmount += itemGst;

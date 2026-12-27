@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoicePDF } from "@/lib/invoices/pdf-generator";
 import { uploadPDFToCloudinary } from "@/lib/cloudinary";
@@ -107,6 +108,7 @@ export async function GET(
         totalIncGST: invoice.totalIncGST,
         amountPaid: invoice.amountPaid,
         amountDue: invoice.amountDue,
+        creditedCents: (await withAppliedCredit(prisma, invoice)).creditedCents,
         terms: invoice.terms,
         footer: invoice.footer,
         discountAmount: invoice.discountAmount,

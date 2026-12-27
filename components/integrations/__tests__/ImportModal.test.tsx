@@ -139,6 +139,56 @@ describe("ImportModal reports what was actually imported (RA-7663)", () => {
   });
 });
 
+describe("ImportModal imports in an order that links", () => {
+  it("sends the clients, waits, then sends their jobs, and says why one failed", async () => {
+    const order: string[] = [];
+    let clientsDone!: () => void;
+    const waiting = new Promise<void>((resolve) => (clientsDone = resolve));
+    global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u === "/api/integrations") {
+        return jsonResponse({
+          integrations: [
+            { id: "s", provider: "SERVICEM8", name: "ServiceM8", status: "CONNECTED", hasOAuthCredentials: true },
+          ],
+        });
+      }
+      const kind = u.endsWith("/clients") ? "clients" : "jobs";
+      if (init?.method !== "POST") {
+        return jsonResponse(
+          kind === "clients"
+            ? { clients: [{ id: "c", externalId: "c-1", name: "Mock Strata" }] }
+            : { jobs: [{ id: "j", externalId: "j-1", title: "Burst pipe" }] },
+        );
+      }
+      order.push(kind);
+      if (kind === "clients") {
+        await waiting;
+        return jsonResponse({
+          imported: 0,
+          failed: 1,
+          errors: [{ id: "c-1", error: "Uses the same email as Jane" }],
+        }, 422);
+      }
+      return jsonResponse({ imported: 1, failed: 0, errors: [] });
+    }) as unknown as typeof fetch;
+
+    render(<ImportModal isOpen onClose={() => {}} />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    fireEvent.click(await screen.findByText("Mock Strata"));
+    fireEvent.click(screen.getByText(/^Jobs \(/));
+    fireEvent.click(await screen.findByText("Burst pipe"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    await waitFor(() => expect(order).toEqual(["clients"]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(order).toEqual(["clients"]);
+    clientsDone();
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(order).toEqual(["clients", "jobs"]);
+    expect(allToastText()).toContain("Mock Strata: Uses the same email as Jane.");
+  });
+});
+
 const genuineXero = { id: "synthetic_xero", provider: "XERO", name: "Xero", status: "CONNECTED", tenantId: "synthetic-org", hasOAuthCredentials: true };
 function metadata(body: JsonBody, status = 200) {
   global.fetch = vi.fn(async () => jsonResponse(body, status)) as typeof fetch;

@@ -223,11 +223,12 @@ describe.skipIf(!process.env.DATABASE_URL)(
       expect(shared).toBe(2);
     });
 
-    it("D-025: a PUT that overlaps another edit leaves stored totals equal to the stored lines", async () => {
+    it("D-025: a PUT that overlaps another edit is refused, and that edit is kept whole", async () => {
       as(ids.a);
       const created = await postInvoice({});
       expect(created.status).toBe(201);
-      const invoiceId: string = (await created.json()).invoice.id;
+      const { id: invoiceId, updatedAt: expectedUpdatedAt } = (await created.json())
+        .invoice as { id: string; updatedAt: string };
 
       let pending: Promise<Response> | undefined;
       await prisma.$transaction(
@@ -262,6 +263,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
             new NextRequest(`http://localhost/api/invoices/${invoiceId}`, {
               method: "PUT",
               body: JSON.stringify({
+                expectedUpdatedAt,
                 lineItems: [{ description: "PUT line", quantity: 1, unitPrice: 30000 }],
               }),
               headers: { "content-type": "application/json" },
@@ -275,17 +277,20 @@ describe.skipIf(!process.env.DATABASE_URL)(
       );
 
       const res = await pending!;
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(409);
 
       const row = await prisma.invoice.findUnique({
         where: { id: invoiceId },
         select: {
           subtotalExGST: true,
-          lineItems: { select: { description: true, subtotal: true } },
+          lineItems: {
+            orderBy: { sortOrder: "asc" },
+            select: { description: true, subtotal: true },
+          },
         },
       });
       const lineSum = row!.lineItems.reduce((s, l) => s + l.subtotal, 0);
-      expect(row!.lineItems.map((l) => l.description)).toEqual(["PUT line"]);
+      expect(row!.lineItems.map((l) => l.description)).toEqual(["T0 line 0", "T0 line 1"]);
       expect(lineSum).toBe(row!.subtotalExGST);
     });
   },

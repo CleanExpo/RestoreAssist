@@ -189,8 +189,8 @@ export default function ImportModal({
       const importOne = async (
         kind: "clients" | "jobs",
         ids: string[],
-      ): Promise<{ imported: number; failed: number }> => {
-        if (ids.length === 0) return { imported: 0, failed: 0 };
+      ): Promise<{ imported: number; failed: number; reasons: string[] }> => {
+        if (ids.length === 0) return { imported: 0, failed: 0, reasons: [] };
         const res = await fetch(`/api/integrations/oauth/${slug}/${kind}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -208,23 +208,40 @@ export default function ImportModal({
               : 0;
         // A refused request with no counts (auth, validation) imported nothing.
         if (!res.ok && typeof body.imported !== "number") {
-          return { imported: 0, failed: ids.length };
+          return { imported: 0, failed: ids.length, reasons: [] };
         }
-        return { imported, failed };
+        const names = new Map<string, string>(
+          kind === "clients"
+            ? clients.map((c) => [c.externalId, c.name])
+            : jobs.map((j) => [j.externalId, j.title]),
+        );
+        const errors: Array<{ id?: string; error?: string }> = Array.isArray(body.errors)
+          ? body.errors
+          : [];
+        return {
+          imported,
+          failed,
+          reasons: errors.map(
+            ({ id = "", error }) => `${names.get(id) ?? id}: ${error ?? "Import failed"}`,
+          ),
+        };
       };
 
-      const [clientResult, jobResult] = await Promise.all([
-        importOne("clients", clientIds),
-        importOne("jobs", jobIds),
-      ]);
+      // Clients first, so each job finds the client it belongs to.
+      const clientResult = await importOne("clients", clientIds);
+      const jobResult = await importOne("jobs", jobIds);
       const totalImported = clientResult.imported + jobResult.imported;
       const totalFailed = clientResult.failed + jobResult.failed;
 
       if (totalImported > 0) onImportComplete?.();
 
       if (totalFailed > 0) {
+        const reasons = [...clientResult.reasons, ...jobResult.reasons];
+        const shown = reasons.slice(0, 3).map((reason) => ` ${reason}.`).join("");
+        const more = reasons.length > 3 ? ` And ${reasons.length - 3} more.` : "";
         toast.error(
-          `${totalFailed} could not be imported. Imported ${clientResult.imported} clients and ${jobResult.imported} jobs.`,
+          `${totalFailed} could not be imported. Imported ${clientResult.imported} clients and ${jobResult.imported} jobs.${shown}${more}`,
+          { duration: 10_000 },
         );
       } else if (totalImported === 0) {
         toast.error("Nothing was imported");

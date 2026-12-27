@@ -19,7 +19,6 @@ vi.mock("next-auth/react", () => ({
   }),
 }));
 
-import { paymentKey } from "@/lib/invoices/payment-key";
 import InvoiceDetailPage from "../page";
 
 const invoice = {
@@ -44,9 +43,16 @@ const invoice = {
 
 let answers: Array<number | "lost">;
 let keys: string[];
+let bodies: string[];
+let amountDue: number;
+let creditedCents: number;
 
 beforeEach(async () => {
   keys = [];
+  bodies = [];
+  amountDue = 11000;
+  creditedCents = 0;
+  localStorage.clear();
   toast.error.mockClear();
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubGlobal(
@@ -54,6 +60,7 @@ beforeEach(async () => {
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/invoices/inv_1/payments") {
         keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+        bodies.push(String(init?.body));
         const answer = answers.shift();
         if (answer === "lost") throw new TypeError("network");
         return {
@@ -72,7 +79,7 @@ beforeEach(async () => {
         status: 200,
         json: async () =>
           url === "/api/invoices/inv_1"
-            ? { invoice }
+            ? { invoice: { ...invoice, amountDue, creditedCents } }
             : { variations: [], addons: [], owned: [] },
       };
     }),
@@ -137,11 +144,13 @@ it("keeps the key when the details are changed and then changed back", async () 
   expect(keys[1]).toBe(keys[0]);
 });
 
-it("sends the same key from another tab that shows the same invoice", async () => {
+it("sends the same request from another tab, even once the balance has changed", async () => {
   answers = ["lost", 201];
   await open();
   await pay("30");
   cleanup();
+  // The lost payment was saved, so the other tab opens on the new balance.
+  amountDue = 8000;
   await act(async () => {
     render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
   });
@@ -149,13 +158,23 @@ it("sends the same key from another tab that shows the same invoice", async () =
   await pay("30");
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
+  expect(bodies[1]).toBe(bodies[0]);
 });
 
-it("uses a new key once the invoice has changed", async () => {
-  const body = JSON.stringify({ amount: 3000 });
-  const before = await paymentKey(invoice, body, 0);
-  expect(await paymentKey({ ...invoice, updatedAt: "2026-11-03T02:00:00.000Z" }, body, 0)).not.toBe(before);
-  expect(before).toMatch(/^[\x21-\x7E]{8,255}$/);
+it("says which balance the payment was worked out from", async () => {
+  answers = [201];
+  await open();
+  await pay("30");
+  expect(JSON.parse(bodies[0])).toMatchObject({ amount: 3000, expectedAmountDue: 11000 });
+});
+
+it("keeps the key after a server error or a clash", async () => {
+  answers = [500, 409, 201];
+  await open();
+  await pay("30");
+  await pay("30");
+  await pay("30");
+  expect(new Set(keys).size).toBe(1);
 });
 
 it("uses a new key after a clear refusal", async () => {
@@ -164,4 +183,15 @@ it("uses a new key after a clear refusal", async () => {
   await pay("30");
   await pay("30");
   expect(keys[1]).not.toBe(keys[0]);
+});
+
+it("shows the credit and what is still due when nothing has been paid", async () => {
+  cleanup();
+  amountDue = 8000;
+  creditedCents = 3000;
+  await act(async () => {
+    render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+  });
+  expect((await screen.findByText("Credit Applied")).parentElement).toHaveTextContent("-$30.00");
+  expect(screen.getByText("Amount Due").parentElement).toHaveTextContent("$80.00");
 });

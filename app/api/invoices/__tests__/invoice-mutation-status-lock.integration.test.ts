@@ -67,12 +67,16 @@ async function createDraft(quantity: number): Promise<string> {
   return (await res.json()).invoice.id as string;
 }
 
-function put(invoiceId: string, body: Record<string, unknown>) {
+async function put(invoiceId: string, body: Record<string, unknown>) {
   asOwner();
+  const { updatedAt } = await prisma.invoice.findUniqueOrThrow({
+    where: { id: invoiceId },
+    select: { updatedAt: true },
+  });
   return PUT(
     new NextRequest(`http://localhost/api/invoices/${invoiceId}`, {
       method: "PUT",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ expectedUpdatedAt: updatedAt, ...body }),
       headers: { "content-type": "application/json" },
     }),
     { params: Promise.resolve({ id: invoiceId }) },

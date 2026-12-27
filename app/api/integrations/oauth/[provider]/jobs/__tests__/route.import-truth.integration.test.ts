@@ -3,7 +3,8 @@
  *
  * `route.test.ts` mocks the database, so it cannot see a report the real one
  * refuses. Here prisma is NOT mocked: one synthetic ServiceM8 job is seeded and
- * the real database decides that its report is complete enough to save.
+ * the real database decides, both when it refuses the report and when it takes
+ * it.
  *
  * Runs only when DATABASE_URL is set, like the neighbouring
  * `*.integration.test.ts` suites.
@@ -69,20 +70,49 @@ describe.skipIf(!HAS_DB)(
       }
     });
 
-    const importJob = async () => {
+    const importJob = async (jobId = `${S}-sm8-job-1`) => {
       getServerSession.mockResolvedValue({ user: { id: ids.user } });
       const res = await POST(
         new NextRequest(
           "http://localhost/api/integrations/oauth/servicem8/jobs",
           {
             method: "POST",
-            body: JSON.stringify({ jobIds: [`${S}-sm8-job-1`] }),
+            body: JSON.stringify({ jobIds: [jobId] }),
           },
         ),
         { params: Promise.resolve({ provider: "servicem8" }) },
       );
       return { status: res.status, body: await res.json() };
     };
+
+    it("answers success: false, imported: 0, failed: 1 when the database rejects the report", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      // A rule of the database itself, for this user's reports only.
+      const rule = `"ra7663_refuse_${S.replace(/\W/g, "_")}"`;
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE "Report" ADD CONSTRAINT ${rule} CHECK ("userId" <> '${ids.user}') NOT VALID`,
+      );
+      let result: Awaited<ReturnType<typeof importJob>>;
+      try {
+        result = await importJob();
+      } finally {
+        await prisma.$executeRawUnsafe(`ALTER TABLE "Report" DROP CONSTRAINT ${rule}`);
+      }
+      expect(result).toEqual({
+        status: 422,
+        body: expect.objectContaining({
+          success: false,
+          imported: 0,
+          failed: 1,
+          errors: [{ id: `${S}-sm8-job-1`, error: expect.any(String) }],
+        }),
+      });
+      // The database really did refuse: nothing of the import is left.
+      expect(await prisma.report.count({ where: { userId: ids.user } })).toBe(0);
+      expect(await prisma.activationEvent.count({ where: { userId: ids.user } })).toBe(0);
+      const job = await prisma.externalJob.findUnique({ where: { id: ids.externalJob } });
+      expect(job?.claimId).toBeNull();
+    });
 
     it("saves one report for a job, however often it is imported", async () => {
       // The import reads the already-synced ExternalJob row; it must not call
@@ -91,9 +121,9 @@ describe.skipIf(!HAS_DB)(
         .spyOn(globalThis, "fetch")
         .mockRejectedValue(new Error("no external calls in this test"));
 
-      // Two at once: one of them may be told the other got there first.
+      // Two at once: both asked for it, and it is there for both.
       const together = await Promise.all([importJob(), importJob()]);
-      expect(together.some((r) => r.body.imported === 1)).toBe(true);
+      expect(together.map((r) => r.body.imported)).toEqual([1, 1]);
       const again = await importJob();
 
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -115,6 +145,27 @@ describe.skipIf(!HAS_DB)(
         where: { id: ids.externalJob },
       });
       expect(job?.claimId).toBe(reports[0].id);
+      // The first saved report is counted once, by the save itself.
+      const events = await prisma.activationEvent.findMany({
+        where: { userId: ids.user, eventName: "first_report_saved" },
+      });
+      expect(events.map((e) => e.properties)).toEqual([{ reportId: reports[0].id }]);
+    });
+
+    it("counts the first report once when two different jobs arrive together", async () => {
+      await prisma.activationEvent.deleteMany({ where: { userId: ids.user } });
+      const jobIds = ["a", "b", "c", "d"].map((n) => `${S}-sm8-${n}`);
+      await prisma.externalJob.createMany({
+        data: jobIds.map((externalId) => ({
+          integrationId: ids.integration,
+          externalId,
+          title: externalId,
+          rawData: {},
+        })),
+      });
+      const sent = await Promise.all(jobIds.map((id) => importJob(id)));
+      expect(sent.map((r) => r.body.imported)).toEqual([1, 1, 1, 1]);
+      expect(await prisma.activationEvent.count({ where: { userId: ids.user } })).toBe(1);
     });
   },
 );

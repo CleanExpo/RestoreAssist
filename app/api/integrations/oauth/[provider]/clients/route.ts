@@ -26,6 +26,12 @@ import {
 } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
 
+/** Refused for a reason the person can act on. The message is shown to them. */
+class ImportRefusedError extends Error {}
+
+/** Undoes this import: another request imported the client first. */
+class ImportedByAnotherRequestError extends Error {}
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ provider: string }> },
@@ -201,6 +207,14 @@ export async function POST(
       });
     }
 
+    if (!clientIds.every((id) => typeof id === "string" && id)) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Each clientIds entry must be text",
+        status: 400,
+      });
+    }
+
     if (clientIds.length > 100) {
       return apiError(request, {
         code: "VALIDATION",
@@ -225,19 +239,19 @@ export async function POST(
       externalClients,
     );
 
+    const linkedClient = async (contactId: string) =>
+      prisma.client.findFirst({
+        where: { id: contactId, ...(await ownRecords(session.user.id)), workspaceId },
+        select: { id: true },
+      });
+
     for (const externalClient of externalClients) {
       try {
         // Idempotent re-import: if this external record is already linked to
         // a Client that still exists, don't create another one.
-        if (externalClient.contactId) {
-          const existingLink = await prisma.client.findFirst({
-            where: { id: externalClient.contactId, ...(await ownRecords(session.user.id)), workspaceId },
-            select: { id: true },
-          });
-          if (existingLink) {
-            imported.push(externalClient.externalId);
-            continue;
-          }
+        if (externalClient.contactId && (await linkedClient(externalClient.contactId))) {
+          imported.push(externalClient.externalId);
+          continue;
         }
 
         // Client.email is required and unique per (userId, email). External
@@ -261,52 +275,94 @@ export async function POST(
           email = existingPlaceholder?.email ?? invalidPlaceholder;
         }
 
-        // Email is unique for the user across all workspaces. Refuse a
-        // same-email row owned by another workspace before any update; the
-        // scoped upsert below also protects a collision created after this read.
-        const sameEmail = await prisma.client.findFirst({
-          where: { ...(await ownRecords(session.user.id)), email },
-          select: { workspaceId: true },
-        });
-        if (sameEmail && sameEmail.workspaceId !== workspaceId) {
-          throw new Error("Client email belongs to another workspace");
-        }
+        const own = await ownRecords(session.user.id);
+        await prisma.$transaction(async (tx) => {
+          // Email is unique for the user across all workspaces.
+          const sameEmail = await tx.client.findFirst({
+            where: { ...own, email },
+            select: { id: true, workspaceId: true, phone: true, address: true },
+          });
+          if (sameEmail && sameEmail.workspaceId !== workspaceId) {
+            throw new Error("Client email belongs to another workspace");
+          }
 
-        // Find-or-create so re-syncing the same external contact (by email)
-        // links back to the same Client rather than duplicating it. When the
-        // upsert adopts a pre-existing Client the user created, preserve their
-        // curated phone/address: `?? undefined` tells Prisma "don't change"
-        // rather than writing NULL over their data (matches the preserve-
-        // existing convention in app/api/reports/initial-entry/route.ts).
-        // `name` is always supplied (ExternalClient.name is required).
-        const client = await prisma.client.upsert({
-          // The global (userId, email) key can point at another workspace.
-          // Include the source scope so that collision fails closed instead
-          // of updating that other workspace's contact.
-          where: { userId_email: { userId: session.user.id, email }, workspaceId },
-          update: {
-            name: externalClient.name,
-            phone: externalClient.phone ?? undefined,
-            address: externalClient.address ?? undefined,
-          },
-          create: {
-            userId: session.user.id,
-            workspaceId,
-            name: externalClient.name,
-            email,
-            phone: externalClient.phone,
-            address: externalClient.address,
-          },
-        });
+          let contactId: string;
+          if (sameEmail) {
+            // Two people can share a mailbox. The second is not the first, so
+            // say so rather than fold them into one client.
+            const other = await tx.externalClient.findFirst({
+              where: {
+                integrationId: integration.id,
+                contactId: sameEmail.id,
+                id: { not: externalClient.id },
+              },
+              select: { name: true },
+            });
+            if (other) {
+              throw new ImportRefusedError(
+                `Uses the same email as ${other.name}, who is already imported. Change one of the emails, sync, then retry`,
+              );
+            }
+            // This client is already in RestoreAssist. Its details are what the
+            // business keeps here, so only the empty ones are filled in.
+            contactId = sameEmail.id;
+            const phone = sameEmail.phone?.trim() ? undefined : externalClient.phone ?? undefined;
+            const address = sameEmail.address?.trim() ? undefined : externalClient.address ?? undefined;
+            if (phone || address) {
+              await tx.client.update({
+                where: { id: sameEmail.id, ...own, workspaceId },
+                data: { phone, address },
+              });
+            }
+          } else {
+            const created = await tx.client.create({
+              data: {
+                userId: session.user.id,
+                workspaceId,
+                name: externalClient.name,
+                email,
+                phone: externalClient.phone,
+                address: externalClient.address,
+              },
+              select: { id: true },
+            });
+            contactId = created.id;
+          }
 
-        // Link external client to the client record
-        await prisma.externalClient.update({
-          where: { id: externalClient.id, integrationId: integration.id },
-          data: { contactId: client.id },
+          // Only if nobody imported it since we read it: otherwise the client
+          // made above is undone with it.
+          const linked = await tx.externalClient.updateMany({
+            where: {
+              id: externalClient.id,
+              integrationId: integration.id,
+              contactId: externalClient.contactId ?? null,
+            },
+            data: { contactId },
+          });
+          if (linked.count !== 1) throw new ImportedByAnotherRequestError();
         });
 
         imported.push(externalClient.externalId);
       } catch (err) {
+        if (err instanceof ImportRefusedError) {
+          errors.push({ id: externalClient.externalId, error: err.message });
+          continue;
+        }
+        // Two requests at once: the other may have linked it, or made the
+        // client with this email a moment before this one could.
+        if (
+          err instanceof ImportedByAnotherRequestError ||
+          (err as { code?: string }).code === "P2002"
+        ) {
+          const now = await prisma.externalClient.findUnique({
+            where: { id: externalClient.id },
+            select: { contactId: true },
+          });
+          if (now?.contactId && (await linkedClient(now.contactId))) {
+            imported.push(externalClient.externalId);
+            continue;
+          }
+        }
         console.error("External client import error:", err);
         errors.push({
           id: externalClient.externalId,

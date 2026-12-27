@@ -199,3 +199,54 @@ describe("POST /api/invoices numeric validation", () => {
     }
   });
 });
+
+describe("POST /api/invoices discount and shipping", () => {
+  const line = { description: "Drying", quantity: 1, unitPrice: 1650 };
+  const post = async (sent: object) => {
+    let saved: any;
+    txInvoiceCreate.mockImplementation(async (arg: any) => {
+      saved = arg.data;
+      return { id: "inv_1", invoiceNumber: "RA-1", ...arg.data, lineItems: [] };
+    });
+    const res = await POST(postReq({ ...validBase, lineItems: [line], ...sent }));
+    return { status: res.status, saved };
+  };
+
+  it("saves the total the form shows when GST lands on a half cent", async () => {
+    // $16.50 less 30% is $11.55, and 10% of that is 115.5 cents.
+    const { status, saved } = await post({ discountPercentage: 30 });
+    expect(status).toBe(201);
+    expect(saved).toMatchObject({
+      subtotalExGST: 1155,
+      gstAmount: 116,
+      totalIncGST: 1271,
+      amountDue: 1271,
+    });
+  });
+
+  it("saves only the discount it used when both are sent", async () => {
+    const { saved } = await post({ discountAmount: 150, discountPercentage: 30 });
+    expect(saved).toMatchObject({
+      discountAmount: 150,
+      discountPercentage: null,
+      subtotalExGST: 1500,
+      totalIncGST: 1650,
+    });
+  });
+
+  it.each([
+    { discountAmount: 10.5 },
+    { shippingAmount: 10.5 },
+    { shippingAmount: 2 ** 31 },
+    { lineItems: [{ ...line, unitPrice: 2_000_000_000 }] },
+    { lineItems: "Drying" },
+  ])("refuses what cannot be saved (%o)", async (sent) => {
+    const { status } = await post(sent);
+    expect(status).toBe(400);
+    expect(txInvoiceCreate).not.toHaveBeenCalled();
+  });
+
+  it("refuses an empty body", async () => {
+    expect((await POST(postReq(null))).status).toBe(400);
+  });
+});

@@ -52,6 +52,7 @@ import {
 const PER_PAGE = 200;
 /** Zoho lists at most 100,000 records, and only the first 2,000 without a page token. */
 const MAX_PAGES = 100_000 / PER_PAGE;
+const PAGES_WITHOUT_TOKEN = 2_000 / PER_PAGE;
 
 function httpFailure(message: string, status: number): Error {
   const error = new Error(message) as Error & { status: number };
@@ -63,6 +64,7 @@ interface ZohoBinding {
   region: ZohoRegion;
   apiDomain: string;
   userId: string;
+  workspaceId: string | null;
 }
 
 export class ZohoClient extends BaseIntegrationClient {
@@ -207,7 +209,7 @@ export class ZohoClient extends BaseIntegrationClient {
     const clients = await this.fetchClients();
     let processed = 0;
     for (const client of clients) {
-      const contactId = await this.mirrorCustomer(binding.userId, client);
+      const contactId = await this.mirrorCustomer(binding, client);
       await prisma.externalClient.upsert({
         where: {
           integrationId_externalId: {
@@ -230,7 +232,8 @@ export class ZohoClient extends BaseIntegrationClient {
           email: client.email,
           phone: client.phone,
           address: client.address,
-          contactId,
+          // No email now does not undo a link made before.
+          contactId: contactId ?? undefined,
           rawData: (client.rawData || {}) as object,
           lastSyncedAt: new Date(),
         },
@@ -282,7 +285,7 @@ export class ZohoClient extends BaseIntegrationClient {
       await this.mirrorHistorical(binding.userId, job);
       const leadEmail = typeof job.rawData?.Email === "string" ? job.rawData.Email : undefined;
       if (job.externalId.startsWith("lead:") && leadEmail) {
-        await this.mirrorCustomer(binding.userId, {
+        await this.mirrorCustomer(binding, {
           externalId: job.externalId,
           name: job.title,
           email: leadEmail,
@@ -313,7 +316,7 @@ export class ZohoClient extends BaseIntegrationClient {
   }
 
   private async mirrorCustomer(
-    userId: string,
+    { userId, workspaceId }: ZohoBinding,
     client: ExternalClientData,
   ): Promise<string | null> {
     const email = client.email?.trim().toLowerCase();
@@ -325,8 +328,10 @@ export class ZohoClient extends BaseIntegrationClient {
         : undefined;
     const existing = await prisma.client.findFirst({
       where: { userId, email },
-      select: { id: true },
+      select: { id: true, workspaceId: true },
     });
+    // An email belongs to one client. One in another workspace is not this one.
+    if (existing && existing.workspaceId !== workspaceId) return null;
     if (existing) {
       await prisma.client.update({
         where: { id: existing.id },
@@ -342,6 +347,7 @@ export class ZohoClient extends BaseIntegrationClient {
     const created = await prisma.client.create({
       data: {
         userId,
+        workspaceId,
         email,
         name: client.name,
         phone: client.phone,
@@ -385,7 +391,9 @@ export class ZohoClient extends BaseIntegrationClient {
   }
 
   private async listModule(module: ZohoModule): Promise<Record<string, unknown>[]> {
-    const rows: Record<string, unknown>[] = [];
+    // By id: a record that moves between pages while we read is listed twice.
+    const rows = new Map<unknown, Record<string, unknown>>();
+    const seenTokens = new Set<string>();
     const fields = encodeURIComponent(ZOHO_MODULE_FIELDS[module]);
     let pageToken: string | undefined;
     for (let page = 1; page <= MAX_PAGES; page++) {
@@ -400,16 +408,25 @@ export class ZohoClient extends BaseIntegrationClient {
       if (parsed.errorCode) {
         throw new Error(`Zoho ${module} list failed: ${parsed.errorCode}`);
       }
-      if (parsed.rows.length === 0 && parsed.emptyShape && parsed.emptyShape.some((key) => key !== "info")) {
+      // Not a record list. Reading it as an empty one would pass off part of
+      // the list, or none of it, as all of it.
+      if (parsed.emptyShape) {
         console.warn("[zoho] list returned no rows", { module, keys: parsed.emptyShape });
+        throw new Error(`Zoho ${module} list was not a record list on page ${page}`);
       }
-      rows.push(...parsed.rows);
-      if (!parsed.more) return rows;
-      // The same token again would list the same records again, without end.
-      if (parsed.nextPageToken && parsed.nextPageToken === pageToken) {
+      const before = rows.size;
+      for (const row of parsed.rows) rows.set(row.id, row);
+      if (!parsed.more) return [...rows.values()];
+      // The same records or the same token again would go round without end.
+      const token = parsed.nextPageToken;
+      if (rows.size === before || (token && seenTokens.has(token))) {
         throw new Error(`Zoho ${module} list did not move past page ${page}`);
       }
-      pageToken = parsed.nextPageToken;
+      if (token) seenTokens.add(token);
+      else if (page >= PAGES_WITHOUT_TOKEN) {
+        throw new Error(`Zoho ${module} list gave no way past page ${page}`);
+      }
+      pageToken = token;
     }
     // Say so rather than pass off part of the list as all of it.
     throw new Error(
@@ -476,6 +493,7 @@ export class ZohoClient extends BaseIntegrationClient {
       where: { id: this.integrationId },
       select: {
         userId: true,
+        workspaceId: true,
         tenantId: true,
         companyId: true,
         provider: true,
@@ -497,6 +515,7 @@ export class ZohoClient extends BaseIntegrationClient {
       region,
       apiDomain: allowApiDomain(integration.tenantId) ?? apiDomainForRegion(region),
       userId: integration.userId,
+      workspaceId: integration.workspaceId ?? null,
     };
   }
 

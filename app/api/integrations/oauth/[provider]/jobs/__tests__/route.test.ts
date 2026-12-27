@@ -10,6 +10,8 @@ const clientFindFirst = vi.fn();
 const reportCreate = vi.fn();
 const reportFindFirst = vi.fn();
 const externalJobUpdate = vi.fn();
+const externalJobFindUnique = vi.fn();
+const reportUpdateMany = vi.fn();
 
 vi.mock("@/lib/auth/own-records", () =>
   import("@/lib/auth/__tests__/helpers/own-records-current-member"),
@@ -32,12 +34,15 @@ vi.mock("@/lib/prisma", () => ({
       save({
         report: { create: (...args: unknown[]) => reportCreate(...args) },
         externalJob: { updateMany: (...args: unknown[]) => externalJobUpdate(...args) },
+        activationEvent: { count: async () => 1 },
+        $executeRaw: async () => 1,
       }),
     integration: {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },
     externalJob: {
       findMany: (...args: unknown[]) => externalJobFindMany(...args),
+      findUnique: (...args: unknown[]) => externalJobFindUnique(...args),
     },
     externalClient: {
       findFirst: (...args: unknown[]) => externalClientFindFirst(...args),
@@ -48,6 +53,7 @@ vi.mock("@/lib/prisma", () => ({
     report: {
       create: (...args: unknown[]) => reportCreate(...args),
       findFirst: (...args: unknown[]) => reportFindFirst(...args),
+      updateMany: (...args: unknown[]) => reportUpdateMany(...args),
     },
   },
 }));
@@ -78,6 +84,8 @@ beforeEach(() => {
   reportCreate.mockReset();
   reportFindFirst.mockReset();
   externalJobUpdate.mockReset();
+  externalJobFindUnique.mockReset();
+  reportUpdateMany.mockReset();
 
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
   checkIntegrationAccess.mockResolvedValue({ isAllowed: true });
@@ -285,14 +293,56 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     expect(body.errors).toEqual([{ id: "gone", error: expect.any(String) }]);
   });
 
-  it("does not count a job another request imported first", async () => {
-    externalJobFindMany.mockResolvedValue([
-      { id: "job_8", externalId: "xero-job-8", title: "Unit 8", status: null, clientExternalId: null },
-    ]);
+  const plainJob = { id: "job_8", externalId: "xero-job-8", title: "Unit 8", status: null, clientExternalId: null };
+
+  it("counts a job another request imported first, without a second report", async () => {
+    externalJobFindMany.mockResolvedValue([plainJob]);
     externalJobUpdate.mockResolvedValue({ count: 0 });
+    externalJobFindUnique.mockResolvedValue({ claimId: "report_first" });
+    reportFindFirst.mockResolvedValue({ id: "report_first", clientId: null });
+    const response = await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ imported: 1, failed: 0 });
+  });
+
+  it("does not count it when the other request's report cannot be found", async () => {
+    externalJobFindMany.mockResolvedValue([plainJob]);
+    externalJobUpdate.mockResolvedValue({ count: 0 });
+    externalJobFindUnique.mockResolvedValue({ claimId: null });
     const response = await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
     expect(response.status).toBe(422);
     expect((await response.json()).imported).toBe(0);
+  });
+
+  it("gives a report imported before its client that client on the next import", async () => {
+    externalJobFindMany.mockResolvedValue([
+      { ...plainJob, clientExternalId: "xero-client-8", claimId: "report_8" },
+    ]);
+    reportFindFirst.mockResolvedValue({ id: "report_8", clientId: null });
+    externalClientFindFirst.mockResolvedValue({ name: "Mock", contactId: "client_8" });
+    clientFindFirst.mockResolvedValue({ id: "client_8" });
+    const response = await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+    expect((await response.json()).imported).toBe(1);
+    expect(reportCreate).not.toHaveBeenCalled();
+    expect(reportUpdateMany).toHaveBeenCalledWith({
+      where: { id: "report_8", userId: "user_1", workspaceId: null, clientId: null },
+      data: { clientId: "client_8" },
+    });
+  });
+
+  it.each([["  Unit 8  ", "Unit 8"], ["   ", "Untitled job"]])(
+    "titles the report from %j",
+    async (title, shown) => {
+      externalJobFindMany.mockResolvedValue([{ ...plainJob, title }]);
+      await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+      expect(reportCreate.mock.calls[0][0].data.title).toBe(shown);
+    },
+  );
+
+  it("refuses ids that are not text", async () => {
+    const response = await POST(postRequest({ jobIds: [{ contains: "" }] }), routeContext());
+    expect(response.status).toBe(400);
+    expect(externalJobFindMany).not.toHaveBeenCalled();
   });
 
   it("persists the selected workspace and scopes report and client links", async () => {
@@ -306,7 +356,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     const response = await POST(postRequest({ jobIds: ["xero-job-a"] }), routeContext());
     expect(response.status).toBe(200);
     expect(reportFindFirst).toHaveBeenCalledWith({
-      where: { id: "foreign-report", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true },
+      where: { id: "foreign-report", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true, clientId: true },
     });
     expect(clientFindFirst).toHaveBeenCalledWith({
       where: { id: "client-a", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true },

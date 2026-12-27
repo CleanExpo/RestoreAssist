@@ -13,6 +13,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { apiError } from "@/lib/api-errors";
 
+/** The largest amount the database can hold, about $21.4 million. */
+export const MAX_CENTS = 2_147_483_647;
+
+export function totalTooLarge(request: NextRequest): NextResponse {
+  return apiError(request, {
+    code: "VALIDATION",
+    message: "The invoice total is too large to save",
+    status: 400,
+  });
+}
+
 export interface InvoiceAdjustments {
   discountAmount?: unknown;
   discountPercentage?: unknown;
@@ -33,11 +44,11 @@ export function validateAdjustments(
 ): NextResponse | null {
   if (discountAmount !== undefined && discountAmount !== null) {
     const amount = Number(discountAmount);
-    if (!Number.isFinite(amount) || amount < 0 || amount > subtotalExGST) {
+    if (!Number.isInteger(amount) || amount < 0 || amount > subtotalExGST) {
       return apiError(request, {
         code: "VALIDATION",
         message:
-          "discountAmount must be a non-negative number no greater than the subtotal",
+          "discountAmount must be whole cents, no less than 0 and no greater than the subtotal",
         status: 400,
         fields: {
           discountAmount: "Must be between 0 and the subtotal",
@@ -62,13 +73,13 @@ export function validateAdjustments(
 
   if (shippingAmount !== undefined && shippingAmount !== null) {
     const shipping = Number(shippingAmount);
-    if (!Number.isFinite(shipping) || shipping < 0) {
+    if (!Number.isInteger(shipping) || shipping < 0 || shipping > MAX_CENTS) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "shippingAmount must be a non-negative number",
+        message: "shippingAmount must be whole cents, no less than 0",
         status: 400,
         fields: {
-          shippingAmount: "Must be a non-negative number",
+          shippingAmount: "Must be whole cents, 0 or more",
         },
       });
     }

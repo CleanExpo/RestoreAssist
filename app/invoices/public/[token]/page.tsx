@@ -286,16 +286,17 @@ export default function PublicInvoicePage() {
               <span>{cents(invoice.totalIncGST, currency)}</span>
             </div>
             {invoice.amountPaid > 0 && (
-              <>
-                <div className="flex justify-between text-slate-600">
-                  <span>Amount paid</span>
-                  <span>{cents(invoice.amountPaid, currency)}</span>
-                </div>
-                <div className="flex justify-between font-semibold text-slate-900">
-                  <span>Amount due</span>
-                  <span>{cents(invoice.amountDue, currency)}</span>
-                </div>
-              </>
+              <div className="flex justify-between text-slate-600">
+                <span>Amount paid</span>
+                <span>{cents(invoice.amountPaid, currency)}</span>
+              </div>
+            )}
+            {/* A credit also lowers it, with nothing paid. */}
+            {invoice.amountDue !== invoice.totalIncGST && (
+              <div className="flex justify-between font-semibold text-slate-900">
+                <span>Amount due</span>
+                <span>{cents(invoice.amountDue, currency)}</span>
+              </div>
             )}
           </div>
         </div>
