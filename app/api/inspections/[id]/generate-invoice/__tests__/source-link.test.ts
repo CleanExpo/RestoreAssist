@@ -159,6 +159,12 @@ beforeEach(() => {
         findFirst: txInvoiceFindFirst,
         create: txInvoiceCreate,
         update: txInvoiceUpdate,
+        // A generated invoice carries no discount or shipping.
+        findUniqueOrThrow: vi.fn().mockResolvedValue({
+          discountAmount: null,
+          discountPercentage: null,
+          shippingAmount: null,
+        }),
       },
       estimate: { updateMany: txEstimateUpdateMany },
       inspection: { updateMany: txInspectionUpdateMany },

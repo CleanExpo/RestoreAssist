@@ -69,7 +69,7 @@ const h = vi.hoisted(() => {
     // RA-8220: seed-demo records two sent update emails for the client timeline.
     clientCommsLog: { create: fn() },
     integration: { findFirst: fn(), findMany: fn() },
-    externalJob: { findMany: fn(), update: fn() },
+    externalJob: { findMany: fn(), updateMany: fn() },
     externalClient: { findFirst: fn() },
     organization: { findFirst: fn(), update: fn() },
     invoiceTemplate: { updateMany: fn() },
@@ -534,7 +534,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     h.db.integration.findMany.mockResolvedValue([{ id: "integration-1", userId: "u-import", workspaceId: null,
       provider: "XERO", name: "Xero", icon: null, config: null, status: "CONNECTED", tenantId: "org",
       realmId: null, companyId: null, tokenExpiresAt: null }]);
-    h.db.externalJob.update.mockResolvedValue({});
+    h.db.externalJob.updateMany.mockResolvedValue({ count: 1 });
   });
 
   it("records first_report_saved ONCE for a first import of several jobs, and not on a later import", async () => {
