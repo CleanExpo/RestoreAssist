@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { outfit, jakarta } from "@/app/fonts/landing";
 import { isCapacitorIOS } from "@/lib/capacitor";
+import { MarketingChoicePanel } from "./home/MarketingChoicePanel";
 import { LandingNav, LandingFooter } from "@/components/landing/home";
 import { ClaimFolioLanding } from "@/components/landing/concepts/claim-folio/ClaimFolioLanding";
 
@@ -26,6 +27,7 @@ export default function HomePage() {
       <main id="main-content">
         <ClaimFolioLanding />
       </main>
+      <MarketingChoicePanel />
       <LandingFooter />
     </div>
   );
