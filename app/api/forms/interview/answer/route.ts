@@ -7,12 +7,31 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { Prisma, QuestionType } from "@prisma/client";
+import { InterviewStatus, Prisma, QuestionType } from "@prisma/client";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
+import { savedAnswers } from "@/lib/interview/saved-answers";
+
+/** The question being answered, or null when there is no such question. */
+async function findQuestion(
+  id: string,
+): Promise<{ text: string; type: QuestionType } | null> {
+  const standard = INTERVIEW_QUESTION_LIBRARY.find((q) => q.id === id);
+  if (standard) {
+    return {
+      text: standard.text,
+      type: standard.type.toUpperCase() as QuestionType,
+    };
+  }
+  return prisma.interviewQuestion.findFirst({
+    where: { id, isActive: true },
+    select: { text: true, type: true },
+  });
+}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -51,10 +70,12 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
-      const { sessionId, answer } = body;
-      const questionId: unknown = body.questionId;
+      const answer: unknown = body?.answer;
+      const sessionId: unknown = body?.sessionId;
+      const questionId: unknown = body?.questionId;
 
       if (
+        typeof sessionId !== "string" ||
         !sessionId ||
         typeof questionId !== "string" ||
         !questionId ||
@@ -90,26 +111,33 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const question = await prisma.interviewQuestion.findFirst({
-        where: { id: questionId, isActive: true },
-        select: { text: true, type: true },
-      });
+      const question = await findQuestion(questionId);
+      if (!question) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message:
+            "That question is no longer part of the interview. Nothing was saved.",
+          status: 422,
+        });
+      }
       const totalQuestions = interviewSession.totalQuestionsAsked;
 
       const saved = await prisma.$transaction(async (tx) => {
         // One answer at a time per interview. Two answers read and written
         // side by side would each drop the other.
-        const [locked] = await tx.$queryRaw<Array<{ answers: string | null }>>(
-          Prisma.sql`SELECT "answers" FROM "InterviewSession" WHERE "id" = ${sessionId} FOR UPDATE`,
+        const [locked] = await tx.$queryRaw<
+          Array<{ answers: string | null; status: InterviewStatus }>
+        >(
+          Prisma.sql`SELECT "answers", "status" FROM "InterviewSession" WHERE "id" = ${sessionId} FOR UPDATE`,
         );
         if (!locked) return null;
-        const answers: Record<string, unknown> = locked.answers
-          ? JSON.parse(locked.answers)
-          : {};
+        const answers = savedAnswers(locked.answers);
         answers[questionId] = answer;
         const totalAnswered = Object.keys(answers).length;
+        // A finished interview stays finished when an answer is corrected.
         const status =
-          totalAnswered === totalQuestions
+          locked.status === "COMPLETED" ||
+          (totalQuestions > 0 && totalAnswered >= totalQuestions)
             ? ("COMPLETED" as const)
             : ("IN_PROGRESS" as const);
 
@@ -123,22 +151,22 @@ export async function POST(request: NextRequest) {
         });
 
         // A changed or repeated answer replaces the earlier one.
-        if (question) {
-          await tx.interviewResponse.deleteMany({
-            where: { interviewSessionId: sessionId, questionId },
-          });
-          await tx.interviewResponse.create({
-            data: {
-              interviewSessionId: sessionId,
-              questionId,
-              questionText: question.text,
-              answerValue:
-                typeof answer === "string" ? answer : JSON.stringify(answer),
-              answerType: question.type as unknown as QuestionType,
-              answeredAt: new Date(),
-            },
-          });
-        }
+        await tx.interviewResponse.deleteMany({
+          where: { interviewSessionId: sessionId, questionId },
+        });
+        await tx.interviewResponse.create({
+          data: {
+            interviewSessionId: sessionId,
+            questionId,
+            questionText: question.text,
+            answerValue:
+              answer === null || typeof answer === "string"
+                ? answer
+                : JSON.stringify(answer),
+            answerType: question.type,
+            answeredAt: new Date(),
+          },
+        });
         return { totalAnswered, status };
       });
       if (!saved) {

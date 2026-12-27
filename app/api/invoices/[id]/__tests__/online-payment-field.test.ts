@@ -118,6 +118,9 @@ describe("GET /api/invoices/[id] onlinePayment", () => {
       userId: "u_1",
       workspaceId: null,
       status: "SENT",
+      totalIncGST: 11000,
+      amountPaid: 0,
+      amountDue: 11000,
     });
     expect((await get()).onlinePayment).toEqual({
       available: false,

@@ -173,26 +173,28 @@ const PILOT_CRITERIA: ClaimCriteria[] = [
           metricValue: null,
           threshold: "NIR re-inspection rate < 10%",
           sufficientData: false,
-          observationsNeeded: 50 - nir.length,
+          observationsNeeded:
+            50 - nir.length + Math.max(0, 50 - control.length),
         };
       }
       // value = 1 means re-inspection was required, 0 = not required
       const nirRate = mean(nir.map((o) => o.value)) * 100;
       const ctrlRate =
         control.length >= 50 ? mean(control.map((o) => o.value)) * 100 : null;
-      const met = nirRate < 10;
+      const met = nirRate < 10 && ctrlRate !== null;
       const ctrlSummary =
         ctrlRate !== null
           ? `; control rate ${ctrlRate.toFixed(1)}%`
           : " (control baseline pending)";
       return {
         met,
-        summary: met
-          ? `NIR re-inspection rate ${nirRate.toFixed(1)}% < 10% target${ctrlSummary}`
-          : `NIR re-inspection rate ${nirRate.toFixed(1)}% — target <10%${ctrlSummary}`,
+        summary:
+          nirRate < 10
+            ? `NIR re-inspection rate ${nirRate.toFixed(1)}% < 10% target${ctrlSummary}`
+            : `NIR re-inspection rate ${nirRate.toFixed(1)}% — target <10%${ctrlSummary}`,
         metricValue: nirRate,
         threshold: "< 10%",
-        sufficientData: true,
+        sufficientData: ctrlRate !== null,
         observationsNeeded: Math.max(0, 50 - control.length),
       };
     },
@@ -224,12 +226,12 @@ const PILOT_CRITERIA: ClaimCriteria[] = [
       const ctrlMean = mean(control.map((o) => o.value));
       const reduction =
         ctrlMean > 0 ? ((ctrlMean - nirMean) / ctrlMean) * 100 : 0;
-      const met = nirMean < 45 && reduction >= 30;
+      const met = nirMean < 45 && reduction > 30;
       return {
         met,
         summary: met
-          ? `NIR mean ${nirMean.toFixed(1)} min vs control ${ctrlMean.toFixed(1)} min — ${reduction.toFixed(0)}% reduction (target: <45 min, >30% reduction)`
-          : `NIR mean ${nirMean.toFixed(1)} min vs control ${ctrlMean.toFixed(1)} min — ${reduction.toFixed(0)}% reduction (need <45 min AND >30% reduction)`,
+          ? `NIR mean ${nirMean.toFixed(1)} min vs control ${ctrlMean.toFixed(1)} min — ${reduction.toFixed(1)}% reduction (target: <45 min, >30% reduction)`
+          : `NIR mean ${nirMean.toFixed(1)} min vs control ${ctrlMean.toFixed(1)} min — ${reduction.toFixed(1)}% reduction (need <45 min AND >30% reduction)`,
         metricValue: nirMean,
         threshold: "< 45 min and > 30% reduction vs control",
         sufficientData: true,
@@ -385,12 +387,13 @@ export interface InspectionForCycleTime {
  * Only COMPLETED inspections are included.
  *
  * @param inspections - Fetched from Prisma (COMPLETED status, with dates)
- * @param companyId   - The company/org these inspections belong to (for ≥3 company check)
+ * @param companyId   - The company/org these inspections belong to (for ≥3 company check),
+ *                      or null when nobody knows, which never counts as a company
  * @returns Array of PilotObservation-shaped objects (without DB id/createdAt)
  */
 export function deriveCycleTimeObservations(
   inspections: InspectionForCycleTime[],
-  companyId: string,
+  companyId: string | null,
 ): Omit<PilotObservation, "id" | "createdAt">[] {
   return inspections
     .filter(
@@ -452,6 +455,30 @@ export interface PilotReport {
 }
 
 /**
+ * The observations that count. A technician has one ease-of-use rating: the
+ * latest one stands, so nobody is counted as several technicians. Every row
+ * stays in the database.
+ */
+export function countedObservations(
+  observations: PilotObservation[],
+): PilotObservation[] {
+  const oldestFirst = [...observations].sort(
+    (a, b) =>
+      a.createdAt.getTime() - b.createdAt.getTime() || (a.id > b.id ? 1 : -1),
+  );
+  const ratings = new Map<string, PilotObservation>();
+  const others: PilotObservation[] = [];
+  for (const o of oldestFirst) {
+    if (o.observationType === "technician_survey") {
+      ratings.set(o.recordedByUserId, o);
+    } else {
+      others.push(o);
+    }
+  }
+  return [...others, ...ratings.values()];
+}
+
+/**
  * Evaluate the readiness of a single HYPOTHESIS claim.
  *
  * @param claimId       - The claim ID from EVIDENCE_REGISTER
@@ -468,7 +495,10 @@ export function evaluateClaimReadiness(
   if (!claim || (claim.status !== "HYPOTHESIS" && claim.status !== "DERIVED"))
     return null;
 
-  const claimObs = observations.filter((o) => o.claimId === claimId);
+  const claimObs = countedObservations(observations).filter(
+    (o) =>
+      o.claimId === claimId && o.observationType === criteria.observationType,
+  );
   const nirObs = claimObs.filter((o) => o.group === "nir");
   const controlObs = claimObs.filter((o) => o.group === "control");
   const evaluation = criteria.evaluate(nirObs, controlObs);
@@ -545,7 +575,7 @@ export function generatePilotReport(
     generatedAt: new Date().toISOString(),
     readyToPromote,
     inProgress,
-    totalObservations: observations.length,
+    totalObservations: countedObservations(observations).length,
     actionItems,
     pilotComplete:
       readyToPromote.length === results.length && results.length > 0,
@@ -577,12 +607,14 @@ export function validateObservation(obs: NewPilotObservation): string[] {
     );
   }
 
-  if (typeof obs.value !== "number" || isNaN(obs.value)) {
+  if (!Number.isFinite(obs.value)) {
     errors.push("value must be a valid number");
   }
 
-  if (obs.claimId === "CLAIM-005" && (obs.value < 1 || obs.value > 5)) {
-    errors.push("CLAIM-005 technician survey values must be 1–5");
+  if (obs.claimId === "CLAIM-005" && ![1, 2, 3, 4, 5].includes(obs.value)) {
+    errors.push(
+      "CLAIM-005 technician survey values must be a whole number of stars, 1–5",
+    );
   }
 
   if (obs.claimId === "CLAIM-003" && obs.value !== 0 && obs.value !== 1) {
@@ -595,7 +627,7 @@ export function validateObservation(obs: NewPilotObservation): string[] {
 }
 
 const groupErrors = ({ group }: NewPilotObservation): string[] =>
-  group && group !== "nir" && group !== "control"
+  group !== undefined && group !== "nir" && group !== "control"
     ? ["group must be 'nir' or 'control'"]
     : [];
 

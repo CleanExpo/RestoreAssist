@@ -22,6 +22,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import type { PilotObservation as PilotObservationRow } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
@@ -30,6 +31,7 @@ import {
 } from "@/lib/admin-auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { validateCsrf } from "@/lib/csrf";
+import { eachPage } from "@/lib/db-pages";
 import {
   SURVEY_DISMISSED,
   validateObservation,
@@ -37,8 +39,6 @@ import {
   type ObservationType,
   type PilotGroup,
 } from "@/lib/nir-pilot-measurement";
-
-const MAX_PILOT_OBSERVATIONS = 1_000;
 
 // ─── POST — record a new observation ─────────────────────────────────────────
 
@@ -66,7 +66,11 @@ export async function POST(request: NextRequest) {
       notes?: string;
     };
     try {
-      body = await request.json();
+      const parsed: unknown = await request.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("not an object");
+      }
+      body = parsed;
     } catch {
       return apiError(request, {
         code: "VALIDATION",
@@ -87,6 +91,11 @@ export async function POST(request: NextRequest) {
     };
 
     const errors = validateObservation(obs);
+    for (const field of ["inspectionId", "notes"] as const) {
+      if (obs[field] != null && typeof obs[field] !== "string") {
+        errors.push(`${field} must be text`);
+      }
+    }
     if (errors.length > 0) {
       return NextResponse.json(
         { error: "Invalid observation", details: errors },
@@ -162,11 +171,13 @@ export async function GET(request: NextRequest) {
     if (claimId) where.claimId = claimId;
     if (group) where.group = group;
 
-    const observations = await prisma.pilotObservation.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      take: MAX_PILOT_OBSERVATIONS,
-    });
+    const observations: PilotObservationRow[] = [];
+    for await (const rows of eachPage((page) =>
+      prisma.pilotObservation.findMany({ where, ...page }),
+    )) {
+      observations.push(...rows);
+    }
+    observations.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
     // Group by claim for convenience
     const grouped: Record<string, typeof observations> = {};

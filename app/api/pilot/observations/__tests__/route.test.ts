@@ -97,6 +97,33 @@ describe("POST /api/pilot/observations", () => {
     expect((await send(0, "neither")).status).toBe(400);
   });
 
+  it.each([
+    ["nothing", null],
+    ["a list", []],
+    ["half a star", { value: 3.5 }],
+    ["no star", { value: 0 }],
+    ["a rating for no group", { value: 4, group: "" }],
+    ["an inspection that is not text", { value: 4, inspectionId: { contains: "" } }],
+  ])("refuses %s", async (_name, sent) => {
+    const response = await POST(
+      new NextRequest("http://localhost/api/pilot/observations", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          host: "localhost",
+          origin: "http://localhost",
+        },
+        body: JSON.stringify(
+          sent && !Array.isArray(sent)
+            ? { claimId: "CLAIM-005", observationType: "technician_survey", ...sent }
+            : sent,
+        ),
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(pilotObservationCreate).not.toHaveBeenCalled();
+  });
+
   it("rejects hostile Origin before auth or observation work", async () => {
     const response = await POST(request("http://evil.test"));
     expect(response.status).toBe(403);
@@ -155,5 +182,22 @@ describe("GET /api/pilot/observations", () => {
 
     expect(response.status).toBe(200);
     expect(pilotObservationFindMany).toHaveBeenCalled();
+  });
+
+  it("lists every observation, newest first", async () => {
+    const rows = Array.from({ length: 1_001 }, (_, i) => ({
+      id: String(i).padStart(5, "0"),
+      claimId: "CLAIM-004",
+      createdAt: new Date(i),
+    }));
+    pilotObservationFindMany.mockImplementation(
+      async ({ cursor, take }: { cursor?: { id: string }; take: number }) => {
+        const from = cursor ? rows.findIndex((r) => r.id === cursor.id) + 1 : 0;
+        return rows.slice(from, from + take);
+      },
+    );
+    const body = await (await GET(getRequest())).json();
+    expect(body.total).toBe(1_001);
+    expect(body.observations[0].id).toBe("01000");
   });
 });

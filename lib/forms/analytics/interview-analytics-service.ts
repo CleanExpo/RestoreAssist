@@ -5,6 +5,8 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { eachPage } from "@/lib/db-pages";
+import { savedAnswers } from "@/lib/interview/saved-answers";
 
 /**
  * RA-6968 — hard cap on the number of InterviewSession rows loaded per
@@ -193,6 +195,9 @@ export interface UserPerformanceListItem {
 // InterviewSession; `answer`/`metadata` on InterviewResponse, whose real
 // column is `answerValue`) behind `as any` casts, so every invocation threw
 // at runtime and was swallowed. Neither had a caller anywhere in the app.
+//
+// A query that fails is thrown, never answered with zeroes: a page of noughts
+// reads as "no interviews yet".
 export class InterviewAnalyticsService {
   /**
    * Track interview session completion
@@ -220,8 +225,25 @@ export class InterviewAnalyticsService {
       return null;
     }
 
-    const endTime = new Date();
-    const startTime = session.startedAt || new Date();
+    // The first completion is the one that counts. Sent again, or sent twice at
+    // once, it must not move the time the interview finished.
+    const { count: finishedNow } = await prisma.interviewSession.updateMany({
+      where: { id: sessionId, completedAt: null },
+      data: { completedAt: new Date(), status: "COMPLETED" },
+    });
+    if (finishedNow === 0 && session.status !== "COMPLETED") {
+      await prisma.interviewSession.updateMany({
+        where: { id: sessionId },
+        data: { status: "COMPLETED" },
+      });
+    }
+    const finished = await prisma.interviewSession.findUnique({
+      where: { id: sessionId },
+      select: { completedAt: true },
+    });
+    if (!finished?.completedAt) return null;
+    const endTime = finished.completedAt;
+    const startTime = session.startedAt || endTime;
     const totalDurationSeconds = Math.round(
       (endTime.getTime() - startTime.getTime()) / 1000,
     );
@@ -237,32 +259,18 @@ export class InterviewAnalyticsService {
     // fields) and has no relationship to the AI-guided interview's
     // generated question set. Fall back to 25 only for legacy rows
     // predating this column (default 0).
-    // Sessions saved before answers were replaced can hold several responses
-    // to one question.
-    const questionsAnswered = new Set(
-      session.responses.map((response) => response.questionId),
-    ).size;
+    // The same count the answer route shows as progress. Older sessions can hold
+    // answers with no response, and several responses to one question.
+    const questionsAnswered = new Set([
+      ...Object.keys(savedAnswers(session.answers)),
+      ...session.responses.map((response) => response.questionId),
+    ]).size;
     const totalQuestions =
       session.totalQuestionsAsked > 0 ? session.totalQuestionsAsked : 25;
     const completionRate = Math.min(
       100,
       Math.round((questionsAnswered / totalQuestions) * 100),
     );
-
-    // RA-6983: this update previously also wrote a `metadata` object — a
-    // field that does not exist on InterviewSession — behind an `as any`
-    // cast. Prisma's runtime validation threw ("Unknown argument
-    // `metadata`"), the catch swallowed it, and the method returned null:
-    // no session was ever marked COMPLETED and the complete route 404'd
-    // sessions that exist. Only real columns are written now, and the cast
-    // is gone so the compiler enforces that.
-    await prisma.interviewSession.update({
-      where: { id: sessionId },
-      data: {
-        completedAt: endTime,
-        status: "COMPLETED",
-      },
-    });
 
     return {
       sessionId,
@@ -288,112 +296,21 @@ export class InterviewAnalyticsService {
   static async getUserAnalyticsSummary(
     userId: string,
   ): Promise<UserAnalyticsSummary> {
-    try {
-      const where = { userId };
-      const sessions = await prisma.interviewSession.findMany({
-        where,
-        select: {
-          status: true,
-          formTemplateId: true,
-          startedAt: true,
-          completedAt: true,
-          autoPopulatedFields: true,
-        },
-        orderBy: { createdAt: "desc" },
-        take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
-      });
+    const where = { userId };
+    const sessions = await prisma.interviewSession.findMany({
+      where,
+      select: {
+        status: true,
+        formTemplateId: true,
+        startedAt: true,
+        completedAt: true,
+        autoPopulatedFields: true,
+      },
+      orderBy: { createdAt: "desc" },
+      take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
+    });
 
-      if (sessions.length === 0) {
-        return {
-          userId,
-          totalInterviewsSessions: 0,
-          completedSessions: 0,
-          abandonedSessions: 0,
-          completionRate: 0,
-          averageSessionDurationSeconds: 0,
-          averageFieldConfidence: 0,
-          mostCommonTemplate: "",
-          totalFieldsAutoPopulated: 0,
-          sampleSize: 0,
-          truncated: false,
-        };
-      }
-
-      const completedSessions = sessions.filter(
-        (s) => s.status === "COMPLETED",
-      ).length;
-      const abandonedSessions = sessions.filter(
-        (s) => s.status === "ABANDONED",
-      ).length;
-      const completionRate =
-        sessions.length > 0
-          ? Math.round((completedSessions / sessions.length) * 100)
-          : 0;
-
-      // Calculate average metrics from real, persisted fields (RA-6975)
-      let totalDuration = 0;
-      let durationCount = 0;
-      let totalConfidence = 0;
-      let confidenceCount = 0;
-      let totalFieldsPopulated = 0;
-
-      sessions.forEach((session) => {
-        const duration = sessionDurationSeconds(
-          session.startedAt,
-          session.completedAt,
-        );
-        if (duration !== null) {
-          totalDuration += duration;
-          durationCount++;
-        }
-
-        const { count, confidences } = parseAutoPopulatedFieldStats(
-          session.autoPopulatedFields,
-        );
-        totalFieldsPopulated += count;
-        confidences.forEach((confidence) => {
-          totalConfidence += confidence;
-          confidenceCount++;
-        });
-      });
-
-      // Find most common template
-      const templateCounts = sessions.reduce(
-        (acc, session) => {
-          acc[session.formTemplateId] = (acc[session.formTemplateId] || 0) + 1;
-          return acc;
-        },
-        {} as Record<string, number>,
-      );
-
-      const mostCommonTemplate =
-        Object.entries(templateCounts).sort(([, a], [, b]) => b - a)[0]?.[0] ||
-        "";
-
-      const { sampleSize, truncated } = await getSampleMeta(
-        where,
-        sessions.length,
-      );
-
-      return {
-        userId,
-        totalInterviewsSessions: sessions.length,
-        completedSessions,
-        abandonedSessions,
-        completionRate,
-        averageSessionDurationSeconds:
-          durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
-        averageFieldConfidence:
-          confidenceCount > 0
-            ? Math.round(totalConfidence / confidenceCount)
-            : 0,
-        mostCommonTemplate,
-        totalFieldsAutoPopulated: totalFieldsPopulated,
-        sampleSize,
-        truncated,
-      };
-    } catch (error) {
-      console.error("Error getting user analytics summary:", error);
+    if (sessions.length === 0) {
       return {
         userId,
         totalInterviewsSessions: 0,
@@ -408,6 +325,78 @@ export class InterviewAnalyticsService {
         truncated: false,
       };
     }
+
+    const completedSessions = sessions.filter(
+      (s) => s.status === "COMPLETED",
+    ).length;
+    const abandonedSessions = sessions.filter(
+      (s) => s.status === "ABANDONED",
+    ).length;
+    const completionRate =
+      sessions.length > 0
+        ? Math.round((completedSessions / sessions.length) * 100)
+        : 0;
+
+    // Calculate average metrics from real, persisted fields (RA-6975)
+    let totalDuration = 0;
+    let durationCount = 0;
+    let totalConfidence = 0;
+    let confidenceCount = 0;
+    let totalFieldsPopulated = 0;
+
+    sessions.forEach((session) => {
+      const duration = sessionDurationSeconds(
+        session.startedAt,
+        session.completedAt,
+      );
+      if (duration !== null) {
+        totalDuration += duration;
+        durationCount++;
+      }
+
+      const { count, confidences } = parseAutoPopulatedFieldStats(
+        session.autoPopulatedFields,
+      );
+      totalFieldsPopulated += count;
+      confidences.forEach((confidence) => {
+        totalConfidence += confidence;
+        confidenceCount++;
+      });
+    });
+
+    // Find most common template
+    const templateCounts = sessions.reduce(
+      (acc, session) => {
+        acc[session.formTemplateId] = (acc[session.formTemplateId] || 0) + 1;
+        return acc;
+      },
+      {} as Record<string, number>,
+    );
+
+    const mostCommonTemplate =
+      Object.entries(templateCounts).sort(([, a], [, b]) => b - a)[0]?.[0] ||
+      "";
+
+    const { sampleSize, truncated } = await getSampleMeta(
+      where,
+      sessions.length,
+    );
+
+    return {
+      userId,
+      totalInterviewsSessions: sessions.length,
+      completedSessions,
+      abandonedSessions,
+      completionRate,
+      averageSessionDurationSeconds:
+        durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
+      averageFieldConfidence:
+        confidenceCount > 0 ? Math.round(totalConfidence / confidenceCount) : 0,
+      mostCommonTemplate,
+      totalFieldsAutoPopulated: totalFieldsPopulated,
+      sampleSize,
+      truncated,
+    };
   }
 
   /**
@@ -421,163 +410,26 @@ export class InterviewAnalyticsService {
     templateId: string,
     sessionUserIds?: string[],
   ): Promise<TemplatePerformanceAnalytics> {
-    try {
-      const where = sessionUserIds
-        ? { formTemplateId: templateId, userId: { in: sessionUserIds } }
-        : { formTemplateId: templateId };
-      const sessions = await prisma.interviewSession.findMany({
-        where,
-        select: {
-          status: true,
-          startedAt: true,
-          completedAt: true,
-          autoPopulatedFields: true,
-          responses: {
-            select: { questionId: true, answerValue: true },
-            orderBy: { answeredAt: "asc" },
-          },
+    const where = sessionUserIds
+      ? { formTemplateId: templateId, userId: { in: sessionUserIds } }
+      : { formTemplateId: templateId };
+    const sessions = await prisma.interviewSession.findMany({
+      where,
+      select: {
+        status: true,
+        startedAt: true,
+        completedAt: true,
+        autoPopulatedFields: true,
+        responses: {
+          select: { questionId: true, answerValue: true },
+          orderBy: { answeredAt: "asc" },
         },
-        orderBy: { createdAt: "desc" },
-        take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
-      });
+      },
+      orderBy: { createdAt: "desc" },
+      take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
+    });
 
-      if (sessions.length === 0) {
-        return {
-          templateId,
-          totalSessions: 0,
-          completionRate: 0,
-          averageSessionDuration: 0,
-          averageFieldsPopulated: 0,
-          fieldConfidenceDistribution: { high: 0, medium: 0, low: 0 },
-          mostDifficultQuestions: [],
-          recommendedImprovements: [],
-          sampleSize: 0,
-          truncated: false,
-        };
-      }
-
-      const completedSessions = sessions.filter(
-        (s) => s.status === "COMPLETED",
-      ).length;
-      const completionRate = Math.round(
-        (completedSessions / sessions.length) * 100,
-      );
-
-      // Calculate metrics from real, persisted fields (RA-6975)
-      let totalDuration = 0;
-      let durationCount = 0;
-      let totalFieldsPopulated = 0;
-      let highConfidenceCount = 0;
-      let mediumConfidenceCount = 0;
-      let lowConfidenceCount = 0;
-
-      sessions.forEach((session) => {
-        const duration = sessionDurationSeconds(
-          session.startedAt,
-          session.completedAt,
-        );
-        if (duration !== null) {
-          totalDuration += duration;
-          durationCount++;
-        }
-
-        const { count, confidences } = parseAutoPopulatedFieldStats(
-          session.autoPopulatedFields,
-        );
-        totalFieldsPopulated += count;
-        if (confidences.length > 0) {
-          const averageConfidence =
-            confidences.reduce((sum, c) => sum + c, 0) / confidences.length;
-          if (averageConfidence >= 90) highConfidenceCount++;
-          else if (averageConfidence >= 75) mediumConfidenceCount++;
-          else lowConfidenceCount++;
-        }
-      });
-
-      const recommendations: string[] = [];
-      if (completionRate < 70) {
-        recommendations.push(
-          "Low completion rate - consider simplifying questions or providing better guidance",
-        );
-      }
-      if (completionRate > 70 && completionRate < 90) {
-        recommendations.push(
-          "Moderate completion rate - some questions may need clarification",
-        );
-      }
-      if (totalFieldsPopulated / Math.max(sessions.length, 1) < 30) {
-        recommendations.push(
-          "Low average fields populated - review field mapping coverage",
-        );
-      }
-
-      // Calculate most difficult questions based on skip rate. There is no
-      // real per-response confidence field on the schema (RA-6975), so
-      // difficulty is scored on skip rate alone.
-      const questionStats: Map<
-        string,
-        { skipCount: number; totalOccurrences: number }
-      > = new Map();
-
-      sessions.forEach((session) => {
-        // The last answer to each question is the one that stands.
-        const latest = new Map(
-          session.responses.map((response) => [response.questionId, response]),
-        );
-        latest.forEach((response, questionId) => {
-          const stats = questionStats.get(questionId) || {
-            skipCount: 0,
-            totalOccurrences: 0,
-          };
-          stats.totalOccurrences++;
-
-          // Check if question was skipped (null or empty answer)
-          if (!response.answerValue || response.answerValue === "") {
-            stats.skipCount++;
-          }
-
-          questionStats.set(questionId, stats);
-        });
-      });
-
-      // Convert to array and sort by difficulty (skip rate)
-      const mostDifficultQuestions = Array.from(questionStats.entries())
-        .map(([questionId, stats]) => ({
-          questionId,
-          skipRate: Math.round(
-            (stats.skipCount / Math.max(stats.totalOccurrences, 1)) * 100,
-          ),
-        }))
-        .filter((q) => q.skipRate > 20) // Only include questions with >20% skip rate
-        .sort((a, b) => b.skipRate - a.skipRate)
-        .slice(0, 5); // Top 5 most difficult questions
-
-      const { sampleSize, truncated } = await getSampleMeta(
-        where,
-        sessions.length,
-      );
-
-      return {
-        templateId,
-        totalSessions: sessions.length,
-        completionRate,
-        averageSessionDuration:
-          durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
-        averageFieldsPopulated: Math.round(
-          totalFieldsPopulated / Math.max(sessions.length, 1),
-        ),
-        fieldConfidenceDistribution: {
-          high: highConfidenceCount,
-          medium: mediumConfidenceCount,
-          low: lowConfidenceCount,
-        },
-        mostDifficultQuestions: mostDifficultQuestions as any,
-        recommendedImprovements: recommendations,
-        sampleSize,
-        truncated,
-      };
-    } catch (error) {
-      console.error("Error getting template performance analytics:", error);
+    if (sessions.length === 0) {
       return {
         templateId,
         totalSessions: 0,
@@ -591,6 +443,127 @@ export class InterviewAnalyticsService {
         truncated: false,
       };
     }
+
+    const completedSessions = sessions.filter(
+      (s) => s.status === "COMPLETED",
+    ).length;
+    const completionRate = Math.round(
+      (completedSessions / sessions.length) * 100,
+    );
+
+    // Calculate metrics from real, persisted fields (RA-6975)
+    let totalDuration = 0;
+    let durationCount = 0;
+    let totalFieldsPopulated = 0;
+    let highConfidenceCount = 0;
+    let mediumConfidenceCount = 0;
+    let lowConfidenceCount = 0;
+
+    sessions.forEach((session) => {
+      const duration = sessionDurationSeconds(
+        session.startedAt,
+        session.completedAt,
+      );
+      if (duration !== null) {
+        totalDuration += duration;
+        durationCount++;
+      }
+
+      const { count, confidences } = parseAutoPopulatedFieldStats(
+        session.autoPopulatedFields,
+      );
+      totalFieldsPopulated += count;
+      if (confidences.length > 0) {
+        const averageConfidence =
+          confidences.reduce((sum, c) => sum + c, 0) / confidences.length;
+        if (averageConfidence >= 90) highConfidenceCount++;
+        else if (averageConfidence >= 75) mediumConfidenceCount++;
+        else lowConfidenceCount++;
+      }
+    });
+
+    const recommendations: string[] = [];
+    if (completionRate < 70) {
+      recommendations.push(
+        "Low completion rate - consider simplifying questions or providing better guidance",
+      );
+    }
+    if (completionRate > 70 && completionRate < 90) {
+      recommendations.push(
+        "Moderate completion rate - some questions may need clarification",
+      );
+    }
+    if (totalFieldsPopulated / Math.max(sessions.length, 1) < 30) {
+      recommendations.push(
+        "Low average fields populated - review field mapping coverage",
+      );
+    }
+
+    // Calculate most difficult questions based on skip rate. There is no
+    // real per-response confidence field on the schema (RA-6975), so
+    // difficulty is scored on skip rate alone.
+    const questionStats: Map<
+      string,
+      { skipCount: number; totalOccurrences: number }
+    > = new Map();
+
+    sessions.forEach((session) => {
+      // The last answer to each question is the one that stands.
+      const latest = new Map(
+        session.responses.map((response) => [response.questionId, response]),
+      );
+      latest.forEach((response, questionId) => {
+        const stats = questionStats.get(questionId) || {
+          skipCount: 0,
+          totalOccurrences: 0,
+        };
+        stats.totalOccurrences++;
+
+        // Check if question was skipped (null or empty answer)
+        if (!response.answerValue || response.answerValue === "") {
+          stats.skipCount++;
+        }
+
+        questionStats.set(questionId, stats);
+      });
+    });
+
+    // Convert to array and sort by difficulty (skip rate)
+    const mostDifficultQuestions = Array.from(questionStats.entries())
+      .map(([questionId, stats]) => ({
+        questionId,
+        skipRate: Math.round(
+          (stats.skipCount / Math.max(stats.totalOccurrences, 1)) * 100,
+        ),
+      }))
+      .filter((q) => q.skipRate > 20) // Only include questions with >20% skip rate
+      .sort((a, b) => b.skipRate - a.skipRate)
+      .slice(0, 5); // Top 5 most difficult questions
+
+    const { sampleSize, truncated } = await getSampleMeta(
+      where,
+      sessions.length,
+    );
+
+    return {
+      templateId,
+      totalSessions: sessions.length,
+      completionRate,
+      averageSessionDuration:
+        durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
+      averageFieldsPopulated: Math.round(
+        totalFieldsPopulated / Math.max(sessions.length, 1),
+      ),
+      fieldConfidenceDistribution: {
+        high: highConfidenceCount,
+        medium: mediumConfidenceCount,
+        low: lowConfidenceCount,
+      },
+      mostDifficultQuestions: mostDifficultQuestions as any,
+      recommendedImprovements: recommendations,
+      sampleSize,
+      truncated,
+    };
   }
 
   /**
@@ -600,20 +573,6 @@ export class InterviewAnalyticsService {
   static async getTemplatePerformanceListForUser(
     userId: string,
   ): Promise<TemplatePerformanceListItem[]> {
-    const sessions = await prisma.interviewSession.findMany({
-      where: { userId },
-      select: {
-        formTemplateId: true,
-        status: true,
-        startedAt: true,
-        completedAt: true,
-        autoPopulatedFields: true,
-        formTemplate: { select: { id: true, name: true } },
-      },
-      orderBy: { createdAt: "desc" },
-      take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
-    });
-
     type Acc = {
       name: string;
       total: number;
@@ -624,30 +583,45 @@ export class InterviewAnalyticsService {
     };
     const byTemplate = new Map<string, Acc>();
 
-    for (const session of sessions) {
-      const existing = byTemplate.get(session.formTemplateId) ?? {
-        name: session.formTemplate?.name || session.formTemplateId,
-        total: 0,
-        completed: 0,
-        durationSum: 0,
-        durationCount: 0,
-        fieldsSum: 0,
-      };
-      existing.total++;
-      if (session.status === "COMPLETED") existing.completed++;
-      const duration = sessionDurationSeconds(
-        session.startedAt,
-        session.completedAt,
-      );
-      if (duration !== null) {
-        existing.durationSum += duration;
-        existing.durationCount++;
+    for await (const sessions of eachPage((page) =>
+      prisma.interviewSession.findMany({
+        where: { userId },
+        select: {
+          id: true,
+          formTemplateId: true,
+          status: true,
+          startedAt: true,
+          completedAt: true,
+          autoPopulatedFields: true,
+          formTemplate: { select: { id: true, name: true } },
+        },
+        ...page,
+      }),
+    ))
+      for (const session of sessions) {
+        const existing = byTemplate.get(session.formTemplateId) ?? {
+          name: session.formTemplate?.name || session.formTemplateId,
+          total: 0,
+          completed: 0,
+          durationSum: 0,
+          durationCount: 0,
+          fieldsSum: 0,
+        };
+        existing.total++;
+        if (session.status === "COMPLETED") existing.completed++;
+        const duration = sessionDurationSeconds(
+          session.startedAt,
+          session.completedAt,
+        );
+        if (duration !== null) {
+          existing.durationSum += duration;
+          existing.durationCount++;
+        }
+        existing.fieldsSum += parseAutoPopulatedFieldStats(
+          session.autoPopulatedFields,
+        ).count;
+        byTemplate.set(session.formTemplateId, existing);
       }
-      existing.fieldsSum += parseAutoPopulatedFieldStats(
-        session.autoPopulatedFields,
-      ).count;
-      byTemplate.set(session.formTemplateId, existing);
-    }
 
     return Array.from(byTemplate.entries())
       .map(([templateId, stats]) => ({
@@ -678,23 +652,11 @@ export class InterviewAnalyticsService {
   ): Promise<UserPerformanceListItem[]> {
     if (userIds.length === 0) return [];
 
-    const [users, sessions] = await Promise.all([
-      prisma.user.findMany({
-        where: { id: { in: userIds } },
-        select: { id: true, name: true, email: true },
-        take: 500,
-      }),
-      prisma.interviewSession.findMany({
-        where: { userId: { in: userIds } },
-        select: {
-          userId: true,
-          status: true,
-          autoPopulatedFields: true,
-        },
-        orderBy: { createdAt: "desc" },
-        take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
-      }),
-    ]);
+    const users = await prisma.user.findMany({
+      where: { id: { in: userIds } },
+      select: { id: true, name: true, email: true },
+      take: userIds.length,
+    });
 
     type Acc = {
       total: number;
@@ -704,24 +666,36 @@ export class InterviewAnalyticsService {
     };
     const byUser = new Map<string, Acc>();
 
-    for (const session of sessions) {
-      const existing = byUser.get(session.userId) ?? {
-        total: 0,
-        completed: 0,
-        confidenceSum: 0,
-        confidenceCount: 0,
-      };
-      existing.total++;
-      if (session.status === "COMPLETED") existing.completed++;
-      const { confidences } = parseAutoPopulatedFieldStats(
-        session.autoPopulatedFields,
-      );
-      for (const c of confidences) {
-        existing.confidenceSum += c;
-        existing.confidenceCount++;
+    for await (const sessions of eachPage((page) =>
+      prisma.interviewSession.findMany({
+        where: { userId: { in: userIds } },
+        select: {
+          id: true,
+          userId: true,
+          status: true,
+          autoPopulatedFields: true,
+        },
+        ...page,
+      }),
+    ))
+      for (const session of sessions) {
+        const existing = byUser.get(session.userId) ?? {
+          total: 0,
+          completed: 0,
+          confidenceSum: 0,
+          confidenceCount: 0,
+        };
+        existing.total++;
+        if (session.status === "COMPLETED") existing.completed++;
+        const { confidences } = parseAutoPopulatedFieldStats(
+          session.autoPopulatedFields,
+        );
+        for (const c of confidences) {
+          existing.confidenceSum += c;
+          existing.confidenceCount++;
+        }
+        byUser.set(session.userId, existing);
       }
-      byUser.set(session.userId, existing);
-    }
 
     return users
       .map((user) => {
@@ -761,114 +735,97 @@ export class InterviewAnalyticsService {
     sampleSize: number;
     truncated: boolean;
   }> {
-    try {
-      const where = { userId };
-      const sessions = await prisma.interviewSession.findMany({
-        where,
-        select: {
-          status: true,
-          formTemplateId: true,
-          startedAt: true,
-          completedAt: true,
-          autoPopulatedFields: true,
-        },
-        orderBy: { createdAt: "desc" },
-        take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
+    const where = { userId };
+    const sessions = await prisma.interviewSession.findMany({
+      where,
+      select: {
+        status: true,
+        formTemplateId: true,
+        startedAt: true,
+        completedAt: true,
+        autoPopulatedFields: true,
+      },
+      orderBy: { createdAt: "desc" },
+      take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
+    });
+
+    const completedSessions = sessions.filter(
+      (s) => s.status === "COMPLETED",
+    ).length;
+    const completionRate =
+      sessions.length > 0
+        ? Math.round((completedSessions / sessions.length) * 100)
+        : 0;
+
+    let totalDuration = 0;
+    let durationCount = 0;
+    let totalFieldsPopulated = 0;
+    let totalConfidence = 0;
+    let confidenceCount = 0;
+
+    sessions.forEach((session) => {
+      const duration = sessionDurationSeconds(
+        session.startedAt,
+        session.completedAt,
+      );
+      if (duration !== null) {
+        totalDuration += duration;
+        durationCount++;
+      }
+
+      const { count, confidences } = parseAutoPopulatedFieldStats(
+        session.autoPopulatedFields,
+      );
+      totalFieldsPopulated += count;
+      confidences.forEach((confidence) => {
+        totalConfidence += confidence;
+        confidenceCount++;
       });
+    });
 
-      const completedSessions = sessions.filter(
-        (s) => s.status === "COMPLETED",
-      ).length;
-      const completionRate =
-        sessions.length > 0
-          ? Math.round((completedSessions / sessions.length) * 100)
-          : 0;
-
-      let totalDuration = 0;
-      let durationCount = 0;
-      let totalFieldsPopulated = 0;
-      let totalConfidence = 0;
-      let confidenceCount = 0;
-
-      sessions.forEach((session) => {
-        const duration = sessionDurationSeconds(
-          session.startedAt,
-          session.completedAt,
-        );
-        if (duration !== null) {
-          totalDuration += duration;
-          durationCount++;
+    const templateStats = sessions.reduce(
+      (acc, session) => {
+        if (!acc[session.formTemplateId]) {
+          acc[session.formTemplateId] = { completed: 0, total: 0 };
         }
+        acc[session.formTemplateId].total++;
+        if (session.status === "COMPLETED") {
+          acc[session.formTemplateId].completed++;
+        }
+        return acc;
+      },
+      {} as Record<string, { completed: number; total: number }>,
+    );
 
-        const { count, confidences } = parseAutoPopulatedFieldStats(
-          session.autoPopulatedFields,
-        );
-        totalFieldsPopulated += count;
-        confidences.forEach((confidence) => {
-          totalConfidence += confidence;
-          confidenceCount++;
-        });
-      });
+    const topPerformingTemplates = Object.entries(templateStats)
+      .map(([templateId, { completed, total }]) => ({
+        templateId,
+        completionRate: Math.round((completed / total) * 100),
+        sessionCount: total,
+      }))
+      .sort((a, b) => b.completionRate - a.completionRate)
+      .slice(0, 5);
 
-      const templateStats = sessions.reduce(
-        (acc, session) => {
-          if (!acc[session.formTemplateId]) {
-            acc[session.formTemplateId] = { completed: 0, total: 0 };
-          }
-          acc[session.formTemplateId].total++;
-          if (session.status === "COMPLETED") {
-            acc[session.formTemplateId].completed++;
-          }
-          return acc;
-        },
-        {} as Record<string, { completed: number; total: number }>,
-      );
+    const { sampleSize, truncated } = await getSampleMeta(
+      where,
+      sessions.length,
+    );
 
-      const topPerformingTemplates = Object.entries(templateStats)
-        .map(([templateId, { completed, total }]) => ({
-          templateId,
-          completionRate: Math.round((completed / total) * 100),
-          sessionCount: total,
-        }))
-        .sort((a, b) => b.completionRate - a.completionRate)
-        .slice(0, 5);
-
-      const { sampleSize, truncated } = await getSampleMeta(
-        where,
-        sessions.length,
-      );
-
-      return {
-        totalSessions: sessions.length,
-        completedSessions,
-        completionRate,
-        averageSessionDuration:
-          durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
-        averageFieldsPopulated: Math.round(
-          totalFieldsPopulated / Math.max(sessions.length, 1),
-        ),
-        averageFieldConfidence:
-          confidenceCount > 0
-            ? Math.round(totalConfidence / confidenceCount)
-            : 0,
-        topPerformingTemplates,
-        sampleSize,
-        truncated,
-      };
-    } catch (error) {
-      console.error("Error getting aggregate statistics for user:", error);
-      return {
-        totalSessions: 0,
-        completedSessions: 0,
-        completionRate: 0,
-        averageSessionDuration: 0,
-        averageFieldsPopulated: 0,
-        averageFieldConfidence: 0,
-        topPerformingTemplates: [],
-        sampleSize: 0,
-        truncated: false,
-      };
-    }
+    return {
+      totalSessions: sessions.length,
+      completedSessions,
+      completionRate,
+      averageSessionDuration:
+        durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
+      averageFieldsPopulated: Math.round(
+        totalFieldsPopulated / Math.max(sessions.length, 1),
+      ),
+      averageFieldConfidence:
+        confidenceCount > 0 ? Math.round(totalConfidence / confidenceCount) : 0,
+      topPerformingTemplates,
+      sampleSize,
+      truncated,
+    };
   }
 
   /**
@@ -889,114 +846,97 @@ export class InterviewAnalyticsService {
     sampleSize: number;
     truncated: boolean;
   }> {
-    try {
-      const where = {};
-      const sessions = await prisma.interviewSession.findMany({
-        where,
-        select: {
-          status: true,
-          formTemplateId: true,
-          startedAt: true,
-          completedAt: true,
-          autoPopulatedFields: true,
-        },
-        orderBy: { createdAt: "desc" },
-        take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
+    const where = {};
+    const sessions = await prisma.interviewSession.findMany({
+      where,
+      select: {
+        status: true,
+        formTemplateId: true,
+        startedAt: true,
+        completedAt: true,
+        autoPopulatedFields: true,
+      },
+      orderBy: { createdAt: "desc" },
+      take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
+    });
+
+    const completedSessions = sessions.filter(
+      (s) => s.status === "COMPLETED",
+    ).length;
+    const completionRate =
+      sessions.length > 0
+        ? Math.round((completedSessions / sessions.length) * 100)
+        : 0;
+
+    let totalDuration = 0;
+    let durationCount = 0;
+    let totalFieldsPopulated = 0;
+    let totalConfidence = 0;
+    let confidenceCount = 0;
+
+    sessions.forEach((session) => {
+      const duration = sessionDurationSeconds(
+        session.startedAt,
+        session.completedAt,
+      );
+      if (duration !== null) {
+        totalDuration += duration;
+        durationCount++;
+      }
+
+      const { count, confidences } = parseAutoPopulatedFieldStats(
+        session.autoPopulatedFields,
+      );
+      totalFieldsPopulated += count;
+      confidences.forEach((confidence) => {
+        totalConfidence += confidence;
+        confidenceCount++;
       });
+    });
 
-      const completedSessions = sessions.filter(
-        (s) => s.status === "COMPLETED",
-      ).length;
-      const completionRate =
-        sessions.length > 0
-          ? Math.round((completedSessions / sessions.length) * 100)
-          : 0;
-
-      let totalDuration = 0;
-      let durationCount = 0;
-      let totalFieldsPopulated = 0;
-      let totalConfidence = 0;
-      let confidenceCount = 0;
-
-      sessions.forEach((session) => {
-        const duration = sessionDurationSeconds(
-          session.startedAt,
-          session.completedAt,
-        );
-        if (duration !== null) {
-          totalDuration += duration;
-          durationCount++;
+    // Get top performing templates
+    const templateStats = sessions.reduce(
+      (acc, session) => {
+        if (!acc[session.formTemplateId]) {
+          acc[session.formTemplateId] = { completed: 0, total: 0 };
         }
+        acc[session.formTemplateId].total++;
+        if (session.status === "COMPLETED") {
+          acc[session.formTemplateId].completed++;
+        }
+        return acc;
+      },
+      {} as Record<string, { completed: number; total: number }>,
+    );
 
-        const { count, confidences } = parseAutoPopulatedFieldStats(
-          session.autoPopulatedFields,
-        );
-        totalFieldsPopulated += count;
-        confidences.forEach((confidence) => {
-          totalConfidence += confidence;
-          confidenceCount++;
-        });
-      });
+    const topPerformingTemplates = Object.entries(templateStats)
+      .map(([templateId, { completed, total }]) => ({
+        templateId,
+        completionRate: Math.round((completed / total) * 100),
+        sessionCount: total,
+      }))
+      .sort((a, b) => b.completionRate - a.completionRate)
+      .slice(0, 5);
 
-      // Get top performing templates
-      const templateStats = sessions.reduce(
-        (acc, session) => {
-          if (!acc[session.formTemplateId]) {
-            acc[session.formTemplateId] = { completed: 0, total: 0 };
-          }
-          acc[session.formTemplateId].total++;
-          if (session.status === "COMPLETED") {
-            acc[session.formTemplateId].completed++;
-          }
-          return acc;
-        },
-        {} as Record<string, { completed: number; total: number }>,
-      );
+    const { sampleSize, truncated } = await getSampleMeta(
+      where,
+      sessions.length,
+    );
 
-      const topPerformingTemplates = Object.entries(templateStats)
-        .map(([templateId, { completed, total }]) => ({
-          templateId,
-          completionRate: Math.round((completed / total) * 100),
-          sessionCount: total,
-        }))
-        .sort((a, b) => b.completionRate - a.completionRate)
-        .slice(0, 5);
-
-      const { sampleSize, truncated } = await getSampleMeta(
-        where,
-        sessions.length,
-      );
-
-      return {
-        totalSessions: sessions.length,
-        completedSessions,
-        completionRate,
-        averageSessionDuration:
-          durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
-        averageFieldsPopulated: Math.round(
-          totalFieldsPopulated / Math.max(sessions.length, 1),
-        ),
-        averageFieldConfidence:
-          confidenceCount > 0
-            ? Math.round(totalConfidence / confidenceCount)
-            : 0,
-        topPerformingTemplates,
-        sampleSize,
-        truncated,
-      };
-    } catch (error) {
-      console.error("Error getting aggregate statistics:", error);
-      return {
-        totalSessions: 0,
-        completedSessions: 0,
-        completionRate: 0,
-        averageSessionDuration: 0,
-        averageFieldsPopulated: 0,
-        averageFieldConfidence: 0,
-        topPerformingTemplates: [],
-        sampleSize: 0,
-        truncated: false,
-      };
-    }
+    return {
+      totalSessions: sessions.length,
+      completedSessions,
+      completionRate,
+      averageSessionDuration:
+        durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
+      averageFieldsPopulated: Math.round(
+        totalFieldsPopulated / Math.max(sessions.length, 1),
+      ),
+      averageFieldConfidence:
+        confidenceCount > 0 ? Math.round(totalConfidence / confidenceCount) : 0,
+      topPerformingTemplates,
+      sampleSize,
+      truncated,
+    };
   }
 }

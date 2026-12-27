@@ -4,15 +4,23 @@ const interviewSessionFindMany = vi.fn();
 const interviewSessionCount = vi.fn();
 const interviewSessionFindUnique = vi.fn();
 const interviewSessionUpdate = vi.fn();
+const userFindMany = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     interviewSession: {
       findMany: (...args: unknown[]) => interviewSessionFindMany(...args),
       count: (...args: unknown[]) => interviewSessionCount(...args),
-      findUnique: (...args: unknown[]) => interviewSessionFindUnique(...args),
-      update: (...args: unknown[]) => interviewSessionUpdate(...args),
+      findUnique: async (args: { select?: unknown }) => {
+        const row = await interviewSessionFindUnique(args);
+        // The second read: when the interview finished.
+        return args.select && row
+          ? { completedAt: row.completedAt ?? new Date() }
+          : row;
+      },
+      updateMany: (...args: unknown[]) => interviewSessionUpdate(...args),
     },
+    user: { findMany: (...args: unknown[]) => userFindMany(...args) },
   },
 }));
 
@@ -54,7 +62,7 @@ function strictInterviewSessionUpdate(args: { data: Record<string, unknown> }) {
       );
     }
   }
-  return Promise.resolve({});
+  return Promise.resolve({ count: 1 });
 }
 
 beforeEach(() => {
@@ -510,5 +518,69 @@ describe("InterviewAnalyticsService — completion write failure (RA-6989 — wa
       InterviewAnalyticsService.trackSessionCompletion("sess_missing", 0, 0, 0),
     ).resolves.toBeNull();
     expect(interviewSessionUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("InterviewAnalyticsService: whole and honest figures", () => {
+  const list = [
+    ["getUserAnalyticsSummary", () => InterviewAnalyticsService.getUserAnalyticsSummary("u")],
+    ["getTemplatePerformanceAnalytics", () => InterviewAnalyticsService.getTemplatePerformanceAnalytics("t")],
+    ["getAggregateStatisticsForUser", () => InterviewAnalyticsService.getAggregateStatisticsForUser("u")],
+    ["getAggregateStatistics", () => InterviewAnalyticsService.getAggregateStatistics()],
+    ["getTemplatePerformanceListForUser", () => InterviewAnalyticsService.getTemplatePerformanceListForUser("u")],
+  ] as const;
+  it.each(list)("%s fails when its query fails, and shows no zeroes", async (_name, run) => {
+    interviewSessionFindMany.mockRejectedValue(new Error("db down"));
+    await expect(run()).rejects.toThrow("db down");
+  });
+
+  const answered = (values: Array<string | null>) =>
+    interviewSessionFindMany.mockResolvedValueOnce([
+      {
+        status: "COMPLETED",
+        responses: values.map((answerValue) => ({ questionId: "q1", answerValue })),
+      },
+    ]);
+  it.each([
+    ["blank, then filled in", ["", "wet"], undefined],
+    ["filled in, then cleared", ["wet", ""], 100],
+  ])("goes by the last answer: %s", async (_name, values, skipRate) => {
+    answered(values);
+    const { mostDifficultQuestions } =
+      await InterviewAnalyticsService.getTemplatePerformanceAnalytics("t");
+    expect(mostDifficultQuestions[0]?.skipRate).toBe(skipRate);
+  });
+
+  /** 2,500 sessions, given out as the database would: in id order, by page. */
+  const manySessions = () => {
+    const rows = Array.from({ length: 2_500 }, (_, i) => ({
+      id: String(i).padStart(5, "0"),
+      userId: i < 2_499 ? "busy" : "quiet",
+      formTemplateId: i < 2_499 ? "busy" : "quiet",
+      status: "COMPLETED",
+    }));
+    interviewSessionFindMany.mockImplementation(
+      async ({ cursor, take }: { cursor?: { id: string }; take: number }) => {
+        const from = cursor ? rows.findIndex((r) => r.id === cursor.id) + 1 : 0;
+        return rows.slice(from, from + take);
+      },
+    );
+  };
+  it("lists every template's sessions, however many there are", async () => {
+    manySessions();
+    const rows = await InterviewAnalyticsService.getTemplatePerformanceListForUser("u");
+    expect(rows.map((r) => [r.templateId, r.sessionCount])).toEqual([
+      ["busy", 2_499],
+      ["quiet", 1],
+    ]);
+  });
+  it("lists every person's sessions, however many there are", async () => {
+    manySessions();
+    userFindMany.mockResolvedValue([{ id: "busy" }, { id: "quiet" }]);
+    const rows = await InterviewAnalyticsService.getUserPerformanceList(["busy", "quiet"]);
+    expect(rows.map((r) => [r.userId, r.sessionCount])).toEqual([
+      ["busy", 2_499],
+      ["quiet", 1],
+    ]);
   });
 });

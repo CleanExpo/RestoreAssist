@@ -125,7 +125,7 @@ export async function PATCH(
 
     const existing = await prisma.interviewSession.findFirst({
       where: { id, ...(await ownRecords(user.id)) },
-      select: { id: true },
+      select: { id: true, completedAt: true },
     });
 
     if (!existing) {
@@ -160,7 +160,10 @@ export async function PATCH(
     ) {
       data.status = status;
     }
-    if (completedAt != null) {
+    // The first completion is the one that counts: a repeat never moves it.
+    if (existing.completedAt) {
+      // Keep it.
+    } else if (completedAt != null) {
       const d = new Date(completedAt);
       if (!Number.isNaN(d.getTime())) data.completedAt = d;
     } else if (status === "COMPLETED") {

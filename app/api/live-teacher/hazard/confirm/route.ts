@@ -147,6 +147,18 @@ export async function POST(request: NextRequest) {
         }),
     })) as { id: string } | null;
     if (!incident) {
+      // Another tap confirmed it while this one waited: answer with its incident.
+      const winner = await prisma.teacherToolCall.findUnique({
+        where: { id: proposal.id },
+        select: { result: true },
+      });
+      const { confirmed, incidentId } = (winner?.result ?? {}) as Record<
+        string,
+        unknown
+      >;
+      if (confirmed === true && typeof incidentId === "string") {
+        return Response.json({ data: { incidentId } });
+      }
       return apiError(request, {
         code: "CONFLICT",
         message: "Proposal already handled",

@@ -22,6 +22,8 @@ const closeStaleCheckouts = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@/lib/invoices/checkout-session", () => ({ closeStaleCheckouts }));
 
 import { prisma } from "@/lib/prisma";
+import { InterviewAnalyticsService } from "@/lib/forms/analytics";
+import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
 import { POST as recordPayment } from "../invoices/[id]/payments/route";
 import { POST as answerQuestion } from "../forms/interview/answer/route";
 import { POST as confirmHazard } from "../live-teacher/hazard/confirm/route";
@@ -169,6 +171,104 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
     ).toBe("changed");
   });
 
+  describe("an interview made of the standard questions", () => {
+    const [q1, q2] = INTERVIEW_QUESTION_LIBRARY;
+    const start = async (extra: object = {}) => {
+      const template = await prisma.formTemplate.create({
+        data: {
+          name: S,
+          formType: "CUSTOM",
+          category: "CUSTOM",
+          formSchema: "{}",
+          userId: ids.user,
+          createdBy: ids.user,
+        },
+      });
+      return prisma.interviewSession.create({
+        data: {
+          userId: ids.user,
+          formTemplateId: template.id,
+          userTierLevel: "STANDARD",
+          totalQuestionsAsked: 2,
+          ...extra,
+        },
+      });
+    };
+    const send = (sessionId: string, questionId: string, answer: unknown) =>
+      answerQuestion(
+        post("/api/forms/interview/answer", { sessionId, questionId, answer }),
+      );
+    const read = (id: string) =>
+      prisma.interviewSession.findUniqueOrThrow({
+        where: { id },
+        include: { responses: true },
+      });
+
+    it("saves a response to each, and reports one figure for progress and completion", async () => {
+      const { id } = await start();
+      expect((await (await send(id, q1.id, "clean_water")).json()).progressPercentage).toBe(50);
+      const half = await InterviewAnalyticsService.trackSessionCompletion(id, 0, 0, 0);
+      expect(half).toMatchObject({ questionsAnswered: 1, completionRate: 50 });
+      const saved = await read(id);
+      expect(saved.responses).toMatchObject([
+        { questionId: q1.id, questionText: q1.text, answerType: q1.type.toUpperCase() },
+      ]);
+    });
+
+    it("refuses a question that is not part of the interview, and saves nothing", async () => {
+      const { id } = await start();
+      const retired = await prisma.interviewQuestion.create({
+        data: {
+          id: `${S}-retired`,
+          text: "Retired",
+          type: "TEXT",
+          standardsJustification: "Test question",
+          fieldMappings: "[]",
+          isActive: false,
+        },
+      });
+      for (const questionId of ["made-up", "__proto__", retired.id]) {
+        expect((await send(id, questionId, "x")).status).toBe(422);
+      }
+      const saved = await read(id);
+      expect(saved).toMatchObject({ answers: null, status: "STARTED", totalAnswersGiven: 0 });
+      expect(saved.responses).toEqual([]);
+    });
+
+    it("stays finished when an answer is corrected, and keeps its finishing time", async () => {
+      const finished = new Date("2026-12-01T00:00:00Z");
+      const { id } = await start({ status: "COMPLETED", completedAt: finished });
+      await send(id, q1.id, "grey_water");
+      expect(await read(id)).toMatchObject({ status: "COMPLETED", completedAt: finished });
+      const again = await InterviewAnalyticsService.trackSessionCompletion(id, 0, 0, 0);
+      expect(again?.endTime).toEqual(finished);
+      expect((await read(id)).completedAt).toEqual(finished);
+    });
+
+    it("gives one finishing time to two completions sent together", async () => {
+      const { id } = await start();
+      const sent = await Promise.all(
+        [1, 2, 3].map(() => InterviewAnalyticsService.trackSessionCompletion(id, 0, 0, 0)),
+      );
+      const { completedAt } = await read(id);
+      expect(sent.map((m) => m?.endTime)).toEqual([completedAt, completedAt, completedAt]);
+    });
+
+    it.each(["[1,2]", "null", '"text"', "not json"])(
+      "takes an answer when what is stored is %s",
+      async (answers) => {
+        const { id } = await start({ answers });
+        expect((await send(id, q2.id, "x")).status).toBe(200);
+        expect(JSON.parse((await read(id)).answers!)).toEqual({ [q2.id]: "x" });
+      },
+    );
+
+    it("answers 400 to a body that is not an answer", async () => {
+      const res = await answerQuestion(post("/api/forms/interview/answer", null));
+      expect(res.status).toBe(400);
+    });
+  });
+
   it("leaves a hazard to confirm again when saving it fails, and records it once", async () => {
     const inspection = await prisma.inspection.create({
       data: {
@@ -210,8 +310,11 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
       where: { id: proposal.id },
       data: { args: { hazardType: "asbestos", severity: "HIGH" } },
     });
-    const sent = await Promise.all([send(), send()]);
-    expect(sent.map((r) => r.status)).toContain(201);
+    // Every tap is told about the same incident, whichever one recorded it.
+    const sent = await Promise.all([send(), send(), send()]);
+    expect(sent.map((r) => r.status).sort()).toEqual([200, 200, 201]);
+    const told = await Promise.all(sent.map((r) => r.json()));
+    expect(new Set(told.map((b) => b.data.incidentId)).size).toBe(1);
     const again = await send();
     expect(again.status).toBe(200);
 

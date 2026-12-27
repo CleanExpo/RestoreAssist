@@ -9,11 +9,13 @@
  * Display logic:
  *   - Only renders when inspection.status === 'COMPLETED'
  *   - Checks /api/pilot/survey-status on mount; hides if already responded
- *   - Dismissible (dismissed = not rated; recorded so we don't ask again)
+ *   - Dismissible (dismissed = not rated; recorded so we don't ask again, and
+ *     kept in the browser until the server has it)
  *   - Once submitted, shows a thank-you state and disappears after 4 s
  */
 
 import { useState, useEffect, useCallback } from "react";
+import { useSession } from "next-auth/react";
 import { Star, X, ChevronRight, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SURVEY_DISMISSED } from "@/lib/nir-pilot-measurement";
@@ -21,6 +23,47 @@ import { SURVEY_DISMISSED } from "@/lib/nir-pilot-measurement";
 interface NirPilotSurveyProps {
   inspectionId: string;
   inspectionStatus: string;
+}
+
+/** Set while a closed survey is still to be recorded, so it is sent again. */
+const dismissedKey = (userId: string) => `nir-survey-dismissed:${userId}`;
+
+const isDismissed = (userId: string) => {
+  try {
+    return localStorage.getItem(dismissedKey(userId)) !== null;
+  } catch {
+    return false; // No storage in this browser.
+  }
+};
+
+const setDismissed = (userId: string, waiting: boolean) => {
+  try {
+    if (waiting) localStorage.setItem(dismissedKey(userId), "1");
+    else localStorage.removeItem(dismissedKey(userId));
+  } catch {
+    // No storage in this browser: the survey may be offered once more.
+  }
+};
+
+/** Record that this person closed the survey. It is not a rating. */
+async function recordDismissal(userId: string) {
+  setDismissed(userId, true);
+  try {
+    const res = await fetch("/api/pilot/observations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        claimId: "CLAIM-005",
+        observationType: SURVEY_DISMISSED,
+        value: 0,
+        group: "nir",
+        notes: "Dismissed without rating",
+      }),
+    });
+    if (res.ok) setDismissed(userId, false);
+  } catch {
+    // Kept above, and sent again next time.
+  }
 }
 
 type SurveyState = "checking" | "hidden" | "visible" | "submitting" | "done";
@@ -37,6 +80,7 @@ export function NirPilotSurvey({
   inspectionId,
   inspectionStatus,
 }: NirPilotSurveyProps) {
+  const userId = useSession().data?.user?.id;
   const [state, setState] = useState<SurveyState>("checking");
   const [rating, setRating] = useState<number>(0);
   const [hovered, setHovered] = useState<number>(0);
@@ -47,8 +91,13 @@ export function NirPilotSurvey({
   const isCompleted = inspectionStatus === "COMPLETED";
 
   const checkSurveyStatus = useCallback(async () => {
-    if (!isCompleted) {
+    if (!isCompleted || !userId) {
       setState("hidden");
+      return;
+    }
+    if (isDismissed(userId)) {
+      setState("hidden");
+      await recordDismissal(userId);
       return;
     }
     try {
@@ -62,31 +111,15 @@ export function NirPilotSurvey({
     } catch {
       setState("hidden");
     }
-  }, [isCompleted]);
+  }, [isCompleted, userId]);
 
   useEffect(() => {
     checkSurveyStatus();
   }, [checkSurveyStatus]);
 
-  const handleDismiss = async () => {
-    // Record a dismissal so we don't ask again. It is not a rating.
+  const handleDismiss = () => {
     setState("hidden");
-    try {
-      await fetch("/api/pilot/observations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          claimId: "CLAIM-005",
-          observationType: SURVEY_DISMISSED,
-          value: 0,
-          group: "nir",
-          inspectionId,
-          notes: "Dismissed without rating",
-        }),
-      });
-    } catch {
-      // Silent — dismissal recording failure shouldn't surface to the user
-    }
+    if (userId) void recordDismissal(userId);
   };
 
   const handleSubmit = async () => {
@@ -226,9 +259,7 @@ export function NirPilotSurvey({
           </div>
         )}
 
-        {error && (
-          <p className="text-xs text-destructive">{error}</p>
-        )}
+        {error && <p className="text-xs text-destructive">{error}</p>}
       </div>
 
       {/* Footer */}
