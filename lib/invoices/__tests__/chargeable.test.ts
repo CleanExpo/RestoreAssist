@@ -12,7 +12,7 @@ import type Stripe from "stripe";
 
 const { sessionsCreate, db } = vi.hoisted(() => ({
   sessionsCreate: vi.fn(),
-  db: { invoice: {} as Record<string, unknown> },
+  db: { invoice: {} as Record<string, unknown>, credit: null as object | null },
 }));
 vi.mock("@/lib/auth/redact-money");
 vi.mock("next-auth", () => ({ getServerSession: vi.fn(async () => ({ user: { id: "u_owner" } })) }));
@@ -46,6 +46,7 @@ vi.mock("@/lib/prisma", () => {
     invoiceAuditLog: {
       create: vi.fn(async () => ({ id: "al_1", createdAt: new Date() })),
       findMany: vi.fn(async () => []),
+      findFirst: vi.fn(async () => db.credit && { metadata: db.credit }),
     },
     invoicePayment: {
       findUnique: vi.fn(async () => null),
@@ -59,6 +60,7 @@ vi.mock("@/lib/prisma", () => {
 
 import { INVOICE_STATUSES } from "@/lib/invoice-status";
 import { isChargeable } from "../chargeable";
+import { prisma } from "@/lib/prisma";
 import { reconcileInvoicePaymentIntent } from "../reconcile-stripe-payment-intent";
 import { POST as staffCheckout } from "@/app/api/invoices/[id]/checkout/route";
 import { POST as publicCheckout } from "@/app/api/invoices/public/[token]/checkout/route";
@@ -107,6 +109,7 @@ async function canRecord(): Promise<boolean> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  db.credit = null;
   vi.stubEnv("INVOICE_ONLINE_PAYMENT_ENABLED", "true");
   sessionsCreate.mockResolvedValue({ id: "cs_1", url: "https://checkout.stripe.test/cs_1" });
 });
@@ -149,5 +152,41 @@ describe("what can be charged can be recorded, and nothing else can be charged",
     expect((await page.json()).payment.online, "Pay now").toBe(chargeable);
 
     expect(await canRecord(), "webhook").toBe(chargeable);
+  });
+});
+
+describe("an invoice with part of it credited in Xero (RA-8807)", () => {
+  const partCredited = { status: "PARTIALLY_PAID", amountPaid: 4_000, amountDue: 4_000 };
+
+  it("can be paid online, and the credit is not counted as money received", async () => {
+    db.invoice = invoice(partCredited);
+    db.credit = { creditCents: 3_000, otherCents: 0 };
+    const checkout = await publicCheckout(
+      new NextRequest(`http://localhost/api/invoices/public/${TOKEN}/checkout`, { method: "POST" }),
+      { params: Promise.resolve({ token: TOKEN }) },
+    );
+    expect(checkout.status).toBe(200);
+    const staff = await staffCheckout(
+      new NextRequest("http://localhost/api/invoices/inv_1/checkout", { method: "POST" }),
+      { params: Promise.resolve({ id: "inv_1" }) },
+    );
+    expect(staff.status).toBe(200);
+    const page = await publicInvoice(new NextRequest(`http://localhost/api/invoices/public/${TOKEN}`), {
+      params: Promise.resolve({ token: TOKEN }),
+    });
+    expect((await page.json()).payment.online).toBe(true);
+    vi.mocked(prisma.invoice.updateMany).mockClear();
+    expect(await canRecord()).toBe(true);
+    expect(prisma.invoice.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ amountPaid: 8_000, amountDue: 0, status: "PAID" }),
+      }),
+    );
+  });
+
+  it("is refused when the stored credit does not make the balance add up", async () => {
+    db.invoice = invoice(partCredited);
+    db.credit = { creditCents: 2_000, otherCents: 0 };
+    expect(await canRecord()).toBe(false);
   });
 });

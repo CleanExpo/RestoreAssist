@@ -5,7 +5,7 @@
  *
  *  DRYING_CERTIFIED → CLOSEOUT (initiate_closeout)
  *    - No open ScopeVariation in PENDING
- *    - No open HIGH/CRITICAL WHSIncident
+ *    - No unresolved HIGH/CRITICAL WHSIncident
  *
  *  CLOSEOUT → INVOICE_ISSUED (issue_invoice)
  *    - An issued Invoice exists for the Report (sent, or any state that can
@@ -16,7 +16,9 @@
  *  INVOICE_ISSUED → INVOICE_PAID (record_payment)
  *    - Every invoice of the Report that is not cancelled is paid, or is
  *      issued with nothing left to pay
- *    - At least one InvoicePayment row against each of them
+ *    - At least one InvoicePayment row against each of them, or proof that
+ *      credit notes in the accounting system covered the whole of it
+ *      (founder ruling 25/12/2026, RA-8807)
  *
  *  CLOSEOUT → DRYING_ACTIVE (reopen_drying)
  *  No DB gate — admin-only transition enforced by permissions.
@@ -26,14 +28,18 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
+import { incidentCount, unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
 import type { GuardFn } from "./types";
 import {
   invoiceLabel,
+  invoicesSettledByCredit,
   invoicesWithoutPayment,
   issuedInvoiceOf,
   loadClaimInvoices,
   settlementOf,
 } from "./claim-invoices";
+
+const INCIDENT_READ_LIMIT = 100;
 
 type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident">;
 
@@ -54,13 +60,9 @@ export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
       take: 100,
     }),
     prisma.wHSIncident.findMany({
-      where: {
-        inspectionId: ctx.inspectionId,
-        severity: { in: ["HIGH", "CRITICAL"] },
-        status: "OPEN",
-      },
+      where: unresolvedBlockingIncidents(ctx.inspectionId),
       select: { id: true, severity: true },
-      take: 100,
+      take: INCIDENT_READ_LIMIT,
     }),
   ]);
 
@@ -74,7 +76,7 @@ export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
   if (openWhs.length > 0) {
     return {
       passed: false,
-      reason: `${openWhs.length} open HIGH/CRITICAL WHSIncident(s) must be resolved before closeout`,
+      reason: `${incidentCount(openWhs.length, INCIDENT_READ_LIMIT)} unresolved HIGH/CRITICAL WHSIncident(s) must be resolved before closeout`,
       snapshot: { openWhs },
     };
   }
@@ -157,7 +159,9 @@ export const recordPaymentGuard: GuardFn = async (db, ctx) => {
 
   // The payment-row rule is unchanged by RA-8806: a payment must be recorded
   // against each invoice. It now names the invoice that has none.
-  const unrecorded = await invoicesWithoutPayment(db, settlement.invoices);
+  const withoutPayment = await invoicesWithoutPayment(db, settlement.invoices);
+  const credited = await invoicesSettledByCredit(db, withoutPayment);
+  const unrecorded = withoutPayment.filter((invoice) => !credited.includes(invoice));
   if (unrecorded.length > 0) {
     const first = unrecorded[unrecorded.length - 1];
     return {
@@ -178,7 +182,10 @@ export const recordPaymentGuard: GuardFn = async (db, ctx) => {
       status: newest.status,
       amountDue: newest.amountDue,
       invoiceIds: settlement.invoices.map((invoice) => invoice.id),
-      invoicesWithPayment: settlement.invoices.length,
+      invoicesWithPayment: settlement.invoices.length - credited.length,
+      ...(credited.length > 0
+        ? { invoicesSettledByCredit: credited.map((invoice) => invoice.id) }
+        : {}),
     },
   };
 };

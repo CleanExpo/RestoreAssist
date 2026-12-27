@@ -75,6 +75,8 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
   ],
   // Opens and closes the Checkout session for both invoice checkout routes.
   "lib/invoices/checkout-session.ts": [],
+  // Closing or reopening a Founding Trial switches its free add-ons off or on.
+  "lib/founding-trial/enrolment.ts": [],
   "lib/v1/reference-claim-exit-spine.ts": [],
 };
 
@@ -92,8 +94,8 @@ const STRIPE_CLIENT = /["']@\/lib\/stripe["']|["']stripe["']|\bgetStripe\b/;
  * invoice's stale Checkout session after recording a payment.
  */
 const LIB_CALLERS: readonly string[] = [
-  "lib/integrations/webhook-processor.ts",
   "lib/integrations/xero/webhook-processor.ts",
+  "lib/invoices/external-payment.ts",
   "lib/invoices/left-open-checkouts.ts",
   "lib/invoices/reconcile-stripe-payment-intent.ts",
   "lib/v1/reference-claim-fixture.ts",
@@ -145,8 +147,9 @@ const writerNames = Object.entries(LIB_WRITER_FILES).flatMap(([file, readers]) =
     .filter((name) => !readers.includes(name)),
 );
 const WRITER_CALL = new RegExp(`\\b(?:${writerNames.join("|")})\\b`);
+/** Reach a writer through a caller above, so a route that imports one is flagged too. */
 const LIB_CALLER_IMPORT = new RegExp(
-  `(?:${LIB_CALLERS.map((f) => f.replace(/\.ts$/, "")).join("|")}|lib/jobs/webhook-queue)["']`,
+  `(?:${LIB_CALLERS.map((f) => f.replace(/\.ts$/, "")).join("|")}|lib/integrations/webhook-processor|lib/jobs/webhook-queue)["']`,
 );
 
 const routes = sources("app/api")

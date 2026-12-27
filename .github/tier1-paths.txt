@@ -90,6 +90,7 @@ app/subscribe/
 app/support/
 app/terms/
 app/trial/
+app/trial-feedback/
 app/.well-known/
 
 # --- The signed-in dashboard: money, people, customer records, reports, settings, AI

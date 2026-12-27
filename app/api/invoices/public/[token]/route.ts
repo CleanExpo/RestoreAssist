@@ -8,6 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { isChargeable } from "@/lib/invoices/chargeable";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
 import { getFinancePartnerUrl } from "@/lib/invoices/finance-link";
@@ -150,9 +151,9 @@ export async function GET(
     // allowlisted invoice shape is unchanged.
     const dto = toPublicInvoiceDto(invoice!);
     // The checkout's own rule, so Pay now never shows on an invoice it refuses.
-    const payable = isChargeable(dto);
     // Best-effort: a failed payment lookup hides Pay now; it never stops the
     // homeowner seeing the invoice.
+    const payable = await withAppliedCredit(prisma, dto).then(isChargeable, () => false);
     let online = false;
     if (payable) {
       try {

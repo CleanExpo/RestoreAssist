@@ -413,6 +413,14 @@ function makeRunDb(members: Array<string | null | Member> = []) {
         },
       ),
     },
+    // The notices-and-feedback programme joins with the grant; its rules are
+    // proven on Postgres in lib/founding-trial.
+    foundingTrialEnrolment: {
+      findUnique: vi.fn(async () => null),
+      findFirst: vi.fn(async () => null),
+      upsert: vi.fn(async (_args: unknown) => ({ id: "enr_1" })),
+      updateMany: vi.fn(async (_args: unknown) => ({ count: 0 })),
+    },
     // Row locks taken inside the write transaction (SELECT ... FOR UPDATE).
     $queryRaw: vi.fn(async (_sql: unknown) => [{}]),
     subscriptionEvent: { create: vi.fn(async (_args: unknown) => ({})) },
@@ -771,6 +779,9 @@ describe("runFoundingTrialGrant — the base plan travels with the grant (founde
     expect(out).toMatchObject({ status: "granted", basePlan: { outcome: "extended" } });
     expect(owner.subscriptionStatus).toBe("TRIAL");
     expect(owner.trialEndsAt?.toISOString()).toBe("2026-12-27T00:00:00.000Z");
+    expect(db.foundingTrialEnrolment.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ create: { organizationId: "org_1", startedAt: now } }),
+    );
   });
 
   it("refused: the owner's base plan is not touched either", async () => {
@@ -796,6 +807,8 @@ describe("runFoundingTrialGrant — the base plan travels with the grant (founde
     expect(db.user.updateMany).not.toHaveBeenCalled();
     expect(owner).toMatchObject({ subscriptionStatus: "EXPIRED", creditsRemaining: 0 });
     expect(owner.trialEndsAt?.toISOString()).toBe(LOCKED_OUT);
+    // No trial, so no trial emails.
+    expect(db.foundingTrialEnrolment.upsert).not.toHaveBeenCalled();
   });
 
   it("dry run reports the base plan and writes nothing", async () => {
