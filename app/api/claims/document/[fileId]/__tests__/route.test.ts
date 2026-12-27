@@ -16,6 +16,9 @@ vi.mock("@/lib/prisma", () => ({
     },
   },
 }));
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("@/lib/google-drive", () => ({
   downloadDriveFile: (...args: unknown[]) => downloadDriveFile(...args),
 }));
