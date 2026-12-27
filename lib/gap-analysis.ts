@@ -18,6 +18,8 @@ import { firstTextBlock } from "@/lib/ai/first-text-block";
 export interface GapAnalysisResult {
   fileName: string;
   fileId: string;
+  /** The file couldn't be analysed: its counts and scores mean nothing. */
+  failed?: boolean;
   issues: Array<{
     category: string;
     elementName: string;
@@ -404,6 +406,7 @@ export async function performGapAnalysis(
       return {
         fileName: pdfFiles[index].name,
         fileId: pdfFiles[index].id,
+        failed: true,
         issues: [],
         missingElements: {
           iicrc: 0,

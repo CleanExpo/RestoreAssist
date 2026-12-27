@@ -49,7 +49,7 @@ interface MissingElement {
 
 interface BatchInfo {
   id: string;
-  folderName: string;
+  folderName: string | null;
   status: string;
 }
 
@@ -59,15 +59,16 @@ interface Analysis {
   claimNumber?: string;
   propertyAddress?: string;
   technicianName?: string;
-  completenessScore?: number;
-  complianceScore?: number;
-  standardizationScore?: number;
+  completenessScore?: number | null;
+  complianceScore?: number | null;
+  standardizationScore?: number | null;
   status: string;
   missingIICRCElements: number;
   missingOHSElements: number;
   missingBillingItems: number;
   missingDocumentation: number;
-  estimatedMissingRevenue?: number;
+  /** Null when it was never worked out, or the reader may not see prices. */
+  estimatedMissingRevenue?: number | null;
   createdAt: string;
   missingElements: MissingElement[];
   batch: BatchInfo;

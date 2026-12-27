@@ -17,6 +17,13 @@ import {
   buildStandardsContextPrompt,
 } from "@/lib/standards-retrieval";
 import type { GapAnalysisResult } from "@/lib/gap-analysis";
+import type { MissingElementCategory } from "@prisma/client";
+import {
+  issueGroup,
+  summariseClaims,
+  type ClaimAnalysisSummary,
+  type IssueGroup,
+} from "@/lib/claims/analysis-summary";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { verifyAdminFromDb, verifyPlatformSupportOperator } from "@/lib/admin-auth";
@@ -82,36 +89,17 @@ async function markBatchFailed(batchId: string, userId: string, err: unknown) {
   }
 }
 
-const CATEGORY_MAP: Record<
-  string,
-  | "IICRC_COMPLIANCE"
-  | "OH_S_POLICY"
-  | "BILLING_ITEM"
-  | "DOCUMENTATION"
-  | "SCOPE_OF_WORKS"
-  | "OTHER"
-> = {
+/** The stored category for an issue. The analysis's own wording is kept beside it. */
+const CATEGORY_FOR_GROUP: Record<IssueGroup, MissingElementCategory> = {
   iicrc: "IICRC_COMPLIANCE",
-  compliance: "IICRC_COMPLIANCE",
+  // The stored list has no category for these two.
+  australian: "OTHER",
+  other: "OTHER",
   ohs: "OH_S_POLICY",
-  "oh&s": "OH_S_POLICY",
-  billing: "BILLING_ITEM",
-  documentation: "DOCUMENTATION",
   scope: "SCOPE_OF_WORKS",
-  "scope of works": "SCOPE_OF_WORKS",
+  billing: "BILLING_ITEM",
+  docs: "DOCUMENTATION",
 };
-function mapCategory(
-  category: string,
-):
-  | "IICRC_COMPLIANCE"
-  | "OH_S_POLICY"
-  | "BILLING_ITEM"
-  | "DOCUMENTATION"
-  | "SCOPE_OF_WORKS"
-  | "OTHER" {
-  const key = (category || "").toLowerCase().trim();
-  return (CATEGORY_MAP[key] ?? "OTHER") as any;
-}
 function mapSeverity(severity: string): "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" {
   const s = (severity || "MEDIUM").toUpperCase();
   return (["CRITICAL", "HIGH", "MEDIUM", "LOW"].includes(s) ? s : "MEDIUM") as
@@ -119,6 +107,99 @@ function mapSeverity(severity: string): "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" {
     | "HIGH"
     | "MEDIUM"
     | "LOW";
+}
+
+/** Save every file's analysis and the batch's own totals, all or nothing. */
+async function saveBatch(
+  batchId: string,
+  results: GapAnalysisResult[],
+  summary: ClaimAnalysisSummary,
+) {
+  const failed = summary.failedFiles;
+  const completed = summary.totalFiles - failed;
+
+  await prisma.$transaction(
+    async (tx) => {
+      for (const r of results) {
+        const analysisData = {
+          batchId,
+          fileName: r.fileName,
+          // A file that couldn't be analysed has no scores to keep.
+          completenessScore: savedScore(r, r.scores?.completeness),
+          complianceScore: savedScore(r, r.scores?.compliance),
+          standardizationScore: savedScore(r, r.scores?.standardization),
+          billingAccuracyScore: savedScore(r, r.scores?.billingAccuracy),
+          missingIICRCElements: r.missingElements?.iicrc ?? 0,
+          missingOHSElements: r.missingElements?.ohs ?? 0,
+          missingBillingItems: r.missingElements?.billing ?? 0,
+          missingDocumentation: r.missingElements?.documentation ?? 0,
+          estimatedMissingRevenue: r.failed
+            ? null
+            : (r.estimatedMissingRevenue ?? null),
+          fullAnalysisData: JSON.stringify({
+            issues: r.issues,
+            scores: r.scores,
+            missingElements: r.missingElements,
+            standardsReferenced: r.standardsReferenced,
+            complianceGaps: r.complianceGaps,
+            reportStructure: r.reportStructure,
+            technicianPattern: r.technicianPattern,
+          }),
+          status: r.failed ? ("FAILED" as const) : ("COMPLETED" as const),
+          processedAt: new Date(),
+        };
+        const analysis = await tx.claimAnalysis.upsert({
+          where: { googleDriveFileId: r.fileId },
+          create: { googleDriveFileId: r.fileId, ...analysisData },
+          update: analysisData,
+        });
+        await tx.missingElement.deleteMany({
+          where: { analysisId: analysis.id },
+        });
+        const issues = r.issues ?? [];
+        if (issues.length > 0) {
+          await tx.missingElement.createMany({
+            data: issues.map((issue) => ({
+              analysisId: analysis.id,
+              category: CATEGORY_FOR_GROUP[issueGroup(issue.category)],
+              elementType: issue.category || "Other",
+              elementName: issue.elementName || "Unknown",
+              description: issue.description ?? null,
+              severity: mapSeverity(issue.severity),
+              standardReference: issue.standardReference ?? null,
+              isBillable: !!issue.isBillable,
+              estimatedCost: issue.estimatedCost ?? null,
+              estimatedHours: issue.estimatedHours ?? null,
+              suggestedLineItem: issue.suggestedLineItem ?? null,
+            })),
+          });
+        }
+      }
+      await tx.claimAnalysisBatch.update({
+        where: { id: batchId },
+        data: {
+          status:
+            completed === 0 ? "FAILED" : failed > 0 ? "PARTIAL" : "COMPLETED",
+          processedFiles: completed,
+          failedFiles: failed,
+          completedAt: new Date(),
+          averageCompletenessScore: summary.averageScores.completeness,
+          averageComplianceScore: summary.averageScores.compliance,
+          totalMissingElements: Object.values(
+            summary.totalMissingElements,
+          ).reduce<number>((sum, n) => sum + (n ?? 0), 0),
+          estimatedRevenueRecovery: summary.totalEstimatedMissingRevenue,
+        },
+      });
+    },
+    // Batches can carry many files × issues; give the interactive tx headroom
+    // beyond the 5s default so a large batch can't roll back.
+    { timeout: 20_000, maxWait: 10_000 },
+  );
+}
+
+function savedScore(result: GapAnalysisResult, score: number | undefined) {
+  return result.failed || score === undefined ? null : Math.round(score);
 }
 
 export async function POST(request: NextRequest) {
@@ -178,6 +259,10 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const { folderId, maxDocuments, stream } = body;
+    const folderName =
+      typeof body.folderName === "string"
+        ? body.folderName.trim().slice(0, 200) || null
+        : null;
 
     if (!folderId) {
       return apiError(request, {
@@ -309,7 +394,7 @@ export async function POST(request: NextRequest) {
                 userId,
                 source: CLAIM_BATCH_SOURCE,
                 folderId,
-                folderName: null,
+                folderName,
                 status: "PROCESSING",
                 totalFiles: pdfFiles.length,
                 processedFiles: 0,
@@ -397,6 +482,7 @@ export async function POST(request: NextRequest) {
               analysisResults.push({
                 fileName: file.name,
                 fileId: file.id,
+                failed: true,
                 issues: [],
                 missingElements: {
                   iicrc: 0,
@@ -429,96 +515,10 @@ export async function POST(request: NextRequest) {
           }
 
           // Calculate summary and persist to DB
-          const summary = buildSummary(analysisResults);
-          const completed = analysisResults.filter(
-            (r) => (r.scores?.completeness ?? 0) > 0 || r.issues?.length > 0,
-          ).length;
-          const failed = pdfFiles.length - completed;
+          const summary = summariseClaims(analysisResults);
 
           try {
-            await prisma.$transaction(async (tx) => {
-              for (const r of analysisResults) {
-                const analysisData = {
-                  batchId: batch.id,
-                  fileName: r.fileName,
-                  completenessScore: Math.round(r.scores?.completeness ?? 0),
-                  complianceScore: Math.round(r.scores?.compliance ?? 0),
-                  standardizationScore: Math.round(
-                    r.scores?.standardization ?? 0,
-                  ),
-                  billingAccuracyScore: Math.round(
-                    r.scores?.billingAccuracy ?? 0,
-                  ),
-                  missingIICRCElements: r.missingElements?.iicrc ?? 0,
-                  missingOHSElements: r.missingElements?.ohs ?? 0,
-                  missingBillingItems: r.missingElements?.billing ?? 0,
-                  missingDocumentation: r.missingElements?.documentation ?? 0,
-                  estimatedMissingRevenue: r.estimatedMissingRevenue ?? null,
-                  fullAnalysisData: JSON.stringify({
-                    issues: r.issues,
-                    reportStructure: r.reportStructure,
-                    technicianPattern: r.technicianPattern,
-                  }),
-                  status:
-                    (r.issues?.length ?? 0) === 0 &&
-                    (r.scores?.completeness ?? 0) === 0
-                      ? ("FAILED" as const)
-                      : ("COMPLETED" as const),
-                  processedAt: new Date(),
-                };
-                const analysis = await tx.claimAnalysis.upsert({
-                  where: { googleDriveFileId: r.fileId },
-                  create: { googleDriveFileId: r.fileId, ...analysisData },
-                  update: analysisData,
-                });
-                await tx.missingElement.deleteMany({
-                  where: { analysisId: analysis.id },
-                });
-                const issues = r.issues ?? [];
-                if (issues.length > 0) {
-                  await tx.missingElement.createMany({
-                    data: issues.map((issue) => ({
-                      analysisId: analysis.id,
-                      category: mapCategory(issue.category),
-                      elementType: issue.category || "Other",
-                      elementName: issue.elementName || "Unknown",
-                      description: issue.description ?? null,
-                      severity: mapSeverity(issue.severity),
-                      standardReference: issue.standardReference ?? null,
-                      isBillable: !!issue.isBillable,
-                      estimatedCost: issue.estimatedCost ?? null,
-                      estimatedHours: issue.estimatedHours ?? null,
-                      suggestedLineItem: issue.suggestedLineItem ?? null,
-                    })),
-                  });
-                }
-              }
-              await tx.claimAnalysisBatch.update({
-                where: { id: batch.id },
-                data: {
-                  status:
-                    failed > 0 && completed > 0
-                      ? "PARTIAL"
-                      : failed === pdfFiles.length
-                        ? "FAILED"
-                        : "COMPLETED",
-                  processedFiles: completed,
-                  failedFiles: failed,
-                  completedAt: new Date(),
-                  averageCompletenessScore: summary.averageScores.completeness,
-                  averageComplianceScore: summary.averageScores.compliance,
-                  totalMissingElements:
-                    summary.totalMissingElements.iicrc +
-                    summary.totalMissingElements.ohs +
-                    summary.totalMissingElements.billing +
-                    summary.totalMissingElements.documentation,
-                  estimatedRevenueRecovery: summary.totalEstimatedMissingRevenue,
-                },
-              });
-            },
-            // Batches can carry many files × issues; give the interactive tx
-            // headroom beyond the 5s default so a large batch can't roll back.
-            { timeout: 20_000, maxWait: 10_000 });
+            await saveBatch(batch.id, analysisResults, summary);
           } catch (err) {
             // RA-8043e: a failed save must not leave the batch PROCESSING.
             await markBatchFailed(batch.id, userId, err);
@@ -572,12 +572,7 @@ export async function POST(request: NextRequest) {
       anthropicApiKey,
       standardsContext,
     );
-    const summary = buildSummary(analysisResults);
-
-    const completed = analysisResults.filter(
-      (r) => (r.scores?.completeness ?? 0) > 0 || (r.issues?.length ?? 0) > 0,
-    ).length;
-    const failed = pdfFiles.length - completed;
+    const summary = summariseClaims(analysisResults);
 
     // RA-8043e: the batch starts PROCESSING; its final status is written in
     // the same transaction as its rows, so a failed save can never leave a
@@ -587,7 +582,7 @@ export async function POST(request: NextRequest) {
         userId,
         source: CLAIM_BATCH_SOURCE,
         folderId,
-        folderName: null,
+        folderName,
         status: "PROCESSING",
         totalFiles: pdfFiles.length,
         processedFiles: 0,
@@ -596,83 +591,7 @@ export async function POST(request: NextRequest) {
     });
 
     try {
-      await prisma.$transaction(async (tx) => {
-        for (const r of analysisResults) {
-          const analysisData = {
-            batchId: batch.id,
-            fileName: r.fileName,
-            completenessScore: Math.round(r.scores?.completeness ?? 0),
-            complianceScore: Math.round(r.scores?.compliance ?? 0),
-            standardizationScore: Math.round(r.scores?.standardization ?? 0),
-            billingAccuracyScore: Math.round(r.scores?.billingAccuracy ?? 0),
-            missingIICRCElements: r.missingElements?.iicrc ?? 0,
-            missingOHSElements: r.missingElements?.ohs ?? 0,
-            missingBillingItems: r.missingElements?.billing ?? 0,
-            missingDocumentation: r.missingElements?.documentation ?? 0,
-            estimatedMissingRevenue: r.estimatedMissingRevenue ?? null,
-            fullAnalysisData: JSON.stringify({
-              issues: r.issues,
-              reportStructure: r.reportStructure,
-              technicianPattern: r.technicianPattern,
-            }),
-            status:
-              (r.issues?.length ?? 0) === 0 && (r.scores?.completeness ?? 0) === 0
-                ? ("FAILED" as const)
-                : ("COMPLETED" as const),
-            processedAt: new Date(),
-          };
-          const analysis = await tx.claimAnalysis.upsert({
-            where: { googleDriveFileId: r.fileId },
-            create: { googleDriveFileId: r.fileId, ...analysisData },
-            update: analysisData,
-          });
-          await tx.missingElement.deleteMany({
-            where: { analysisId: analysis.id },
-          });
-          const issues = r.issues ?? [];
-          if (issues.length > 0) {
-            await tx.missingElement.createMany({
-              data: issues.map((issue) => ({
-                analysisId: analysis.id,
-                category: mapCategory(issue.category),
-                elementType: issue.category || "Other",
-                elementName: issue.elementName || "Unknown",
-                description: issue.description ?? null,
-                severity: mapSeverity(issue.severity),
-                standardReference: issue.standardReference ?? null,
-                isBillable: !!issue.isBillable,
-                estimatedCost: issue.estimatedCost ?? null,
-                estimatedHours: issue.estimatedHours ?? null,
-                suggestedLineItem: issue.suggestedLineItem ?? null,
-              })),
-            });
-          }
-        }
-        await tx.claimAnalysisBatch.update({
-          where: { id: batch.id },
-          data: {
-            status:
-              failed > 0 && completed > 0
-                ? "PARTIAL"
-                : failed === pdfFiles.length
-                  ? "FAILED"
-                  : "COMPLETED",
-            processedFiles: completed,
-            failedFiles: failed,
-            completedAt: new Date(),
-            averageCompletenessScore: summary.averageScores.completeness,
-            averageComplianceScore: summary.averageScores.compliance,
-            totalMissingElements:
-              summary.totalMissingElements.iicrc +
-              summary.totalMissingElements.ohs +
-              summary.totalMissingElements.billing +
-              summary.totalMissingElements.documentation,
-            estimatedRevenueRecovery: summary.totalEstimatedMissingRevenue,
-          },
-        });
-      },
-      // Headroom beyond the 5s default for large batches (files × issues).
-      { timeout: 20_000, maxWait: 10_000 });
+      await saveBatch(batch.id, analysisResults, summary);
     } catch (err) {
       // RA-8043e: a failed save must not leave the batch PROCESSING.
       await markBatchFailed(batch.id, userId, err);
@@ -694,104 +613,4 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     return fromException(request, err, { stage: "analyze-batch" });
   }
-}
-
-function buildSummary(analysisResults: GapAnalysisResult[]) {
-  return {
-    totalFiles: analysisResults.length,
-    totalIssues: analysisResults.reduce((sum, r) => sum + r.issues.length, 0),
-    totalMissingElements: {
-      iicrc: analysisResults.reduce(
-        (sum, r) => sum + (r.missingElements?.iicrc || 0),
-        0,
-      ),
-      australianStandards: analysisResults.reduce(
-        (sum, r) => sum + (r.missingElements?.australianStandards || 0),
-        0,
-      ),
-      ohs: analysisResults.reduce(
-        (sum, r) => sum + (r.missingElements?.ohs || 0),
-        0,
-      ),
-      whs: analysisResults.reduce(
-        (sum, r) => sum + (r.missingElements?.whs || 0),
-        0,
-      ),
-      scopeOfWorks: analysisResults.reduce(
-        (sum, r) => sum + (r.missingElements?.scopeOfWorks || 0),
-        0,
-      ),
-      billing: analysisResults.reduce(
-        (sum, r) => sum + (r.missingElements?.billing || 0),
-        0,
-      ),
-      documentation: analysisResults.reduce(
-        (sum, r) => sum + (r.missingElements?.documentation || 0),
-        0,
-      ),
-      equipment: analysisResults.reduce(
-        (sum, r) => sum + (r.missingElements?.equipment || 0),
-        0,
-      ),
-      monitoring: analysisResults.reduce(
-        (sum, r) => sum + (r.missingElements?.monitoring || 0),
-        0,
-      ),
-    },
-    averageScores: {
-      completeness:
-        analysisResults.length > 0
-          ? analysisResults.reduce(
-              (sum, r) => sum + (r.scores?.completeness || 0),
-              0,
-            ) / analysisResults.length
-          : 0,
-      compliance:
-        analysisResults.length > 0
-          ? analysisResults.reduce(
-              (sum, r) => sum + (r.scores?.compliance || 0),
-              0,
-            ) / analysisResults.length
-          : 0,
-      standardization:
-        analysisResults.length > 0
-          ? analysisResults.reduce(
-              (sum, r) => sum + (r.scores?.standardization || 0),
-              0,
-            ) / analysisResults.length
-          : 0,
-      scopeAccuracy:
-        analysisResults.length > 0
-          ? analysisResults.reduce(
-              (sum, r) => sum + (r.scores?.scopeAccuracy || 0),
-              0,
-            ) / analysisResults.length
-          : 0,
-      billingAccuracy:
-        analysisResults.length > 0
-          ? analysisResults.reduce(
-              (sum, r) => sum + (r.scores?.billingAccuracy || 0),
-              0,
-            ) / analysisResults.length
-          : 0,
-    },
-    totalEstimatedMissingRevenue: analysisResults.reduce(
-      (sum, r) => sum + (r.estimatedMissingRevenue || 0),
-      0,
-    ),
-    topIssues: analysisResults
-      .flatMap((r) => r.issues)
-      .reduce((acc: any[], issue) => {
-        const existing = acc.find((i) => i.elementName === issue.elementName);
-        if (existing) {
-          existing.count++;
-          existing.totalCost += issue.estimatedCost || 0;
-        } else {
-          acc.push({ ...issue, count: 1, totalCost: issue.estimatedCost || 0 });
-        }
-        return acc;
-      }, [])
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 20),
-  };
 }

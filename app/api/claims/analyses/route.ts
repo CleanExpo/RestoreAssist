@@ -9,6 +9,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
+import { moneySafe } from "@/lib/auth/redact-money";
 
 export async function GET(request: NextRequest) {
   try {
@@ -86,8 +87,9 @@ export async function GET(request: NextRequest) {
       prisma.claimAnalysis.count({ where }),
     ]);
 
+    // The pagination's own "total" is a count, so only the rows are priced.
     return NextResponse.json({
-      analyses,
+      analyses: await moneySafe(session, analyses),
       pagination: {
         page,
         limit,
