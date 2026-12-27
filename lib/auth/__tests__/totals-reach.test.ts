@@ -47,28 +47,16 @@ describe("resolveTotalsReach (RA-8146)", () => {
     expect(await reachable(userId, intent)).toEqual(expected);
   });
 
-  it("holds a platform operator inside their own organisation, and logs it", async () => {
+  it("holds a platform operator inside their own organisation", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "admin-a,operator-solo");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await reachable("admin-a", "read-financial")).toEqual(["a", "m", "t"]);
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
   });
 
   it("gives an operator with no organisation only their own rows, never every tenant", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "operator-solo");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const reach = await resolveTotalsReach(sessionFor("operator-solo"), "read");
     expect(reach).not.toEqual({ ok: true, data: {} });
     expect(await reachable("operator-solo", "read")).toEqual(["s"]);
-    warn.mockRestore();
-  });
-
-  it("does not warn for an ordinary owner", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await reachable("admin-a", "read");
-    expect(warn).not.toHaveBeenCalled();
-    warn.mockRestore();
   });
 
   it("refuses no session", async () => {
@@ -90,7 +78,7 @@ describe("figure routes", () => {
     (file) => {
       const source = readFileSync(join(process.cwd(), file), "utf8");
       expect(source).toContain("resolveTotalsReach");
-      // These return {} for a platform operator, which would total every tenant.
+      // Figures have one owner, so every total counts the same rows.
       expect(source).not.toMatch(
         /resolve(Inspection|InspectionWrite|InspectionFinancial|Client|Invoice|Report|ReportFinancial)Reach/,
       );

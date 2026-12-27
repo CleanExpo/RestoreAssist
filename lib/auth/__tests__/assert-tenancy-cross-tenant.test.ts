@@ -170,8 +170,8 @@ describe("a tenant ADMIN still reaches their own firm's records", () => {
   });
 });
 
-describe("platform support access is allowlisted and fails closed", () => {
-  it("grants cross-tenant read to an allowlisted operator", async () => {
+describe("the staff allowlist opens no customer record (RA-9330)", () => {
+  it("refuses allowlisted staff another business's job", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "u_firm_a,u_someone_else");
     callerIsFirmAAdmin();
     p.inspection.findUnique.mockResolvedValue({
@@ -179,10 +179,11 @@ describe("platform support access is allowlisted and fails closed", () => {
       userId: "u_firm_b",
       workspaceId: null,
     });
+    p.inspection.findFirst.mockResolvedValue(null);
 
     const r = await assertInspectionTenancy(ATTACKER, "insp_firm_b");
 
-    expect(r.ok).toBe(true);
+    expect(r.ok).toBe(false);
   });
 
   it("grants nothing when the allowlist is unset", async () => {
@@ -201,8 +202,7 @@ describe("platform support access is allowlisted and fails closed", () => {
   });
 
   it("does not grant support access to a non-ADMIN whose id is listed", async () => {
-    // The allowlist raises an admin to platform scope; it is not a role of
-    // its own and must not promote an ordinary account.
+    // Being listed must not promote an ordinary account either.
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "u_tech");
     p.user.findUnique.mockResolvedValue({
       role: "USER",
