@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useEffect, useState } from "react";
+import { use, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -42,9 +42,11 @@ interface ReadingSnapshot {
 interface DailyLog {
   date: string;
   readings: ReadingSnapshot[];
+  /** Humidity and temperature, kept apart from moisture (RA-8804). */
+  environmentReadings?: Array<{ id: string; location: string; value: number; unit: string | null }>;
   readingCount: number;
-  avgMoisture: number;
-  maxMoisture: number;
+  avgMoisture: number | null;
+  maxMoisture: number | null;
   aboveTargetCount: number;
   dryingStatus: DryingStatus;
   statusReason: string;
@@ -68,6 +70,8 @@ interface MonitoringReport {
   currentAvgMoisture: number | null;
   overallDryingStatus: DryingStatus;
   dailyLogs: DailyLog[];
+  /** Names the readings shown; the sign-off is offered only for these. */
+  evidenceVersion?: string;
   /** The job's reference readings by material (RA-8509); feeds both charts. */
   references?: Record<string, number>;
 }
@@ -89,10 +93,11 @@ function statusBadgeVariant(
   }
 }
 
-function statusLabel(status: DryingStatus): string {
+/** "At goal" is not certified: only the sign-off says that. */
+function statusLabel(status: DryingStatus, atGoal: string): string {
   switch (status) {
     case "ACHIEVED":
-      return "Drying Achieved";
+      return atGoal;
     case "PROGRESSING":
       return "Progressing";
     case "PLATEAU":
@@ -121,6 +126,12 @@ function moistureColor(level: number, target: number): string {
   return "text-destructive";
 }
 
+function environmentUnit(unit: string | null): string {
+  if (unit === "RH") return "% humidity";
+  if (unit === "CELSIUS") return "°C";
+  return unit ? ` ${unit}` : "";
+}
+
 function formatDate(dateStr: string): string {
   return new Date(dateStr + "T00:00:00").toLocaleDateString("en-AU", {
     weekday: "short",
@@ -145,11 +156,15 @@ export default function MonitoringPage({
   const [error, setError] = useState<string | null>(null);
   // RA-8229: bumped when a meter photo is accepted, so the log reloads.
   const [reloadKey, setReloadKey] = useState(0);
+  const reload = useCallback(() => setReloadKey((key) => key + 1), []);
 
   useEffect(() => {
+    // Only the newest request may change the log.
+    let superseded = false;
     async function load() {
       try {
         const res = await fetch(`/api/inspections/${id}/monitoring-report`);
+        if (superseded) return;
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
           setError(
@@ -159,14 +174,19 @@ export default function MonitoringPage({
           return;
         }
         const data = (await res.json()) as { report: MonitoringReport };
+        if (superseded) return;
         setReport(data.report);
+        setError(null);
       } catch {
-        setError("Network error — could not load report");
+        if (!superseded) setError("Network error — could not load report");
       } finally {
-        setLoading(false);
+        if (!superseded) setLoading(false);
       }
     }
     void load();
+    return () => {
+      superseded = true;
+    };
   }, [id, reloadKey]);
 
   if (loading) {
@@ -177,7 +197,9 @@ export default function MonitoringPage({
     );
   }
 
-  if (error || !report) {
+  // A failed refresh keeps the log on screen; the panel below won't offer a
+  // sign-off on it once the readings have moved on.
+  if (!report) {
     return (
       <div className="space-y-4 p-6">
         <button
@@ -283,7 +305,7 @@ export default function MonitoringPage({
               variant={statusBadgeVariant(report.overallDryingStatus)}
               className="text-sm px-3 py-1"
             >
-              {statusLabel(report.overallDryingStatus)}
+              {statusLabel(report.overallDryingStatus, "All points at goal")}
             </Badge>
           </CardContent>
         </Card>
@@ -303,7 +325,7 @@ export default function MonitoringPage({
           <MeterPhotoCapture
             inspectionId={id}
             mode="moisture"
-            onReadingAccepted={() => setReloadKey((key) => key + 1)}
+            onReadingAccepted={reload}
           />
         </CardContent>
       </Card>
@@ -313,7 +335,15 @@ export default function MonitoringPage({
         inspectionId={id}
         areas={report.affectedAreas ?? []}
         readingsVersion={reloadKey}
+        shownVersion={report.evidenceVersion}
+        onOutOfDate={reload}
       />
+
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          The latest readings could not be loaded. {error}
+        </p>
+      )}
 
       {/* ── Empty state ── */}
       {!hasReadings && (
@@ -399,7 +429,7 @@ export default function MonitoringPage({
                         variant={statusBadgeVariant(log.dryingStatus)}
                         className="text-xs"
                       >
-                        {statusLabel(log.dryingStatus)}
+                        {statusLabel(log.dryingStatus, "Day's readings at goal")}
                       </Badge>
                       {log.aboveTargetCount > 0 && (
                         <span className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
@@ -423,7 +453,7 @@ export default function MonitoringPage({
                         Avg MC%
                       </p>
                       <p className="text-lg font-bold text-neutral-900 dark:text-white">
-                        {log.avgMoisture}%
+                        {log.avgMoisture === null ? "—" : `${log.avgMoisture}%`}
                       </p>
                     </div>
                     <div>
@@ -431,7 +461,7 @@ export default function MonitoringPage({
                         Max MC%
                       </p>
                       <p className="text-lg font-bold text-neutral-900 dark:text-white">
-                        {log.maxMoisture}%
+                        {log.maxMoisture === null ? "—" : `${log.maxMoisture}%`}
                       </p>
                     </div>
                     <div>
@@ -511,6 +541,15 @@ export default function MonitoringPage({
                       </tbody>
                     </table>
                   </div>
+
+                  {(log.environmentReadings ?? []).length > 0 && (
+                    <p className="text-xs text-neutral-600 dark:text-slate-300">
+                      Also recorded, not moisture:{" "}
+                      {log.environmentReadings!
+                        .map((r) => `${r.location} ${r.value}${environmentUnit(r.unit)}`)
+                        .join(", ")}
+                    </p>
+                  )}
 
                   {/* Technician notes */}
                   {log.technicianNotes && (

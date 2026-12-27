@@ -28,6 +28,8 @@ describe("certifyDryingGuard", () => {
     surfaceType: "timber",
     depth: "Surface",
     sketchRoomId: null,
+    mapX: null,
+    mapY: null,
     moistureLevel: 10,
     unit: "%MC",
     isBaseline: false,
@@ -54,7 +56,16 @@ describe("certifyDryingGuard", () => {
                 goalAchieved: true,
                 signedOffBy: "u_senior",
                 signedOffAt: new Date(),
-                finalReadingsSnapshot: [{ ...row({ id: "m" }), target: 10, targetBasis: "reference" }],
+                finalReadingsSnapshot: [
+                  {
+                    ...row({ id: "m" }),
+                    target: 10,
+                    targetBasis: "reference",
+                    referenceId: "b",
+                    referenceLocation: "Hall",
+                    referenceRoomId: null,
+                  },
+                ],
               }
             : opts.goalRecord,
       },

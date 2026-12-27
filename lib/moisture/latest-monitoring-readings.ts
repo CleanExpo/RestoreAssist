@@ -59,28 +59,44 @@ function spotKeys(readings: ReadonlyArray<MoistureReadingRow>) {
   };
 }
 
-/** Pins closer than this share of the plan's width or height are one point. */
+/** Pins closer than this share of the plan's width and height can be one point. */
 const SAME_PIN = 0.05;
 
 const pinOf = (r: MoistureReadingRow) =>
   typeof r.mapX === "number" && typeof r.mapY === "number" ? { x: r.mapX, y: r.mapY } : null;
 
 /**
- * The newest reading at each point of one spot, given newest first. A repeat
- * visit is pinned separately, so pins close together are the same point. With
- * pins further apart, an unpinned reading could be either: it stands alone.
+ * The newest reading at each point of one spot, given newest first.
+ *
+ * A repeat visit is pinned separately, so pins close together are the same
+ * point. One reading replaces one point at most: it must be close to every pin
+ * already on that point, and clearly closer to it than to any other. When it
+ * could be either of two points it stands alone, so a dry reading between two
+ * wet pins clears neither. An unpinned reading stands alone the same way when
+ * the spot has more than one pinned point.
  */
 function newestPerPin<T extends MoistureReadingRow>(spot: T[]): T[] {
-  const pinned: T[] = [];
-  for (const reading of spot) {
+  const points: Array<{ pins: Array<{ x: number; y: number }>; newest: T }> = [];
+  for (const reading of [...spot].reverse()) {
     const pin = pinOf(reading);
-    const known = pinned.some((other) => {
-      const at = pinOf(other)!;
-      return pin && Math.abs(at.x - pin.x) <= SAME_PIN && Math.abs(at.y - pin.y) <= SAME_PIN;
-    });
-    if (pin && !known) pinned.push(reading);
+    if (!pin) continue;
+    const near = points
+      .map((point) => {
+        const away = point.pins.map((p) => Math.max(Math.abs(p.x - pin.x), Math.abs(p.y - pin.y)));
+        return { point, nearest: Math.min(...away), furthest: Math.max(...away) };
+      })
+      .filter(({ furthest }) => furthest <= SAME_PIN)
+      .sort((a, b) => a.nearest - b.nearest);
+    const [best, next] = near;
+    if (best && (!next || best.nearest * 2 < next.nearest)) {
+      best.point.pins.push(pin);
+      best.point.newest = reading;
+    } else {
+      points.push({ pins: [pin], newest: reading });
+    }
   }
-  if (pinned.length <= 1) return [spot[0]];
+  if (points.length <= 1) return [spot[0]];
+  const pinned = points.map((point) => point.newest);
   const unpinned = spot.find((reading) => !pinOf(reading));
   return unpinned ? [...pinned, unpinned] : pinned;
 }
@@ -107,4 +123,9 @@ export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingR
   return [...spots.values()].flatMap(newestPerPin).sort(
     (a, b) => readingTimestamp(a) - readingTimestamp(b),
   );
+}
+
+/** Points marked for monitoring, not visits: one read on three days is one. */
+export function countMonitoringPoints(readings: MoistureReadingRow[]): number {
+  return latestMonitoringReadingsForDryingGoal(readings.filter((r) => r.isMonitoringPoint)).length;
 }

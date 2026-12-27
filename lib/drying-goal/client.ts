@@ -34,6 +34,9 @@ export interface FailingReading {
   depth?: string | null;
   /** The plan floor, 0 for the ground floor; null when not linked to a room. */
   floor?: number | null;
+  /** Where it is pinned on the plan, 0 to 1; null when it isn't. */
+  mapX?: number | null;
+  mapY?: number | null;
   moistureLevel: number;
   target: number;
 }
@@ -42,6 +45,8 @@ export interface CertifyResult {
   status: "ACHIEVED" | "IN_PROGRESS";
   message: string;
   failingReadings: FailingReading[];
+  /** Names the readings a "not yet" answer is about. */
+  evidenceVersion?: string;
 }
 
 const address = (inspectionId: string) =>
@@ -74,8 +79,12 @@ async function call<T>(
       : new Error("No connection. Try again.");
   }
   const data = await res.json().catch(() => null);
-  // A cut-off success, or a gateway's error page, answers nothing either.
-  if (init.method && !data && (res.ok || res.status >= 500)) throw new OutcomeUnknownError();
+  // A cut-off success answers nothing either. Nor does a gateway (502 to 504),
+  // even with a readable message: it only says that it lost the server's reply.
+  const gateway = res.status >= 502 && res.status <= 504;
+  if (init.method && (gateway || (!data && (res.ok || res.status >= 500)))) {
+    throw new OutcomeUnknownError();
+  }
   if (!res.ok || !data) throw new Error(apiErrorMessage(data) ?? fallback);
   return data as T;
 }
@@ -120,6 +129,7 @@ export async function certifyDryingGoal(
     status: data.status === "ACHIEVED" ? "ACHIEVED" : "IN_PROGRESS",
     message: data.message ?? "",
     failingReadings: data.failingReadings ?? [],
+    evidenceVersion: data.evidenceVersion,
   };
 }
 

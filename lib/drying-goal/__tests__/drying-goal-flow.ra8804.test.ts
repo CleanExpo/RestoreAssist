@@ -319,6 +319,73 @@ describe("pins on the plan", () => {
   });
 });
 
+describe("one reading clears one point at most", () => {
+  const at = (mapX: number, moistureLevel: number, minute: number) =>
+    reading({ location: "Lounge", mapX, mapY: 0.5, moistureLevel, recordedAt: new Date(minute * 6e4) });
+  const certify = async (rows: Row[]) => {
+    h.goal = null;
+    h.readings = [...h.readings.filter((r) => r.location !== "Lounge"), ...rows];
+    await startDryingGoal("i1", START);
+    return certifyDryingGoal("i1");
+  };
+
+  it.each([
+    ["between two wet pins", [at(0.2, 30, 1), at(0.28, 30, 2), at(0.24, 10, 3)]],
+    ["between them, in the other order", [at(0.28, 30, 1), at(0.2, 30, 2), at(0.24, 10, 3)]],
+    ["near the first pin of a point but not its latest", [at(0.24, 30, 1), at(0.2, 30, 2), at(0.28, 10, 3)]],
+  ])("a dry pin %s leaves them wet", async (_what, rows) => {
+    expect((await certify(rows)).status).toBe("IN_PROGRESS");
+  });
+
+  it.each([[0.2, 0.28], [0.28, 0.2]])("each must be read again: %f first, then %f", async (first, second) => {
+    const rows = [at(0.2, 30, 1), at(0.28, 30, 2), at(0.24, 10, 3), at(first, 10, 4)];
+    expect((await certify(rows)).failingReadings).toMatchObject([{ mapX: second, mapY: 0.5 }]);
+    expect((await certify([...rows, at(second, 10, 5)])).status).toBe("ACHIEVED");
+  });
+});
+
+describe("what a sign-off covers", () => {
+  it.each<[string, () => void]>([
+    ["a point is moved on the plan", () => void (h.readings[1].mapX = 0.8)],
+    [
+      "the reference is replaced by another of the same value",
+      () => {
+        h.readings[0].invalidatedAt = new Date();
+        h.readings.push(reading({ location: "Study", moistureLevel: 12, isBaseline: true }));
+      },
+    ],
+    ["the reference turns out to be from another room", () => void (h.readings[0].location = "Hall")],
+  ])("ends when %s", async (_what, change) => {
+    Object.assign(h.readings[1], { mapX: 0.2, mapY: 0.5 });
+    await startDryingGoal("i1", START);
+    const shown = (await loadDryingGoal("i1"))!.evidenceVersion;
+    expect((await certifyDryingGoal("i1", shown)).status).toBe("ACHIEVED");
+    expect((await guard()).passed).toBe(true);
+    change();
+    expect((await guard()).passed).toBe(false);
+    expect((await certifyDryingGoal("i1", shown)).status).toBe("IN_PROGRESS");
+  });
+
+  it("the claim's record counts points, not visits", async () => {
+    h.readings.push(reading({ isMonitoringPoint: true }));
+    await startDryingGoal("i1", START);
+    await certifyDryingGoal("i1");
+    expect((await guard()).snapshot).toMatchObject({ monitoringCount: 1 });
+  });
+
+  it("a refusal names the readings it is about", async () => {
+    h.readings.push(reading({ location: "Kitchen", moistureLevel: 30 }));
+    await startDryingGoal("i1", START);
+    const { evidenceVersion } = (await loadDryingGoal("i1"))!;
+    expect(await certifyDryingGoal("i1")).toMatchObject({ status: "IN_PROGRESS", evidenceVersion });
+  });
+});
+
+it("a gateway's message about a lost reply still says to check first", async () => {
+  vi.stubGlobal("fetch", async () => Response.json({ message: "Upstream timed out" }, { status: 504 }));
+  await expect(certifyDryingGoal("i1")).rejects.toBeInstanceOf(OutcomeUnknownError);
+});
+
 describe("readings with the same time", () => {
   it.each([[[10, 30]], [[30, 10]]])("%j counts as wet, whichever is listed first", async (levels) => {
     const recordedAt = new Date();

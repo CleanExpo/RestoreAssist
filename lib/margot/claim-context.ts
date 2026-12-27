@@ -3,7 +3,10 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
-import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
+import {
+  countMonitoringPoints,
+  latestMonitoringReadingsForDryingGoal,
+} from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { pickReferenceReadings, readingGoalStatus } from "@/lib/iicrc-dry-standards";
 
@@ -104,10 +107,7 @@ export async function loadClaimContext(
       ).status !== "dry",
   ).length;
   const { baselineCaptured } = moistureFacts(readings);
-  // Points, not visits: a point read on three days is one point.
-  const monitoringPointCount = latestMonitoringReadingsForDryingGoal(
-    readings.filter((r) => r.isMonitoringPoint),
-  ).length;
+  const monitoringPointCount = countMonitoringPoints(readings);
 
   const wdc = await prisma.waterDamageClassification.findUnique({
     where: { inspectionId: args.inspectionId },

@@ -25,6 +25,7 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 import { GET } from "../route";
+import { evidenceVersion, judgeDrying } from "@/lib/drying-goal/evidence";
 
 const day = (d: string) => new Date(`2026-11-0${d}T09:00:00Z`);
 
@@ -34,6 +35,10 @@ const reading = (over: Record<string, unknown>) => ({
   surfaceType: "timber",
   moistureLevel: 15,
   depth: "Surface",
+  sketchRoomId: null,
+  sketchRoom: null,
+  mapX: null,
+  mapY: null,
   notes: null,
   isBaseline: false,
   unit: null,
@@ -43,7 +48,7 @@ const reading = (over: Record<string, unknown>) => ({
   ...over,
 });
 
-async function report(readings: unknown[]) {
+async function report(readings: unknown[], materialTargets?: Record<string, number>) {
   m.findUnique.mockResolvedValue({
     id: "insp_1",
     inspectionNumber: "INS-1",
@@ -52,6 +57,7 @@ async function report(readings: unknown[]) {
     inspectionDate: null,
     moistureReadings: readings,
     affectedAreas: [],
+    dryingGoalRecord: materialTargets ? { materialTargets } : null,
   });
   const res = await GET(new NextRequest("http://localhost/api/inspections/insp_1/monitoring-report"), {
     params: Promise.resolve({ id: "insp_1" }),
@@ -103,5 +109,43 @@ describe("monitoring report feeds the drying charts (RA-8590)", () => {
     ]);
     expect(r.references).toEqual({ timber: 12.5 });
     expect(r.dailyLogs[r.dailyLogs.length - 1].readings[0].unit).toBe("%MC");
+  });
+});
+
+describe("the report agrees with the sign-off (RA-8804)", () => {
+  const reference = reading({ id: "b", location: "Study", moistureLevel: 12, isBaseline: true, recordedAt: day("1") });
+
+  it("is not at goal while a room read on an earlier day is still wet", async () => {
+    const r = await report([
+      reference,
+      reading({ id: "wet", location: "Hall", moistureLevel: 30, recordedAt: day("1") }),
+      reading({ id: "dry", location: "Kitchen", moistureLevel: 10 }),
+    ]);
+    expect(r.dailyLogs[1].dryingStatus).toBe("ACHIEVED");
+    expect(r.overallDryingStatus).toBe("PROGRESSING");
+  });
+
+  it("keeps humidity out of the averages and the status", async () => {
+    const r = await report([
+      reference,
+      reading({ id: "m", moistureLevel: 10 }),
+      reading({ id: "h", moistureLevel: 80, unit: "RH" }),
+      reading({ id: "h2", moistureLevel: 85, unit: "RH", recordedAt: day("3") }),
+    ]);
+    expect(r).toMatchObject({ currentAvgMoisture: 10, overallDryingStatus: "ACHIEVED" });
+    expect(r.dailyLogs[0]).toMatchObject({
+      avgMoisture: 10,
+      maxMoisture: 10,
+      readings: [{ id: "m" }],
+      environmentReadings: [{ id: "h", value: 80, unit: "RH" }],
+    });
+    expect(r.dailyLogs[1]).toMatchObject({ avgMoisture: null, dryingStatus: "NO_DATA" });
+  });
+
+  it("shows the goals being signed for, and names those readings", async () => {
+    const rows = [reading({ id: "m", moistureLevel: 10 })];
+    const r = await report(rows, { Timber: 9 });
+    expect(r.dailyLogs[0].readings[0]).toMatchObject({ target: 9, aboveTarget: true });
+    expect(r.evidenceVersion).toBe(evidenceVersion(judgeDrying(rows as never, { Timber: 9 })));
   });
 });

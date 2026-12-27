@@ -9,10 +9,13 @@ import type { Prisma } from "@prisma/client";
 import {
   dryingGoalProgressMessage,
   evaluateDryingGoal,
-  isProgressReading,
-  pickReferenceReadings,
+  materialKey,
+  newestReferences,
 } from "@/lib/iicrc-dry-standards";
-import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
+import {
+  countMonitoringPoints,
+  latestMonitoringReadingsForDryingGoal,
+} from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 
 export const DRYING_READING_SELECT = {
@@ -62,17 +65,31 @@ export const READINGS_CHANGED_WHILE_SIGNING =
  */
 export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) {
   const rows = allRows.filter((row) => isMoistureContentUnit(row.unit));
-  const references = pickReferenceReadings(rows);
+  const references = newestReferences(rows);
   const readings = latestMonitoringReadingsForDryingGoal(rows);
-  const evaluation = evaluateDryingGoal(
+  const evaluated = evaluateDryingGoal(
     readings,
     (materialTargets ?? {}) as Record<string, number>,
-    references,
+    Object.fromEntries([...references].map(([material, { mc }]) => [material, mc])),
   );
-  const referenceCount = Object.keys(references).length;
-  const monitoringPointCount = rows.filter(
-    (row) => row.isMonitoringPoint && isProgressReading(row),
-  ).length;
+  // The goal is only as good as the reading behind it, so the record names it.
+  const evaluation = {
+    ...evaluated,
+    snapshot: evaluated.snapshot.map((row) => {
+      const source =
+        row.targetBasis === "reference"
+          ? references.get(materialKey(row.surfaceType as string))?.reading
+          : undefined;
+      return {
+        ...row,
+        referenceId: source?.id ?? null,
+        referenceLocation: source?.location ?? null,
+        referenceRoomId: source?.sketchRoomId ?? null,
+      };
+    }),
+  };
+  const referenceCount = references.size;
+  const monitoringPointCount = countMonitoringPoints(rows);
 
   const outstanding: string[] = [];
   if (readings.length === 0) outstanding.push("No moisture readings recorded yet.");
@@ -100,16 +117,23 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
 export type DryingJudgement = ReturnType<typeof judgeDrying>;
 
 // Everything that decides whether a sign-off still holds: which reading, the
-// point it was taken at, its value and the goal it was judged against.
+// point it was taken at, its value, the goal it was judged against and the
+// reference reading that set the goal.
 const COVERED_FIELDS = [
   "id",
   "location",
   "surfaceType",
   "depth",
   "sketchRoomId",
+  "mapX",
+  "mapY",
+  "unit",
   "moistureLevel",
   "target",
   "targetBasis",
+  "referenceId",
+  "referenceLocation",
+  "referenceRoomId",
 ] as const;
 
 /** Null when the snapshot is missing or too old to say what it covered. */
@@ -136,7 +160,7 @@ export function evidenceVersion(now: DryingJudgement): string {
 /**
  * True when the goal is still met, on the readings and goals the sign-off was
  * made on. An added, corrected or withdrawn reading makes it false, and so does
- * a reference that is withdrawn or that changes a goal.
+ * a reference that is withdrawn or replaced, or a pin that is moved.
  */
 export function signOffCovers(finalReadingsSnapshot: unknown, now: DryingJudgement): boolean {
   const then = covered(finalReadingsSnapshot);

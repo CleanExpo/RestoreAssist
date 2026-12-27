@@ -15,13 +15,21 @@ import {
   startDryingGoal,
   type CertifyResult,
   type DryingGoal,
+  type FailingReading,
 } from "@/lib/drying-goal/client";
 
 interface DryingGoalPanelProps {
   inspectionId: string;
   areas: ReadonlyArray<{ category: string | null; class: string | null }>;
-  /** Changes when a reading is added, so an old "still wet" list is dropped. */
+  /** Changes when a reading is added, so the goal is read again. */
   readingsVersion?: number;
+  /**
+   * Names the readings the page around this panel is showing (the report's
+   * evidenceVersion). Nobody can sign until it is the one being signed for.
+   */
+  shownVersion?: string;
+  /** Asks the page to load its readings again. */
+  onOutOfDate?: () => void;
 }
 
 const selectClass =
@@ -36,6 +44,19 @@ const day = (iso: string | null) =>
         year: "numeric",
       })
     : "date not recorded";
+
+const share = (part: number) => `${Math.round(part * 100)}%`;
+
+/** Enough to find the point: material, depth, floor and place on the plan. */
+const pointDetail = ({ surfaceType, depth, floor, mapX, mapY }: FailingReading) =>
+  [
+    surfaceType,
+    depth,
+    floor != null && (floor === 0 ? "ground floor" : `floor ${floor}`),
+    mapX != null && mapY != null && `pin ${share(mapX)} across and ${share(mapY)} down the plan`,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
 const isSigned = (goal: DryingGoal) =>
   goal.goalAchieved && Boolean(goal.signedOffBy) && goal.signOffCurrent;
@@ -52,6 +73,8 @@ function JobDryingGoal({
   inspectionId,
   areas,
   readingsVersion = 0,
+  shownVersion,
+  onOutOfDate,
 }: DryingGoalPanelProps) {
   const fieldId = useId();
   const [goal, setGoal] = useState<DryingGoal | null>(null);
@@ -89,7 +112,6 @@ function JobDryingGoal({
 
   useEffect(() => {
     readingRound.current += 1;
-    setResult(null);
     setConfirmed(false);
     setError(null);
     setState("loading");
@@ -128,6 +150,21 @@ function JobDryingGoal({
   const signed = goal !== null && isSigned(goal);
   const version = goal?.evidenceVersion;
 
+  // A "still wet" list is only true of the readings it was judged on.
+  const resultCurrent = result?.evidenceVersion === version;
+
+  // Sign for what is on the page: when it shows other readings than the ones
+  // the goal was judged on, ask for them once and hold the sign-off until then.
+  const pageCurrent = shownVersion === undefined || shownVersion === version;
+  const asked = useRef("");
+  useEffect(() => {
+    if (state !== "ready" || !version || pageCurrent) return;
+    const pair = `${shownVersion} ${version}`;
+    if (asked.current === pair) return;
+    asked.current = pair;
+    onOutOfDate?.();
+  }, [onOutOfDate, pageCurrent, shownVersion, state, version]);
+
   // A tick was given for the readings shown at the time.
   useEffect(() => setConfirmed(false), [version]);
 
@@ -137,8 +174,7 @@ function JobDryingGoal({
     const lookAgain = async () => {
       if (document.visibilityState === "hidden" || busy || state !== "ready") return;
       if (signed) setState("loading");
-      const latest = await load();
-      if (latest && latest.evidenceVersion !== version) setResult(null);
+      await load();
     };
     const onReturn = () => void lookAgain();
     window.addEventListener("focus", onReturn);
@@ -147,7 +183,7 @@ function JobDryingGoal({
       window.removeEventListener("focus", onReturn);
       document.removeEventListener("visibilitychange", onReturn);
     };
-  }, [busy, load, signed, state, version]);
+  }, [busy, load, signed, state]);
 
   return (
     <Card>
@@ -255,7 +291,8 @@ function JobDryingGoal({
             <div className="flex items-start gap-2">
               <Checkbox
                 id={`${fieldId}-confirm`}
-                checked={confirmed}
+                checked={confirmed && pageCurrent}
+                disabled={!pageCurrent}
                 onCheckedChange={(value) => setConfirmed(value === true)}
               />
               <Label htmlFor={`${fieldId}-confirm`} className="leading-snug">
@@ -265,14 +302,31 @@ function JobDryingGoal({
             </div>
             <Button
               type="button"
-              disabled={busy || !confirmed}
+              disabled={busy || !confirmed || !pageCurrent}
               onClick={() =>
                 void run(() => certifyDryingGoal(inspectionId, goal.evidenceVersion), isSigned)
               }
             >
               {busy ? "Checking…" : "Certify drying"}
             </Button>
-            {result?.status === "IN_PROGRESS" && (
+            {!pageCurrent && (
+              <div role="status" className="space-y-2 text-sm text-amber-800 dark:text-amber-200">
+                <p>
+                  The readings on this page are out of date. You can sign off once the
+                  latest ones are showing.
+                </p>
+                <Button type="button" variant="outline" onClick={onOutOfDate}>
+                  Show the latest readings
+                </Button>
+              </div>
+            )}
+            {result?.status === "IN_PROGRESS" && !resultCurrent && (
+              <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
+                Not certified. The readings have changed since that check, so check
+                the latest ones and certify again.
+              </p>
+            )}
+            {result?.status === "IN_PROGRESS" && resultCurrent && (
               <div
                 role="status"
                 className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200"
@@ -282,14 +336,7 @@ function JobDryingGoal({
                   <ul className="mt-2 list-disc space-y-1 pl-5">
                     {result.failingReadings.map((reading, index) => (
                       <li key={`${reading.location}-${index}`}>
-                        {reading.location} (
-                        {[
-                          reading.surfaceType,
-                          reading.depth,
-                          reading.floor != null && (reading.floor === 0 ? "ground floor" : `floor ${reading.floor}`),
-                        ]
-                          .filter(Boolean)
-                          .join(", ")}):{" "}
+                        {reading.location} ({pointDetail(reading)}):{" "}
                         {reading.moistureLevel}, goal {reading.target}
                       </li>
                     ))}
@@ -302,9 +349,9 @@ function JobDryingGoal({
 
         {state === "ready" && goal && signed && (
           <p role="status" className="text-sm font-medium text-success">
-            Drying certified and signed off on{" "}
-            {day(goal.signedOffAt ?? goal.goalAchievedAt)}
+            Drying goal met on {day(goal.goalAchievedAt)}
             {goal.totalDryingDays != null && ` after ${goal.totalDryingDays} day(s)`}.
+            Certified and signed off on {day(goal.signedOffAt)}.
           </p>
         )}
 

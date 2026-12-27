@@ -208,7 +208,16 @@ function timestamp(r: ReferenceCandidate): number {
 export function pickReferenceReadings(
   readings: ReadonlyArray<ReferenceCandidate>,
 ): Record<string, number> {
-  const newest = new Map<string, { mc: number; at: number }>();
+  const out: Record<string, number> = {};
+  for (const [key, { mc }] of newestReferences(readings)) out[key] = mc;
+  return out;
+}
+
+/** The same choice as pickReferenceReadings, with the reading behind each goal. */
+export function newestReferences<T extends ReferenceCandidate>(
+  readings: ReadonlyArray<T>,
+): Map<string, { mc: number; at: number; reading: T }> {
+  const newest = new Map<string, { mc: number; at: number; reading: T }>();
   for (const r of readings) {
     if (!r.isBaseline || r.invalidatedAt) continue;
     if (!isMoistureContentUnit(r.unit)) continue;
@@ -219,11 +228,9 @@ export function pickReferenceReadings(
     const at = timestamp(r);
     const prev = newest.get(key);
     // At the same time, the drier reference: the stricter goal.
-    if (!prev || at > prev.at || (at === prev.at && mc < prev.mc)) newest.set(key, { mc, at });
+    if (!prev || at > prev.at || (at === prev.at && mc < prev.mc)) newest.set(key, { mc, at, reading: r });
   }
-  const out: Record<string, number> = {};
-  for (const [key, v] of newest) out[key] = v.mc;
-  return out;
+  return newest;
 }
 
 /**
@@ -254,6 +261,9 @@ export interface MonitoredReading {
   surfaceType: string;
   depth?: string | null;
   sketchRoomId?: string | null;
+  /** Where the reading is pinned on the plan, 0 to 1. */
+  mapX?: number | null;
+  mapY?: number | null;
   moistureLevel: number;
   /** Required key: see ReferenceCandidate. */
   unit: string | null | undefined;
@@ -266,6 +276,8 @@ export interface DryingGoalGap {
   location: string;
   surfaceType: string;
   depth?: string | null;
+  mapX?: number | null;
+  mapY?: number | null;
   moistureLevel: number;
   target: number;
   basis: DryingGoalBasis;
@@ -279,6 +291,18 @@ export interface DryingGoalEvaluation {
   bases: DryingGoalBasis[];
 }
 
+/**
+ * Stored snapshot keys are guide material keys ("plasterboard"); this matches
+ * them to a reading's surfaceType ignoring case and spaces.
+ */
+export function storedTargetsByMaterial(storedTargets: unknown): Record<string, number> {
+  const stored: Record<string, number> = {};
+  for (const [k, v] of Object.entries((storedTargets ?? {}) as Record<string, number>)) {
+    stored[materialKey(k)] = v;
+  }
+  return stored;
+}
+
 /** Evaluates monitored readings against their drying goals (reference first). */
 export function evaluateDryingGoal(
   readings: ReadonlyArray<MonitoredReading>,
@@ -288,10 +312,7 @@ export function evaluateDryingGoal(
   const failing: DryingGoalGap[] = [];
   const snapshot: Array<Record<string, unknown>> = [];
   const used = new Set<DryingGoalBasis>();
-  // Stored snapshot keys are guide material keys ("plasterboard"); match the
-  // reading's surfaceType to them ignoring case and spaces.
-  const stored: Record<string, number> = {};
-  for (const [k, v] of Object.entries(storedTargets)) stored[materialKey(k)] = v;
+  const stored = storedTargetsByMaterial(storedTargets);
   for (const r of readings) {
     const goal = resolveDryingGoal(
       r.surfaceType,
@@ -306,6 +327,9 @@ export function evaluateDryingGoal(
       surfaceType: r.surfaceType,
       depth: r.depth,
       sketchRoomId: r.sketchRoomId,
+      mapX: r.mapX,
+      mapY: r.mapY,
+      unit: r.unit,
       moistureLevel: r.moistureLevel,
       target: goal.target,
       targetBasis: goal.basis,
@@ -317,6 +341,8 @@ export function evaluateDryingGoal(
         location: r.location,
         surfaceType: r.surfaceType,
         depth: r.depth,
+        mapX: r.mapX,
+        mapY: r.mapY,
         moistureLevel: r.moistureLevel,
         target: goal.target,
         basis: goal.basis,

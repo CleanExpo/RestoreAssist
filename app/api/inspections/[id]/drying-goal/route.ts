@@ -55,12 +55,16 @@ function buildMaterialTargets(): Record<string, number> {
 }
 
 /** The answer for a goal that is not met: nothing recorded, and what is outstanding. */
-function notMetResponse({ readings, evaluation, failing, outstanding }: DryingJudgement) {
+function notMetResponse(judged: DryingJudgement) {
+  const { readings, evaluation, failing, outstanding } = judged;
   return NextResponse.json({
     status: "IN_PROGRESS",
     message: outstanding.join(" "),
     readingsChecked: readings.length,
     failingReadings: failing,
+    // Names the readings this answer is about, so the screen can drop it when
+    // they change.
+    evidenceVersion: evidenceVersion(judged),
     goalBases: evaluation.bases,
   });
 }
