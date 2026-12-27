@@ -40,6 +40,7 @@ import {
 import type { GuardContext, GuardResult } from "./guards/types";
 import { classifyGaps } from "./gate-policy";
 import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
+import { holdDryingReadings } from "@/lib/drying-goal/evidence";
 import {
   assertInspectionTenancy,
   assertReportTenancy,
@@ -349,6 +350,13 @@ export async function transition(
       let guardSnapshot = firstCheck;
       if (cp.inspectionId && INCIDENT_CHECKED_STEPS.has(args.key)) {
         await lockInspectionIncidents(tx, cp.inspectionId);
+        guardSnapshot = await runGuard(tx, guardContext);
+        if (!guardSnapshot.passed) throw new GuardRefusedError(guardSnapshot.reason);
+      }
+      // RA-8804: the same for drying. A wet reading saved since the first
+      // check still holds the claim.
+      if (cp.inspectionId && args.key === "certify_drying") {
+        await holdDryingReadings(tx, cp.inspectionId);
         guardSnapshot = await runGuard(tx, guardContext);
         if (!guardSnapshot.passed) throw new GuardRefusedError(guardSnapshot.reason);
       }

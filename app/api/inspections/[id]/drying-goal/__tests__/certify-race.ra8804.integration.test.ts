@@ -21,6 +21,7 @@ vi.mock("@/lib/pulse/notify-client-change", () => ({
 
 import { prisma } from "@/lib/prisma";
 import { waitsBehind } from "@/lib/__tests__/helpers/waits-behind";
+import { transition } from "@/lib/progress/service";
 import { PUT } from "../route";
 
 const S = `ra8804-${Date.now().toString(36)}`;
@@ -39,9 +40,20 @@ const reading = (inspectionId: string, over: Partial<Prisma.MoistureReadingUnche
 });
 
 async function seedDryJob(tag: string) {
+  const report = await prisma.report.create({
+    data: {
+      userId: ownerId,
+      title: `${S} ${tag}`,
+      clientName: "Client",
+      propertyAddress: "1 Drying St, Brisbane QLD",
+      hazardType: "WATER",
+      insuranceType: "Building",
+    },
+  });
   const { id } = await prisma.inspection.create({
     data: {
       userId: ownerId,
+      reportId: report.id,
       inspectionNumber: `${S}-${tag}`,
       propertyAddress: "1 Drying St, Brisbane QLD",
       propertyPostcode: "4000",
@@ -59,7 +71,10 @@ async function seedDryJob(tag: string) {
       materialTargets: { timber: 12 },
     },
   });
-  return { id, hall: hall.id };
+  await prisma.claimProgress.create({
+    data: { reportId: report.id, inspectionId: id, currentState: "DRYING_ACTIVE" },
+  });
+  return { id, hall: hall.id, report: report.id };
 }
 
 const certify = async (id: string) => {
@@ -93,6 +108,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
 
   afterAll(async () => {
     await prisma.inspection.deleteMany({ where: { userId: ownerId } });
+    await prisma.report.deleteMany({ where: { userId: ownerId } });
     await prisma.organization.deleteMany({ where: { id: orgId } });
     await prisma.user.deleteMany({ where: { id: ownerId } });
   });
@@ -120,6 +136,37 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     expect(res.status).toBe(200);
     expect(res.json).toMatchObject({ status: "IN_PROGRESS", failingReadings: [{ moistureLevel: 30 }] });
     expect(await goalOf(job.id)).toEqual({ goalAchieved: false, signedOffBy: null });
+  });
+
+  const step = (reportId: string) =>
+    transition({
+      reportId,
+      key: "certify_drying",
+      actorUserId: ownerId,
+      actorRole: "ADMIN",
+      actorName: "Owner",
+    });
+  const stateOf = async (reportId: string) =>
+    (await prisma.claimProgress.findUniqueOrThrow({ where: { reportId } })).currentState;
+
+  it("a wet reading being saved as the claim moves past drying holds the claim", async () => {
+    const job = await seedDryJob("claim");
+    await certify(job.id);
+    let moving: ReturnType<typeof step> | undefined;
+    await prisma.$transaction(async (tx) => {
+      await tx.moistureReading.create({ data: reading(job.id, { location: "Bath", moistureLevel: 30 }) });
+      moving = step(job.report);
+      await waitsBehind(tx, moving);
+    }, TX);
+    expect(await moving).toMatchObject({ ok: false, code: "GUARD_FAILED" });
+    expect(await stateOf(job.report)).toBe("DRYING_ACTIVE");
+  });
+
+  it("a signed, still dry job moves past drying", async () => {
+    const job = await seedDryJob("dry");
+    await certify(job.id);
+    expect(await step(job.report)).toMatchObject({ ok: true });
+    expect(await stateOf(job.report)).toBe("DRYING_CERTIFIED");
   });
 
   it("two people signing at once record one sign-off", async () => {

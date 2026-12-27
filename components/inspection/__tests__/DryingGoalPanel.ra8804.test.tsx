@@ -11,6 +11,7 @@ vi.mock("@/lib/drying-goal/client", async (original) => ({
 }));
 
 import DryingGoalPanel from "../DryingGoalPanel";
+import { OutcomeUnknownError } from "@/lib/drying-goal/client";
 
 const open = {
   targetCategory: "Category 1",
@@ -21,9 +22,12 @@ const open = {
   totalDryingDays: null,
   signedOffBy: null,
   signedOffAt: null,
+  signOffCurrent: false,
 };
 const met = { ...open, goalAchieved: true, goalAchievedAt: "2026-12-24T00:00:00.000Z", totalDryingDays: 4 };
-const signed = { ...met, signedOffBy: "u1", signedOffAt: "2026-12-24T00:00:00.000Z" };
+const signed = { ...met, signedOffBy: "u1", signedOffAt: "2026-12-24T00:00:00.000Z", signOffCurrent: true };
+// The screen shows the viewer's own date, so the expected text is worked out the same way.
+const signedDay = new Date(signed.signedOffAt).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
 
 const show = (areas: Array<{ category: string | null; class: string | null }> = []) =>
   render(<DryingGoalPanel inspectionId="job-1" areas={areas} />);
@@ -61,7 +65,7 @@ describe("DryingGoalPanel", () => {
     expect(button).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(button);
-    expect(await screen.findByText(/certified and signed off on 24 Dec 2026 after 4 day/)).toBeTruthy();
+    expect(await screen.findByText(new RegExp(`certified and signed off on ${signedDay} after 4 day`))).toBeTruthy();
     expect(api.certify).toHaveBeenCalledTimes(1);
   });
 
@@ -70,14 +74,14 @@ describe("DryingGoalPanel", () => {
     api.certify.mockResolvedValue({
       status: "IN_PROGRESS",
       message: "1 reading(s) still above their drying goal. Continue drying.",
-      failingReadings: [{ location: "Kitchen", surfaceType: "timber", moistureLevel: 30, target: 12 }],
+      failingReadings: [{ location: "Kitchen", surfaceType: "timber", depth: "Deep", moistureLevel: 30, target: 12 }],
     });
     show();
     const button = await certifyButton();
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(button);
     expect(await screen.findByText(/Not certified/)).toBeTruthy();
-    expect(screen.getByRole("listitem").textContent).toBe("Kitchen (timber): 30, goal 12");
+    expect(screen.getByRole("listitem").textContent).toBe("Kitchen (timber, Deep): 30, goal 12");
     await waitFor(() => expect(button).toHaveProperty("disabled", true));
   });
 
@@ -108,10 +112,51 @@ describe("DryingGoalPanel", () => {
     vi.unstubAllGlobals();
   });
 
-  it("says so when a goal was met with no sign-off", async () => {
-    api.load.mockResolvedValue(met);
+  it.each([
+    ["was met with no sign-off", met, /without a sign-off/],
+    ["was signed on older readings", { ...signed, signOffCurrent: false }, /readings have changed since drying was signed off/],
+  ])("offers the sign-off when a goal %s", async (_what, goal, says) => {
+    api.load.mockResolvedValue(goal);
     show();
-    expect((await screen.findByRole("alert")).textContent).toMatch(/without a sign-off/);
+    expect((await screen.findByRole("status")).textContent).toMatch(says);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(await certifyButton()).toHaveProperty("disabled", false);
+  });
+
+  it("starts again with nothing ticked when the job changes", async () => {
+    api.load.mockResolvedValue(open);
+    const view = show();
+    await certifyButton();
+    fireEvent.click(screen.getByRole("checkbox"));
+    api.load.mockReturnValue(new Promise(() => {}));
+    view.rerender(<DryingGoalPanel inspectionId="job-2" areas={[]} />);
+    expect(screen.queryByRole("button", { name: "Certify drying" })).toBeNull();
+    expect(screen.getByText(/Loading the drying goal/)).toBeTruthy();
+  });
+
+  it("asks for a new sign-off as soon as another reading is added", async () => {
+    api.load.mockResolvedValueOnce(signed).mockResolvedValue({ ...signed, signOffCurrent: false });
+    const view = render(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
+    await screen.findByText(/certified and signed off/);
+    view.rerender(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
+    expect(await screen.findByText(/readings have changed/)).toBeTruthy();
+  });
+
+  it.each([
+    ["was recorded, it shows the sign-off", signed, false],
+    ["was not recorded, it says to check", open, true],
+  ])("when the answer is lost and the sign-off %s", async (_what, after, warns) => {
+    api.load.mockResolvedValueOnce(open).mockResolvedValue(after);
+    api.certify.mockRejectedValue(new OutcomeUnknownError());
+    show();
+    const button = await certifyButton();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(button);
+    if (warns) expect((await screen.findByRole("alert")).textContent).toMatch(/may have been saved/);
+    else {
+      expect(await screen.findByText(/certified and signed off/)).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
   });
 
   it("offers another try when loading fails", async () => {

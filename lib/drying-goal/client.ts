@@ -4,9 +4,9 @@
  * Screens import from here and never type the address or the body themselves.
  *
  * There is no "just check the readings" call on purpose. The server marks the
- * goal achieved the moment every reading is dry, and it never adds a sign-off
- * later. A check sent without the sign-off would leave the job achieved but
- * unsigned, and the claim could then never pass "Certify drying".
+ * goal achieved the moment every reading is dry, so a check sent without the
+ * sign-off would leave the job achieved but unsigned, and the claim would stay
+ * held until someone signed it.
  */
 import { apiErrorMessage } from "@/lib/api-error-message";
 
@@ -22,11 +22,14 @@ export interface DryingGoal {
   totalDryingDays: number | null;
   signedOffBy: string | null;
   signedOffAt: string | null;
+  /** False when the readings have changed since the sign-off, or it has none. */
+  signOffCurrent: boolean;
 }
 
 export interface FailingReading {
   location: string;
   surfaceType: string;
+  depth?: string | null;
   moistureLevel: number;
   target: number;
 }
@@ -40,18 +43,35 @@ export interface CertifyResult {
 const address = (inspectionId: string) =>
   `/api/inspections/${encodeURIComponent(inspectionId)}/drying-goal`;
 
+/**
+ * A save was sent and no readable answer came back, so nobody knows yet
+ * whether it was recorded. The screen reads the goal again before saying more.
+ */
+export class OutcomeUnknownError extends Error {
+  constructor() {
+    super(
+      "The connection dropped before the answer came back, so this may have been saved. Check the drying goal before trying again.",
+    );
+    this.name = "OutcomeUnknownError";
+  }
+}
+
 async function call<T>(
   inspectionId: string,
-  init: RequestInit | undefined,
+  init: RequestInit,
   fallback: string,
 ): Promise<T> {
   let res: Response;
   try {
     res = await fetch(address(inspectionId), init);
   } catch {
-    throw new Error("No connection. Nothing was changed; try again.");
+    throw init.method
+      ? new OutcomeUnknownError()
+      : new Error("No connection. Try again.");
   }
   const data = await res.json().catch(() => null);
+  // A cut-off success, or a gateway's error page, answers nothing either.
+  if (init.method && !data && (res.ok || res.status >= 500)) throw new OutcomeUnknownError();
   if (!res.ok || !data) throw new Error(apiErrorMessage(data) ?? fallback);
   return data as T;
 }
@@ -100,7 +120,8 @@ export function agreedOption(
 ): string {
   const picked = new Set(
     values.map((value) => {
-      const digit = value?.match(/[1-4]/)?.[0];
+      // The whole value must be a known label or its number: "Class 12" is not Class 1.
+      const digit = value?.trim().match(/^(?:category|class)?\s*([1-4])$/i)?.[1];
       return options.find((option) => digit && option.endsWith(` ${digit}`)) ?? "";
     }),
   );

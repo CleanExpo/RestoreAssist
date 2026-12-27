@@ -251,6 +251,7 @@ export interface MonitoredReading {
   id?: string;
   location: string;
   surfaceType: string;
+  depth?: string | null;
   moistureLevel: number;
   /** Required key: see ReferenceCandidate. */
   unit: string | null | undefined;
@@ -261,6 +262,7 @@ export interface MonitoredReading {
 export interface DryingGoalGap {
   location: string;
   surfaceType: string;
+  depth?: string | null;
   moistureLevel: number;
   target: number;
   basis: DryingGoalBasis;
@@ -299,6 +301,7 @@ export function evaluateDryingGoal(
       id: r.id,
       location: r.location,
       surfaceType: r.surfaceType,
+      depth: r.depth,
       moistureLevel: r.moistureLevel,
       target: goal.target,
       targetBasis: goal.basis,
@@ -308,6 +311,7 @@ export function evaluateDryingGoal(
       failing.push({
         location: r.location,
         surfaceType: r.surfaceType,
+        depth: r.depth,
         moistureLevel: r.moistureLevel,
         target: goal.target,
         basis: goal.basis,

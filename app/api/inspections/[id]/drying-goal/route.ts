@@ -26,14 +26,18 @@ import {
   MOISTURE_GUIDE_VALUES,
   dryingGoalAchievedMessage,
   dryingGoalCertificate,
-  dryingGoalProgressMessage,
-  evaluateDryingGoal,
-  pickReferenceReadings,
 } from "@/lib/iicrc-dry-standards";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
+import {
+  DRYING_READING_SELECT,
+  SIGN_OFF_OUT_OF_DATE,
+  holdDryingReadings,
+  judgeDrying,
+  signOffCovers,
+  type DryingJudgement,
+} from "@/lib/drying-goal/evidence";
 
 // Guide snapshot stored on the record at POST. At evaluation time a job's
 // reference reading for the material always wins over this snapshot.
@@ -45,57 +49,15 @@ function buildMaterialTargets(): Record<string, number> {
   return targets;
 }
 
-const READING_SELECT = {
-  id: true,
-  location: true,
-  surfaceType: true,
-  moistureLevel: true,
-  isBaseline: true,
-  isMonitoringPoint: true,
-  unit: true,
-  invalidatedAt: true,
-  recordedAt: true,
-  createdAt: true,
-} satisfies Prisma.MoistureReadingSelect;
-
-type GoalReading = Prisma.MoistureReadingGetPayload<{ select: typeof READING_SELECT }>;
-
-/** Reference reading (unaffected like material, same building) first; the
- * stored guide snapshot only where no reference exists. */
-function judgeReadings(rows: GoalReading[], materialTargets: Record<string, number>) {
-  const readings = latestMonitoringReadingsForDryingGoal(rows);
-  const evaluation = evaluateDryingGoal(readings, materialTargets, pickReferenceReadings(rows));
-  return { readings, evaluation, met: readings.length > 0 && evaluation.failing.length === 0 };
-}
-
-/** The answer for a goal that is not met: nothing recorded, and what is still wet. */
-function notMetResponse({ readings, evaluation }: ReturnType<typeof judgeReadings>) {
-  if (readings.length === 0) {
-    return NextResponse.json({
-      status: "IN_PROGRESS",
-      message: "No moisture readings recorded yet.",
-      readingsChecked: 0,
-      failingReadings: [],
-    });
-  }
+/** The answer for a goal that is not met: nothing recorded, and what is outstanding. */
+function notMetResponse({ readings, evaluation, outstanding }: DryingJudgement) {
   return NextResponse.json({
     status: "IN_PROGRESS",
-    message: dryingGoalProgressMessage(evaluation.failing.length),
+    message: outstanding.join(" "),
     readingsChecked: readings.length,
     failingReadings: evaluation.failing,
     goalBases: evaluation.bases,
   });
-}
-
-/**
- * RA-8804: holds the job's readings still while the goal is certified.
- * Every new reading points at its Inspection row, and Postgres makes that
- * insert wait for this lock, whichever screen or tool saves it. Locking the
- * existing readings does the same for a correction.
- */
-async function holdReadings(tx: Prisma.TransactionClient, inspectionId: string) {
-  await tx.$queryRaw`SELECT "id" FROM "Inspection" WHERE "id" = ${inspectionId} FOR UPDATE`;
-  await tx.$queryRaw`SELECT "id" FROM "MoistureReading" WHERE "inspectionId" = ${inspectionId} ORDER BY "id" FOR UPDATE`;
 }
 
 interface RouteParams {
@@ -187,8 +149,24 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       }
     }
 
+    // RA-8804: a sign-off covers the readings it was made on. The screen asks
+    // for a new one when they have changed since.
+    const signOffCurrent = Boolean(
+      record?.signedOffBy &&
+        signOffCovers(
+          record.finalReadingsSnapshot,
+          judgeDrying(
+            await prisma.moistureReading.findMany({
+              where: { inspectionId },
+              select: DRYING_READING_SELECT,
+            }),
+            record.materialTargets,
+          ),
+        ),
+    );
+
     return NextResponse.json({
-      dryingGoal: record,
+      dryingGoal: record && { ...record, signOffCurrent },
       targetCurve,
       projectedCompletion,
     });
@@ -367,7 +345,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const inspection = await prisma.inspection.findFirst({
       where: tenancy.data.inspectionManyWhere,
       include: {
-        moistureReadings: { select: READING_SELECT },
+        moistureReadings: { select: DRYING_READING_SELECT },
       },
     });
     if (!inspection) {
@@ -389,7 +367,11 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       });
     }
 
-    if (record.goalAchieved) {
+    const firstLook = judgeDrying(inspection.moistureReadings, record.materialTargets);
+    const unchanged = signOffCovers(record.finalReadingsSnapshot, firstLook);
+    // Nothing to do when the goal was met on these same readings, unless it
+    // still lacks the sign-off this request asks for.
+    if (record.goalAchieved && unchanged && (record.signedOffBy || !signOffRequested)) {
       return NextResponse.json({
         status: "ACHIEVED",
         goalAchievedAt: record.goalAchievedAt,
@@ -397,10 +379,11 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         message: `Drying Goal: ACHIEVED — certified ${record.goalAchievedAt?.toISOString()}`,
       });
     }
-
-    const materialTargets = record.materialTargets as Record<string, number>;
-    const firstLook = judgeReadings(inspection.moistureReadings, materialTargets);
     if (!firstLook.met) return notMetResponse(firstLook);
+    // A plain check must never replace a recorded sign-off with an unsigned one.
+    if (record.goalAchieved && !signOffRequested) {
+      return notMetResponse({ ...firstLook, outstanding: [SIGN_OFF_OUT_OF_DATE] });
+    }
 
     // ALL readings are at or below target. Marking the goal ACHIEVED is a
     // certification that goes into the report, so it stays with the owner's
@@ -419,7 +402,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const now = new Date();
     const startedAt = record.startedAt;
     const dryingMs = now.getTime() - startedAt.getTime();
-    const totalDryingDays = Math.ceil(dryingMs / (1000 * 60 * 60 * 24));
+    const daysToNow = Math.ceil(dryingMs / (1000 * 60 * 60 * 24));
 
     // Scoped and conditional: a reassignment, or a concurrent certify, between
     // the read above and this write changes 0 rows. The readings are held and
@@ -429,27 +412,56 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       tenancy.data.inspectionManyWhere,
       { updatedAt: now },
       async (tx) => {
-        const judged = judgeReadings(
-          await tx.moistureReading.findMany({ where: { inspectionId }, select: READING_SELECT }),
-          materialTargets,
+        const judged = judgeDrying(
+          await tx.moistureReading.findMany({
+            where: { inspectionId },
+            select: DRYING_READING_SELECT,
+          }),
+          record.materialTargets,
         );
         if (!judged.met) return { judged, record: null };
         const claimed = await tx.dryingGoalRecord.updateMany({
-          where: { inspectionId, goalAchieved: false },
+          where: {
+            inspectionId,
+            goalAchieved: record.goalAchieved,
+            signedOffAt: record.signedOffAt,
+          },
           data: {
             goalAchieved: true,
-            goalAchievedAt: now,
-            totalDryingDays,
+            // Signing a goal already met on these same readings keeps the date
+            // it was met. Changed readings are a new certification.
+            ...(record.goalAchieved && signOffCovers(record.finalReadingsSnapshot, judged)
+              ? {}
+              : { goalAchievedAt: now, totalDryingDays: daysToNow }),
             finalReadingsSnapshot: judged.evaluation.snapshot as unknown as Prisma.InputJsonValue,
             signedOffBy: signOffRequested ? session.user.id : null,
             signedOffAt: signOffRequested ? now : null,
           },
         });
         if (claimed.count === 0) return null;
+        if (record.goalAchieved) {
+          // The earlier certification stays on the job's history.
+          await tx.auditLog.create({
+            data: {
+              inspectionId,
+              action: "Drying goal signed off again",
+              entityType: "DryingGoalRecord",
+              entityId: record.id,
+              userId: session.user.id,
+              previousValue: JSON.stringify({
+                goalAchievedAt: record.goalAchievedAt,
+                totalDryingDays: record.totalDryingDays,
+                signedOffBy: record.signedOffBy,
+                signedOffAt: record.signedOffAt,
+                finalReadingsSnapshot: record.finalReadingsSnapshot,
+              }),
+            },
+          });
+        }
         const certified = await tx.dryingGoalRecord.findUnique({ where: { inspectionId } });
         return certified && { judged, record: certified };
       },
-      { lockFirst: (tx) => holdReadings(tx, inspectionId) },
+      { lockFirst: (tx) => holdDryingReadings(tx, inspectionId) },
     );
     if (outcome && !outcome.record) return notMetResponse(outcome.judged);
     if (!outcome?.record) {
@@ -462,6 +474,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
     const { record: updated } = outcome;
     const { readings, evaluation } = outcome.judged;
+    const totalDryingDays = updated.totalDryingDays ?? daysToNow;
 
     void notifyClientDryingChange(inspectionId);
 

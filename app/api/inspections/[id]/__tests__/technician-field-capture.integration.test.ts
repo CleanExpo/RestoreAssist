@@ -1271,7 +1271,17 @@ describe.skipIf(!process.env.DATABASE_URL)(
       // The seeded reading (30 on drywall) is above target; make it dry.
       await prisma.moistureReading.updateMany({
         where: { inspectionId: job.id },
-        data: { moistureLevel: 1 },
+        data: { moistureLevel: 1, isMonitoringPoint: true },
+      });
+      await prisma.moistureReading.create({
+        data: {
+          inspectionId: job.id,
+          location: "Unaffected room",
+          surfaceType: "Drywall",
+          moistureLevel: 5,
+          depth: "Surface",
+          isBaseline: true,
+        },
       });
       as2(w.T);
       await expectStatus(

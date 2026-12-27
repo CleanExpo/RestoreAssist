@@ -66,6 +66,7 @@ export async function loadClaimContext(
       id: true,
       location: true,
       surfaceType: true,
+      depth: true,
       moistureLevel: true,
       unit: true,
       isBaseline: true,

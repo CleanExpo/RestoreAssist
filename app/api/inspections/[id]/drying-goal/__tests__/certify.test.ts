@@ -83,14 +83,17 @@ beforeEach(() => {
         location: "Hall",
         surfaceType: "Drywall",
         moistureLevel: 5,
+        isMonitoringPoint: true,
         recordedAt: new Date("2026-10-10T00:00:00Z"),
         createdAt: new Date("2026-10-10T00:00:00Z"),
       },
+      { id: "r0", location: "Study", surfaceType: "Drywall", moistureLevel: 6, isBaseline: true },
     ],
   });
   m.recordFindUnique.mockResolvedValue({
     inspectionId: "insp_1",
     goalAchieved: false,
+    signedOffAt: null,
     materialTargets: { Drywall: 20 },
     startedAt: new Date("2026-10-08T00:00:00Z"),
     iicrcReference: "IICRC S500:2021 §11.4",
@@ -148,6 +151,7 @@ describe("drying-goal PUT certification (D-028)", () => {
     expect(m.txUpdateMany.mock.calls[0][0].where).toEqual({
       inspectionId: "insp_1",
       goalAchieved: false,
+      signedOffAt: null,
     });
     expect(m.claim).toHaveBeenCalledWith(SCOPE, expect.anything());
   });

@@ -23,6 +23,17 @@ function ctx(overrides: Partial<GuardContext> = {}): GuardContext {
 // ── certify_drying ──────────────────────────────────────────────────────────
 
 describe("certifyDryingGuard", () => {
+  const row = (over: Record<string, unknown>) => ({
+    location: "Hall",
+    surfaceType: "timber",
+    depth: "Surface",
+    moistureLevel: 10,
+    unit: "%MC",
+    isBaseline: false,
+    isMonitoringPoint: false,
+    invalidatedAt: null,
+    ...over,
+  });
   function db(opts: {
     goalRecord?: {
       id: string;
@@ -42,21 +53,15 @@ describe("certifyDryingGuard", () => {
                 goalAchieved: true,
                 signedOffBy: "u_senior",
                 signedOffAt: new Date(),
+                finalReadingsSnapshot: [{ id: "m", moistureLevel: 10, target: 10 }],
               }
             : opts.goalRecord,
       },
       moistureReading: {
-        count: async (q: {
-          where: {
-            inspectionId: string;
-            isBaseline?: boolean;
-            isMonitoringPoint?: boolean;
-          };
-        }) => {
-          if (q.where.isBaseline) return opts.baselineCount ?? 1;
-          if (q.where.isMonitoringPoint) return opts.monitoringCount ?? 1;
-          return 0;
-        },
+        findMany: async () => [
+          ...Array.from({ length: opts.baselineCount ?? 1 }, () => row({ id: "b", isBaseline: true })),
+          row({ id: "m", isMonitoringPoint: (opts.monitoringCount ?? 1) > 0 }),
+        ],
       },
     };
   }

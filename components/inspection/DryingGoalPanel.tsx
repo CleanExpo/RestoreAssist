@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import {
   DRYING_CATEGORIES,
   DRYING_CLASSES,
+  OutcomeUnknownError,
   agreedOption,
   certifyDryingGoal,
   loadDryingGoal,
@@ -37,8 +38,18 @@ const day = (iso: string | null) =>
       })
     : "date not recorded";
 
-/** Start the drying goal, then certify and sign it off (RA-8804). */
-export default function DryingGoalPanel({
+const isSigned = (goal: DryingGoal) =>
+  goal.goalAchieved && Boolean(goal.signedOffBy) && goal.signOffCurrent;
+
+/**
+ * Start the drying goal, then certify and sign it off (RA-8804). Each job gets
+ * its own panel, so a tick or an answer never carries over to another job.
+ */
+export default function DryingGoalPanel(props: DryingGoalPanelProps) {
+  return <JobDryingGoal key={props.inspectionId} {...props} />;
+}
+
+function JobDryingGoal({
   inspectionId,
   areas,
   readingsVersion = 0,
@@ -59,24 +70,25 @@ export default function DryingGoalPanel({
 
   const load = useCallback(async () => {
     try {
-      setGoal(await loadDryingGoal(inspectionId));
+      const latest = await loadDryingGoal(inspectionId);
+      setGoal(latest);
       setState("ready");
+      return latest;
     } catch (err) {
       setError((err as Error).message);
       setState("failed");
+      return null;
     }
   }, [inspectionId]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
     setResult(null);
     setConfirmed(false);
-  }, [readingsVersion]);
+    void load();
+  }, [load, readingsVersion]);
 
-  const run = async (work: () => Promise<void>) => {
+  /** `saved` says whether the reloaded goal shows this work was recorded. */
+  const run = async (work: () => Promise<void>, saved: (goal: DryingGoal) => boolean) => {
     setBusy(true);
     setError(null);
     setResult(null);
@@ -84,11 +96,17 @@ export default function DryingGoalPanel({
       await work();
       await load();
     } catch (err) {
+      if (err instanceof OutcomeUnknownError) {
+        const latest = await load();
+        if (latest && saved(latest)) return;
+      }
       setError((err as Error).message);
     } finally {
       setBusy(false);
     }
   };
+
+  const signed = goal !== null && isSigned(goal);
 
   return (
     <Card>
@@ -120,11 +138,13 @@ export default function DryingGoalPanel({
             className="space-y-3"
             onSubmit={(event) => {
               event.preventDefault();
-              void run(() =>
-                startDryingGoal(inspectionId, {
-                  targetCategory: category,
-                  targetClass: waterClass,
-                }),
+              void run(
+                () =>
+                  startDryingGoal(inspectionId, {
+                    targetCategory: category,
+                    targetClass: waterClass,
+                  }),
+                () => true,
               );
             }}
           >
@@ -168,13 +188,13 @@ export default function DryingGoalPanel({
           </form>
         )}
 
-        {state === "ready" && goal && !goal.goalAchieved && (
+        {state === "ready" && goal && !signed && (
           <div className="space-y-3">
             <p className={mutedClass}>
               Started {day(goal.startedAt)} · {goal.targetCategory} · {goal.targetClass}
             </p>
             <p className={mutedClass}>
-              The claim also needs at least one reference reading from an
+              Sign-off also needs at least one reference reading from an
               unaffected area and one monitoring point. Mark them when you{" "}
               <Link
                 href={`/dashboard/inspections/${inspectionId}?tab=moisture`}
@@ -184,6 +204,13 @@ export default function DryingGoalPanel({
               </Link>
               .
             </p>
+            {goal.goalAchieved && (
+              <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
+                {goal.signedOffBy
+                  ? `The readings have changed since drying was signed off on ${day(goal.signedOffAt)}. It needs signing off again before the claim can move past drying.`
+                  : `This goal was marked met on ${day(goal.goalAchievedAt)} without a sign-off. It needs one before the claim can move past drying.`}
+              </p>
+            )}
             <div className="flex items-start gap-2">
               <Checkbox
                 id={`${fieldId}-confirm`}
@@ -202,7 +229,7 @@ export default function DryingGoalPanel({
                 void run(async () => {
                   setResult(await certifyDryingGoal(inspectionId));
                   setConfirmed(false);
-                })
+                }, isSigned)
               }
             >
               {busy ? "Checking…" : "Certify drying"}
@@ -217,7 +244,8 @@ export default function DryingGoalPanel({
                   <ul className="mt-2 list-disc space-y-1 pl-5">
                     {result.failingReadings.map((reading, index) => (
                       <li key={`${reading.location}-${index}`}>
-                        {reading.location} ({reading.surfaceType}):{" "}
+                        {reading.location} (
+                        {[reading.surfaceType, reading.depth].filter(Boolean).join(", ")}):{" "}
                         {reading.moistureLevel}, goal {reading.target}
                       </li>
                     ))}
@@ -228,19 +256,11 @@ export default function DryingGoalPanel({
           </div>
         )}
 
-        {state === "ready" && goal?.goalAchieved && goal.signedOffBy && (
+        {state === "ready" && goal && signed && (
           <p role="status" className="text-sm font-medium text-success">
             Drying certified and signed off on{" "}
             {day(goal.signedOffAt ?? goal.goalAchievedAt)}
             {goal.totalDryingDays != null && ` after ${goal.totalDryingDays} day(s)`}.
-          </p>
-        )}
-
-        {state === "ready" && goal?.goalAchieved && !goal.signedOffBy && (
-          <p role="alert" className="text-sm text-destructive">
-            This goal was marked met on {day(goal.goalAchievedAt)} without a
-            sign-off, so the claim cannot be certified. Contact support to have
-            it corrected.
           </p>
         )}
 

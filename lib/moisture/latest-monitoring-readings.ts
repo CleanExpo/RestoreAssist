@@ -10,6 +10,9 @@ export type MoistureReadingRow = {
   id: string;
   location: string;
   surfaceType: string;
+  // Required key: a deep and a surface reading are different points, so a
+  // reader that forgets to select it must not compile (RA-8804).
+  depth: string | null | undefined;
   moistureLevel: number;
   unit?: string | null;
   // Required keys (RA-8508 review): readers select both, or pass null when
@@ -29,13 +32,15 @@ function readingTimestamp(r: MoistureReadingRow): number {
 }
 
 function pointKey(r: MoistureReadingRow): string {
-  return `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`;
+  return [r.location, r.surfaceType, r.depth || "Surface"]
+    .map((part) => part.trim().toLowerCase())
+    .join("|");
 }
 
 /**
  * Readings that participate in drying-goal evaluation:
  * - excludes baselines (reference only)
- * - one row per location+surface: the newest by recordedAt/createdAt
+ * - one row per location+surface+depth: the newest by recordedAt/createdAt
  */
 export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingRow>(
   readings: T[],

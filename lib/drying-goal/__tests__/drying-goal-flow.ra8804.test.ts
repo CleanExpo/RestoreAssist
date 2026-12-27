@@ -15,15 +15,16 @@ const h = vi.hoisted(() => ({
   goal: null as Row | null,
   readings: [] as Row[],
   viaAssignment: false,
+  history: [] as Row[],
 }));
 
 const goalTable = {
-  findUnique: async () => h.goal,
-  findFirst: async () => h.goal,
+  findUnique: async () => h.goal && { ...h.goal },
+  findFirst: async () => h.goal && { ...h.goal },
   create: async ({ data }: { data: Row }) =>
     (h.goal = { id: "g1", startedAt: new Date(Date.now() - 3 * 864e5), signedOffBy: null, ...data }),
-  updateMany: async ({ data }: { data: Row }) => {
-    if (!h.goal || h.goal.goalAchieved) return { count: 0 };
+  updateMany: async ({ where, data }: { where: Row; data: Row }) => {
+    if (!h.goal || h.goal.goalAchieved !== where.goalAchieved) return { count: 0 };
     Object.assign(h.goal, data);
     return { count: 1 };
   },
@@ -31,12 +32,9 @@ const goalTable = {
 const db = {
   dryingGoalRecord: goalTable,
   inspection: { findFirst: async () => ({ id: "i1", moistureReadings: h.readings }) },
+  auditLog: { create: async ({ data }: { data: Row }) => void h.history.push(data) },
   moistureReading: {
     findMany: async () => h.readings,
-    count: async ({ where }: { where: Row }) =>
-      h.readings.filter((r) =>
-        "isBaseline" in where ? r.isBaseline : r.isMonitoringPoint,
-      ).length,
   },
 };
 
@@ -65,6 +63,7 @@ import { GET, POST, PUT } from "@/app/api/inspections/[id]/drying-goal/route";
 import { certifyDryingGuard } from "@/lib/progress/guards/drying";
 import {
   DRYING_CATEGORIES,
+  OutcomeUnknownError,
   agreedOption,
   certifyDryingGoal,
   loadDryingGoal,
@@ -75,6 +74,7 @@ const reading = (over: Row): Row => ({
   id: Math.random().toString(36),
   location: "Hall",
   surfaceType: "timber",
+  depth: "Surface",
   moistureLevel: 10,
   unit: "%MC",
   isBaseline: false,
@@ -99,6 +99,7 @@ const START = { targetCategory: "Category 1", targetClass: "Class 2" };
 
 beforeEach(() => {
   h.goal = null;
+  h.history = [];
   h.viaAssignment = false;
   h.readings = [
     reading({ location: "Study", moistureLevel: 12, isBaseline: true }),
@@ -148,10 +149,101 @@ describe("start, certify, then the claim step", () => {
     expect(h.goal).toMatchObject({ goalAchieved: false });
   });
 
-  it("a goal met without the sign-off still holds the claim", async () => {
+  it("a goal met without the sign-off holds the claim until it is signed", async () => {
     await startDryingGoal("i1", START);
-    Object.assign(h.goal!, { goalAchieved: true });
+    await fetch("/api/inspections/i1/drying-goal", { method: "PUT", body: "{}" });
+    const metOn = h.goal!.goalAchievedAt;
+    expect(h.goal).toMatchObject({ goalAchieved: true, signedOffBy: null });
     expect((await guard()).reason).toMatch(/signed off/);
+
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+    expect(h.goal).toMatchObject({ signedOffBy: "manager_1", goalAchievedAt: metOn });
+    expect((await guard()).passed).toBe(true);
+  });
+
+  it.each([
+    ["no reference reading", 0, /reference reading/],
+    ["a withdrawn reference reading", 0, /reference reading/],
+    ["no monitoring point", 1, /monitoring point/],
+  ])("%s stops the sign-off and says what to add", async (what, index, says) => {
+    if (what.includes("withdrawn")) h.readings[index].invalidatedAt = new Date();
+    else Object.assign(h.readings[index], { isBaseline: false, isMonitoringPoint: index === 0 });
+    await startDryingGoal("i1", START);
+    const res = await certifyDryingGoal("i1");
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.message).toMatch(says);
+    expect(h.goal).toMatchObject({ goalAchieved: false, signedOffBy: null });
+  });
+
+  it("a dry surface never hides a wet reading deeper at the same spot", async () => {
+    h.readings.splice(1, 0, reading({ depth: "Deep", moistureLevel: 30, recordedAt: new Date(0) }));
+    await startDryingGoal("i1", START);
+    const res = await certifyDryingGoal("i1");
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.failingReadings).toMatchObject([{ location: "Hall", depth: "Deep", moistureLevel: 30 }]);
+  });
+
+  it("a wet reading after the sign-off holds the claim until it is dried and signed again", async () => {
+    await startDryingGoal("i1", START);
+    await certifyDryingGoal("i1");
+    expect((await loadDryingGoal("i1"))?.signOffCurrent).toBe(true);
+    const first = { ...h.goal };
+
+    h.readings.push(reading({ location: "Bath", moistureLevel: 30 }));
+    expect((await guard()).reason).toMatch(/1 reading\(s\) still above/);
+    expect((await loadDryingGoal("i1"))?.signOffCurrent).toBe(false);
+    expect((await certifyDryingGoal("i1")).status).toBe("IN_PROGRESS");
+    expect(h.goal).toEqual(first);
+
+    h.readings.push(reading({ location: "Bath", moistureLevel: 9, recordedAt: new Date(Date.now() + 1000) }));
+    expect((await guard()).reason).toMatch(/Sign off again/);
+    // A plain check must not replace the sign-off with an unsigned one.
+    const plain = await fetch("/api/inspections/i1/drying-goal", { method: "PUT", body: "{}" });
+    expect((await plain.json()).status).toBe("IN_PROGRESS");
+    expect(h.goal).toEqual(first);
+
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+    expect((await guard()).passed).toBe(true);
+    expect(h.history).toHaveLength(1);
+    expect(JSON.parse(h.history[0].previousValue as string)).toMatchObject({
+      signedOffBy: "manager_1",
+      finalReadingsSnapshot: [{ location: "Hall" }],
+    });
+  });
+
+  it.each([
+    ["corrected", (r: Row) => (r.moistureLevel = 11)],
+    ["withdrawn", (r: Row) => (r.invalidatedAt = new Date())],
+  ])("a reading %s after the sign-off needs a new one", async (_what, change) => {
+    h.readings.push(reading({ location: "Bath", isMonitoringPoint: true }));
+    await startDryingGoal("i1", START);
+    await certifyDryingGoal("i1");
+    change(h.readings[2]);
+    expect((await guard()).reason).toMatch(/Sign off again/);
+  });
+});
+
+describe("a save with no readable answer", () => {
+  it("is never reported as unchanged", async () => {
+    await startDryingGoal("i1", START);
+    const server = globalThis.fetch;
+    vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+      await server(...args);
+      throw new TypeError("network");
+    });
+    await expect(certifyDryingGoal("i1")).rejects.toBeInstanceOf(OutcomeUnknownError);
+    expect(h.goal).toMatchObject({ signedOffBy: "manager_1" });
+    await expect(loadDryingGoal("i1")).rejects.toThrow("No connection. Try again.");
+  });
+
+  it.each([
+    ["a gateway page", () => new Response("<html>", { status: 502 }), true],
+    ["a cut-off success", () => new Response("{", { status: 200 }), true],
+    ["the server's own refusal", () => Response.json({ error: "No" }, { status: 409 }), false],
+  ])("treats %s correctly", async (_what, answer, unknown) => {
+    vi.stubGlobal("fetch", async () => answer());
+    const err = await startDryingGoal("i1", START).catch((e) => e);
+    expect(err instanceof OutcomeUnknownError).toBe(unknown);
   });
 });
 
@@ -161,6 +253,9 @@ describe("agreedOption", () => {
     expect(agreedOption(["Category 2", "Category 3"], DRYING_CATEGORIES)).toBe("");
     expect(agreedOption(["Category 2", null], DRYING_CATEGORIES)).toBe("");
     expect(agreedOption([], DRYING_CATEGORIES)).toBe("");
+    for (const odd of ["Category 12", "-1", "1.5", "Room 1"]) {
+      expect(agreedOption([odd], DRYING_CATEGORIES)).toBe("");
+    }
   });
 });
 
