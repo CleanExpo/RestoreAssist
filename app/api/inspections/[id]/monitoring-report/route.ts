@@ -25,9 +25,9 @@ import { apiError, fromException } from "@/lib/api-errors";
 import {
   DRYING_GOAL_BASIS_SHORT,
   isProgressReading,
-  materialKey,
   pickReferenceReadings,
   resolveDryingGoal,
+  storedTargetFor,
   storedTargetsByMaterial,
 } from "@/lib/iicrc-dry-standards";
 import {
@@ -37,6 +37,7 @@ import {
   judgeDrying,
   type DryingReading,
 } from "@/lib/drying-goal/evidence";
+import { pointNames } from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 
 /** Format a Date to a YYYY-MM-DD string in local time */
@@ -51,6 +52,8 @@ type RawReading = DryingReading & { notes: string | null };
 
 interface ReadingSnapshot {
   id: string;
+  /** Names the monitored point, so charts never mix two points in one room. */
+  point: string;
   location: string;
   surfaceType: string;
   moistureLevel: number;
@@ -158,6 +161,7 @@ async function buildReport(
   // The same judgement as the sign-off, so the page can't call a job dry while
   // a room read on an earlier day is still wet.
   const judged = judgeDrying(allReadings, materialTargets);
+  const names = pointNames(judged.evidence.rows);
   const byDate = new Map<string, RawReading[]>();
   const byTime = allReadings
     .filter(isProgressReading)
@@ -193,11 +197,12 @@ async function buildReport(
       const target = resolveDryingGoal(
         r.surfaceType,
         references,
-        storedTargets[materialKey(r.surfaceType)],
+        storedTargetFor(storedTargets, r.surfaceType),
         r.unit,
       ).target;
       return {
         id: r.id,
+        point: names.get(r.id) ?? r.location,
         location: r.location,
         surfaceType: r.surfaceType,
         moistureLevel: r.moistureLevel,
@@ -382,13 +387,10 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       });
     }
 
-    const body = (await request.json().catch(() => ({}))) as {
-      date?: string;
-      notes?: string;
-    };
-    const { date, notes } = body;
+    const body: unknown = await request.json().catch(() => null);
+    const { date, notes } = (body ?? {}) as { date?: unknown; notes?: unknown };
 
-    if (!date || !notes) {
+    if (typeof date !== "string" || typeof notes !== "string" || !date || !notes) {
       return apiError(request, {
         code: "VALIDATION",
         message: "Both 'date' (YYYY-MM-DD) and 'notes' are required",

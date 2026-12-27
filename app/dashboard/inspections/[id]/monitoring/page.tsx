@@ -28,6 +28,8 @@ type DryingStatus = "PROGRESSING" | "PLATEAU" | "ACHIEVED" | "NO_DATA";
 
 interface ReadingSnapshot {
   id: string;
+  /** Names the monitored point; two points in one room have different names. */
+  point?: string;
   location: string;
   surfaceType: string;
   moistureLevel: number;
@@ -167,6 +169,7 @@ export default function MonitoringPage({
         if (superseded) return;
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
+          if (superseded) return;
           setError(
             apiErrorMessage(data) ??
               "Failed to load monitoring report",
@@ -219,7 +222,10 @@ export default function MonitoringPage({
   // RA-8590: the drying charts plot the same progress readings as the daily
   // log (reference and invalidated readings are already excluded by the API)
   // and draw the goal from the job's reference readings.
-  const chartReadings = report.dailyLogs.flatMap((log) => log.readings);
+  // Each point is its own line, so a dry point can't stand in for a wet one.
+  const chartReadings = report.dailyLogs.flatMap((log) =>
+    log.readings.map((r) => ({ ...r, location: r.point ?? r.location })),
+  );
   const references = report.references ?? {};
 
   return (

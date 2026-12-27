@@ -309,17 +309,6 @@ function JobDryingGoal({
             >
               {busy ? "Checking…" : "Certify drying"}
             </Button>
-            {!pageCurrent && (
-              <div role="status" className="space-y-2 text-sm text-amber-800 dark:text-amber-200">
-                <p>
-                  The readings on this page are out of date. You can sign off once the
-                  latest ones are showing.
-                </p>
-                <Button type="button" variant="outline" onClick={onOutOfDate}>
-                  Show the latest readings
-                </Button>
-              </div>
-            )}
             {result?.status === "IN_PROGRESS" && !resultCurrent && (
               <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
                 Not certified. The readings have changed since that check, so check
@@ -347,7 +336,19 @@ function JobDryingGoal({
           </div>
         )}
 
-        {state === "ready" && goal && signed && (
+        {state === "ready" && goal && !pageCurrent && (
+          <div role="status" className="space-y-2 text-sm text-amber-800 dark:text-amber-200">
+            <p>
+              The readings on this page are out of date. The sign-off shows once the
+              latest ones are showing.
+            </p>
+            <Button type="button" variant="outline" onClick={onOutOfDate}>
+              Show the latest readings
+            </Button>
+          </div>
+        )}
+
+        {state === "ready" && goal && signed && pageCurrent && (
           <p role="status" className="text-sm font-medium text-success">
             Drying goal met on {day(goal.goalAchievedAt)}
             {goal.totalDryingDays != null && ` after ${goal.totalDryingDays} day(s)`}.

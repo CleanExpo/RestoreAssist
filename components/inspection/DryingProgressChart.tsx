@@ -49,6 +49,7 @@ import {
   chartReadingGoal,
   chartReferenceLines,
   getDryStandard,
+  guideMaterial,
   STATUS_COLORS,
   MOISTURE_GUIDE_LABEL,
   type ChartReadingGoal,
@@ -100,45 +101,12 @@ function seriesKey(location: string, surfaceType: string) {
   return `${location} (${surfaceType})`;
 }
 
-/** Map surfaceType string → guide material key */
-function toMaterial(surfaceType: string): string {
-  const s = surfaceType.toLowerCase();
-  if (s.includes("timber") || s.includes("hardwood") || s.includes("wood"))
-    return "timber";
-  if (s.includes("softwood") || s.includes("pine")) return "softwood";
-  if (
-    s.includes("plasterboard") ||
-    s.includes("drywall") ||
-    s.includes("gypsum")
-  )
-    return "plasterboard";
-  if (s.includes("concrete") || s.includes("masonry") || s.includes("slab"))
-    return "concrete";
-  if (s.includes("carpet")) return "carpet";
-  if (s.includes("vinyl") || s.includes("lvt") || s.includes("lvp"))
-    return "vinyl";
-  if (
-    s.includes("particleboard") ||
-    s.includes("mdf") ||
-    s.includes("chipboard")
-  )
-    return "particleboard";
-  if (s.includes("brick") || s.includes("render")) return "brick";
-  if (
-    s.includes("insulation") ||
-    s.includes("batts") ||
-    s.includes("fibreglass")
-  )
-    return "insulation";
-  return "other";
-}
-
 /** Goal for a reading: its reference when one exists, else its guide row. */
 function goalFor(
   r: { surfaceType: string; moistureLevel: number; unit?: string | null },
   references: Record<string, number>,
 ): ChartReadingGoal {
-  return chartReadingGoal(r, references, toMaterial(r.surfaceType));
+  return chartReadingGoal(r, references);
 }
 
 /** Day label relative to a start date */
@@ -333,7 +301,7 @@ export default function DryingProgressChart({
   // Find the most common material for the primary reference line
   const materialCounts: Record<string, number> = {};
   for (const r of readings) {
-    const m = toMaterial(r.surfaceType);
+    const m = guideMaterial(r.surfaceType);
     materialCounts[m] = (materialCounts[m] || 0) + 1;
   }
   const primaryMaterial =
@@ -641,7 +609,7 @@ export default function DryingProgressChart({
               {series.map((s) => {
                 const r = latestMap[s];
                 if (!r) return null;
-                const std = getDryStandard(toMaterial(r.surfaceType));
+                const std = getDryStandard(r.surfaceType);
                 const goal = goalFor(r, references);
                 const status = goal.status;
                 const colors = STATUS_COLORS[status];

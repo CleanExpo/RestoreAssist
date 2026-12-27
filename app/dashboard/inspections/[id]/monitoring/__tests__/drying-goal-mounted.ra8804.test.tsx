@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** RA-8804: the drying goal panel is on the Monitoring page, with readings or without. */
 import { Suspense } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -96,4 +96,29 @@ it("loads the log again before offering a sign-off on readings added elsewhere",
   await screen.findByText("Kitchen");
   fireEvent.click(await screen.findByRole("checkbox"));
   expect(await screen.findByRole("button", { name: "Certify drying" })).toHaveProperty("disabled", false);
+});
+
+it("an older load that fails late leaves no warning over the newer log", async () => {
+  let failLate: (() => void) | undefined;
+  let logs = 0;
+  let version = "v1";
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (!url.endsWith("/monitoring-report")) {
+      return Response.json({ dryingGoal: { startedAt: "2026-12-19T00:00:00.000Z", goalAchieved: false, evidenceVersion: version } });
+    }
+    logs += 1;
+    if (logs === 2) {
+      return { ok: false, status: 500, json: () => new Promise((resolve) => (failLate = () => resolve({ error: "Down" }))) };
+    }
+    return Response.json({ report: { ...report, evidenceVersion: logs === 1 ? "v1" : version } });
+  });
+  await show();
+  version = "v2";
+  fireEvent.focus(window);
+  await waitFor(() => expect(failLate).toBeDefined());
+  fireEvent.click(await screen.findByRole("button", { name: "Show the latest readings" }));
+  await waitFor(() => expect(logs).toBe(3));
+  await waitFor(() => expect(screen.queryByText(/out of date/)).toBeNull());
+  await act(async () => failLate!());
+  expect(screen.queryByRole("alert")).toBeNull();
 });

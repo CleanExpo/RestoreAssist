@@ -9,8 +9,7 @@ import type { Prisma } from "@prisma/client";
 import {
   dryingGoalProgressMessage,
   evaluateDryingGoal,
-  materialKey,
-  newestReferences,
+  pickReferenceReadings,
 } from "@/lib/iicrc-dry-standards";
 import {
   countMonitoringPoints,
@@ -65,30 +64,14 @@ export const READINGS_CHANGED_WHILE_SIGNING =
  */
 export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) {
   const rows = allRows.filter((row) => isMoistureContentUnit(row.unit));
-  const references = newestReferences(rows);
+  const references = pickReferenceReadings(rows);
   const readings = latestMonitoringReadingsForDryingGoal(rows);
-  const evaluated = evaluateDryingGoal(
+  const evaluation = evaluateDryingGoal(
     readings,
     (materialTargets ?? {}) as Record<string, number>,
-    Object.fromEntries([...references].map(([material, { mc }]) => [material, mc])),
+    references,
   );
-  // The goal is only as good as the reading behind it, so the record names it.
-  const evaluation = {
-    ...evaluated,
-    snapshot: evaluated.snapshot.map((row) => {
-      const source =
-        row.targetBasis === "reference"
-          ? references.get(materialKey(row.surfaceType as string))?.reading
-          : undefined;
-      return {
-        ...row,
-        referenceId: source?.id ?? null,
-        referenceLocation: source?.location ?? null,
-        referenceRoomId: source?.sketchRoomId ?? null,
-      };
-    }),
-  };
-  const referenceCount = references.size;
+  const referenceCount = Object.keys(references).length;
   const monitoringPointCount = countMonitoringPoints(rows);
 
   const outstanding: string[] = [];
@@ -103,6 +86,8 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
   const floors = new Map(rows.map((row) => [row.id, row.sketchRoom?.floorNumber]));
 
   return {
+    /** Everything the judgement was made on. */
+    evidence: { rows, materialTargets },
     readings,
     evaluation,
     failing: evaluation.failing.map((gap) => ({ ...gap, floor: floors.get(gap.id ?? "") ?? null })),
@@ -116,55 +101,57 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
 
 export type DryingJudgement = ReturnType<typeof judgeDrying>;
 
-// Everything that decides whether a sign-off still holds: which reading, the
-// point it was taken at, its value, the goal it was judged against and the
-// reference reading that set the goal.
-const COVERED_FIELDS = [
-  "id",
-  "location",
-  "surfaceType",
-  "depth",
-  "sketchRoomId",
-  "mapX",
-  "mapY",
-  "unit",
-  "moistureLevel",
-  "target",
-  "targetBasis",
-  "referenceId",
-  "referenceLocation",
-  "referenceRoomId",
-] as const;
-
-/** Null when the snapshot is missing or too old to say what it covered. */
-function covered(snapshot: unknown): string | null {
-  if (!Array.isArray(snapshot)) return null;
-  const rows = snapshot as Array<Record<string, unknown> | null>;
-  if (!rows.every((row) => row && COVERED_FIELDS.every((field) => row[field] !== undefined))) {
-    return null;
-  }
-  return rows
-    .map((row) => JSON.stringify(COVERED_FIELDS.map((field) => row![field])))
-    .sort()
-    .join("\n");
-}
-
 /**
- * Names the exact readings and goals being judged. The screen sends it back
- * with the sign-off, so nobody signs for a reading they haven't been shown.
+ * Names the exact evidence being judged: every valid moisture reading, in full,
+ * and the goals set for the job. Any added, corrected, moved, re-marked or
+ * withdrawn reading gives a new version, references and monitoring points
+ * included, so no rule about "which change matters" can be forgotten.
+ *
+ * The screen sends it back with the sign-off, so nobody signs for a reading
+ * they haven't been shown.
  */
-export function evidenceVersion(now: DryingJudgement): string {
-  return createHash("sha256").update(covered(now.evaluation.snapshot) ?? "").digest("hex");
+export function evidenceVersion({ evidence }: DryingJudgement): string {
+  const rows = evidence.rows
+    .filter((row) => !row.invalidatedAt)
+    .map((row) =>
+      JSON.stringify([
+        row.id,
+        row.location,
+        row.surfaceType,
+        row.depth,
+        row.sketchRoomId,
+        row.mapX,
+        row.mapY,
+        row.unit,
+        row.moistureLevel,
+        row.isBaseline,
+        row.isMonitoringPoint,
+        row.recordedAt,
+      ]),
+    )
+    .sort();
+  const targets = Object.entries((evidence.materialTargets ?? {}) as Record<string, number>)
+    .map((target) => JSON.stringify(target))
+    .sort();
+  return createHash("sha256").update(JSON.stringify([rows, targets])).digest("hex");
+}
+
+/** What is stored with a sign-off: the readings judged, and their version. */
+export function signOffRecord(judged: DryingJudgement): Prisma.InputJsonObject {
+  return {
+    version: evidenceVersion(judged),
+    readings: judged.evaluation.snapshot as unknown as Prisma.InputJsonValue,
+  };
 }
 
 /**
- * True when the goal is still met, on the readings and goals the sign-off was
- * made on. An added, corrected or withdrawn reading makes it false, and so does
- * a reference that is withdrawn or replaced, or a pin that is moved.
+ * True when the goal is still met on the very evidence the sign-off was made
+ * on. A record from before versions were kept can't say what it covered, so it
+ * needs a new sign-off.
  */
 export function signOffCovers(finalReadingsSnapshot: unknown, now: DryingJudgement): boolean {
-  const then = covered(finalReadingsSnapshot);
-  return now.met && then !== null && then === covered(now.evaluation.snapshot);
+  const signed = finalReadingsSnapshot as { version?: unknown } | null | undefined;
+  return now.met && signed?.version === evidenceVersion(now);
 }
 
 /**

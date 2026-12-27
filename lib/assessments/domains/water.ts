@@ -30,7 +30,7 @@ import {
   type WaterClass,
 } from "@/lib/scope-dispatcher";
 import {
-  MOISTURE_GUIDE_VALUES,
+  getDryStandard,
   isProgressReading,
   materialKey,
   pickReferenceReadings,
@@ -328,7 +328,7 @@ export const waterDomain: DomainPlugin = {
           (acc, r) => {
             acc.total += 1;
             const key = materialKey(r.surfaceType);
-            const known = MOISTURE_GUIDE_VALUES.some((g) => g.material === key);
+            const known = key === "other" || getDryStandard(key).material !== "other";
             const { goal, status } = readingGoalStatus(
               { surfaceType: key, moistureLevel: r.moistureLevel ?? 0, unit: r.unit },
               references,

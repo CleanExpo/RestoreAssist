@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { judgeDrying, signOffRecord } from "@/lib/drying-goal/evidence";
 import { certifyDryingGuard } from "../drying";
 import {
   initiateCloseoutGuard,
@@ -56,16 +57,12 @@ describe("certifyDryingGuard", () => {
                 goalAchieved: true,
                 signedOffBy: "u_senior",
                 signedOffAt: new Date(),
-                finalReadingsSnapshot: [
-                  {
-                    ...row({ id: "m" }),
-                    target: 10,
-                    targetBasis: "reference",
-                    referenceId: "b",
-                    referenceLocation: "Hall",
-                    referenceRoomId: null,
-                  },
-                ],
+                finalReadingsSnapshot: signOffRecord(
+                  judgeDrying(
+                    [row({ id: "b", isBaseline: true }), row({ id: "m", isMonitoringPoint: true })] as never,
+                    undefined,
+                  ),
+                ),
               }
             : opts.goalRecord,
       },

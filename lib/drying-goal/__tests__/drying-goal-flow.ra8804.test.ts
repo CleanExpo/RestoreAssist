@@ -256,7 +256,7 @@ describe("start, certify, then the claim step", () => {
     expect(h.history).toHaveLength(1);
     expect(JSON.parse(h.history[0].previousValue as string)).toMatchObject({
       signedOffBy: "manager_1",
-      finalReadingsSnapshot: [{ location: "Hall" }],
+      finalReadingsSnapshot: { readings: [{ location: "Hall" }] },
     });
   });
 
@@ -337,10 +337,61 @@ describe("one reading clears one point at most", () => {
     expect((await certify(rows)).status).toBe("IN_PROGRESS");
   });
 
+  it("a dry pin nearest to another point never clears a wet one further away", async () => {
+    const res = await certify([at(0.1, 9, 1), at(0.14, 9, 2), at(0.2, 30, 3), at(0.151, 9, 4)]);
+    expect(res.failingReadings).toMatchObject([{ mapX: 0.2, moistureLevel: 30 }]);
+  });
+
+  it.each([0.15, 0.25])("a pin exactly 5%% away counts as a repeat, on either side: %f", async (mapX) => {
+    expect((await certify([at(0.2, 30, 1), at(mapX, 9, 2)])).status).toBe("ACHIEVED");
+  });
+
   it.each([[0.2, 0.28], [0.28, 0.2]])("each must be read again: %f first, then %f", async (first, second) => {
     const rows = [at(0.2, 30, 1), at(0.28, 30, 2), at(0.24, 10, 3), at(first, 10, 4)];
     expect((await certify(rows)).failingReadings).toMatchObject([{ mapX: second, mapY: 0.5 }]);
     expect((await certify([...rows, at(second, 10, 5)])).status).toBe("ACHIEVED");
+  });
+});
+
+describe("met is not certified", () => {
+  const put = async (body: string) =>
+    (await fetch("/api/inspections/i1/drying-goal", { method: "PUT", body })).json();
+
+  it("a plain check never says certified, and the first signature is not a repeat", async () => {
+    await startDryingGoal("i1", START);
+    expect((await put("{}")).certificate).toBeNull();
+    expect((await put("{}")).message).toMatch(/still needs a sign-off/);
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+    expect(h.history.map((entry) => entry.action)).toEqual(["Drying goal signed off"]);
+    expect((await put("{}")).message).toMatch(/certified and signed off/);
+  });
+
+  it("the certificate doesn't deny a reference the job has for another material", async () => {
+    h.readings[0].surfaceType = "brick";
+    await startDryingGoal("i1", START);
+    expect((await put('{"signedOffBy":true}')).certificate).toMatch(
+      /no reference reading was recorded for these materials/,
+    );
+  });
+});
+
+describe("the same material under another name", () => {
+  it("Drywall is judged as plasterboard, with its guide value or its reference", async () => {
+    h.readings.push(reading({ location: "Lounge", surfaceType: "Drywall", moistureLevel: 8 }));
+    await startDryingGoal("i1", START);
+    const drywall = async () => (await certifyDryingGoal("i1")).failingReadings;
+    expect(await drywall()).toMatchObject([{ surfaceType: "Drywall", target: 1.5 }]);
+    h.readings.push(reading({ surfaceType: "plasterboard", moistureLevel: 0.9, isBaseline: true }));
+    expect(await drywall()).toMatchObject([{ surfaceType: "Drywall", target: 0.9 }]);
+  });
+
+  it("a different timber product's reference is never borrowed", async () => {
+    h.readings.push(reading({ location: "Lounge", surfaceType: "Plywood", moistureLevel: 15 }));
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+    expect(h.goal!.finalReadingsSnapshot).toMatchObject({
+      readings: expect.arrayContaining([expect.objectContaining({ surfaceType: "Plywood", targetBasis: "guide" })]),
+    });
   });
 });
 
@@ -355,13 +406,33 @@ describe("what a sign-off covers", () => {
       },
     ],
     ["the reference turns out to be from another room", () => void (h.readings[0].location = "Hall")],
+    ["the reference is moved on the plan", () => void (h.readings[0].mapX = 0.9)],
+    [
+      "another point is marked for monitoring instead",
+      () => {
+        h.readings[1].isMonitoringPoint = false;
+        h.readings[2].isMonitoringPoint = true;
+      },
+    ],
   ])("ends when %s", async (_what, change) => {
     Object.assign(h.readings[1], { mapX: 0.2, mapY: 0.5 });
+    h.readings.push(reading({ location: "Den" }));
     await startDryingGoal("i1", START);
     const shown = (await loadDryingGoal("i1"))!.evidenceVersion;
     expect((await certifyDryingGoal("i1", shown)).status).toBe("ACHIEVED");
     expect((await guard()).passed).toBe(true);
     change();
+    expect((await guard()).passed).toBe(false);
+    expect((await certifyDryingGoal("i1", shown)).status).toBe("IN_PROGRESS");
+  });
+
+  it("a reference for another material counts too, when every goal is a guide value", async () => {
+    h.readings[0].surfaceType = "brick";
+    await startDryingGoal("i1", START);
+    const shown = (await loadDryingGoal("i1"))!.evidenceVersion;
+    expect((await certifyDryingGoal("i1", shown)).status).toBe("ACHIEVED");
+    h.readings[0].invalidatedAt = new Date();
+    h.readings.push(reading({ surfaceType: "concrete", isBaseline: true }));
     expect((await guard()).passed).toBe(false);
     expect((await certifyDryingGoal("i1", shown)).status).toBe("IN_PROGRESS");
   });

@@ -60,6 +60,20 @@ describe("MoistureTrendChart (RA-8509)", () => {
   });
 });
 
+it("the trend chart judges mixed materials each by its own guide, with no shared line", () => {
+  const { container } = render(
+    <MoistureTrendChart
+      readings={[
+        { ...trendReadings[1], id: "a" },
+        { ...trendReadings[1], id: "b", location: "Lounge wall", surfaceType: "Drywall", moistureLevel: 8 },
+      ]}
+    />,
+  );
+  expect(screen.getByText(/1 location above/)).toBeInTheDocument();
+  expect(container.textContent).toContain("Lounge wall (guide ≤1.5%)");
+  expect(container.textContent).not.toContain("Guide ≤19%");
+});
+
 const progressReadings = [
   { id: "p1", location: "Hall floor", surfaceType: "timber", moistureLevel: 22, depth: "Surface", recordedAt: "2026-11-18T09:00:00Z" },
   { id: "p2", location: "Hall floor", surfaceType: "timber", moistureLevel: 14, depth: "Surface", recordedAt: "2026-11-20T09:00:00Z" },

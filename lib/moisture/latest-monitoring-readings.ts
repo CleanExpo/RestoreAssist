@@ -4,7 +4,7 @@
  * readings are excluded from the drying-goal pass/fail set.
  */
 
-import { isProgressReading } from "@/lib/iicrc-dry-standards";
+import { isProgressReading, materialKey } from "@/lib/iicrc-dry-standards";
 
 export type MoistureReadingRow = {
   id: string;
@@ -55,50 +55,52 @@ function spotKeys(readings: ReadonlyArray<MoistureReadingRow>) {
     const place = tidy(r.location);
     const named = rooms.get(place);
     const room = r.sketchRoomId || (named?.size === 1 ? [...named][0] : "");
-    return [room, place, tidy(r.surfaceType), tidy(r.depth || "Surface")].join("|");
+    return [room, place, materialKey(r.surfaceType), tidy(r.depth || "Surface")].join("|");
   };
 }
 
-/** Pins closer than this share of the plan's width and height can be one point. */
-const SAME_PIN = 0.05;
+/**
+ * Pins closer than this share of the plan's width and height can be one point.
+ * The tiny extra keeps rounding from deciding a pin exactly 5% away.
+ */
+const SAME_PIN = 0.05 + 1e-9;
 
 const pinOf = (r: MoistureReadingRow) =>
   typeof r.mapX === "number" && typeof r.mapY === "number" ? { x: r.mapX, y: r.mapY } : null;
 
 /**
- * The newest reading at each point of one spot, given newest first.
+ * The points of one spot, each with its readings newest first; the spot's
+ * readings are given newest first too.
  *
  * A repeat visit is pinned separately, so pins close together are the same
- * point. One reading replaces one point at most: it must be close to every pin
- * already on that point, and clearly closer to it than to any other. When it
- * could be either of two points it stands alone, so a dry reading between two
+ * point. A reading joins the point nearest to it, and only when it is close to
+ * every pin already there and clearly closer than to the next one. Otherwise it
+ * could be either, or neither, so it stands alone: a dry reading between two
  * wet pins clears neither. An unpinned reading stands alone the same way when
  * the spot has more than one pinned point.
  */
-function newestPerPin<T extends MoistureReadingRow>(spot: T[]): T[] {
-  const points: Array<{ pins: Array<{ x: number; y: number }>; newest: T }> = [];
+function pointsOfSpot<T extends MoistureReadingRow>(spot: T[]): T[][] {
+  const points: Array<{ pins: Array<{ x: number; y: number }>; readings: T[] }> = [];
   for (const reading of [...spot].reverse()) {
     const pin = pinOf(reading);
     if (!pin) continue;
-    const near = points
+    const [best, next] = points
       .map((point) => {
         const away = point.pins.map((p) => Math.max(Math.abs(p.x - pin.x), Math.abs(p.y - pin.y)));
         return { point, nearest: Math.min(...away), furthest: Math.max(...away) };
       })
-      .filter(({ furthest }) => furthest <= SAME_PIN)
+      .filter(({ nearest }) => nearest <= SAME_PIN)
       .sort((a, b) => a.nearest - b.nearest);
-    const [best, next] = near;
-    if (best && (!next || best.nearest * 2 < next.nearest)) {
+    if (best && best.furthest <= SAME_PIN && (!next || best.nearest * 2 < next.nearest)) {
       best.point.pins.push(pin);
-      best.point.newest = reading;
+      best.point.readings.unshift(reading);
     } else {
-      points.push({ pins: [pin], newest: reading });
+      points.push({ pins: [pin], readings: [reading] });
     }
   }
-  if (points.length <= 1) return [spot[0]];
-  const pinned = points.map((point) => point.newest);
-  const unpinned = spot.find((reading) => !pinOf(reading));
-  return unpinned ? [...pinned, unpinned] : pinned;
+  if (points.length <= 1) return [spot];
+  const unpinned = spot.filter((reading) => !pinOf(reading));
+  return [...points.map((point) => point.readings), ...(unpinned.length > 0 ? [unpinned] : [])];
 }
 
 /** Newest first. Two readings with the same time count as the wetter one. */
@@ -106,13 +108,11 @@ const newestFirst = (a: MoistureReadingRow, b: MoistureReadingRow) =>
   readingTimestamp(b) - readingTimestamp(a) || b.moistureLevel - a.moistureLevel;
 
 /**
- * Readings that participate in drying-goal evaluation:
- * - excludes baselines (reference only)
- * - one row per point (see spotKeys and newestPerPin): the newest by recordedAt/createdAt
+ * The job's monitored points, each with its readings newest first. References
+ * and withdrawn readings are left out. Everything that asks "which readings are
+ * the same point" asks here.
  */
-export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingRow>(
-  readings: T[],
-): T[] {
+export function dryingPoints<T extends MoistureReadingRow>(readings: T[]): T[][] {
   const candidates = readings.filter(isProgressReading).sort(newestFirst);
   const spotKey = spotKeys(candidates);
   const spots = new Map<string, T[]>();
@@ -120,12 +120,52 @@ export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingR
     const key = spotKey(reading);
     spots.set(key, [...(spots.get(key) ?? []), reading]);
   }
-  return [...spots.values()].flatMap(newestPerPin).sort(
-    (a, b) => readingTimestamp(a) - readingTimestamp(b),
-  );
+  return [...spots.values()].flatMap(pointsOfSpot);
 }
 
-/** Points marked for monitoring, not visits: one read on three days is one. */
+/** The newest reading of every point: what the drying goal is judged on. */
+export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingRow>(
+  readings: T[],
+): T[] {
+  return dryingPoints(readings)
+    .map(([newest]) => newest)
+    .sort((a, b) => readingTimestamp(a) - readingTimestamp(b));
+}
+
+/** Points marked for monitoring on any visit: one read on three days is one. */
 export function countMonitoringPoints(readings: MoistureReadingRow[]): number {
-  return latestMonitoringReadingsForDryingGoal(readings.filter((r) => r.isMonitoringPoint)).length;
+  return dryingPoints(readings).filter((point) => point.some((r) => r.isMonitoringPoint)).length;
+}
+
+/**
+ * A name for each reading's point, for charts and lists. Points in one place
+ * that would share a name also say their material and depth, then a number.
+ */
+export function pointNames(readings: MoistureReadingRow[]): Map<string, string> {
+  const points = dryingPoints(readings);
+  const place = ([r]: MoistureReadingRow[]) => r.location.trim();
+  const detail = (point: MoistureReadingRow[]) =>
+    `${place(point)}, ${point[0].surfaceType}, ${point[0].depth || "Surface"}`;
+  const tally = (name: (point: MoistureReadingRow[]) => string) => {
+    const counts = new Map<string, number>();
+    for (const point of points) {
+      const key = tidy(name(point));
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return (point: MoistureReadingRow[]) => counts.get(tidy(name(point)))! > 1;
+  };
+  const sharesPlace = tally(place);
+  const sharesDetail = tally(detail);
+  const used = new Map<string, number>();
+  const names = new Map<string, string>();
+  for (const point of points) {
+    let name = sharesPlace(point) ? detail(point) : place(point);
+    if (sharesDetail(point)) {
+      const n = (used.get(tidy(name)) ?? 0) + 1;
+      used.set(tidy(name), n);
+      name = `${name}, point ${n}`;
+    }
+    for (const reading of point) names.set(reading.id, name);
+  }
+  return names;
 }

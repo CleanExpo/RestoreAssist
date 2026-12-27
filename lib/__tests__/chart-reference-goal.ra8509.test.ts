@@ -30,14 +30,15 @@ describe("chartReadingGoal", () => {
     expect(goal.status).toBe(getMoistureStatus(14, "timber"));
   });
 
-  it("keeps the chart's own guide row when it passes one", () => {
-    // The trend chart judges every location against the timber guide.
-    const goal = chartReadingGoal(
-      { surfaceType: "Plasterboard wall", moistureLevel: 18 },
-      {},
-      "timber",
-    );
-    expect(goal).toEqual({ target: 19, basis: "guide", status: "dry" });
+  it("judges each material against its own guide row, however it is typed", () => {
+    // The trend chart used to judge every location against timber's 19%.
+    for (const surfaceType of ["Plasterboard wall", "Drywall", "Gyprock", "GIB board"]) {
+      expect(chartReadingGoal({ surfaceType, moistureLevel: 18 })).toEqual({
+        target: 1.5,
+        basis: "guide",
+        status: "wet",
+      });
+    }
   });
 
   it("never applies a moisture-content reference to an RH reading", () => {

@@ -18,13 +18,13 @@ vi.mock("next-auth", () => ({ getServerSession: m.session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertInspectionReadable: m.readable,
-  assertInspectionAssignedWrite: vi.fn(),
+  assertInspectionAssignedWrite: async () => ({ ok: true, data: { inspectionManyWhere: {} } }),
 }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { inspection: { findUnique: m.findUnique } },
+  prisma: { inspection: { findUnique: m.findUnique, findFirst: async () => ({ id: "insp_1" }) } },
 }));
 
-import { GET } from "../route";
+import { GET, POST } from "../route";
 import { evidenceVersion, judgeDrying } from "@/lib/drying-goal/evidence";
 
 const day = (d: string) => new Date(`2026-11-0${d}T09:00:00Z`);
@@ -148,4 +148,21 @@ describe("the report agrees with the sign-off (RA-8804)", () => {
     expect(r.dailyLogs[0].readings[0]).toMatchObject({ target: 9, aboveTarget: true });
     expect(r.evidenceVersion).toBe(evidenceVersion(judgeDrying(rows as never, { Timber: 9 })));
   });
+});
+
+it.each(["null", "5", '{"date":1,"notes":[]}'])("notes sent as %s are refused with a reason", async (body) => {
+  const res = await POST(
+    new NextRequest("http://localhost/api/inspections/insp_1/monitoring-report", { method: "POST", body }),
+    { params: Promise.resolve({ id: "insp_1" }) },
+  );
+  expect(res.status).toBe(400);
+});
+
+it("names a deep point apart from the surface one in the same room", async () => {
+  const r = await report([
+    reading({ id: "deep", depth: "Deep", moistureLevel: 30 }),
+    reading({ id: "surface", moistureLevel: 10, recordedAt: day("3") }),
+  ]);
+  expect(r.dailyLogs[0].readings[0].point).toBe("Lounge, timber, Deep");
+  expect(r.dailyLogs[1].readings[0].point).toBe("Lounge, timber, Surface");
 });

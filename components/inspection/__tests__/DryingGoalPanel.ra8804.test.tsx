@@ -126,6 +126,15 @@ describe("DryingGoalPanel", () => {
     expect(await certifyButton()).toHaveProperty("disabled", false);
   });
 
+  it("never shows a sign-off beside readings it wasn't made on, and offers to refresh", async () => {
+    api.load.mockResolvedValue(signed);
+    const onOutOfDate = vi.fn();
+    render(<DryingGoalPanel inspectionId="job-1" areas={[]} shownVersion="v2" onOutOfDate={onOutOfDate} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show the latest readings" }));
+    expect(onOutOfDate).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/Certified and signed off/)).toBeNull();
+  });
+
   it("a goal met earlier and signed later shows both dates", async () => {
     api.load.mockResolvedValue({ ...signed, goalAchievedAt: "2026-12-22T00:00:00.000Z", totalDryingDays: 2 });
     show();

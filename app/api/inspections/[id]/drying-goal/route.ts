@@ -14,7 +14,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   assertInspectionAssignedWrite,
@@ -41,6 +40,7 @@ import {
   holdDryingReadings,
   judgeDrying,
   signOffCovers,
+  signOffRecord,
   type DryingJudgement,
 } from "@/lib/drying-goal/evidence";
 
@@ -413,7 +413,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         status: "ACHIEVED",
         goalAchievedAt: record.goalAchievedAt,
         totalDryingDays: record.totalDryingDays,
-        message: `Drying Goal: ACHIEVED — certified ${record.goalAchievedAt?.toISOString()}`,
+        message: record.signedOffBy
+          ? `Drying certified and signed off ${record.signedOffAt?.toISOString()}. The goal was met ${record.goalAchievedAt?.toISOString()}.`
+          : `Drying goal met ${record.goalAchievedAt?.toISOString()}. It still needs a sign-off.`,
       });
     }
     if (!firstLook.met) return notMetResponse(firstLook);
@@ -478,7 +480,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             ...(record.goalAchieved && signOffCovers(record.finalReadingsSnapshot, judged)
               ? {}
               : { goalAchievedAt: now, totalDryingDays: daysToNow }),
-            finalReadingsSnapshot: judged.evaluation.snapshot as unknown as Prisma.InputJsonValue,
+            finalReadingsSnapshot: signOffRecord(judged),
             signedOffBy: signOffRequested ? session.user.id : null,
             signedOffAt: signOffRequested ? now : null,
           },
@@ -489,7 +491,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
           await tx.auditLog.create({
             data: {
               inspectionId,
-              action: "Drying goal signed off again",
+              action: record.signedOffBy ? "Drying goal signed off again" : "Drying goal signed off",
               entityType: "DryingGoalRecord",
               entityId: record.id,
               userId: session.user.id,
@@ -531,11 +533,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       goalBases: evaluation.bases,
       signedOffBy: updated.signedOffBy,
       // Plain statement of the basis; never names a standard (RA-8508).
-      certificate: dryingGoalCertificate(
-        updated.goalAchievedAt?.toISOString(),
-        totalDryingDays,
-        evaluation.bases,
-      ),
+      // Null until someone signs: met is not certified (RA-8804).
+      certificate:
+        updated.signedOffBy &&
+        dryingGoalCertificate(
+          updated.goalAchievedAt?.toISOString(),
+          totalDryingDays,
+          evaluation.bases,
+        ),
       message: dryingGoalAchievedMessage(
         readings.length,
         totalDryingDays,

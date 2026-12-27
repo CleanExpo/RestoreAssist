@@ -24,11 +24,16 @@ import {
 
 /**
  * Goal line. The job's reference readings win (RA-8509): one line per material
- * on the chart that has one. Only when there is none does the chart draw the
- * timber guide value, a starting guide only, not a standard (RA-8508).
+ * on the chart that has one. Only when there is none does the chart show the
+ * guide, a starting guide only, not a standard (RA-8508). Each material has its
+ * own guide value, so there is one line only when they all share it.
  */
-const GUIDE_MATERIAL = "timber";
-const GUIDE_MC = getDryStandard(GUIDE_MATERIAL).dryThreshold;
+function sharedGuide(readings: ReadonlyArray<{ surfaceType: string }>): number | null {
+  const values = new Set(readings.map((r) => getDryStandard(r.surfaceType).dryThreshold));
+  return values.size === 1 ? [...values][0] : null;
+}
+
+const NOT_A_STANDARD = MOISTURE_GUIDE_LABEL.toLowerCase();
 
 interface MoistureReading {
   id: string;
@@ -51,7 +56,7 @@ function goalFor(
   r: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit">,
   references: Record<string, number>,
 ): ChartReadingGoal {
-  return chartReadingGoal(r, references, GUIDE_MATERIAL);
+  return chartReadingGoal(r, references);
 }
 
 function goalText(goal: ChartReadingGoal): string {
@@ -140,7 +145,7 @@ function CustomTooltip({ active, payload, label, readings, references }: any) {
         );
         const goal = goalFor(
           {
-            surfaceType: source?.surfaceType ?? GUIDE_MATERIAL,
+            surfaceType: source?.surfaceType ?? "other",
             moistureLevel: entry.value,
             unit: source?.unit,
           },
@@ -184,12 +189,13 @@ function goalBasisNote(
     readings.map((r) => r.surfaceType),
     references,
   );
+  const guide = sharedGuide(readings);
   return (
     <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-700 flex items-center gap-1 text-slate-600 dark:text-slate-500">
       <span>
         {lines.length > 0
           ? "Goal: the job's reference reading for each material"
-          : `Guide: ≤${GUIDE_MC}% (${MOISTURE_GUIDE_LABEL.toLowerCase()})`}
+          : `Guide: ${guide === null ? "each material's own value" : `≤${guide}%`} (${NOT_A_STANDARD})`}
       </span>
     </div>
   );
@@ -224,6 +230,7 @@ export default function MoistureTrendChart({
     references,
   );
   const usesReference = referenceLines.length > 0;
+  const guide = sharedGuide(readings);
 
   // Aggregate summary: the latest reading per location, judged against its goal
   const latestByLocation: Record<string, MoistureReading> = {};
@@ -269,7 +276,7 @@ export default function MoistureTrendChart({
           <span className="text-success font-medium">
             {usesReference
               ? `All ${dryCount}/${totalLocations} locations at or below their drying goal`
-              : `All ${dryCount}/${totalLocations} locations at or below the guide value (${GUIDE_MC}%, ${MOISTURE_GUIDE_LABEL.toLowerCase()})`}
+              : `All ${dryCount}/${totalLocations} locations at or below the guide value (${guide === null ? "each material's own" : `${guide}%`}, ${NOT_A_STANDARD})`}
           </span>
         </div>
       )}
@@ -284,7 +291,7 @@ export default function MoistureTrendChart({
             <p className="text-xs text-slate-500 dark:text-slate-500">
               {usesReference
                 ? "Readings over time · Goal: the job's reference readings"
-                : `Readings over time · Guide ≤${GUIDE_MC}% (${MOISTURE_GUIDE_LABEL.toLowerCase()})`}
+                : `Readings over time · Guide ${guide === null ? "for each material" : `≤${guide}%`} (${NOT_A_STANDARD})`}
             </p>
           </div>
           <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-500">
@@ -294,7 +301,7 @@ export default function MoistureTrendChart({
                 ? referenceLines
                     .map((l) => `${l.material}: reference ≤${l.target}%`)
                     .join(" · ")
-                : `Guide: below ${GUIDE_MC}%`}
+                : guide === null ? "Guide: each material's own" : `Guide: below ${guide}%`}
             </span>
           </div>
         </div>
@@ -349,13 +356,13 @@ export default function MoistureTrendChart({
                   }}
                 />
               ))
-            ) : (
+            ) : guide === null ? null : (
               <ReferenceLine
-                y={GUIDE_MC}
+                y={guide}
                 stroke={CHART_CHROME.reference}
                 strokeDasharray="5 3"
                 label={{
-                  value: `Guide ≤${GUIDE_MC}%`,
+                  value: `Guide ≤${guide}%`,
                   position: "insideTopRight",
                   fontSize: 10,
                   fill: CHART_CHROME.reference,

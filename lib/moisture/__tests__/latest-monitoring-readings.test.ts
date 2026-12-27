@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { latestMonitoringReadingsForDryingGoal } from "../latest-monitoring-readings";
+import {
+  countMonitoringPoints,
+  latestMonitoringReadingsForDryingGoal,
+  pointNames,
+} from "../latest-monitoring-readings";
 
 describe("latestMonitoringReadingsForDryingGoal", () => {
   it("drops baseline rows and keeps only the latest per location+surface", () => {
@@ -55,5 +59,51 @@ describe("latestMonitoringReadingsForDryingGoal", () => {
     ]);
     expect(result).toHaveLength(1);
     expect(result[0].id).toBe("2");
+  });
+});
+
+describe("points and their names (RA-8804)", () => {
+  const row = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    location: "Hall",
+    surfaceType: "timber",
+    depth: "Surface",
+    sketchRoomId: null,
+    mapX: null as number | null,
+    mapY: 0.5 as number | null,
+    moistureLevel: 10,
+    isBaseline: false,
+    isMonitoringPoint: false,
+    invalidatedAt: null,
+    recordedAt: new Date(Number(id) * 1000),
+    ...over,
+  });
+
+  it("counts a marked unpinned visit apart from the pinned points around it", () => {
+    const rows = [
+      row("1", { mapX: 0.2, isMonitoringPoint: true }),
+      row("2", { mapX: 0.8 }),
+      row("3", { mapY: null, isMonitoringPoint: true }),
+    ];
+    expect(countMonitoringPoints(rows)).toBe(2);
+  });
+
+  it("gives every point its own name, and a repeat visit the same one", () => {
+    const names = pointNames([
+      row("1"),
+      row("2", { depth: "Deep" }),
+      row("3"),
+      row("4", { location: "Bath", mapX: 0.2 }),
+      row("5", { location: "Bath", mapX: 0.8 }),
+      row("6", { location: "Den" }),
+    ]);
+    expect(Object.fromEntries(names)).toEqual({
+      1: "Hall, timber, Surface",
+      2: "Hall, timber, Deep",
+      3: "Hall, timber, Surface",
+      4: "Bath, timber, Surface, point 1",
+      5: "Bath, timber, Surface, point 2",
+      6: "Den",
+    });
   });
 });
