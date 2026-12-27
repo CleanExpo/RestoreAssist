@@ -92,6 +92,22 @@ test.describe("P2 moisture claim integrity", () => {
     await loginAs(page, "USER");
     await seedInspection(page, { inspectionId, status: "DRAFT" });
 
+    // Drying can only be certified against a reference reading (RA-8804).
+    const reference = await page.request.post(
+      `/api/inspections/${inspectionId}/moisture`,
+      {
+        headers: { "Idempotency-Key": `p2-ref-${inspectionId}` },
+        data: {
+          location: "Hall reference",
+          surfaceType: "drywall",
+          moistureLevel: 8,
+          depth: "Surface",
+          isBaseline: true,
+        },
+      },
+    );
+    expect(reference.ok()).toBeTruthy();
+
     const bad = await page.request.post(
       `/api/inspections/${inspectionId}/moisture`,
       {
@@ -116,6 +132,7 @@ test.describe("P2 moisture claim integrity", () => {
           surfaceType: "drywall",
           moistureLevel: 8,
           depth: "Surface",
+          isMonitoringPoint: true,
         },
       },
     );
