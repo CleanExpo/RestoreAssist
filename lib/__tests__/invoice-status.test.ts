@@ -18,10 +18,10 @@ describe("invoice overdue rule", () => {
   });
 
   it.each([
-    ["at the start of today", startOfToday, false],
-    ["earlier today", thisMorning, false],
-    ["at the end of yesterday", endOfYesterday, true],
-  ])("an unpaid invoice due %s: overdue is %s", (_name, due, overdue) => {
+    ["at the start of today", false, startOfToday],
+    ["earlier today", false, thisMorning],
+    ["at the end of yesterday", true, endOfYesterday],
+  ])("an unpaid invoice due %s: overdue is %s", (_name, overdue, due) => {
     expect(isOverdueByDate("SENT", due, 100)).toBe(overdue);
   });
 

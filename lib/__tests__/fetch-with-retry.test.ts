@@ -7,14 +7,14 @@ describe("parseRetryAfter (RA-9287)", () => {
     vi.useRealTimers();
   });
 
-  it.each(["-1", "-5", "-0.5"])(
+  it.each(["-1", "-5", "-0.5", "-5, -5", "-1e-999"])(
     "ignores the negative wait %s instead of retrying at once",
     (header) => {
       expect(parseRetryAfter(header)).toBeNull();
     },
   );
 
-  it.each([null, "", " ", "not-a-date"])("ignores the unusable value %j", (header) => {
+  it.each([null, "", " ", "not-a-date", "5, 5", "5, -5"])("ignores the unusable value %j", (header) => {
     expect(parseRetryAfter(header)).toBeNull();
   });
 
@@ -22,6 +22,7 @@ describe("parseRetryAfter (RA-9287)", () => {
     ["0", 0],
     ["60", 60],
     ["61", 60],
+    [" 5 ", 5],
   ])("reads %s seconds as %i, never more than a minute", (header, expected) => {
     expect(parseRetryAfter(header)).toBe(expected);
   });
@@ -64,6 +65,12 @@ describe("callers of parseRetryAfter (RA-9287)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(result).toMatchObject({ retried: true, retryAfterSeconds: 0 });
     expect(result.response.status).toBe(200);
+  });
+
+  it("tells the user to wait a second when the wait is zero", async () => {
+    const parsed = await parseApiError(limited("0"));
+    expect(parsed.retryAfterSeconds).toBe(0);
+    expect(parsed.message).toBe("Too many requests — try again in a second.");
   });
 
   it("tells the user to wait a moment, not a second, when the wait is negative", async () => {
