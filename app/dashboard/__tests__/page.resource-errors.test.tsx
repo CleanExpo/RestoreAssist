@@ -60,6 +60,8 @@ describe("dashboard resource failures and account separation", () => {
   it("hides cached rows when organisation scope cannot be verified and offers a session retry", async () => {
     const view = render(<DashboardPage />);
     await screen.findAllByText(report.title);
+    // Invoices are asked for last, once the counts say this person may see money.
+    await screen.findByText(invoice.invoiceNumber);
     const before = fetchMock.mock.calls.length;
     auth.session = { ...auth.session, user: { ...auth.session.user, organizationScopeVerified: false } };
     view.rerender(<DashboardPage />);
