@@ -59,6 +59,13 @@ describe("resolveTotalsReach (RA-8146)", () => {
     expect(await reachable("operator-solo", "read")).toEqual(["s"]);
   });
 
+  it("does not warn for an ordinary owner", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await reachable("admin-a", "read");
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it("refuses no session", async () => {
     const reach = await resolveTotalsReach(null, "read");
     expect(reach).toMatchObject({ ok: false, status: 401 });

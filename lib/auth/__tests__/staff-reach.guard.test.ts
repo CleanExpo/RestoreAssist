@@ -78,6 +78,34 @@ describe("every shared list filter holds staff to their own business", () => {
       .map((r) => r.id);
     expect(reached).toEqual(OWN_ONLY.includes(name) ? ["own"] : ["own", "colleague"]);
   });
+
+  // The one owner of this rule for every filter, so no single file's check can
+  // be dropped unnoticed: the staff list changes no answer, sets no staff flag
+  // and logs nobody, whatever their role.
+  const people = ["admin-a", "manager-a", "tech-a", "admin-b"];
+  const cases = resolvers.flatMap(([name, resolve]) =>
+    people.map((who) => [name, who, resolve] as const),
+  );
+  it.each(cases)("%s answers %s the same on or off the staff list, and logs nothing", async (_name, who, resolve) => {
+    const logged = (["log", "info", "warn", "error"] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation(() => {}),
+    );
+    try {
+      for (const intent of ["read", "read-financial", "write"]) {
+        const answers: string[] = [];
+        for (const list of ["", "someone-else", who]) {
+          vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", list);
+          const reach = await resolve(sessionFor(who), intent);
+          expect(reach).not.toHaveProperty("platform", true);
+          answers.push(JSON.stringify(reach));
+        }
+        expect(new Set(answers).size).toBe(1);
+      }
+      expect(logged.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    } finally {
+      logged.forEach((spy) => spy.mockRestore());
+    }
+  });
 });
 
 /** The names that answer "is this person RestoreAssist staff?". */
