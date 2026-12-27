@@ -15,6 +15,14 @@ import {
   MOISTURE_GUIDE_LABEL,
 } from "@/lib/iicrc-dry-standards";
 import { queueWrite } from "@/lib/nir-sync-queue";
+import { CaptureAccountChangedError, sendAs } from "@/lib/offline/account-boundary";
+import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
+import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  FINISHED_JOB_KEPT_ON_SCREEN,
+  isFinishedJobRefusal,
+} from "@/lib/inspections/finished-job";
 
 interface QuickMoistureEntryProps {
   inspectionId: string;
@@ -80,6 +88,8 @@ export function QuickMoistureEntry({
   const [isBaseline, setIsBaseline] = useState(false);
   const [isMonitoringPoint, setIsMonitoringPoint] = useState(false);
 
+  const { captureOwner, someoneElses, onEdit, release } = useCaptureOwner(value !== "");
+
   const numericValue = parseFloat(value);
   const isValid =
     !isNaN(numericValue) && numericValue >= 0 && numericValue <= 100;
@@ -141,6 +151,7 @@ export function QuickMoistureEntry({
 
     const flashSuccess = (queued = false) => {
       setSaved(true);
+      release();
       setValue("");
       setLastSaved({ location, value: numericValue, queued });
       onSaved?.({ location, moistureLevel: numericValue, material });
@@ -153,6 +164,9 @@ export function QuickMoistureEntry({
     // IndexedDB queue drains on reconnect. mutationId is the Idempotency-Key
     // on both the live POST and the queued replay so a lost response cannot
     // double-insert (moisture route wraps withIdempotency, RA-1266).
+    // RA-7968: the duplicate check on a replay is timed from the first send.
+    let firstSentAt: string | undefined;
+    const capturedBy = captureOwner();
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -161,6 +175,8 @@ export function QuickMoistureEntry({
         method: "POST",
         payload,
         inspectionId,
+        firstSentAt,
+        capturedBy,
       });
       setQueuedLocally(true);
       flashSuccess(true);
@@ -173,8 +189,9 @@ export function QuickMoistureEntry({
       }
 
       let res: Response;
+      firstSentAt = new Date().toISOString();
       try {
-        res = await fetch(endpoint, {
+        res = await sendAs(capturedBy)(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -184,6 +201,12 @@ export function QuickMoistureEntry({
           body: JSON.stringify(payload),
         });
       } catch (err) {
+        if (err instanceof CaptureAccountChangedError) {
+          // Nothing was sent. File it under the person who took the reading.
+          firstSentAt = undefined;
+          await queueForLater();
+          return;
+        }
         if (err instanceof TypeError) {
           await queueForLater();
           return;
@@ -208,10 +231,19 @@ export function QuickMoistureEntry({
         );
         return;
       }
+      const refusal = res.ok ? null : await res.json().catch(() => null);
+      if (isFinishedJobRefusal(res.status, refusal)) {
+        setError(apiErrorMessage(refusal) ?? FINISHED_JOB_KEPT_ON_SCREEN);
+        return;
+      }
       if (!res.ok) throw new Error("Failed to save");
       await res.json().catch(() => ({}));
       flashSuccess();
-    } catch {
+    } catch (err) {
+      if (err instanceof CaptureAccountChangedError) {
+        setError(err.message);
+        return;
+      }
       setError("Save failed. Check the value and tap Save Reading to try again.");
     } finally {
       setSaving(false);
@@ -252,6 +284,7 @@ export function QuickMoistureEntry({
         )}
       </div>
 
+      <DraftAuthorLock locked={someoneElses} onEdit={onEdit} className="flex flex-col gap-4">
       {/* Material selector */}
       <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
         {MATERIALS.map((m) => (
@@ -335,6 +368,8 @@ export function QuickMoistureEntry({
           </button>
         ))}
       </div>
+
+      </DraftAuthorLock>
 
       {queuedLocally && (
         <p className="text-green-700 dark:text-green-400 text-sm font-medium text-center">

@@ -1,5 +1,9 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api-error-message";
+import { CaptureAccountChangedError, sendAs } from "@/lib/offline/account-boundary";
+import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { useState, useEffect, useCallback } from "react";
 import { CheckCircle, Save, ArrowRight, Camera, X, Zap } from "lucide-react";
 import toast from "react-hot-toast";
@@ -78,6 +82,9 @@ export default function Tier3Questions({
     T3_Q5_class4DryingAssessment: "",
   });
 
+  const [loaded, setLoaded] = useState(responses);
+  const { captureOwner, someoneElses, onEdit } = useCaptureOwner(photos.length > 0 || responses !== loaded);
+
   const fetchExistingResponses = useCallback(async () => {
     try {
       const response = await fetch(`/api/reports/${reportId}`);
@@ -110,10 +117,9 @@ export default function Tier3Questions({
         const tier3Fields = data.tier3Responses || {};
 
         // Merge both sets of fields
-        setResponses({
-          ...initialDataFields,
-          ...tier3Fields,
-        });
+        const saved = { ...initialDataFields, ...tier3Fields };
+        setLoaded(saved);
+        setResponses(saved);
       }
     } catch (error) {
       console.error("Error fetching existing responses:", error);
@@ -126,9 +132,10 @@ export default function Tier3Questions({
 
   const handleSave = async () => {
     setLoading(true);
+    const send = sendAs(captureOwner());
     try {
       // First, update the report with refined InitialDataEntryForm timeline fields
-      const updateResponse = await fetch(`/api/reports/${reportId}`, {
+      const updateResponse = await send(`/api/reports/${reportId}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -155,13 +162,13 @@ export default function Tier3Questions({
 
       if (!updateResponse.ok) {
         const error = await updateResponse.json();
-        toast.error(error.error || "Failed to update report data");
+        toast.error(apiErrorMessage(error) ?? "Failed to update report data");
         setLoading(false);
         return;
       }
 
       // Then save Tier 3 responses
-      const response = await fetch("/api/reports/save-tier-responses", {
+      const response = await send("/api/reports/save-tier-responses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -173,7 +180,7 @@ export default function Tier3Questions({
 
       if (!response.ok) {
         const error = await response.json();
-        toast.error(error.error || "Failed to save responses");
+        toast.error(apiErrorMessage(error) ?? "Failed to save responses");
         return;
       }
 
@@ -209,14 +216,14 @@ export default function Tier3Questions({
         );
         formData.append("photoCategories", JSON.stringify(photoCategories));
 
-        const photoResponse = await fetch(`/api/reports/${reportId}/nir-data`, {
+        const photoResponse = await send(`/api/reports/${reportId}/nir-data`, {
           method: "POST",
           body: formData,
         });
 
         if (!photoResponse.ok) {
           const error = await photoResponse.json();
-          toast.error(error.error || "Failed to save photos");
+          toast.error(apiErrorMessage(error) ?? "Failed to save photos");
           return;
         }
       }
@@ -225,7 +232,11 @@ export default function Tier3Questions({
       onComplete(responses);
     } catch (error) {
       console.error("Error saving responses:", error);
-      toast.error("Failed to save responses");
+      toast.error(
+        error instanceof CaptureAccountChangedError
+          ? error.message
+          : "Failed to save responses",
+      );
     } finally {
       setLoading(false);
     }
@@ -246,6 +257,7 @@ export default function Tier3Questions({
         </p>
       </div>
 
+      <DraftAuthorLock locked={someoneElses} onEdit={onEdit} className="space-y-6">
       {/* Advanced Tier 3 Questions */}
       <div className="p-4 rounded-lg border-2 border-green-500/50 bg-green-50 dark:bg-green-500/10 mb-6">
         <div className="flex items-center justify-between mb-2">
@@ -552,6 +564,7 @@ export default function Tier3Questions({
                         accept="image/*"
                         multiple
                         onChange={(e) => {
+                          if (someoneElses) return;
                           const files = Array.from(e.target.files || []);
                           if (files.length > 0) {
                             const newPhotos = files.map((file) => ({
@@ -584,6 +597,8 @@ export default function Tier3Questions({
           })}
         </div>
       </div>
+
+      </DraftAuthorLock>
 
       {/* Submit Button */}
       <div className="sticky bottom-0 z-10 flex justify-end py-4 bg-white dark:bg-slate-950 border-t border-neutral-200 dark:border-slate-800">
