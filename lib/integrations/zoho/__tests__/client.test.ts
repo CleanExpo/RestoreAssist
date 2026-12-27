@@ -192,6 +192,25 @@ describe("Zoho CRM reads and upserts", () => {
     expect(new URL(contactUrls[1]).searchParams.has("page")).toBe(false);
   });
 
+  it("stops when Zoho hands back the page token it was just sent", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            data: [{ id: "900001", Last_Name: "Mock 1" }],
+            info: { more_records: true, next_page_token: "token-2" },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    await expect(new ZohoClient("zoho-1").fetchClients()).rejects.toThrow(
+      "did not move past page 2",
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("upserts a contact and returns the Zoho record id", async () => {
     vi.stubGlobal(
       "fetch",

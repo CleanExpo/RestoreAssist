@@ -260,6 +260,9 @@ class AdjustmentsRefusedError extends Error {
   }
 }
 
+/** Rolls the edit back: someone saved the invoice after this editor opened it. */
+class ChangedSinceOpenedError extends Error {}
+
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -326,7 +329,31 @@ export async function PUT(
       discountAmount,
       discountPercentage,
       shippingAmount,
+      expectedUpdatedAt,
     } = body;
+
+    // The editor sends every field, so saving over a newer version would undo
+    // it. When it says which version it opened, only that version is replaced.
+    const openedAt =
+      expectedUpdatedAt === undefined ? null : new Date(expectedUpdatedAt);
+    if (openedAt && Number.isNaN(openedAt.getTime())) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "expectedUpdatedAt must be a date",
+        status: 400,
+      });
+    }
+    /** Call under the row lock. */
+    const refuseIfChanged = async (tx: Prisma.TransactionClient) => {
+      if (!openedAt) return;
+      const saved = await tx.invoice.findUniqueOrThrow({
+        where: { id },
+        select: { updatedAt: true },
+      });
+      if (saved.updatedAt.getTime() !== openedAt.getTime()) {
+        throw new ChangedSinceOpenedError();
+      }
+    };
 
     // If line items are provided, recalculate financials
     let updateData: any = {
@@ -487,6 +514,7 @@ export async function PUT(
           userId: session.user.id,
           mutation: "edit",
         });
+        await refuseIfChanged(tx);
 
         const totals = await settleTotals(tx, { subtotalExGST, gstAmount });
 
@@ -566,6 +594,7 @@ export async function PUT(
           userId: session.user.id,
           mutation: "edit",
         });
+        await refuseIfChanged(tx);
         let totals = {};
         if (adjustmentsSent) {
           const lines = await tx.invoiceLineItem.aggregate({
@@ -634,6 +663,14 @@ export async function PUT(
     }
   } catch (error: any) {
     if (error instanceof AdjustmentsRefusedError) return error.response;
+    if (error instanceof ChangedSinceOpenedError) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "This invoice was changed after you opened it, so nothing was saved. Open it again to see the latest version, then make your change.",
+        status: 409,
+      });
+    }
     if (error instanceof InvoiceNotMutableError) {
       return invoiceNotMutableResponse(request, error);
     }

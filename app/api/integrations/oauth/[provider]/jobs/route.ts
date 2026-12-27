@@ -392,10 +392,12 @@ function mapExternalStatusToReportStatus(
     SCHEDULED: "PENDING",
     IN_PROGRESS: "PENDING",
     ACTIVE: "PENDING",
-    COMPLETED: "COMPLETED",
+    // The job is finished in the other system, but its report is not: the kind
+    // of loss and the insurer are still to be filled in here.
+    COMPLETED: "PENDING",
+    PAID: "PENDING",
+    INVOICED: "PENDING",
     CANCELLED: "DRAFT",
-    PAID: "COMPLETED",
-    INVOICED: "COMPLETED",
   };
 
   return statusMap[externalStatus.toUpperCase()] || "DRAFT";

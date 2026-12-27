@@ -14,6 +14,7 @@ import {
   PDFImage,
 } from "pdf-lib";
 import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
+import { shownDiscountCents } from "@/lib/invoices/calc";
 
 interface BusinessInfo {
   businessName?: string | null;
@@ -89,9 +90,22 @@ interface InvoiceData {
  * Generate professional invoice PDF
  */
 export async function generateInvoicePDF(
-  data: InvoiceData,
+  input: InvoiceData,
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
+
+  // A percentage discount is saved without its amount. Work it out once here,
+  // so the page prints it and leaves room for its row.
+  const data: InvoiceData = {
+    ...input,
+    invoice: {
+      ...input.invoice,
+      discountAmount: shownDiscountCents({
+        ...input.invoice,
+        lineItems: input.lineItems,
+      }),
+    },
+  };
 
   // Load fonts
   const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);

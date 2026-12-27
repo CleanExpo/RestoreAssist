@@ -4,7 +4,7 @@
  * Payment again must not record the money twice.
  */
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
@@ -19,6 +19,7 @@ vi.mock("next-auth/react", () => ({
   }),
 }));
 
+import { paymentKey } from "@/lib/invoices/payment-key";
 import InvoiceDetailPage from "../page";
 
 const invoice = {
@@ -38,6 +39,7 @@ const invoice = {
   lineItems: [],
   payments: [],
   auditLogs: [],
+  updatedAt: "2026-11-03T01:00:00.000Z",
 };
 
 let answers: Array<number | "lost">;
@@ -123,6 +125,37 @@ it("asks to check the invoice before sending different details after a lost answ
   await pay("40");
   expect(keys).toHaveLength(2);
   expect(keys[1]).not.toBe(keys[0]);
+});
+
+it("keeps the key when the details are changed and then changed back", async () => {
+  answers = ["lost", 201];
+  await open();
+  await pay("30");
+  await pay("40");
+  await pay("30");
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+});
+
+it("sends the same key from another tab that shows the same invoice", async () => {
+  answers = ["lost", 201];
+  await open();
+  await pay("30");
+  cleanup();
+  await act(async () => {
+    render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+  });
+  await open();
+  await pay("30");
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+});
+
+it("uses a new key once the invoice has changed", async () => {
+  const body = JSON.stringify({ amount: 3000 });
+  const before = await paymentKey(invoice, body, 0);
+  expect(await paymentKey({ ...invoice, updatedAt: "2026-11-03T02:00:00.000Z" }, body, 0)).not.toBe(before);
+  expect(before).toMatch(/^[\x21-\x7E]{8,255}$/);
 });
 
 it("uses a new key after a clear refusal", async () => {

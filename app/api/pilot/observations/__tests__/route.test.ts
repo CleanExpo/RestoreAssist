@@ -72,7 +72,7 @@ describe("POST /api/pilot/observations", () => {
   });
 
   it("keeps a closed survey apart from the ratings", async () => {
-    const send = (value: number) =>
+    const send = (value: number, group = "nir") =>
       POST(
         new NextRequest("http://localhost/api/pilot/observations", {
           method: "POST",
@@ -85,7 +85,7 @@ describe("POST /api/pilot/observations", () => {
             claimId: "CLAIM-005",
             observationType: "technician_survey_dismissed",
             value,
-            group: "nir",
+            group,
           }),
         }),
       );
@@ -94,6 +94,7 @@ describe("POST /api/pilot/observations", () => {
       "technician_survey_dismissed",
     );
     expect((await send(5)).status).toBe(400);
+    expect((await send(0, "neither")).status).toBe(400);
   });
 
   it("rejects hostile Origin before auth or observation work", async () => {

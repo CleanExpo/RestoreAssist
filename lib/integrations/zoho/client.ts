@@ -405,6 +405,10 @@ export class ZohoClient extends BaseIntegrationClient {
       }
       rows.push(...parsed.rows);
       if (!parsed.more) return rows;
+      // The same token again would list the same records again, without end.
+      if (parsed.nextPageToken && parsed.nextPageToken === pageToken) {
+        throw new Error(`Zoho ${module} list did not move past page ${page}`);
+      }
       pageToken = parsed.nextPageToken;
     }
     // Say so rather than pass off part of the list as all of it.

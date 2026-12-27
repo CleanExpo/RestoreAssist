@@ -49,6 +49,31 @@ describe("RA-7896 invoice PDF — line prices ex GST and inc GST", () => {
     );
   });
 
+  it("prints what a percentage discount took off", async () => {
+    // Lines of $195.50, 10% off.
+    const pdf = await generateInvoicePDF({
+      invoice: {
+        id: "inv_pct",
+        invoiceNumber: "INV-PCT",
+        status: "SENT",
+        invoiceDate: new Date("2026-10-03T00:00:00Z"),
+        dueDate: new Date("2026-10-17T00:00:00Z"),
+        customerName: "Mock Customer",
+        customerEmail: "mock@example.com",
+        discountPercentage: 10,
+        subtotalExGST: 17595,
+        gstAmount: 680,
+        totalIncGST: 18275,
+        amountPaid: 0,
+        amountDue: 18275,
+      },
+      lineItems: MIXED_GST_LINES,
+    });
+    const text = await pdfText(pdf);
+    expect(text).toMatch(/Subtotal \(Ex GST\):\s+\$195\.50/);
+    expect(text).toMatch(/Discount:\s+-\$19\.55/);
+  });
+
   it("wraps a description before it reaches the QTY column on A4", async () => {
     // A4 width and the generator's margin; the description starts at margin + 10.
     const pageWidth = 595.28;

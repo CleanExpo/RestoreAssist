@@ -31,10 +31,10 @@ import {
 
 // ─── OBSERVATION TYPES ────────────────────────────────────────────────────────
 
-/** The set of observation types the pilot collects. One per claim's measurement method. */
 /** The survey was closed without a rating. Kept so it is not asked again. */
 export const SURVEY_DISMISSED = "technician_survey_dismissed";
 
+/** The set of observation types the pilot collects. One per claim's measurement method. */
 export type ObservationType =
   | "cost_impact" // CLAIM-002: per-claim cost differential (AUD)
   | "reinspection_event" // CLAIM-003: 1 = re-inspection required, 0 = not required
@@ -559,7 +559,8 @@ export function validateObservation(obs: NewPilotObservation): string[] {
   const errors: string[] = [];
 
   if (obs.claimId === "CLAIM-005" && obs.observationType === SURVEY_DISMISSED) {
-    return obs.value === 0 ? [] : ["A dismissed survey must have value 0"];
+    if (obs.value !== 0) errors.push("A dismissed survey must have value 0");
+    return [...errors, ...groupErrors(obs)];
   }
 
   const validClaimIds = PILOT_CRITERIA.map((c) => c.claimId);
@@ -590,12 +591,13 @@ export function validateObservation(obs: NewPilotObservation): string[] {
     );
   }
 
-  if (obs.group && obs.group !== "nir" && obs.group !== "control") {
-    errors.push("group must be 'nir' or 'control'");
-  }
-
-  return errors;
+  return [...errors, ...groupErrors(obs)];
 }
+
+const groupErrors = ({ group }: NewPilotObservation): string[] =>
+  group && group !== "nir" && group !== "control"
+    ? ["group must be 'nir' or 'control'"]
+    : [];
 
 /** Export criteria for admin UI display */
 export { PILOT_CRITERIA };

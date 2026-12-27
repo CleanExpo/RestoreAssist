@@ -25,6 +25,7 @@ it("sends an emptied discount and shipping as cleared, not left out", async () =
               id: "inv_1",
               invoiceNumber: "INV-1",
               status: "DRAFT",
+              updatedAt: "2026-10-03T01:00:00.000Z",
               currency: "AUD",
               invoiceDate: "2026-10-03T00:00:00.000Z",
               dueDate: "2026-10-17T00:00:00.000Z",
@@ -54,6 +55,8 @@ it("sends an emptied discount and shipping as cleared, not left out", async () =
   });
   await waitFor(() => expect(sent).toHaveLength(1));
   expect(sent[0]).toMatchObject({
+    // So the server can refuse to replace a newer version.
+    expectedUpdatedAt: "2026-10-03T01:00:00.000Z",
     discountAmount: null,
     discountPercentage: null,
     shippingAmount: null,

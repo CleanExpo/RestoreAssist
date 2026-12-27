@@ -39,6 +39,7 @@ interface LineItem {
 }
 
 interface FetchedInvoice {
+  updatedAt?: string;
   id: string;
   invoiceNumber: string;
   status: string;
@@ -73,6 +74,8 @@ export default function EditInvoicePage({
 }) {
   const router = useRouter();
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
+  // The version on screen. A save replaces that version only.
+  const [openedAt, setOpenedAt] = useState<string>();
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -147,6 +150,7 @@ export default function EditInvoicePage({
         }
         const data = await res.json();
         const inv: FetchedInvoice = data.invoice;
+        setOpenedAt(inv.updatedAt);
         const invoiceGstRate = getGstTreatmentForCurrency(inv.currency).ratePercent;
         setDefaultGstRate(invoiceGstRate);
         if (inv.status !== "DRAFT") {
@@ -340,6 +344,7 @@ export default function EditInvoicePage({
     setLoading(true);
     try {
       const payload: Record<string, unknown> = {
+        expectedUpdatedAt: openedAt,
         customerName: customerName.trim(),
         customerEmail: customerEmail.trim(),
         customerPhone: customerPhone.trim() || null,
@@ -385,7 +390,7 @@ export default function EditInvoicePage({
         router.push(`/dashboard/invoices/${invoiceId}`);
       } else {
         const err = await res.json().catch(() => ({}));
-        toast.error(err.error || "Failed to update invoice");
+        toast.error(apiErrorMessage(err) || "Failed to update invoice");
       }
     } catch (err) {
       console.error(err);

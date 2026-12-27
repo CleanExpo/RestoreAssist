@@ -232,6 +232,25 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     ]);
   });
 
+  it.each(["COMPLETED", "PAID", "INVOICED"])(
+    "does not call the report finished when the job came in as %s",
+    async (status) => {
+      externalJobFindMany.mockResolvedValue([
+        {
+          id: "job_8",
+          externalId: "xero-job-8",
+          title: "Unit 8",
+          status,
+          clientExternalId: null,
+          address: "8 Test St",
+          description: null,
+        },
+      ]);
+      await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+      expect(reportCreate.mock.calls[0][0].data.status).toBe("PENDING");
+    },
+  );
+
   it("fills every field a report needs, and does not guess the kind of loss", async () => {
     externalJobFindMany.mockResolvedValue([
       {

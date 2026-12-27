@@ -107,6 +107,41 @@ export interface InvoiceCalcResult {
 }
 
 /**
+ * A percentage discount in cents, HALF_UP in decimal: 29% of $114.50 is $33.205,
+ * which a double holds as slightly less and so rounded down to $33.20.
+ */
+export function percentageDiscountCents(
+  subtotalCents: number,
+  percentage: number,
+): number {
+  return new Decimal(subtotalCents)
+    .mul(percentage)
+    .div(100)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+    .toNumber();
+}
+
+/**
+ * The discount in cents to print on an invoice. A percentage is saved without
+ * its amount, so work it out from what the lines add up to before it.
+ */
+export function shownDiscountCents(invoice: {
+  subtotalExGST: number;
+  discountAmount?: number | null;
+  discountPercentage?: number | null;
+  shippingAmount?: number | null;
+  lineItems: { subtotal: number }[];
+}): number {
+  if (invoice.discountAmount) return invoice.discountAmount;
+  if (!invoice.discountPercentage) return 0;
+  const lines = invoice.lineItems.reduce((sum, line) => sum + line.subtotal, 0);
+  return Math.max(
+    0,
+    lines - (invoice.subtotalExGST - (invoice.shippingAmount ?? 0)),
+  );
+}
+
+/**
  * Take the discount off, then add shipping, for lines already added up.
  *
  * The per-item-weighted GST total is scaled to the discounted base (not a flat
@@ -128,7 +163,7 @@ export function applyInvoiceAdjustments(
   const discount =
     discountAmount ||
     (discountPercentage
-      ? Math.round(subtotalExGST * (discountPercentage / 100))
+      ? percentageDiscountCents(subtotalExGST, discountPercentage)
       : 0);
   if (discount) {
     subtotalExGST -= discount;

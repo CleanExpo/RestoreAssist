@@ -374,6 +374,45 @@ describe("PUT /api/invoices/[id] adjustment-only validation (no lineItems)", () 
   });
 });
 
+describe("PUT /api/invoices/[id] from a copy opened earlier", () => {
+  const opened = "2026-10-03T01:00:00.000Z";
+  const lineItems = [{ description: "Drying", quantity: 1, unitPrice: 20000 }];
+  const savedAt = (at: string) =>
+    txSavedAdjustments.mockResolvedValue({
+      updatedAt: new Date(at),
+      discountAmount: null,
+      discountPercentage: null,
+      shippingAmount: null,
+    });
+  const put = (body: object) =>
+    PUT(putReq({ ...body, expectedUpdatedAt: opened }), { params });
+
+  it.each([{ lineItems }, { notes: "Gate code changed" }])(
+    "keeps the newer version and writes nothing (%o)",
+    async (body) => {
+      savedAt("2026-10-03T01:05:00.000Z");
+      expect((await put(body)).status).toBe(409);
+      expect(txInvoiceUpdate).not.toHaveBeenCalled();
+      expect(txLineItemDeleteMany).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ lineItems }, { notes: "Gate code changed" }])(
+    "saves over the version that was opened (%o)",
+    async (body) => {
+      savedAt(opened);
+      txInvoiceUpdate.mockResolvedValue({ id: "inv_1", lineItems: [] });
+      expect((await put(body)).status).toBe(200);
+      expect(txInvoiceUpdate).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("refuses a version that is not a date", async () => {
+    const res = await PUT(putReq({ expectedUpdatedAt: "yesterday" }), { params });
+    expect(res.status).toBe(400);
+  });
+});
+
 describe("PUT /api/invoices/[id] new lines with a saved discount", () => {
   const lineItems = [{ description: "Drying", quantity: 1, unitPrice: 20000 }];
   const save = async (body: unknown) => {

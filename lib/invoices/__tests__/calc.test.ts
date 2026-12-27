@@ -1,6 +1,8 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import {
   calculateInvoiceTotals,
+  percentageDiscountCents,
+  shownDiscountCents,
   toLocalDateInputValue,
   addDaysLocalDateInputValue,
   type InvoiceCalcInput,
@@ -256,5 +258,34 @@ describe("toLocalDateInputValue / addDaysLocalDateInputValue (no UTC drift)", ()
   it("crosses month/year boundaries correctly", () => {
     const start = new Date(2026, 11, 20); // local 2026-12-20
     expect(addDaysLocalDateInputValue(start, 30)).toBe("2027-01-19");
+  });
+});
+
+describe("percentageDiscountCents", () => {
+  it.each([
+    [11450, 29, 3321], // 3320.5 exactly; a double holds 3320.4999…
+    [20000, 10, 2000],
+    [100, 0, 0],
+    [999, 100, 999],
+  ])("takes %i cents at %i%% as %i", (subtotal, percentage, cents) => {
+    expect(percentageDiscountCents(subtotal, percentage)).toBe(cents);
+  });
+});
+
+describe("shownDiscountCents", () => {
+  // $200 of lines, 10% off, $10 shipping.
+  const invoice = {
+    subtotalExGST: 19000,
+    discountAmount: null as number | null,
+    discountPercentage: 10 as number | null,
+    shippingAmount: 1000,
+    lineItems: [{ subtotal: 15000 }, { subtotal: 5000 }],
+  };
+  it("works out a percentage discount from the lines", () => {
+    expect(shownDiscountCents(invoice)).toBe(2000);
+  });
+  it("uses a saved amount, and shows nothing when there is no discount", () => {
+    expect(shownDiscountCents({ ...invoice, discountAmount: 500 })).toBe(500);
+    expect(shownDiscountCents({ ...invoice, discountPercentage: null })).toBe(0);
   });
 });

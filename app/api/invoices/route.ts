@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
-import { lineSubtotalCents } from "@/lib/invoices/calc";
+import { lineSubtotalCents, percentageDiscountCents } from "@/lib/invoices/calc";
 import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 import { resolveLineGstRatePercent } from "@/lib/gst-rules";
 import {
@@ -386,7 +386,7 @@ export async function POST(request: NextRequest) {
             ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
             : 0;
       } else if (discountPercentage) {
-        const discount = Math.round(subtotalExGST * (discountPercentage / 100));
+        const discount = percentageDiscountCents(subtotalExGST, discountPercentage);
         subtotalExGST -= discount;
         gstAmount =
           preDiscountSubtotal > 0
