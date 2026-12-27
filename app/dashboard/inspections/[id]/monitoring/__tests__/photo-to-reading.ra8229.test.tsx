@@ -39,7 +39,7 @@ const report = {
   technicianName: null,
   iicrcReference: "IICRC S500",
   totalDaysMonitored: 0,
-  currentAvgMoisture: null,
+  currentMoisture: [],
   overallDryingStatus: "in_progress",
   dailyLogs: [],
 };

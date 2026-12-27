@@ -53,11 +53,11 @@ describe("waterDomain — happy path", () => {
       ],
       moistureReadings: [
         // timber dryThreshold 19, wetThreshold 25
-        { surfaceType: "timber", moistureLevel: 28 }, // WET
+        { location: "Hall", surfaceType: "timber", moistureLevel: 28 }, // WET
         // carpet dryThreshold 3, wetThreshold 10
-        { surfaceType: "carpet", moistureLevel: 6 }, // DRYING
+        { location: "Hall", surfaceType: "carpet", moistureLevel: 6 }, // DRYING
         // plasterboard dryThreshold 1.5, wetThreshold 5
-        { surfaceType: "plasterboard", moistureLevel: 0.8 }, // DRY
+        { location: "Hall", surfaceType: "plasterboard", moistureLevel: 0.8 }, // DRY
       ],
     });
 
@@ -209,12 +209,12 @@ describe("waterDomain — moisture summary", () => {
       affectedAreas: [{ affectedAreaSqm: 10 }],
       moistureReadings: [
         // timber: dryThreshold 19, wetThreshold 25
-        { surfaceType: "timber", moistureLevel: 30 }, // WET (> 25)
-        { surfaceType: "timber", moistureLevel: 28 }, // WET (> 25)
-        { surfaceType: "timber", moistureLevel: 22 }, // DRYING (19–25)
-        { surfaceType: "timber", moistureLevel: 12 }, // DRY (≤ 19)
-        { surfaceType: "timber", moistureLevel: 14 }, // DRY
-        { surfaceType: "timber", moistureLevel: 18 }, // DRY
+        { location: "Hall", surfaceType: "timber", moistureLevel: 30 }, // WET (> 25)
+        { location: "Hall", surfaceType: "timber", moistureLevel: 28 }, // WET (> 25)
+        { location: "Hall", surfaceType: "timber", moistureLevel: 22 }, // DRYING (19–25)
+        { location: "Hall", surfaceType: "timber", moistureLevel: 12 }, // DRY (≤ 19)
+        { location: "Hall", surfaceType: "timber", moistureLevel: 14 }, // DRY
+        { location: "Hall", surfaceType: "timber", moistureLevel: 18 }, // DRY
       ],
     });
 

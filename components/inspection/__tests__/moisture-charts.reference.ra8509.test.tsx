@@ -200,3 +200,29 @@ describe("MoistureMappingCanvas (RA-8509)", () => {
     expect(screen.queryByText(DRYING_GOAL_BASIS_SHORT)).not.toBeInTheDocument();
   });
 });
+
+describe("two meter scales (RA-8804)", () => {
+  const on = (id: string, location: string, unit: string, moistureLevel: number) =>
+    ({ id, location, point: location, surfaceType: "Timber", depth: "Surface", unit, moistureLevel, recordedAt: "2026-11-20T09:00:00Z" });
+  const both = [on("a", "Hall", "WME", 25), on("b", "Den", "PERCENT_MC", 14)];
+
+  it.each([
+    ["trend", MoistureTrendChart],
+    ["progress", DryingProgressChart],
+  ])("the %s chart says which scale each limit and reading is on", (_name, Chart) => {
+    const { container } = render(<Chart readings={both} references={{ "timber (WME)": 10, "timber (% MC)": 15 }} />);
+    for (const text of ["Reference Timber (WME) ≤10%", "Reference Timber (% MC) ≤15%", "25% WME", "14% MC"]) {
+      expect(container.textContent).toContain(text);
+    }
+  });
+
+  it.each([
+    ["trend", MoistureTrendChart],
+    ["progress", DryingProgressChart],
+  ])("the %s chart never calls a reading dry when its reference is on the other scale", (_name, Chart) => {
+    const { container } = render(<Chart readings={both} references={{ "timber (WME)": 30 }} />);
+    expect(screen.getByText("Can't compare")).toBeInTheDocument();
+    expect(container.textContent).toMatch(/reference is on another meter scale/);
+    expect(container.textContent).not.toMatch(/2 locations dry|All 2\/2/);
+  });
+});

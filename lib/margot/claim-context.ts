@@ -10,7 +10,7 @@ import {
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import {
   pickReferenceReadings,
-  readingGoalStatus,
+  resolveDryingGoal,
   storedTargetFor,
   storedTargetsByMaterial,
 } from "@/lib/iicrc-dry-standards";
@@ -22,7 +22,7 @@ export type ClaimContext = {
   missingFields: string[];
   /**
    * Latest monitoring readings still above their drying goal (the job's
-   * reference reading, else the guide value), judged by readingGoalStatus.
+   * reference reading, else the guide value), from resolveDryingGoal.
    */
   wetReadingCount: number;
   baselineCaptured: boolean;
@@ -108,11 +108,8 @@ export async function loadClaimContext(
   const stored = storedTargetsByMaterial(inspection.dryingGoalRecord?.materialTargets);
   const wetReadingCount = latest.filter(
     (r) =>
-      readingGoalStatus(
-        { surfaceType: r.surfaceType, moistureLevel: r.moistureLevel, unit: r.unit },
-        references,
-        storedTargetFor(stored, r.surfaceType),
-      ).status !== "dry",
+      r.moistureLevel >
+      resolveDryingGoal(r.surfaceType, references, storedTargetFor(stored, r.surfaceType), r.unit).target,
   ).length;
   const { baselineCaptured } = moistureFacts(readings);
   const monitoringPointCount = countMonitoringPoints(readings);

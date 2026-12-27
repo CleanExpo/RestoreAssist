@@ -51,6 +51,23 @@ describe("homeowner day-by-day drying", () => {
     expect(rooms[0].days).toEqual([{ date: "2026-11-01", atGoal: 1, total: 1, pct: 100 }]);
   });
 
+  it.each(["CELSIUS", "RH"])("a later %s reading never makes a wet room dry", (unit) => {
+    const rooms = buildPortalDryingProgress([
+      r({ surfaceType: "timber", moistureLevel: 25, unit: "WME" }),
+      r({ surfaceType: "timber", moistureLevel: 1, unit, recordedAt: "2026-11-02T01:00:00Z" }),
+    ]);
+    expect(rooms[0]).toMatchObject({ status: "drying", atGoal: 0, total: 1 });
+    expect(rooms[0].days).toHaveLength(1);
+  });
+
+  it("is not dry when the only reference is on another meter scale", () => {
+    const [room] = buildPortalDryingProgress([
+      r({ surfaceType: "timber", moistureLevel: 10, unit: "WME", isBaseline: true }),
+      r({ surfaceType: "timber", moistureLevel: 15, unit: "PERCENT_MC" }),
+    ]);
+    expect(room.status).toBe("drying");
+  });
+
   it("does not count a reference (baseline) reading as a room reading", () => {
     const rooms = buildPortalDryingProgress([
       r({ moistureLevel: dry - 1 }),

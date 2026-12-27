@@ -15,8 +15,10 @@ import { computeTargetCurve } from "@/lib/drying/target-curve";
 import {
   isProgressReading,
   pickReferenceReadings,
-  resolveDryingGoal,
+  readingGoalStatus,
 } from "@/lib/iicrc-dry-standards";
+import { withPointScales } from "@/lib/moisture/latest-monitoring-readings";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 
 const DEFAULT_CATEGORY = "Category 2";
 const DEFAULT_CLASS = "Class 2";
@@ -73,6 +75,8 @@ export interface DryingTimelineReadingInput {
   isBaseline: boolean;
   unit: string | null;
   invalidatedAt: Date | string | null;
+  depth?: string | null;
+  sketchRoomId?: string | null;
 }
 
 export interface DryingTimelineAreaInput {
@@ -106,10 +110,14 @@ export function buildDryingTimeline(
   const states: AreaDryingState[] = [];
   // Reference readings set the goal; they are not themselves drying progress.
   const references = pickReferenceReadings(input.readings);
+  // Humidity and temperature say nothing about how wet a material is.
+  const progress = withPointScales(input.readings).filter(
+    (r) => isProgressReading(r) && isMoistureContentUnit(r.unit),
+  );
 
   for (const area of input.areas) {
-    const areaReadings = input.readings
-      .filter((r) => r.location === area.roomZoneId && isProgressReading(r))
+    const areaReadings = progress
+      .filter((r) => r.location === area.roomZoneId)
       .map((r) => ({ ...r, recordedAt: new Date(r.recordedAt) }))
       .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
 
@@ -162,7 +170,7 @@ interface MaterialAssessment {
  * Assess one material's readings (sorted oldest first, all the same
  * surfaceType) against that material's own drying goal. RA-8508: the goal is
  * the property's reference reading for that material where one was recorded,
- * otherwise the guide value (resolveDryingGoal, the single goal owner).
+ * otherwise the guide value (readingGoalStatus, the single goal owner).
  */
 function assessMaterial(
   readings: {
@@ -195,15 +203,9 @@ function assessMaterial(
   );
   const dayIndex = Math.min(daysElapsed, curve.daily.length - 1);
   const expectedTargetMC = curve.daily[dayIndex].targetMC;
-  const dryThreshold = resolveDryingGoal(
-    materialType,
-    references,
-    undefined,
-    latest.unit,
-  ).target;
 
   return {
-    isDry: latest.moistureLevel <= dryThreshold,
+    isDry: readingGoalStatus({ ...latest, surfaceType: materialType }, references).status === "dry",
     gap: latest.moistureLevel - expectedTargetMC,
     daysRemaining: Math.max(curve.projectedCompletionDay - daysElapsed, 0),
   };

@@ -194,6 +194,11 @@ export type DryingGoalBasis = "reference" | "guide";
 export interface DryingGoal {
   target: number;
   basis: DryingGoalBasis;
+  /**
+   * The job has a reference for this material, but on another meter scale. The
+   * target is then only the guide, and the reading can't be called at goal.
+   */
+  otherScale?: true;
 }
 
 /**
@@ -267,28 +272,31 @@ export function referencedSurfaceCount(references: Record<string, number>): numb
  * The job's reference reading for a reading: one taken on the same surface,
  * else the lowest taken on the same material somewhere else in the building.
  *
- * Only a reference on the reading's own meter scale applies. Where either has
- * no scale recorded nobody can say they differ, so it may apply, but one known
- * to be on the same scale comes first. A reading with no scale is held to the
- * lowest it could be meant for.
+ * Only a reference on the reading's own meter scale applies, and one known to be
+ * on it comes first, even from another surface of the same material. One with no
+ * scale recorded applies only when there is none. A reading with no scale could
+ * be on either, so it is held to the lower of the two goals it would then have.
  */
 export function referenceFor(
   references: Record<string, number>,
   surfaceType: string | null | undefined,
   unit: string | null | undefined,
 ): number | undefined {
-  const scale = meterScale(unit);
-  const usable = Object.entries(references)
-    .map(([name, mc]) => ({ ...parseReferenceName(name), mc }))
-    .filter((r) => Number.isFinite(r.mc) && (!scale || !r.scale || r.scale === scale));
   const surface = surfaceKey(surfaceType);
-  const same = usable.filter((r) => r.surface === surface);
-  const like = same.length > 0
-    ? same
-    : usable.filter((r) => materialKey(r.surface) === materialKey(surface));
-  const exact = scale ? like.filter((r) => r.scale === scale) : [];
-  const chosen = exact.length > 0 ? exact : like;
-  return chosen.length > 0 ? Math.min(...chosen.map((r) => r.mc)) : undefined;
+  const like = Object.entries(references)
+    .map(([name, mc]) => ({ ...parseReferenceName(name), mc }))
+    .filter((r) => Number.isFinite(r.mc) && materialKey(r.surface) === materialKey(surface));
+  const lowest = (scale: MeterScale | null) => {
+    const onScale = like.filter((r) => r.scale === scale);
+    const same = onScale.filter((r) => r.surface === surface);
+    const chosen = same.length > 0 ? same : onScale;
+    return chosen.length > 0 ? Math.min(...chosen.map((r) => r.mc)) : undefined;
+  };
+  const scale = meterScale(unit);
+  const possible = (scale ? [scale] : (["WME", "% MC"] as const))
+    .map((s) => lowest(s) ?? lowest(null))
+    .filter((mc) => mc !== undefined);
+  return possible.length > 0 ? Math.min(...possible) : undefined;
 }
 
 /** True when the job's only references for this material are on another meter scale. */
@@ -363,14 +371,17 @@ export function resolveDryingGoal(
   storedTarget?: number | null,
   unit?: string | null,
 ): DryingGoal {
-  const ref = isMoistureContentUnit(unit) ? referenceFor(references, material, unit) : undefined;
+  const isMoisture = isMoistureContentUnit(unit);
+  const ref = isMoisture ? referenceFor(references, material, unit) : undefined;
   if (ref !== undefined) {
     return { target: ref, basis: "reference" };
   }
-  if (typeof storedTarget === "number" && Number.isFinite(storedTarget)) {
-    return { target: storedTarget, basis: "guide" };
-  }
-  return { target: getDryStandard(material).dryThreshold, basis: "guide" };
+  const target =
+    typeof storedTarget === "number" && Number.isFinite(storedTarget)
+      ? storedTarget
+      : getDryStandard(material).dryThreshold;
+  const otherScale = isMoisture && referenceOnOtherScale(references, { surfaceType: material, unit });
+  return { target, basis: "guide", ...(otherScale && { otherScale }) };
 }
 
 export interface MonitoredReading {
@@ -385,6 +396,8 @@ export interface MonitoredReading {
   moistureLevel: number;
   /** Required key: see ReferenceCandidate. */
   unit: string | null | undefined;
+  /** The unit was worked out from the point's other readings (`withPointScales`). */
+  unitAssumed?: true;
   recordedAt?: Date | string | null;
   createdAt?: Date | string | null;
 }
@@ -461,6 +474,7 @@ export function evaluateDryingGoal(
       mapX: r.mapX,
       mapY: r.mapY,
       unit: r.unit,
+      unitAssumed: r.unitAssumed,
       moistureLevel: r.moistureLevel,
       target: goal.target,
       targetBasis: goal.basis,
@@ -502,7 +516,8 @@ export interface MoistureRowInput {
 /**
  * Status of one progress reading against its drying goal (reference first,
  * then the stored snapshot, then the guide). Every reader that colours or
- * counts a reading calls this; none compares numbers itself.
+ * counts a reading calls this; none compares numbers itself. A reading whose
+ * reference is on another meter scale is never "dry": nobody can tell yet.
  */
 export function readingGoalStatus(
   reading: { surfaceType: string; moistureLevel: number; unit: string | null | undefined },
@@ -510,7 +525,8 @@ export function readingGoalStatus(
   storedTarget?: number | null,
 ): { goal: DryingGoal; status: MoistureStatus } {
   const goal = resolveDryingGoal(reading.surfaceType, references, storedTarget, reading.unit);
-  return { goal, status: getMoistureStatus(reading.moistureLevel, reading.surfaceType, goal.target) };
+  const status = getMoistureStatus(reading.moistureLevel, reading.surfaceType, goal.target);
+  return { goal, status: goal.otherScale && status === "dry" ? "drying" : status };
 }
 
 /**
@@ -575,9 +591,7 @@ export function dryingGoalTableRows(
 
 // ── Charts (RA-8509) ─────────────────────────────────────────────────────────
 
-export interface ChartReadingGoal {
-  target: number;
-  basis: DryingGoalBasis;
+export interface ChartReadingGoal extends DryingGoal {
   status: MoistureStatus;
 }
 
@@ -602,12 +616,16 @@ export function chartReadingGoal(
 export interface ChartReferenceLine {
   /** Surface type as the readings name it (first spelling seen). */
   material: string;
+  /** The meter scale the line is on; null when the readings don't record one. */
+  scale: MeterScale | null;
+  /** Unlike any other line's, so it can be matched to its readings: "Timber (WME)". */
+  label: string;
   target: number;
 }
 
 /**
- * The reference lines a chart draws: one per material on the chart that has a
- * reference reading, in the order the materials first appear. An empty result
+ * The reference lines a chart draws: one per material and meter scale on the
+ * chart that has a reference reading, in the order the materials first appear. An empty result
  * means the chart has no reference reading and draws its guide line instead.
  */
 export function chartReferenceLines(
@@ -620,10 +638,12 @@ export function chartReferenceLines(
     const target = isMoistureContentUnit(unit)
       ? referenceFor(references, surfaceType, unit)
       : undefined;
-    const key = JSON.stringify([materialKey(surfaceType), target]);
+    const scale = meterScale(unit);
+    const key = JSON.stringify([materialKey(surfaceType), scale, target]);
     if (target === undefined || seen.has(key)) continue;
     seen.add(key);
-    lines.push({ material: surfaceType.trim(), target });
+    const material = surfaceType.trim();
+    lines.push({ material, scale, label: referenceName(material, scale), target });
   }
   return lines;
 }

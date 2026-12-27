@@ -17,6 +17,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { moistureText, type MeterScale } from "@/lib/moisture/units";
 import { MeterPhotoCapture } from "@/components/inspection/MeterPhotoCapture";
 import MoistureTrendChart from "@/components/inspection/MoistureTrendChart";
 import DryingProgressChart from "@/components/inspection/DryingProgressChart";
@@ -24,7 +25,14 @@ import DryingGoalPanel from "@/components/inspection/DryingGoalPanel";
 
 // ── Types (mirrors API response) ─────────────────────────────────────────────
 
-type DryingStatus = "PROGRESSING" | "PLATEAU" | "ACHIEVED" | "NO_DATA";
+type DryingStatus = "PROGRESSING" | "PLATEAU" | "ACHIEVED" | "UNRESOLVED" | "NO_DATA";
+
+/** Moisture on one meter scale; the scales are never averaged together. */
+interface ScaleFigures {
+  scale: MeterScale | null;
+  average: number;
+  highest: number;
+}
 
 interface ReadingSnapshot {
   id: string;
@@ -37,6 +45,8 @@ interface ReadingSnapshot {
   unit?: string | null;
   target: number;
   aboveTarget: boolean;
+  /** Its reference is on another meter scale, so it can't be compared yet. */
+  otherScale?: boolean;
   notes: string | null;
   recordedAt: string;
 }
@@ -47,8 +57,7 @@ interface DailyLog {
   /** Humidity and temperature, kept apart from moisture (RA-8804). */
   environmentReadings?: Array<{ id: string; location: string; value: number; unit: string | null }>;
   readingCount: number;
-  avgMoisture: number | null;
-  maxMoisture: number | null;
+  moisture?: ScaleFigures[];
   aboveTargetCount: number;
   dryingStatus: DryingStatus;
   statusReason: string;
@@ -69,7 +78,7 @@ interface MonitoringReport {
     affectedSquareFootage: number;
   }>;
   totalDaysMonitored: number;
-  currentAvgMoisture: number | null;
+  currentMoisture?: ScaleFigures[];
   overallDryingStatus: DryingStatus;
   dailyLogs: DailyLog[];
   /** Names the readings shown; the sign-off is offered only for these. */
@@ -90,6 +99,8 @@ function statusBadgeVariant(
       return "secondary";
     case "PLATEAU":
       return "destructive";
+    case "UNRESOLVED":
+      return "outline";
     default:
       return "outline";
   }
@@ -104,6 +115,8 @@ function statusLabel(status: DryingStatus, atGoal: string): string {
       return "Progressing";
     case "PLATEAU":
       return "Plateau";
+    case "UNRESOLVED":
+      return "Needs a matching reference";
     default:
       return "No Data";
   }
@@ -117,6 +130,8 @@ function StatusIcon({ status }: { status: DryingStatus }) {
       return <TrendingDown size={14} className="text-brand-harbour-600" />;
     case "PLATEAU":
       return <Minus size={14} className="text-amber-600" />;
+    case "UNRESOLVED":
+      return <AlertTriangle size={14} className="text-amber-600" />;
     default:
       return <TrendingUp size={14} className="text-brand-slate dark:text-neutral-400" />;
   }
@@ -132,6 +147,29 @@ function environmentUnit(unit: string | null): string {
   if (unit === "RH") return "% humidity";
   if (unit === "CELSIUS") return "°C";
   return unit ? ` ${unit}` : "";
+}
+
+/** One line per meter scale: "25% WME". Says so when no scale was recorded. */
+function ScaleLines({
+  figures = [],
+  figure,
+  className,
+}: {
+  figures?: ScaleFigures[];
+  figure: "average" | "highest";
+  className: string;
+}) {
+  if (figures.length === 0) return <p className={className}>—</p>;
+  return figures.map((f) => (
+    <p key={f.scale ?? "none"} className={className}>
+      {moistureText(f[figure], f.scale)}
+      {f.scale === null && (
+        <span className="block text-xs font-normal text-neutral-600 dark:text-slate-400">
+          meter scale not recorded
+        </span>
+      )}
+    </p>
+  ));
 }
 
 function formatDate(dateStr: string): string {
@@ -212,7 +250,18 @@ export default function MonitoringPage({
           <ArrowLeft size={16} /> Back to Inspection
         </button>
         <div className="rounded-lg border border-destructive-subtle-foreground/30 bg-destructive-subtle p-6 text-destructive-subtle-foreground">
-          {error ?? "Report unavailable"}
+          <p role="alert">{error ?? "Report unavailable"}</p>
+          <button
+            type="button"
+            // The spinner takes this button's place, so it can't be pressed twice.
+            onClick={() => {
+              setLoading(true);
+              reload();
+            }}
+            className="mt-4 rounded-lg bg-brand-harbour-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-brand-harbour-700"
+          >
+            Try again
+          </button>
         </div>
       </div>
     );
@@ -292,11 +341,11 @@ export default function MonitoringPage({
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-3xl font-bold text-neutral-900 dark:text-white">
-              {report.currentAvgMoisture !== null
-                ? `${report.currentAvgMoisture}%`
-                : "—"}
-            </p>
+            <ScaleLines
+              figures={report.currentMoisture}
+              figure="average"
+              className="text-3xl font-bold text-neutral-900 dark:text-white"
+            />
           </CardContent>
         </Card>
 
@@ -456,19 +505,23 @@ export default function MonitoringPage({
                   <div className="grid grid-cols-3 gap-3 text-center">
                     <div>
                       <p className="text-xs text-brand-slate dark:text-slate-500 mb-1">
-                        Avg MC%
+                        Average
                       </p>
-                      <p className="text-lg font-bold text-neutral-900 dark:text-white">
-                        {log.avgMoisture === null ? "—" : `${log.avgMoisture}%`}
-                      </p>
+                      <ScaleLines
+                        figures={log.moisture}
+                        figure="average"
+                        className="text-lg font-bold text-neutral-900 dark:text-white"
+                      />
                     </div>
                     <div>
                       <p className="text-xs text-brand-slate dark:text-slate-500 mb-1">
-                        Max MC%
+                        Highest
                       </p>
-                      <p className="text-lg font-bold text-neutral-900 dark:text-white">
-                        {log.maxMoisture === null ? "—" : `${log.maxMoisture}%`}
-                      </p>
+                      <ScaleLines
+                        figures={log.moisture}
+                        figure="highest"
+                        className="text-lg font-bold text-neutral-900 dark:text-white"
+                      />
                     </div>
                     <div>
                       <p className="text-xs text-brand-slate dark:text-slate-500 mb-1">
@@ -492,7 +545,7 @@ export default function MonitoringPage({
                             Material
                           </th>
                           <th className="text-right px-3 py-2 text-xs font-medium text-neutral-500 dark:text-slate-400">
-                            MC%
+                            Reading
                           </th>
                           <th className="text-right px-3 py-2 text-xs font-medium text-neutral-500 dark:text-slate-400">
                             Target
@@ -524,17 +577,21 @@ export default function MonitoringPage({
                               {r.surfaceType}
                             </td>
                             <td
-                              className={`px-3 py-2 text-right font-mono font-semibold ${moistureColor(r.moistureLevel, r.target)}`}
+                              className={`px-3 py-2 text-right font-mono font-semibold ${r.otherScale ? "text-amber-700 dark:text-amber-400" : moistureColor(r.moistureLevel, r.target)}`}
                             >
-                              {r.moistureLevel}%
+                              {moistureText(r.moistureLevel, r.unit)}
                             </td>
                             <td className="px-3 py-2 text-right font-mono text-brand-slate dark:text-slate-500">
-                              {r.target}%
+                              {r.otherScale ? `${r.target}% guide` : `${r.target}%`}
                             </td>
                             <td className="px-3 py-2">
                               {r.aboveTarget ? (
                                 <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 text-xs">
                                   <AlertTriangle size={11} /> Above target
+                                </span>
+                              ) : r.otherScale ? (
+                                <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 text-xs">
+                                  <AlertTriangle size={11} /> Reference is on another meter scale
                                 </span>
                               ) : (
                                 <span className="flex items-center gap-1 text-success text-xs">

@@ -37,6 +37,8 @@ import {
   pickReferenceReadings,
   readingGoalStatus,
 } from "@/lib/iicrc-dry-standards";
+import { withPointScales } from "@/lib/moisture/latest-monitoring-readings";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { safeRetrieveSimilarJobs } from "@/lib/ai/rag-context";
 import { canSeeMoney } from "@/lib/auth/redact-money";
 import {
@@ -164,6 +166,8 @@ export async function POST(
           select: {
             location: true,
             surfaceType: true,
+            depth: true,
+            sketchRoomId: true,
             moistureLevel: true,
             isBaseline: true,
             unit: true,
@@ -250,8 +254,8 @@ export async function POST(
     // RA-8508: the goal is the job's reference reading for the material where
     // one was recorded; otherwise a guide value, labelled as such in the prompt.
     const references = pickReferenceReadings(inspection.moistureReadings);
-    const moistureInputs: MoistureReadingInput[] = inspection.moistureReadings
-      .filter(isProgressReading)
+    const moistureInputs: MoistureReadingInput[] = withPointScales(inspection.moistureReadings)
+      .filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit))
       .map((r) => {
         const { goal, status } = readingGoalStatus(r, references);
         return {

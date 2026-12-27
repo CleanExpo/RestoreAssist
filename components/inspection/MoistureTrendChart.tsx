@@ -14,6 +14,7 @@ import {
 import { AlertTriangle, TrendingDown, CheckCircle2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CHART_CHROME, seriesColour } from "@/lib/charts/palette";
+import { moistureText } from "@/lib/moisture/units";
 import { newestFirst } from "@/lib/moisture/latest-monitoring-readings";
 import {
   chartReadingGoal,
@@ -25,7 +26,7 @@ import {
 
 /**
  * Goal line. The job's reference readings win (RA-8509): one line per material
- * on the chart that has one. Only when there is none does the chart show the
+ * and meter scale on the chart that has one. Only when there is none does the chart show the
  * guide, a starting guide only, not a standard (RA-8508). Each material has its
  * own guide value, or the goal set for the job, so there is one line only when
  * they all share it (`chartSharedGuide`).
@@ -61,7 +62,7 @@ function goalFor(
 function goalText(goal: ChartReadingGoal): string {
   return goal.basis === "reference"
     ? `reference ≤${goal.target}%`
-    : `guide ≤${goal.target}%`;
+    : `guide ≤${goal.target}%${goal.otherScale ? ", reference is on another meter scale" : ""}`;
 }
 
 const STATUS_TEXT = {
@@ -156,7 +157,7 @@ function CustomTooltip({ active, payload, label, readings, references }: any) {
             {entry.dataKey}:
           </span>
           <span className={cn("font-semibold", STATUS_TEXT[goal.status])}>
-            {entry.value}%
+            {moistureText(entry.value, source?.unit)}
           </span>
           <span className="text-slate-500 dark:text-slate-500">
             ({goalText(goal)})
@@ -239,8 +240,10 @@ export default function MoistureTrendChart({
           />
           <div className="text-sm">
             <p className="font-medium text-amber-700 dark:text-amber-400">
-              {alerts.length} location{alerts.length > 1 ? "s" : ""} above{" "}
-              {usesReference ? "their drying goal" : "the guide value"}
+              {alerts.length} location{alerts.length > 1 ? "s" : ""}{" "}
+              {alerts.some((a) => goalFor(a, references).otherScale)
+                ? "above, or not yet comparable with, their drying goal"
+                : `above ${usesReference ? "their drying goal" : "the guide value"}`}
             </p>
             <p className="text-amber-700 dark:text-amber-500 text-xs mt-0.5">
               {alerts
@@ -281,7 +284,7 @@ export default function MoistureTrendChart({
             <span>
               {usesReference
                 ? referenceLines
-                    .map((l) => `${l.material}: reference ≤${l.target}%`)
+                    .map((l) => `${l.label}: reference ≤${l.target}%`)
                     .join(" · ")
                 : guide === null ? "Guide: each material's own" : `Guide: below ${guide}%`}
             </span>
@@ -326,12 +329,12 @@ export default function MoistureTrendChart({
             {usesReference ? (
               referenceLines.map((l) => (
                 <ReferenceLine
-                  key={`ref-${l.material}`}
+                  key={`ref-${l.label}-${l.target}`}
                   y={l.target}
                   stroke={CHART_CHROME.reference}
                   strokeDasharray="5 3"
                   label={{
-                    value: `Reference ${l.material} ≤${l.target}%`,
+                    value: `Reference ${l.label} ≤${l.target}%`,
                     position: "insideTopRight",
                     fontSize: 10,
                     fill: CHART_CHROME.reference,
@@ -396,7 +399,7 @@ export default function MoistureTrendChart({
                       STATUS_TEXT[goal.status],
                     )}
                   >
-                    {r.moistureLevel}%
+                    {moistureText(r.moistureLevel, r.unit)}
                   </td>
                   <td className="px-4 py-2.5 text-right">
                     {goal.status === "dry" ? (
@@ -410,7 +413,8 @@ export default function MoistureTrendChart({
                       </span>
                     ) : goal.status === "drying" ? (
                       <span className="inline-flex items-center gap-1 text-xs text-warning-subtle-foreground bg-warning-subtle px-2 py-0.5 rounded-full">
-                        <AlertTriangle size={11} /> Caution
+                        <AlertTriangle size={11} />{" "}
+                        {goal.otherScale && r.moistureLevel <= goal.target ? "Can't compare" : "Caution"}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-xs text-destructive-subtle-foreground bg-destructive-subtle px-2 py-0.5 rounded-full">

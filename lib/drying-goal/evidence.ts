@@ -83,9 +83,8 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
     outstanding.push(dryingGoalProgressMessage(evaluation.failing.length));
   }
   if (referenceCount === 0) outstanding.push(REFERENCE_MISSING);
-  if (readings.some((r) => referenceOnOtherScale(references, r))) {
-    outstanding.push(REFERENCE_ON_OTHER_SCALE);
-  }
+  const otherScaleCount = readings.filter((r) => referenceOnOtherScale(references, r)).length;
+  if (otherScaleCount > 0) outstanding.push(REFERENCE_ON_OTHER_SCALE);
   if (monitoringPointCount === 0) outstanding.push(MONITORING_POINT_MISSING);
 
   // The floor tells two rooms of the same name apart.
@@ -98,6 +97,8 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
     evaluation,
     failing: evaluation.failing.map((gap) => ({ ...gap, floor: floors.get(gap.id ?? "") ?? null })),
     referenceCount,
+    /** Points that can't be compared: their reference is on another meter scale. */
+    otherScaleCount,
     monitoringPointCount,
     /** Everything still to do, in plain words. Empty when the goal is met. */
     outstanding,

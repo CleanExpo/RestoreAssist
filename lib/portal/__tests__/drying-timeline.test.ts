@@ -375,3 +375,20 @@ describe("buildDryingTimeline — per-material reference goals (RA-8508 + RA-853
     expect(states[0].estimateLabel).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
   });
 });
+
+it.each([
+  ["a temperature", { moistureLevel: 1, unit: "CELSIUS" }],
+  ["a reading with only a reference on the other scale", { moistureLevel: 5, unit: "PERCENT_MC" }],
+])("%s never makes a wet area complete", (_what, latest) => {
+  const row = { location: "Hall", surfaceType: "timber", isBaseline: false, invalidatedAt: null };
+  const [area] = buildDryingTimeline({
+    areas: [{ id: "a", roomZoneId: "Hall" }],
+    readings: [
+      { ...row, location: "Study", moistureLevel: 10, unit: "WME", isBaseline: true, recordedAt: FIVE_DAYS_AGO },
+      { ...row, moistureLevel: 25, unit: "WME", recordedAt: FIVE_DAYS_AGO },
+      { ...row, ...latest, recordedAt: NOW },
+    ],
+    now: NOW,
+  });
+  expect(isAreaAtDryingGoal(area)).toBe(false);
+});

@@ -396,6 +396,24 @@ describe("readings on two meter scales", () => {
     expect(res.failingReadings).toMatchObject([{ moistureLevel: 30, target: 12, unit: "WME" }]);
   });
 
+  it.each([
+    ["WME", mc],
+    ["PERCENT_MC", { ...wme, moistureLevel: 1.4 }],
+  ])("a manual revisit of a %s point still needs a reference on that scale", async (unit, reference) => {
+    const res = await certify(reference, { moistureLevel: 30, unit, ...early }, { moistureLevel: 0.8, unit: null, isMonitoringPoint: true });
+    expect(res).toMatchObject({ status: "IN_PROGRESS", failingReadings: [] });
+    expect(res.message).toMatch(/different meter scales/);
+  });
+
+  it("a manual revisit is recorded as judged on the point's scale", async () => {
+    await certify(wme, { moistureLevel: 30, unit: "WME", ...early }, { moistureLevel: 11, unit: null });
+    expect(h.goal!.finalReadingsSnapshot).toMatchObject({
+      readings: expect.arrayContaining([
+        expect.objectContaining({ moistureLevel: 11, unit: "WME", unitAssumed: true, target: 12 }),
+      ]),
+    });
+  });
+
   it("a wet reading read again on its own scale can be signed off", async () => {
     const res = await certify(mc, wme, { moistureLevel: 30, unit: "WME", ...early }, { moistureLevel: 11, unit: "WME" });
     expect(res.status).toBe("ACHIEVED");

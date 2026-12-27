@@ -66,8 +66,16 @@ describe("chartReferenceLines", () => {
     const refs = { "timber (WME)": 12 };
     expect(chartReferenceLines([{ surfaceType: "Timber", unit: "PERCENT_MC" }], refs)).toEqual([]);
     expect(chartReferenceLines([{ surfaceType: "Timber", unit: "WME" }], refs)).toEqual([
-      { material: "Timber", target: 12 },
+      { material: "Timber", scale: "WME", label: "Timber (WME)", target: 12 },
     ]);
+  });
+
+  it("names the scale of each line, so two limits for one material can be told apart", () => {
+    const lines = chartReferenceLines(
+      [{ surfaceType: "Timber", unit: "WME" }, { surfaceType: "Timber", unit: "PERCENT_MC" }],
+      { "timber (WME)": 10, "timber (% MC)": 15 },
+    );
+    expect(lines.map((l) => [l.label, l.target])).toEqual([["Timber (WME)", 10], ["Timber (% MC)", 15]]);
   });
 
   it("returns one line per material on the chart with a reference, first spelling kept", () => {
@@ -78,8 +86,8 @@ describe("chartReferenceLines", () => {
         concrete: 3,
       }),
     ).toEqual([
-      { material: "Timber", target: 12 },
-      { material: "Carpet", target: 2 },
+      { material: "Timber", scale: null, label: "Timber", target: 12 },
+      { material: "Carpet", scale: null, label: "Carpet", target: 2 },
     ]);
   });
 

@@ -133,14 +133,13 @@ describe("the report agrees with the sign-off (RA-8804)", () => {
       reading({ id: "h", moistureLevel: 80, unit: "RH" }),
       reading({ id: "h2", moistureLevel: 85, unit: "RH", recordedAt: day("3") }),
     ]);
-    expect(r).toMatchObject({ currentAvgMoisture: 10, overallDryingStatus: "ACHIEVED" });
+    expect(r).toMatchObject({ currentMoisture: [{ scale: null, average: 10, highest: 10 }], overallDryingStatus: "ACHIEVED" });
     expect(r.dailyLogs[0]).toMatchObject({
-      avgMoisture: 10,
-      maxMoisture: 10,
+      moisture: [{ scale: null, average: 10, highest: 10 }],
       readings: [{ id: "m" }],
       environmentReadings: [{ id: "h", value: 80, unit: "RH" }],
     });
-    expect(r.dailyLogs[1]).toMatchObject({ avgMoisture: null, dryingStatus: "NO_DATA" });
+    expect(r.dailyLogs[1]).toMatchObject({ moisture: [], dryingStatus: "NO_DATA" });
   });
 
   it("shows the goals being signed for, and names those readings", async () => {
@@ -197,3 +196,64 @@ it.each([["bogus", 400], ["2026-02-31", 400], ["2026-11-05", 400], ["2026-11-02"
     }
   },
 );
+
+describe("readings on two meter scales", () => {
+  const wme = (id: string, moistureLevel: number, over = {}) => reading({ id, moistureLevel, unit: "WME", ...over });
+  const mc = (id: string, moistureLevel: number, over = {}) => reading({ id, moistureLevel, unit: "PERCENT_MC", ...over });
+  const next = { recordedAt: day("3") };
+  const later = { recordedAt: day("4") };
+
+  it("averages each scale by itself", async () => {
+    const r = await report([wme("a", 25), wme("b", 21, { location: "Den" }), mc("c", 15), reading({ id: "d", moistureLevel: 9, location: "Bath" })]);
+    const moisture = [
+      { scale: "WME", average: 23, highest: 25 },
+      { scale: "% MC", average: 15, highest: 15 },
+      { scale: null, average: 9, highest: 9 },
+    ];
+    expect(r.dailyLogs[0].moisture).toEqual(moisture);
+    expect(r.currentMoisture).toEqual(moisture);
+  });
+
+  it("a change of meter is not drying", async () => {
+    const r = await report([wme("a", 25), mc("b", 20, next)]);
+    expect(r.dailyLogs[1]).toMatchObject({ dryingStatus: "PROGRESSING", statusReason: expect.stringMatching(/nothing to compare/) });
+  });
+
+  it("compares a point with its own last reading, not with another point's", async () => {
+    const r = await report([wme("a", 40), wme("b", 30, { ...next, location: "Den" }), wme("c", 35, later)]);
+    expect(r.dailyLogs[1].statusReason).toMatch(/nothing to compare/);
+    expect(r.dailyLogs[2].statusReason).toMatch(/average of 5\.00 \(WME\)/);
+  });
+
+  it("one scale drying does not hide the other standing still", async () => {
+    const den = { location: "Den" };
+    const r = await report([
+      wme("a1", 40), wme("a2", 35, next), wme("a3", 30, later),
+      mc("b1", 30, den), mc("b2", 30.2, { ...den, ...next }), mc("b3", 30.1, { ...den, ...later }),
+    ]);
+    expect(r.dailyLogs[1]).toMatchObject({ dryingStatus: "PLATEAU", statusReason: expect.stringMatching(/No reduction.*\(% MC\)/) });
+    expect(r.dailyLogs[2]).toMatchObject({ dryingStatus: "PLATEAU", statusReason: expect.stringMatching(/last two visits \(% MC\)/) });
+  });
+
+  it("never says at goal when the only reference is on the other scale", async () => {
+    const rows = [wme("ref", 10, { isBaseline: true, location: "Study" }), mc("m", 15, { isMonitoringPoint: true })];
+    const r = await report(rows);
+    expect(r.overallDryingStatus).toBe("UNRESOLVED");
+    expect(r.dailyLogs[0]).toMatchObject({
+      dryingStatus: "UNRESOLVED",
+      aboveTargetCount: 0,
+      readings: [{ otherScale: true, aboveTarget: false }],
+    });
+    expect(judgeDrying(rows as never, null).met).toBe(false);
+  });
+
+  it("a manual revisit is judged and counted on the point's own scale", async () => {
+    const r = await report([
+      mc("ref", 18, { isBaseline: true, location: "Study" }),
+      wme("a", 23),
+      reading({ id: "b", moistureLevel: 15, ...next }),
+    ]);
+    expect(r.overallDryingStatus).toBe("UNRESOLVED");
+    expect(r.dailyLogs[1]).toMatchObject({ readings: [{ unit: "WME", otherScale: true }], moisture: [{ scale: "WME" }] });
+  });
+});

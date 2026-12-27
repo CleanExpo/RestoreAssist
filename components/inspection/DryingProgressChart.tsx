@@ -6,8 +6,8 @@
  * Plots moisture readings as a multi-day drying curve per location/material.
  * X-axis: Day 1, Day 2, Day 3 … (relative to first reading per location)
  * Y-axis: Moisture level (%)
- * Goal line: the job's reference reading, one line per material on the chart
- * that has one (RA-8509). Only when there is none, the starting guide value (not
+ * Goal line: the job's reference reading, one line per material and meter scale
+ * on the chart that has one (RA-8509). Only when there is none, the starting guide value (not
  * a standard, RA-8508), and only when every material shares it.
  *
  * Each monitored point becomes its own series; without point names, each
@@ -55,6 +55,7 @@ import {
   MOISTURE_GUIDE_LABEL,
   type ChartReadingGoal,
 } from "@/lib/iicrc-dry-standards";
+import { moistureText } from "@/lib/moisture/units";
 import { newestFirst } from "@/lib/moisture/latest-monitoring-readings";
 import {
   computeTargetCurve,
@@ -113,6 +114,11 @@ function goalFor(
   references: Record<string, number>,
 ): ChartReadingGoal {
   return chartReadingGoal(r, references);
+}
+
+/** At or below the guide, with its reference on another meter scale. */
+function cannotCompare(r: { moistureLevel: number }, goal: ChartReadingGoal): boolean {
+  return goal.otherScale === true && r.moistureLevel <= goal.target;
 }
 
 /** Day label relative to a start date */
@@ -216,11 +222,11 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
               </p>
               <div className="flex items-center gap-1.5">
                 <span className={cn("font-bold", colors.text)}>
-                  {entry.value}%
+                  {moistureText(entry.value, source?.unit)}
                 </span>
                 <span className="text-neutral-600 dark:text-slate-500">
                   / {goal.basis === "reference" ? "reference" : "guide"} ≤
-                  {goal.target}%
+                  {goal.target}%{goal.otherScale && ", reference is on another meter scale"}
                 </span>
               </div>
             </div>
@@ -282,9 +288,15 @@ export default function DryingProgressChart({
   const dryingCount = series.filter((s) => {
     const r = latestMap[s];
     if (!r) return false;
-    return goalFor(r, references).status === "drying";
+    const goal = goalFor(r, references);
+    return goal.status === "drying" && !cannotCompare(r, goal);
   }).length;
-  const wetCount = series.length - dryCount - dryingCount;
+  // Under the guide, but the reference to judge it by is on another meter scale.
+  const otherScaleCount = series.filter((s) => {
+    const r = latestMap[s];
+    return r ? cannotCompare(r, goalFor(r, references)) : false;
+  }).length;
+  const wetCount = series.length - dryCount - dryingCount - otherScaleCount;
 
   const guide = chartSharedGuide(readings);
   const materials = [...new Set(readings.map((r) => getDryStandard(r.surfaceType).label))];
@@ -369,6 +381,12 @@ export default function DryingProgressChart({
             {dryingCount} drying
           </span>
         )}
+        {otherScaleCount > 0 && (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-warning-subtle text-warning-subtle-foreground border border-warning-subtle-foreground/30">
+            <AlertTriangle size={12} />
+            {otherScaleCount} can&apos;t be compared: reference is on another meter scale
+          </span>
+        )}
         {wetCount > 0 && (
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-destructive-subtle text-destructive-subtle-foreground border border-destructive-subtle-foreground/30">
             <AlertTriangle size={12} />
@@ -421,8 +439,8 @@ export default function DryingProgressChart({
             <div className="text-right text-xs text-neutral-600 dark:text-slate-500 flex-shrink-0">
               <p className="font-medium">Reference readings</p>
               {referenceLines.map((l) => (
-                <p key={l.material}>
-                  {l.material} ≤{l.target}%
+                <p key={`${l.label} ${l.target}`}>
+                  {l.label} ≤{l.target}%
                 </p>
               ))}
             </div>
@@ -474,12 +492,12 @@ export default function DryingProgressChart({
             {usesReference ? (
               referenceLines.map((l) => (
                 <ReferenceLine
-                  key={`ref-${l.material}`}
+                  key={`ref-${l.label}-${l.target}`}
                   y={l.target}
                   stroke={CHART_CHROME.reference}
                   strokeDasharray="6 3"
                   label={{
-                    value: `Reference ${l.material} ≤${l.target}%`,
+                    value: `Reference ${l.label} ≤${l.target}%`,
                     position: "insideTopRight",
                     fontSize: 10,
                     fill: CHART_CHROME.reference,
@@ -608,7 +626,7 @@ export default function DryingProgressChart({
                         colors.text,
                       )}
                     >
-                      {r.moistureLevel}%
+                      {moistureText(r.moistureLevel, r.unit)}
                     </td>
                     <td className="px-4 py-2.5 text-right text-neutral-600 dark:text-slate-500 tabular-nums">
                       ≤{goal.target}%{" "}
@@ -629,7 +647,9 @@ export default function DryingProgressChart({
                         {status === "dry" && <CheckCircle2 size={10} />}
                         {status === "drying" && <TrendingDown size={10} />}
                         {status === "wet" && <AlertTriangle size={10} />}
-                        {status.charAt(0).toUpperCase() + status.slice(1)}
+                        {cannotCompare(r, goal)
+                          ? "Can't compare"
+                          : status.charAt(0).toUpperCase() + status.slice(1)}
                       </span>
                     </td>
                   </tr>

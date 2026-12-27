@@ -19,6 +19,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { withPointScales } from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { gstForInspection } from "@/lib/assessments/gst";
 import { resolveInspectionPriceList } from "@/lib/assessments/inspection-price-list";
@@ -244,6 +245,9 @@ export const waterDomain: DomainPlugin = {
           moistureReadings: {
             select: {
               surfaceType: true,
+              location: true,
+              depth: true,
+              sketchRoomId: true,
               moistureLevel: true,
               isBaseline: true,
               unit: true,
@@ -323,7 +327,7 @@ export const waterDomain: DomainPlugin = {
       // goal: the reference reading for the material where recorded, else the
       // guide value. Unknown materials without a reference count toward total only.
       const references = pickReferenceReadings(inspection.moistureReadings);
-      const moistureSummary = inspection.moistureReadings
+      const moistureSummary = withPointScales(inspection.moistureReadings)
         .filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit))
         .reduce(
           (acc, r) => {

@@ -5,7 +5,7 @@
  */
 
 import { isProgressReading, surfaceKey } from "@/lib/iicrc-dry-standards";
-import { meterScale } from "@/lib/moisture/units";
+import { isMoistureContentUnit, meterScale, type MeterScale } from "@/lib/moisture/units";
 
 export type MoistureReadingRow = {
   id: string;
@@ -42,39 +42,57 @@ function readingTimestamp(r: TimedReading): number {
 
 const tidy = (text: string) => text.trim().toLowerCase();
 
+type SpotFields = Pick<
+  MoistureReadingRow,
+  "location" | "surfaceType" | "unit" | "isBaseline" | "invalidatedAt"
+> &
+  Partial<Pick<MoistureReadingRow, "depth" | "sketchRoomId">>;
+
 /**
- * Names a spot: the plan room it is linked to, then place, material, depth and
- * the meter scale it was read on. A reading with no room link belongs to the one
- * linked room using its place name, and one with no scale recorded to the one
- * scale used at that spot. When there are two, nobody can tell which it was, so
- * it stands on its own and never replaces a reading from either.
+ * Names a spot: the plan room it is linked to, then place, material and depth.
+ * A reading with no room link belongs to the one linked room using its place
+ * name. When there are two, nobody can tell which it was, so it stands on its own.
  */
-function spotKeys(readings: ReadonlyArray<MoistureReadingRow>) {
+function spotNames(readings: ReadonlyArray<SpotFields>) {
   const rooms = new Map<string, Set<string>>();
   for (const r of readings) {
     if (!r.sketchRoomId) continue;
     const place = tidy(r.location);
     rooms.set(place, (rooms.get(place) ?? new Set()).add(r.sketchRoomId));
   }
-  // As JSON, so typed text can never run from one part of the name into the next.
-  const spotOf = (r: MoistureReadingRow): string => {
+  return (r: SpotFields): string => {
     const place = tidy(r.location);
     const named = rooms.get(place);
     const room = r.sketchRoomId || (named?.size === 1 ? [...named][0] : "");
+    // As JSON, so typed text can never run from one part of the name into the next.
     return JSON.stringify([room, place, surfaceKey(r.surfaceType), tidy(r.depth || "Surface")]);
   };
-  const scales = new Map<string, Set<string>>();
-  for (const r of readings) {
+}
+
+/**
+ * The manual screens don't ask for the meter scale. Where every other reading at
+ * a spot was on one scale, a reading that names none is taken to be on it too:
+ * it is judged on that scale, and marked `unitAssumed`. Where the spot has two,
+ * nobody can tell which it was, so it is left as recorded.
+ */
+export function withPointScales<T extends SpotFields>(
+  readings: ReadonlyArray<T>,
+): Array<T & { unitAssumed?: true }> {
+  const monitored = new Set(
+    readings.filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit)),
+  );
+  const spotName = spotNames([...monitored]);
+  const scales = new Map<string, Set<MeterScale>>();
+  for (const r of monitored) {
     const scale = meterScale(r.unit);
-    if (!scale) continue;
-    const spot = spotOf(r);
-    scales.set(spot, (scales.get(spot) ?? new Set()).add(scale));
+    if (scale) scales.set(spotName(r), (scales.get(spotName(r)) ?? new Set()).add(scale));
   }
-  return (r: MoistureReadingRow): string => {
-    const spot = spotOf(r);
-    const used = scales.get(spot);
-    return JSON.stringify([spot, meterScale(r.unit) ?? (used?.size === 1 ? [...used][0] : "")]);
-  };
+  return readings.map((r) => {
+    if (!monitored.has(r) || meterScale(r.unit)) return r;
+    const [scale, other] = scales.get(spotName(r)) ?? [];
+    if (!scale || other) return r;
+    return { ...r, unit: scale === "WME" ? "WME" : "PERCENT_MC", unitAssumed: true };
+  });
 }
 
 /**
@@ -136,12 +154,15 @@ export const newestFirst = (a: TimedReading, b: TimedReading) =>
  * and withdrawn readings are left out. Everything that asks "which readings are
  * the same point" asks here.
  */
-export function dryingPoints<T extends MoistureReadingRow>(readings: T[]): T[][] {
-  const candidates = readings.filter(isProgressReading).sort(newestFirst);
-  const spotKey = spotKeys(candidates);
-  const spots = new Map<string, T[]>();
+export function dryingPoints<T extends MoistureReadingRow>(
+  readings: T[],
+): Array<Array<T & { unitAssumed?: true }>> {
+  const candidates = withPointScales(readings.filter(isProgressReading)).sort(newestFirst);
+  const spotName = spotNames(candidates);
+  const spots = new Map<string, typeof candidates>();
   for (const reading of candidates) {
-    const key = spotKey(reading);
+    // A reading on one meter scale never replaces one on another.
+    const key = `${spotName(reading)} ${meterScale(reading.unit) ?? ""}`;
     spots.set(key, [...(spots.get(key) ?? []), reading]);
   }
   return [...spots.values()].flatMap(pointsOfSpot);
@@ -150,7 +171,7 @@ export function dryingPoints<T extends MoistureReadingRow>(readings: T[]): T[][]
 /** The newest reading of every point: what the drying goal is judged on. */
 export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingRow>(
   readings: T[],
-): T[] {
+): Array<T & { unitAssumed?: true }> {
   return dryingPoints(readings)
     .map(([newest]) => newest)
     .sort((a, b) => readingTimestamp(a) - readingTimestamp(b));

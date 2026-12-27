@@ -26,19 +26,24 @@ import {
   DRYING_GOAL_BASIS_SHORT,
   isProgressReading,
   pickReferenceReadings,
-  resolveDryingGoal,
+  readingGoalStatus,
   storedTargetFor,
   storedTargetsByMaterial,
 } from "@/lib/iicrc-dry-standards";
 import {
   DRYING_READING_ORDER,
   DRYING_READING_SELECT,
+  REFERENCE_ON_OTHER_SCALE,
   evidenceVersion,
   judgeDrying,
   type DryingReading,
 } from "@/lib/drying-goal/evidence";
-import { pointNames } from "@/lib/moisture/latest-monitoring-readings";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
+import {
+  dryingPoints,
+  pointNames,
+  withPointScales,
+} from "@/lib/moisture/latest-monitoring-readings";
+import { isMoistureContentUnit, meterScale, type MeterScale } from "@/lib/moisture/units";
 import { resolveTimeZone, wallClockAt } from "@/lib/calendar/zoned-time";
 
 /** The YYYY-MM-DD day of a reading where the business works. */
@@ -60,15 +65,26 @@ interface ReadingSnapshot {
   surfaceType: string;
   moistureLevel: number;
   depth: string;
-  /** Recorded unit; a reference applies only to a moisture-content reading. */
+  /** The unit it is judged on: as recorded, else the point's one meter scale. */
   unit: string | null;
   target: number;
   aboveTarget: boolean;
+  /** Its reference is on another meter scale, so it can't be compared yet. */
+  otherScale: boolean;
   notes: string | null;
   recordedAt: string;
 }
 
-type DryingStatus = "PROGRESSING" | "PLATEAU" | "ACHIEVED" | "NO_DATA";
+/** UNRESOLVED: nothing is above its goal, but a reading can't be compared yet. */
+type DryingStatus = "PROGRESSING" | "PLATEAU" | "ACHIEVED" | "UNRESOLVED" | "NO_DATA";
+
+/** Moisture on one meter scale. The scales are never averaged together. */
+interface ScaleFigures {
+  /** Null when the readings don't say which scale they are on. */
+  scale: MeterScale | null;
+  average: number;
+  highest: number;
+}
 
 /** Humidity or temperature: recorded on the day, never judged as moisture. */
 interface EnvironmentReading {
@@ -84,9 +100,8 @@ interface DailyLog {
   readings: ReadingSnapshot[];
   environmentReadings: EnvironmentReading[];
   readingCount: number;
-  /** Null on a day with no moisture reading. */
-  avgMoisture: number | null;
-  maxMoisture: number | null;
+  /** One entry per meter scale read that day; empty without a moisture reading. */
+  moisture: ScaleFigures[];
   aboveTargetCount: number;
   dryingStatus: DryingStatus;
   statusReason: string;
@@ -107,7 +122,8 @@ interface MonitoringReport {
     affectedSquareFootage: number;
   }>;
   totalDaysMonitored: number;
-  currentAvgMoisture: number | null;
+  /** The figures of the latest day with a moisture reading. */
+  currentMoisture: ScaleFigures[];
   overallDryingStatus: DryingStatus;
   dailyLogs: DailyLog[];
   /**
@@ -120,6 +136,76 @@ interface MonitoringReport {
 }
 
 // ── Shared computation ────────────────────────────────────────────────────────
+
+const mean = (values: number[]) => values.reduce((sum, v) => sum + v, 0) / values.length;
+
+/** Splits items by meter scale, WME first and unrecorded last. */
+function byScale<T>(items: T[], unitOf: (item: T) => string | null) {
+  return (["WME", "% MC", null] as const)
+    .map((scale) => ({ scale, items: items.filter((item) => meterScale(unitOf(item)) === scale) }))
+    .filter((group) => group.items.length > 0);
+}
+
+const scaleFigures = (readings: ReadingSnapshot[]): ScaleFigures[] =>
+  byScale(readings, (r) => r.unit).map(({ scale, items }) => ({
+    scale,
+    average: parseFloat(mean(items.map((r) => r.moistureLevel)).toFixed(2)),
+    highest: Math.max(...items.map((r) => r.moistureLevel)),
+  }));
+
+/** A point still above its goal: what it read that day, and on its days before. */
+interface WetPoint {
+  unit: string | null;
+  level: number;
+  /** Newest first, one per earlier day. A point is only ever read on one scale. */
+  earlier: number[];
+}
+
+/**
+ * How a day with readings above goal is going. Each point is compared with its
+ * own last reading, never with another point's, and the scales are kept apart:
+ * a change of meter is not drying. One scale standing still is enough to say so.
+ */
+function progressSince(wet: WetPoint[]): { dryingStatus: DryingStatus; statusReason: string } {
+  const seenBefore = wet.filter((point) => point.earlier.length > 0);
+  if (seenBefore.length === 0) {
+    return {
+      dryingStatus: "PROGRESSING",
+      statusReason: "First readings of the points above goal, so there is nothing to compare them with yet",
+    };
+  }
+  const changes = byScale(seenBefore, (point) => point.unit).map(({ scale, items }) => {
+    const twice = items.filter((point) => point.earlier.length > 1);
+    return {
+      name: scale ?? "scale not recorded",
+      fall: mean(items.map((point) => point.earlier[0] - point.level)),
+      fallBefore:
+        twice.length > 0 ? mean(twice.map((point) => point.earlier[1] - point.earlier[0])) : null,
+    };
+  });
+  const stalled = changes.filter(
+    ({ fall, fallBefore }) => fallBefore !== null && Math.abs(fall) < 0.5 && Math.abs(fallBefore) < 0.5,
+  );
+  const names = (list: typeof changes) => list.map((change) => change.name).join(", ");
+  if (stalled.length > 0) {
+    return {
+      dryingStatus: "PLATEAU",
+      statusReason: `No meaningful reduction over the last two visits (${names(stalled)}). Review the drying strategy.`,
+    };
+  }
+  const notFalling = changes.filter(({ fall }) => fall <= 0);
+  if (notFalling.length > 0) {
+    return {
+      dryingStatus: "PLATEAU",
+      statusReason: `No reduction since the points above goal were last read (${names(notFalling)})`,
+    };
+  }
+  const falls = changes.map(({ name, fall }) => `${fall.toFixed(2)} (${name})`).join(" and ");
+  return {
+    dryingStatus: "PROGRESSING",
+    statusReason: `Points above goal have fallen by an average of ${falls} since they were last read`,
+  };
+}
 
 async function buildReport(
   inspectionId: string,
@@ -167,7 +253,7 @@ async function buildReport(
   const names = pointNames(judged.evidence.rows);
   const timeZone = resolveTimeZone(inspection.user?.organization?.timezone);
   const byDate = new Map<string, RawReading[]>();
-  const byTime = allReadings
+  const byTime = withPointScales(allReadings)
     .filter(isProgressReading)
     .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
   for (const r of byTime) {
@@ -178,32 +264,37 @@ async function buildReport(
 
   const sortedDates = Array.from(byDate.keys()).sort();
 
-  // Days are compared on moisture alone, so a humidity reading never moves the
-  // average, and a day without a moisture reading is skipped.
-  const moistureOn = (date: string) =>
-    byDate.get(date)!.filter((r) => isMoistureContentUnit(r.unit));
-  const moistureDates = sortedDates.filter((date) => moistureOn(date).length > 0);
-  const averageOn = (date: string) => {
-    const levels = moistureOn(date).map((r) => r.moistureLevel);
-    return levels.reduce((sum, level) => sum + level, 0) / levels.length;
+  // The readings each point had on its earlier days, by the id of any reading.
+  const pointOf = new Map(
+    dryingPoints(judged.evidence.rows).flatMap((point) => point.map((r) => [r.id, point] as const)),
+  );
+  const wetPointsOn = (date: string, above: ReadingSnapshot[]): WetPoint[] => {
+    const points = new Set(above.map((r) => pointOf.get(r.id)!));
+    return [...points].map((point) => {
+      const newestByDay = new Map<string, number>();
+      for (const r of point) {
+        const day = toDateKey(new Date(r.recordedAt), timeZone);
+        if (day <= date && !newestByDay.has(day)) newestByDay.set(day, r.moistureLevel);
+      }
+      const [level, ...earlier] = newestByDay.values();
+      return { unit: point[0].unit, level, earlier };
+    });
   };
 
   // Build per-day logs
   const dailyLogs: DailyLog[] = sortedDates.map((date) => {
-    const dayReadings = moistureOn(date);
-    const idx = moistureDates.indexOf(date);
+    const dayReadings = byDate.get(date)!.filter((r) => isMoistureContentUnit(r.unit));
     const environmentReadings = byDate
       .get(date)!
       .filter((r) => !isMoistureContentUnit(r.unit))
       .map(({ id, location, moistureLevel, unit }) => ({ id, location, value: moistureLevel, unit }));
 
     const snapshots: ReadingSnapshot[] = dayReadings.map((r: RawReading) => {
-      const target = resolveDryingGoal(
-        r.surfaceType,
+      const { goal } = readingGoalStatus(
+        r,
         references,
         storedTargetFor(storedTargets, r.surfaceType),
-        r.unit,
-      ).target;
+      );
       return {
         id: r.id,
         point: names.get(r.id) ?? r.location,
@@ -212,60 +303,29 @@ async function buildReport(
         moistureLevel: r.moistureLevel,
         depth: r.depth,
         unit: r.unit,
-        target,
-        aboveTarget: r.moistureLevel > target,
+        target: goal.target,
+        aboveTarget: r.moistureLevel > goal.target,
+        otherScale: goal.otherScale ?? false,
         notes: r.notes,
         recordedAt: r.recordedAt.toISOString(),
       };
     });
 
-    const avgMoisture =
-      snapshots.length > 0 ? parseFloat(averageOn(date).toFixed(2)) : null;
-    const maxMoisture =
-      snapshots.length > 0 ? Math.max(...snapshots.map((r) => r.moistureLevel)) : null;
-    const aboveTargetCount = snapshots.filter((r) => r.aboveTarget).length;
+    const above = snapshots.filter((r) => r.aboveTarget);
 
-    // Determine drying status
     let dryingStatus: DryingStatus;
     let statusReason: string;
-
-    if (avgMoisture === null) {
+    if (snapshots.length === 0) {
       dryingStatus = "NO_DATA";
       statusReason = "No moisture readings on this day";
-    } else if (aboveTargetCount === 0) {
-      dryingStatus = "ACHIEVED";
-      statusReason =
-        "All of this day's readings are at or below their drying goal";
-    } else if (idx === 0) {
-      // First day — no comparison baseline
-      dryingStatus = "PROGRESSING";
-      statusReason = "Baseline day — monitoring commenced";
+    } else if (above.length > 0) {
+      ({ dryingStatus, statusReason } = progressSince(wetPointsOn(date, above)));
+    } else if (snapshots.some((r) => r.otherScale)) {
+      dryingStatus = "UNRESOLVED";
+      statusReason = REFERENCE_ON_OTHER_SCALE;
     } else {
-      // Compare avgMoisture to previous day(s)
-      const prevAvg = averageOn(moistureDates[idx - 1]);
-
-      // Check for plateau: no meaningful change for 2+ days
-      let plateau = false;
-      if (idx >= 2) {
-        const dbpAvg = averageOn(moistureDates[idx - 2]);
-        // Plateau = both today and yesterday within 0.5% of day before that
-        plateau =
-          Math.abs(avgMoisture - prevAvg) < 0.5 &&
-          Math.abs(prevAvg - dbpAvg) < 0.5;
-      }
-
-      if (plateau) {
-        dryingStatus = "PLATEAU";
-        statusReason =
-          "No meaningful reduction over 2+ days — review drying strategy";
-      } else if (avgMoisture < prevAvg) {
-        dryingStatus = "PROGRESSING";
-        statusReason = `Average moisture reduced ${(prevAvg - avgMoisture).toFixed(2)}% from previous day`;
-      } else {
-        // Avg increased or same — flag as plateau if a single day
-        dryingStatus = "PLATEAU";
-        statusReason = "No moisture reduction from previous day";
-      }
+      dryingStatus = "ACHIEVED";
+      statusReason = "All of this day's readings are at or below their drying goal";
     }
 
     const log: DailyLog = {
@@ -273,9 +333,8 @@ async function buildReport(
       readings: snapshots,
       environmentReadings,
       readingCount: snapshots.length,
-      avgMoisture,
-      maxMoisture,
-      aboveTargetCount,
+      moisture: scaleFigures(snapshots),
+      aboveTargetCount: above.length,
       dryingStatus,
       statusReason,
     };
@@ -290,15 +349,14 @@ async function buildReport(
 
   // Overall status looks at every point's latest reading. The latest day only
   // says how a job that is still wet is going.
-  const latestDay = dailyLogs.filter((log) => log.avgMoisture !== null).at(-1);
+  const latestDay = dailyLogs.filter((log) => log.readingCount > 0).at(-1);
   let overallDryingStatus: DryingStatus = "NO_DATA";
   if (judged.readings.length > 0) {
-    if (judged.failing.length === 0) overallDryingStatus = "ACHIEVED";
-    else if (latestDay?.dryingStatus === "PLATEAU") overallDryingStatus = "PLATEAU";
+    if (judged.failing.length === 0) {
+      overallDryingStatus = judged.otherScaleCount > 0 ? "UNRESOLVED" : "ACHIEVED";
+    } else if (latestDay?.dryingStatus === "PLATEAU") overallDryingStatus = "PLATEAU";
     else overallDryingStatus = "PROGRESSING";
   }
-
-  const currentAvgMoisture = latestDay?.avgMoisture ?? null;
 
   return {
     inspectionId: inspection.id,
@@ -310,7 +368,7 @@ async function buildReport(
     iicrcReference: DRYING_GOAL_BASIS_SHORT,
     affectedAreas: inspection.affectedAreas,
     totalDaysMonitored: dailyLogs.length,
-    currentAvgMoisture,
+    currentMoisture: latestDay?.moisture ?? [],
     overallDryingStatus,
     dailyLogs,
     evidenceVersion: evidenceVersion(judged),

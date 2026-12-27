@@ -16,8 +16,10 @@ import {
   isProgressReading,
   surfaceKey,
   pickReferenceReadings,
-  resolveDryingGoal,
+  readingGoalStatus,
 } from "@/lib/iicrc-dry-standards";
+import { withPointScales } from "@/lib/moisture/latest-monitoring-readings";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 
 /** Bounded: a long job with daily readings stays far below this. */
 export const MAX_PORTAL_DRYING_READINGS = 2000;
@@ -81,7 +83,8 @@ export function buildPortalDryingProgress(
   );
 
   const progress = readings
-    .filter((r) => isProgressReading(r))
+    // Humidity and temperature say nothing about how wet a material is.
+    .filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit))
     .filter((r) => typeof r.moistureLevel === "number" && Number.isFinite(r.moistureLevel))
     .slice()
     .sort((a, b) => new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime());
@@ -95,8 +98,10 @@ export function buildPortalDryingProgress(
   }
 
   const atStandard = (r: PortalDryingReadingInput) =>
-    (r.moistureLevel as number) <=
-    resolveDryingGoal(r.surfaceType ?? "", references, undefined, r.unit).target;
+    readingGoalStatus(
+      { surfaceType: r.surfaceType ?? "", moistureLevel: r.moistureLevel as number, unit: r.unit },
+      references,
+    ).status === "dry";
 
   const rooms: PortalDryingRoom[] = [];
   for (const [room, list] of byRoom) {
@@ -149,6 +154,8 @@ export async function loadPortalDryingProgress(
     select: {
       location: true,
       surfaceType: true,
+      depth: true,
+      sketchRoomId: true,
       moistureLevel: true,
       unit: true,
       isBaseline: true,
@@ -158,7 +165,7 @@ export async function loadPortalDryingProgress(
     },
   });
   return buildPortalDryingProgress(
-    rows.map((r) => ({
+    withPointScales(rows).map((r) => ({
       location: r.location,
       roomName: r.sketchRoom?.name ?? null,
       surfaceType: r.surfaceType,

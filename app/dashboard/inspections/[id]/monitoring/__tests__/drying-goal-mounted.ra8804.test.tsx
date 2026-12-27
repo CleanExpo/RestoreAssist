@@ -27,7 +27,7 @@ const report = {
   iicrcReference: "Drying goal",
   affectedAreas: [{ roomZoneId: "a", category: "Category 1", class: "Class 2", affectedSquareFootage: 1 }],
   totalDaysMonitored: 0,
-  currentAvgMoisture: null,
+  currentMoisture: [],
   overallDryingStatus: "NO_DATA",
   dailyLogs: [],
 };
@@ -55,8 +55,7 @@ it("loads the log again before offering a sign-off on readings added elsewhere",
     date: "2026-12-20",
     readings: [{ id: location, location, surfaceType: "timber", moistureLevel: 10, depth: "Surface", target: 12, aboveTarget: false, notes: null, recordedAt: "2026-12-20T00:00:00.000Z" }],
     readingCount: 1,
-    avgMoisture: 10,
-    maxMoisture: 10,
+    moisture: [],
     aboveTargetCount: 0,
     dryingStatus: "ACHIEVED",
     statusReason: "",
@@ -121,4 +120,53 @@ it("an older load that fails late leaves no warning over the newer log", async (
   await waitFor(() => expect(screen.queryByText(/out of date/)).toBeNull());
   await act(async () => failLate!());
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("a first load that fails can be tried again without leaving the page", async () => {
+  let down = true;
+  let release: () => void = () => {};
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (!url.endsWith("/monitoring-report")) return Response.json({ dryingGoal: null });
+    if (down) return Response.json({ error: "Down" }, { status: 503 });
+    await new Promise<void>((resolve) => (release = resolve));
+    return Response.json({ report });
+  });
+  await show();
+  down = false;
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  // Nothing to press twice while it loads.
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
+  await act(async () => release());
+  expect(await screen.findByText("Daily Drying Monitoring Report")).toBeTruthy();
+});
+
+it("shows each meter scale's figures, and a reading its reference can't judge", async () => {
+  const row = (id: string, moistureLevel: number, unit: string, otherScale: boolean) => ({
+    id, location: id, surfaceType: "timber", moistureLevel, unit, otherScale, depth: "Surface",
+    target: 19, aboveTarget: false, notes: null, recordedAt: "2026-12-20T00:00:00.000Z",
+  });
+  const moisture = [
+    { scale: "WME", average: 23, highest: 25 },
+    { scale: "% MC", average: 15, highest: 15.5 },
+    { scale: null, average: 9, highest: 9.5 },
+  ];
+  const dailyLogs = [{
+    date: "2026-12-20", readings: [row("Hall", 10, "WME", false), row("Den", 14, "PERCENT_MC", true)],
+    readingCount: 2, moisture, aboveTargetCount: 0, dryingStatus: "UNRESOLVED", statusReason: "",
+  }];
+  vi.stubGlobal("fetch", async (url: string) =>
+    Response.json(
+      url.endsWith("/monitoring-report")
+        ? { report: { ...report, currentMoisture: moisture, overallDryingStatus: "UNRESOLVED", dailyLogs } }
+        : { dryingGoal: null },
+    ),
+  );
+  await show();
+  expect(screen.getAllByText("23% WME")).toHaveLength(2);
+  expect(screen.getByText("25% WME")).toBeTruthy();
+  expect(screen.getByText("15.5% MC")).toBeTruthy();
+  expect(screen.getAllByText("meter scale not recorded")).toHaveLength(3);
+  expect(screen.getAllByText("Needs a matching reference")).toHaveLength(2);
+  expect(screen.getByText("Reference is on another meter scale")).toBeTruthy();
+  expect(screen.queryByText(/at goal/)).toBeNull();
 });

@@ -154,6 +154,8 @@ export const CLIENT_REPORT_SELECT = {
         select: {
           location: true,
           surfaceType: true,
+          depth: true,
+          sketchRoomId: true,
           moistureLevel: true,
           unit: true,
           isBaseline: true,

@@ -94,6 +94,8 @@ export async function runPulseDigest(): Promise<CronJobResult> {
         select: {
           location: true,
           surfaceType: true,
+          depth: true,
+          sketchRoomId: true,
           moistureLevel: true,
           recordedAt: true,
           // RA-8508: references set the goal; invalidated readings never count.

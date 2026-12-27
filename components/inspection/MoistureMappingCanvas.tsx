@@ -145,6 +145,9 @@ function getMoistureLabel(
     return `Wet (above reference ${goal.target}%)`;
   }
   const std = getDryStandard(reading.surfaceType);
+  if (goal.otherScale && reading.moistureLevel <= goal.target) {
+    return "Can't compare (reference is on another meter scale)";
+  }
   if (goal.status === "dry") return `Dry (guide ≤${std.dryThreshold}%)`;
   if (goal.status === "drying") return `Drying (guide ≤${std.wetThreshold}%)`;
   return `Wet (guide >${std.wetThreshold}%)`;

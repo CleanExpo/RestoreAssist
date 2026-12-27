@@ -11,6 +11,7 @@ import {
   getMoistureStatus,
   pickReferenceReadings,
   referencedSurfaceCount,
+  readingGoalStatus,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
 import { buildDryingTimeline, isAreaAtDryingGoal } from "@/lib/portal/drying-timeline";
@@ -53,6 +54,24 @@ describe("references and meter scales (RA-8804)", () => {
   it("a reference with no scale applies to any reading, after one on the same scale", () => {
     expect(target([base(9, null)], "WME")).toEqual({ target: 9, basis: "reference" });
     expect(target([base(9, null), base(12, "WME")], "WME").target).toBe(12);
+  });
+
+  it("a like material's reference on the same scale comes before an unscaled one on the same surface", () => {
+    const rows = [base(10, "WME", "timber"), base(18, null, "timber floor")];
+    expect(resolveDryingGoal("Timber floor", pickReferenceReadings(rows), undefined, "WME").target).toBe(10);
+    expect(resolveDryingGoal("Timber floor", pickReferenceReadings(rows), undefined, "PERCENT_MC").target).toBe(18);
+  });
+
+  it("a reading with no scale is held to the lower of its goals on each scale", () => {
+    const rows = [base(10, "WME", "timber"), base(18, "PERCENT_MC", "timber floor")];
+    expect(resolveDryingGoal("Timber floor", pickReferenceReadings(rows), undefined, null).target).toBe(10);
+  });
+
+  it("is never dry when the only reference is on another scale", () => {
+    const refs = pickReferenceReadings([base(10, "WME", "timber")]);
+    const { goal, status } = readingGoalStatus({ surfaceType: "timber", moistureLevel: 5, unit: "PERCENT_MC" }, refs);
+    expect(goal).toMatchObject({ basis: "guide", otherScale: true });
+    expect(status).toBe("drying");
   });
 
   it("counts surfaces, not scales", () => {
