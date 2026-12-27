@@ -116,6 +116,23 @@ describe("staff reach no lead outside their own business (RA-9330)", () => {
     expect(await writable("manager-a")).toEqual(["l-m"]);
   });
 
+  // The operator log is written from this flag, so ordinary work must never set it.
+  describe.each(["admin-a", "manager-a", "tech-a", "admin-b"])("%s is never logged as staff", (who) => {
+    it.each([
+      ["listed", who],
+      ["not listed", "someone-else"],
+      ["with an empty list", ""],
+    ])("%s", async (_name, allowlist) => {
+      vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", allowlist);
+      const reaches = [
+        await resolveLeadReach(sessionFor(who)),
+        await resolveLeadWriteReach(sessionFor(who)),
+      ];
+      expect(reaches.map((r) => r.ok)).toEqual([true, true]);
+      expect(reaches.map(isPlatformReach)).toEqual([false, false]);
+    });
+  });
+
   it("isPlatformReach is false for a refused reach", async () => {
     expect(isPlatformReach(await resolveLeadReach(null))).toBe(false);
   });

@@ -82,7 +82,7 @@ async function call(handler: Handler, path: string, target = "", method = "GET",
   const response = await handler(
     new NextRequest(`http://localhost${path}`, {
       method,
-      headers: { origin: "http://localhost", "content-type": "application/json" },
+      headers: { origin: "http://localhost", host: "localhost", "content-type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {}),
     }),
     { params: Promise.resolve({ id: target }) },
@@ -264,7 +264,8 @@ describe.skipIf(!process.env.DATABASE_URL)("ordinary screens stay inside one bus
 
     it("in global search", async () => {
       signedIn.session = as(caller);
-      const { text } = await call(searchAll as Handler, `/api/search?q=${S}`);
+      const { status, text } = await call(searchAll as Handler, `/api/search?q=${S}`);
+      expect(status).toBe(200);
       expect(text).not.toContain(`${S}-${other}`);
       expect(text).not.toContain(`${S} ${other}`);
     });
@@ -280,7 +281,7 @@ describe.skipIf(!process.env.DATABASE_URL)("ordinary screens stay inside one bus
       signedIn.session = as(caller);
       const before = await snapshot(other);
       const { status } = await call(handler, "/api/x", id(other, kind), method, body);
-      expect(status).toBeGreaterThanOrEqual(400);
+      expect(status).toBe(404);
       expect(await snapshot(other)).toBe(before);
     });
 

@@ -184,6 +184,11 @@ describe("the staff allowlist opens no customer record (RA-9330)", () => {
     const r = await assertInspectionTenancy(ATTACKER, "insp_firm_b");
 
     expect(r.ok).toBe(false);
+    // The stub answers null to any question, so the question itself is the proof:
+    // every read of the job must carry an ownership filter.
+    const asked = p.inspection.findFirst.mock.calls.map(([query]) => JSON.stringify(query));
+    expect(asked.length).toBeGreaterThan(0);
+    for (const query of asked) expect(query).toMatch(/"OR":\[\{/);
   });
 
   it("grants nothing when the allowlist is unset", async () => {

@@ -66,15 +66,17 @@ describe("every shared list filter holds staff to their own business", () => {
     );
   });
 
-  it.each(resolvers)("%s", async (_name, resolve) => {
+  /** Reaches that are one person's own work by design, so a colleague's row is outside them. */
+  const OWN_ONLY = ["resolveOwnReach"];
+
+  it.each(resolvers)("%s", async (name, resolve) => {
     const reach = await resolve(sessionFor("admin-a"), "read");
     expect(reach.ok).toBe(true);
     const reached = rows
       .map((r) => ({ ...r, clientId: `client-${r.id}` }))
       .filter((r) => matches(r, reach.data))
       .map((r) => r.id);
-    expect(reached).toContain("own");
-    expect(reached).not.toContain("other-business");
+    expect(reached).toEqual(OWN_ONLY.includes(name) ? ["own"] : ["own", "colleague"]);
   });
 });
 
@@ -183,15 +185,20 @@ const RECORD_READS: Record<string, string[]> = {
   "app/api/admin/stats/route.ts": ["report.count"],
   // The caller's own records only (ownRecords).
   "app/api/notifications/email/route.ts": ["inspection.findFirst", "invoice.findFirst"],
-  // POST: the caller's own job.
-  "app/api/pilot/observations/route.ts": ["inspection.findFirst"],
+  // POST: the caller's own job. GET: our measurement figures, never a person or a job.
+  "app/api/pilot/observations/route.ts": [
+    "inspection.findFirst",
+    "pilotObservation.create",
+    "pilotObservation.findMany",
+  ],
   // Dates of finished jobs for a cycle-time figure; no row is returned.
-  "app/api/pilot/readiness/route.ts": ["inspection.findMany"],
+  "app/api/pilot/readiness/route.ts": ["inspection.findMany", "pilotObservation.findMany"],
 };
 
 const RECORD_MODELS = [
   "inspection", "report", "client", "contact", "company", "invoice", "estimate",
   "lead", "claimProgress", "evidenceItem", "inspectionPhoto", "scopeItem",
+  "pilotObservation",
 ];
 
 const SKIP = ["__tests__", "node_modules", "dist", "build", "out", "coverage"];
