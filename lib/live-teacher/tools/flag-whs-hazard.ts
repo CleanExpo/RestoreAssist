@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
 
 // WHSIncident now in Prisma schema (RA-1140).
 // Maps hazardType → incidentType, severity to uppercase, controls array → description bullets
@@ -45,7 +46,7 @@ export type FlagWhsHazardArgs = z.infer<typeof flagWhsHazardSchema>;
 // signature stays intact; falls back to "system" only when genuinely absent.
 export interface FlagWhsHazardContext {
   userId?: string;
-  /** Set when the incident is saved together with something else. */
+  /** Save as part of the caller's transaction instead of a new one. */
   tx?: Prisma.TransactionClient;
 }
 
@@ -71,30 +72,36 @@ export async function flagWhsHazard(
       ? "\n" + controls.map((c) => `• ${c}`).join("\n")
       : "";
 
-  const incident = await (context?.tx ?? prisma).wHSIncident.create({
-    data: {
-      inspectionId,
-      incidentType: hazardType,
-      // P1 #20 step 1 of 2: dual-write the enum column when caller supplies it.
-      // NULL for legacy callers; backfill PR populates this from the free-text col.
-      incidentTypeEnum: incidentTypeEnum ?? null,
-      severity,
-      incidentDate: new Date(),
-      location,
-      injuredParty,
-      injuryDescription,
-      description: source
-        ? `Flagged by: ${source}${controlsBullets}`
-        : controlsBullets || null,
-      userId: context?.userId ?? "system",
-    },
-    select: {
-      id: true,
-      incidentType: true,
-      severity: true,
-      createdAt: true,
-    },
-  });
+  const save = async (tx: Prisma.TransactionClient) => {
+    await lockInspectionIncidents(tx, inspectionId);
+    return tx.wHSIncident.create({
+      data: {
+        inspectionId,
+        incidentType: hazardType,
+        // P1 #20 step 1 of 2: dual-write the enum column when caller supplies it.
+        // NULL for legacy callers; backfill PR populates this from the free-text col.
+        incidentTypeEnum: incidentTypeEnum ?? null,
+        severity,
+        incidentDate: new Date(),
+        location,
+        injuredParty,
+        injuryDescription,
+        description: source
+          ? `Flagged by: ${source}${controlsBullets}`
+          : controlsBullets || null,
+        userId: context?.userId ?? "system",
+      },
+      select: {
+        id: true,
+        incidentType: true,
+        severity: true,
+        createdAt: true,
+      },
+    });
+  };
+  const incident = context?.tx
+    ? await save(context.tx)
+    : await prisma.$transaction(save);
 
   return {
     id: incident.id,
