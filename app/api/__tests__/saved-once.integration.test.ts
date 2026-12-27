@@ -144,6 +144,43 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
     expect(await prisma.invoicePayment.count({ where: { invoiceId: invoice.id } })).toBe(1);
   });
 
+  it("records one of two payments sent together from the same balance under different keys", async () => {
+    // Two tabs in a browser that cannot take turns each choose their own key.
+    const invoice = await prisma.invoice.create({
+      data: {
+        invoiceNumber: `${S}-tabs`,
+        userId: ids.user,
+        status: "SENT",
+        customerName: "Mock",
+        customerEmail: "mock@example.test",
+        dueDate: new Date("2026-12-31"),
+        subtotalExGST: 10_000,
+        gstAmount: 1_000,
+        totalIncGST: 11_000,
+        amountDue: 11_000,
+      },
+    });
+    const answers = await Promise.all(
+      ["one", "two"].map((tab) =>
+        recordPayment(
+          post(
+            `/api/invoices/${invoice.id}/payments`,
+            { amount: 3_000, paymentMethod: "CASH", expectedAmountDue: 11_000 },
+            `${S}-tab-${tab}`,
+          ),
+          { params: Promise.resolve({ id: invoice.id }) },
+        ),
+      ),
+    );
+    expect(answers.map((a) => a.status).sort()).toEqual([201, 400]);
+    const after = await prisma.invoice.findUniqueOrThrow({
+      where: { id: invoice.id },
+      include: { payments: true },
+    });
+    expect(after.payments).toHaveLength(1);
+    expect(after.amountDue).toBe(8_000);
+  });
+
   it("keeps both of two answers sent together, and one response to each question", async () => {
     const template = await prisma.formTemplate.create({
       data: {
