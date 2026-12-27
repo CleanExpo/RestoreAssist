@@ -129,6 +129,39 @@ describe("marketing consent", () => {
     syncMarketing(doc, new URL("/signup", origin));
     expect(jar.has(FIRST_TOUCH_COOKIE)).toBe(false);
   });
+  it("rejects invalid choices without changing or collecting anything", () => {
+    for (const value of [undefined, null, [], 0, -1, 1.5, NaN, Infinity, Number.MAX_VALUE, "", "invalid", "USD"]) {
+      const { doc, writes, signup } = browser({ ra_marketing: "decline-v1" });
+      expect(setMarketing(doc, new URL("/signup?utm_source=new", origin), value as "allow")).toBe("unset");
+      expect(writes).toHaveLength(0);
+      expect(signup()).toBeNull();
+    }
+  });
+
+  it("replaces a damaged touch only on a fresh opt-in", () => {
+    const { doc, signup, writes } = browser({ ra_marketing: "allow-v1", ra_ft: "v1.broken" });
+    const page = new URL("/signup?utm_source=fresh", origin);
+    syncMarketing(doc, page);
+    expect(writes).toHaveLength(0);
+    expect(signup()).toBeNull();
+    expect(setMarketing(doc, page, "allow")).toBe("allow");
+    expect(signup()?.source).toBe("fresh");
+  });
+
+  it("never reuses a surviving versioned touch after a refusal", () => {
+    const state = browser({ ra_marketing: "decline-v1", ra_ft: "v1." + encodeURIComponent('{"source":"prior"}') });
+    const doc = {
+      referrer: "",
+      get cookie() { return state.doc.cookie; },
+      set cookie(value: string) {
+        if (!value.startsWith("ra_ft=")) state.doc.cookie = value;
+      },
+    };
+    expect(setMarketing(doc, new URL("/signup?utm_source=new", origin), "allow")).toBe("unset");
+    expect(state.jar.get("ra_marketing")).toBe("decline-v1");
+    expect(state.signup()).toBeNull();
+  });
+
   it("never revives a legacy touch if deletion silently fails", () => {
     const state = browser({ ra_ft: encodeURIComponent(JSON.stringify({ source: "stale" })) });
     const doc = {

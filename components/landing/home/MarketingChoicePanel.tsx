@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   marketingIsOff,
+  signupAttribution,
   syncMarketing,
   setMarketing,
   type MarketingChoice,
@@ -17,7 +18,16 @@ export function MarketingChoicePanel() {
     const refresh = () => {
       const current = syncMarketing(document, location, false);
       setChoice(current);
-      if (current !== "allow") setFailed(marketingIsOff(document) ? null : "decline");
+      if (current !== "allow") {
+        setFailed(marketingIsOff(document) ? null : "decline");
+      } else {
+        // A partial withdrawal can leave only the permission cookie.
+        const confirmed = signupAttribution({ get: () => document.cookie }) !== null;
+        setFailed((previous) => {
+          if (previous === "decline") return previous;
+          return confirmed ? null : previous ?? "decline";
+        });
+      }
     };
     queueMicrotask(refresh);
     window.addEventListener("pageshow", refresh);
@@ -48,10 +58,10 @@ export function MarketingChoicePanel() {
         either way and change your choice here at any time.
       </p>
       <div className="mt-3 flex flex-wrap gap-3">
-        <Button type="button" variant="outline" size="touch" onClick={() => choose("decline")}>
+        <Button type="button" variant="outline" size="touch" disabled={choice === "checking"} onClick={() => choose("decline")}>
           {choice === "allow" ? "Withdraw consent" : "Decline"}
         </Button>
-        <Button type="button" variant="outline" size="touch" onClick={() => choose("allow")}>
+        <Button type="button" variant="outline" size="touch" disabled={choice === "checking"} onClick={() => choose("allow")}>
           Allow marketing cookies
         </Button>
       </div>

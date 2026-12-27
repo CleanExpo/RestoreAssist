@@ -12,7 +12,7 @@
  * native Share → Add to Home Screen flow. No banner on iOS to avoid noise.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 
 // Minimal typing for the non-standard BeforeInstallPromptEvent.
@@ -43,6 +43,7 @@ function rememberDismissal() {
 
 export function PwaInstallPrompt() {
   const pathname = usePathname();
+  const dismissed = useRef(false);
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
 
@@ -59,7 +60,7 @@ export function PwaInstallPrompt() {
       // Chrome fires this before showing its built-in mini-infobar; calling
       // preventDefault() stashes the event so we can trigger prompt() on click.
       event.preventDefault();
-      setDeferredPrompt(event as BeforeInstallPromptEvent);
+      if (!dismissed.current) setDeferredPrompt(event as BeforeInstallPromptEvent);
     };
 
     window.addEventListener("beforeinstallprompt", handler);
@@ -71,13 +72,11 @@ export function PwaInstallPrompt() {
   const onInstall = async () => {
     await deferredPrompt.prompt();
     await deferredPrompt.userChoice;
-    // Whether the user accepted or dismissed, clear the stashed event —
-    // the browser will only fire beforeinstallprompt once per session.
-    setDeferredPrompt(null);
-    rememberDismissal();
+    onDismiss();
   };
 
   const onDismiss = () => {
+    dismissed.current = true;
     setDeferredPrompt(null);
     rememberDismissal();
   };

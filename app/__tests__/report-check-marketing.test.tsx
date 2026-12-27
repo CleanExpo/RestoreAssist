@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { renderToString } from "react-dom/server";
+import { MarketingChoicePanel } from "@/components/landing/home/MarketingChoicePanel";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReportCheckPage from "../report-check/page";
 import HomePage from "@/components/landing/HomePage";
 import SignupPage from "../signup/page";
-import { signupAttribution } from "@/lib/analytics/attribution";
+import { setMarketing, signupAttribution } from "@/lib/analytics/attribution";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 vi.mock("next-auth/react", () => ({ signIn: vi.fn() }));
@@ -83,6 +85,37 @@ describe("RestoreAssist marketing choice on public routes", () => {
     });
   }
 
+  it.each(["/report-check", "/signup"] as const)(
+    "prevents an ignored refusal before hydration on %s", async (path) => {
+      expect(setMarketing(document, new URL("/?utm_source=prior", location.origin), "allow")).toBe("allow");
+      history.replaceState(null, "", path);
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      container.innerHTML = renderToString(<MarketingChoicePanel />);
+      const panel = within(container);
+      const buttons = panel.getAllByRole("button") as HTMLButtonElement[];
+      expect(buttons).toHaveLength(2);
+      expect(buttons.every((button) => button.disabled)).toBe(true);
+      render(<MarketingChoicePanel />, { container, hydrate: true });
+      const withdraw = await panel.findByRole("button", { name: "Withdraw consent" });
+      expect((withdraw as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(withdraw);
+      await visit("/signup", "later");
+      expect(readAtSignup()).toBeNull();
+    },
+  );
+
+  it.each(["", "v1.broken"])("warns after remount with an incomplete opt-in (%s)", async (touch) => {
+    document.cookie = "ra_marketing=allow-v1; Path=/";
+    if (touch) document.cookie = "ra_ft=" + touch + "; Path=/";
+    for (const path of ["/signup", "/report-check"] as const) {
+      const panel = await visit(path, "later");
+      expect(panel.getByRole("status").textContent).toContain("Clear site cookies");
+      expect(panel.getByRole("button", { name: "Withdraw consent" })).toBeTruthy();
+      expect(readAtSignup()).toBeNull();
+    }
+  });
+
   it("retains an ambiguous withdrawal warning until the cookies are cleared", async () => {
     const panel = await visit("/signup", "first");
     fireEvent.click(panel.getByRole("button", { name: "Allow marketing cookies" }));
@@ -133,6 +166,40 @@ describe("RestoreAssist marketing choice on public routes", () => {
       }
     },
   );
+
+  it.each(["/signup", "/report-check"] as const)(
+    "clears a failed opt-in on %s only after another tab saves a valid touch",
+    async (path) => {
+      const panel = await visit(path, "first");
+      const blocked = vi.spyOn(document, "cookie", "set").mockImplementation(() => {});
+      try {
+        fireEvent.click(panel.getByRole("button", { name: "Allow marketing cookies" }));
+      } finally {
+        blocked.mockRestore();
+      }
+      document.cookie = "ra_marketing=allow-v1; Path=/";
+      fireEvent(window, new Event("focus"));
+      expect(panel.getByRole("status").textContent).toContain("couldn’t confirm your opt-in");
+      expect(readAtSignup()).toBeNull();
+      expect(setMarketing(document, new URL("/signup?utm_source=other", location.origin), "allow")).toBe("allow");
+      fireEvent(window, new Event("focus"));
+      expect(panel.getByRole("status").textContent).toBe("Marketing cookies are on.");
+      expect(readAtSignup()?.source).toBe("other");
+    },
+  );
+
+  it("does not hide a failed withdrawal when both cookies remain", async () => {
+    const panel = await visit("/signup", "first");
+    fireEvent.click(panel.getByRole("button", { name: "Allow marketing cookies" }));
+    const blocked = vi.spyOn(document, "cookie", "set").mockImplementation(() => {});
+    try {
+      fireEvent.click(panel.getByRole("button", { name: "Withdraw consent" }));
+      fireEvent(window, new Event("pageshow"));
+      expect(panel.getByRole("status").textContent).toContain("Clear site cookies");
+    } finally {
+      blocked.mockRestore();
+    }
+  });
 
   it("refreshes a withdrawal made in another tab without collecting again", async () => {
     const panel = await visit("/report-check", "first");

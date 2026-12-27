@@ -68,6 +68,7 @@ export function marketingIsOff(doc: CookieJar): boolean {
 }
 
 export function setMarketing(doc: CookieJar, page: Page, next: "allow" | "decline"): MarketingChoice {
+  if (next !== "allow" && next !== "decline") return "unset";
   if (next === "decline") {
     // A browser may reject an overwrite but still accept cookie expiry.
     try {
@@ -115,7 +116,7 @@ export function syncMarketing(doc: CookieJar, page: Page, capture = false): Mark
     }
     if (!capture) return "allow";
     const previous = cookieValue(doc, FIRST_TOUCH_COOKIE);
-    if (previous?.startsWith(MARKER)) return "allow";
+    if (previous?.startsWith(MARKER) && parseFirstTouch(previous.slice(MARKER.length))) return "allow";
     if (previous) {
       clearTouch(doc, page);
       if (cookieValue(doc, FIRST_TOUCH_COOKIE) !== undefined) return "unset";

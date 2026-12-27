@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { __setCapacitorForTesting } from "@/lib/capacitor";
+import { __setCapacitorForTesting, isCapacitorIOS, isCapacitorAndroid } from "@/lib/capacitor";
 import { CapacitorProvider } from "@/components/providers/CapacitorProvider";
 import { PwaInstallPrompt } from "@/components/pwa-install-prompt";
 import { PublicAssistantOrb } from "@/components/avatar/PublicAssistantOrb";
@@ -133,6 +133,25 @@ describe("public report check under the shared root", () => {
       fireEvent(window, new Event("beforeinstallprompt"));
       expect(screen.queryByRole("dialog")).toBeNull();
     }
+  });
+
+  it.each([true, false])("keeps the prompt dismissed across repeat events (read-only %s)", (blocked) => {
+    render(root());
+    fireEvent(window, new Event("beforeinstallprompt"));
+    if (blocked) vi.spyOn(Storage.prototype, "setItem").mockImplementation(unavailable);
+    fireEvent.click(screen.getByLabelText("Dismiss install prompt"));
+    fireEvent(window, new Event("beforeinstallprompt"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each(["ios", "android", "web"])("uses the replacement %s bridge after a cached read fails", (platform) => {
+    const stale = { getPlatform: unavailable };
+    __setCapacitorForTesting(stale as unknown as typeof import("@capacitor/core").Capacitor);
+    vi.stubGlobal("Capacitor", { getPlatform: () => platform });
+    expect(isCapacitorIOS()).toBe(platform === "ios");
+    expect(isCapacitorAndroid()).toBe(platform === "android");
+    vi.stubGlobal("Capacitor", stale);
+    expect(isCapacitorIOS() || isCapacitorAndroid()).toBe(false);
   });
 
   it("can dismiss the install prompt when storage becomes read-only", () => {

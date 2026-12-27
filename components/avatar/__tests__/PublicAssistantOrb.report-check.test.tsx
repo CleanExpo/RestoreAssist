@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -35,6 +36,26 @@ describe("RA-9288 report check with a desktop pointer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Margot" }));
     expect(screen.getByRole("dialog")).toBeVisible();
     expect(screen.getByText(MARGOT_WELCOME)).toBeInTheDocument();
+  });
+
+  it("hides the visible greeting on the very first report-check commit", () => {
+    route.pathname = "/terms";
+    const visible: boolean[] = [];
+    const tree = () => (
+      <Profiler id="navigation" onRender={() => {
+        if (route.pathname === "/report-check") visible.push(!!screen.queryByText(MARGOT_WELCOME));
+      }}>
+        <PublicAssistantOrb />
+      </Profiler>
+    );
+    const view = render(tree());
+    advance(700);
+    advance(1000);
+    expect(screen.getByText(MARGOT_WELCOME)).toBeInTheDocument();
+    route.pathname = "/report-check";
+    view.rerender(tree());
+    expect(visible.length).toBeGreaterThan(0);
+    expect(visible).not.toContain(true);
   });
 
   it.each([false, true])("clears a pending or visible greeting on navigation (visible %s)", (visible) => {
