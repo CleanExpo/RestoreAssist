@@ -10,6 +10,8 @@ import type { Prisma } from "@prisma/client";
 export async function waitsBehind(
   holder: Prisma.TransactionClient,
   work: Promise<unknown>,
+  /** How many connections must be queued, behind the holder or each other. */
+  queued = 1,
 ): Promise<"waiting" | "finished"> {
   let finished = false;
   const done = () => {
@@ -20,8 +22,13 @@ export async function waitsBehind(
   for (let i = 0; i < 200; i += 1) {
     if (finished) return "finished";
     const [{ n }] = await prisma.$queryRaw<Array<{ n: number }>>`
-      SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
-    if (n > 0) return "waiting";
+      WITH next AS (
+        SELECT pid FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))
+      )
+      SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE pid IN (SELECT pid FROM next)
+         OR pg_blocking_pids(pid) && ARRAY(SELECT pid FROM next)`;
+    if (n >= queued) return "waiting";
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error("neither waited nor finished");

@@ -28,6 +28,7 @@ const S = `ra8804-${Date.now().toString(36)}`;
 const TX = { timeout: 20_000, maxWait: 10_000 };
 let ownerId = "";
 let orgId = "";
+let colleagueId = "";
 
 const reading = (inspectionId: string, over: Partial<Prisma.MoistureReadingUncheckedCreateInput>) => ({
   inspectionId,
@@ -103,6 +104,15 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     const org = await prisma.organization.create({ data: { name: S, ownerId, country: "AU" } });
     orgId = org.id;
     await prisma.user.update({ where: { id: ownerId }, data: { organizationId: orgId } });
+    const colleague = await prisma.user.create({
+      data: {
+        email: `${S}-colleague@test.local`,
+        role: "ADMIN",
+        subscriptionStatus: "ACTIVE",
+        organizationId: orgId,
+      },
+    });
+    colleagueId = colleague.id;
     getServerSession.mockResolvedValue({ user: { id: ownerId, name: "Owner", role: "ADMIN" } });
   });
 
@@ -110,7 +120,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     await prisma.inspection.deleteMany({ where: { userId: ownerId } });
     await prisma.report.deleteMany({ where: { userId: ownerId } });
     await prisma.organization.deleteMany({ where: { id: orgId } });
-    await prisma.user.deleteMany({ where: { id: ownerId } });
+    await prisma.user.deleteMany({ where: { id: { in: [ownerId, colleagueId] } } });
   });
 
   it.each([
@@ -169,10 +179,40 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     expect(await stateOf(job.report)).toBe("DRYING_CERTIFIED");
   });
 
-  it("two people signing at once record one sign-off", async () => {
+  it("the same person pressing twice records one sign-off", async () => {
     const job = await seedDryJob("twice");
     const both = await Promise.all([certify(job.id), certify(job.id)]);
     expect(both.filter((r) => r.json.signedOffBy === ownerId)).toHaveLength(1);
     expect(await goalOf(job.id)).toEqual({ goalAchieved: true, signedOffBy: ownerId });
+  });
+
+  it.each([
+    ["signing", 0],
+    ["signing again", 1],
+  ])("two people %s at once record the one who got there first", async (what, earlier) => {
+    const job = await seedDryJob(what);
+    if (earlier) {
+      await certify(job.id);
+      await prisma.moistureReading.create({ data: reading(job.id, { moistureLevel: 9 }) });
+    }
+    const as = (id: string) =>
+      getServerSession.mockResolvedValueOnce({ user: { id, name: id, role: "ADMIN" } });
+    let signing: Array<ReturnType<typeof certify>> = [];
+    // Both have read the job before either can write.
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Inspection" WHERE "id" = ${job.id} FOR UPDATE`;
+      as(ownerId);
+      as(colleagueId);
+      signing = [certify(job.id), certify(job.id)];
+      expect(await waitsBehind(tx, Promise.race(signing), 2)).toBe("waiting");
+    }, TX);
+    const answers = await Promise.all(signing);
+    const won = answers.findIndex((r) => r.status === 200);
+    expect(answers[1 - won].status).toBe(404);
+    expect(await goalOf(job.id)).toEqual({
+      goalAchieved: true,
+      signedOffBy: [ownerId, colleagueId][won],
+    });
+    expect(await prisma.auditLog.count({ where: { inspectionId: job.id } })).toBe(earlier);
   });
 });

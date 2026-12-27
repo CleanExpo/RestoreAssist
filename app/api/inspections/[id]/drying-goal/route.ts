@@ -61,6 +61,16 @@ function notMetResponse({ readings, evaluation, outstanding }: DryingJudgement) 
   });
 }
 
+const isObject = (body: unknown): body is Record<string, unknown> =>
+  typeof body === "object" && body !== null && !Array.isArray(body);
+
+const notAnObject = (request: NextRequest) =>
+  apiError(request, {
+    code: "VALIDATION",
+    message: "The request body must be a JSON object",
+    status: 400,
+  });
+
 interface RouteParams {
   params: Promise<{ id: string }>;
 }
@@ -192,7 +202,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   // RA-1266: prevents duplicate drying-goal row creation on retry.
   return withIdempotency(request, userId, async (rawBody) => {
     try {
-      let body: any;
+      let body: unknown;
       try {
         body = rawBody ? JSON.parse(rawBody) : {};
       } catch {
@@ -202,7 +212,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           status: 400,
         });
       }
-      const { targetCategory, targetClass } = body as {
+      if (!isObject(body)) return notAnObject(request);
+      const { targetCategory, targetClass } = body as unknown as {
         targetCategory: string;
         targetClass: string;
       };
@@ -329,10 +340,11 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
 
     const { id: inspectionId } = await params;
-    const body = await request.json().catch(() => ({}));
+    const body: unknown = await request.json().catch(() => ({}));
+    if (!isObject(body)) return notAnObject(request);
     // A truthy `signedOffBy` asks for sign-off. The signatory recorded is
     // always the signed-in user, never a name from the request body.
-    const signOffRequested = Boolean((body as { signedOffBy?: unknown }).signedOffBy);
+    const signOffRequested = Boolean(body.signedOffBy);
 
     // Verify ownership
     // D-028: the owner's reach, plus the technician assigned to the job.

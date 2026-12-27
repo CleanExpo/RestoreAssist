@@ -147,6 +147,41 @@ describe("DryingGoalPanel", () => {
     expect(screen.queryByText(/certified and signed off/)).toBeNull();
   });
 
+  it("a late answer about older readings is dropped", async () => {
+    let answer!: (result: unknown) => void;
+    api.load.mockResolvedValue(open);
+    api.certify.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const view = render(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
+    const button = await certifyButton();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(button);
+    view.rerender(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
+    await act(async () =>
+      answer({ status: "IN_PROGRESS", message: "1 reading(s) still above.", failingReadings: [] }),
+    );
+    expect(await certifyButton()).toBeTruthy();
+    expect(screen.queryByText(/Not certified/)).toBeNull();
+  });
+
+  it.each([
+    ["start", null, open, "Certify drying"],
+    ["sign off", open, signed, null],
+  ])("when someone else got in first to %s, it shows their result", async (_what, before, after, button) => {
+    api.load.mockResolvedValueOnce(before).mockResolvedValue(after);
+    api.start.mockRejectedValue(new Error("Drying goal already initialised for this inspection."));
+    api.certify.mockRejectedValue(new Error("Drying goal not found or already certified"));
+    show([{ category: "Category 1", class: "Class 2" }]);
+    if (button) fireEvent.click(await screen.findByRole("button", { name: "Start drying goal" }));
+    else {
+      await certifyButton();
+      fireEvent.click(screen.getByRole("checkbox"));
+      fireEvent.click(await certifyButton());
+    }
+    if (button) await certifyButton();
+    else expect(await screen.findByText(/certified and signed off/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("hides the sign-off while the readings are checked again", async () => {
     api.load.mockResolvedValueOnce(signed).mockReturnValue(new Promise(() => {}));
     const view = render(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);

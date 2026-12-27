@@ -76,6 +76,7 @@ const reading = (over: Row): Row => ({
   location: "Hall",
   surfaceType: "timber",
   depth: "Surface",
+  sketchRoomId: null,
   moistureLevel: 10,
   unit: "%MC",
   isBaseline: false,
@@ -250,12 +251,51 @@ describe("start, certify, then the claim step", () => {
   it.each([
     ["corrected", (r: Row) => (r.moistureLevel = 11)],
     ["withdrawn", (r: Row) => (r.invalidatedAt = new Date())],
+    ["moved to another place", (r: Row) => (r.location = "Kitchen")],
+    ["moved to another depth", (r: Row) => (r.depth = "Subsurface")],
+    ["moved to another room", (r: Row) => (r.sketchRoomId = "room-2")],
   ])("a reading %s after the sign-off needs a new one", async (_what, change) => {
     h.readings.push(reading({ location: "Bath", isMonitoringPoint: true }));
     await startDryingGoal("i1", START);
     await certifyDryingGoal("i1");
     change(h.readings[2]);
     expect((await guard()).reason).toMatch(/Sign off again/);
+  });
+});
+
+describe("two rooms with the same name", () => {
+  const old = { recordedAt: new Date(0), createdAt: new Date(0) };
+  const hall = (over: Row) => reading({ location: "Landing", ...over });
+
+  it.each([
+    ["the other room is read dry later", [hall({ sketchRoomId: "up", moistureLevel: 30, ...old }), hall({ sketchRoomId: "down" })]],
+    ["a later dry reading doesn't say which room", [
+      hall({ sketchRoomId: "up", moistureLevel: 30, ...old }),
+      hall({ sketchRoomId: "down", ...old }),
+      hall({}),
+    ]],
+  ])("a wet room still stops the sign-off when %s", async (_what, rows) => {
+    h.readings.push(...rows);
+    await startDryingGoal("i1", START);
+    const res = await certifyDryingGoal("i1");
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.failingReadings).toMatchObject([{ location: "Landing", moistureLevel: 30 }]);
+  });
+
+  it("with one room of that name, a later reading replaces the earlier one, linked or not", async () => {
+    h.readings.push(hall({ moistureLevel: 30, ...old }), hall({ sketchRoomId: "up" }));
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+  });
+});
+
+describe("a body that is not an object", () => {
+  it.each(["null", "[]", "5"])("%s is refused with a reason", async (body) => {
+    await startDryingGoal("i1", START);
+    for (const method of ["POST", "PUT"]) {
+      const res = await fetch("/api/inspections/i1/drying-goal", { method, body });
+      expect([method, res.status]).toEqual([method, 400]);
+    }
   });
 });
 
@@ -289,7 +329,7 @@ describe("agreedOption", () => {
     expect(agreedOption(["Category 2", "Category 3"], DRYING_CATEGORIES)).toBe("");
     expect(agreedOption(["Category 2", null], DRYING_CATEGORIES)).toBe("");
     expect(agreedOption([], DRYING_CATEGORIES)).toBe("");
-    for (const odd of ["Category 12", "-1", "1.5", "Room 1"]) {
+    for (const odd of ["Class 2", "Category 12", "-1", "1.5", "Room 1"]) {
       expect(agreedOption([odd], DRYING_CATEGORIES)).toBe("");
     }
   });

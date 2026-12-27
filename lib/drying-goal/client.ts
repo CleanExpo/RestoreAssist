@@ -120,9 +120,9 @@ export function agreedOption(
 ): string {
   const picked = new Set(
     values.map((value) => {
-      // The whole value must be a known label or its number: "Class 12" is not Class 1.
-      const digit = value?.trim().match(/^(?:category|class)?\s*([1-4])$/i)?.[1];
-      return options.find((option) => digit && option.endsWith(` ${digit}`)) ?? "";
+      // Only an option's own label ("Class 2") or its bare number.
+      const text = value?.trim().toLowerCase();
+      return options.find((o) => o.toLowerCase() === text || o.split(" ")[1] === text) ?? "";
     }),
   );
   return picked.size === 1 ? [...picked][0] : "";

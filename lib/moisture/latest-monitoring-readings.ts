@@ -13,6 +13,8 @@ export type MoistureReadingRow = {
   // Required key: a deep and a surface reading are different points, so a
   // reader that forgets to select it must not compile (RA-8804).
   depth: string | null | undefined;
+  // Required key too: two rooms can share a name, on different floors say.
+  sketchRoomId: string | null | undefined;
   moistureLevel: number;
   unit?: string | null;
   // Required keys (RA-8508 review): readers select both, or pass null when
@@ -31,21 +33,39 @@ function readingTimestamp(r: MoistureReadingRow): number {
   return Number.isFinite(t) ? t : 0;
 }
 
-function pointKey(r: MoistureReadingRow): string {
-  return [r.location, r.surfaceType, r.depth || "Surface"]
-    .map((part) => part.trim().toLowerCase())
-    .join("|");
+const tidy = (text: string) => text.trim().toLowerCase();
+
+/**
+ * Names a point: the plan room it is linked to, then place, material and depth.
+ * A reading with no room link belongs to the one linked room using its place
+ * name. When two rooms share that name nobody can tell which it was, so it
+ * stands on its own and never replaces a reading from either.
+ */
+function pointKeys(readings: ReadonlyArray<MoistureReadingRow>) {
+  const rooms = new Map<string, Set<string>>();
+  for (const r of readings) {
+    if (!r.sketchRoomId) continue;
+    const place = tidy(r.location);
+    rooms.set(place, (rooms.get(place) ?? new Set()).add(r.sketchRoomId));
+  }
+  return (r: MoistureReadingRow): string => {
+    const place = tidy(r.location);
+    const named = rooms.get(place);
+    const room = r.sketchRoomId || (named?.size === 1 ? [...named][0] : "");
+    return [room, place, tidy(r.surfaceType), tidy(r.depth || "Surface")].join("|");
+  };
 }
 
 /**
  * Readings that participate in drying-goal evaluation:
  * - excludes baselines (reference only)
- * - one row per location+surface+depth: the newest by recordedAt/createdAt
+ * - one row per point (see pointKeys): the newest by recordedAt/createdAt
  */
 export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingRow>(
   readings: T[],
 ): T[] {
   const candidates = readings.filter(isProgressReading);
+  const pointKey = pointKeys(candidates);
   const byKey = new Map<string, T>();
 
   for (const reading of candidates) {

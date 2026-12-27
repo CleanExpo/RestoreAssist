@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadClaimContext } from "@/lib/margot/claim-context";
+import { loadClaimContext, moistureFacts } from "@/lib/margot/claim-context";
 
 // RA-8517 item 6: Margot's claim context counted "wet" readings with a fixed
 // 15%, which names no source and ignores the job's reference readings. It now
@@ -52,7 +52,37 @@ function prismaWith(readings: Row[]) {
   } as never;
 }
 
+describe("moistureFacts (RA-8804)", () => {
+  it("counts only moisture readings, and never a baseline as a monitoring point", () => {
+    const fact = (unit: string | null, isBaseline: boolean, isMonitoringPoint: boolean) => ({
+      unit,
+      isBaseline,
+      isMonitoringPoint,
+    });
+    expect(moistureFacts([fact("RH", true, false), fact("CELSIUS", false, true)])).toEqual({
+      baselineCaptured: false,
+      monitoringPointCount: 0,
+    });
+    expect(moistureFacts([fact(null, true, true), fact("WME", false, true)])).toEqual({
+      baselineCaptured: true,
+      monitoringPointCount: 1,
+    });
+  });
+});
+
 describe("loadClaimContext wetReadingCount (RA-8517 item 6)", () => {
+  it("ignores humidity and temperature readings (RA-8804)", async () => {
+    const ctx = await loadClaimContext(
+      prismaWith([
+        row({ id: "m1", location: "Hall", surfaceType: "timber", moistureLevel: 30, recordedAt: at("18") }),
+        row({ id: "m2", location: "Hall", surfaceType: "timber", moistureLevel: 10, unit: "CELSIUS" }),
+        row({ id: "b1", location: "Spare room", surfaceType: "timber", moistureLevel: 70, unit: "RH", isBaseline: true }),
+      ]),
+      { inspectionId: "insp-1" },
+    );
+    expect(ctx).toMatchObject({ wetReadingCount: 1, baselineCaptured: false, monitoringPointCount: 1 });
+  });
+
   it("counts a reading above the job's reference reading even when it is under 15%", async () => {
     const ctx = await loadClaimContext(
       prismaWith([

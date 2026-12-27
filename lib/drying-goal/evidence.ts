@@ -19,6 +19,7 @@ export const DRYING_READING_SELECT = {
   location: true,
   surfaceType: true,
   depth: true,
+  sketchRoomId: true,
   moistureLevel: true,
   isBaseline: true,
   isMonitoringPoint: true,
@@ -88,12 +89,31 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
 
 export type DryingJudgement = ReturnType<typeof judgeDrying>;
 
-const covered = (snapshot: unknown): string[] | null =>
-  Array.isArray(snapshot)
-    ? snapshot
-        .map((row) => `${row?.id}|${row?.moistureLevel}|${row?.target}|${row?.targetBasis}`)
-        .sort()
-    : null;
+// Everything that decides whether a sign-off still holds: which reading, the
+// point it was taken at, its value and the goal it was judged against.
+const COVERED_FIELDS = [
+  "id",
+  "location",
+  "surfaceType",
+  "depth",
+  "sketchRoomId",
+  "moistureLevel",
+  "target",
+  "targetBasis",
+] as const;
+
+/** Null when the snapshot is missing or too old to say what it covered. */
+function covered(snapshot: unknown): string | null {
+  if (!Array.isArray(snapshot)) return null;
+  const rows = snapshot as Array<Record<string, unknown> | null>;
+  if (!rows.every((row) => row && COVERED_FIELDS.every((field) => row[field] !== undefined))) {
+    return null;
+  }
+  return rows
+    .map((row) => JSON.stringify(COVERED_FIELDS.map((field) => row![field])))
+    .sort()
+    .join("\n");
+}
 
 /**
  * True when the goal is still met, on the readings and goals the sign-off was
@@ -102,7 +122,7 @@ const covered = (snapshot: unknown): string[] | null =>
  */
 export function signOffCovers(finalReadingsSnapshot: unknown, now: DryingJudgement): boolean {
   const then = covered(finalReadingsSnapshot);
-  return now.met && then !== null && then.join("\n") === covered(now.evaluation.snapshot)!.join("\n");
+  return now.met && then !== null && then === covered(now.evaluation.snapshot);
 }
 
 /**

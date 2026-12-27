@@ -4,6 +4,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { pickReferenceReadings, readingGoalStatus } from "@/lib/iicrc-dry-standards";
 
 export type ClaimContext = {
@@ -21,22 +22,29 @@ export type ClaimContext = {
   completenessHint: string | null;
 };
 
-/** The readings a claim is judged on: not struck out, and at most 200 a job. */
+/** The readings a claim is judged on: not struck out, and the newest 200 a job. */
 export const CLAIM_READINGS = {
   where: { invalidatedAt: null },
+  orderBy: { recordedAt: "desc" },
   take: 200,
 } as const;
 
 /**
  * Whether a job has a baseline, and how many monitoring points. The one rule
  * for both: one job read here, or many at once in the completeness inbox.
+ * Humidity and temperature readings are neither: they don't measure the material.
  */
 export function moistureFacts(
-  readings: readonly { isBaseline: boolean; isMonitoringPoint: boolean }[],
+  readings: readonly {
+    isBaseline: boolean;
+    isMonitoringPoint: boolean;
+    unit: string | null;
+  }[],
 ): Pick<ClaimContext, "baselineCaptured" | "monitoringPointCount"> {
+  const moisture = readings.filter((r) => isMoistureContentUnit(r.unit));
   return {
-    baselineCaptured: readings.some((r) => r.isBaseline),
-    monitoringPointCount: readings.filter((r) => r.isMonitoringPoint).length,
+    baselineCaptured: moisture.some((r) => r.isBaseline),
+    monitoringPointCount: moisture.filter((r) => r.isMonitoringPoint && !r.isBaseline).length,
   };
 }
 
@@ -60,13 +68,14 @@ export async function loadClaimContext(
   });
   if (!inspection) return null;
 
-  const readings = await prisma.moistureReading.findMany({
+  const recorded = await prisma.moistureReading.findMany({
     where: { inspectionId: args.inspectionId, ...CLAIM_READINGS.where },
     select: {
       id: true,
       location: true,
       surfaceType: true,
       depth: true,
+      sketchRoomId: true,
       moistureLevel: true,
       unit: true,
       isBaseline: true,
@@ -75,8 +84,12 @@ export async function loadClaimContext(
       recordedAt: true,
       createdAt: true,
     },
+    orderBy: CLAIM_READINGS.orderBy,
     take: CLAIM_READINGS.take,
   });
+  // Filtered before the latest per point is picked, so a temperature reading
+  // can't replace a wet one taken at the same spot (RA-8804).
+  const readings = recorded.filter((r) => isMoistureContentUnit(r.unit));
 
   const latest = latestMonitoringReadingsForDryingGoal(readings);
   // RA-8517: no fixed number here. The drying goal owner decides, using the

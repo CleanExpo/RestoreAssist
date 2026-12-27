@@ -9,7 +9,6 @@ import { Label } from "@/components/ui/label";
 import {
   DRYING_CATEGORIES,
   DRYING_CLASSES,
-  OutcomeUnknownError,
   agreedOption,
   certifyDryingGoal,
   loadDryingGoal,
@@ -71,6 +70,7 @@ function JobDryingGoal({
   // Only the newest request may change the screen: an older, slower answer
   // could bring back a sign-off that no longer holds.
   const newest = useRef(0);
+  const readingRound = useRef(0);
   const load = useCallback(async () => {
     const request = ++newest.current;
     try {
@@ -88,6 +88,7 @@ function JobDryingGoal({
   }, [inspectionId]);
 
   useEffect(() => {
+    readingRound.current += 1;
     setResult(null);
     setConfirmed(false);
     setError(null);
@@ -95,20 +96,30 @@ function JobDryingGoal({
     void load();
   }, [load, readingsVersion]);
 
-  /** `saved` says whether the reloaded goal shows this work was recorded. */
-  const run = async (work: () => Promise<void>, saved: (goal: DryingGoal) => boolean) => {
+  /**
+   * `saved` says whether the reloaded goal shows this work was recorded, by
+   * this request or by someone else's at the same moment.
+   */
+  const run = async (
+    work: () => Promise<CertifyResult | void>,
+    saved: (goal: DryingGoal) => boolean,
+  ) => {
+    const round = readingRound.current;
+    // A reading added while we waited makes this answer about older readings.
+    const outOfDate = () => round !== readingRound.current;
     setBusy(true);
     setError(null);
     setResult(null);
     try {
-      await work();
+      const answer = await work();
+      if (answer && !outOfDate()) {
+        setResult(answer);
+        setConfirmed(false);
+      }
       await load();
     } catch (err) {
-      if (err instanceof OutcomeUnknownError) {
-        const latest = await load();
-        if (latest && saved(latest)) return;
-      }
-      setError((err as Error).message);
+      const latest = await load();
+      if (!outOfDate() && !(latest && saved(latest))) setError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -234,10 +245,7 @@ function JobDryingGoal({
               type="button"
               disabled={busy || !confirmed}
               onClick={() =>
-                void run(async () => {
-                  setResult(await certifyDryingGoal(inspectionId));
-                  setConfirmed(false);
-                }, isSigned)
+                void run(() => certifyDryingGoal(inspectionId), isSigned)
               }
             >
               {busy ? "Checking…" : "Certify drying"}

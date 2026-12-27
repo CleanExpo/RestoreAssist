@@ -78,7 +78,7 @@ export async function listCompletenessInboxForOwner(
         },
         moistureReadings: {
           ...CLAIM_READINGS,
-          select: { isBaseline: true, isMonitoringPoint: true },
+          select: { isBaseline: true, isMonitoringPoint: true, unit: true },
         },
         _count: { select: { photos: true } },
       },

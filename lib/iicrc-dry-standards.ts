@@ -252,6 +252,7 @@ export interface MonitoredReading {
   location: string;
   surfaceType: string;
   depth?: string | null;
+  sketchRoomId?: string | null;
   moistureLevel: number;
   /** Required key: see ReferenceCandidate. */
   unit: string | null | undefined;
@@ -302,6 +303,7 @@ export function evaluateDryingGoal(
       location: r.location,
       surfaceType: r.surfaceType,
       depth: r.depth,
+      sketchRoomId: r.sketchRoomId,
       moistureLevel: r.moistureLevel,
       target: goal.target,
       targetBasis: goal.basis,
