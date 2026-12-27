@@ -41,9 +41,14 @@ const summary = {
   topIssues: worked.topIssues.map((i) => ({ ...i, totalCost: null })),
 };
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 it("exports without prices, with unknown scores and unread files named", async () => {
+  // The page picture is a stand-in, so there is nothing to draw it onto.
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   let csv: Blob | undefined;
   vi.stubGlobal("URL", Object.assign(URL, {
     createObjectURL: (blob: Blob) => { csv = blob; return "blob:csv"; },
