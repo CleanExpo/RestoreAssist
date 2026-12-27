@@ -14,6 +14,8 @@ type Row = Record<string, unknown>;
 const h = vi.hoisted(() => ({
   goal: null as Row | null,
   readings: [] as Row[],
+  /** A reading someone else saves between the first look and the write. */
+  arriving: null as Row | null,
   viaAssignment: false,
   history: [] as Row[],
 }));
@@ -34,7 +36,11 @@ const db = {
   inspection: { findFirst: async () => ({ id: "i1", moistureReadings: h.readings }) },
   auditLog: { create: async ({ data }: { data: Row }) => void h.history.push(data) },
   moistureReading: {
-    findMany: async () => h.readings,
+    findMany: async () => {
+      if (h.arriving) h.readings.push(h.arriving);
+      h.arriving = null;
+      return h.readings;
+    },
   },
 };
 
@@ -77,6 +83,9 @@ const reading = (over: Row): Row => ({
   surfaceType: "timber",
   depth: "Surface",
   sketchRoomId: null,
+  sketchRoom: null,
+  mapX: null,
+  mapY: null,
   moistureLevel: 10,
   unit: "%MC",
   isBaseline: false,
@@ -102,6 +111,7 @@ const START = { targetCategory: "Category 1", targetClass: "Class 2" };
 beforeEach(() => {
   h.goal = null;
   h.history = [];
+  h.arriving = null;
   h.viaAssignment = false;
   h.readings = [
     reading({ location: "Study", moistureLevel: 12, isBaseline: true }),
@@ -198,18 +208,20 @@ describe("start, certify, then the claim step", () => {
   });
 
   it.each([
-    ["the goal number stays the same", { moistureLevel: getDryStandard("timber").dryThreshold }],
-    ["it was taken on another material", { surfaceType: "concrete" }],
-  ])("withdrawing the reference ends the sign-off even when %s", async (_what, reference) => {
+    ["the goal number stays the same", { moistureLevel: getDryStandard("timber").dryThreshold }, true],
+    ["it was taken on another material", { surfaceType: "concrete" }, false],
+  ])("withdrawing the reference ends the sign-off even when %s", async (_what, reference, keepAnother) => {
     Object.assign(h.readings[0], reference);
+    if (keepAnother) h.readings.push(reading({ surfaceType: "concrete", isBaseline: true }));
     await startDryingGoal("i1", START);
     await certifyDryingGoal("i1");
     h.readings[0].invalidatedAt = new Date();
     expect((await loadDryingGoal("i1"))?.signOffCurrent).toBe(false);
+    expect((await guard()).passed).toBe(false);
+    if (keepAnother) return;
     const again = await certifyDryingGoal("i1");
     expect(again.status).toBe("IN_PROGRESS");
     expect(again.message).toMatch(/reference reading/);
-    expect((await guard()).passed).toBe(false);
   });
 
   it("a dry surface never hides a wet reading deeper at the same spot", async () => {
@@ -263,14 +275,91 @@ describe("start, certify, then the claim step", () => {
   });
 });
 
+describe("signing for exactly what was shown", () => {
+  it("a dry reading that arrives while signing needs another look", async () => {
+    await startDryingGoal("i1", START);
+    h.arriving = reading({ location: "Kitchen", moistureLevel: 8 });
+    const res = await certifyDryingGoal("i1");
+    expect(res).toMatchObject({ status: "IN_PROGRESS", failingReadings: [] });
+    expect(res.message).toMatch(/changed while you were signing/);
+    expect(h.goal).toMatchObject({ goalAchieved: false, signedOffBy: null });
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+  });
+
+  it("a reading added since the screen loaded needs another look", async () => {
+    await startDryingGoal("i1", START);
+    const shown = (await loadDryingGoal("i1"))!.evidenceVersion;
+    h.readings.push(reading({ location: "Kitchen", moistureLevel: 8 }));
+    expect((await certifyDryingGoal("i1", shown)).status).toBe("IN_PROGRESS");
+    const latest = (await loadDryingGoal("i1"))!.evidenceVersion;
+    expect((await certifyDryingGoal("i1", latest)).status).toBe("ACHIEVED");
+  });
+});
+
+describe("pins on the plan", () => {
+  const wet = { mapX: 0.2, mapY: 0.5, moistureLevel: 30, recordedAt: new Date(0) };
+
+  it.each([
+    ["a dry pin elsewhere in the room", [{ mapX: 0.8, mapY: 0.5 }]],
+    ["a later reading with no pin, when there are two", [{ mapX: 0.8, mapY: 0.5, recordedAt: new Date(0) }, {}]],
+  ])("a wet pin is not replaced by %s", async (_what, later) => {
+    h.readings.push(...[wet, ...later].map((over) => reading({ location: "Lounge", ...over })));
+    await startDryingGoal("i1", START);
+    const res = await certifyDryingGoal("i1");
+    expect(res.failingReadings).toMatchObject([{ location: "Lounge", moistureLevel: 30 }]);
+  });
+
+  it.each([
+    ["pinned at about the same place", { mapX: 0.22, mapY: 0.48 }],
+    ["with no pin", {}],
+  ])("a repeat visit %s replaces the wet one", async (_what, later) => {
+    h.readings.push(reading({ location: "Lounge", ...wet }), reading({ location: "Lounge", ...later }));
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+  });
+});
+
+describe("readings with the same time", () => {
+  it.each([[[10, 30]], [[30, 10]]])("%j counts as wet, whichever is listed first", async (levels) => {
+    const recordedAt = new Date();
+    h.readings.push(...levels.map((moistureLevel) => reading({ location: "Bath", moistureLevel, recordedAt })));
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).failingReadings).toMatchObject([{ moistureLevel: 30 }]);
+  });
+
+  it.each([[[9, 12]], [[12, 9]]])("references %j use the stricter goal", async (levels) => {
+    const recordedAt = new Date();
+    h.readings = levels.map((moistureLevel) => reading({ moistureLevel, isBaseline: true, recordedAt }));
+    h.readings.push(reading({ location: "Hall", moistureLevel: 10, isMonitoringPoint: true }));
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).failingReadings).toMatchObject([{ target: 9 }]);
+  });
+});
+
+it("the drying curve ignores humidity, references and withdrawn readings", async () => {
+  await startDryingGoal("i1", START);
+  const start = async () => {
+    const res = await fetch("/api/inspections/i1/drying-goal");
+    return (await res.json()).targetCurve.daily[0].targetMC;
+  };
+  const before = await start();
+  h.readings.push(
+    reading({ moistureLevel: 85, unit: "RH" }),
+    reading({ moistureLevel: 70, isBaseline: true, surfaceType: "concrete" }),
+    reading({ moistureLevel: 60, invalidatedAt: new Date() }),
+  );
+  expect(await start()).toBe(before);
+});
+
 describe("two rooms with the same name", () => {
   const old = { recordedAt: new Date(0), createdAt: new Date(0) };
+  const up = { sketchRoomId: "up", sketchRoom: { floorNumber: 1 } };
   const hall = (over: Row) => reading({ location: "Landing", ...over });
 
   it.each([
-    ["the other room is read dry later", [hall({ sketchRoomId: "up", moistureLevel: 30, ...old }), hall({ sketchRoomId: "down" })]],
+    ["the other room is read dry later", [hall({ ...up, moistureLevel: 30, ...old }), hall({ sketchRoomId: "down" })]],
     ["a later dry reading doesn't say which room", [
-      hall({ sketchRoomId: "up", moistureLevel: 30, ...old }),
+      hall({ ...up, moistureLevel: 30, ...old }),
       hall({ sketchRoomId: "down", ...old }),
       hall({}),
     ]],
@@ -279,7 +368,7 @@ describe("two rooms with the same name", () => {
     await startDryingGoal("i1", START);
     const res = await certifyDryingGoal("i1");
     expect(res.status).toBe("IN_PROGRESS");
-    expect(res.failingReadings).toMatchObject([{ location: "Landing", moistureLevel: 30 }]);
+    expect(res.failingReadings).toMatchObject([{ location: "Landing", moistureLevel: 30, floor: 1 }]);
   });
 
   it("with one room of that name, a later reading replaces the earlier one, linked or not", async () => {
@@ -290,7 +379,17 @@ describe("two rooms with the same name", () => {
 });
 
 describe("a body that is not an object", () => {
-  it.each(["null", "[]", "5"])("%s is refused with a reason", async (body) => {
+  it.each(['{"signedOffBy":[]}', '{"signedOffBy":-1}', '{"evidenceVersion":7}'])(
+    "%s never asks for a sign-off",
+    async (body) => {
+      await startDryingGoal("i1", START);
+      const res = await fetch("/api/inspections/i1/drying-goal", { method: "PUT", body });
+      expect(res.status).toBe(400);
+      expect(h.goal).toMatchObject({ goalAchieved: false });
+    },
+  );
+
+  it.each(["null", "[]", "5", "{"])("%s is refused with a reason", async (body) => {
     await startDryingGoal("i1", START);
     for (const method of ["POST", "PUT"]) {
       const res = await fetch("/api/inspections/i1/drying-goal", { method, body });

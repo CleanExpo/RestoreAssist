@@ -26,14 +26,18 @@ import {
   MOISTURE_GUIDE_VALUES,
   dryingGoalAchievedMessage,
   dryingGoalCertificate,
+  isProgressReading,
 } from "@/lib/iicrc-dry-standards";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   DRYING_READING_ORDER,
   DRYING_READING_SELECT,
+  READINGS_CHANGED_WHILE_SIGNING,
   SIGN_OFF_OUT_OF_DATE,
+  evidenceVersion,
   holdDryingReadings,
   judgeDrying,
   signOffCovers,
@@ -51,12 +55,12 @@ function buildMaterialTargets(): Record<string, number> {
 }
 
 /** The answer for a goal that is not met: nothing recorded, and what is outstanding. */
-function notMetResponse({ readings, evaluation, outstanding }: DryingJudgement) {
+function notMetResponse({ readings, evaluation, failing, outstanding }: DryingJudgement) {
   return NextResponse.json({
     status: "IN_PROGRESS",
     message: outstanding.join(" "),
     readingsChecked: readings.length,
-    failingReadings: evaluation.failing,
+    failingReadings: failing,
     goalBases: evaluation.bases,
   });
 }
@@ -108,15 +112,27 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     // (technicians can pass them as query params for a more precise curve).
     let targetCurve = null;
     let projectedCompletion = null;
+    let current = { signOffCurrent: false, evidenceVersion: "" };
 
     if (record) {
-      // Read the highest initial moisture reading for this inspection (if any)
-      const readings = await prisma.moistureReading.findMany({
+      const rows = await prisma.moistureReading.findMany({
         where: { inspectionId },
-        select: { moistureLevel: true, surfaceType: true },
-        take: 200,
-        orderBy: { recordedAt: "desc" },
+        select: DRYING_READING_SELECT,
+        orderBy: DRYING_READING_ORDER,
       });
+      const judged = judgeDrying(rows, record.materialTargets);
+      current = {
+        // RA-8804: a sign-off covers the readings it was made on. The screen
+        // asks for a new one when they have changed since.
+        signOffCurrent: Boolean(
+          record.signedOffBy && signOffCovers(record.finalReadingsSnapshot, judged),
+        ),
+        evidenceVersion: evidenceVersion(judged),
+      };
+
+      // The curve starts from the wettest material reading of the job: never a
+      // reference, a withdrawn reading, or a humidity or temperature one.
+      const readings = rows.filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit));
 
       if (readings.length > 0) {
         const maxMC = Math.max(
@@ -160,25 +176,8 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       }
     }
 
-    // RA-8804: a sign-off covers the readings it was made on. The screen asks
-    // for a new one when they have changed since.
-    const signOffCurrent = Boolean(
-      record?.signedOffBy &&
-        signOffCovers(
-          record.finalReadingsSnapshot,
-          judgeDrying(
-            await prisma.moistureReading.findMany({
-              where: { inspectionId },
-              select: DRYING_READING_SELECT,
-              orderBy: DRYING_READING_ORDER,
-            }),
-            record.materialTargets,
-          ),
-        ),
-    );
-
     return NextResponse.json({
-      dryingGoal: record && { ...record, signOffCurrent },
+      dryingGoal: record && { ...record, ...current },
       targetCurve,
       projectedCompletion,
     });
@@ -340,11 +339,31 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
 
     const { id: inspectionId } = await params;
-    const body: unknown = await request.json().catch(() => ({}));
+    let body: unknown;
+    try {
+      body = JSON.parse((await request.text()) || "{}");
+    } catch {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Invalid JSON body",
+        status: 400,
+      });
+    }
     if (!isObject(body)) return notAnObject(request);
-    // A truthy `signedOffBy` asks for sign-off. The signatory recorded is
-    // always the signed-in user, never a name from the request body.
-    const signOffRequested = Boolean(body.signedOffBy);
+    // `signedOffBy: true` asks for sign-off; older callers send a name instead.
+    // The signatory recorded is always the signed-in user, never that name.
+    const { signedOffBy, evidenceVersion: shownVersion } = body;
+    const valid =
+      (signedOffBy == null || typeof signedOffBy === "boolean" || typeof signedOffBy === "string") &&
+      (shownVersion == null || typeof shownVersion === "string");
+    if (!valid) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "signedOffBy must be true, and evidenceVersion must be text",
+        status: 400,
+      });
+    }
+    const signOffRequested = Boolean(signedOffBy);
 
     // Verify ownership
     // D-028: the owner's reach, plus the technician assigned to the job.
@@ -435,6 +454,13 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
           record.materialTargets,
         );
         if (!judged.met) return { judged, record: null };
+        // Dry, but not the readings the signer was shown.
+        if (evidenceVersion(judged) !== (shownVersion ?? evidenceVersion(firstLook))) {
+          return {
+            judged: { ...judged, outstanding: [READINGS_CHANGED_WHILE_SIGNING] },
+            record: null,
+          };
+        }
         const claimed = await tx.dryingGoalRecord.updateMany({
           where: {
             inspectionId,

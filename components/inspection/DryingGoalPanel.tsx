@@ -126,6 +126,28 @@ function JobDryingGoal({
   };
 
   const signed = goal !== null && isSigned(goal);
+  const version = goal?.evidenceVersion;
+
+  // A tick was given for the readings shown at the time.
+  useEffect(() => setConfirmed(false), [version]);
+
+  // Readings can be added in another tab or by someone else, so look again
+  // when the person comes back, and don't show an old sign-off meanwhile.
+  useEffect(() => {
+    const lookAgain = async () => {
+      if (document.visibilityState === "hidden" || busy || state !== "ready") return;
+      if (signed) setState("loading");
+      const latest = await load();
+      if (latest && latest.evidenceVersion !== version) setResult(null);
+    };
+    const onReturn = () => void lookAgain();
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
+  }, [busy, load, signed, state, version]);
 
   return (
     <Card>
@@ -245,7 +267,7 @@ function JobDryingGoal({
               type="button"
               disabled={busy || !confirmed}
               onClick={() =>
-                void run(() => certifyDryingGoal(inspectionId), isSigned)
+                void run(() => certifyDryingGoal(inspectionId, goal.evidenceVersion), isSigned)
               }
             >
               {busy ? "Checking…" : "Certify drying"}
@@ -261,7 +283,13 @@ function JobDryingGoal({
                     {result.failingReadings.map((reading, index) => (
                       <li key={`${reading.location}-${index}`}>
                         {reading.location} (
-                        {[reading.surfaceType, reading.depth].filter(Boolean).join(", ")}):{" "}
+                        {[
+                          reading.surfaceType,
+                          reading.depth,
+                          reading.floor != null && (reading.floor === 0 ? "ground floor" : `floor ${reading.floor}`),
+                        ]
+                          .filter(Boolean)
+                          .join(", ")}):{" "}
                         {reading.moistureLevel}, goal {reading.target}
                       </li>
                     ))}

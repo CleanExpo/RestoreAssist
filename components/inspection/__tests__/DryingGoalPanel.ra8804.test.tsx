@@ -23,6 +23,7 @@ const open = {
   signedOffBy: null,
   signedOffAt: null,
   signOffCurrent: false,
+  evidenceVersion: "v1",
 };
 const met = { ...open, goalAchieved: true, goalAchievedAt: "2026-12-24T00:00:00.000Z", totalDryingDays: 4 };
 const signed = { ...met, signedOffBy: "u1", signedOffAt: "2026-12-24T00:00:00.000Z", signOffCurrent: true };
@@ -66,7 +67,7 @@ describe("DryingGoalPanel", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(button);
     expect(await screen.findByText(new RegExp(`certified and signed off on ${signedDay} after 4 day`))).toBeTruthy();
-    expect(api.certify).toHaveBeenCalledTimes(1);
+    expect(api.certify.mock.calls).toEqual([["job-1", "v1"]]);
   });
 
   it("names the readings that are still wet", async () => {
@@ -74,14 +75,14 @@ describe("DryingGoalPanel", () => {
     api.certify.mockResolvedValue({
       status: "IN_PROGRESS",
       message: "1 reading(s) still above their drying goal. Continue drying.",
-      failingReadings: [{ location: "Kitchen", surfaceType: "timber", depth: "Deep", moistureLevel: 30, target: 12 }],
+      failingReadings: [{ location: "Kitchen", surfaceType: "timber", depth: "Deep", floor: 1, moistureLevel: 30, target: 12 }],
     });
     show();
     const button = await certifyButton();
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(button);
     expect(await screen.findByText(/Not certified/)).toBeTruthy();
-    expect(screen.getByRole("listitem").textContent).toBe("Kitchen (timber, Deep): 30, goal 12");
+    expect(screen.getByRole("listitem").textContent).toBe("Kitchen (timber, Deep, floor 1): 30, goal 12");
     await waitFor(() => expect(button).toHaveProperty("disabled", true));
   });
 
@@ -180,6 +181,28 @@ describe("DryingGoalPanel", () => {
     if (button) await certifyButton();
     else expect(await screen.findByText(/certified and signed off/)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("looks again when the person comes back, hiding the sign-off meanwhile", async () => {
+    let fresh!: (goal: unknown) => void;
+    api.load
+      .mockResolvedValueOnce(signed)
+      .mockReturnValueOnce(new Promise((resolve) => (fresh = resolve)));
+    show();
+    await screen.findByText(/certified and signed off/);
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.queryByText(/certified and signed off/)).toBeNull());
+    await act(async () => fresh({ ...signed, signOffCurrent: false, evidenceVersion: "v2" }));
+    expect(screen.getByText(/readings have changed/)).toBeTruthy();
+  });
+
+  it("clears the tick when the readings behind it have changed", async () => {
+    api.load.mockResolvedValueOnce(open).mockResolvedValue({ ...open, evidenceVersion: "v2" });
+    show();
+    await certifyButton();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.focus(window);
+    await waitFor(async () => expect(await certifyButton()).toHaveProperty("disabled", true));
   });
 
   it("hides the sign-off while the readings are checked again", async () => {

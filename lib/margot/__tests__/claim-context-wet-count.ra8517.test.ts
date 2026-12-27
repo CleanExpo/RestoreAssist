@@ -71,6 +71,20 @@ describe("moistureFacts (RA-8804)", () => {
 });
 
 describe("loadClaimContext wetReadingCount (RA-8517 item 6)", () => {
+  it("asks for every reading and counts a point once however often it is read (RA-8804)", async () => {
+    const asked: unknown[] = [];
+    const prisma = prismaWith([
+      row({ id: "m1", location: "Hall", surfaceType: "timber", moistureLevel: 30, recordedAt: at("18") }),
+      row({ id: "m2", location: "Hall", surfaceType: "timber", moistureLevel: 28 }),
+    ]) as { moistureReading: { findMany: (args?: unknown) => unknown } };
+    const { findMany } = prisma.moistureReading;
+    prisma.moistureReading.findMany = (args) => (asked.push(args), findMany());
+    const ctx = await loadClaimContext(prisma as never, { inspectionId: "insp-1" });
+    expect(ctx).toMatchObject({ wetReadingCount: 1, monitoringPointCount: 1 });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).not.toHaveProperty("take");
+  });
+
   it("ignores humidity and temperature readings (RA-8804)", async () => {
     const ctx = await loadClaimContext(
       prismaWith([

@@ -22,15 +22,16 @@ export type ClaimContext = {
   completenessHint: string | null;
 };
 
-/** The readings a claim is judged on: not struck out, and the newest 200 a job. */
+/**
+ * The readings a claim is judged on: every one not struck out. A limit here
+ * could hide the only wet point or the only reference behind newer readings.
+ */
 export const CLAIM_READINGS = {
   where: { invalidatedAt: null },
-  orderBy: { recordedAt: "desc" },
-  take: 200,
 } as const;
 
 /**
- * Whether a job has a baseline, and how many monitoring points. The one rule
+ * Whether a job has a baseline, and how many readings are monitoring points. The one rule
  * for both: one job read here, or many at once in the completeness inbox.
  * Humidity and temperature readings are neither: they don't measure the material.
  */
@@ -76,6 +77,8 @@ export async function loadClaimContext(
       surfaceType: true,
       depth: true,
       sketchRoomId: true,
+      mapX: true,
+      mapY: true,
       moistureLevel: true,
       unit: true,
       isBaseline: true,
@@ -84,8 +87,6 @@ export async function loadClaimContext(
       recordedAt: true,
       createdAt: true,
     },
-    orderBy: CLAIM_READINGS.orderBy,
-    take: CLAIM_READINGS.take,
   });
   // Filtered before the latest per point is picked, so a temperature reading
   // can't replace a wet one taken at the same spot (RA-8804).
@@ -102,7 +103,11 @@ export async function loadClaimContext(
         references,
       ).status !== "dry",
   ).length;
-  const { baselineCaptured, monitoringPointCount } = moistureFacts(readings);
+  const { baselineCaptured } = moistureFacts(readings);
+  // Points, not visits: a point read on three days is one point.
+  const monitoringPointCount = latestMonitoringReadingsForDryingGoal(
+    readings.filter((r) => r.isMonitoringPoint),
+  ).length;
 
   const wdc = await prisma.waterDamageClassification.findUnique({
     where: { inspectionId: args.inspectionId },

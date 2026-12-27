@@ -4,6 +4,7 @@
  * The sign-off and the claim's "Certify drying" step both judge the readings
  * here, so the screen can never record a sign-off the claim would refuse.
  */
+import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import {
   dryingGoalProgressMessage,
@@ -20,6 +21,9 @@ export const DRYING_READING_SELECT = {
   surfaceType: true,
   depth: true,
   sketchRoomId: true,
+  sketchRoom: { select: { floorNumber: true } },
+  mapX: true,
+  mapY: true,
   moistureLevel: true,
   isBaseline: true,
   isMonitoringPoint: true,
@@ -45,6 +49,8 @@ export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
   "The readings have changed since drying was signed off. Sign off again.";
+export const READINGS_CHANGED_WHILE_SIGNING =
+  "The readings changed while you were signing, so nothing was recorded. Check the latest readings, then sign off again.";
 
 /**
  * Reference reading (unaffected like material, same building) first; the
@@ -76,9 +82,13 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
   if (referenceCount === 0) outstanding.push(REFERENCE_MISSING);
   if (monitoringPointCount === 0) outstanding.push(MONITORING_POINT_MISSING);
 
+  // The floor tells two rooms of the same name apart.
+  const floors = new Map(rows.map((row) => [row.id, row.sketchRoom?.floorNumber]));
+
   return {
     readings,
     evaluation,
+    failing: evaluation.failing.map((gap) => ({ ...gap, floor: floors.get(gap.id ?? "") ?? null })),
     referenceCount,
     monitoringPointCount,
     /** Everything still to do, in plain words. Empty when the goal is met. */
@@ -113,6 +123,14 @@ function covered(snapshot: unknown): string | null {
     .map((row) => JSON.stringify(COVERED_FIELDS.map((field) => row![field])))
     .sort()
     .join("\n");
+}
+
+/**
+ * Names the exact readings and goals being judged. The screen sends it back
+ * with the sign-off, so nobody signs for a reading they haven't been shown.
+ */
+export function evidenceVersion(now: DryingJudgement): string {
+  return createHash("sha256").update(covered(now.evaluation.snapshot) ?? "").digest("hex");
 }
 
 /**

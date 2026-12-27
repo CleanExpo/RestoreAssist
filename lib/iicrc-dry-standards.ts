@@ -218,7 +218,8 @@ export function pickReferenceReadings(
     if (!key) continue;
     const at = timestamp(r);
     const prev = newest.get(key);
-    if (!prev || at >= prev.at) newest.set(key, { mc, at });
+    // At the same time, the drier reference: the stricter goal.
+    if (!prev || at > prev.at || (at === prev.at && mc < prev.mc)) newest.set(key, { mc, at });
   }
   const out: Record<string, number> = {};
   for (const [key, v] of newest) out[key] = v.mc;
@@ -261,6 +262,7 @@ export interface MonitoredReading {
 }
 
 export interface DryingGoalGap {
+  id?: string;
   location: string;
   surfaceType: string;
   depth?: string | null;
@@ -311,6 +313,7 @@ export function evaluateDryingGoal(
     });
     if (r.moistureLevel > goal.target) {
       failing.push({
+        id: r.id,
         location: r.location,
         surfaceType: r.surfaceType,
         depth: r.depth,

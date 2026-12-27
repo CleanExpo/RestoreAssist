@@ -24,12 +24,16 @@ export interface DryingGoal {
   signedOffAt: string | null;
   /** False when the readings have changed since the sign-off, or it has none. */
   signOffCurrent: boolean;
+  /** Names the readings this answer was judged on; sent back when signing. */
+  evidenceVersion: string;
 }
 
 export interface FailingReading {
   location: string;
   surfaceType: string;
   depth?: string | null;
+  /** The plan floor, 0 for the ground floor; null when not linked to a room. */
+  floor?: number | null;
   moistureLevel: number;
   target: number;
 }
@@ -98,12 +102,18 @@ export async function startDryingGoal(
   await call(inspectionId, send("POST", input), "The drying goal could not be started.");
 }
 
-/** Asks the server to check every reading and, only if all are dry, sign off. */
-export async function certifyDryingGoal(inspectionId: string): Promise<CertifyResult> {
+/**
+ * Asks the server to check every reading and, only if all are dry and they are
+ * still the ones named by `evidenceVersion`, sign off.
+ */
+export async function certifyDryingGoal(
+  inspectionId: string,
+  evidenceVersion?: string,
+): Promise<CertifyResult> {
   // The server records the signed-in person; the value only asks for sign-off.
   const data = await call<Partial<CertifyResult>>(
     inspectionId,
-    send("PUT", { signedOffBy: true }),
+    send("PUT", { signedOffBy: true, evidenceVersion }),
     "Drying could not be certified.",
   );
   return {
