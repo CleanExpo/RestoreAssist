@@ -165,6 +165,14 @@ describe.skipIf(!HAS_DB)(
           insuranceType: "UNKNOWN",
         },
       });
+      // Imported here, whether or not the tests above have run.
+      const seeded = await prisma.externalJob.findUniqueOrThrow({
+        where: { id: ids.externalJob },
+      });
+      await prisma.externalJob.update({
+        where: { id: seeded.id },
+        data: { claimId: report.id },
+      });
       const more = Array.from({ length: 5 }, (_, i) => `${S}-list-${i}`);
       await prisma.externalJob.createMany({
         data: more.map((externalId, i) => ({
@@ -199,6 +207,10 @@ describe.skipIf(!HAS_DB)(
       const seen = pages.flatMap((p) => p.jobs.map((j: { externalId: string }) => j.externalId));
       expect([...seen].sort()).toEqual([more[0], more[1], more[2], more[4]]);
       await prisma.externalJob.deleteMany({ where: mine });
+      await prisma.externalJob.update({
+        where: { id: seeded.id },
+        data: { claimId: seeded.claimId },
+      });
       await prisma.report.delete({ where: { id: report.id } });
     });
 

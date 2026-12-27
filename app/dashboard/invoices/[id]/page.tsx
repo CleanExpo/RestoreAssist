@@ -39,11 +39,7 @@ import {
 import { DetailLoadErrorPanel } from "@/components/dashboard/DetailLoadErrorPanel";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { shownDiscountCents } from "@/lib/invoices/calc";
-import {
-  clearPaymentIntent,
-  readPaymentIntents,
-  savePaymentIntent,
-} from "@/lib/invoices/payment-intent";
+import { choosePaymentIntent, clearPaymentIntent } from "@/lib/invoices/payment-intent";
 import { AddonOffer } from "@/components/addons/AddonOffer";
 import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
 
@@ -342,48 +338,24 @@ export default function InvoiceDetailPage({
       reference: paymentReference || null,
       notes: paymentNotes || null,
     };
-    const details = JSON.stringify(typed);
-    // A try whose answer never came back may have been saved. The same details
-    // go out again as the same request, so they cannot be recorded twice.
-    // Changed details would be a second payment, so show the list first.
-    const unanswered = readPaymentIntents(invoiceId);
-    const sameAgain = unanswered.find((sent) => sent.details === details);
-    // Not for one already sent: it may be why less is owing now.
-    if (!sameAgain && typed.amount > invoice.amountDue) {
-      toast.error("Payment amount exceeds amount due");
-      return;
-    }
-    if (!sameAgain && unanswered.some((sent) => !sent.warned)) {
-      for (const sent of unanswered) {
-        savePaymentIntent(invoiceId, { ...sent, warned: true });
-      }
-      fetchInvoice();
-      toast.error(
-        "Your last try may already have been recorded. Check the payments on this invoice, then try again if it is not there.",
-      );
-      return;
-    }
-    const intent =
-      sameAgain ?? {
-            key: `invoice-payment:${crypto.randomUUID()}`,
-            details,
-            // The balance on screen: a page left open must not add to a
-            // payment it does not show.
-            body: JSON.stringify({ ...typed, expectedAmountDue: invoice.amountDue }),
-          };
 
     try {
       setRecordingPayment(true);
-      if (!savePaymentIntent(invoiceId, intent)) {
+      const chosen = await choosePaymentIntent(invoiceId, typed, invoice.amountDue);
+      if ("refused" in chosen) {
+        if (chosen.refused === "check-last-try") fetchInvoice();
         toast.error(
-          "Nothing was recorded. This browser is not letting RestoreAssist keep a note of the payment, so it could be recorded twice. Allow site data for RestoreAssist, or use another browser.",
+          {
+            "over-balance": "Payment amount exceeds amount due",
+            "check-last-try":
+              "Your last try may already have been recorded. Check the payments on this invoice, then try again if it is not there.",
+            "not-kept":
+              "Nothing was recorded. This browser is not letting RestoreAssist keep a note of the payment, so it could be recorded twice. Allow site data for RestoreAssist, or use another browser.",
+          }[chosen.refused],
         );
         return;
       }
-      // The person has looked for these and gone on without them.
-      if (!sameAgain) {
-        for (const sent of unanswered) clearPaymentIntent(invoiceId, sent.key);
-      }
+      const { intent } = chosen;
 
       const response = await fetch(`/api/invoices/${invoiceId}/payments`, {
         method: "POST",
