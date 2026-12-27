@@ -24,12 +24,14 @@ vi.mock("../components/ActivityByDay", stub);
 vi.mock("../components/PeriodComparison", stub);
 vi.mock("../components/InsightsMovers", stub);
 
+import toast from "react-hot-toast";
 import AnalyticsPage from "../page";
 
 const kpi = { value: 1, formatted: "1", change: "0%" };
 const PERIOD = { from: "2026-12-01T00:00:00.000Z", to: "2026-12-15T00:00:00.000Z" };
 const ANALYTICS = {
   period: PERIOD,
+  version: "as-shown",
   kpis: { totalReports: kpi, totalRevenue: kpi, avgReportValue: kpi, avgCompletion: { ...kpi, value: "1" } },
   reportTrendData: [{ date: "1 Dec", reports: 1, revenue: 1 }],
   hazardDistribution: [], insuranceTypeData: [], statePerformance: [], turnaroundTime: [], topClients: [],
@@ -40,21 +42,26 @@ const CARDS = [
 
 let asked: URL[] = [];
 let exported: Record<string, unknown> | null = null;
+let exportStatus = 500;
+let analytics: unknown = ANALYTICS;
 beforeEach(() => {
+  vi.clearAllMocks();
   asked = [];
   exported = null;
+  exportStatus = 500;
+  analytics = ANALYTICS;
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
     asked.push(url);
     const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-    if (url.pathname === "/api/analytics") return reply(ANALYTICS);
+    if (url.pathname === "/api/analytics") return reply(analytics);
     if (url.pathname === "/api/team/members") {
       return reply({ members: [{ id: "tech", name: "Tess", email: "tess@example.com", role: "USER" }] });
     }
     if (url.pathname === "/api/analytics/export") {
       exported = JSON.parse(String(init?.body));
-      return reply({}, 500);
+      return reply({}, exportStatus);
     }
     return reply({}, 404);
   }));
@@ -99,6 +106,7 @@ it("sends the same filters to every card and the export", async () => {
   expect(exported).toMatchObject({ status: "APPROVED", hazardType: "Water", userId: "tech" });
   // The period the figures on the page answered for.
   expect(exported!.dateRange).toEqual(PERIOD);
+  expect(exported!.version).toBe("as-shown");
 });
 
 it("asks for a custom range only once it has two dates in order", async () => {
@@ -139,6 +147,27 @@ it("offers no export while the figures are changing", async () => {
   expect(exported).toBeNull();
   await ready();
   expect(screen.getByRole("button", { name: "Export as CSV" })).toBeEnabled();
+});
+
+it("loads the figures again, and saves no file, when they have changed since", async () => {
+  exportStatus = 409;
+  render(<AnalyticsPage />);
+  await ready();
+  const before = asked.filter((u) => u.pathname === "/api/analytics").length;
+  fireEvent.click(screen.getByRole("button", { name: /export/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Export as CSV" }));
+  await waitFor(() => expect(asked.filter((u) => u.pathname === "/api/analytics")).toHaveLength(before + 1));
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("figures have changed"));
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+it("offers no export, forecast or written summary to a reader who may not see prices", async () => {
+  analytics = { ...ANALYTICS, kpis: { ...ANALYTICS.kpis, totalRevenue: null, avgReportValue: null } };
+  render(<AnalyticsPage />);
+  await ready();
+  expect(screen.queryByRole("button", { name: /export/i })).not.toBeInTheDocument();
+  expect(screen.queryByText("Revenue forecast unavailable")).not.toBeInTheDocument();
+  expect(last("/narrative")).toBeUndefined();
 });
 
 it("names a person only while the page shows their reports", async () => {

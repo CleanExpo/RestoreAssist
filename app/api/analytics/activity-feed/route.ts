@@ -1,12 +1,12 @@
 import type { Prisma } from "@prisma/client";
-import { ownRecords } from "@/lib/auth/own-records";
+import { madeElsewhere, ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
-import { reportPeriod } from "@/lib/analytics/report-period";
-import { reportFilters } from "@/lib/analytics/report-query";
+import { reportEvent, reportPeriod } from "@/lib/analytics/report-period";
+import { everyRow, statusFilter } from "@/lib/analytics/report-query";
 
 /**
  * GET /api/analytics/activity-feed
@@ -108,19 +108,10 @@ export async function GET(request: NextRequest) {
     if (targetUserId) {
       Object.assign(where, await ownRecords(targetUserId));
     } else {
-      // Get all users in the organization
-      const orgUsers = await prisma.user.findMany({
-        where: { organizationId: currentUser.organizationId },
-        select: { id: true, organizationLeftAt: true },
-        take: 500, // CLAUDE.md rule 4
-      });
-      // Someone who left another business before joining has records that stay
-      // with that business, so theirs are narrowed one by one.
-      const movedHere = orgUsers.filter((u) => u.organizationLeftAt);
-      where.OR = [
-        { userId: { in: orgUsers.filter((u) => !u.organizationLeftAt).map((u) => u.id) } },
-        ...(await Promise.all(movedHere.map((u) => ownRecords(u.id)))),
-      ];
+      // Everyone in the business, less what they made for another one before
+      // joining it.
+      where.user = { organizationId: currentUser.organizationId };
+      where.NOT = await madeElsewhere(currentUser.organizationId);
     }
 
     // The same period and filters as the figures beside it.
@@ -130,10 +121,8 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    const filters = reportFilters({
-      hazardType: searchParams.get("hazardType"),
-      status: searchParams.get("status"),
-    });
+    const hazardType = searchParams.get("hazardType");
+    const filters = statusFilter(searchParams.get("status"));
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -143,13 +132,11 @@ export async function GET(request: NextRequest) {
         status: 400,
       });
     }
-    // Each report shows one event, on the day it happened: its completion, or
-    // else its last change. The newest are chosen by that day, whichever it is.
+    // Each report shows one event, on the day it happened. Any of its three
+    // dates may be that day, so a report with one of them in the period is read,
+    // and the event itself decides whether and where it is listed.
     const during = { gte: period.start, lte: period.end };
-    const completed = { status: "COMPLETED" as const, completionDate: { not: null } };
-    const shown = (event: Prisma.ReportWhereInput) => ({ AND: [where, filters, event] });
 
-    // Fetch recent reports with user info
     const select = {
       id: true,
       title: true,
@@ -158,7 +145,7 @@ export async function GET(request: NextRequest) {
       createdAt: true,
       updatedAt: true,
       completionDate: true,
-      userId: true,
+      hazardType: true,
       user: {
         select: {
           id: true,
@@ -168,75 +155,38 @@ export async function GET(request: NextRequest) {
         },
       },
     };
-    const take = Math.min(limit, 100);
-    const reports = (
-      await Promise.all([
-        prisma.report.findMany({
-          where: shown({ AND: [completed, { completionDate: during }] }),
-          select,
-          orderBy: { completionDate: "desc" },
-          take,
-        }),
-        prisma.report.findMany({
-          where: shown({ NOT: completed, updatedAt: during }),
-          select,
-          orderBy: { updatedAt: "desc" },
-          take,
-        }),
-      ])
-    ).flat();
-
-    // Format activity feed items
-    const activities = reports.map((report) => {
-      const user = report.user;
-      let activityType: string;
-      let description: string;
-      let timestamp: Date;
-
-      if (report.completionDate && report.status === "COMPLETED") {
-        activityType = "completed";
-        description = `Completed report: ${report.title || report.clientName}`;
-        timestamp = report.completionDate;
-      } else if (
-        report.updatedAt.getTime() - report.createdAt.getTime() >
-        60000
-      ) {
-        // Updated (more than 1 minute after creation)
-        activityType = "updated";
-        description = `Updated report: ${report.title || report.clientName}`;
-        timestamp = report.updatedAt;
-      } else {
-        activityType = "created";
-        description = `Created report: ${report.title || report.clientName}`;
-        timestamp = report.createdAt;
-      }
-
-      return {
-        id: `${report.id}-${activityType}`,
-        type: activityType,
-        description,
-        timestamp: timestamp.toISOString(),
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          role: user.role,
+    const reports = await everyRow(hazardType, (page, db) =>
+      db.report.findMany({
+        where: {
+          AND: [
+            where,
+            filters,
+            { OR: [{ completionDate: during }, { updatedAt: during }, { createdAt: during }] },
+          ],
         },
+        ...page,
+        select,
+      }),
+    );
+    const verbs = { completed: "Completed", updated: "Updated", created: "Created" };
+    const activities = reports
+      .map((report) => ({ report, ...reportEvent(report) }))
+      .filter(({ at }) => at >= period.start && at <= period.end)
+      .sort((a, b) => b.at.getTime() - a.at.getTime())
+      .slice(0, Math.min(limit, 100))
+      .map(({ report, type, at }) => ({
+        id: `${report.id}-${type}`,
+        type,
+        description: `${verbs[type]} report: ${report.title || report.clientName}`,
+        timestamp: at.toISOString(),
+        user: report.user,
         report: {
           id: report.id,
           title: report.title,
           clientName: report.clientName,
           status: report.status,
         },
-      };
-    });
-
-    // Sort by timestamp (most recent first)
-    activities.sort(
-      (a, b) =>
-        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
-    );
-    activities.splice(take);
+      }));
 
     return NextResponse.json({
       activities,

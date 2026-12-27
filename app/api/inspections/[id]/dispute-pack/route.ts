@@ -41,8 +41,9 @@ export async function POST(
 
   // RA-1266: dispute-pack PDF generation is expensive (evidence
   // aggregation + pdf-lib rendering). Pending-slot guard blocks
-  // double-runs. A later retry makes the pack again (see notStored).
-  return withIdempotency(request, userId, async () => {
+  // double-runs. A later retry makes the pack again (see notStored),
+  // and the ledger name keeps out any pack an earlier version stored.
+  return withIdempotency(request, `${userId}:fresh-file`, async () => {
     try {
       const inspection = await prisma.inspection.findUnique({
         where: { id },

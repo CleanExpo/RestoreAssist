@@ -5,8 +5,15 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
-import { hazardName, reportPeriod, reportRevenue, turnaroundHours } from "@/lib/analytics/report-period";
-import { everyRow, reportFilters } from "@/lib/analytics/report-query";
+import {
+  changePercent,
+  clientNamer,
+  hazardName,
+  reportPeriod,
+  reportRevenue,
+  turnaroundHours,
+} from "@/lib/analytics/report-period";
+import { everyRow, statusFilter } from "@/lib/analytics/report-query";
 
 export async function GET(request: NextRequest) {
   try {
@@ -90,10 +97,8 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    const filters = reportFilters({
-      hazardType: searchParams.get("hazardType"),
-      status: searchParams.get("status"),
-    });
+    const hazardType = searchParams.get("hazardType");
+    const filters = statusFilter(searchParams.get("status"));
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -114,18 +119,19 @@ export async function GET(request: NextRequest) {
       status: true,
       hazardType: true,
       totalCost: true,
+      clientId: true,
       clientName: true,
       estimates: {
         take: 1,
         orderBy: { createdAt: "desc" as const },
         select: { totalIncGST: true },
       },
-      client: { select: { name: true } },
+      client: { select: { name: true, company: true } },
     };
 
     const own = await ownRecords(targetUserId);
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
-      everyRow((page, db) =>
+      everyRow(hazardType, (page, db) =>
         db.report.findMany({
           where: { ...own, createdAt, ...filters },
           ...page,
@@ -154,20 +160,8 @@ export async function GET(request: NextRequest) {
       (s, r) => s + r.revenue,
       0,
     );
-    const revenueChangePct =
-      totalPrevRevenue === 0
-        ? totalCurrentRevenue > 0
-          ? 100
-          : 0
-        : ((totalCurrentRevenue - totalPrevRevenue) / totalPrevRevenue) * 100;
-    const reportChange =
-      previousReports.length === 0
-        ? currentReports.length > 0
-          ? 100
-          : 0
-        : ((currentReports.length - previousReports.length) /
-            previousReports.length) *
-          100;
+    const revenueChangePct = changePercent(totalCurrentRevenue, totalPrevRevenue);
+    const reportChange = changePercent(currentReports.length, previousReports.length);
 
     // Top hazard by count (current period)
     const hazardCounts = new Map<string, number>();
@@ -208,12 +202,13 @@ export async function GET(request: NextRequest) {
       .slice(0, 5);
 
     // Top growing clients (current vs previous revenue)
+    const clientOf = clientNamer([...currentReports, ...previousReports]);
     const currentByClient = new Map<
       string,
       { name: string; revenue: number; reports: number }
     >();
     currentWithCost.forEach((r) => {
-      const name = r.client?.name || r.clientName || "Unknown";
+      const name = clientOf(r);
       const cur = currentByClient.get(name) || { name, revenue: 0, reports: 0 };
       currentByClient.set(name, {
         name,
@@ -226,7 +221,7 @@ export async function GET(request: NextRequest) {
       { revenue: number; reports: number }
     >();
     previousWithCost.forEach((r) => {
-      const name = r.client?.name || r.clientName || "Unknown";
+      const name = clientOf(r);
       const cur = previousByClient.get(name) || { revenue: 0, reports: 0 };
       previousByClient.set(name, {
         revenue: cur.revenue + r.revenue,
@@ -236,18 +231,8 @@ export async function GET(request: NextRequest) {
     const topGrowingClients = Array.from(currentByClient.entries())
       .map(([name, cur]) => {
         const prev = previousByClient.get(name) || { revenue: 0, reports: 0 };
-        const revenueChange =
-          prev.revenue === 0
-            ? cur.revenue > 0
-              ? 100
-              : 0
-            : ((cur.revenue - prev.revenue) / prev.revenue) * 100;
-        const reportChangePct =
-          prev.reports === 0
-            ? cur.reports > 0
-              ? 100
-              : 0
-            : ((cur.reports - prev.reports) / prev.reports) * 100;
+        const revenueChange = changePercent(cur.revenue, prev.revenue);
+        const reportChangePct = changePercent(cur.reports, prev.reports);
         return {
           name,
           currentRevenue: cur.revenue,

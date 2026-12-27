@@ -7,7 +7,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
-const viewer = vi.hoisted(() => ({ role: "USER", organizationId: "org-1" as string | null }));
+const viewer = vi.hoisted(() => ({ role: "USER", organizationId: "org-1" as string | null, left: 0 }));
 const reportReach = vi.hoisted(() => vi.fn());
 const progressFindMany = vi.hoisted(() => vi.fn());
 const progressCount = vi.hoisted(() => vi.fn());
@@ -19,6 +19,7 @@ vi.mock("next-auth", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
+  MAX_REMOVED_MEMBERS: 50,
   resolveTotalsReach: (...a: unknown[]) => reportReach(...a),
 }));
 const madeElsewhere = vi.hoisted(() => vi.fn());
@@ -33,7 +34,7 @@ vi.mock("@/lib/prisma", () => {
       transaction(options);
       return run(prisma);
     },
-    user: { findUnique: async () => viewer },
+    user: { findUnique: async () => viewer, count: async () => viewer.left },
     claimProgress: {
       findMany: (...a: unknown[]) => progressFindMany(...a),
       count: (...a: unknown[]) => progressCount(...a),
@@ -91,6 +92,7 @@ async function boardAs(role: string) {
 beforeEach(() => {
   viewer.role = "USER";
   viewer.organizationId = "org-1";
+  viewer.left = 0;
   madeElsewhere.mockReset().mockResolvedValue([]);
   reportReach.mockReset().mockResolvedValue({ ok: true, data: ORG_REACH });
   progressFindMany.mockReset().mockImplementation(fakeDb);
@@ -194,8 +196,22 @@ describe("claims board figures", () => {
   });
 });
 
+it("says so when more people have left than the board can include", async () => {
+  viewer.left = 50;
+  expect(await boardAs("ADMIN")).toContain("All claims across the workspace");
+  viewer.left = 51;
+  const html = await boardAs("ADMIN");
+  expect(html).not.toContain("All claims across the workspace");
+  expect(html).toContain("leave some claims out");
+});
+
+it("doesn't pass off the UTC day of a change as the reader's", async () => {
+  expect(await boardAs("USER")).toContain('<time dateTime="2026-10-20T01:00:00.000Z">20 Oct 2026 (UTC)</time>');
+});
+
 describe("claims board past one page", () => {
-  // 101 claims: the oldest, on page 2, is the only one still open and in need of review.
+  // 101 claims: the oldest, on page 2, is the only one still open and in need of
+  // review. The rest changed at the same moment in tens, so ids settle the order.
   const many = Array.from({ length: 101 }, (_, i) => ({
     id: `cp-${i}`,
     reportId: `rep-${i}`,
@@ -204,16 +220,34 @@ describe("claims board past one page", () => {
     closedAt: i === 100 ? null : new Date("2026-10-19T01:00:00Z"),
     managerReviewRequired: i === 100,
     createdAt: new Date("2026-10-18T01:00:00Z"),
-    updatedAt: new Date("2026-10-20T01:00:00Z"),
+    updatedAt: new Date(Date.UTC(2026, 9, 20) - Math.floor(i / 10) * 3_600_000),
     report: { id: `rep-${i}`, propertyAddress: `Claim number ${i}.`, hazardType: "Water", title: null },
   }));
   type Args = {
     where: { closedAt?: null; managerReviewRequired?: boolean; currentState?: { in: string[] } };
+    orderBy?: Array<Record<string, "asc" | "desc">>;
     skip?: number;
     take?: number;
   };
+  // Stored in no useful order; a query that doesn't say how to sort gets this one,
+  // turned round each time, as a database may.
+  let reads = 0;
+  const stored = many.map((c, i) => many[(i * 37) % many.length] ?? c);
+  const sorted = (args: Args) => {
+    const found = matching(args);
+    const start = reads++ % Math.max(1, found.length);
+    const rows = [...found.slice(start), ...found.slice(0, start)];
+    return rows.sort((a, b) => {
+      for (const clause of args.orderBy ?? []) {
+        const [[field, way]] = Object.entries(clause) as Array<["updatedAt" | "id", string]>;
+        if (a[field].valueOf() === b[field].valueOf()) continue;
+        return (a[field] < b[field] ? -1 : 1) * (way === "desc" ? -1 : 1);
+      }
+      return 0;
+    });
+  };
   const matching = ({ where }: Args) =>
-    many.filter(
+    stored.filter(
       (c) =>
         (where.closedAt === undefined || c.closedAt === null) &&
         (where.managerReviewRequired === undefined || c.managerReviewRequired) &&
@@ -222,7 +256,7 @@ describe("claims board past one page", () => {
 
   beforeEach(() => {
     progressFindMany.mockImplementation(async (args: Args) =>
-      matching(args).slice(args.skip ?? 0, (args.skip ?? 0) + (args.take ?? Infinity)),
+      sorted(args).slice(args.skip ?? 0, (args.skip ?? 0) + (args.take ?? Infinity)),
     );
     progressCount.mockImplementation(async (args: Args) => matching(args).length);
     progressGroupBy.mockResolvedValue([
@@ -250,6 +284,18 @@ describe("claims board past one page", () => {
     );
     expect(table(html)).toContain("Claim number 100.");
     expect(table(html)).not.toContain("Claim number 0.");
+  });
+
+  it("shows every claim once across the pages, newest change first", async () => {
+    const seen: string[] = [];
+    for (const page of ["1", "2"]) {
+      const html = renderToStaticMarkup(await ClaimsIndexPage({ searchParams: Promise.resolve({ page }) }));
+      seen.push(...[...table(html).matchAll(/Claim number (\d+)\./g)].map(([, n]) => n));
+    }
+    const newestFirst = [...many].sort(
+      (a, b) => +b.updatedAt - +a.updatedAt || (a.id < b.id ? -1 : 1),
+    );
+    expect(seen.map((n) => `cp-${n}`)).toEqual(newestFirst.map((c) => c.id));
   });
 
   it.each(["0", "-3", "99", "abc"])("shows a real page when asked for page %s", async (page) => {

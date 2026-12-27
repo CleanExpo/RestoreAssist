@@ -181,7 +181,34 @@ describe("dispute pack rendering: prices", () => {
     const joined = (await drawnTextFor(priced, false)).join(" ");
     expect(joined).toContain("Extract water");
     expect(joined).toContain("Prices are left out of this copy.");
+    expect(joined).not.toMatch(/rates sourced|quantities, rates/i);
     expect(joined).not.toMatch(/\$|111|333|Total \(inc GST\)|Estimated Value/);
+  });
+});
+
+describe("dispute pack rendering: reasons beside each cost", () => {
+  const scope = (id: string, description: string, justification: string) => ({
+    id, itemType: "X", description, quantity: 1, unit: "ea", justification, isSelected: true,
+  });
+  const cost = (description: string, scopeItemId: string | null) => ({
+    scopeItemId, category: "Labour", description, quantity: 1, unit: "ea", rate: 1, subtotal: 1, total: 1,
+  });
+  const kitchen = scope("s1", "Remove wet plasterboard in kitchen", "Kitchen reason");
+  const laundry = scope("s2", "Remove wet plasterboard in laundry", "Laundry reason");
+  const reasons = async (scopeItems: unknown[], costEstimates: unknown[]) =>
+    (await drawnTextFor({ ...inspectionFixture(), scopeItems, costEstimates })).filter((t) => / reason$/.test(t));
+
+  it("gives a cost the reason of the item it was made for", async () => {
+    expect(await reasons([kitchen, laundry], [cost(laundry.description, "s2"), cost(kitchen.description, "s1")]))
+      .toEqual(["Laundry reason", "Kitchen reason"]);
+  });
+
+  it("gives a cost that names no item a reason only when one item is plainly its own", async () => {
+    expect(await reasons([kitchen, laundry], [cost("Remove wet plasterboard", null)])).toEqual([]);
+    expect(await reasons([kitchen, laundry], [cost(laundry.description, null)])).toEqual(["Laundry reason"]);
+    expect(await reasons([kitchen, { ...kitchen, id: "s3", justification: "Other reason" }], [cost(kitchen.description, null)]))
+      .toEqual([]);
+    expect(await reasons([kitchen], [cost(kitchen.description, "no longer selected")])).toEqual([]);
   });
 });
 

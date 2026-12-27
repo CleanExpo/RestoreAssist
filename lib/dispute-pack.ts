@@ -84,6 +84,7 @@ interface DisputePackData {
     recordedAt: Date;
   }[];
   scopeItems: {
+    id: string;
     itemType: string;
     description: string;
     quantity: number | null;
@@ -92,6 +93,7 @@ interface DisputePackData {
     isSelected: boolean;
   }[];
   costEstimates: {
+    scopeItemId: string | null;
     category: string;
     description: string;
     quantity: number;
@@ -648,6 +650,7 @@ export async function generateDisputePack(
       },
       scopeItems: {
         select: {
+          id: true,
           itemType: true,
           description: true,
           quantity: true,
@@ -659,6 +662,7 @@ export async function generateDisputePack(
       },
       costEstimates: {
         select: {
+          scopeItemId: true,
           category: true,
           description: true,
           quantity: true,
@@ -1081,6 +1085,21 @@ function drawMoistureProgression(w: PDFWriter, data: DisputePackData): void {
   }
 }
 
+/**
+ * The scope item a cost was made for. Two items can begin with the same words,
+ * and one's reasons must not be given for the other, so a cost that names no
+ * item takes one only when exactly one has its whole description.
+ */
+function scopeItemFor(
+  cost: DisputePackData["costEstimates"][number],
+  scopeItems: DisputePackData["scopeItems"],
+) {
+  if (cost.scopeItemId) return scopeItems.find((s) => s.id === cost.scopeItemId);
+  const plain = (text: string) => text.trim().toLowerCase();
+  const same = scopeItems.filter((s) => plain(s.description) === plain(cost.description));
+  return same.length === 1 ? same[0] : undefined;
+}
+
 function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
   if (data.costEstimates.length === 0 && data.scopeItems.length === 0) return;
 
@@ -1089,7 +1108,9 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
     w.drawText("Prices are left out of this copy.", { size: 8, color: SECONDARY });
   }
   w.drawText(
-    "All selected scope items with quantities, rates, and IICRC S500:2021 references. Rates sourced from cost library or manual entry.",
+    data.prices
+      ? "All selected scope items with quantities, rates, and IICRC S500:2021 references. Rates sourced from cost library or manual entry."
+      : "All selected scope items with quantities and IICRC S500:2021 references.",
     { size: 8, color: SECONDARY },
   );
   w.skip(8);
@@ -1108,16 +1129,7 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
     w.tableHeaderRow(cols);
 
     for (const item of data.costEstimates) {
-      // Try to find matching scope item for justification/S500 ref
-      const scopeMatch = data.scopeItems.find(
-        (s) =>
-          s.description
-            .toLowerCase()
-            .includes(item.description.toLowerCase().slice(0, 20)) ||
-          item.description
-            .toLowerCase()
-            .includes(s.description.toLowerCase().slice(0, 20)),
-      );
+      const scopeMatch = scopeItemFor(item, data.scopeItems);
 
       w.tableRow([
         { text: item.description, x: cols[0].x, width: cols[0].width },

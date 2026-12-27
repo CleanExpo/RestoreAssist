@@ -42,15 +42,20 @@ function whenClockShows(shown: number, timeZone?: string | null): Date {
   return new Date(shown - clockAhead(near, timeZone));
 }
 
+const PLAIN_OR_EXACT =
+  /^(\d{4})-(\d{2})-(\d{2})(T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
 /**
- * The first or last moment of a plain date where the reader is; any other
- * timestamp stands as given. A day its month doesn't have is refused:
- * JavaScript reads 30 February as 2 March.
+ * The first or last moment of a plain date where the reader is, or an exact
+ * moment that says its offset. Anything else is refused, because JavaScript
+ * guesses: "1" is 2001, and 30 February is 2 March.
  */
 function moment(value: string, edge: "start" | "end", timeZone?: string | null): Date {
-  const [, year, month, day] = /^(\d{4})-(\d{2})-(\d{2})/.exec(value)?.map(Number) ?? [];
+  const parts = PLAIN_OR_EXACT.exec(value);
+  if (!parts) return new Date(NaN);
+  const [year, month, day] = parts.slice(1, 4).map(Number);
   if (day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return new Date(NaN);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return new Date(value);
+  if (parts[4]) return new Date(value);
   const shown = Date.parse(`${value}T${edge === "start" ? "00:00:00.000" : "23:59:59.999"}Z`);
   return Number.isNaN(shown) ? new Date(NaN) : whenClockShows(shown, timeZone);
 }
@@ -72,6 +77,7 @@ export function reportPeriod(
   },
   now = new Date(),
 ): ReportPeriod | null {
+  if (dateRange !== "custom" && dateRange !== "ytd" && !Object.hasOwn(PRESET_DAYS, dateRange)) return null;
   let start: Date;
   let end = now;
   if (from && (to || dateRange === "ytd")) {
@@ -106,6 +112,14 @@ export function daysInPeriod(
   dayOf: (at: Date) => Date,
 ): number {
   if (end.getTime() - start.getTime() === PRESET_DAYS[dateRange] * DAY) return PRESET_DAYS[dateRange];
+  return calendarDaysIn({ start, end }, dayOf);
+}
+
+/** How many calendar days the period touches, its first and last included. */
+export function calendarDaysIn(
+  { start, end }: Pick<ReportPeriod, "start" | "end">,
+  dayOf: (at: Date) => Date,
+): number {
   return Math.round((dayOf(end).getTime() - dayOf(start).getTime()) / DAY) + 1;
 }
 
@@ -198,6 +212,62 @@ export function reportCompletedAt(report: {
     : null;
 }
 
+/**
+ * The one event a report shows in recent activity, and when it happened: its
+ * completion, else its last change, else its creation. Saving a new report
+ * touches it more than once, so a change within a minute isn't one.
+ */
+export function reportEvent(
+  report: Parameters<typeof reportCompletedAt>[0] & { createdAt: Date },
+): { type: "completed" | "updated" | "created"; at: Date } {
+  const completed = reportCompletedAt(report);
+  if (completed) return { type: "completed", at: completed };
+  return report.updatedAt.getTime() - report.createdAt.getTime() > 60_000
+    ? { type: "updated", at: report.updatedAt }
+    : { type: "created", at: report.createdAt };
+}
+
+/**
+ * Percentage change, up or down in the direction the figure moved. A period of
+ * credits is below zero, so the change is measured against its size. From
+ * nothing there is no percentage: 100 either way stands for it.
+ */
+export function changePercent(current: number, previous: number): number {
+  if (previous === 0) return Math.sign(current) * 100;
+  return ((current - previous) / Math.abs(previous)) * 100;
+}
+
+interface ClientOnReport {
+  clientId: string | null;
+  clientName: string | null;
+  client: { name: string | null; company?: string | null } | null;
+}
+
+/**
+ * Names each report's client so that two clients with the same name stay two.
+ * The company tells them apart, or else the end of the client's id. A name
+ * typed on a report without choosing a client isn't assumed to be either.
+ */
+export function clientNamer(reports: ClientOnReport[]): (report: ClientOnReport) => string {
+  const nameOf = (r: ClientOnReport) => r.client?.name || r.clientName || "Unknown";
+  const companyOf = (r: ClientOnReport) => r.client?.company?.trim() || null;
+  const sameName = new Map<string, Map<string | null, string | null>>();
+  for (const r of reports) {
+    const clients = sameName.get(nameOf(r)) ?? new Map<string | null, string | null>();
+    clients.set(r.clientId, companyOf(r));
+    sameName.set(nameOf(r), clients);
+  }
+  return (r) => {
+    const name = nameOf(r);
+    const clients = sameName.get(name);
+    if (!clients || clients.size < 2) return name;
+    if (!r.clientId) return `${name} (no client chosen)`;
+    const company = companyOf(r);
+    const shared = [...clients.values()].filter((other) => other === company).length > 1;
+    return `${name} (${company && !shared ? company : `client ${r.clientId.slice(-6)}`})`;
+  };
+}
+
 /** Hours from creation to completion, or null if unfinished or dated before it began. */
 export function turnaroundHours(
   report: Parameters<typeof reportCompletedAt>[0] & { createdAt: Date },
@@ -239,33 +309,37 @@ const STATES: Record<string, string> = {
   "australian capital territory": "ACT",
 };
 const STATE_AT_END = new RegExp(
-  `\\b(${[...Object.values(STATES), ...Object.keys(STATES)].join("|")})[\\s,.]*(?:\\d{4})?[\\s,.]*(?:Australia)?[\\s,.]*$`,
+  `\\b(${[...Object.values(STATES), ...Object.keys(STATES)].join("|")})[\\s,.]*(?:\\d{4})?[\\s,.]*$`,
   "i",
 );
+/** The country, but not the end of Western or South Australia. */
+const COUNTRY_AT_END = /(?<!\b(?:western|south)\s*)[\s,.]+(?:Australia|AUS?)[\s,.]*$/i;
+/** Localities named after the queen, not the state. Port Victoria is in South Australia. */
+const VICTORIA_LOCALITY = /\b(?:mount|mt\.?|port|lake)\s+victoria[\s,.\d]*$/i;
 
 /**
  * The state a job is in. An address names it at the end, beside the postcode:
  * a state earlier on is a street or suburb (Victoria Street, Brisbane QLD).
  * Without one, an Australian business's postcode decides, the address's own
  * before the one stored beside it, which can be out of date. A New Zealand
- * postcode can match an Australian one, so it never does. Only Victoria is also
- * the end of a suburb's name: the address's postcode decides against it, and in
- * Mount Victoria the stored one may.
+ * postcode can match an Australian one, so it never does. Mount Victoria names
+ * no state: only its postcode can.
  */
 export function reportState(report: {
   propertyAddress: string | null;
   propertyPostcode: string | null;
   country?: string | null;
 }): string | null {
-  const address = report.propertyAddress?.trim() ?? "";
+  const address = (report.propertyAddress ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(COUNTRY_AT_END, "");
   const named = address.match(STATE_AT_END)?.[1].toLowerCase();
-  const state = named ? (STATES[named] ?? named.toUpperCase()) : null;
-  const suburb = /\b(?:mount|mt\.?|port|lake)\s+victoria[\s,.\d]*(?:Australia)?[\s,.]*$/i.test(address);
-  if (state && named !== "victoria") return state;
-  if ((report.country ?? "AU") !== "AU") return suburb ? null : state;
-  const written = stateFromPostcode(
-    address.match(/\b(\d{4})[\s,.]*(?:Australia)?[\s,.]*$/i)?.[1],
+  if (named && !VICTORIA_LOCALITY.test(address)) return STATES[named] ?? named.toUpperCase();
+  if ((report.country ?? "AU") !== "AU") return null;
+  return (
+    stateFromPostcode(address.match(/\b(\d{4})[\s,.]*$/)?.[1]) ??
+    stateFromPostcode(report.propertyPostcode) ??
+    null
   );
-  const stored = stateFromPostcode(report.propertyPostcode);
-  return written ?? (suburb ? stored : (state ?? stored)) ?? state;
 }

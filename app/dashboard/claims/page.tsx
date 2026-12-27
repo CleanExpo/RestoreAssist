@@ -10,13 +10,14 @@ import { madeElsewhere, ownRecords } from "@/lib/auth/own-records";
 import { redirect } from "next/navigation";
 import { getServerSession, type Session } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { resolveTotalsReach } from "@/lib/auth/assert-tenancy";
+import { MAX_REMOVED_MEMBERS, resolveTotalsReach } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
 import { ClaimState, type Prisma } from "@prisma/client";
 import Link from "next/link";
 import { FolderKanban } from "lucide-react";
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
 import { SimpleDashboardPageFrame } from "@/app/dashboard/components/SimpleDashboardPageFrame";
+import { LocalDate } from "@/components/ui/local-date";
 import { ADVANCED_WORKSPACE_EYEBROW } from "@/lib/dashboard/simple-dashboard-theme";
 import { workspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
 
@@ -138,22 +139,29 @@ async function readClaims(
 
 /**
  * An admin's whole business: its people's reports, less what they made for
- * another business before joining. Null when they are in no business.
+ * another business before joining. Null when they are in no business. Not whole
+ * when more people have left than the reach carries, so the page can say so.
  */
 async function businessReports(
   session: Session,
-): Promise<Prisma.ReportWhereInput | null> {
+): Promise<{ reports: Prisma.ReportWhereInput; whole: boolean } | null> {
   const admin = await prisma.user.findUnique({
     where: { id: session.user.id },
     select: { organizationId: true, role: true },
   });
   if (admin?.role !== "ADMIN" || !admin.organizationId) return null;
-  const [reach, elsewhere] = await Promise.all([
+  const [reach, elsewhere, left] = await Promise.all([
     resolveTotalsReach<Prisma.ReportWhereInput>(session, "read"),
     madeElsewhere(admin.organizationId),
+    prisma.user.count({
+      where: { organizationLeftId: admin.organizationId, organizationLeftAt: { not: null } },
+    }),
   ]);
   if (!reach.ok) throw new Error(reach.reason);
-  return { AND: [reach.data, { NOT: elsewhere }] };
+  return {
+    reports: { AND: [reach.data, { NOT: elsewhere }] },
+    whole: left <= MAX_REMOVED_MEMBERS,
+  };
 }
 
 export default async function ClaimsIndexPage({
@@ -167,7 +175,7 @@ export default async function ClaimsIndexPage({
   // RA-8043: an admin gets their business's reports; anyone else gets their
   // own. If the business's cannot be worked out, an admin falls back to their
   // own reports, never to every tenant.
-  let business: Prisma.ReportWhereInput | null = null;
+  let business: Awaited<ReturnType<typeof businessReports>> = null;
   let businessFailed = false;
   try {
     business = await businessReports(session);
@@ -175,7 +183,7 @@ export default async function ClaimsIndexPage({
     console.error("[claims] business reports", error);
     businessFailed = true;
   }
-  const reportScope = business ?? (await ownRecords(session.user.id));
+  const reportScope = business?.reports ?? (await ownRecords(session.user.id));
 
   // Joined to ClaimProgress so the index shows only rows that have a progress
   // record (the rest are read-only reports that haven't entered the lifecycle).
@@ -197,9 +205,11 @@ export default async function ClaimsIndexPage({
         description={
           businessFailed
             ? "Only your own claims. The rest of the workspace couldn't be loaded; refresh to try again."
-            : business
-              ? "All claims across the workspace — intake through closeout."
-              : "Claims from your own reports."
+            : !business
+              ? "Claims from your own reports."
+              : business.whole
+                ? "All claims across the workspace — intake through closeout."
+                : `Claims across the workspace. Of the people who have left, only the ${MAX_REMOVED_MEMBERS} most recent are included, so the figures leave some claims out.`
         }
         icon={<FolderKanban className="h-7 w-7 text-brand-harbour-700 dark:text-brand-harbour-400" aria-hidden />}
         secondaryLinks={workspaceHubLinks({ omitHref: "/dashboard/claims" })}
@@ -334,7 +344,7 @@ export default async function ClaimsIndexPage({
                     <StateBadge state={c.currentState} closed={!!c.closedAt} />
                   </td>
                   <td className="px-4 py-2 text-muted-foreground">
-                    {new Date(c.updatedAt).toISOString().slice(0, 10)}
+                    <LocalDate at={c.updatedAt.toISOString()} />
                   </td>
                   <td className="px-4 py-2 text-right">
                     <Link

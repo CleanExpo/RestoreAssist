@@ -93,7 +93,12 @@ describe("reportPeriod", () => {
     { dateRange: "custom", from: "soon", to: "later" },
     { dateRange: "custom", from: "2026-02-01", to: "2026-02-30" },
     { dateRange: "custom", from: "2026-02-30T00:00:00.000Z", to: "2026-03-05T00:00:00.000Z" },
+    { dateRange: "custom", from: "2026-2-01", to: "2026-03-01" },
+    { dateRange: "custom", from: "1", to: "2" },
+    { dateRange: "custom", from: "2026-12-01T00:00:00", to: "2026-12-05T00:00:00" },
+    { dateRange: "custom", from: "2026-13-01", to: "2027-01-01" },
     { dateRange: "fortnight" },
+    { dateRange: "fortnight", from: "2026-12-01", to: "2026-12-05" },
     { dateRange: "constructor" },
   ])("refuses %o instead of quietly using another range", (filters) => {
     expect(reportPeriod(filters, now)).toBeNull();
@@ -154,7 +159,14 @@ describe("reportState", () => {
     ["4 Station Street, Mount Victoria 2786", null, "AU", "NSW"],
     ["4 Station Street, Victoria", null, "AU", "VIC"],
     ["4 Station Street, Mt Victoria", "2786", "AU", "NSW"],
-    ["4 Station Street, Mount Victoria", null, "AU", "VIC"],
+    ["4 Station Street, Mount Victoria", null, "AU", null],
+    ["4 Station Street, Mount Victoria, Victoria", null, "AU", "VIC"],
+    ["1 Collins Street, Melbourne Victoria 2000", null, "AU", "VIC"],
+    ["1 Collins Street, Melbourne VIC 2000", null, "AU", "VIC"],
+    ["1 Queen Street, Brisbane QLD 4000 AU", null, "AU", "QLD"],
+    ["1 Queen Street, Brisbane 4000 AU", null, "AU", "QLD"],
+    ["1 Hay Street, Perth, Western  Australia", null, "AU", "WA"],
+    ["1 King William Street, Adelaide, South Australia 5000, AUS", null, "AU", "SA"],
     ["2 Kent Terrace, Mount Victoria 6011", "6011", "NZ", null],
     // The address wins over a postcode left behind by an earlier address.
     ["1 Collins Street, Melbourne, Victoria", "2000", "AU", "VIC"],

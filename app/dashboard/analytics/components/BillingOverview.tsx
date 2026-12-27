@@ -224,12 +224,12 @@ export default function BillingOverview() {
                 "text-foreground",
               )}
             >
-              Revenue & Billing Overview
+              All businesses: revenue and billing
             </h3>
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              Subscription health & revenue metrics
+              Every RestoreAssist customer, whatever the filters above
             </p>
           </div>
         </div>

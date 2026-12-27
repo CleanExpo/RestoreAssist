@@ -7,11 +7,12 @@
  * (reports, revenue, hazard mix, client movers) and asks Claude Haiku for a
  * plain-English summary in Australian English.
  *
- * Cache: in-memory Map keyed by the reader, period and filters with 1-hour TTL.
+ * Cache: in-memory Map keyed by the reader and the figures described, 1-hour TTL.
  * A DB-backed cache was considered but deferred — narratives are cheap to regenerate
  * (~1-2k input tokens on Haiku ≈ A$0.002) and an in-memory Map keeps the PR surgical.
  * Cold starts will miss the cache but users will still see a response within ~2s.
  */
+import { createHash } from "node:crypto";
 import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -26,8 +27,15 @@ import { generateAnalyticsNarrative } from "@/lib/services/ai/analytics-narrativ
 import { apiError, fromException } from "@/lib/api-errors";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
-import { hazardName, periodLabel, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, reportFilters } from "@/lib/analytics/report-query";
+import {
+  changePercent,
+  clientNamer,
+  hazardName,
+  periodLabel,
+  reportPeriod,
+  reportRevenue,
+} from "@/lib/analytics/report-period";
+import { analyticsTarget, everyRow, statusFilter } from "@/lib/analytics/report-query";
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
@@ -59,8 +67,10 @@ function aggregate(
     insurerName: string | null;
     totalCost: number | null;
     estimates: { totalIncGST: number | null }[];
-    client: { name: string | null } | null;
+    clientId: string | null;
+    client: { name: string | null; company: string | null } | null;
   }>,
+  clientOf: ReturnType<typeof clientNamer>,
 ): PeriodAggregates {
   const agg: PeriodAggregates = {
     reportCount: reports.length,
@@ -78,7 +88,7 @@ function aggregate(
     const hazard = hazardName(r.hazardType);
     agg.hazardCounts.set(hazard, (agg.hazardCounts.get(hazard) || 0) + 1);
 
-    const client = r.client?.name || r.clientName || "Unknown";
+    const client = clientOf(r);
     agg.clientRevenue.set(client, (agg.clientRevenue.get(client) || 0) + rev);
 
     if (r.propertyPostcode) {
@@ -97,10 +107,8 @@ function aggregate(
   return agg;
 }
 
-function pct(current: number, previous: number): number {
-  if (previous === 0) return current > 0 ? 100 : 0;
-  return Math.round(((current - previous) / previous) * 1000) / 10;
-}
+const pct = (current: number, previous: number) =>
+  Math.round(changePercent(current, previous) * 10) / 10;
 
 function topDeltas(
   current: Map<string, number>,
@@ -165,7 +173,7 @@ export async function GET(request: NextRequest) {
 
     const timeZone = searchParams.get("timeZone");
     const period = reportPeriod({ dateRange, from, to, timeZone });
-    const filters = reportFilters({ hazardType, status });
+    const filters = statusFilter(status);
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -186,14 +194,71 @@ export async function GET(request: NextRequest) {
     const target = await analyticsTarget(userId, searchParams.get("userId"));
     if (!target.ok) return apiError(request, target);
 
-    // Every page load ends its period at a new "now". A summary stands for the
-    // hour, so those share one; chosen dates are the same moments each time.
-    const kept = (at: Date) =>
-      dateRange === "custom" ? at.getTime() : Math.floor(at.getTime() / CACHE_TTL_MS);
-    const cacheKey = JSON.stringify([
-      userId, target.userId, dateRange, kept(period.start), kept(period.end),
-      timeZone, hazardType, status, compareTo,
+    const reportSelect = {
+      id: true,
+      hazardType: true,
+      clientId: true,
+      clientName: true,
+      propertyPostcode: true,
+      insurerName: true,
+      totalCost: true,
+      estimates: {
+        take: 1,
+        orderBy: { createdAt: "desc" as const },
+        select: { totalIncGST: true },
+      },
+      client: { select: { name: true, company: true } },
+    } as const;
+
+    const own = await ownRecords(target.userId);
+    const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
+      everyRow(hazardType, (page, db) =>
+        db.report.findMany({
+          where: {
+            ...own,
+            createdAt,
+            ...filters,
+          },
+          ...page,
+          select: reportSelect,
+        }),
+      );
+    const [currentReports, previousReports] = await Promise.all([
+      reportsBetween({ gte: period.start, lte: period.end }),
+      reportsBetween({ gte: period.previousStart, lt: period.start }),
     ]);
+
+    const clientOf = clientNamer([...currentReports, ...previousReports]);
+    const current = aggregate(currentReports, clientOf);
+    const previous = aggregate(previousReports, clientOf);
+
+    const label = periodLabel(dateRange, period);
+    const deltas = {
+      period: label,
+      reports: {
+        current: current.reportCount,
+        previous: previous.reportCount,
+        changePct: pct(current.reportCount, previous.reportCount),
+      },
+      revenue: {
+        current: Math.round(current.revenue),
+        previous: Math.round(previous.revenue),
+        changePct: pct(current.revenue, previous.revenue),
+      },
+      topHazardMovers: topDeltas(current.hazardCounts, previous.hazardCounts),
+      topClientMovers: topDeltas(current.clientRevenue, previous.clientRevenue),
+      topSuburbMovers: topDeltas(current.suburbCounts, previous.suburbCounts),
+      topInsurerMovers: topDeltas(
+        current.insurerCounts,
+        previous.insurerCounts,
+      ),
+    };
+
+    // A summary is kept for as long as the figures it was written from are the
+    // figures there are. Any change to them asks for a new one.
+    const cacheKey = createHash("sha256")
+      .update(JSON.stringify([userId, target.userId, deltas]))
+      .digest("hex");
     for (const [key, entry] of narrativeCache) {
       if (entry.expiresAt <= Date.now()) narrativeCache.delete(key);
     }
@@ -244,39 +309,6 @@ export async function GET(request: NextRequest) {
       throw err;
     }
 
-    const reportSelect = {
-      id: true,
-      hazardType: true,
-      clientName: true,
-      propertyPostcode: true,
-      insurerName: true,
-      totalCost: true,
-      estimates: {
-        take: 1,
-        orderBy: { createdAt: "desc" as const },
-        select: { totalIncGST: true },
-      },
-      client: { select: { name: true } },
-    } as const;
-
-    const own = await ownRecords(target.userId);
-    const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
-      everyRow((page, db) =>
-        db.report.findMany({
-          where: {
-            ...own,
-            createdAt,
-            ...filters,
-          },
-          ...page,
-          select: reportSelect,
-        }),
-      );
-    const [currentReports, previousReports] = await Promise.all([
-      reportsBetween({ gte: period.start, lte: period.end }),
-      reportsBetween({ gte: period.previousStart, lt: period.start }),
-    ]);
-
     if (currentReports.length === 0 && previousReports.length === 0) {
       return NextResponse.json({
         narrative:
@@ -285,31 +317,6 @@ export async function GET(request: NextRequest) {
         cacheHit: false,
       });
     }
-
-    const current = aggregate(currentReports);
-    const previous = aggregate(previousReports);
-
-    const label = periodLabel(dateRange, period);
-    const deltas = {
-      period: label,
-      reports: {
-        current: current.reportCount,
-        previous: previous.reportCount,
-        changePct: pct(current.reportCount, previous.reportCount),
-      },
-      revenue: {
-        current: Math.round(current.revenue),
-        previous: Math.round(previous.revenue),
-        changePct: pct(current.revenue, previous.revenue),
-      },
-      topHazardMovers: topDeltas(current.hazardCounts, previous.hazardCounts),
-      topClientMovers: topDeltas(current.clientRevenue, previous.clientRevenue),
-      topSuburbMovers: topDeltas(current.suburbCounts, previous.suburbCounts),
-      topInsurerMovers: topDeltas(
-        current.insurerCounts,
-        previous.insurerCounts,
-      ),
-    };
 
     const result = await generateAnalyticsNarrative({
       apiKey: anthropicApiKey,

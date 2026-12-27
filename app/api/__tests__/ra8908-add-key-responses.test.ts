@@ -10,11 +10,14 @@ vi.mock("next-auth", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
     user: { findUnique: async () => ({ subscriptionStatus: "TRIAL" }) },
-  },
-}));
+    report: { findMany: async () => [] },
+  };
+  return { prisma };
+});
 vi.mock("@/lib/billing/subscription-gate", () => ({
   hasActiveSubscription: async () => true,
 }));

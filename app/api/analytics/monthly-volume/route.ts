@@ -5,8 +5,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
-import { calendarDay, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, reportFilters } from "@/lib/analytics/report-query";
+import { calendarDay, changePercent, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
+import { analyticsTarget, everyRow, statusFilter } from "@/lib/analytics/report-query";
 
 interface MonthlyData {
   month: string;
@@ -38,10 +38,8 @@ export async function GET(request: NextRequest) {
     );
     const target = await analyticsTarget(session.user.id, searchParams.get("userId"));
     if (!target.ok) return apiError(request, target);
-    const filters = reportFilters({
-      hazardType: searchParams.get("hazardType"),
-      status: searchParams.get("status"),
-    });
+    const hazardType = searchParams.get("hazardType");
+    const filters = statusFilter(searchParams.get("status"));
     if (!filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -53,14 +51,19 @@ export async function GET(request: NextRequest) {
     // Calculate date range
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const now = dayOf(new Date());
-    // Read from January at least: the year's totals don't depend on the months shown.
+    // The year's totals and the growth rate, three months against the three
+    // before, don't depend on the months shown.
     const shownFrom = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
     const yearStart = new Date(now.getFullYear(), 0, 1);
-    const startDate = shownFrom < yearStart ? shownFrom : yearStart;
+    const growthFrom = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+    const recentFrom = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+    const startDate = new Date(
+      Math.min(shownFrom.getTime(), yearStart.getTime(), growthFrom.getTime()),
+    );
 
     // Fetch reports grouped by month
     const own = await ownRecords(target.userId);
-    const reports = await everyRow((page, db) => db.report.findMany({
+    const reports = await everyRow(hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
         // A day early, for time zones ahead of the server. A report from the
@@ -71,6 +74,7 @@ export async function GET(request: NextRequest) {
       ...page,
       select: {
         id: true,
+        hazardType: true,
         createdAt: true,
         updatedAt: true,
         completionDate: true,
@@ -113,8 +117,12 @@ export async function GET(request: NextRequest) {
     // Aggregate report data
     let ytdReports = 0;
     let ytdRevenue = 0;
+    let recentTotal = 0;
+    let previousTotal = 0;
     reports.forEach((report) => {
       const date = dayOf(report.createdAt);
+      if (date >= recentFrom) recentTotal += 1;
+      else if (date >= growthFrom) previousTotal += 1;
       if (date.getFullYear() === now.getFullYear()) {
         ytdReports += 1;
         ytdRevenue += reportRevenue(report);
@@ -146,20 +154,7 @@ export async function GET(request: NextRequest) {
     const avgMonthlyRevenue = totalRevenue / months;
 
     // Calculate growth (compare last 3 months to previous 3 months)
-    const recentMonths = monthlyData.slice(-3);
-    const previousMonths = monthlyData.slice(-6, -3);
-
-    const recentTotal = recentMonths.reduce((sum, m) => sum + m.reports, 0);
-    const previousTotal = previousMonths.reduce((sum, m) => sum + m.reports, 0);
-
-    // From nothing to something has no percentage: 100% stands for it, as on
-    // the other cards.
-    const growthRate =
-      previousTotal > 0
-        ? ((recentTotal - previousTotal) / previousTotal) * 100
-        : recentTotal > 0
-          ? 100
-          : 0;
+    const growthRate = changePercent(recentTotal, previousTotal);
 
     // Find best and worst months
     const sortedByReports = [...monthlyData].sort(

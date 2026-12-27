@@ -11,8 +11,8 @@ import { notStored, withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
-import { calendarDay, hazardName, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, reportFilters } from "@/lib/analytics/report-query";
+import { calendarDay, clientNamer, hazardName, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
+import { analyticsTarget, everyRow, figuresVersion, statusFilter } from "@/lib/analytics/report-query";
 
 const exportRequest = z.object({
   format: z.enum(["csv", "excel", "pdf"]),
@@ -21,7 +21,21 @@ const exportRequest = z.object({
   hazardType: z.string().nullish(),
   status: z.string().nullish(),
   timeZone: z.string().nullish(),
+  /** What the page's figures were read from. Without it the file stands alone. */
+  version: z.string().nullish(),
 });
+
+const COLUMNS = [
+  "Report ID",
+  "Created Date",
+  "Title",
+  "Client",
+  "Hazard Type",
+  "Insurance Type",
+  "Status",
+  "Revenue",
+] as const;
+type ExportRow = Record<(typeof COLUMNS)[number], string>;
 
 // Helper to format currency
 function formatCurrency(amount: number): string {
@@ -69,7 +83,9 @@ export async function POST(request: NextRequest) {
   // generation, so one key runs one export at a time. A later retry makes the
   // file again: it is checked afresh, and a stored copy would hold an Excel or
   // PDF file as text.
-  return withIdempotency(request, userId, async (rawBody) =>
+  // The ledger name is this version's own, so a file stored by an earlier one
+  // is never handed back.
+  return withIdempotency(request, `${userId}:fresh-file`, async (rawBody) =>
     notStored(await exportReports(request, userId, rawBody)),
   );
 }
@@ -93,7 +109,7 @@ async function exportReports(
     const parsed = exportRequest.safeParse(json);
     const body = parsed.data;
     const period = body && reportPeriod({ dateRange: "custom", ...body.dateRange, timeZone: body.timeZone });
-    const filters = body && reportFilters(body);
+    const filters = body && statusFilter(body.status);
     if (!body || !period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -112,7 +128,7 @@ async function exportReports(
 
     // Fetch reports for the date range
     const own = await ownRecords(target.userId);
-    const reports = await everyRow((page, db) => db.report.findMany({
+    const reports = await everyRow(body.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
         createdAt: { gte: start, lte: end },
@@ -125,6 +141,7 @@ async function exportReports(
         id: true,
         createdAt: true,
         title: true,
+        clientId: true,
         clientName: true,
         hazardType: true,
         insuranceType: true,
@@ -145,22 +162,30 @@ async function exportReports(
         },
       },
     }));
+    if (body.version && body.version !== figuresVersion(reports)) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "These figures have changed since the page loaded",
+        status: 409,
+      });
+    }
     reports.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
     // Transform data for export
-    const exportData = reports.map((report) => ({
+    const clientOf = clientNamer(reports);
+    const exportData: ExportRow[] = reports.map((report) => ({
       "Report ID": report.id,
       "Created Date": formatDate(dayOf(report.createdAt)),
       Title: report.title,
-      Client: report.client?.name || report.clientName,
-      "Hazard Type": report.hazardType || "-",
+      Client: clientOf(report),
+      "Hazard Type": hazardName(report.hazardType),
       "Insurance Type": report.insuranceType || "-",
       Status: report.status,
       Revenue: formatCurrency(reportRevenue(report)),
     }));
 
     if (body.format === "csv") {
-      return handleCSVExport(request, exportData);
+      return handleCSVExport(exportData);
     } else if (body.format === "excel") {
       return await handleExcelExport(exportData, reports, fromDate, toDate);
     }
@@ -170,23 +195,8 @@ async function exportReports(
   }
 }
 
-function handleCSVExport(
-  request: NextRequest,
-  data: Array<Record<string, string>>,
-): NextResponse {
-  if (data.length === 0) {
-    return apiError(request, {
-      code: "VALIDATION",
-      message: "No data to export",
-      status: 400,
-    });
-  }
-
-  // Get headers from first row
-  const headers = Object.keys(data[0]);
-
-  // Build CSV
-  const csv = toCsv([headers, ...data.map((row) => headers.map((h) => row[h]))]);
+function handleCSVExport(data: ExportRow[]): NextResponse {
+  const csv = toCsv([[...COLUMNS], ...data.map((row) => COLUMNS.map((c) => row[c]))]);
 
   return new NextResponse(csv, {
     headers: {
@@ -197,7 +207,7 @@ function handleCSVExport(
 }
 
 async function handleExcelExport(
-  data: Array<Record<string, string>>,
+  data: ExportRow[],
   reports: any[],
   fromDate: Date,
   toDate: Date,
@@ -233,7 +243,7 @@ async function handleExcelExport(
 
   // Data sheet
   const dataSheet = workbook.addWorksheet("Reports");
-  dataSheet.columns = Object.keys(data[0] || {}).map((key) => ({
+  dataSheet.columns = COLUMNS.map((key) => ({
     header: key,
     key,
     width: 18,
@@ -289,15 +299,64 @@ async function handleExcelExport(
   });
 }
 
+const MARGIN = 14;
+/** Share of the page each PDF column takes, in the order of COLUMNS. */
+const COLUMN_SHARES = [16, 10, 22, 16, 10, 10, 8, 8];
+
+/**
+ * Every report, one row each. Long text wraps inside its own column, and a new
+ * page repeats the headings.
+ */
+function drawReportTable(doc: jsPDF, data: ExportRow[], top: number): void {
+  const lineHeight = 3.6;
+  const gap = 2;
+  const bottom = doc.internal.pageSize.getHeight() - MARGIN;
+  const usable = doc.internal.pageSize.getWidth() - 2 * MARGIN;
+  const total = COLUMN_SHARES.reduce((sum, share) => sum + share, 0);
+  const widths = COLUMN_SHARES.map((share) => (share / total) * usable);
+  const lefts = widths.map((_, i) => MARGIN + widths.slice(0, i).reduce((sum, w) => sum + w, 0));
+  doc.setFontSize(8);
+  let y = top;
+
+  const wrap = (cells: readonly string[]): string[][] =>
+    cells.map((cell, i) => doc.splitTextToSize(cell || "-", widths[i] - gap));
+  const headings = wrap(COLUMNS);
+  const drawHeadings = () => {
+    doc.setFont("helvetica", "bold");
+    headings.forEach((lines, i) => doc.text(lines, lefts[i], y));
+    doc.setFont("helvetica", "normal");
+    y += Math.max(...headings.map((lines) => lines.length)) * lineHeight + gap;
+  };
+  const newPage = () => {
+    doc.addPage();
+    y = MARGIN + lineHeight;
+    drawHeadings();
+  };
+
+  drawHeadings();
+  if (data.length === 0) doc.text("No reports in this period.", MARGIN, y);
+  for (const row of data) {
+    const cells = wrap(COLUMNS.map((column) => row[column]));
+    const lineCount = Math.max(...cells.map((lines) => lines.length));
+    if (y + (lineCount - 1) * lineHeight > bottom) newPage();
+    // A row taller than a page carries on over the next.
+    for (let line = 0; line < lineCount; line++) {
+      if (y > bottom) newPage();
+      cells.forEach((lines, i) => lines[line] && doc.text(lines[line], lefts[i], y));
+      y += lineHeight;
+    }
+    y += gap;
+  }
+}
+
 function handlePDFExport(
-  data: Array<Record<string, string>>,
+  data: ExportRow[],
   reports: any[],
   fromDate: Date,
   toDate: Date,
 ): NextResponse {
-  const doc = new jsPDF();
+  const doc = new jsPDF({ orientation: "landscape" });
   const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
   let yPosition = 20;
 
   // Title
@@ -339,50 +398,10 @@ function handlePDFExport(
 
   yPosition += 10;
 
-  // Reports table
-  if (data.length > 0) {
-    doc.setFontSize(12);
-    doc.text("Detailed Reports", 20, yPosition);
-    yPosition += 10;
-
-    const headers = Object.keys(data[0]);
-    const rows = data.slice(0, 20).map((row) =>
-      headers.map((h) => {
-        const value = row[h];
-        return value.length > 20 ? value.substring(0, 20) + "..." : value;
-      }),
-    );
-
-    // Simple table (using text positioning since jsPDF table is complex)
-    doc.setFontSize(9);
-    const colWidths = Array(headers.length).fill(
-      (pageWidth - 40) / headers.length,
-    );
-
-    headers.forEach((h, i) => {
-      doc.text(h.substring(0, 15), 20 + i * colWidths[i], yPosition);
-    });
-
-    yPosition += 6;
-
-    rows.forEach((row) => {
-      if (yPosition > pageHeight - 20) {
-        doc.addPage();
-        yPosition = 20;
-      }
-
-      row.forEach((cell, i) => {
-        doc.text(cell, 20 + i * colWidths[i], yPosition);
-      });
-
-      yPosition += 6;
-    });
-
-    if (data.length > 20) {
-      yPosition += 5;
-      doc.text(`... and ${data.length - 20} more reports`, 20, yPosition);
-    }
-  }
+  doc.setFontSize(12);
+  doc.text("Detailed Reports", MARGIN, yPosition);
+  yPosition += 8;
+  drawReportTable(doc, data, yPosition);
 
   const pdfBuffer = Buffer.from(doc.output("arraybuffer"));
 

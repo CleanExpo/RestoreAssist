@@ -7,6 +7,9 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
 import {
   calendarDay,
+  calendarDaysIn,
+  changePercent,
+  clientNamer,
   dayKey,
   daysInPeriod,
   hazardName,
@@ -16,7 +19,7 @@ import {
   turnaroundHours,
   type ReportPeriod,
 } from "@/lib/analytics/report-period";
-import { everyRow, reportFilters } from "@/lib/analytics/report-query";
+import { everyRow, figuresVersion, statusFilter } from "@/lib/analytics/report-query";
 
 /** To the cent. Parts rounded to the dollar would not add up to the total shown. */
 const cents = (amount: number) => Math.round(amount * 100) / 100;
@@ -141,10 +144,8 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    const filters = reportFilters({
-      hazardType: searchParams.get("hazardType"),
-      status: searchParams.get("status"),
-    });
+    const hazardType = searchParams.get("hazardType");
+    const filters = statusFilter(searchParams.get("status"));
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -169,7 +170,7 @@ export async function GET(request: NextRequest) {
     // request, and this runs twice (current + previous period) for a
     // 200 MB footprint. Vercel fn default is 1 GB.
     // Only the fields actually consumed downstream are selected.
-    const reports = await everyRow((page, db) => db.report.findMany({
+    const reports = await everyRow(hazardType, (page, db) => db.report.findMany({
       where,
       ...page,
       select: {
@@ -183,6 +184,7 @@ export async function GET(request: NextRequest) {
         user: { select: { organization: { select: { country: true } } } },
         hazardType: true,
         insuranceType: true,
+        clientId: true,
         clientName: true,
         status: true,
         estimates: {
@@ -264,9 +266,16 @@ export async function GET(request: NextRequest) {
       const day = dayKey(dayOf(report.createdAt));
       revenueByDay.set(day, (revenueByDay.get(day) ?? 0) + report.cost);
     });
+    // A day with no report took nothing. If every day had one, the highest may
+    // still be below zero.
+    const everyDayHasOne = revenueByDay.size >= calendarDaysIn(period, dayOf);
+    const highestDay = [...revenueByDay.values()].reduce(
+      (highest, revenue) => Math.max(highest, revenue),
+      everyDayHasOne ? -Infinity : 0,
+    );
     const daily = {
       average: { revenue: Math.round(totalRevenue / daysInPeriod(dateRange, period, dayOf)) },
-      highest: { revenue: cents(Math.max(0, ...revenueByDay.values())) },
+      highest: { revenue: cents(highestDay) },
     };
 
     // Hazard distribution
@@ -346,8 +355,9 @@ export async function GET(request: NextRequest) {
       string,
       { name: string; revenue: number; reports: number }
     >();
+    const clientOf = clientNamer(reports);
     reportsWithCost.forEach((report) => {
-      const clientName = report.client?.name || report.clientName || "Unknown";
+      const clientName = clientOf(report);
       const existing = clientRevenue.get(clientName) || {
         name: clientName,
         revenue: 0,
@@ -425,12 +435,13 @@ export async function GET(request: NextRequest) {
 
     // RA-1322 — same explicit-select treatment as the primary query.
     // Previous-period aggregation only uses dates + first-estimate value.
-    const previousReports = await everyRow((page, db) => db.report.findMany({
+    const previousReports = await everyRow(hazardType, (page, db) => db.report.findMany({
       where: previousPeriodFilter,
       ...page,
       select: {
         id: true,
         status: true,
+        hazardType: true,
         createdAt: true,
         updatedAt: true,
         completionDate: true,
@@ -462,9 +473,7 @@ export async function GET(request: NextRequest) {
         : 0;
 
     const calculateChange = (current: number, previous: number) => {
-      if (previous === 0) return current > 0 ? "+100%" : "0%";
-      const change = ((current - previous) / previous) * 100;
-      const rounded = Math.round(change);
+      const rounded = Math.round(changePercent(current, previous));
       return `${rounded > 0 ? "+" : ""}${rounded || 0}%`;
     };
 
@@ -480,6 +489,7 @@ export async function GET(request: NextRequest) {
       },
     };
 
+    const mayPrice = await canSeeMoney(session);
     return NextResponse.json(await moneySafe(session, {
       kpis: {
         totalReports: {
@@ -502,14 +512,15 @@ export async function GET(request: NextRequest) {
           change: calculateChange(avgCompletionTime, prevAvgCompletion),
         },
       },
-      // The export asks for exactly this period.
+      // The export asks for exactly this period, and for these same figures.
       period: { from: period.start.toISOString(), to: period.end.toISOString() },
+      ...(mayPrice && { version: figuresVersion(reports) }),
       daily,
       reportTrendData,
       hazardDistribution,
       insuranceTypeData,
       // RA-8494: each state's value is revenue; a technician gets the counts, most first.
-      statePerformance: (await canSeeMoney(session))
+      statePerformance: mayPrice
         ? statePerformance
         : statePerformance
             .map(({ state, reports }) => ({ state, reports }))

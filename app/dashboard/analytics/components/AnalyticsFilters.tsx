@@ -160,15 +160,11 @@ export default function AnalyticsFilters({
   };
 
   const handleExport = async (format: "csv" | "excel" | "pdf") => {
-    if (!onExport) {
-      toast.error("Export not configured");
-      return;
-    }
+    if (!onExport) return;
 
     try {
       setExportLoading(true);
       await onExport(format);
-      toast.success(`Exporting as ${format.toUpperCase()}...`);
       setShowExportMenu(false);
     } catch (error) {
       console.error("Export error:", error);
@@ -317,6 +313,7 @@ export default function AnalyticsFilters({
         )}
       </div>
 
+      {onExport && (
       <div className="relative shrink-0">
         <button
           type="button"
@@ -365,6 +362,7 @@ export default function AnalyticsFilters({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

@@ -40,6 +40,7 @@ vi.mock("@/lib/prisma", () => {
     user: {
       findUnique: async ({ where }: { where: { id: string } }) => db.users.find((u) => u.id === where.id) ?? null,
       findMany: async ({ where }: { where: Record<string, unknown> }) => db.users.filter((u) => matches(u, where)),
+      count: async ({ where }: { where: Record<string, unknown> }) => db.users.filter((u) => matches(u, where)).length,
     },
     claimProgress: {
       findMany: async (args: { where: Record<string, unknown> }) => visible(args),

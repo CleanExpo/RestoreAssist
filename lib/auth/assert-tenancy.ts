@@ -74,7 +74,7 @@ export interface RemovedMember extends MembershipWindow {
 }
 
 /** Bounds the removed-member clauses a single filter can carry. */
-const MAX_REMOVED_MEMBERS = 50;
+export const MAX_REMOVED_MEMBERS = 50;
 
 /**
  * Cross-tenant support access, allowlisted by stable `User.id` in server

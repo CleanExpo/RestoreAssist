@@ -1,18 +1,34 @@
 /** The database side of the analytics filters: whose reports, which, and all of them. */
+import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { NAMED_HAZARDS } from "@/lib/analytics/report-period";
+import { hazardName, NAMED_HAZARDS, reportRevenue } from "@/lib/analytics/report-period";
 
 const PAGE = 1000;
+
+/**
+ * Whether a report's hazard is the one the filter asks for, going by the name
+ * the page gives it. The database can only compare the text as it was stored,
+ * and "WATER_DAMAGE", " Water" and "water damage" are all Water.
+ */
+export function hazardMatches(stored: string | null, wanted: string | null | undefined): boolean {
+  if (!wanted) return true;
+  const name = hazardName(stored);
+  return wanted.toLowerCase() === "other"
+    ? !Object.hasOwn(NAMED_HAZARDS, name)
+    : name === hazardName(wanted);
+}
 
 /**
  * Every matching row, read a page at a time. A single capped query left the
  * rest out of the totals without saying so. The pages are read as the database
  * stood at one moment, so a change made meanwhile is wholly in the total or
  * wholly out of it. Read them through the client handed to `read`. Callers sort
- * the result: the pages themselves are in id order.
+ * the result: the pages themselves are in id order. The hazard filter is applied
+ * here, so every caller says which one, or none.
  */
-export async function everyRow<T extends { id: string }>(
+export async function everyRow<T extends { id: string; hazardType: string | null }>(
+  hazardType: string | null | undefined,
   read: (
     page: {
       take: number;
@@ -37,7 +53,7 @@ export async function everyRow<T extends { id: string }>(
           tx,
         );
         for (const row of page) rows.push(row);
-        if (page.length < PAGE) return rows;
+        if (page.length < PAGE) return rows.filter((row) => hazardMatches(row.hazardType, hazardType));
       }
     },
     { isolationLevel: "RepeatableRead", maxWait: 10_000, timeout: 30_000 },
@@ -47,33 +63,38 @@ export async function everyRow<T extends { id: string }>(
 const STATUSES = ["DRAFT", "PENDING", "APPROVED", "COMPLETED", "ARCHIVED"] as const;
 
 /**
- * The hazard and status filters as a condition. Hazards are stored in more than
- * one form ("Water", "WATER", "water damage"), so they match on how they start.
- * Null for a status there isn't: leaving it out would answer for every report.
+ * The status filter as a condition. Null for a status there isn't: leaving it
+ * out would answer for every report.
  */
-export function reportFilters(filters: {
-  hazardType?: string | null;
-  status?: string | null;
-}): Prisma.ReportWhereInput | null {
-  const and: Prisma.ReportWhereInput[] = [];
-  const startsWith = (hazard: string): Prisma.ReportWhereInput => ({
-    hazardType: { startsWith: hazard, mode: "insensitive" },
-  });
-  const hazard = filters.hazardType?.toLowerCase();
-  if (hazard) {
-    const named = Object.values(NAMED_HAZARDS);
-    and.push(
-      hazard === "other"
-        ? { NOT: { OR: named.flat().map(startsWith) } }
-        : { OR: (named.find((starts) => starts.includes(hazard)) ?? [hazard]).map(startsWith) },
-    );
-  }
-  if (filters.status) {
-    const status = STATUSES.find((s) => s === filters.status);
-    if (!status) return null;
-    and.push({ status });
-  }
-  return and.length > 0 ? { AND: and } : {};
+export function statusFilter(asked: string | null | undefined): Prisma.ReportWhereInput | null {
+  if (!asked) return {};
+  const status = STATUSES.find((s) => s === asked);
+  return status ? { status } : null;
+}
+
+/**
+ * Stands for the reports behind a set of figures as they were read. The page
+ * hands it back with an export, so a file never quietly differs from the
+ * figures it was asked for beside.
+ */
+export function figuresVersion(
+  reports: Array<{
+    id: string;
+    status: string;
+    hazardType: string | null;
+    insuranceType: string | null;
+    clientName: string | null;
+    client: { name: string | null } | null;
+    totalCost: number | null;
+    estimates: Array<{ totalIncGST: number | null }>;
+  }>,
+): string {
+  const rows = reports
+    .map((r) => [
+      r.id, r.status, r.hazardType, r.insuranceType, r.client?.name || r.clientName, reportRevenue(r),
+    ])
+    .sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : 1));
+  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }
 
 type Target =

@@ -7,7 +7,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { linearRegression } from "@/lib/analytics-utils";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { calendarDay, dayKey, reportRevenue } from "@/lib/analytics/report-period";
-import { everyRow, reportFilters } from "@/lib/analytics/report-query";
+import { everyRow, statusFilter } from "@/lib/analytics/report-query";
 
 /** The calendar day a number of days after `day`. */
 const daysAfter = (day: Date, days: number) =>
@@ -126,10 +126,8 @@ export async function GET(request: NextRequest) {
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const today = dayOf(new Date());
     const firstDay = dayKey(daysAfter(today, -89));
-    const filters = reportFilters({
-      hazardType: searchParams.get("hazardType"),
-      status: searchParams.get("status"),
-    });
+    const hazardType = searchParams.get("hazardType");
+    const filters = statusFilter(searchParams.get("status"));
     if (!filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -138,7 +136,7 @@ export async function GET(request: NextRequest) {
       });
     }
     const own = await ownRecords(targetUserId);
-    const read = await everyRow((page, db) => db.report.findMany({
+    const read = await everyRow(hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
         createdAt: { gte: daysAfter(today, -91) },
@@ -148,6 +146,7 @@ export async function GET(request: NextRequest) {
       select: {
         id: true,
         createdAt: true,
+        hazardType: true,
         totalCost: true,
         estimates: {
           take: 1,

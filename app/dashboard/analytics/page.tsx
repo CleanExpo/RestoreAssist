@@ -90,6 +90,8 @@ interface AnalyticsData {
     avgCompletion: { value: string; formatted: string; change: string };
   };
   period?: { from: string; to: string };
+  /** What the figures were read from, for the export to be checked against. */
+  version?: string;
   daily?: ComponentProps<typeof RevenueChart>["daily"];
   reportTrendData: Array<{ date: string; reports: number; revenue: number }>;
   hazardDistribution: Array<{ name: string; value: number; color: string }>;
@@ -400,6 +402,8 @@ export default function AnalyticsPage() {
     };
   }, [query, isAdmin]);
 
+  const reload = () => setFilters((f) => ({ ...f }));
+
   const handleExport = async (format: "csv" | "excel" | "pdf") => {
     try {
       // The period the figures on the page answer for, not a later "now".
@@ -417,9 +421,16 @@ export default function AnalyticsPage() {
           hazardType,
           status,
           timeZone,
+          version: data.version,
         }),
       });
 
+      if (response.status === 409) {
+        // Someone changed a report: a file made now wouldn't match the page.
+        toast.error("The figures have changed. They're being refreshed, then export again.");
+        reload();
+        return;
+      }
       if (!response.ok) throw new Error("Export failed");
 
       const blob = await response.blob();
@@ -440,8 +451,6 @@ export default function AnalyticsPage() {
     }
   };
 
-  const reload = () => setFilters((f) => ({ ...f }));
-
   const currentPeriod = reportPeriod(query as { dateRange: string });
   const periodName = currentPeriod ? periodLabel(filters.dateRange, currentPeriod) : "";
 
@@ -459,7 +468,7 @@ export default function AnalyticsPage() {
         <AnalyticsFilters
           onFiltersChange={setFilters}
           isLoading={loading}
-          onExport={handleExport}
+          onExport={moneyWithheld ? undefined : handleExport}
         />
       </DashboardPanel>
 
@@ -648,7 +657,7 @@ export default function AnalyticsPage() {
             </div>
           )}
 
-          <AINarrativeCard filters={query} />
+          {!moneyWithheld && <AINarrativeCard filters={query} />}
 
           {insightsData ? (
             <ExecutiveSummary
@@ -848,6 +857,7 @@ export default function AnalyticsPage() {
             </div>
           )}
 
+          {!moneyWithheld && (
           <DashboardPanel padded={false}>
             {projectionData ? (
               <RevenueProjection
@@ -874,6 +884,7 @@ export default function AnalyticsPage() {
               </div>
             )}
           </DashboardPanel>
+          )}
 
           <DashboardPanel padded={false}>
             <TopClientsTable data={data?.topClients ?? []} />
