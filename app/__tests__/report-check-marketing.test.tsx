@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReportCheckPage from "../report-check/page";
 import HomePage from "@/components/landing/HomePage";
+import ClaimFolioPage from "../landing/claim-folio/page";
 import SignupPage from "../signup/page";
 import { setMarketing, signupAttribution } from "@/lib/analytics/attribution";
 
@@ -133,6 +134,30 @@ describe("RestoreAssist marketing choice on public routes", () => {
     }
   });
 
+  it("offers one consent panel on the retained home alias", async () => {
+    history.replaceState(null, "", "/landing/claim-folio?utm_source=alias");
+    render(<ClaimFolioPage />);
+    const panel = within(await screen.findByRole("region", { name: "Marketing cookies" }));
+    fireEvent.click(panel.getByRole("button", { name: "Allow marketing cookies" }));
+    expect(readAtSignup()?.source).toBe("alias");
+    fireEvent.click(panel.getByRole("button", { name: "Withdraw consent" }));
+    expect(readAtSignup()).toBeNull();
+  });
+
+  it.each(["/signup", "/report-check"] as const)(
+    "clears a warning inferred in %s after another tab completes consent",
+    async (path) => {
+      document.cookie = "ra_marketing=allow-v1; Path=/";
+      const panel = await visit(path, "first");
+      expect(panel.getByRole("status").textContent).toContain("Clear site cookies");
+      expect(readAtSignup()).toBeNull();
+      expect(setMarketing(document, new URL("/signup?utm_source=repaired", location.origin), "allow")).toBe("allow");
+      fireEvent(window, new Event("focus"));
+      expect(panel.getByRole("status").textContent).toBe("Marketing cookies are on.");
+      expect(readAtSignup()?.source).toBe("repaired");
+    },
+  );
+
   it("explains a blocked opt-in without confirming it", async () => {
     const panel = await visit("/report-check", "first");
     const blocked = vi.spyOn(document, "cookie", "set").mockImplementation(() => {});
@@ -143,6 +168,21 @@ describe("RestoreAssist marketing choice on public routes", () => {
     } finally {
       blocked.mockRestore();
     }
+  });
+
+  it("displays refusal when it supersedes a failed opt-in in another tab", async () => {
+    const panel = await visit("/report-check", "first");
+    const blocked = vi.spyOn(document, "cookie", "set").mockImplementation(() => {});
+    try {
+      fireEvent.click(panel.getByRole("button", { name: "Allow marketing cookies" }));
+      expect(panel.getByRole("status").textContent).toContain("couldn’t confirm your opt-in");
+    } finally {
+      blocked.mockRestore();
+    }
+    expect(setMarketing(document, new URL("/signup", location.origin), "decline")).toBe("decline");
+    fireEvent(window, new Event("focus"));
+    expect(panel.getByRole("status").textContent).toContain("You declined");
+    expect(readAtSignup()).toBeNull();
   });
 
   it.each([

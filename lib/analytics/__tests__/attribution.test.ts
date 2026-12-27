@@ -138,6 +138,17 @@ describe("marketing consent", () => {
     }
   });
 
+  it("does not renew either cookie when a visitor repeats an existing opt-in", () => {
+    const { doc, signup, writes } = browser();
+    const first = new URL("/report-check?utm_source=first", origin);
+    const next = new URL("/signup?utm_source=repeat", origin);
+    expect(setMarketing(doc, first, "allow")).toBe("allow");
+    expect(writes).toHaveLength(2);
+    expect(setMarketing(doc, next, "allow")).toBe("allow");
+    expect(writes).toHaveLength(2);
+    expect(signup()?.source).toBe("first");
+  });
+
   it("replaces a damaged touch only on a fresh opt-in", () => {
     const { doc, signup, writes } = browser({ ra_marketing: "allow-v1", ra_ft: "v1.broken" });
     const page = new URL("/signup?utm_source=fresh", origin);

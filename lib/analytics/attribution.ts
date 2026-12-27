@@ -92,6 +92,8 @@ export function setMarketing(doc: CookieJar, page: Page, next: "allow" | "declin
     }
   }
   try {
+    // Keep the existing pair on the same retention clock.
+    if (signupAttribution({ get: () => doc.cookie })) return "allow";
     // Never revive an old, pre-consent campaign on a new opt-in.
     if (cookieValue(doc, PREFERENCE) !== ALLOW) {
       clearTouch(doc, page);

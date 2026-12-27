@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   marketingIsOff,
@@ -14,19 +14,21 @@ export function MarketingChoicePanel() {
   const [choice, setChoice] = useState<MarketingChoice | "checking">("checking");
   const [failed, setFailed] = useState<"allow" | "decline" | null>(null);
 
+  const unsuccessfulWithdrawal = useRef(false);
+
   useEffect(() => {
     const refresh = () => {
       const current = syncMarketing(document, location, false);
       setChoice(current);
-      if (current !== "allow") {
-        setFailed(marketingIsOff(document) ? null : "decline");
+      if (marketingIsOff(document)) {
+        unsuccessfulWithdrawal.current = false;
+        setFailed((previous) => current === "unset" && previous === "allow" ? previous : null);
+      } else if (unsuccessfulWithdrawal.current) {
+        setFailed("decline");
+      } else if (current === "allow" && signupAttribution({ get: () => document.cookie })) {
+        setFailed(null);
       } else {
-        // A partial withdrawal can leave only the permission cookie.
-        const confirmed = signupAttribution({ get: () => document.cookie }) !== null;
-        setFailed((previous) => {
-          if (previous === "decline") return previous;
-          return confirmed ? null : previous ?? "decline";
-        });
+        setFailed((previous) => previous === "allow" ? previous : "decline");
       }
     };
     queueMicrotask(refresh);
@@ -43,6 +45,7 @@ export function MarketingChoicePanel() {
   function choose(next: "allow" | "decline") {
     const saved = setMarketing(document, location, next);
     setChoice(syncMarketing(document, location));
+    unsuccessfulWithdrawal.current = next === "decline" && !marketingIsOff(document);
     setFailed(saved === next ? null : next);
   }
 
@@ -57,11 +60,14 @@ export function MarketingChoicePanel() {
         signup? We use a cookie for up to 90 days. You can use RestoreAssist
         either way and change your choice here at any time.
       </p>
-      <div className="mt-3 flex flex-wrap gap-3">
-        <Button type="button" variant="outline" size="touch" disabled={choice === "checking"} onClick={() => choose("decline")}>
-          {choice === "allow" ? "Withdraw consent" : "Decline"}
+      <div className="mt-3 grid max-w-md grid-cols-1 gap-3 sm:grid-cols-2">
+        <Button type="button" variant="outline" size="touch" className="h-auto min-h-11 whitespace-normal" disabled={choice === "checking"} onClick={() => choose("decline")}>
+          <span className="grid">
+            <span aria-hidden="true" className="invisible col-start-1 row-start-1">Withdraw consent</span>
+            <span className="col-start-1 row-start-1">{choice === "allow" ? "Withdraw consent" : "Decline"}</span>
+          </span>
         </Button>
-        <Button type="button" variant="outline" size="touch" disabled={choice === "checking"} onClick={() => choose("allow")}>
+        <Button type="button" variant="outline" size="touch" className="h-auto min-h-11 whitespace-normal" disabled={choice === "checking"} onClick={() => choose("allow")}>
           Allow marketing cookies
         </Button>
       </div>
