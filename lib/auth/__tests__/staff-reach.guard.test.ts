@@ -207,20 +207,21 @@ const STAFF_FILES: Record<string, string[]> = {
   ],
 };
 
-/** The only record reads those files may make, and why each is safe. */
-const RECORD_READS: Record<string, string[]> = {
-  // A count of reports, no row.
-  "app/api/admin/stats/route.ts": ["report.count"],
-  // The caller's own records only (ownRecords).
-  "app/api/notifications/email/route.ts": ["inspection.findFirst", "invoice.findFirst"],
-  // POST: the caller's own job. GET: our measurement figures, never a person or a job.
-  "app/api/pilot/observations/route.ts": [
-    "inspection.findFirst",
-    "pilotObservation.create",
-    "pilotObservation.findMany",
-  ],
-  // Dates of finished jobs for a cycle-time figure; no row is returned.
-  "app/api/pilot/readiness/route.ts": ["inspection.findMany", "pilotObservation.findMany"],
+/**
+ * The only staff files that read records, and why each is safe. What each one
+ * reads is held word for word in the test below: read the new text and check
+ * this reason is still true before accepting a change to it.
+ */
+const RECORD_READS: Record<string, string> = {
+  "app/api/admin/rag/status/route.ts": "counts of our own reference library",
+  "app/api/admin/stats/route.ts": "counts of reports, no row; and whether the database answers",
+  "app/api/admin/vectorise/route.ts": "the caller's own imported jobs (tenantId is the caller); answers with counts",
+  "app/api/analytics/billing-overview/route.ts": "money totals by month, never a job",
+  "app/api/health/route.ts": "whether the database answers",
+  "app/api/notifications/email/route.ts": "the caller's own records only (ownRecords)",
+  "app/api/pilot/observations/route.ts":
+    "POST: the caller's own job. GET: our measurement figures, never a person or a job",
+  "app/api/pilot/readiness/route.ts": "finished jobs and pilot figures for totals; no row is returned",
 };
 
 const RECORD_MODELS = [
@@ -256,9 +257,58 @@ const asksIfStaff = (text: string) =>
   STAFF_CHECKS.some((name) => text.includes(name)) &&
   STAFF_CHECKS.some((name) => namesIn(text).has(name));
 
+/**
+ * Every place a file touches a customer-record table, in order and in full: the
+ * whole call, or the whole statement when the table is handed to a name or taken
+ * apart. A second read, a wider filter or one more field is therefore a change
+ * to this list. Raw SQL counts too, whatever it reads.
+ */
 function recordReads(text: string): string[] {
-  const calls = text.matchAll(/\)?\s*\.\s*(\w+)\s*\.\s*(find\w+|count|aggregate|groupBy|create\w*|update\w*|delete\w*|upsert)\s*\(/g);
-  return [...new Set([...calls].filter((m) => RECORD_MODELS.includes(m[1])).map((m) => `${m[1]}.${m[2]}`))].sort();
+  const source = ts.createSourceFile("f.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  /** Whether an expression is a database handle: `prisma`, `(prisma as any)`, `tx`. */
+  const isDb = (node: ts.Expression): boolean => {
+    if (ts.isIdentifier(node)) return ["prisma", "tx", "trx", "db", "client"].includes(node.text);
+    return ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)
+      ? isDb(node.expression)
+      : false;
+  };
+  const found: string[] = [];
+  const keep = (node: ts.Node) =>
+    found.push(node.getText(source).replace(/\/\/.*$/gm, "").replace(/\s+/g, " ").replace(/^await /, ""));
+  const statementOf = (node: ts.Node): ts.Node =>
+    ts.isStatement(node) || !node.parent ? node : statementOf(node.parent);
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const name = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : ts.isStringLiteralLike(node.argumentExpression)
+          ? node.argumentExpression.text
+          : "a name worked out at run time";
+      const table = RECORD_MODELS.includes(name) || name === "a name worked out at run time";
+      if (/^\$(query|execute)Raw/.test(name)) {
+        const used = ts.isCallExpression(node.parent) || ts.isTaggedTemplateExpression(node.parent);
+        keep(used ? node.parent : statementOf(node));
+      } else if (table && isDb(node.expression)) {
+        const method = node.parent;
+        const call = method?.parent;
+        const direct =
+          ts.isPropertyAccessExpression(method) && ts.isCallExpression(call) && call.expression === method;
+        keep(direct ? call : statementOf(node));
+      }
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer &&
+      isDb(node.initializer) &&
+      node.name.elements.some((e) => RECORD_MODELS.includes((e.propertyName ?? e.name).getText(source)))
+    ) {
+      keep(statementOf(node));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
 }
 
 const files = ["app", "lib", "components", "packages", "hooks"]
@@ -272,8 +322,17 @@ describe("who may ask whether a login is staff", () => {
     expect(asksIfStaff("const ids = process.env.PLATFORM_SUPPORT_USER_IDS;")).toBe(true);
     expect(asksIfStaff('const ids = process.env["PLATFORM_SUPPORT_USER_IDS"];')).toBe(true);
     expect(asksIfStaff("// see isPlatformSupportOperator\nexport const a = 1;")).toBe(false);
-    expect(recordReads("(prisma as any).inspection.findMany({})")).toEqual(["inspection.findMany"]);
-    expect(recordReads("await tx.report.update({})")).toEqual(["report.update"]);
+    const read = "prisma.report.findMany({ where: a })";
+    expect(recordReads(`${read};`)).toEqual([read]);
+    expect(recordReads(`${read}; ${read};`)).toEqual([read, read]);
+    expect(recordReads("await tx.report.update({})")).toEqual(["tx.report.update({})"]);
+    expect(recordReads("(prisma as any).inspection.findMany({})")).toHaveLength(1);
+    expect(recordReads('prisma["report"].findMany({})')).toHaveLength(1);
+    expect(recordReads("prisma[model].findMany({})")).toHaveLength(1);
+    expect(recordReads("const jobs = prisma.inspection; jobs.findMany();")).toHaveLength(1);
+    expect(recordReads("const { report } = prisma;")).toHaveLength(1);
+    expect(recordReads("prisma.$queryRaw`SELECT 1`;")).toHaveLength(1);
+    expect(recordReads("// prisma.report.findMany()\nconst a = row.report.title;")).toEqual([]);
   });
 
   it("only the listed files ask", () => {
@@ -291,7 +350,43 @@ describe("who may ask whether a login is staff", () => {
         .map((path) => [path, recordReads(files.find((f) => f.path === path)?.text ?? "")] as const)
         .filter(([, reads]) => reads.length > 0),
     );
-    expect(found).toEqual(RECORD_READS);
+    expect(Object.keys(found).sort()).toEqual(Object.keys(RECORD_READS));
+    expect(found).toMatchInlineSnapshot(`
+      {
+        "app/api/admin/rag/status/route.ts": [
+          "prisma.$queryRaw< { kind: string; provenance: string; chunks: number }[] >\` SELECT CASE WHEN standard LIKE 'S%' OR standard LIKE 'RIA%' THEN 'standard' ELSE 'knowledge' END AS kind, provenance::text AS provenance, count(*)::int AS chunks FROM "IicrcChunk" GROUP BY 1, 2 ORDER BY 1, 2\`",
+        ],
+        "app/api/admin/stats/route.ts": [
+          "prisma.report.count()",
+          "prisma.report.count({ where: { createdAt: { gte: startOfMonth }, }, })",
+          "prisma .$queryRaw(Prisma.sql\`SELECT 1 as health\`)",
+        ],
+        "app/api/admin/vectorise/route.ts": [
+          "prisma.$queryRaw< [{ count: bigint }] >(Prisma.sql\` SELECT COUNT(*) AS count FROM "HistoricalJob" WHERE "tenantId" = \${tenantId} \`)",
+          "prisma.$queryRaw<HistoricalJobRow[]>(Prisma.sql\` SELECT id, "tenantId", "claimType", "waterCategory", "waterClass", suburb, state, description, "jobName", "customerName", "totalExTax", "itemCount", "equipmentCount", "customFields", "embeddedAt" FROM "HistoricalJob" WHERE "tenantId" = \${tenantId} AND "embeddedAt" IS NULL ORDER BY "createdAt" ASC LIMIT \${batchSize} \`)",
+          "prisma.$executeRaw(Prisma.sql\` UPDATE "HistoricalJob" SET embedding = \${vectorLiteral}::vector, "embeddedAt" = NOW() WHERE id = \${job.id} \`)",
+        ],
+        "app/api/analytics/billing-overview/route.ts": [
+          "prisma.$queryRaw< Array<{ month: string; addon_revenue: number; purchase_count: bigint }> >\` SELECT to_char("purchasedAt", 'YYYY-MM') as month, SUM(amount) as addon_revenue, COUNT(*) as purchase_count FROM "AddonPurchase" WHERE status = 'COMPLETED' AND "purchasedAt" >= NOW() - INTERVAL '6 months' GROUP BY to_char("purchasedAt", 'YYYY-MM') ORDER BY month ASC \`",
+        ],
+        "app/api/health/route.ts": [
+          "prisma.$queryRaw(Prisma.sql\`SELECT 1\`)",
+        ],
+        "app/api/notifications/email/route.ts": [
+          "prisma.invoice.findFirst({ where: { id: invoiceId, ...(await ownRecords(userId)) }, select: { invoiceNumber: true, dueDate: true, totalIncGST: true, customerAddress: true, }, })",
+          "prisma.inspection.findFirst({ where: { id: inspectionId, ...(await ownRecords(userId)) }, select: { inspectionNumber: true, propertyAddress: true, technicianName: true, submittedAt: true, scopeItems: { select: { id: true } }, }, })",
+        ],
+        "app/api/pilot/observations/route.ts": [
+          "prisma.inspection.findFirst({ where: { id: obs.inspectionId, userId: session.user.id, }, select: { id: true }, })",
+          "prisma.pilotObservation.create({ data: { claimId: obs.claimId, observationType: obs.observationType, value: obs.value, group: obs.group ?? "nir", inspectionId: obs.inspectionId ?? null, recordedByUserId: obs.recordedByUserId, context: (obs.context ?? null) as any, notes: obs.notes ?? null, }, })",
+          "prisma.pilotObservation.findMany({ where, select: { id: true, claimId: true, observationType: true, value: true, group: true, createdAt: true, }, orderBy: { createdAt: "desc" }, take: MAX_PILOT_OBSERVATIONS, })",
+        ],
+        "app/api/pilot/readiness/route.ts": [
+          "prisma.pilotObservation.findMany({ select: { id: true, claimId: true, observationType: true, value: true, group: true, inspectionId: true, recordedByUserId: true, context: true, notes: true, createdAt: true, }, orderBy: { createdAt: "asc" }, take: MAX_PILOT_OBSERVATIONS, })",
+          "(prisma as any).inspection.findMany({ where: { status: "COMPLETED" }, select: { id: true, inspectionDate: true, completedAt: true, userId: true, status: true, user: { select: { organizationId: true }, }, }, orderBy: { completedAt: "desc" }, take: MAX_COMPLETED_INSPECTIONS_FOR_CYCLE_TIME, })",
+        ],
+      }
+    `);
   });
 
   it("the sharing rule defines the staff checks and never uses one", () => {
