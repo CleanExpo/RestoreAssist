@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -68,13 +68,19 @@ function JobDryingGoal({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CertifyResult | null>(null);
 
+  // Only the newest request may change the screen: an older, slower answer
+  // could bring back a sign-off that no longer holds.
+  const newest = useRef(0);
   const load = useCallback(async () => {
+    const request = ++newest.current;
     try {
       const latest = await loadDryingGoal(inspectionId);
+      if (request !== newest.current) return null;
       setGoal(latest);
       setState("ready");
       return latest;
     } catch (err) {
+      if (request !== newest.current) return null;
       setError((err as Error).message);
       setState("failed");
       return null;
@@ -84,6 +90,8 @@ function JobDryingGoal({
   useEffect(() => {
     setResult(null);
     setConfirmed(false);
+    setError(null);
+    setState("loading");
     void load();
   }, [load, readingsVersion]);
 
@@ -194,7 +202,7 @@ function JobDryingGoal({
               Started {day(goal.startedAt)} · {goal.targetCategory} · {goal.targetClass}
             </p>
             <p className={mutedClass}>
-              Sign-off also needs at least one reference reading from an
+              Sign-off also needs at least one moisture reference reading from an
               unaffected area and one monitoring point. Mark them when you{" "}
               <Link
                 href={`/dashboard/inspections/${inspectionId}?tab=moisture`}

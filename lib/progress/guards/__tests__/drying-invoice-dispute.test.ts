@@ -53,7 +53,7 @@ describe("certifyDryingGuard", () => {
                 goalAchieved: true,
                 signedOffBy: "u_senior",
                 signedOffAt: new Date(),
-                finalReadingsSnapshot: [{ id: "m", moistureLevel: 10, target: 10 }],
+                finalReadingsSnapshot: [{ id: "m", moistureLevel: 10, target: 10, targetBasis: "reference" }],
               }
             : opts.goalRecord,
       },

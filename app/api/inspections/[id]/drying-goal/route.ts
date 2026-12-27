@@ -31,6 +31,7 @@ import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
+  DRYING_READING_ORDER,
   DRYING_READING_SELECT,
   SIGN_OFF_OUT_OF_DATE,
   holdDryingReadings,
@@ -159,6 +160,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
             await prisma.moistureReading.findMany({
               where: { inspectionId },
               select: DRYING_READING_SELECT,
+              orderBy: DRYING_READING_ORDER,
             }),
             record.materialTargets,
           ),
@@ -345,7 +347,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const inspection = await prisma.inspection.findFirst({
       where: tenancy.data.inspectionManyWhere,
       include: {
-        moistureReadings: { select: DRYING_READING_SELECT },
+        moistureReadings: { select: DRYING_READING_SELECT, orderBy: DRYING_READING_ORDER },
       },
     });
     if (!inspection) {
@@ -416,6 +418,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
           await tx.moistureReading.findMany({
             where: { inspectionId },
             select: DRYING_READING_SELECT,
+            orderBy: DRYING_READING_ORDER,
           }),
           record.materialTargets,
         );

@@ -16,6 +16,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import {
+  DRYING_READING_ORDER,
   DRYING_READING_SELECT,
   SIGN_OFF_OUT_OF_DATE,
   judgeDrying,
@@ -61,6 +62,7 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
     prisma.moistureReading.findMany({
       where: { inspectionId: ctx.inspectionId },
       select: DRYING_READING_SELECT,
+      orderBy: DRYING_READING_ORDER,
     }),
   ]);
 

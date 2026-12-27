@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ load: vi.fn(), start: vi.fn(), certify: vi.fn() }));
@@ -132,6 +132,27 @@ describe("DryingGoalPanel", () => {
     view.rerender(<DryingGoalPanel inspectionId="job-2" areas={[]} />);
     expect(screen.queryByRole("button", { name: "Certify drying" })).toBeNull();
     expect(screen.getByText(/Loading the drying goal/)).toBeTruthy();
+  });
+
+  it("an older answer that arrives late never brings back a sign-off", async () => {
+    let old!: (goal: unknown) => void;
+    api.load
+      .mockReturnValueOnce(new Promise((resolve) => (old = resolve)))
+      .mockResolvedValue({ ...signed, signOffCurrent: false });
+    const view = render(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
+    view.rerender(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
+    await screen.findByText(/readings have changed/);
+    await act(async () => old(signed));
+    expect(screen.getByText(/readings have changed/)).toBeTruthy();
+    expect(screen.queryByText(/certified and signed off/)).toBeNull();
+  });
+
+  it("hides the sign-off while the readings are checked again", async () => {
+    api.load.mockResolvedValueOnce(signed).mockReturnValue(new Promise(() => {}));
+    const view = render(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
+    await screen.findByText(/certified and signed off/);
+    view.rerender(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
+    expect(screen.queryByText(/certified and signed off/)).toBeNull();
   });
 
   it("asks for a new sign-off as soon as another reading is added", async () => {

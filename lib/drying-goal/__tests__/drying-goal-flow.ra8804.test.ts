@@ -60,6 +60,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => {
 });
 
 import { GET, POST, PUT } from "@/app/api/inspections/[id]/drying-goal/route";
+import { getDryStandard } from "@/lib/iicrc-dry-standards";
 import { certifyDryingGuard } from "@/lib/progress/guards/drying";
 import {
   DRYING_CATEGORIES,
@@ -165,14 +166,47 @@ describe("start, certify, then the claim step", () => {
     ["no reference reading", 0, /reference reading/],
     ["a withdrawn reference reading", 0, /reference reading/],
     ["no monitoring point", 1, /monitoring point/],
+    ["only a humidity reference", 0, /reference reading/],
+    ["only a temperature monitoring point", 1, /monitoring point/],
   ])("%s stops the sign-off and says what to add", async (what, index, says) => {
     if (what.includes("withdrawn")) h.readings[index].invalidatedAt = new Date();
-    else Object.assign(h.readings[index], { isBaseline: false, isMonitoringPoint: index === 0 });
+    else if (what.startsWith("only a humidity")) h.readings[index].unit = "RH";
+    else if (what.startsWith("only a temperature")) {
+      h.readings[index].unit = "CELSIUS";
+      h.readings.push(reading({ location: "Bath" }));
+    } else Object.assign(h.readings[index], { isBaseline: false, isMonitoringPoint: index === 0 });
     await startDryingGoal("i1", START);
     const res = await certifyDryingGoal("i1");
     expect(res.status).toBe("IN_PROGRESS");
     expect(res.message).toMatch(says);
     expect(h.goal).toMatchObject({ goalAchieved: false, signedOffBy: null });
+    // The claim step asks for the same things.
+    Object.assign(h.goal!, { goalAchieved: true, signedOffBy: "manager_1", finalReadingsSnapshot: [] });
+    expect((await guard()).passed).toBe(false);
+  });
+
+  it("a later temperature reading never hides a wet reading at the same spot", async () => {
+    h.readings.push(
+      reading({ location: "Bath", moistureLevel: 30, recordedAt: new Date(0) }),
+      reading({ location: "Bath", moistureLevel: 11, unit: "CELSIUS" }),
+    );
+    await startDryingGoal("i1", START);
+    const res = await certifyDryingGoal("i1");
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.failingReadings).toMatchObject([{ location: "Bath", moistureLevel: 30 }]);
+  });
+
+  it("withdrawing the reference ends the sign-off even when the goal number stays the same", async () => {
+    const guide = getDryStandard("timber").dryThreshold;
+    h.readings[0].moistureLevel = guide;
+    await startDryingGoal("i1", START);
+    await certifyDryingGoal("i1");
+    h.readings[0].invalidatedAt = new Date();
+    expect((await loadDryingGoal("i1"))?.signOffCurrent).toBe(false);
+    const again = await certifyDryingGoal("i1");
+    expect(again.status).toBe("IN_PROGRESS");
+    expect(again.message).toMatch(/reference reading/);
+    expect((await guard()).passed).toBe(false);
   });
 
   it("a dry surface never hides a wet reading deeper at the same spot", async () => {
