@@ -1,0 +1,129 @@
+{
+  "about": "RA-7968. Every client file that calls a route which refuses new evidence on a finished job, or that uses a shared sender for one. Each file is either handled (its client ids have tests named [id]) or unchanged with a reason. `match` is a regular expression; <seg> stands for one path segment and <end> for the end of the path. Checked by lib/__tests__/finished-job-callers.guard.test.ts.",
+  "routes": [
+    { "route": "inspections/[id]/evidence", "match": "/api/inspections/<seg>/evidence<end>" },
+    { "route": "inspections/[id]/evidence/batch", "match": "/evidence/batch<end>" },
+    { "route": "inspections/[id]/evidence/promote-client", "match": "/evidence/promote-client<end>" },
+    { "route": "inspections/[id]/photos", "match": "/api/inspections/<seg>/photos<end>" },
+    { "route": "inspections/[id]/moisture", "match": "/api/inspections/<seg>/moisture<end>" },
+    { "route": "inspections/[id]/environmental", "match": "/api/inspections/<seg>/environmental<end>" },
+    { "route": "inspections/[id]/psychrometric", "match": "/api/inspections/<seg>/psychrometric<end>" },
+    { "route": "inspections/[id]/room-observations", "match": "/api/inspections/<seg>/room-observations<end>" },
+    { "route": "inspections/[id]/drying-goal", "match": "/api/inspections/<seg>/drying-goal<end>" },
+    { "route": "inspections/[id]/affected-areas", "match": "/api/inspections/<seg>/affected-areas<end>" },
+    { "route": "inspections/[id]/biohazard-assessment", "match": "(?:/api/inspections/<seg>/|\\broute:\\s*[\"'])biohazard-assessment<end>" },
+    { "route": "inspections/[id]/mould-remediation", "match": "(?:/api/inspections/<seg>/|\\broute:\\s*[\"'])mould-remediation<end>" },
+    { "route": "inspections/[id]/third-party-reports/confirm", "match": "/third-party-reports\\b" },
+    { "route": "inspections/[id]/fire-smoke-assessment", "match": "(?:/api/inspections/<seg>/|\\broute:\\s*[\"'])fire-smoke-assessment<end>" },
+    { "route": "inspections/[id]/hvac-assessment", "match": "(?:/api/inspections/<seg>/|\\broute:\\s*[\"'])hvac-assessment<end>" },
+    { "route": "inspections/[id]/storm-damage", "match": "(?:/api/inspections/<seg>/|\\broute:\\s*[\"'])storm-damage<end>" },
+    { "route": "inspections/[id]/carpet-restoration", "match": "(?:/api/inspections/<seg>/|\\broute:\\s*[\"'])carpet-restoration<end>" },
+    { "route": "inspections/[id]/circuit-assessment", "match": "(?:/api/inspections/<seg>/|\\broute:\\s*[\"'])circuit-assessment<end>" },
+    { "route": "inspections/[id]/sketches", "match": "/api/inspections/<seg>/sketches<end>" },
+    { "route": "inspections/[id]/sketches/[sketchId]/moisture-readings", "match": "/sketches/<seg>/moisture-readings<end>" },
+    { "route": "inspections/[id]/sketches/[sketchId]/evidence-pins", "match": "/sketches/<seg>/evidence-pins<end>" },
+    { "route": "inspections/[id]/sketches/[sketchId]/hazards", "match": "/sketches/<seg>/hazards<end>" },
+    { "route": "inspections/[id]/sketches/promote-homeowner", "match": "/sketches/promote-homeowner<end>" },
+    { "route": "inspections/[id]/voice/observation", "match": "/voice/observation<end>" },
+    { "route": "inspections/[id]/roomplan-custody", "match": "/roomplan-custody<end>" },
+    { "route": "capture/[token]/sketch", "match": "/api/capture/<seg>/sketch<end>" },
+    { "route": "portal/[token]/evidence", "match": "/api/portal/<seg>/evidence<end>" },
+    { "route": "reports/[id]/nir-data", "match": "/api/reports/<seg>/nir-data<end>" },
+    { "route": "reports/initial-entry", "match": "/api/reports/initial-entry\\b" },
+    { "route": "live-teacher/turn (evidence tools)", "match": "/api/live-teacher/turn<end>" }
+  ],
+  "senders": [
+    "nir-sync-queue",
+    "evidence-upload-queue",
+    "inspection-photo-upload",
+    "submit-metadata-evidence",
+    "roomplan-custody-queue",
+    "claim-capture-queue"
+  ],
+  "callers": {
+    "app/dashboard/inspections/[id]/capture/page.tsx": { "handled": ["guided-capture"] },
+    "app/dashboard/inspections/[id]/page.tsx": {
+      "unchanged": "The job page's reading, environmental and affected-area forms show the server's message and keep the form open with its values."
+    },
+    "app/dashboard/inspections/[id]/photos/page.tsx": {
+      "unchanged": "Reads photos and edits existing ones. It adds no evidence."
+    },
+    "app/dashboard/inspections/[id]/voice/page.tsx": { "handled": ["voice-observation"] },
+    "app/offline/OfflineCapture.tsx": {
+      "unchanged": "Starts a new job, which cannot be finished. Its photo joins the photo queue, which is handled."
+    },
+    "components/InitialDataEntryForm.tsx": {
+      "unchanged": "Shows the server's message, keeps the form, and clears the attempt so a later save sends a new request."
+    },
+    "components/NIRTechnicianInputForm.tsx": {
+      "unchanged": "Works on draft jobs only. A refused photo shows the server's message and stays with Retry."
+    },
+    "components/Tier3Questions.tsx": { "handled": ["tier3-photos"] },
+    "components/evidence/metadata-capture-form.tsx": { "handled": ["metadata-form"] },
+    "components/inspection/CapturePhotoFab.tsx": { "handled": ["camera-button"] },
+    "components/inspection/ClientEvidenceReviewPanel.tsx": { "handled": ["client-review"] },
+    "components/inspection/ContentsItemPhoto.tsx": { "handled": ["contents-photo"] },
+    "components/inspection/EvidenceQueueRecovery.tsx": { "handled": ["recovery-panel"] },
+    "components/inspection/InspectionPhotoUploadControl.tsx": { "handled": ["upload-control"] },
+    "components/inspection/MeterPhotoCapture.tsx": { "handled": ["meter-photo"] },
+    "components/inspection/MoistureReadingEntryForm.tsx": { "handled": ["moisture-form"] },
+    "components/inspection/NIRClaimAssessmentPanel.tsx": { "handled": ["assessment-panel"] },
+    "components/inspection/RoomObservationsPanel.tsx": {
+      "unchanged": "Shows the server's message and keeps the observation in the form."
+    },
+    "components/inspection/SiteVisitPanel.tsx": {
+      "unchanged": "Only reads the photo list. Site visits have their own finished-job rule."
+    },
+    "components/live-teacher/InspectionSidekick.tsx": {
+      "unchanged": "Tool results come back from the server inside the turn. The server lock covers the tools."
+    },
+    "components/live-teacher/VoiceAssistant.tsx": {
+      "unchanged": "Tool results come back from the server inside the turn. The server lock covers the tools."
+    },
+    "components/mobile/QuickMoistureEntry.tsx": { "handled": ["quick-moisture"] },
+    "components/nir-offline-provider.tsx": { "handled": ["sync-badge"] },
+    "components/offline/UnsentClaimsNotice.tsx": {
+      "unchanged": "Lists new jobs waiting to be sent. It sends no evidence to an existing job."
+    },
+    "components/portal/ClientPortalUpload.tsx": { "handled": ["client-portal"] },
+    "components/sketch/HomeownerCapturePanel.tsx": {
+      "unchanged": "Accepting a homeowner sketch shows the server's message. The sketch stays on the server."
+    },
+    "components/sketch/SketchEditor.tsx": {
+      "unchanged": "The first editor. No screen renders it; SketchEditorV2 replaced it."
+    },
+    "components/sketch/SketchEditorV2.tsx": {
+      "handled": ["sketch-editor", "homeowner-sketch", "sketch-pin"]
+    },
+    "components/sketch/SketchViewer.tsx": { "unchanged": "Read only." },
+    "components/third-party-report/ThirdPartyReportReader.tsx": { "handled": ["report-reader"] },
+    "lib/evidence-upload-queue.ts": { "handled": ["photo-queue"] },
+    "lib/evidence/ios-capture.ts": {
+      "unchanged": "Prepares a photo file. The screen that calls it sends the photo."
+    },
+    "lib/evidence/submit-metadata-evidence.ts": {
+      "unchanged": "Returns the server's answer to the reading form, which is handled."
+    },
+    "lib/evidence/verified-evidence-gate.ts": {
+      "unchanged": "Server code that names the route in a record. It sends nothing."
+    },
+    "lib/evidence/verified-readback.ts": { "unchanged": "Read only." },
+    "lib/inspection-photo-upload.ts": {
+      "unchanged": "Shared sender. It marks a finished-job refusal for the screens that call it."
+    },
+    "lib/nir-sync-queue.ts": { "handled": ["reading-queue"] },
+    "lib/offline/claim-capture-queue.ts": {
+      "unchanged": "Creates a new job, then hands its photo to the photo queue, which is handled."
+    },
+    "lib/reports/claim-sketch-floors.ts": {
+      "unchanged": "Server code. Uses only a text helper from the room scan queue file."
+    },
+    "lib/sketch/floor-revision-server.ts": {
+      "unchanged": "Server code. Uses only a text helper from the room scan queue file."
+    },
+    "lib/sketch/roomplan-custody-queue.ts": { "handled": ["room-scan-queue"] },
+    "lib/sketch/roomplan-server-custody.ts": {
+      "unchanged": "Server code. Uses only a text helper from the room scan queue file."
+    }
+  }
+}

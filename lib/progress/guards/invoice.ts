@@ -5,7 +5,7 @@
  *
  *  DRYING_CERTIFIED → CLOSEOUT (initiate_closeout)
  *    - No open ScopeVariation in PENDING
- *    - No open HIGH/CRITICAL WHSIncident
+ *    - No unresolved HIGH/CRITICAL WHSIncident
  *
  *  CLOSEOUT → INVOICE_ISSUED (issue_invoice)
  *    - An issued Invoice exists for the Report (sent, or any state that can
@@ -28,6 +28,7 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
+import { incidentCount, unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
 import type { GuardFn } from "./types";
 import {
   invoiceLabel,
@@ -37,6 +38,8 @@ import {
   loadClaimInvoices,
   settlementOf,
 } from "./claim-invoices";
+
+const INCIDENT_READ_LIMIT = 100;
 
 type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident">;
 
@@ -57,13 +60,9 @@ export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
       take: 100,
     }),
     prisma.wHSIncident.findMany({
-      where: {
-        inspectionId: ctx.inspectionId,
-        severity: { in: ["HIGH", "CRITICAL"] },
-        status: "OPEN",
-      },
+      where: unresolvedBlockingIncidents(ctx.inspectionId),
       select: { id: true, severity: true },
-      take: 100,
+      take: INCIDENT_READ_LIMIT,
     }),
   ]);
 
@@ -77,7 +76,7 @@ export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
   if (openWhs.length > 0) {
     return {
       passed: false,
-      reason: `${openWhs.length} open HIGH/CRITICAL WHSIncident(s) must be resolved before closeout`,
+      reason: `${incidentCount(openWhs.length, INCIDENT_READ_LIMIT)} unresolved HIGH/CRITICAL WHSIncident(s) must be resolved before closeout`,
       snapshot: { openWhs },
     };
   }
