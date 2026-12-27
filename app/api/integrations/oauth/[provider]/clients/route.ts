@@ -104,18 +104,19 @@ export async function GET(
     const search = searchParams.get("search") || "";
 
     if (searchParams.get("unimported") === "1") {
-      const { ids, total } = await unimportedPage("clients", integration.id, {
-        skip: (page - 1) * limit,
+      const { ids, total, hasMore } = await unimportedPage("clients", integration.id, {
+        after: searchParams.get("after"),
         take: limit,
       });
       const clients = await prisma.externalClient.findMany({
+        // In the order of the ids: the last one is where the next page goes on from.
         where: { integrationId: integration.id, id: { in: ids } },
         orderBy: [{ name: "asc" }, { id: "asc" }],
         take: limit,
       });
       return NextResponse.json({
         clients,
-        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+        pagination: { limit, total, hasMore },
       });
     }
 
@@ -311,8 +312,7 @@ export async function POST(
           }
 
           let contactId: string;
-          if (sameEmail) {
-            await lockClient(tx, sameEmail.id);
+          if (sameEmail && (await lockClient(tx, sameEmail.id))) {
             // Two people can share a mailbox. The second is not the first, so
             // say so rather than fold them into one client.
             const other = await tx.externalClient.findFirst({

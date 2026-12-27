@@ -41,7 +41,7 @@ import { apiErrorMessage } from "@/lib/api-error-message";
 import { shownDiscountCents } from "@/lib/invoices/calc";
 import {
   clearPaymentIntent,
-  readPaymentIntent,
+  readPaymentIntents,
   savePaymentIntent,
 } from "@/lib/invoices/payment-intent";
 import { AddonOffer } from "@/components/addons/AddonOffer";
@@ -346,17 +346,17 @@ export default function InvoiceDetailPage({
     // A try whose answer never came back may have been saved. The same details
     // go out again as the same request, so they cannot be recorded twice.
     // Changed details would be a second payment, so show the list first.
-    const unanswered = readPaymentIntent(invoiceId);
+    const unanswered = readPaymentIntents(invoiceId);
+    const sameAgain = unanswered.find((sent) => sent.details === details);
     // Not for one already sent: it may be why less is owing now.
-    if (
-      unanswered?.details !== details &&
-      typed.amount > invoice.amountDue
-    ) {
+    if (!sameAgain && typed.amount > invoice.amountDue) {
       toast.error("Payment amount exceeds amount due");
       return;
     }
-    if (unanswered && unanswered.details !== details && !unanswered.warned) {
-      savePaymentIntent(invoiceId, { ...unanswered, warned: true });
+    if (!sameAgain && unanswered.some((sent) => !sent.warned)) {
+      for (const sent of unanswered) {
+        savePaymentIntent(invoiceId, { ...sent, warned: true });
+      }
       fetchInvoice();
       toast.error(
         "Your last try may already have been recorded. Check the payments on this invoice, then try again if it is not there.",
@@ -364,9 +364,7 @@ export default function InvoiceDetailPage({
       return;
     }
     const intent =
-      unanswered?.details === details
-        ? unanswered
-        : {
+      sameAgain ?? {
             key: `invoice-payment:${crypto.randomUUID()}`,
             details,
             // The balance on screen: a page left open must not add to a
@@ -381,6 +379,10 @@ export default function InvoiceDetailPage({
           "Nothing was recorded. This browser is not letting RestoreAssist keep a note of the payment, so it could be recorded twice. Allow site data for RestoreAssist, or use another browser.",
         );
         return;
+      }
+      // The person has looked for these and gone on without them.
+      if (!sameAgain) {
+        for (const sent of unanswered) clearPaymentIntent(invoiceId, sent.key);
       }
 
       const response = await fetch(`/api/invoices/${invoiceId}/payments`, {

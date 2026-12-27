@@ -17,6 +17,15 @@ export function savedAnswers(
 }
 
 /**
+ * The questions an interview was made of, from the question to standards list
+ * saved when it started. Null for one started before that was saved.
+ */
+export function askedQuestions(stored: string | null): Set<string> | null {
+  const ids = Object.keys(savedAnswers(stored));
+  return ids.length > 0 ? new Set(ids) : null;
+}
+
+/**
  * How many questions have been answered. Older interviews can hold an answer
  * with no response saved, or several responses to one question.
  */

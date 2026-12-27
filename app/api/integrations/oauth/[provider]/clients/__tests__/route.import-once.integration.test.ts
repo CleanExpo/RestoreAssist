@@ -108,19 +108,22 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     });
   });
 
+  const connectZoho = () =>
+    prisma.integration.create({
+        data: {
+          userId: ids.user,
+          provider: "ZOHO",
+          name: "Zoho CRM",
+          icon: "/integrations/zoho-logo.svg",
+          status: "CONNECTED",
+          tenantId: "https://www.zohoapis.com.au",
+          companyId: "AU",
+        },
+    });
+
   it("does not replace details kept here when Zoho syncs again", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
-    const zoho = await prisma.integration.create({
-      data: {
-        userId: ids.user,
-        provider: "ZOHO",
-        name: "Zoho CRM",
-        icon: "/integrations/zoho-logo.svg",
-        status: "CONNECTED",
-        tenantId: "https://www.zohoapis.com.au",
-        companyId: "AU",
-      },
-    });
+    const zoho = await connectZoho();
     const client = new ZohoClient(zoho.id);
     const incoming = (over: object = {}) => ({
       externalId: "contact:1",
@@ -162,10 +165,38 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     expect(links).toEqual([{ contactId: made.id }, { contactId: null }]);
   });
 
-  it("names a client made from a lead after the person, not the job", async () => {
-    const zoho = await prisma.integration.findFirstOrThrow({
-      where: { userId: ids.user, provider: "ZOHO" },
+  it("makes the client again when it was deleted as the import reached it", async () => {
+    const old = await prisma.client.create({
+      data: { userId: ids.user, name: "Going", email: "going@example.com" },
     });
+    await prisma.externalClient.create({
+      data: {
+        integrationId: ids.integration,
+        externalId: "going",
+        name: "Going",
+        email: "going@example.com",
+        rawData: {},
+      },
+    });
+    // Holds the row, so the import finds the client and then waits for it.
+    let sent!: ReturnType<typeof send>;
+    await prisma.$transaction(async (tx) => {
+      await tx.client.delete({ where: { id: old.id } });
+      sent = send(["going"]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(await sent).toMatchObject({ imported: 1, failed: 0 });
+    const made = await prisma.client.findFirstOrThrow({
+      where: { userId: ids.user, email: "going@example.com" },
+    });
+    expect(made.id).not.toBe(old.id);
+    expect(
+      await prisma.externalClient.findFirst({ where: { externalId: "going", integrationId: ids.integration } }),
+    ).toMatchObject({ contactId: made.id });
+  });
+
+  it("names a client made from a lead after the person, not the job", async () => {
+    const zoho = await connectZoho();
     const client = new ZohoClient(zoho.id);
     vi.spyOn(client, "fetchJobs").mockResolvedValue([
       {

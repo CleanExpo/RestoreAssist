@@ -29,7 +29,7 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
 vi.mock("@/lib/prisma", () => {
   const db = {
     $transaction: (save: (tx: unknown) => unknown) => save(db),
-    $queryRaw: vi.fn(async () => []),
+    $queryRaw: vi.fn(async () => [{ id: "locked" }]),
     integration: {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },

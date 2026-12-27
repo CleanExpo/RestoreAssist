@@ -9,6 +9,7 @@ import { ownRecords } from "@/lib/auth/own-records";
 import { PaymentMethod } from "@prisma/client";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
 import {
+  MAX_BODY_CACHE_BYTES,
   completeIdempotentSuccessInTransaction,
   getIdempotencyKey,
   withIdempotency,
@@ -333,6 +334,27 @@ export async function POST(
               };
               // Saved with the payment, so a retry after a lost answer gets
               // this one back instead of recording the money again.
+              // One too long to keep is kept as the figures alone.
+              let kept = JSON.stringify(recorded);
+              if (kept.length > MAX_BODY_CACHE_BYTES) {
+                kept = JSON.stringify({
+                  payment: {
+                    id: payment.id,
+                    amount: payment.amount,
+                    currency: payment.currency,
+                    paymentMethod: payment.paymentMethod,
+                    paymentDate: payment.paymentDate,
+                    invoiceId: payment.invoiceId,
+                  },
+                  invoice: {
+                    id,
+                    amountPaid: newAmountPaid,
+                    amountDue: newAmountDue,
+                    status: newStatus,
+                  },
+                  message: recorded.message,
+                });
+              }
               if (
                 key &&
                 !(await completeIdempotentSuccessInTransaction({
@@ -342,7 +364,7 @@ export async function POST(
                   method: "POST",
                   path: request.nextUrl.pathname,
                   rawBody,
-                  responseBody: JSON.stringify(recorded),
+                  responseBody: kept,
                   responseStatus: 201,
                 }))
               ) {

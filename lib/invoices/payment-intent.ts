@@ -13,18 +13,28 @@ export interface PaymentIntent {
   warned?: boolean;
 }
 
-const storageKey = (invoiceId: string) => `invoice-payment:${invoiceId}`;
+// Each has its own entry, so clearing one never touches another tab's.
+const prefix = (invoiceId: string) => `invoice-payment:${invoiceId}:`;
 
-export function readPaymentIntent(invoiceId: string): PaymentIntent | null {
+export function readPaymentIntents(invoiceId: string): PaymentIntent[] {
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey(invoiceId)) ?? "null");
-    return typeof saved?.key === "string" &&
-      typeof saved.details === "string" &&
-      typeof saved.body === "string"
-      ? saved
-      : null;
+    return Object.keys(localStorage)
+      .filter((name) => name.startsWith(prefix(invoiceId)))
+      .sort()
+      .flatMap((name) => {
+        try {
+          const saved = JSON.parse(localStorage.getItem(name) ?? "null");
+          return typeof saved?.key === "string" &&
+            typeof saved.details === "string" &&
+            typeof saved.body === "string"
+            ? [saved as PaymentIntent]
+            : [];
+        } catch {
+          return [];
+        }
+      });
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -34,18 +44,16 @@ export function readPaymentIntent(invoiceId: string): PaymentIntent | null {
  */
 export function savePaymentIntent(invoiceId: string, intent: PaymentIntent): boolean {
   try {
-    localStorage.setItem(storageKey(invoiceId), JSON.stringify(intent));
-    return readPaymentIntent(invoiceId)?.key === intent.key;
+    localStorage.setItem(prefix(invoiceId) + intent.key, JSON.stringify(intent));
+    return readPaymentIntents(invoiceId).some(({ key }) => key === intent.key);
   } catch {
     return false;
   }
 }
 
-/** Only the one that was answered: another tab may have sent a newer one. */
 export function clearPaymentIntent(invoiceId: string, key: string) {
-  if (readPaymentIntent(invoiceId)?.key !== key) return;
   try {
-    localStorage.removeItem(storageKey(invoiceId));
+    localStorage.removeItem(prefix(invoiceId) + key);
   } catch {
     // It stays, and the same details are sent again under the same key.
   }

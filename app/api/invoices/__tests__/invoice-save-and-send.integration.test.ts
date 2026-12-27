@@ -22,7 +22,7 @@ vi.mock("@/lib/email/resolve-platform-config", async (original) => ({
   isEmailServiceConfigured: () => true,
 }));
 
-import { prisma } from "@/lib/prisma";
+import { prisma, prismaIfInitialised } from "@/lib/prisma";
 import { POST } from "../route";
 import { PUT } from "../[id]/route";
 import { POST as SEND } from "../[id]/send/route";
@@ -230,20 +230,24 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     }) as never);
     const sent = await Promise.all([send(invoice.id), send(invoice.id)]);
     spy.mockRestore();
+    expect(waiting).toBe(2);
     expect(sent.map((r) => r.status).sort()).toEqual([200, 409]);
     expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
   });
 
   it("answers sent when the email went but its history could not be saved", async () => {
     const invoice = await draft();
-    const real = prisma.$transaction.bind(prisma);
+    // The client itself: the shared one hands its methods straight through.
+    const client = prismaIfInitialised()!;
+    const real = client.$transaction.bind(client);
+    let refused = 0;
     // The history is the one saved as a list.
-    const spy = vi.spyOn(prisma, "$transaction").mockImplementation(((
+    const spy = vi.spyOn(client, "$transaction").mockImplementation(((
       work: unknown,
       ...rest: unknown[]
     ) =>
       Array.isArray(work)
-        ? Promise.reject(new Error("db"))
+        ? (refused++, Promise.reject(new Error("db")))
         : (real as (...args: unknown[]) => unknown)(work, ...rest)) as never);
     expect((await send(invoice.id)).status).toBe(200);
     spy.mockRestore();

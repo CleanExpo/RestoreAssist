@@ -112,18 +112,19 @@ export async function GET(
     const status = searchParams.get("status") || "";
 
     if (searchParams.get("unimported") === "1") {
-      const { ids, total } = await unimportedPage("jobs", integration.id, {
-        skip: (page - 1) * limit,
+      const { ids, total, hasMore } = await unimportedPage("jobs", integration.id, {
+        after: searchParams.get("after"),
         take: limit,
       });
       const jobs = await prisma.externalJob.findMany({
+        // In the order of the ids: the last one is where the next page goes on from.
         where: { integrationId: integration.id, id: { in: ids } },
         orderBy: [{ title: "asc" }, { id: "asc" }],
         take: limit,
       });
       return NextResponse.json({
         jobs,
-        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+        pagination: { limit, total, hasMore },
       });
     }
 
@@ -298,7 +299,38 @@ export async function POST(
         select: { id: true, clientId: true },
       });
 
-    for (const externalJob of externalJobs) {
+    /** A job imported before its client gets the client now. */
+    const linkLateClient = async (
+      reportId: string,
+      clientId: string | undefined,
+      name: string | undefined,
+    ) => {
+      if (!clientId || !name) return;
+      const report = {
+        id: reportId,
+        ...(await ownRecords(session.user.id)),
+        workspaceId,
+      };
+      await prisma.$transaction(async (tx) => {
+        const linked = await tx.report.updateMany({
+          where: { ...report, clientId: null },
+          data: { clientId },
+        });
+        // Somebody else linked it first, and their choice stands.
+        if (linked.count === 0) return;
+        // A name typed into the report stays.
+        await tx.report.updateMany({
+          where: { ...report, clientName: { in: ["", TO_BE_COMPLETED] } },
+          data: { clientName: name },
+        });
+      });
+    };
+
+    const importJob = async (
+      externalJob: (typeof externalJobs)[number],
+    ): Promise<void> => {
+      let clientId: string | undefined;
+      let clientName: string | undefined;
       try {
         // Idempotent re-import: if this external job is already linked to a
         // Report that still exists, don't create a duplicate (RA-6968 — a
@@ -313,12 +345,10 @@ export async function POST(
           (existingReport.clientId || !externalJob.clientExternalId)
         ) {
           imported.push(externalJob.externalId);
-          continue;
+          return;
         }
 
         // Find linked client if exists
-        let clientId: string | undefined;
-        let clientName: string | undefined;
         if (externalJob.clientExternalId) {
           const linkedClient = await prisma.externalClient.findFirst({
             where: {
@@ -347,29 +377,9 @@ export async function POST(
         }
 
         if (existingReport) {
-          if (clientId && clientName) {
-            const report = {
-              id: existingReport.id,
-              ...(await ownRecords(session.user.id)),
-              workspaceId,
-            };
-            const name = clientName;
-            await prisma.$transaction(async (tx) => {
-              const linked = await tx.report.updateMany({
-                where: { ...report, clientId: null },
-                data: { clientId },
-              });
-              // Somebody else linked it first, and their choice stands.
-              if (linked.count === 0) return;
-              // A name typed into the report stays.
-              await tx.report.updateMany({
-                where: { ...report, clientName: { in: ["", TO_BE_COMPLETED] } },
-                data: { clientName: name },
-              });
-            });
-          }
+          await linkLateClient(existingReport.id, clientId, clientName);
           imported.push(externalJob.externalId);
-          continue;
+          return;
         }
 
         // Create a report for this job
@@ -431,9 +441,12 @@ export async function POST(
             where: { id: externalJob.id },
             select: { claimId: true },
           });
-          if (now?.claimId && (await importedReport(now.claimId))) {
+          const theirs = now?.claimId ? await importedReport(now.claimId) : null;
+          if (theirs) {
+            // It may have been made before this job's client was here.
+            await linkLateClient(theirs.id, clientId, clientName);
             imported.push(externalJob.externalId);
-            continue;
+            return;
           }
         }
         console.error("External job import error:", err);
@@ -442,7 +455,8 @@ export async function POST(
           error: INTEGRATION_IMPORT_FAILURE_MESSAGE,
         });
       }
-    }
+    };
+    for (const externalJob of externalJobs) await importJob(externalJob);
 
     // RA-7663 — say what actually happened. Nothing imported and at least one
     // failure is a failed import, not a success with imported: 0; a 422 also

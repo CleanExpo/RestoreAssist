@@ -18,6 +18,8 @@ import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord } from "@/lib/auth/assert-tenancy";
 import { readOptionalBodyId } from "@/lib/auth/body-id";
+import { ownRecords } from "@/lib/auth/own-records";
+import { askedQuestions } from "@/lib/interview/saved-answers";
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -91,6 +93,33 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      // Carrying on: the questions this interview started with, whatever job
+      // type the link names, and no second interview.
+      const resumeRef = readOptionalBodyId(
+        body.resumeSessionId,
+        "resumeSessionId",
+      );
+      if (!resumeRef.ok) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: resumeRef.message,
+          status: 400,
+        });
+      }
+      const resumed = resumeRef.id
+        ? await prisma.interviewSession.findFirst({
+            where: { id: resumeRef.id, ...(await ownRecords(user.id)) },
+            select: { id: true, standardsReferences: true },
+          })
+        : null;
+      if (resumeRef.id && !resumed) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Interview session not found",
+          status: 404,
+        });
+      }
+
       // Get form template — scope to the caller's own templates or shared
       // system templates so a crafted formTemplateId cannot bind an
       // InterviewSession to another tenant's private template (IDOR).
@@ -99,7 +128,7 @@ export async function POST(request: NextRequest) {
           id: formTemplateId,
           OR: [{ userId: session.user.id }, { isSystemTemplate: true }],
           // RA-7957: an archived template starts no new interviews.
-          isActive: true,
+          ...(resumed ? {} : { isActive: true }),
         },
       });
 
@@ -119,6 +148,8 @@ export async function POST(request: NextRequest) {
         userId: user.id,
         userTierLevel: (user.interviewTier?.toLowerCase() ||
           "standard") as SubscriptionTier,
+        questionIds:
+          (resumed && askedQuestions(resumed.standardsReferences)) || undefined,
       };
 
       // Generate questions (already filtered by tier in QuestionGenerationEngine)
@@ -163,7 +194,7 @@ export async function POST(request: NextRequest) {
       }
 
       // Create interview session in database (optionally linked to a report)
-      const interviewSession = await prisma.interviewSession.create({
+      const interviewSession = resumed ?? await prisma.interviewSession.create({
         data: {
           userId: user.id,
           formTemplateId,

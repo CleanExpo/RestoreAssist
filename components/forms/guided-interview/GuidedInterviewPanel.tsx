@@ -496,6 +496,7 @@ export function GuidedInterviewPanel({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             formTemplateId: savedSession.formTemplateId,
+            resumeSessionId: savedSession.id,
             jobType,
             postcode,
           }),
@@ -528,7 +529,10 @@ export function GuidedInterviewPanel({
 
         // Find the next unanswered question
         let nextQuestion: Question | null = null;
-        for (const q of startData.questions) {
+        const everyQuestion: Question[] = startData.tieredQuestions
+          ? (Object.values(startData.tieredQuestions).flat() as Question[])
+          : startData.questions;
+        for (const q of everyQuestion) {
           if (!restoredAnswers.has(q.id)) {
             nextQuestion = q;
             break;

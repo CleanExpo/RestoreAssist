@@ -51,6 +51,9 @@ export class QuestionGenerationEngine {
   ): Question[] {
     const questionLibrary = this.getQuestionTemplates();
 
+    const { questionIds } = context;
+    if (questionIds) return questionLibrary.filter((q) => questionIds.has(q.id));
+
     // Filter questions based on context
     return questionLibrary.filter((q) => {
       // Tier-based filtering

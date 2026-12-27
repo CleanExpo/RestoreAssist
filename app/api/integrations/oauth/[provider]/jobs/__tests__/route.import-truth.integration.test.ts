@@ -154,7 +154,17 @@ describe.skipIf(!HAS_DB)(
     });
 
     it("lists what is not imported past the first page, and a job whose report was deleted", async () => {
-      const report = await prisma.report.findFirstOrThrow({ where: { userId: ids.user } });
+      const report = await prisma.report.create({
+        data: {
+          userId: ids.user,
+          title: "Already in",
+          description: "",
+          clientName: "Mock",
+          propertyAddress: "1 Example St",
+          hazardType: "Water",
+          insuranceType: "UNKNOWN",
+        },
+      });
       const more = Array.from({ length: 5 }, (_, i) => `${S}-list-${i}`);
       await prisma.externalJob.createMany({
         data: more.map((externalId, i) => ({
@@ -165,21 +175,31 @@ describe.skipIf(!HAS_DB)(
           claimId: i === 4 ? "report-since-deleted" : i === 3 ? report.id : null,
         })),
       });
-      const list = async (page: number) => {
+      const list = async (after = "") => {
         getServerSession.mockResolvedValue({ user: { id: ids.user } });
         const res = await GET(
           new NextRequest(
-            `http://localhost/api/integrations/oauth/servicem8/jobs?unimported=1&limit=2&page=${page}`,
+            `http://localhost/api/integrations/oauth/servicem8/jobs?unimported=1&limit=2&after=${after}`,
           ),
           { params: Promise.resolve({ provider: "servicem8" }) },
         );
         return res.json();
       };
-      const pages = [await list(1), await list(2), await list(3)];
-      expect(pages.map((p) => p.pagination.total)).toEqual([4, 4, 4]);
+      const mine = { integrationId: ids.integration, externalId: { in: more } };
+      const pages = [await list()];
+      expect(pages[0].pagination).toMatchObject({ total: 4, hasMore: true });
+      const [first, second] = pages[0].jobs;
+      // Both are imported by someone else before the next page is asked for.
+      await prisma.externalJob.updateMany({
+        where: { id: { in: [first.id, second.id] } },
+        data: { claimId: report.id },
+      });
+      pages.push(await list(second.id));
+      expect(pages[1].pagination).toMatchObject({ total: 2, hasMore: false });
       const seen = pages.flatMap((p) => p.jobs.map((j: { externalId: string }) => j.externalId));
       expect([...seen].sort()).toEqual([more[0], more[1], more[2], more[4]]);
-      await prisma.externalJob.deleteMany({ where: { externalId: { in: more } } });
+      await prisma.externalJob.deleteMany({ where: mine });
+      await prisma.report.delete({ where: { id: report.id } });
     });
 
     it("counts the first report once when two different jobs arrive together", async () => {

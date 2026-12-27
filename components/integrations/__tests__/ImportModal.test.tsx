@@ -216,6 +216,34 @@ describe("ImportModal imports in an order that links", () => {
     await waitFor(() => expect(lists).toBe(2));
   });
 
+  it("leaves a reopened window alone when an older import is answered", async () => {
+    let answer!: (reply: Response) => void;
+    mockFetch(null as never);
+    const served = global.fetch;
+    let lists = 0;
+    global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") return new Promise<Response>((resolve) => (answer = resolve));
+      if (String(url).includes("/jobs")) lists++;
+      return served(url, init);
+    }) as unknown as typeof fetch;
+    const onClose = vi.fn();
+    const { rerender } = render(<ImportModal isOpen onClose={onClose} />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    fireEvent.click(await screen.findByText(/^Jobs \(/));
+    fireEvent.click(await screen.findByText("Synthetic burst pipe job"));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "WATER" } });
+    fireEvent.click(screen.getByText("Import Selected"));
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    rerender(<ImportModal isOpen={false} onClose={onClose} />);
+    rerender(<ImportModal isOpen onClose={onClose} />);
+    await screen.findByText("ServiceM8");
+    answer(jsonResponse({ imported: 0, failed: 1, errors: [{ id: "x", error: "No" }] }) as never);
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(lists).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("shows how many there are and loads the rest", async () => {
     const all = Array.from({ length: 101 }, (_, i) => ({
       id: `c${i}`, externalId: `c-${i}`, name: `Customer ${i}`,
@@ -235,10 +263,10 @@ describe("ImportModal imports in an order that links", () => {
       }
       if (url.pathname.endsWith("/jobs")) return jsonResponse({ jobs: [] });
       expect(url.searchParams.get("unimported")).toBe("1");
-      const page = Number(url.searchParams.get("page"));
+      const from = all.findIndex((c) => c.id === url.searchParams.get("after")) + 1;
       return jsonResponse({
-        clients: all.slice((page - 1) * 100, page * 100),
-        pagination: { total: 101 },
+        clients: all.slice(from, from + 100),
+        pagination: { total: 101, hasMore: from + 100 < 101 },
       });
     }) as unknown as typeof fetch;
     render(<ImportModal isOpen onClose={() => {}} />);

@@ -128,8 +128,26 @@ it("keeps a client that is not in the list of clients", async () => {
   expect(sent[0]).toMatchObject({ clientId: "client_z", customerName: "Far Down" });
 });
 
+it("puts that client's own details back after another was looked at", async () => {
+  const { sent, save } = await open({ clientId: "client_z", customerName: "Far Down" });
+  choose("Far Down", "client_b");
+  fireEvent.change(screen.getByDisplayValue("other@example.com"), {
+    target: { value: "accounts@example.com" },
+  });
+  choose("Other Customer", "client_z");
+  await save();
+  expect(sent[0]).toMatchObject({
+    clientId: "client_z",
+    customerName: "Far Down",
+    customerEmail: "mock@example.com",
+  });
+});
+
 it("keeps a due date before the invoice date until one of them is changed", async () => {
-  const early = { invoiceDate: "2026-10-03T02:00:00.000Z", dueDate: "2026-10-01T02:00:00.000Z" };
+  const early = {
+    invoiceDate: new Date(2026, 9, 3, 12).toISOString(),
+    dueDate: new Date(2026, 9, 1, 12).toISOString(),
+  };
   const { sent, save } = await open(early);
   await save();
   expect(sent[0]).toMatchObject({ invoiceDate: "2026-10-03", dueDate: "2026-10-01" });

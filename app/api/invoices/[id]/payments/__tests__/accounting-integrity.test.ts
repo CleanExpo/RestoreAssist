@@ -26,6 +26,7 @@ vi.mock("@/lib/entitlements", () => ({
   requireAddon: (...args: unknown[]) => requireAddon(...args),
 }));
 vi.mock("@/lib/idempotency", () => ({
+  MAX_BODY_CACHE_BYTES: 1_000_000,
   getIdempotencyKey: () => ({ ok: true, key: null }),
   withIdempotency: async (
     request: NextRequest,

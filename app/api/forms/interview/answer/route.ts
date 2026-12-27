@@ -17,6 +17,7 @@ import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
 import { completeInterview } from "@/lib/interview/complete-interview";
 import {
   answeredCount,
+  askedQuestions,
   interviewProgress,
   questionTotal,
   savedAnswers,
@@ -38,15 +39,6 @@ async function findQuestion(
     where: { id, isActive: true },
     select: { text: true, type: true },
   });
-}
-
-/**
- * The questions this interview was made of, from the question to standards list
- * saved when it started. Null for an interview started before that was saved.
- */
-function askedQuestions(stored: string | null): Set<string> | null {
-  const ids = Object.keys(savedAnswers(stored));
-  return ids.length > 0 ? new Set(ids) : null;
 }
 
 export async function POST(request: NextRequest) {

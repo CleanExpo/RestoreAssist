@@ -25,6 +25,7 @@ import { prisma } from "@/lib/prisma";
 import { InterviewAnalyticsService } from "@/lib/forms/analytics";
 import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
 import { POST as recordPayment } from "../invoices/[id]/payments/route";
+import { POST as startInterview } from "../forms/interview/start/route";
 import { PATCH as changeInterview } from "@/app/api/interviews/[id]/route";
 import { POST as answerQuestion } from "../forms/interview/answer/route";
 import { POST as confirmHazard } from "../live-teacher/hazard/confirm/route";
@@ -108,6 +109,39 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
     });
     expect(after.payments).toHaveLength(1);
     expect(after.amountDue).toBe(8_000);
+  });
+
+  it("records a payment once when its answer is too long to keep whole", async () => {
+    const invoice = await prisma.invoice.create({
+      data: {
+        invoiceNumber: `${S}-long`,
+        userId: ids.user,
+        status: "SENT",
+        customerName: "Mock",
+        customerEmail: "mock@example.test",
+        dueDate: new Date("2026-12-31"),
+        subtotalExGST: 10_000,
+        gstAmount: 1_000,
+        totalIncGST: 11_000,
+        amountDue: 11_000,
+      },
+    });
+    const send = () =>
+      recordPayment(
+        post(
+          `/api/invoices/${invoice.id}/payments`,
+          { amount: 3_000, paymentMethod: "CASH", notes: "x".repeat(500_001) },
+          `${S}-long-pay`,
+        ),
+        { params: Promise.resolve({ id: invoice.id }) },
+      );
+    const first = await send();
+    const second = await send();
+    expect([first.status, second.status]).toEqual([201, 201]);
+    const again = await second.json();
+    expect(again.payment.id).toBe((await first.json()).payment.id);
+    expect(again.invoice).toMatchObject({ amountPaid: 3_000, amountDue: 8_000 });
+    expect(await prisma.invoicePayment.count({ where: { invoiceId: invoice.id } })).toBe(1);
   });
 
   it("keeps both of two answers sent together, and one response to each question", async () => {
@@ -303,6 +337,36 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
       const { id } = await start({ standardsReferences: JSON.stringify({ [q1.id]: [] }) });
       expect((await send(id, q2.id, "x")).status).toBe(422);
       expect((await send(id, q1.id, "x")).status).toBe(200);
+    });
+
+    it("carries on with the questions it started with, and starts no other", async () => {
+      const begin = (body: object) =>
+        startInterview(
+          new NextRequest("http://localhost/api/forms/interview/start", {
+            method: "POST",
+            body: JSON.stringify(body),
+          }),
+        ).then(async (res) => ({ status: res.status, body: await res.json() }));
+      const template = (await prisma.interviewSession.findUniqueOrThrow({
+        where: { id: (await start()).id },
+      })).formTemplateId;
+      const all = (shown: { tieredQuestions: object }) =>
+        Object.values(shown.tieredQuestions).flat().map((q) => (q as { id: string }).id);
+      const mould = await begin({ formTemplateId: template, jobType: "MOLD" });
+      expect(all(mould.body)).not.toContain("q1_water_source");
+      const before = await prisma.interviewSession.count();
+      // The link back to it does not say what kind of job it is.
+      const again = await begin({
+        formTemplateId: template,
+        jobType: "WATER_DAMAGE",
+        resumeSessionId: mould.body.sessionId,
+      });
+      expect(again.body.sessionId).toBe(mould.body.sessionId);
+      expect(all(again.body)).toEqual(all(mould.body));
+      expect(await prisma.interviewSession.count()).toBe(before);
+      expect(
+        (await begin({ formTemplateId: template, resumeSessionId: "missing" })).status,
+      ).toBe(404);
     });
 
     it("counts an answer saved only as a response, and one figure with no number saved", async () => {

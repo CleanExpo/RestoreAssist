@@ -81,6 +81,9 @@ export default function EditInvoicePage({
   const [savedCustomer, setSavedCustomer] = useState({
     clientId: "",
     name: "",
+    email: "",
+    phone: "",
+    address: "",
     abn: "",
   });
   // Whose details are in the form, so choosing a client fills them in once.
@@ -162,6 +165,9 @@ export default function EditInvoicePage({
         setSavedCustomer({
           clientId: linkedId,
           name: inv.customerName || "",
+          email: inv.customerEmail || "",
+          phone: inv.customerPhone || "",
+          address: inv.customerAddress || "",
           abn: inv.customerABN || "",
         });
         shownClientId.current = linkedId;
@@ -254,7 +260,12 @@ export default function EditInvoicePage({
 
   useEffect(() => {
     if (selectedClientId === shownClientId.current) return;
-    const client = clients.find((c) => c.id === selectedClientId);
+    // The saved client can be further down than the list of clients goes.
+    const client =
+      clients.find((c) => c.id === selectedClientId) ??
+      (selectedClientId && selectedClientId === savedCustomer.clientId
+        ? { ...savedCustomer, id: savedCustomer.clientId }
+        : undefined);
     if (!client) return;
     shownClientId.current = client.id;
     setCustomerName(client.name);

@@ -106,6 +106,7 @@ export default function ImportModal({
   const [importing, setImporting] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [totals, setTotals] = useState({ clients: 0, jobs: 0 });
+  const [more, setMore] = useState({ clients: false, jobs: false });
   const [lossType, setLossType] = useState("");
   const [reasons, setReasons] = useState<string[]>([]);
 
@@ -166,9 +167,9 @@ export default function ImportModal({
   };
 
   /** One page of what is not in RestoreAssist yet. */
-  const fetchPage = async (slug: string, kind: Kind, page: number) => {
+  const fetchPage = async (slug: string, kind: Kind, after?: string) => {
     const res = await fetch(
-      `/api/integrations/oauth/${slug}/${kind}?unimported=1&limit=${BATCH}&page=${page}`,
+      `/api/integrations/oauth/${slug}/${kind}?unimported=1&limit=${BATCH}${after ? `&after=${encodeURIComponent(after)}` : ""}`,
       { cache: "no-store" },
     );
     if (!res.ok) throw new Error("Import data unavailable");
@@ -176,28 +177,33 @@ export default function ImportModal({
     const rows: unknown = data[kind];
     if (!Array.isArray(rows)) throw new Error("Invalid import data");
     const total: unknown = data.pagination?.total;
-    return { rows, total: typeof total === "number" ? total : rows.length };
+    return {
+      rows,
+      total: typeof total === "number" ? total : rows.length,
+      hasMore: data.pagination?.hasMore === true,
+    };
   };
 
   const loadMore = async (kind: Kind) => {
     if (!selectedProvider) return;
     const version = requestVersion.current;
-    const loaded = kind === "clients" ? clients.length : jobs.length;
+    const last = (kind === "clients" ? clients : jobs).at(-1)?.id;
     const add = <T extends { id: string }>(rows: T[], more: T[]) => {
       const known = new Set(rows.map((row) => row.id));
       return [...rows, ...more.filter((row) => !known.has(row.id))];
     };
     setLoadingMore(true);
     try {
-      const { rows, total } = await fetchPage(
+      const { rows, total, hasMore } = await fetchPage(
         selectedProvider.toLowerCase(),
         kind,
-        Math.floor(loaded / BATCH) + 1,
+        last,
       );
       if (version !== requestVersion.current) return;
       if (kind === "clients") setClients((now) => add(now, rows as ExternalClient[]));
       else setJobs((now) => add(now, rows as ExternalJob[]));
       setTotals((now) => ({ ...now, [kind]: total }));
+      setMore((now) => ({ ...now, [kind]: hasMore }));
     } catch {
       toast.error("The next page could not be loaded. Try again.");
     } finally {
@@ -217,13 +223,14 @@ export default function ImportModal({
     setSelectedJobIds(new Set());
     try {
       const [clientsData, jobsData] = await Promise.all([
-        fetchPage(slug, "clients", 1),
-        fetchPage(slug, "jobs", 1),
+        fetchPage(slug, "clients"),
+        fetchPage(slug, "jobs"),
       ]);
       if (version !== requestVersion.current) return;
       setClients(clientsData.rows as ExternalClient[]);
       setJobs(jobsData.rows as ExternalJob[]);
       setTotals({ clients: clientsData.total, jobs: jobsData.total });
+      setMore({ clients: clientsData.hasMore, jobs: jobsData.hasMore });
     } catch {
       if (version === requestVersion.current) setDataError(true);
     } finally {
@@ -249,6 +256,9 @@ export default function ImportModal({
     }
 
     const slug = selectedProvider.toLowerCase();
+    // Closed, or showing another connection, by the time the answers are in.
+    const version = requestVersion.current;
+    const isCurrent = () => version === requestVersion.current;
     setImporting(true);
     setReasons([]);
     try {
@@ -338,17 +348,19 @@ export default function ImportModal({
         const parts = [
           totalFailed > 0 ? `${totalFailed} could not be imported.` : "",
           totalUnknown > 0
-            ? `No clear answer came back for ${totalUnknown}, so they may be in already. The list below has been loaded again: anything still on it is not in.`
+            ? `No clear answer came back for ${totalUnknown}, so they may be in already. Anything still on the list once it has loaded again is not in.`
             : "",
           `Imported ${clientResult.imported} clients and ${jobResult.imported} jobs.`,
         ];
         toast.error(parts.filter(Boolean).join(" "), { duration: 10_000 });
+        if (!isCurrent()) return;
         setReasons([...clientResult.reasons, ...jobResult.reasons]);
         await fetchData(selectedProvider);
       } else {
         toast.success(
           `Successfully imported ${clientResult.imported} clients and ${jobResult.imported} jobs`,
         );
+        if (!isCurrent()) return;
         setSelectedClientIds(new Set());
         setSelectedJobIds(new Set());
         onClose();
@@ -393,7 +405,7 @@ export default function ImportModal({
     );
 
   const moreButton = (kind: Kind, loaded: number) =>
-    loaded < totals[kind] ? (
+    more[kind] ? (
       <div className="flex items-center justify-between pt-2 text-sm text-slate-500 dark:text-slate-400">
         <span>
           Showing {loaded} of {totals[kind]}
