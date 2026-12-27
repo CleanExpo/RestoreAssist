@@ -574,7 +574,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     const user = "u-import-relink";
     signIn(user);
     h.db.externalJob.findMany.mockResolvedValueOnce([job("A", "report-existing")]);
-    h.db.report.findFirst.mockResolvedValue({ id: "report-existing" });
+    h.db.report.findFirst.mockResolvedValue({ id: "report-existing", hazardType: "Water" });
 
     const res = await postImportJobs(
       jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A"], jobType: "WATER" }),
