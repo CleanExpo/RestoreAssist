@@ -28,6 +28,9 @@ import {
   isMoistureReading,
 } from "@/hooks/use-bluetooth-meter";
 import { queueWrite } from "@/lib/nir-sync-queue";
+import { CaptureAccountChangedError, sendAs } from "@/lib/offline/account-boundary";
+import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
 type MoistureReadingSuccess = {
@@ -82,6 +85,8 @@ export function MoistureReadingEntryForm({
   const [isMonitoringPoint, setIsMonitoringPoint] = useState(false);
   const ble = useBluetoothMeter("testo-605");
 
+  const { captureOwner, someoneElses, onEdit, release } = useCaptureOwner(moistureLevel !== "");
+
   const std = getDryStandard(material);
   const level = parseFloat(moistureLevel);
   const hasLevel = !isNaN(level) && moistureLevel !== "";
@@ -134,6 +139,7 @@ export function MoistureReadingEntryForm({
 
     const finishSuccess = (reading: MoistureReadingSuccess) => {
       onSuccess(reading);
+      release();
       setLocation("");
       setRoomChoice("");
       setMoistureLevel("");
@@ -158,6 +164,9 @@ export function MoistureReadingEntryForm({
     // IndexedDB queue drains on reconnect. mutationId is the Idempotency-Key
     // on both the live POST and the queued replay so a lost response cannot
     // double-insert (moisture route wraps withIdempotency, RA-1266).
+    // RA-7968: the duplicate check on a replay is timed from the first send.
+    let firstSentAt: string | undefined;
+    const capturedBy = captureOwner();
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -166,6 +175,8 @@ export function MoistureReadingEntryForm({
         method: "POST",
         payload,
         inspectionId,
+        firstSentAt,
+        capturedBy,
       });
       setQueuedLocally(true);
       finishSuccess(localReading(mutationId));
@@ -178,8 +189,9 @@ export function MoistureReadingEntryForm({
       }
 
       let res: Response;
+      firstSentAt = new Date().toISOString();
       try {
-        res = await fetch(endpoint, {
+        res = await sendAs(capturedBy)(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -189,6 +201,12 @@ export function MoistureReadingEntryForm({
           body: JSON.stringify(payload),
         });
       } catch (err) {
+        if (err instanceof CaptureAccountChangedError) {
+          // Nothing was sent. File it under the person who took the reading.
+          firstSentAt = undefined;
+          await queueForLater();
+          return;
+        }
         if (err instanceof TypeError) {
           await queueForLater();
           return;
@@ -243,13 +261,15 @@ export function MoistureReadingEntryForm({
           <button
             type="button"
             onClick={onCancel}
-            className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded text-slate-600 dark:text-slate-400"
+            disabled={someoneElses}
+            className="p-1 disabled:opacity-50 hover:bg-slate-100 dark:hover:bg-slate-700 rounded text-slate-600 dark:text-slate-400"
           >
             <X size={16} />
           </button>
         )}
       </div>
 
+      <DraftAuthorLock locked={someoneElses} onEdit={onEdit} className="space-y-4">
       {/* Location */}
       <div>
         <label
@@ -550,6 +570,8 @@ export function MoistureReadingEntryForm({
         />
       </div>
 
+      </DraftAuthorLock>
+
       {queuedLocally && (
         <p
           role="status"
@@ -576,7 +598,8 @@ export function MoistureReadingEntryForm({
           <button
             type="button"
             onClick={onCancel}
-            className="flex-1 px-4 py-2 text-sm border border-slate-300 dark:border-slate-600 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+            disabled={someoneElses}
+            className="flex-1 disabled:opacity-50 px-4 py-2 text-sm border border-slate-300 dark:border-slate-600 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
           >
             Cancel
           </button>
