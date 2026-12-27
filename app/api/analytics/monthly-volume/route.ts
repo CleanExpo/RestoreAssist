@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -48,9 +49,10 @@ export async function GET(request: NextRequest) {
     );
 
     // Fetch reports grouped by month
+    const own = await ownRecords(target.userId);
     const reports = await everyRow((page, db) => db.report.findMany({
       where: {
-        userId: target.userId,
+        ...own,
         // A day early, for time zones ahead of the server. A report from the
         // month before has no month below to land in.
         createdAt: { gte: new Date(startDate.getTime() - 24 * 60 * 60 * 1000) },

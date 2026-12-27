@@ -8,6 +8,7 @@
  * Follows existing pdf-lib patterns from generate-enhanced-report-pdf.ts.
  */
 
+import { ownsRecord } from "@/lib/auth/own-records";
 import {
   PDFDocument,
   rgb,
@@ -687,7 +688,7 @@ export async function generateDisputePack(
     throw new Error("Inspection not found");
   }
 
-  if (inspection.userId !== userId) {
+  if (!(await ownsRecord(userId, inspection))) {
     throw new Error("Unauthorised: not the owner of this inspection");
   }
 

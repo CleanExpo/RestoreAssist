@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -150,8 +151,9 @@ export async function GET(request: NextRequest) {
       status: searchParams.get("status"),
     });
     const dayOf = calendarDay(searchParams.get("timeZone"));
+    const own = await ownRecords(targetUserId);
     const where = {
-      userId: targetUserId,
+      ...own,
       createdAt: { gte: period.start, lte: period.end },
       ...filters,
     };

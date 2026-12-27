@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -104,9 +105,10 @@ export async function POST(request: NextRequest) {
       if (!target.ok) return apiError(request, target);
 
       // Fetch reports for the date range
+      const own = await ownRecords(target.userId);
       const reports = await everyRow((page, db) => db.report.findMany({
         where: {
-          userId: target.userId,
+          ...own,
           createdAt: { gte: start, lte: end },
           ...reportFilters(body),
         },

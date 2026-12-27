@@ -8,15 +8,20 @@ import { NextRequest } from "next/server";
 type Row = ReturnType<typeof report>;
 const db = vi.hoisted(() => ({
   reports: [] as Row[],
-  users: {} as Record<string, { organizationId: string | null; role: string }>,
+  users: {} as Record<string, { organizationId: string | null; role: string; organizationLeftAt?: Date }>,
   pages: [] as number[],
   transactions: [] as unknown[],
+  /** Days that are not the person's own, as ownRecords would leave them out. */
+  notOwn: undefined as { gte: Date; lt: Date } | undefined,
 }));
 const writeNarrative = vi.hoisted(() => vi.fn());
 
 vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: "boss", role: "ADMIN" } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/redact-money");
+vi.mock("@/lib/auth/own-records", () => ({
+  ownRecords: async (userId: string) => ({ userId, ...(db.notOwn && { NOT: { createdAt: db.notOwn } }) }),
+}));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: async (request: Request, _id: string, run: (body: string) => unknown) =>
@@ -36,14 +41,18 @@ vi.mock("@/lib/prisma", () => {
     },
     user: {
       findUnique: async ({ where }: { where: { id: string } }) => db.users[where.id] ?? null,
-      findMany: async () => Object.keys(db.users).map((id) => ({ id })),
+      findMany: async () => Object.entries(db.users).map(([id, user]) => ({ id, ...user })),
     },
     report: {
       findMany: async ({ where, take, cursor, skip = 0 }: Query) => {
         const rows = db.reports
           .filter(
             (r) =>
-              (typeof where.userId === "string" ? r.userId === where.userId : where.userId.in.includes(r.userId)) &&
+              (where.OR ?? [where]).some(
+                ({ userId, NOT }) =>
+                  (typeof userId === "string" ? r.userId === userId : userId!.in.includes(r.userId)) &&
+                  !(NOT && within(r.createdAt, NOT.createdAt)),
+              ) &&
               within(r.createdAt, where.createdAt) &&
               within(r.updatedAt, where.updatedAt) &&
               (where.AND ?? []).every((c) => !c.status || c.status === r.status),
@@ -63,9 +72,13 @@ type Between = { gte?: Date; lte?: Date; lt?: Date };
 function within(at: Date, { gte, lte, lt }: Between = {}) {
   return (!gte || at >= gte) && (!lte || at <= lte) && (!lt || at < lt);
 }
+interface Whose {
+  userId?: string | { in: string[] };
+  NOT?: { createdAt: Between };
+}
 interface Query {
-  where: {
-    userId: string | { in: string[] };
+  where: Whose & {
+    OR?: Whose[];
     createdAt?: Between;
     updatedAt?: Between;
     AND?: Array<{ status?: string }>;
@@ -127,6 +140,7 @@ beforeEach(() => {
   db.reports = [];
   db.pages = [];
   db.transactions = [];
+  db.notOwn = undefined;
   db.users = {
     boss: { organizationId: "org", role: "ADMIN" },
     tech: { organizationId: "org", role: "USER" },
@@ -281,6 +295,28 @@ describe("what the figures say", () => {
     ];
     const { activities } = (await get(activity, "dateRange=7days&status=APPROVED&userId=boss")).body;
     expect(activities.map((a: { report: { title: string } }) => a.report.title)).toEqual(["Approved"]);
+  });
+});
+
+describe("whose reports count", () => {
+  it("totals only the person's own reports, on every card and in the export", async () => {
+    db.reports = [report(daysAgo(1)), report(daysAgo(5)), report(daysAgo(6))];
+    db.notOwn = { gte: daysAgo(10), lt: daysAgo(4) };
+    expect((await get(main)).body.kpis.totalReports.value).toBe(1);
+    expect((await get(completion)).body.overall.totalReports).toBe(1);
+    expect((await get(insights)).body.periodComparison.currentReports).toBe(1);
+    expect((await get(monthly)).body.summary.totalReports).toBe(1);
+    await get(narrative);
+    expect(writeNarrative.mock.calls[0][0].input.deltas.reports.current).toBe(1);
+    const { historical } = (await get(projections, "days=30")).body;
+    expect(historical.reduce((sum: number, d: { revenue: number }) => sum + d.revenue, 0)).toBe(100);
+    db.users.tech = { ...db.users.tech, organizationLeftAt: daysAgo(4) };
+    db.reports.push(report(daysAgo(1), { userId: "tech" }), report(daysAgo(5), { userId: "tech" }));
+    expect((await get(activity, "userId=tech")).body.activities).toHaveLength(1);
+    // The team feed narrows each person who came from elsewhere, and only them.
+    expect((await get(activity)).body.activities).toHaveLength(4);
+    const { text } = await csv({ format: "csv", dateRange: { from: daysAgo(30).toISOString(), to: NOW.toISOString() } });
+    expect(text.trim().split("\n")).toHaveLength(2);
   });
 });
 

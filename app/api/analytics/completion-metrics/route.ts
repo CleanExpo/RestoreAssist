@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -123,9 +124,10 @@ export async function GET(request: NextRequest) {
     const dayOf = calendarDay(searchParams.get("timeZone"));
 
     // Fetch all reports (for completion rate calculation)
+    const own = await ownRecords(targetUserId);
     const allReports = await everyRow((page, db) => db.report.findMany({
       where: {
-        userId: targetUserId,
+        ...own,
         createdAt: { gte: period.start, lte: period.end },
         ...filters,
       },

@@ -12,6 +12,7 @@
  * (~1-2k input tokens on Haiku ≈ A$0.002) and an in-memory Map keeps the PR surgical.
  * Cold starts will miss the cache but users will still see a response within ~2s.
  */
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -241,11 +242,12 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true } },
     } as const;
 
+    const own = await ownRecords(target.userId);
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
       everyRow((page, db) =>
         db.report.findMany({
           where: {
-            userId: target.userId,
+            ...own,
             createdAt,
             ...reportFilters({ hazardType, status }),
           },

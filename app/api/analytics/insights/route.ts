@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -120,10 +121,11 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true } },
     };
 
+    const own = await ownRecords(targetUserId);
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
       everyRow((page, db) =>
         db.report.findMany({
-          where: { userId: targetUserId, createdAt, ...filters },
+          where: { ...own, createdAt, ...filters },
           ...page,
           select: baseSelect,
         }),

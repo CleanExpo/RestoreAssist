@@ -21,6 +21,9 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   resolveReportReach: (...a: unknown[]) => reportReach(...a),
 }));
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 const transaction = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/prisma", () => {
   const prisma = {

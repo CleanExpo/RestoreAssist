@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -125,9 +126,10 @@ export async function GET(request: NextRequest) {
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const today = dayOf(new Date());
     const firstDay = dayKey(daysAfter(today, -89));
+    const own = await ownRecords(targetUserId);
     const read = await everyRow((page, db) => db.report.findMany({
       where: {
-        userId: targetUserId,
+        ...own,
         createdAt: { gte: daysAfter(today, -91) },
         ...reportFilters({
           hazardType: searchParams.get("hazardType"),
