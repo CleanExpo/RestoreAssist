@@ -196,9 +196,11 @@ describe("start, certify, then the claim step", () => {
     expect(res.failingReadings).toMatchObject([{ location: "Bath", moistureLevel: 30 }]);
   });
 
-  it("withdrawing the reference ends the sign-off even when the goal number stays the same", async () => {
-    const guide = getDryStandard("timber").dryThreshold;
-    h.readings[0].moistureLevel = guide;
+  it.each([
+    ["the goal number stays the same", { moistureLevel: getDryStandard("timber").dryThreshold }],
+    ["it was taken on another material", { surfaceType: "concrete" }],
+  ])("withdrawing the reference ends the sign-off even when %s", async (_what, reference) => {
+    Object.assign(h.readings[0], reference);
     await startDryingGoal("i1", START);
     await certifyDryingGoal("i1");
     h.readings[0].invalidatedAt = new Date();
