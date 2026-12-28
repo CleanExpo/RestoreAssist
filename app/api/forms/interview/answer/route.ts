@@ -121,7 +121,7 @@ export async function POST(request: NextRequest) {
           return "not asked" as const;
         }
         const problem = answerProblem(question, answer);
-        if (problem) return { problem };
+        if (problem) return { problem } as const;
 
         const before = currentAnswers(interview.answers, interview.responses);
         const earlier = before.get(questionId);
@@ -129,7 +129,7 @@ export async function POST(request: NextRequest) {
         // A slow request, or a page left open, must not undo a correction it
         // never saw. The same answer again is a retry, and changes nothing.
         if (earlier && !repeated && earlier.revision !== replaces) {
-          return { newer: earlier };
+          return { newer: earlier } as const;
         }
 
         const answers = savedAnswers(interview.answers);
@@ -197,7 +197,7 @@ export async function POST(request: NextRequest) {
           status: 404,
         });
       }
-      if (saved === "not asked" || saved.problem) {
+      if (saved === "not asked" || "problem" in saved) {
         return apiError(request, {
           code: "VALIDATION",
           message:
@@ -207,7 +207,7 @@ export async function POST(request: NextRequest) {
           status: 422,
         });
       }
-      if (saved.newer) {
+      if ("newer" in saved && saved.newer) {
         // The page shows both, and can send its own again to replace this one.
         const { answer: current, revision } = saved.newer;
         const refusal = apiError(request, {
