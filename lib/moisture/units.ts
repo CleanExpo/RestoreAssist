@@ -6,6 +6,9 @@
  */
 const MC_UNITS = new Set(["PERCENT_MC", "WME", "PERCENT", "%MC", "MC"]);
 
+/** "% MC" and "%mc" are one unit. */
+const unitName = (unit: string | null | undefined) => (unit ?? "").replace(/\s+/g, "").toUpperCase();
+
 /**
  * The scale a moisture reading was taken on, as people read it. The same wall
  * reads differently on each, so one is never compared with the other. Null
@@ -14,7 +17,7 @@ const MC_UNITS = new Set(["PERCENT_MC", "WME", "PERCENT", "%MC", "MC"]);
 export type MeterScale = "WME" | "% MC";
 
 export function meterScale(unit: string | null | undefined): MeterScale | null {
-  const name = (unit ?? "").replace(/\s+/g, "").toUpperCase();
+  const name = unitName(unit);
   if (name === "WME") return "WME";
   return ["PERCENT_MC", "%MC", "MC"].includes(name) ? "% MC" : null;
 }
@@ -45,6 +48,5 @@ export function readingText(level: number, unit: string | null | undefined, assu
 }
 
 export function isMoistureContentUnit(unit: string | null | undefined): boolean {
-  if (!unit) return true;
-  return MC_UNITS.has(unit.trim().toUpperCase());
+  return !unit || MC_UNITS.has(unitName(unit));
 }

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 
 import { evaluateDryingGoal, hasGuideValue, moistureRowGoal } from "@/lib/iicrc-dry-standards";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { toClientReportView } from "@/lib/portal/client-report-view";
 import { moistureOmittedNotice, storedMoistureRows } from "../stored-moisture-rows";
 
@@ -76,6 +77,11 @@ describe("readings kept in a report's own JSON", () => {
 });
 
 describe("what the guide can't judge", () => {
+  it("a unit typed with a space is still moisture, so a wet reading isn't dropped", () => {
+    for (const unit of ["% MC", "%MC", "percent_mc", " WME "]) expect(isMoistureContentUnit(unit), unit).toBe(true);
+    for (const unit of ["RH", "% RH", "CELSIUS"]) expect(isMoistureContentUnit(unit), unit).toBe(false);
+  });
+
   it("a finish that looks like timber isn't timber, and tile has no guide value", () => {
     for (const name of ["Wood-look ceramic tile", "Wood effect tile", "Faux wood tile", "Porcelain on timber"]) {
       expect(hasGuideValue(name), name).toBe(false);
