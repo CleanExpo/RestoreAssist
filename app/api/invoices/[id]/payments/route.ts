@@ -68,6 +68,14 @@ export async function POST(
 
   const { id } = await params;
 
+  const mayStillRecord = async () => {
+    const owned = await prisma.invoice.findUnique({
+      where: { id, ...(await ownRecords(userId)) },
+      select: { userId: true, createdAt: true },
+    });
+    return owned !== null && (await resourceBillsToCaller(userId, owned));
+  };
+
   // RA-1266: wrap the mutation with Idempotency-Key so a retried POST
   // doesn't double-record a payment. Opt-in — clients without the
   // header behave as before.
@@ -451,13 +459,9 @@ export async function POST(
 
   // The balance has changed, so a payment page for the old one must go. A
   // replayed answer comes here too: the first try may have stopped before this.
-  // That one is only for someone who could still open the invoice.
+  // That one is only for someone who could still record a payment on it.
   const replayed = response.headers.get("Idempotent-Replayed") === "true";
-  if (
-    response.ok &&
-    (!replayed ||
-      (await prisma.invoice.count({ where: { id, ...(await ownRecords(userId)) } })) > 0)
-  ) {
+  if (response.ok && (!replayed || (await mayStillRecord()))) {
     await closeStaleCheckouts(id);
   }
   return response;

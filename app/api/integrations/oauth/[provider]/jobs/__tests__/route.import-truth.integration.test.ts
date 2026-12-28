@@ -19,6 +19,7 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
 import { prisma } from "@/lib/prisma";
+import { POST as importClients } from "../../clients/route";
 import { GET, POST } from "../route";
 
 const HAS_DB = !!process.env.DATABASE_URL;
@@ -183,6 +184,95 @@ describe.skipIf(!HAS_DB)(
         clientId: client.id,
         clientName: "Same Moment",
       });
+    });
+
+    it("gives a job its client when they are first synced, and imported, while the job is being saved", async () => {
+      const externalId = `${S}-new-client`;
+      const job = await prisma.externalJob.create({
+        data: {
+          integrationId: ids.integration,
+          externalId: `${externalId}-job`,
+          clientExternalId: externalId,
+          title: "New client",
+          rawData: {},
+        },
+      });
+      let sentJob!: ReturnType<typeof importJob>;
+      let sentClient!: ReturnType<typeof importClients>;
+      await prisma.$transaction(async (tx) => {
+        // The job's import has looked for the client, and waits here to be saved.
+        await tx.$queryRaw`SELECT "id" FROM "ExternalJob" WHERE "id" = ${job.id} FOR UPDATE`;
+        sentJob = importJob(`${externalId}-job`);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await prisma.externalClient.create({
+          data: {
+            integrationId: ids.integration,
+            externalId,
+            name: "New Client",
+            email: `${externalId}@test.local`,
+            rawData: {},
+          },
+        });
+        sentClient = importClients(
+          new NextRequest("http://localhost/api/integrations/oauth/servicem8/clients", {
+            method: "POST",
+            body: JSON.stringify({ clientIds: [externalId] }),
+          }),
+          { params: Promise.resolve({ provider: "servicem8" }) },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      });
+      expect((await sentJob).body).toMatchObject({ imported: 1, failed: 0 });
+      expect((await sentClient).status).toBe(200);
+      const { contactId } = await prisma.externalClient.findFirstOrThrow({ where: { externalId } });
+      const { claimId } = await prisma.externalJob.findUniqueOrThrow({ where: { id: job.id } });
+      expect(contactId).toBeTruthy();
+      expect(await prisma.report.findUniqueOrThrow({ where: { id: claimId! } })).toMatchObject({
+        clientId: contactId,
+        clientName: "New Client",
+      });
+    });
+
+    it("does not save a job for a client a sync has just taken it from", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const client = await prisma.client.create({
+        data: { userId: ids.user, name: "Old Client", email: `${S}-old@test.local` },
+      });
+      await prisma.externalClient.create({
+        data: { integrationId: ids.integration, externalId: `${S}-old`, name: "Old Client", contactId: client.id, rawData: {} },
+      });
+      const early = await prisma.report.create({
+        data: {
+          userId: ids.user,
+          title: "Imported early",
+          description: "",
+          clientName: "To be completed",
+          propertyAddress: "1 Example St",
+          hazardType: "Water",
+          insuranceType: "UNKNOWN",
+        },
+      });
+      for (const claimId of [null, early.id]) {
+        const job = await prisma.externalJob.create({
+          data: {
+            integrationId: ids.integration,
+            externalId: `${S}-taken-${claimId ? "early" : "new"}`,
+            clientExternalId: `${S}-old`,
+            title: "Taken",
+            claimId,
+            rawData: {},
+          },
+        });
+        let sent!: ReturnType<typeof importJob>;
+        await prisma.$transaction(async (tx) => {
+          await tx.externalJob.update({ where: { id: job.id }, data: { clientExternalId: `${S}-other` } });
+          sent = importJob(job.externalId);
+          await new Promise((resolve) => setTimeout(resolve, 400));
+        });
+        expect((await sent).body).toMatchObject(claimId ? { imported: 1 } : { imported: 0, failed: 1 });
+      }
+      expect(await prisma.report.count({ where: { clientId: client.id } })).toBe(0);
+      await prisma.externalJob.deleteMany({ where: { clientExternalId: `${S}-other` } });
     });
 
     it("lists what is not imported past the first page, and a job whose report was deleted", async () => {

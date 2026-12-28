@@ -166,6 +166,43 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     await prisma.report.deleteMany({ where: { id: { in: reports } } });
   });
 
+  it("does not give a client to a job a sync has just moved to someone else", async () => {
+    await add("moved from", "moved-from@example.com");
+    const report = await prisma.report.create({
+      data: {
+        userId: ids.user,
+        title: "Job",
+        description: "",
+        clientName: "To be completed",
+        propertyAddress: "1 Example St",
+        hazardType: "Water",
+        insuranceType: "UNKNOWN",
+      },
+    });
+    const job = await prisma.externalJob.create({
+      data: {
+        integrationId: ids.integration,
+        externalId: `moved-${report.id}`,
+        title: "Job",
+        clientExternalId: "moved from",
+        claimId: report.id,
+        rawData: {},
+      },
+    });
+    let sent!: ReturnType<typeof send>;
+    await prisma.$transaction(async (tx) => {
+      await tx.externalJob.update({ where: { id: job.id }, data: { clientExternalId: "moved to" } });
+      sent = send(["moved from"]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(await sent).toMatchObject({ imported: 1, failed: 0 });
+    expect(await prisma.report.findUniqueOrThrow({ where: { id: report.id } })).toMatchObject({
+      clientId: null,
+      clientName: "To be completed",
+    });
+    await prisma.report.delete({ where: { id: report.id } });
+  });
+
   const connectZoho = () =>
     prisma.integration.create({
         data: {

@@ -243,6 +243,14 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
       async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${invoice.id} FOR UPDATE`;
         sent = send(invoice.id);
+        // Its time to save starts when it begins to save, not when it is asked.
+        await vi.waitFor(
+          async () =>
+            expect(
+              await tx.$queryRaw`SELECT "pid" FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids("pid"))`,
+            ).not.toHaveLength(0),
+          { timeout: 5_000 },
+        );
         await new Promise((resolve) => setTimeout(resolve, 5_600));
       },
       { timeout: 15_000 },

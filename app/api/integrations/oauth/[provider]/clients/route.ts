@@ -27,7 +27,9 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   fillBlankClientDetails,
+  holdReportsOfSyncedClient,
   lockClient,
+  lockSyncedClient,
 } from "@/lib/clients/keep-client-details";
 import { linkLateClient } from "@/lib/clients/link-late-client";
 import { unimportedPage } from "@/lib/integrations/unimported";
@@ -318,6 +320,7 @@ export async function POST(
 
         const own = await ownRecords(session.user.id);
         await prisma.$transaction(async (tx) => {
+          await lockSyncedClient(tx, integration.id, externalClient.externalId);
           // Email is unique for the user across all workspaces.
           const sameEmail = await tx.client.findFirst({
             where: { ...own, email },
@@ -378,22 +381,19 @@ export async function POST(
           if (linked.count !== 1) throw new ImportedByAnotherRequestError();
 
           // Their jobs that were imported first get them now.
-          const jobs = await tx.externalJob.findMany({
-            where: {
-              integrationId: integration.id,
-              clientExternalId: externalClient.externalId,
-              claimId: { not: null },
-            },
-            select: { claimId: true },
-          });
-          if (jobs.length > 0) {
+          const reports = await holdReportsOfSyncedClient(
+            tx,
+            integration.id,
+            externalClient.externalId,
+          );
+          if (reports.length > 0) {
             const client = await tx.client.findUniqueOrThrow({
               where: { id: contactId },
               select: { id: true, name: true },
             });
             await linkLateClient(
               tx,
-              { ...own, workspaceId, id: { in: jobs.flatMap((job) => job.claimId ?? []) } },
+              { ...own, workspaceId, id: { in: reports } },
               client,
             );
           }

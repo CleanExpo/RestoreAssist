@@ -28,7 +28,10 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { offeredJobType } from "@/lib/claims/claim-profiles";
 import { TO_BE_COMPLETED, linkLateClient } from "@/lib/clients/link-late-client";
-import { holdSyncedClient } from "@/lib/clients/keep-client-details";
+import {
+  holdReportsOfSyncedClient,
+  holdSyncedClient,
+} from "@/lib/clients/keep-client-details";
 import { unimportedPage } from "@/lib/integrations/unimported";
 import { saveFirstReportEvent } from "@/lib/analytics/first-report-saved";
 import { mirrorToPostHog } from "@/lib/analytics/track";
@@ -300,7 +303,7 @@ export async function POST(
 
     /** Counts a job whose report is already here, and gives it its client. */
     const alreadyImported = async (
-      externalId: string,
+      { externalId, clientExternalId }: (typeof externalJobs)[number],
       report: { id: string; hazardType: string },
       clientId: string | undefined,
       clientName: string | undefined,
@@ -313,14 +316,22 @@ export async function POST(
         });
         return;
       }
-      if (clientId && clientName) {
+      if (clientId && clientName && clientExternalId) {
         const where = {
           id: report.id,
           ...(await ownRecords(session.user.id)),
           workspaceId,
         };
         const client = { id: clientId, name: clientName };
-        await prisma.$transaction((tx) => linkLateClient(tx, where, client));
+        await prisma.$transaction(async (tx) => {
+          // Only while the job is still theirs: a sync may have moved it.
+          const theirs = await holdReportsOfSyncedClient(
+            tx,
+            integration.id,
+            clientExternalId,
+          );
+          if (theirs.includes(report.id)) await linkLateClient(tx, where, client);
+        });
       }
       imported.push(externalId);
     };
@@ -366,13 +377,13 @@ export async function POST(
           existingReport &&
           (existingReport.clientId || !externalJob.clientExternalId)
         ) {
-          await alreadyImported(externalJob.externalId, existingReport, undefined, undefined);
+          await alreadyImported(externalJob, existingReport, undefined, undefined);
           return;
         }
 
         if (existingReport) {
           await findClient(prisma);
-          await alreadyImported(externalJob.externalId, existingReport, clientId, clientName);
+          await alreadyImported(externalJob, existingReport, clientId, clientName);
           return;
         }
 
@@ -407,6 +418,8 @@ export async function POST(
             where: {
               id: externalJob.id,
               claimId: externalJob.claimId ?? null,
+              // Nor did a sync give it to another client.
+              clientExternalId: externalJob.clientExternalId,
               integration: {
                 id: integration.id,
                 userId: session.user.id,
@@ -445,7 +458,7 @@ export async function POST(
             const theirs = now?.claimId ? await importedReport(now.claimId) : null;
             if (theirs) {
               // It may have been made before this job's client was here.
-              await alreadyImported(externalJob.externalId, theirs, clientId, clientName);
+              await alreadyImported(externalJob, theirs, clientId, clientName);
               return;
             }
           } catch (error) {

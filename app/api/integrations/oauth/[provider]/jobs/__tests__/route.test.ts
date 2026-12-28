@@ -42,7 +42,8 @@ vi.mock("@/lib/prisma", () => {
     $transaction: (save: (tx: unknown) => unknown) =>
       save({
         ...clients,
-        $queryRaw: async () => [],
+        $queryRaw: async (query: { sql: string }) =>
+          query.sql.includes("ExternalJob") ? [{ claimId: "report_8" }] : [],
         report: {
           create: (...args: unknown[]) => reportCreate(...args),
           updateMany: (...args: unknown[]) => reportUpdateMany(...args),

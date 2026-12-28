@@ -60,6 +60,9 @@ it("goes on to the later questions, and does not start over", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Ask structure" }));
   fireEvent.click(await screen.findByRole("button", { name: "Ask mould" }));
   expect(await screen.findByRole("button", { name: "Ask access" })).toBeInTheDocument();
+  // The same interview, not a new one.
+  const start = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/start"));
+  expect(JSON.parse(String(start?.[1]?.body))).toMatchObject({ resumeSessionId: "s1" });
 });
 
 it("leaves out a question the answers so far rule out", async () => {

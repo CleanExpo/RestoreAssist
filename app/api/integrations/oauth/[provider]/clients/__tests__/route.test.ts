@@ -30,7 +30,9 @@ vi.mock("@/lib/prisma", () => {
   const db = {
     $transaction: (save: (tx: unknown) => unknown) => save(db),
     // The client held is the one the last look found, with the email it has.
-    $queryRaw: vi.fn(async () => {
+    $queryRaw: vi.fn(async (query: { sql: string }) => {
+      // The database test covers the jobs that were waiting for a client.
+      if (query.sql.includes("ExternalJob")) return [];
       const found = await clientFindFirst.mock.results.at(-1)?.value;
       const asked = clientFindFirst.mock.calls.at(-1)?.[0] as { where: { email?: unknown } };
       return found ? [{ email: asked.where.email }] : [];
@@ -49,8 +51,7 @@ vi.mock("@/lib/prisma", () => {
       create: (...args: unknown[]) => clientCreate(...args),
       updateMany: (...args: unknown[]) => clientUpdate(...args),
     },
-    // The database test covers the jobs that were waiting for a client.
-    externalJob: { findMany: vi.fn(async () => []) },
+    $executeRaw: vi.fn(async () => 1),
   };
   return { prisma: db };
 });
