@@ -184,6 +184,8 @@ export async function POST(
       const keyResult = getIdempotencyKey(request);
       const key = keyResult.ok ? keyResult.key : null;
 
+      // Asked before the transaction, which has a connection of its own.
+      const mine = await ownRecords(userId);
       let result:
         | { kind: "recorded"; recorded: object }
         | { kind: "not-found" }
@@ -198,7 +200,7 @@ export async function POST(
           result = await prisma.$transaction(
             async (tx) => {
               const invoice = await tx.invoice.findUnique({
-                where: { id, ...(await ownRecords(userId)) },
+                where: { id, ...mine },
                 select: {
                   id: true,
                   userId: true,
@@ -242,7 +244,7 @@ export async function POST(
               const updated = await tx.invoice.updateMany({
                 where: {
                   id,
-                  ...(await ownRecords(userId)),
+                  ...mine,
                   amountPaid: invoice.amountPaid,
                   amountDue: invoice.amountDue,
                 },
@@ -294,7 +296,7 @@ export async function POST(
               });
 
               const updatedInvoice = await tx.invoice.findUnique({
-                where: { id, ...(await ownRecords(userId)) },
+                where: { id, ...mine },
                 include: {
                   lineItems: {
                     orderBy: { sortOrder: "asc" },

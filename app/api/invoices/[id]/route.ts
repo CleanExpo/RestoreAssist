@@ -303,10 +303,12 @@ export async function PUT(
     }
 
     // Check if invoice exists and belongs to user
+    // Asked once, before any transaction, which has a connection of its own.
+    const mine = await ownRecords(session.user.id);
     const existing = await prisma.invoice.findUnique({
       where: {
         id,
-        ...(await ownRecords(session.user.id)),
+        ...mine,
       },
     });
 
@@ -586,7 +588,7 @@ export async function PUT(
 
         // Update the invoice, and add or remove lines
         const updated = await tx.invoice.update({
-          where: { id, ...(await ownRecords(session.user.id)) },
+          where: { id, ...mine },
           data: {
             ...updateData,
             ...totals,
@@ -678,7 +680,7 @@ export async function PUT(
           });
         }
         const updated = await tx.invoice.update({
-          where: { id, ...(await ownRecords(session.user.id)) },
+          where: { id, ...mine },
           data: { ...updateData, ...totals },
           include: {
             lineItems: {
@@ -782,10 +784,11 @@ export async function DELETE(
     }
 
     // Check if invoice exists and belongs to user
+    const mine = await ownRecords(session.user.id);
     const invoice = await prisma.invoice.findUnique({
       where: {
         id,
-        ...(await ownRecords(session.user.id)),
+        ...mine,
       },
     });
 
@@ -818,7 +821,7 @@ export async function DELETE(
         userId: session.user.id,
         mutation: "delete",
       });
-      await tx.invoice.delete({ where: { id, ...(await ownRecords(session.user.id)) } });
+      await tx.invoice.delete({ where: { id, ...mine } });
     });
 
     await recordMutationAudit({
