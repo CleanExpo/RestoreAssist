@@ -94,7 +94,7 @@ const DRYWALL_CLAUSE = "IICRC S500:2021 §6";
 
 type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
 
-const DRYWALL = /drywall|gyprock|plaster/;
+const DRYWALL = /dry ?wall|gyprock|plaster|sheet ?rock|gypsum|\bgib\b/;
 const CARPET = /carpet/;
 
 /** The area's materials of one kind, each with its own moisture level. */
@@ -104,9 +104,9 @@ const materialsNamed = (area: ScopeArea, kind: RegExp) =>
 const areasWith = (areas: ScopeArea[], kind: RegExp) =>
   areas.filter((area) => materialsNamed(area, kind).length > 0);
 
-/** True when that material itself reads above the limit, whatever is beside it. */
-const readsAbove = (areas: ScopeArea[], kind: RegExp, limit: number) =>
-  areas.some((area) => materialsNamed(area, kind).some((m) => (m.moistureLevel ?? 0) > limit));
+/** The areas where that material itself reads above the limit, whatever is beside it. */
+const readingAbove = (areas: ScopeArea[], kind: RegExp, limit: number) =>
+  areas.filter((area) => materialsNamed(area, kind).some((m) => (m.moistureLevel ?? 0) > limit));
 
 // ─── SCOPE DETERMINATION ──────────────────────────────────────────────────────
 
@@ -196,59 +196,51 @@ export function determineScopeItems(
 
   // ── Drywall: demolish if high moisture or Cat 2/3 ──────────────────────────
 
-  const drywallAreas = areasWith(input.affectedAreas, DRYWALL);
+  // Contaminated water condemns it in every area; moisture, only where it's wet.
+  const contaminated = input.category === "2" || input.category === "3";
+  const toRemove = (kind: RegExp, limit: number) => {
+    const areas = areasWith(input.affectedAreas, kind);
+    return contaminated ? areas : readingAbove(areas, kind, limit);
+  };
+  const drywallAreas = toRemove(DRYWALL, 20);
 
   if (drywallAreas.length > 0) {
-    const highMoistureDrywall = readsAbove(drywallAreas, DRYWALL, 20);
-
-    if (
-      highMoistureDrywall ||
-      input.category === "2" ||
-      input.category === "3"
-    ) {
-      scopeItems.push({
-        itemType: "demolish_drywall",
-        description: "Demolish Affected Drywall",
-        justification:
-          "Drywall with moisture > 20% or Category 2/3 contamination requires removal per IICRC S500 and NCC 2022.",
-        standardReference: DRYWALL_CLAUSE,
-        clauseRefs: [DRYWALL_CLAUSE, "NCC 2022"],
-        isRequired: true,
-        quantity: drywallAreas.reduce(
-          (sum, area) => sum + area.affectedSquareFootage,
-          0,
-        ),
-        unit: "m²",
-        specification: "Remove to 300 mm above highest moisture reading",
-      });
-    }
+    scopeItems.push({
+      itemType: "demolish_drywall",
+      description: "Demolish Affected Drywall",
+      justification:
+        "Drywall with moisture > 20% or Category 2/3 contamination requires removal per IICRC S500 and NCC 2022.",
+      standardReference: DRYWALL_CLAUSE,
+      clauseRefs: [DRYWALL_CLAUSE, "NCC 2022"],
+      isRequired: true,
+      quantity: drywallAreas.reduce(
+        (sum, area) => sum + area.affectedSquareFootage,
+        0,
+      ),
+      unit: "m²",
+      specification: "Remove to 300 mm above highest moisture reading",
+    });
   }
 
   // ── Carpet removal (Cat 2/3 or high moisture) ──────────────────────────────
 
-  const carpetAreas = areasWith(input.affectedAreas, CARPET);
+  const carpetAreas = toRemove(CARPET, 15);
 
   if (carpetAreas.length > 0) {
-    if (
-      input.category === "2" ||
-      input.category === "3" ||
-      readsAbove(carpetAreas, CARPET, 15)
-    ) {
-      scopeItems.push({
-        itemType: "remove_carpet",
-        description: "Remove Affected Carpet",
-        justification:
-          "Carpet affected by Category 2/3 water or high moisture requires removal per IICRC S500.",
-        standardReference: EXTRACTION_CLAUSE,
-        clauseRefs: [EXTRACTION_CLAUSE],
-        isRequired: true,
-        quantity: carpetAreas.reduce(
-          (sum, area) => sum + area.affectedSquareFootage,
-          0,
-        ),
-        unit: "m²",
-      });
-    }
+    scopeItems.push({
+      itemType: "remove_carpet",
+      description: "Remove Affected Carpet",
+      justification:
+        "Carpet affected by Category 2/3 water or high moisture requires removal per IICRC S500.",
+      standardReference: EXTRACTION_CLAUSE,
+      clauseRefs: [EXTRACTION_CLAUSE],
+      isRequired: true,
+      quantity: carpetAreas.reduce(
+        (sum, area) => sum + area.affectedSquareFootage,
+        0,
+      ),
+      unit: "m²",
+    });
   }
 
   // ── Building code triggered items ──────────────────────────────────────────

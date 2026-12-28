@@ -99,7 +99,14 @@ export async function POST(
         propertyPostcode: true,
         // Undamaged reference readings and withdrawn ones would read as damage.
         moistureReadings: {
-          where: { isBaseline: false, invalidatedAt: null },
+          // Humidity and temperature are left out here, not after `take`, or
+          // they could crowd out every moisture reading.
+          where: {
+            isBaseline: false,
+            invalidatedAt: null,
+            OR: [{ unit: null }, { unit: { notIn: ["RH", "CELSIUS"] } }],
+          },
+          orderBy: { recordedAt: "desc" },
           take: 200,
           select: {
             location: true,

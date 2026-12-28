@@ -124,6 +124,7 @@ describe("POST /api/inspections/[id]/classify", () => {
     expect(inspectionFindUnique.mock.calls[0][0].select.moistureReadings.where).toEqual({
       isBaseline: false,
       invalidatedAt: null,
+      OR: [{ unit: null }, { unit: { notIn: ["RH", "CELSIUS"] } }],
     });
   });
 

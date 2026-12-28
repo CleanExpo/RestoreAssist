@@ -29,8 +29,8 @@ import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 import { holdDryingReadings } from "@/lib/drying-goal/evidence";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import { groupFigures } from "@/lib/moisture/scale-averages";
 import {
-  groupFigures,
   groupReadings,
   type GroupReadingsResult,
 } from "@/lib/services/ai/group-readings";
@@ -94,7 +94,13 @@ export async function POST(
     // References, withdrawn readings, humidity and temperature say nothing
     // about which areas are wet.
     const rows = await prisma.moistureReading.findMany({
-      where: { inspectionId, isBaseline: false, invalidatedAt: null },
+      // Left out here, not after `take`, or they could crowd out every reading.
+      where: {
+        inspectionId,
+        isBaseline: false,
+        invalidatedAt: null,
+        OR: [{ unit: null }, { unit: { notIn: ["RH", "CELSIUS"] } }],
+      },
       select: {
         id: true,
         location: true,
@@ -297,6 +303,19 @@ export async function PATCH(
       // The same lock, in the same order, as the drying sign-off. Taken in the
       // order the groups arrive, the two could each wait on the other.
       await holdDryingReadings(tx, inspectionId);
+      // A reading deleted or withdrawn since the preview: apply none of it, or
+      // clearUnlisted would wipe labels for a group that no longer stands.
+      const standing = await tx.moistureReading.count({
+        where: {
+          id: { in: [...touchedIds] },
+          inspectionId,
+          invalidatedAt: null,
+          ...(tenancy.data.childInspectionFilter && {
+            inspection: tenancy.data.childInspectionFilter,
+          }),
+        },
+      });
+      if (standing !== touchedIds.size) return null;
       let updated = 0;
       for (const op of ops) {
         const r = await (tx.moistureReading.updateMany as any)({
@@ -328,6 +347,13 @@ export async function PATCH(
       }
       return { updated, cleared };
     });
+    if (!result) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "Some of these readings have been removed. Group the readings again.",
+        status: 409,
+      });
+    }
 
     await prisma.auditLog
       .create({

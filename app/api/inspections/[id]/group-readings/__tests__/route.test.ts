@@ -160,7 +160,12 @@ describe("POST /api/inspections/[id]/group-readings", () => {
     ]);
     groupReadings.mockResolvedValueOnce({ ok: true, data: { groups: [], unsortedReadingIds: [] } });
     await POST(postRequest(), { params: Promise.resolve({ id: "inspection_1" }) });
-    expect(moistureReadingFindMany.mock.calls[0][0].where).toMatchObject({ isBaseline: false, invalidatedAt: null });
+    expect(moistureReadingFindMany.mock.calls[0][0].where).toMatchObject({
+      isBaseline: false,
+      invalidatedAt: null,
+      // In the query, or 500 humidity rows would leave no room for a moisture one.
+      OR: [{ unit: null }, { unit: { notIn: ["RH", "CELSIUS"] } }],
+    });
     const sent = groupReadings.mock.calls[0][0].payload.readings;
     expect(sent.map((r: { id: string }) => r.id)).toEqual(["wme", "mc"]);
 

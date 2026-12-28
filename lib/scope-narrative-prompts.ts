@@ -217,7 +217,7 @@ export function buildScopeUserMessage(input: ScopeNarrativeInput): string {
           ? "reference reading from unaffected like material"
           : "starting guide, not a standard";
       lines.push(
-        `- ${r.location} (${r.surfaceType}): ${r.reading} [${r.status === "UNRESOLVED" ? "reference is on another meter scale, so not compared" : `goal ${r.goal}, ${basis}`}] ${statusEmoji} ${r.status}`,
+        `- ${r.location} (${r.surfaceType}): ${r.reading} [${r.status === "UNRESOLVED" ? "not compared: it needs a matching reference reading" : `goal ${r.goal}, ${basis}`}] ${statusEmoji} ${r.status}`,
       );
     }
     lines.push(

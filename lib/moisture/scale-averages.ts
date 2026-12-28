@@ -29,8 +29,24 @@ export function averagesByScale(
 
 /** "25.0% WME and 8.0% MC", each scale named when it was recorded. */
 export function averagesText(averages: ReadonlyArray<ScaleAverage>): string {
-  if (averages.length === 0) return "0.0%";
+  if (averages.length === 0) return "not measured";
   return averages
     .map(({ scale, average }) => moistureText(average.toFixed(1), scale))
     .join(" and ");
+}
+
+// 16% MC is a starting guide value for gypsum and timber, not a standard
+// threshold: no source for the number is cited (RA-8508 / RA-8511).
+const ELEVATED_THRESHOLD = 16;
+
+/** The figures shown beside a group of readings. The guide isn't a WME figure. */
+export function groupFigures(
+  readings: ReadonlyArray<{ moistureLevel: number; unit?: string | null }>,
+): { averages: ScaleAverage[]; elevatedCount: number } {
+  return {
+    averages: averagesByScale(readings),
+    elevatedCount: readings.filter(
+      (r) => meterScale(r.unit) !== "WME" && r.moistureLevel >= ELEVATED_THRESHOLD,
+    ).length,
+  };
 }

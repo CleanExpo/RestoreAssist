@@ -17,6 +17,7 @@ import {
 import { classifyWaterDamage } from "@/lib/nir-classification-engine";
 import { determineScopeItems } from "@/lib/nir-scope-determination";
 import { relationalDryingGoalRows } from "@/lib/reports/pdf-moisture-readings";
+import { averagesText, groupFigures } from "../scale-averages";
 import { judgeReadings, wettestPerSurface } from "../judged-readings";
 import { latestMonitoringReadingsForDryingGoal } from "../latest-monitoring-readings";
 
@@ -149,6 +150,34 @@ describe("work and class from more than one material or meter scale", () => {
       affectedAreas: [{ roomZoneId: "Lounge", affectedSquareFootage: 20, materials }],
     } as Parameters<typeof determineScopeItems>[0]).map((item) => item.itemType);
 
+  it("only the wet room's wall and carpet are taken out, by any name for them", () => {
+    const area = (roomZoneId: string, affectedSquareFootage: number, wall: string, wallLevel: number, carpet: number) => ({
+      roomZoneId, affectedSquareFootage, waterSource: "Clean Water",
+      materials: [{ surfaceType: wall, moistureLevel: wallLevel }, { surfaceType: "Carpet", moistureLevel: carpet }],
+    });
+    const removed = (category: string, wall: string) =>
+      determineScopeItems({
+        category, class: "2", waterSource: "Clean Water",
+        affectedAreas: [area("Hall", 10, wall, 30, 40), area("Den", 30, wall, 1, 1)],
+      } as Parameters<typeof determineScopeItems>[0])
+        .filter((i) => ["demolish_drywall", "remove_carpet"].includes(i.itemType))
+        .map((i) => i.quantity);
+    for (const wall of ["Drywall", "Dry wall", "Gyprock", "Plasterboard", "Sheetrock", "GIB board", "Gypsum"]) {
+      expect(removed("1", wall), wall).toEqual([10, 10]);
+    }
+    // Contaminated water condemns every room it reached.
+    expect(removed("3", "Drywall")).toEqual([40, 40]);
+  });
+
+  it("a room nobody measured has no average, rather than 0%", () => {
+    expect(averagesText([])).toBe("not measured");
+  });
+
+  it("the %MC guide doesn't call a WME reading elevated", () => {
+    expect(groupFigures([{ moistureLevel: 18, unit: "WME" }]).elevatedCount).toBe(0);
+    expect(groupFigures([{ moistureLevel: 18, unit: "PERCENT_MC" }]).elevatedCount).toBe(1);
+  });
+
   it("a room's wettest reading of each material is kept", () => {
     const judged = judgeReadings([
       reading({ surfaceType: "Carpet", moistureLevel: 40 }),
@@ -167,6 +196,7 @@ describe("work and class from more than one material or meter scale", () => {
     const drywallOnly = scopeOf([{ surfaceType: "Drywall", moistureLevel: 30 }]);
     expect(new Set(both)).toEqual(new Set([...carpetOnly, ...drywallOnly]));
     expect(both).toContain("remove_carpet");
+    expect(both).toContain("demolish_drywall");
     // Wet carpet beside it doesn't condemn dry drywall.
     expect(scopeOf([{ surfaceType: "Carpet", moistureLevel: 40 }, { surfaceType: "Drywall", moistureLevel: 5 }])).toEqual(carpetOnly);
   });

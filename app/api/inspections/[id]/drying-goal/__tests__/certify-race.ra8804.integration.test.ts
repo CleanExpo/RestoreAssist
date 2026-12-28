@@ -6,7 +6,8 @@
  * watching Postgres. Runs only with DATABASE_URL (CI Unit Tests job,
  * npm run test:db).
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { __resetRateLimitStore } from "@/lib/rate-limiter";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import type { Prisma } from "@prisma/client";
 
@@ -330,6 +331,31 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
           { params: Promise.resolve({ id }) },
         )
       ).status;
+
+    // The route takes ten a minute from one person.
+    beforeEach(() => __resetRateLimitStore());
+
+    it("a reading deleted or withdrawn since the preview refuses the lot", async () => {
+      const job = await seedDryJob("stale groups");
+      const labels = () =>
+        prisma.moistureReading.findMany({
+          where: { inspectionId: job.id },
+          select: { id: true, affectedArea: true },
+          orderBy: { id: "asc" },
+        });
+      const { id: withdrawn } = await prisma.moistureReading.findFirstOrThrow({
+        where: { inspectionId: job.id, id: { not: job.hall } },
+      });
+      await prisma.moistureReading.update({ where: { id: withdrawn }, data: { invalidatedAt: new Date() } });
+      await prisma.moistureReading.updateMany({ where: { inspectionId: job.id }, data: { affectedArea: "As it was" } });
+      const before = await labels();
+      for (const readingIds of [["gone"], [job.hall, "gone"], [job.hall, withdrawn]]) {
+        expect(await group(job.id, [{ name: "Ground floor", readingIds }]), readingIds.join()).toBe(409);
+      }
+      expect(await labels()).toEqual(before);
+      // The one still there can be grouped by itself.
+      expect(await group(job.id, [{ name: "Ground floor", readingIds: [job.hall] }])).toBe(200);
+    });
 
     it("one bad group refuses the lot and leaves every label", async () => {
       const job = await seedDryJob("bad groups");

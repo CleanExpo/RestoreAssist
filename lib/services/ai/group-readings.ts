@@ -13,7 +13,7 @@
 
 import { callAnthropic } from "./anthropic-gateway";
 import type { AnthropicReason } from "./anthropic-gateway";
-import { averagesByScale, type ScaleAverage } from "@/lib/moisture/scale-averages";
+import { groupFigures, type ScaleAverage } from "@/lib/moisture/scale-averages";
 import { moistureText } from "@/lib/moisture/units";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
 
@@ -41,21 +41,6 @@ Output STRICT JSON only — no prose, no code fences:
 }
 
 Every readingId from the input MUST appear exactly once across all "readingIds" arrays plus "unsortedReadingIds". Do NOT invent IDs.`;
-
-// Moisture %MC threshold above which a reading is "elevated" for summary badge.
-// 16%MC is a starting guide value for gypsum/timber, not a standard threshold:
-// no IICRC source for the number is cited (RA-8508 / RA-8511).
-const ELEVATED_THRESHOLD = 16;
-
-/** The figures shown beside a proposed group. */
-export function groupFigures(
-  readings: ReadonlyArray<{ moistureLevel: number; unit: string | null }>,
-): Pick<GroupReadingsGroup, "averages" | "elevatedCount"> {
-  return {
-    averages: averagesByScale(readings),
-    elevatedCount: readings.filter((r) => r.moistureLevel >= ELEVATED_THRESHOLD).length,
-  };
-}
 
 export type GroupReadingsReason = AnthropicReason | "PARSE_FAILED";
 
@@ -193,7 +178,7 @@ Group these into affected areas per IICRC S500:2021 §6. Respond with the strict
     if (!g || typeof (g as { name?: unknown }).name !== "string") continue;
     const gObj = g as { name: string; readingIds?: unknown };
     const ids: string[] = Array.isArray(gObj.readingIds)
-      ? (gObj.readingIds as unknown[]).filter(
+      ? [...new Set(gObj.readingIds as unknown[])].filter(
           (id): id is string =>
             typeof id === "string" && validIds.has(id) && !seen.has(id),
         )
