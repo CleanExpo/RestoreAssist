@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
 import { toClientPortalReportDetail } from "@/lib/portal/client-safe-report";
+import { WORKSPACE_OWNER_SELECT } from "@/lib/reports/workspace-business";
 
 // GET /api/portal/reports/[id] - Get single report for logged-in client (bearer JWT)
 export async function GET(
@@ -45,8 +46,19 @@ export async function GET(
             businessName: true,
             businessPhone: true,
             businessEmail: true,
-            organization: { select: { country: true } },
+            role: true,
+            organization: {
+              select: {
+                country: true,
+                owner: WORKSPACE_OWNER_SELECT.organization.select.owner,
+              },
+            },
           },
+        },
+        estimates: {
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          select: { status: true, totalIncGST: true },
         },
         approvals: {
           orderBy: {

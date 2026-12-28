@@ -398,6 +398,13 @@ export default function EstimationEngine({
     }));
   };
 
+  // RA-8455: a changed quote needs its own yes from the client.
+  const warnClientAnswerRetired = (saved: { clientAnswerRetired?: boolean }) => {
+    if (saved?.clientAnswerRetired) {
+      toast("The quote changed, so the client needs to be asked to approve it again.");
+    }
+  };
+
   const handleSave = async () => {
     if (estimateIsImmutable) {
       toast.error(
@@ -425,6 +432,7 @@ export default function EstimationEngine({
         if (savedEstimate?.id) setLastSavedEstimate(savedEstimate);
         showSavedGstRate(savedEstimate);
         toast.success("Estimate saved successfully!");
+        warnClientAnswerRetired(savedEstimate);
         onEstimateComplete(savedEstimate);
       } else {
         const error = await response.json();
@@ -479,6 +487,7 @@ export default function EstimationEngine({
         if (savedEstimate?.id) setLastSavedEstimate(savedEstimate);
         showSavedGstRate(savedEstimate);
         toast.success("Progress saved!");
+        warnClientAnswerRetired(savedEstimate);
 
         if (nextTab) {
           setActiveTab(nextTab);

@@ -38,7 +38,7 @@ vi.mock("@/lib/prisma", () => {
     // their own records only.
     user: { findUnique: async () => null },
     report: { findFirst: vi.fn() },
-    reportApproval: { findFirst: vi.fn() },
+    reportApproval: { findFirst: vi.fn(), findUnique: vi.fn(async () => null) },
     scope: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
     $queryRaw: async () => [],
     $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),

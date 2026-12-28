@@ -19,6 +19,7 @@ vi.mock("@/lib/rate-limiter", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     client: { findMany: vi.fn(), deleteMany: vi.fn() },
+    report: { count: vi.fn(async () => 0) },
   },
 }));
 
@@ -51,5 +52,13 @@ describe("DELETE /api/clients/bulk-delete rate-limit key", () => {
       expect.anything(),
       expect.objectContaining({ key: "u1" }),
     );
+  });
+
+  // RA-8455: the report would carry the client's answers to the next client.
+  it("refuses a client who has reports, as deleting one does", async () => {
+    vi.mocked(prisma.report.count).mockResolvedValueOnce(1 as never);
+    const res = await DELETE(makeRequest(["c1"]));
+    expect(res.status).toBe(409);
+    expect(prisma.client.deleteMany).not.toHaveBeenCalled();
   });
 });

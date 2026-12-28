@@ -3,15 +3,20 @@ import type { ClientPrice } from "@/lib/portal/client-price";
 /** RA-8455: the price beside the client's approve button, and in the dialog. */
 export function ClientPriceSummary({
   price,
+  answered = false,
   className = "",
 }: {
   price: ClientPrice | null | undefined;
+  /** The client has already decided, so there is nothing left to ask for. */
+  answered?: boolean;
   className?: string;
 }) {
   if (!price) {
     return (
       <p className={`text-sm ${className}`}>
-        No price is shown here yet. Ask your restorer for it before approving.
+        {answered
+          ? "No price was recorded with this answer."
+          : "No price is shown here yet, so it can't be approved. Ask your restorer for it."}
       </p>
     );
   }

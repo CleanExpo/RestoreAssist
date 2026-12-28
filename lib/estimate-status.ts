@@ -37,6 +37,13 @@ export const LEGAL_TRANSITIONS: Record<
   WITHDRAWN: [],
 };
 
+/** The quote came to an end without a yes. */
+export const CLOSED_STATUSES: ReadonlySet<EstimateStatus> = new Set([
+  "REJECTED",
+  "EXPIRED",
+  "WITHDRAWN",
+]);
+
 export function isEstimateStatus(v: unknown): v is EstimateStatus {
   return (
     typeof v === "string" && (ALLOWED_STATUSES as readonly string[]).includes(v)

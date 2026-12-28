@@ -71,6 +71,7 @@ vi.mock("@/lib/prisma", () => ({
       create: (...args: unknown[]) => estimateCreate(...args),
       update: (...args: unknown[]) => estimateUpdate(...args),
     },
+    reportApproval: { findUnique: async () => null },
     estimateLineItem: {
       findMany: (...args: unknown[]) => estimateLineItemFindMany(...args),
       update: (...args: unknown[]) => estimateLineItemUpdate(...args),

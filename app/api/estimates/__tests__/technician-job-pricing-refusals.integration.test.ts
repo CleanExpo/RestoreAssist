@@ -430,20 +430,22 @@ describe.skipIf(!HAS_DB)(
 
         const again = await ok(requestApproval("owner", p.job), 201);
         expect(again.json.approval).toMatchObject({
-          id,
           status: "PENDING",
           amount: PRICE.total * 2,
           respondedAt: null,
         });
-        await ok(respond("owner", p.job, id, "APPROVED"));
+        // The old question is gone, so its page can't answer the new one.
+        const stale = await respond("owner", p.job, id, "APPROVED");
+        expect(stale.status, JSON.stringify(stale.json)).toBe(404);
+        await ok(respond("owner", p.job, again.json.approval.id, "APPROVED"));
         await ok(move("owner", p.estimateId, "APPROVED"));
       });
 
       it("a newer refusal replaces an earlier yes", async () => {
         const p = await priced("withdrawn");
-        const id = await clientSaidYes(p);
-        await ok(requestApproval("owner", p.job), 201);
-        await ok(respond("owner", p.job, id, "REJECTED"));
+        await clientSaidYes(p);
+        const again = await ok(requestApproval("owner", p.job), 201);
+        await ok(respond("owner", p.job, again.json.approval.id, "REJECTED"));
 
         const res = await move("owner", p.estimateId, "APPROVED");
 
@@ -469,7 +471,7 @@ describe.skipIf(!HAS_DB)(
         await ok(move("owner", p.estimateId, "APPROVED"));
       });
 
-      it("the client cannot be asked about a colleague's job with no estimate", async () => {
+      it("the client cannot be asked about a job with no estimate", async () => {
         const job = await seedJob("technician", "unpriced");
 
         const res = await requestApproval("owner", job);
@@ -479,7 +481,7 @@ describe.skipIf(!HAS_DB)(
           prisma.reportApproval.count({ where: { reportId: job.report } }),
         ).resolves.toBe(0);
         const own = await seedJob("owner", "owners-unpriced");
-        await ok(requestApproval("owner", own), 201);
+        expect((await requestApproval("owner", own)).status).toBe(409);
       });
 
       it("the client is not asked again once the estimate is approved", async () => {
@@ -496,13 +498,15 @@ describe.skipIf(!HAS_DB)(
 
       it("a first scope save is refused once the client has approved the scope of work", async () => {
         const job = await seedJob("technician", "scope-approved-first-save");
-        const asked = await ok(
-          requestApproval("technician", job, { approvalType: "SCOPE_OF_WORK" }),
-          201,
-        );
-        await ok(
-          respond("technician", job, asked.json.approval.id, "APPROVED"),
-        );
+        // Answered before the client could only be asked about a saved scope.
+        await prisma.reportApproval.create({
+          data: {
+            reportId: job.report,
+            approvalType: "SCOPE_OF_WORK",
+            status: "APPROVED",
+            respondedAt: ago(2),
+          },
+        });
         const before = await footprint(job);
 
         const res = await saveScope("manager", scopeBody(job));
@@ -554,6 +558,7 @@ describe.skipIf(!HAS_DB)(
         const res = await portalAnswer(
           request("POST", `/api/portal/reports/${p.job.report}/approvals`, {
             approvalType: "COST_ESTIMATE",
+            approvalId: asked.json.approval.id,
             status: "APPROVED",
             amount: 1,
           }),
@@ -572,6 +577,7 @@ describe.skipIf(!HAS_DB)(
 
       it("a technician's scope of work approval is unchanged", async () => {
         const job = await seedJob("technician", "scope-of-work");
+        await ok(saveScope("owner", scopeBody(job)));
 
         const asked = await ok(
           requestApproval("technician", job, { approvalType: "SCOPE_OF_WORK" }),

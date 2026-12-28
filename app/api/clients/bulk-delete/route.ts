@@ -60,6 +60,20 @@ export async function DELETE(request: NextRequest) {
       });
     }
 
+    // The same rule as deleting one client. A report that lost its client would
+    // carry their answers and notes to whoever is linked to it next.
+    const withReports = await prisma.report.count({
+      where: { clientId: { in: ids } },
+    });
+    if (withReports > 0) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "Some of these clients have reports, so they can't be deleted. Archive them instead.",
+        status: 409,
+      });
+    }
+
     await prisma.client.deleteMany({
       where: {
         id: { in: ids },

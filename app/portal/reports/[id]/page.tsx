@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
+import { useEffect, useRef, useState, use } from "react";
 import { useRouter } from "next/navigation";
 import {
   getStoredClientSession,
@@ -67,8 +67,17 @@ interface Report {
     respondedAt: string | null;
     clientComments: string | null;
     price?: ClientPrice | null;
+    open: boolean;
   }>;
 }
+
+type AnswerDraft = {
+  request: Report["approvals"][number];
+  status: "" | "APPROVED" | "REJECTED" | "CHANGES_REQUESTED";
+  comments: string;
+  /** Sent as the Idempotency-Key. */
+  key: string;
+};
 
 export default function PortalReportDetail({
   params,
@@ -79,15 +88,13 @@ export default function PortalReportDetail({
   const router = useRouter();
   const [report, setReport] = useState<Report | null>(null);
   const [loading, setLoading] = useState(true);
-  const [showApprovalModal, setShowApprovalModal] = useState(false);
-  const [approvalType, setApprovalType] = useState<
-    "SCOPE_OF_WORK" | "COST_ESTIMATE" | null
-  >(null);
-  const [approvalStatus, setApprovalStatus] = useState<
-    "APPROVED" | "REJECTED" | "CHANGES_REQUESTED"
-  >("APPROVED");
-  const [comments, setComments] = useState("");
+  // The one request being answered, exactly as it was when it was opened. A
+  // refresh never changes it, and nothing carries over to the next one.
+  const [draft, setDraft] = useState<AnswerDraft | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  /** The page may be out of date, so nothing can be answered from it. */
+  const [stale, setStale] = useState(false);
+  const newestLoad = useRef(0);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   useEffect(() => {
@@ -100,8 +107,10 @@ export default function PortalReportDetail({
   }, [router]);
 
   const fetchReport = async () => {
+    const load = ++newestLoad.current;
     try {
       const response = await portalFetch(`/api/portal/reports/${id}`);
+      if (load !== newestLoad.current) return; // a newer one is on its way
       if (!response.ok) {
         if (response.status === 401) {
           router.push("/portal/login");
@@ -115,33 +124,45 @@ export default function PortalReportDetail({
         throw new Error("Failed to fetch report");
       }
       const data = await response.json();
+      if (load !== newestLoad.current) return;
       setReport(data.report);
+      setStale(false);
     } catch (error) {
+      if (load !== newestLoad.current) return;
       console.error("Error fetching report:", error);
       toast.error("Failed to load report");
     } finally {
-      setLoading(false);
+      if (load === newestLoad.current) setLoading(false);
     }
   };
 
-  const handleApprovalClick = (type: "SCOPE_OF_WORK" | "COST_ESTIMATE") => {
-    setApprovalType(type);
-    setShowApprovalModal(true);
-  };
-
-  // RA-8455: an open restorer request wins over an older answer, so the
-  // homeowner always has a control while a request is pending.
-  const scopeState = portalApprovalState(report?.approvals ?? [], "SCOPE_OF_WORK");
-  const costState = portalApprovalState(report?.approvals ?? [], "COST_ESTIMATE");
+  const approvals = report?.approvals ?? [];
+  const scopeState = portalApprovalState(approvals, "SCOPE_OF_WORK");
+  const costState = portalApprovalState(approvals, "COST_ESTIMATE");
   const scopeApproval =
     scopeState.kind === "answered" ? scopeState.approval : undefined;
   const costApproval =
     costState.kind === "answered" ? costState.approval : undefined;
-  const shownPrice =
-    costState.kind === "none" ? null : costState.approval.price;
+
+  const costRequest =
+    costState.kind === "requested" ? costState.approval : undefined;
+
+  const openRequest = (state: typeof scopeState) => {
+    if (state.kind !== "requested") return;
+    setDraft({
+      request: state.approval,
+      status: "",
+      comments: "",
+      key: crypto.randomUUID(),
+    });
+  };
+  // A changed answer is a new submission; the same one sent again is a retry.
+  const editDraft = (change: Partial<Pick<AnswerDraft, "status" | "comments">>) =>
+    setDraft((d) => d && { ...d, ...change, key: crypto.randomUUID() });
 
   const handleSubmitApproval = async () => {
-    if (!approvalType) return;
+    if (!draft?.status) return;
+    const { request, status, comments, key } = draft;
 
     setSubmitting(true);
 
@@ -152,39 +173,53 @@ export default function PortalReportDetail({
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "Idempotency-Key": crypto.randomUUID(),
+            "Idempotency-Key": key,
           },
           body: JSON.stringify({
-            approvalType,
-            status: approvalStatus,
+            approvalType: request.approvalType,
+            // The request on screen, so an answer to an older one is refused.
+            approvalId: request.id,
+            status,
             clientComments: comments || null,
-            // The price on screen, so an answer to an old price is refused.
-            ...(approvalType === "COST_ESTIMATE" &&
-            costState.kind === "requested"
-              ? { seenTotalCents: shownPrice?.totalCents ?? null }
-              : {}),
           }),
         },
       );
 
+      if (response.status === 401) {
+        toast.error("Please sign in again to send your answer");
+        router.push("/portal/login");
+        return;
+      }
       if (response.status === 409) {
         toast.error(
           apiErrorMessage(await response.json().catch(() => null)) ||
             "Failed to submit approval",
         );
-        setShowApprovalModal(false);
-        fetchReport(); // Show what is being asked now
+        setDraft(null);
+        setStale(true);
+        void fetchReport(); // Show what is being asked now
         return;
       }
       if (!response.ok) throw new Error("Failed to submit approval");
 
-      toast.success("Approval submitted successfully!");
-      setShowApprovalModal(false);
-      setComments("");
-      fetchReport(); // Refresh report data
+      toast.success("Your answer has been sent");
+      // Shown straight away, so a slow or failed refresh can't ask again.
+      setReport(
+        (current) =>
+          current && {
+            ...current,
+            approvals: current.approvals.map((a) =>
+              a.id === request.id
+                ? { ...a, status, clientComments: comments || null, open: false }
+                : a,
+            ),
+          },
+      );
+      setDraft(null);
+      void fetchReport();
     } catch (error) {
       console.error("Error submitting approval:", error);
-      toast.error("Failed to submit approval");
+      toast.error("Your answer may not have been sent. Try again");
     } finally {
       setSubmitting(false);
     }
@@ -402,13 +437,26 @@ export default function PortalReportDetail({
 
           <div className="space-y-4">
             {/* Scope of Work Approval */}
+            {stale && (
+              <p role="status" className="text-sm text-yellow-300">
+                Checking what is being asked now.{" "}
+                <button
+                  type="button"
+                  onClick={() => void fetchReport()}
+                  className="min-h-11 underline"
+                >
+                  Try again
+                </button>
+              </p>
+            )}
             <div className="rounded-lg border border-white/10 bg-slate-950/30 p-4">
               <div className="flex items-center justify-between mb-2">
                 <h3 className="font-semibold text-white/90">Scope of Work</h3>
                 <PortalApprovalAction
                   state={scopeState}
                   statusIcon={(status) => getStatusBadge(status).icon}
-                  onRespond={() => handleApprovalClick("SCOPE_OF_WORK")}
+                  onRespond={() => openRequest(scopeState)}
+                  disabled={stale}
                 />
               </div>
               <p className="text-sm text-slate-400">
@@ -452,11 +500,18 @@ export default function PortalReportDetail({
                 <PortalApprovalAction
                   state={costState}
                   statusIcon={(status) => getStatusBadge(status).icon}
-                  onRespond={() => handleApprovalClick("COST_ESTIMATE")}
+                  onRespond={() => openRequest(costState)}
+                  disabled={stale}
                 />
               </div>
-              <ClientPriceSummary price={shownPrice} className="text-white/90" />
-              {shownPrice && !costApproval && (
+              {(costState.kind === "requested" || costApproval) && (
+                <ClientPriceSummary
+                  price={(costApproval ?? costRequest)?.price}
+                  answered={Boolean(costApproval)}
+                  className="text-white/90"
+                />
+              )}
+              {costRequest?.price && (
                 <p className="mt-2 text-sm text-slate-400">
                   Review whether you agree to proceed at this price.
                 </p>
@@ -504,16 +559,15 @@ export default function PortalReportDetail({
         </div>
 
       <Dialog
-        open={showApprovalModal && approvalType !== null}
+        open={draft !== null}
         onOpenChange={(open) => {
-          setShowApprovalModal(open);
-          if (!open) setComments("");
+          if (!open && !submitting) setDraft(null);
         }}
       >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="text-xl text-brand-navy">
-              {approvalType === "SCOPE_OF_WORK"
+              {draft?.request.approvalType === "SCOPE_OF_WORK"
                 ? "Scope of Work"
                 : "Cost Estimate"}{" "}
               Approval
@@ -525,8 +579,11 @@ export default function PortalReportDetail({
           </DialogHeader>
 
           <div className="space-y-4 py-2">
-            {approvalType === "COST_ESTIMATE" && (
-              <ClientPriceSummary price={shownPrice} className="text-brand-navy" />
+            {draft?.request.approvalType === "COST_ESTIMATE" && (
+              <ClientPriceSummary
+                price={draft.request.price}
+                className="text-foreground"
+              />
             )}
             <div>
               <Label htmlFor="approval-decision" className="mb-2 text-brand-navy">
@@ -534,11 +591,20 @@ export default function PortalReportDetail({
               </Label>
               <select
                 id="approval-decision"
-                value={approvalStatus}
-                onChange={(e) => setApprovalStatus(e.target.value as any)}
+                value={draft?.status ?? ""}
+                disabled={submitting}
+                onChange={(e) =>
+                  editDraft({ status: e.target.value as AnswerDraft["status"] })
+                }
                 className="min-h-11 w-full px-4 py-2 border border-brand-slate/30 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-cta"
               >
-                <option value="APPROVED">Approve</option>
+                <option value="" disabled>
+                  Choose your answer
+                </option>
+                {(draft?.request.approvalType !== "COST_ESTIMATE" ||
+                  draft.request.price) && (
+                  <option value="APPROVED">Approve</option>
+                )}
                 <option value="REJECTED">Reject</option>
                 <option value="CHANGES_REQUESTED">Request Changes</option>
               </select>
@@ -550,8 +616,9 @@ export default function PortalReportDetail({
               </Label>
               <textarea
                 id="approval-comments"
-                value={comments}
-                onChange={(e) => setComments(e.target.value)}
+                value={draft?.comments ?? ""}
+                disabled={submitting}
+                onChange={(e) => editDraft({ comments: e.target.value })}
                 rows={4}
                 className="min-h-24 w-full px-4 py-2 border border-brand-slate/30 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-cta"
                 placeholder="Add any comments or feedback..."
@@ -561,7 +628,7 @@ export default function PortalReportDetail({
 
           <DialogFooter className="grid grid-cols-2 gap-3 sm:grid-cols-2">
             <button
-              onClick={() => setShowApprovalModal(false)}
+              onClick={() => setDraft(null)}
               disabled={submitting}
               className="min-h-11 px-4 py-2 border border-brand-slate/30 text-brand-navy rounded-lg hover:bg-brand-cloud transition-colors disabled:opacity-50"
             >
@@ -569,7 +636,7 @@ export default function PortalReportDetail({
             </button>
             <button
               onClick={handleSubmitApproval}
-              disabled={submitting}
+              disabled={submitting || !draft?.status}
               className="min-h-11 px-4 py-2 bg-brand-cta text-white rounded-lg hover:bg-brand-cta-hover transition-colors disabled:opacity-50"
             >
               {submitting ? "Submitting..." : "Submit"}

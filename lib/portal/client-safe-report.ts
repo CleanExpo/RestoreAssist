@@ -1,4 +1,6 @@
+import { priceStillStands } from "@/lib/estimate/client-approval";
 import { clientPriceForApproval } from "@/lib/portal/client-price";
+import { workspaceBusiness, type WorkspaceAuthor } from "@/lib/reports/workspace-business";
 
 export type ClientPortalApprovalDto = {
   id: string;
@@ -77,11 +79,10 @@ export function toClientPortalReportDetail(report: {
   client: { name: string; email: string; phone: string | null } | null;
   user: {
     name: string | null;
-    businessName: string | null;
-    businessPhone: string | null;
-    businessEmail: string | null;
     organization: { country: string | null } | null;
-  };
+  } & WorkspaceAuthor;
+  /** The newest one, which is the one a client is asked about. */
+  estimates: Array<{ status: string; totalIncGST: number | null }>;
   approvals: Array<{
     id: string;
     approvalType: string;
@@ -92,7 +93,7 @@ export function toClientPortalReportDetail(report: {
     clientComments: string | null;
   }>;
 }) {
-  const { organization, ...contractor } = report.user;
+  const { businessName, businessPhone, businessEmail } = workspaceBusiness(report.user);
   return {
     id: report.id,
     title: report.title,
@@ -106,7 +107,7 @@ export function toClientPortalReportDetail(report: {
     scopeOfWorksDocument: null,
     costEstimationDocument: null,
     client: report.client,
-    user: contractor,
+    user: { name: report.user.name, businessName, businessPhone, businessEmail },
     approvals: report.approvals.map((a) => ({
       id: a.id,
       approvalType: a.approvalType,
@@ -114,7 +115,13 @@ export function toClientPortalReportDetail(report: {
       requestedAt: a.requestedAt,
       respondedAt: a.respondedAt,
       clientComments: a.clientComments,
-      price: clientPriceForApproval(a, organization?.country),
+      price: clientPriceForApproval(a, report.user.organization?.country),
+      // False while the quote is being changed: there is nothing to answer yet.
+      open:
+        a.status === "PENDING" &&
+        (a.approvalType !== "COST_ESTIMATE" ||
+          a.amount === null ||
+          priceStillStands(a.amount, report.estimates[0])),
     })),
   };
 }

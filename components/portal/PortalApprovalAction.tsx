@@ -20,10 +20,13 @@ const ANSWERED_BADGE: Record<string, string> = {
 export function PortalApprovalAction<T extends PortalApprovalRow>({
   state,
   onRespond,
+  disabled = false,
   statusIcon,
 }: {
   state: PortalApprovalState<T>;
   onRespond: () => void;
+  /** While the page is finding out what is being asked now. */
+  disabled?: boolean;
   /** Optional icon for an answered badge; the caller owns the icon set. */
   statusIcon?: (status: string) => ReactNode;
 }) {
@@ -41,17 +44,26 @@ export function PortalApprovalAction<T extends PortalApprovalRow>({
     );
   }
 
+  if (state.kind !== "requested") {
+    return (
+      <p className="text-right text-xs text-slate-400">
+        {state.kind === "changing"
+          ? "Your restorer is updating this. You will be asked again."
+          : "Your restorer has not asked for your decision yet."}
+      </p>
+    );
+  }
+
   return (
     <div className="flex flex-col items-end gap-1">
-      {state.kind === "requested" && (
-        <p className="text-xs text-yellow-300">
-          Your restorer has asked for your decision.
-        </p>
-      )}
+      <p className="text-xs text-yellow-300">
+        Your restorer has asked for your decision.
+      </p>
       <button
         type="button"
         onClick={onRespond}
-        className={`${clientPortalPrimaryLink} !min-h-10 text-sm`}
+        disabled={disabled}
+        className={`${clientPortalPrimaryLink} !min-h-10 text-sm disabled:opacity-50`}
       >
         Review & Approve
       </button>

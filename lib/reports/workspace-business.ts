@@ -43,12 +43,12 @@ type BusinessFields = {
   businessEmail?: string | null;
 };
 
-type AuthorRow = BusinessFields & {
+export type WorkspaceAuthor = BusinessFields & {
   role?: string | null;
   organization?: { owner?: BusinessFields | null } | null;
 };
 
-export function workspaceBusiness(author: AuthorRow): BusinessFields {
+export function workspaceBusiness(author: WorkspaceAuthor): BusinessFields {
   const owner =
     author.role === "ADMIN" ? null : (author.organization?.owner ?? null);
   const source = owner?.businessName ? owner : author;

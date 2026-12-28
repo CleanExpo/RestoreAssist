@@ -571,7 +571,7 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
     const techName = `Sam Walkthrough (updated ${new Date().toISOString().slice(11, 16)} UTC)`;
     const submit = await hit(owner.ctx.request, "POST", `/api/inspections/${F.jobId}/submit`, {}, undefined, 60_000);
     const approval = F.reportId
-      ? await hit(owner.ctx.request, "POST", `/api/reports/${F.reportId}/approvals`, { approvalType: "COST_ESTIMATE", amount: 1250 })
+      ? await hit(owner.ctx.request, "POST", `/api/reports/${F.reportId}/approvals`, { approvalType: "COST_ESTIMATE" })
       : null;
     const patch = await hit(owner.ctx.request, "PATCH", `/api/inspections/${F.jobId}`, { technicianName: techName });
     const [afterRes] = await Promise.all([
