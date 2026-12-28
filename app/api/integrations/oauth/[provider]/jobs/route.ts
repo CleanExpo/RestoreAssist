@@ -28,6 +28,7 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { offeredJobType } from "@/lib/claims/claim-profiles";
 import { TO_BE_COMPLETED, linkLateClient } from "@/lib/clients/link-late-client";
+import { holdSyncedClient } from "@/lib/clients/keep-client-details";
 import { unimportedPage } from "@/lib/integrations/unimported";
 import { saveFirstReportEvent } from "@/lib/analytics/first-report-saved";
 import { mirrorToPostHog } from "@/lib/analytics/track";
@@ -380,7 +381,7 @@ export async function POST(
           // Held until this is saved. An import of the client either finishes
           // first and is seen here, or finds this job when it looks for theirs.
           if (externalJob.clientExternalId) {
-            await tx.$queryRaw`SELECT "id" FROM "ExternalClient" WHERE "integrationId" = ${integration.id} AND "externalId" = ${externalJob.clientExternalId} FOR SHARE`;
+            await holdSyncedClient(tx, integration.id, externalJob.clientExternalId);
           }
           await findClient(tx);
           const created = await tx.report.create({

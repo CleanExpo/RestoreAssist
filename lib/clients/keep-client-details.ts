@@ -20,6 +20,17 @@ export async function lockClient(
   return rows[0] ?? null;
 }
 
+/** Keeps a synced client's link as it is until the transaction ends. */
+export async function holdSyncedClient(
+  tx: Prisma.TransactionClient,
+  integrationId: string,
+  externalId: string,
+): Promise<void> {
+  await tx.$queryRaw(
+    Prisma.sql`SELECT "id" FROM "ExternalClient" WHERE "integrationId" = ${integrationId} AND "externalId" = ${externalId} FOR SHARE`,
+  );
+}
+
 /** Each detail is checked as it is written, so one typed a moment ago stays. */
 export async function fillBlankClientDetails(
   tx: Prisma.TransactionClient,
