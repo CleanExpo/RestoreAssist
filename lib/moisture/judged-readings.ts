@@ -15,6 +15,7 @@ import {
   readingGoalStatus,
   storedTargetFor,
   storedTargetsByMaterial,
+  surfaceKey,
   type DryingGoal,
   type GoalStatus,
   type MoistureRowStatus,
@@ -146,6 +147,21 @@ export function wettestNow<T extends MoistureReadingRow>(
     .map(({ row }) => row as T)
     .filter(match)
     .sort((a, b) => b.moistureLevel - a.moistureLevel)[0];
+}
+
+/** The same for each surface: a wet carpet never hides the wet wall beside it. */
+export function wettestPerSurface<T extends MoistureReadingRow>(
+  judged: JudgedReadings<T>,
+  match: (row: T) => boolean,
+): T[] {
+  const bySurface = new Map<string, T>();
+  for (const { row } of currentReadings(judged)) {
+    if (!match(row as T)) continue;
+    const key = surfaceKey(row.surfaceType);
+    const wettest = bySurface.get(key);
+    if (!wettest || row.moistureLevel > wettest.moistureLevel) bySurface.set(key, row as T);
+  }
+  return [...bySurface.values()];
 }
 
 const VERDICT: Record<GoalStatus, string> = {

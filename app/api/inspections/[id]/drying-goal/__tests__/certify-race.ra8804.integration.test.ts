@@ -317,4 +317,48 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
       }
     });
   });
+
+  describe("grouping readings (RA-8804)", () => {
+    const group = async (id: string, assignments: unknown) =>
+      (
+        await groupReadings(
+          new NextRequest(`http://localhost/api/inspections/${id}/group-readings`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ assignments, clearUnlisted: true }),
+          }),
+          { params: Promise.resolve({ id }) },
+        )
+      ).status;
+
+    it("one bad group refuses the lot and leaves every label", async () => {
+      const job = await seedDryJob("bad groups");
+      const hall = { name: "Ground floor", readingIds: [job.hall] };
+      const labels = () =>
+        prisma.moistureReading.findMany({
+          where: { inspectionId: job.id },
+          select: { id: true, affectedArea: true },
+          orderBy: { id: "asc" },
+        });
+      await prisma.moistureReading.updateMany({
+        where: { inspectionId: job.id },
+        data: { affectedArea: "As it was" },
+      });
+      const before = await labels();
+      for (const bad of [
+        [null],
+        [hall, null],
+        [hall, { name: " ", readingIds: ["x"] }],
+        [hall, { name: "Upstairs", readingIds: [] }],
+        [hall, { name: "Upstairs", readingIds: ["x", 7] }],
+        [hall, { name: "Upstairs", readingIds: [job.hall] }],
+      ]) {
+        expect(await group(job.id, bad), JSON.stringify(bad)).toBe(400);
+      }
+      expect(await labels()).toEqual(before);
+      // The same reading listed twice in one group is only one reading.
+      expect(await group(job.id, [{ ...hall, readingIds: [job.hall, job.hall] }])).toBe(200);
+      expect((await labels()).find((r) => r.id === job.hall)!.affectedArea).toBe("Ground floor");
+    });
+  });
 });

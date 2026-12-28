@@ -14,8 +14,10 @@ import {
   hasGuideValue,
   surfaceKey,
 } from "@/lib/iicrc-dry-standards";
+import { classifyWaterDamage } from "@/lib/nir-classification-engine";
+import { determineScopeItems } from "@/lib/nir-scope-determination";
 import { relationalDryingGoalRows } from "@/lib/reports/pdf-moisture-readings";
-import { judgeReadings } from "../judged-readings";
+import { judgeReadings, wettestPerSurface } from "../judged-readings";
 import { latestMonitoringReadingsForDryingGoal } from "../latest-monitoring-readings";
 
 let minute = 0;
@@ -135,5 +137,49 @@ describe("the report's table of drying goals", () => {
   it("keeps the reference reading, whichever rows are printed", () => {
     const rows = dryingGoalTableRows([reading({ isBaseline: true, moistureLevel: 11 }), reading({})]);
     expect(rows).toMatchObject([{ material: "timber", target: 11, basis: "reference" }]);
+  });
+});
+
+describe("work and class from more than one material or meter scale", () => {
+  const scopeOf = (materials: Array<{ surfaceType: string; moistureLevel: number }>) =>
+    determineScopeItems({
+      category: "1",
+      class: "2",
+      waterSource: "Clean Water",
+      affectedAreas: [{ roomZoneId: "Lounge", affectedSquareFootage: 20, materials }],
+    } as Parameters<typeof determineScopeItems>[0]).map((item) => item.itemType);
+
+  it("a room's wettest reading of each material is kept", () => {
+    const judged = judgeReadings([
+      reading({ surfaceType: "Carpet", moistureLevel: 40 }),
+      reading({ surfaceType: "Drywall", moistureLevel: 30 }),
+      reading({ surfaceType: "Drywall", location: "Hall 2", moistureLevel: 22 }),
+    ]);
+    expect(new Map(wettestPerSurface(judged, () => true).map((r) => [r.surfaceType, r.moistureLevel]))).toEqual(new Map([
+      ["Carpet", 40],
+      ["Drywall", 30],
+    ]));
+  });
+
+  it("both wet materials in one room are scoped, each on its own level", () => {
+    const both = scopeOf([{ surfaceType: "Carpet", moistureLevel: 40 }, { surfaceType: "Drywall", moistureLevel: 30 }]);
+    const carpetOnly = scopeOf([{ surfaceType: "Carpet", moistureLevel: 40 }]);
+    const drywallOnly = scopeOf([{ surfaceType: "Drywall", moistureLevel: 30 }]);
+    expect(new Set(both)).toEqual(new Set([...carpetOnly, ...drywallOnly]));
+    expect(both).toContain("remove_carpet");
+    // Wet carpet beside it doesn't condemn dry drywall.
+    expect(scopeOf([{ surfaceType: "Carpet", moistureLevel: 40 }, { surfaceType: "Drywall", moistureLevel: 5 }])).toEqual(carpetOnly);
+  });
+
+  it("the wettest scale decides the class, not an average across scales", () => {
+    const wall = (moistureLevel: number, unit: string) => ({ surfaceType: "carpet", moistureLevel, depth: "Surface", unit });
+    const result = classifyWaterDamage({
+      waterSource: "Clean Water",
+      affectedSquareFootage: 50,
+      moistureReadings: [wall(28, "WME"), wall(1, "PERCENT_MC"), wall(1, "PERCENT_MC")],
+      environmentalData: null,
+    });
+    expect(result.class).toBe("2");
+    expect(JSON.stringify(result)).toContain("28.0% WME and 1.0% MC");
   });
 });

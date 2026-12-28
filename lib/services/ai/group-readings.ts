@@ -13,6 +13,8 @@
 
 import { callAnthropic } from "./anthropic-gateway";
 import type { AnthropicReason } from "./anthropic-gateway";
+import { averagesByScale, type ScaleAverage } from "@/lib/moisture/scale-averages";
+import { moistureText } from "@/lib/moisture/units";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
 
 const SYSTEM_PROMPT = `You are a structural drying expert clustering moisture readings into affected areas (drying chambers) per IICRC S500:2021 §6.
@@ -45,6 +47,16 @@ Every readingId from the input MUST appear exactly once across all "readingIds" 
 // no IICRC source for the number is cited (RA-8508 / RA-8511).
 const ELEVATED_THRESHOLD = 16;
 
+/** The figures shown beside a proposed group. */
+export function groupFigures(
+  readings: ReadonlyArray<{ moistureLevel: number; unit: string | null }>,
+): Pick<GroupReadingsGroup, "averages" | "elevatedCount"> {
+  return {
+    averages: averagesByScale(readings),
+    elevatedCount: readings.filter((r) => r.moistureLevel >= ELEVATED_THRESHOLD).length,
+  };
+}
+
 export type GroupReadingsReason = AnthropicReason | "PARSE_FAILED";
 
 /**
@@ -60,7 +72,8 @@ export interface GroupReadingsGroup {
   name: string;
   locations: string[];
   readingIds: string[];
-  averageMoisture: number;
+  /** One per meter scale, wettest first; the scales are never averaged together. */
+  averages: ScaleAverage[];
   elevatedCount: number;
 }
 
@@ -75,6 +88,7 @@ interface NormalizedReading {
   surfaceType: string;
   moistureLevel: number;
   depth: string;
+  unit: string | null;
 }
 
 function normalize(readings: Array<Record<string, unknown>>): NormalizedReading[] {
@@ -88,6 +102,7 @@ function normalize(readings: Array<Record<string, unknown>>): NormalizedReading[
       moistureLevel:
         typeof r.moistureLevel === "number" ? r.moistureLevel : 0,
       depth: typeof r.depth === "string" ? r.depth : "",
+      unit: typeof r.unit === "string" ? r.unit : null,
     });
   }
   return out;
@@ -111,7 +126,7 @@ export async function groupReadings(args: {
 ${readings
   .map(
     (r) =>
-      `- id=${r.id}  location="${r.location}"  surface=${r.surfaceType}  level=${r.moistureLevel}%  depth=${r.depth}`,
+      `- id=${r.id}  location="${r.location}"  surface=${r.surfaceType}  level=${moistureText(r.moistureLevel, r.unit)}  depth=${r.depth}`,
   )
   .join("\n")}
 
@@ -192,19 +207,12 @@ Group these into affected areas per IICRC S500:2021 §6. Respond with the strict
     const locations = Array.from(
       new Set(groupReadingRows.map((r) => r.location)),
     );
-    const avg =
-      groupReadingRows.reduce((s, r) => s + r.moistureLevel, 0) /
-      groupReadingRows.length;
-    const elevated = groupReadingRows.filter(
-      (r) => r.moistureLevel >= ELEVATED_THRESHOLD,
-    ).length;
 
     groups.push({
       name: gObj.name.slice(0, 200),
       locations,
       readingIds: ids,
-      averageMoisture: parseFloat(avg.toFixed(2)),
-      elevatedCount: elevated,
+      ...groupFigures(groupReadingRows),
     });
   }
 

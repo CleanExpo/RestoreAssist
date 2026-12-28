@@ -33,7 +33,8 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
   resolveWorkspaceAiKey: (...args: unknown[]) => resolveWorkspaceAiKey(...args),
   NoWorkspaceKeyError: class NoWorkspaceKeyError extends Error {},
 }));
-vi.mock("@/lib/services/ai/group-readings", () => ({
+vi.mock("@/lib/services/ai/group-readings", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/services/ai/group-readings")>()),
   groupReadings: (...args: unknown[]) => groupReadings(...args),
 }));
 
@@ -112,7 +113,7 @@ describe("POST /api/inspections/[id]/group-readings", () => {
             name: "Kitchen",
             locations: ["Kitchen wall", "Kitchen floor"],
             readingIds: ["reading_1", "reading_2"],
-            averageMoisture: 21,
+            averages: [{ scale: null, average: 21 }],
             elevatedCount: 2,
           },
         ],
@@ -148,5 +149,27 @@ describe("POST /api/inspections/[id]/group-readings", () => {
 
     expect(response.status).toBe(500);
     expect(body).toEqual({ error: "API_ERROR" });
+  });
+
+  it("groups only valid moisture readings, each meter scale averaged on its own (RA-8804)", async () => {
+    const row = (id: string, unit: string | null, moistureLevel: number) => ({
+      id, location: "Kitchen wall", surfaceType: "Gyprock", moistureLevel, depth: null, unit,
+    });
+    moistureReadingFindMany.mockResolvedValue([
+      row("rh", "RH", 80), row("wme", "WME", 30), row("mc", "PERCENT_MC", 2),
+    ]);
+    groupReadings.mockResolvedValueOnce({ ok: true, data: { groups: [], unsortedReadingIds: [] } });
+    await POST(postRequest(), { params: Promise.resolve({ id: "inspection_1" }) });
+    expect(moistureReadingFindMany.mock.calls[0][0].where).toMatchObject({ isBaseline: false, invalidatedAt: null });
+    const sent = groupReadings.mock.calls[0][0].payload.readings;
+    expect(sent.map((r: { id: string }) => r.id)).toEqual(["wme", "mc"]);
+
+    // One moisture reading left needs no grouping, so nothing is sent.
+    moistureReadingFindMany.mockResolvedValue([row("rh", "RH", 80), row("wme", "WME", 30)]);
+    const response = await POST(postRequest(), { params: Promise.resolve({ id: "inspection_1" }) });
+    expect((await response.json()).groups).toMatchObject([
+      { readingIds: ["wme"], averages: [{ scale: "WME", average: 30 }] },
+    ]);
+    expect(groupReadings).toHaveBeenCalledTimes(1);
   });
 });
