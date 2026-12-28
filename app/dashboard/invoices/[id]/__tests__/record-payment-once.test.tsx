@@ -48,6 +48,7 @@ let amountDue: number;
 let creditedCents: number;
 let variationsStatus: number;
 let sendKeys: string[];
+let sendBodies: string[];
 let status: string;
 
 beforeEach(async () => {
@@ -57,6 +58,7 @@ beforeEach(async () => {
   creditedCents = 0;
   variationsStatus = 200;
   sendKeys = [];
+  sendBodies = [];
   status = "SENT";
   localStorage.clear();
   toast.error.mockClear();
@@ -85,6 +87,7 @@ beforeEach(async () => {
       }
       if (url === "/api/invoices/inv_1/send") {
         sendKeys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+        sendBodies.push(String(init?.body));
         const answer = answers.shift();
         if (answer === "lost") throw new TypeError("network");
         return { ok: answer === 200, status: answer, json: async () => ({}) };
@@ -270,4 +273,8 @@ it("tries a send again under the same key until it is answered", async () => {
   expect(sendKeys).toHaveLength(4);
   expect(new Set(sendKeys.slice(0, 3)).size).toBe(1);
   expect(sendKeys[3]).not.toBe(sendKeys[2]);
+  // Each one says which version was on the screen.
+  expect(new Set(sendBodies)).toEqual(
+    new Set([JSON.stringify({ expectedUpdatedAt: invoice.updatedAt })]),
+  );
 });

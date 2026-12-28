@@ -11,11 +11,9 @@
  * read as activated.
  *
  * How this is tested: each real route handler is imported and run against a
- * mocked database. `track` (the analytics writer) is mocked at its module
- * boundary; `isFirstTime` stays REAL, and reads an in-memory ActivationEvent
- * table that the mocked `track` writes to. The write lands on the next tick,
- * not synchronously, because in production `track` is fire-and-forget and its
- * database write can land after the rest of the request has run.
+ * mocked database, whose ActivationEvent table is kept in memory. The one
+ * writer (lib/analytics/first-event.ts) is REAL. `track`, which other events
+ * use, writes to the same table on the next tick, as in production.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
@@ -90,7 +88,7 @@ const h = vi.hoisted(() => {
   return { table, track, db, getServerSession: vi.fn(), getEffectiveSubscription };
 });
 
-// ── Analytics: `track` mocked, `isFirstTime` real ────────────────────────────
+// ── Analytics: `track` mocked, the first-time writer real ────────────────────
 vi.mock("@/lib/analytics/track", async () => {
   const actual = await vi.importActual<typeof import("@/lib/analytics/track")>(
     "@/lib/analytics/track",
@@ -288,11 +286,9 @@ const EVENT = "first_report_saved";
 /** Let fire-and-forget analytics writes land. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-/** Every first_report_saved emission for this user, in call order. */
+/** Every first_report_saved event recorded for this user, in order. */
 function emitted(userId: string) {
-  return h.track.mock.calls.filter(
-    ([uid, name]) => uid === userId && name === EVENT,
-  );
+  return h.table.filter((r) => r.userId === userId && r.eventName === EVENT);
 }
 
 function signIn(userId: string, role = "USER") {
@@ -409,7 +405,7 @@ describe("counted: POST /api/reports (full report form)", () => {
 
     expect(h.db.report.create).toHaveBeenCalledTimes(2);
     expect(emitted(user)).toHaveLength(1);
-    expect(emitted(user)[0][2]).toEqual({ reportId: firstId });
+    expect(emitted(user)[0].properties).toEqual({ reportId: firstId });
   });
 });
 
@@ -444,7 +440,7 @@ describe("counted: POST /api/reports/initial-entry (Reports → New form)", () =
 
     expect(h.db.report.create).toHaveBeenCalledTimes(2);
     expect(emitted(user)).toHaveLength(1);
-    expect(emitted(user)[0][2]).toEqual({ reportId: firstReport.id });
+    expect(emitted(user)[0].properties).toEqual({ reportId: firstReport.id });
   });
 });
 
@@ -493,7 +489,7 @@ describe("counted: POST /api/reports/generate-enhanced (AI report writer)", () =
 
     expect(h.db.report.create).toHaveBeenCalledTimes(2);
     expect(emitted(user)).toHaveLength(1);
-    expect(emitted(user)[0][2]).toEqual({ reportId: firstId });
+    expect(emitted(user)[0].properties).toEqual({ reportId: firstId });
   });
 
   it("does not record it when regenerating an EXISTING report (not a new report)", async () => {
@@ -523,9 +519,7 @@ describe("counted: POST /api/reports/generate-enhanced (AI report writer)", () =
 
 describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a connected job system)", () => {
   const params = () => ({ params: Promise.resolve({ provider: "xero" }) });
-  // This path saves the event with the report, not through `track`.
-  const saved = (user: string) =>
-    h.table.filter((r) => r.userId === user && r.eventName === EVENT);
+  const saved = emitted;
   const job = (externalId: string, claimId: string | null = null) => ({
     id: `ej-${externalId}`,
     externalId,
@@ -630,7 +624,7 @@ describe("counted: POST /api/inspections/[id]/submit (inspection submitted as a 
 
     expect(h.db.inspection.updateMany).toHaveBeenCalledTimes(2);
     expect(emitted(user)).toHaveLength(1);
-    expect(emitted(user)[0][2]).toEqual({
+    expect(emitted(user)[0].properties).toEqual({
       inspectionId: "insp-1",
       reportId: null,
     });

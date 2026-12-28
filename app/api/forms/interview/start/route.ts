@@ -223,6 +223,8 @@ export async function POST(request: NextRequest) {
       const response = {
         success: true,
         sessionId: interviewSession.id,
+        // The page times its answers by this clock, not by the device's.
+        serverTime: Date.now(),
         estimatedDuration: questionResponse.estimatedDurationMinutes,
         totalQuestions: allQuestions.length,
         currentTier: 1,

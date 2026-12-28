@@ -25,6 +25,11 @@ import { ProgressRing } from "./ProgressRing";
 import { BottomActionBar } from "./BottomActionBar";
 import { AISuggestedQuestion } from "./AISuggestedQuestion";
 import type { Question } from "@/lib/interview";
+import { isQuestionShown } from "@/lib/interview/conditions";
+import { apiErrorMessage } from "@/lib/api-error-message";
+
+/** What an accepted AI follow-up is saved under. */
+const FOLLOW_UP_PREFIX = "ai-suggestion-";
 
 /**
  * Interview state management
@@ -50,6 +55,22 @@ interface InterviewState {
   isLoading: boolean;
   error: string | null;
   status: "STARTED" | "IN_PROGRESS" | "COMPLETED" | "ERROR";
+}
+
+/** The progress the server counted, which is the one that is saved. */
+interface SavedProgress {
+  totalAnswered: number;
+  totalQuestions: number;
+  progressPercentage: number;
+}
+
+/** The first question still to be answered, leaving out any that are ruled out. */
+function nextUnanswered(questions: Question[], answers: Map<string, unknown>) {
+  return (
+    questions.find(
+      (q) => !answers.has(q.id) && isQuestionShown(q, (field) => answers.get(field)),
+    ) ?? null
+  );
 }
 
 /** One question and its answer for summary review */
@@ -120,6 +141,8 @@ export function GuidedInterviewPanel({
   });
 
   const startTimeRef = useRef<number | null>(null);
+  /** How far this device's clock is behind the server's, in milliseconds. */
+  const clockBehindRef = useRef(0);
   const isInitializingRef = useRef(false);
   const hasInitializedRef = useRef(false);
 
@@ -285,6 +308,7 @@ export function GuidedInterviewPanel({
 
       console.log("[INIT_INTERVIEW] Parsing response JSON...");
       const data = await response.json();
+      clockBehindRef.current = (data.serverTime ?? Date.now()) - Date.now();
 
       console.log("[INIT_INTERVIEW] Response data parsed:", {
         hasSessionId: !!data.sessionId,
@@ -506,11 +530,21 @@ export function GuidedInterviewPanel({
           throw new Error("Failed to restore interview questions");
         }
         const startData = await startResponse.json();
+        clockBehindRef.current = (startData.serverTime ?? Date.now()) - Date.now();
 
         // Rebuild answers map from stored responses
         const restoredAnswers = new Map<string, any>();
+        const followUps: InterviewQuestionAnswer[] = [];
         if (savedSession.responses && Array.isArray(savedSession.responses)) {
           for (const resp of savedSession.responses) {
+            if (String(resp.questionId).startsWith(FOLLOW_UP_PREFIX)) {
+              followUps.push({
+                questionId: resp.questionId,
+                questionText: resp.questionText,
+                answer: resp.answerValue,
+              });
+              continue;
+            }
             try {
               // Try to parse answerValue (JSON) or use answer directly
               const answerData = resp.answerValue || resp.answer;
@@ -527,21 +561,17 @@ export function GuidedInterviewPanel({
           }
         }
 
+        setAiAddenda(followUps);
+
         // Find the next unanswered question
-        let nextQuestion: Question | null = null;
         const everyQuestion: Question[] = startData.tieredQuestions
           ? (Object.values(startData.tieredQuestions).flat() as Question[])
           : startData.questions;
-        for (const q of everyQuestion) {
-          // The same questions as someone who never left would be asked.
-          const shown = (q.conditionalShows ?? []).every((cond) =>
-            evaluateCondition(restoredAnswers.get(cond.field), cond),
-          );
-          if (shown && !restoredAnswers.has(q.id)) {
-            nextQuestion = q;
-            break;
-          }
-        }
+        // The same questions as someone who never left would be asked.
+        const shownQuestions = everyQuestion.filter((q) =>
+          isQuestionShown(q, (field) => restoredAnswers.get(field)),
+        );
+        const nextQuestion = nextUnanswered(everyQuestion, restoredAnswers);
 
         // Calculate tier
         let currentTier = 1;
@@ -552,9 +582,11 @@ export function GuidedInterviewPanel({
           else currentTier = 4;
         }
 
-        const answeredCount = restoredAnswers.size;
-        const totalQ = startData.totalQuestions;
-        const isComplete = !nextQuestion || answeredCount >= totalQ;
+        const answeredCount = shownQuestions.filter((q) =>
+          restoredAnswers.has(q.id),
+        ).length;
+        const totalQ = shownQuestions.length;
+        const isComplete = !nextQuestion;
         startTimeRef.current = Date.now();
 
         setInterviewState((prev) => ({
@@ -625,15 +657,19 @@ export function GuidedInterviewPanel({
             sessionId: interviewState.sessionId,
             questionId,
             answer,
+            answeredAt: new Date(Date.now() + clockBehindRef.current).toISOString(),
             confidence: 100,
           }),
         });
 
         if (!response.ok) {
-          throw new Error(`Failed to submit answer: ${response.statusText}`);
+          throw new Error(
+            apiErrorMessage(await response.json().catch(() => null)) ||
+              `Failed to submit answer: ${response.statusText}`,
+          );
         }
 
-        const _progressData = await response.json();
+        const progress: SavedProgress = await response.json();
 
         // Process field mappings from this question
         const newAutoPopulated = new Map(interviewState.autoPopulatedFields);
@@ -733,23 +769,14 @@ export function GuidedInterviewPanel({
           ) {
             const q = interviewState.allQuestions[i];
 
-            // Check conditional shows
-            if (q.conditionalShows && q.conditionalShows.length > 0) {
-              const allConditionsMet = q.conditionalShows.every((cond) => {
-                const answer = newAnswers.get(cond.field);
-                return evaluateCondition(answer, cond);
-              });
-
-              if (allConditionsMet) {
-                nextQuestion = q;
-                break;
-              }
-            } else {
+            if (isQuestionShown(q, (field) => newAnswers.get(field))) {
               nextQuestion = q;
               break;
             }
           }
         }
+        // Go back for one that a jump ahead, or a changed answer, left open.
+        nextQuestion ??= nextUnanswered(interviewState.allQuestions, newAnswers);
 
         // Update tier based on next question
         let newTier = 1;
@@ -760,19 +787,16 @@ export function GuidedInterviewPanel({
           else newTier = 4;
         }
 
-        const newAnsweredCount = interviewState.answeredQuestions + 1;
-        const newProgressPercentage = Math.round(
-          (newAnsweredCount / interviewState.totalQuestions) * 100,
-        );
-
         setInterviewState((prev) => ({
           ...prev,
           answers: newAnswers,
           autoPopulatedFields: newAutoPopulated,
           currentQuestion: nextQuestion,
           currentTier: newTier,
-          answeredQuestions: newAnsweredCount,
-          progressPercentage: newProgressPercentage,
+          answeredQuestions: progress.totalAnswered,
+          totalQuestions: progress.totalQuestions,
+          progressPercentage: progress.progressPercentage,
+          error: null,
           status: nextQuestion ? "IN_PROGRESS" : "COMPLETED",
           isLoading: false,
         }));
@@ -805,29 +829,7 @@ export function GuidedInterviewPanel({
         const q = interviewState.allQuestions[i];
 
         // Check if this question should be shown
-        if (q.conditionalShows && q.conditionalShows.length > 0) {
-          const allConditionsMet = q.conditionalShows.every((cond) => {
-            const answer = interviewState.answers.get(cond.field);
-            return evaluateCondition(answer, cond);
-          });
-
-          if (allConditionsMet) {
-            let newTier = 1;
-            if (q.sequenceNumber) {
-              if (q.sequenceNumber <= 5) newTier = 1;
-              else if (q.sequenceNumber <= 8) newTier = 2;
-              else if (q.sequenceNumber <= 13) newTier = 3;
-              else newTier = 4;
-            }
-
-            setInterviewState((prev) => ({
-              ...prev,
-              currentQuestion: q,
-              currentTier: newTier,
-            }));
-            break;
-          }
-        } else {
+        if (isQuestionShown(q, (field) => interviewState.answers.get(field))) {
           let newTier = 1;
           if (q.sequenceNumber) {
             if (q.sequenceNumber <= 5) newTier = 1;
@@ -910,48 +912,35 @@ export function GuidedInterviewPanel({
    * RA-1199: accept an AI-suggested follow-up as a free-text addendum.
    */
   const handleAcceptAISuggestion = useCallback(
-    (s: { question: string; reasoning: string; answer: string }) => {
+    async (s: { question: string; reasoning: string; answer: string }) => {
+      const questionId = `${FOLLOW_UP_PREFIX}${crypto.randomUUID()}`;
+      const response = await fetch("/api/forms/interview/answer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: interviewState.sessionId,
+          questionId,
+          followUpQuestion: s.question,
+          answer: s.answer,
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(
+          apiErrorMessage(await response.json().catch(() => null)) ||
+            "The answer was not saved",
+        );
+      }
       setAiAddenda((prev) => [
         ...prev,
         {
-          questionId: `ai-suggestion-${Date.now()}`,
+          questionId,
           questionText: `AI follow-up: ${s.question}`,
           answer: s.answer,
         },
       ]);
     },
-    [],
+    [interviewState.sessionId],
   );
-
-  /**
-   * Evaluate condition for conditional shows
-   */
-  const evaluateCondition = (answer: any, condition: any): boolean => {
-    if (answer === undefined || answer === null) return false;
-
-    switch (condition.operator) {
-      case "eq":
-        return answer === condition.value;
-      case "neq":
-        return answer !== condition.value;
-      case "gt":
-        return Number(answer) > Number(condition.value);
-      case "lt":
-        return Number(answer) < Number(condition.value);
-      case "gte":
-        return Number(answer) >= Number(condition.value);
-      case "lte":
-        return Number(answer) <= Number(condition.value);
-      case "includes":
-        return Array.isArray(answer) && answer.includes(condition.value);
-      case "excludes":
-        return Array.isArray(answer) && !answer.includes(condition.value);
-      case "contains":
-        return String(answer).includes(String(condition.value));
-      default:
-        return false;
-    }
-  };
 
   // Render loading state
   if (interviewState.isLoading && !interviewState.currentQuestion) {

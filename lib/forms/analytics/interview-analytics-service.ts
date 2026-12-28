@@ -6,12 +6,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { completeInterview } from "@/lib/interview/complete-interview";
-import {
-  answeredCount,
-  interviewProgress,
-  questionTotal,
-  savedAnswers,
-} from "@/lib/interview/saved-answers";
+import { interviewProgress, savedAnswers } from "@/lib/interview/saved-answers";
 
 /**
  * RA-6968 — hard cap on the number of InterviewSession rows loaded per
@@ -218,19 +213,23 @@ export class InterviewAnalyticsService {
     averageConfidence: number,
     conflictCount: number,
   ): Promise<InterviewSessionMetrics | null> {
-    const session = await prisma.interviewSession.findUnique({
-      where: { id: sessionId },
-      include: { responses: true },
-    });
-
-    if (!session) {
-      return null;
-    }
-
     // RA-6983: only real columns are written, with no cast, so the compiler
-    // enforces that.
-    const endTime = await completeInterview(prisma, sessionId);
-    if (!endTime) return null;
+    // enforces that. The figures are read once it is finished, so an answer
+    // saved a moment before is in them.
+    const finished = await prisma.$transaction(async (tx) => {
+      const done = await completeInterview(tx, sessionId);
+      const session =
+        done &&
+        (await tx.interviewSession.findUnique({
+          where: { id: sessionId },
+          include: { responses: true },
+        }));
+      return session ? { done, session } : null;
+    });
+    if (!finished) return null;
+    const { done, session } = finished;
+    done.afterSave();
+    const endTime = done.completedAt;
     const startTime = session.startedAt || endTime;
     const totalDurationSeconds = Math.round(
       (endTime.getTime() - startTime.getTime()) / 1000,
@@ -247,12 +246,10 @@ export class InterviewAnalyticsService {
     // fields) and has no relationship to the AI-guided interview's
     // generated question set. Fall back to 25 only for legacy rows
     // predating this column (default 0).
-    const questionsAnswered = answeredCount(
-      savedAnswers(session.answers),
-      session.responses,
-    );
-    const totalQuestions = questionTotal(session.totalQuestionsAsked);
-    const completionRate = interviewProgress(questionsAnswered, totalQuestions);
+    const progress = interviewProgress({
+      ...session,
+      answers: savedAnswers(session.answers),
+    });
 
     return {
       sessionId,
@@ -261,9 +258,9 @@ export class InterviewAnalyticsService {
       startTime,
       endTime,
       totalDurationSeconds,
-      questionsAnswered,
-      totalQuestions,
-      completionRate,
+      questionsAnswered: progress.answered,
+      totalQuestions: progress.total,
+      completionRate: progress.percentage,
       status: "completed",
       autoPopulatedFieldsCount,
       averageConfidence,

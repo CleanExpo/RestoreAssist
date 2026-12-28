@@ -27,7 +27,7 @@ import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
 import { POST as createInvoice } from "../invoices/route";
 import { POST as recordPayment } from "../invoices/[id]/payments/route";
 import { POST as startInterview } from "../forms/interview/start/route";
-import { PATCH as changeInterview } from "@/app/api/interviews/[id]/route";
+import { GET as openInterview, PATCH as changeInterview } from "@/app/api/interviews/[id]/route";
 import { POST as answerQuestion } from "../forms/interview/answer/route";
 import { POST as confirmHazard } from "../live-teacher/hazard/confirm/route";
 
@@ -50,6 +50,11 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
       data: { email: `${S}@test.local`, role: "ADMIN", subscriptionStatus: "ACTIVE" },
     });
     ids.user = user.id;
+    // An invoice needs to know which country's GST applies.
+    const org = await prisma.organization.create({
+      data: { name: S, ownerId: user.id, country: "AU" },
+    });
+    await prisma.user.update({ where: { id: user.id }, data: { organizationId: org.id } });
   });
 
   afterAll(async () => {
@@ -61,6 +66,9 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
     });
     await prisma.invoicePayment.deleteMany({ where: { userId: ids.user } });
     await prisma.invoice.deleteMany({ where: { userId: ids.user } });
+    await prisma.invoiceSequence.deleteMany({ where: { userId: ids.user } });
+    await prisma.user.update({ where: { id: ids.user }, data: { organizationId: null } });
+    await prisma.organization.deleteMany({ where: { ownerId: ids.user } });
     await prisma.user.delete({ where: { id: ids.user } });
     await prisma.formTemplate.deleteMany({ where: { name: S } });
     await prisma.interviewQuestion.deleteMany({ where: { id: { startsWith: S } } });
@@ -465,7 +473,85 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
         ),
       );
       expect(sent.map((r) => r.status)).toEqual([200, 200]);
-      expect(await read(id)).toMatchObject({ status: "COMPLETED", completedAt: expect.any(Date) });
+      // One of the two, and the later one does not move it.
+      const { completedAt } = await read(id);
+      expect([new Date("2026-12-01"), new Date("2026-12-02")]).toContainEqual(completedAt);
+      await InterviewAnalyticsService.trackSessionCompletion(id, 0, 0, 0);
+      expect((await read(id)).completedAt).toEqual(completedAt);
+    });
+
+    it("records an owner's first finished interview once, however it was finished", async () => {
+      const event = { userId: ids.user, eventName: "first_interview_completed" };
+      await prisma.activationEvent.deleteMany({ where: event });
+      const byAnswer = await start({ totalQuestionsAsked: 1 });
+      const byService = await start();
+      const byPage = await start();
+      await Promise.all([
+        send(byAnswer.id, q1.id, "x"),
+        InterviewAnalyticsService.trackSessionCompletion(byService.id, 0, 0, 0),
+        changeInterview(
+          new NextRequest(`http://localhost/api/interviews/${byPage.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: "COMPLETED" }),
+          }),
+          { params: Promise.resolve({ id: byPage.id }) },
+        ),
+      ]);
+      expect(await prisma.activationEvent.count({ where: event })).toBe(1);
+    });
+
+    it("does not wait for a question the answers rule out", async () => {
+      const ruledOut = INTERVIEW_QUESTION_LIBRARY.find((q) =>
+        q.conditionalShows?.some((c) => c.field === "q13_insurance_claim"),
+      )!;
+      const asked = JSON.stringify({ q13_insurance_claim: [], [ruledOut.id]: [] });
+      const no = await start({ standardsReferences: asked });
+      expect(await (await send(no.id, "q13_insurance_claim", false)).json()).toMatchObject({
+        totalAnswered: 1,
+        totalQuestions: 1,
+        progressPercentage: 100,
+        sessionStatus: "COMPLETED",
+      });
+      const yes = await start({ standardsReferences: asked });
+      expect(await (await send(yes.id, "q13_insurance_claim", true)).json()).toMatchObject({
+        totalAnswered: 1,
+        totalQuestions: 2,
+        sessionStatus: "IN_PROGRESS",
+      });
+    });
+
+    it("keeps the newer of two answers when the older one arrives late", async () => {
+      const { id } = await start();
+      const at = (answer: string, answeredAt: string) =>
+        answerQuestion(
+          post("/api/forms/interview/answer", { sessionId: id, questionId: q1.id, answer, answeredAt }),
+        );
+      expect((await at("grey_water", "2026-12-01T00:00:10Z")).status).toBe(200);
+      expect((await at("clean_water", "2026-12-01T00:00:05Z")).status).toBe(409);
+      const { answers, responses } = await read(id);
+      expect(JSON.parse(answers!)).toEqual({ [q1.id]: "grey_water" });
+      expect(responses.map((r) => r.answerValue)).toEqual(["grey_water"]);
+    });
+
+    it("gives back every answer when opened again, follow-ups and older ones too", async () => {
+      const { id } = await start({ answers: JSON.stringify({ [q2.id]: ["a", "b"] }) });
+      const res = await answerQuestion(
+        post("/api/forms/interview/answer", {
+          sessionId: id,
+          questionId: "ai-suggestion-1",
+          followUpQuestion: "Was the power off?",
+          answer: "Yes",
+        }),
+      );
+      // It is not one of the questions, so it does not count as one.
+      expect(await res.json()).toMatchObject({ totalAnswered: 1, sessionStatus: "IN_PROGRESS" });
+      const opened = await openInterview(new NextRequest(`http://localhost/api/interviews/${id}`), {
+        params: Promise.resolve({ id }),
+      });
+      expect((await opened.json()).session.responses).toMatchObject([
+        { questionId: "ai-suggestion-1", questionText: "AI follow-up: Was the power off?", answerValue: "Yes" },
+        { questionId: q2.id, questionText: q2.text, answerValue: '["a","b"]' },
+      ]);
     });
 
     it("refuses a standard question this interview did not ask", async () => {

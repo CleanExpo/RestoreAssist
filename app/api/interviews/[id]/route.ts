@@ -3,9 +3,9 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
-import { track, isFirstTime } from "@/lib/analytics/track";
 import { apiError, fromException } from "@/lib/api-errors";
 import { completeInterview } from "@/lib/interview/complete-interview";
+import { allResponses } from "@/lib/interview/saved-answers";
 
 // GET - Get single interview session by ID
 export async function GET(
@@ -79,7 +79,12 @@ export async function GET(
       });
     }
 
-    return NextResponse.json({ session: interviewSession });
+    return NextResponse.json({
+      session: {
+        ...interviewSession,
+        responses: allResponses(interviewSession.answers, interviewSession.responses),
+      },
+    });
   } catch (error) {
     // RA-786: do not leak error.message to clients (fromException emits a
     // generic message; detail goes to reportError only).
@@ -183,8 +188,8 @@ export async function PATCH(
         },
         data,
       });
-      if (count > 0 && finishing) await completeInterview(tx, id, validFinish);
-      return count > 0;
+      if (count === 0) return null;
+      return { done: finishing ? await completeInterview(tx, id, validFinish) : null };
     });
     if (!saved) {
       return apiError(request, {
@@ -195,15 +200,7 @@ export async function PATCH(
       });
     }
 
-    // RA-1246 — first_interview_completed (first-time only)
-    if (
-      finishing &&
-      (await isFirstTime(user.id, "first_interview_completed"))
-    ) {
-      track(user.id, "first_interview_completed", { sessionId: id }).catch(
-        () => {},
-      );
-    }
+    saved.done?.afterSave();
 
     return NextResponse.json({ success: true, sessionId: id });
   } catch (error) {

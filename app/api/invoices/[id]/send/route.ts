@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoiceSentEmail } from "@/lib/invoices/email-templates";
@@ -49,6 +50,29 @@ class EmailNotSentError extends Error {
   }
 }
 
+/** The version on the sender's screen, or null when the page did not say. */
+function shownVersion(rawBody: string): Date | null {
+  try {
+    const value: unknown = JSON.parse(rawBody || "{}")?.expectedUpdatedAt;
+    const at = typeof value === "string" ? new Date(value) : null;
+    return at && !Number.isNaN(at.getTime()) ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+function notWhatWasShown(request: NextRequest) {
+  const response = apiError(request, {
+    code: "CONFLICT",
+    message:
+      "This invoice has changed since you opened it, or was already sent, so it was not sent. Check it, then send it if it still needs to go.",
+    status: 409,
+  });
+  // The same key may send it once the invoice has been checked.
+  response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  return response;
+}
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -74,9 +98,11 @@ export async function POST(
 
   // RA-1266: Idempotency-Key prevents sending the same invoice email twice
   // when a client retries — customer annoyance + delivery-reputation hit.
-  return withIdempotency(request, userId, async () => {
+  return withIdempotency(request, userId, async (rawBody) => {
     try {
       const { id } = await params;
+      const shown = shownVersion(rawBody);
+      if (!shown) return notWhatWasShown(request);
 
       const invoice = await prisma.invoice.findUnique({
         where: {
@@ -102,6 +128,11 @@ export async function POST(
           message: "Invoice not found",
           status: 404,
         });
+      }
+
+      // What goes out is what the person pressing Send was looking at.
+      if (invoice.updatedAt.getTime() !== shown.getTime()) {
+        return notWhatWasShown(request);
       }
 
       // Allow send from DRAFT (first send) or SENT (resend)
@@ -174,52 +205,60 @@ export async function POST(
       // figures on the invoice. A refusal, a timeout or a server that stops
       // undoes the mark and the new link together.
       const mine = await ownRecords(userId);
-      let sent: { historyId: string; emailId: string | undefined };
+      /** Marks it sent, with its link and history. Call in a transaction. */
+      const markSent = async (tx: Prisma.TransactionClient) => {
+        // closeStaleCheckouts is not needed: the balance does not change,
+        // and no payment page can be opened for a draft.
+        const reserved = await tx.invoice.updateMany({
+          where: {
+            id,
+            ...mine,
+            status: invoice.status,
+            updatedAt: invoice.updatedAt,
+          },
+          data: {
+            status: "SENT",
+            sentDate: new Date(),
+            publicToken,
+            ...(newExpiresAt
+              ? {
+                  publicTokenExpiresAt: newExpiresAt,
+                  publicTokenRotatedAt: newRotatedAt,
+                }
+              : {}),
+          },
+        });
+        if (reserved.count === 0) throw new ChangedWhileSendingError();
+
+        // Written before the email goes, so a sent invoice always has it.
+        const history = await tx.invoiceEmail.create({
+          data: {
+            invoiceId: id,
+            emailType: "SENT",
+            recipientEmail: invoice.customerEmail,
+            subject: `Invoice ${invoice.invoiceNumber}`,
+          },
+          select: { id: true },
+        });
+        await tx.invoiceAuditLog.create({
+          data: {
+            invoiceId: id,
+            userId,
+            action: "sent",
+            description: `Invoice sent to ${invoice.customerEmail}`,
+          },
+        });
+        return history.id;
+      };
+
+      /** Set once the provider has taken the email, which cannot be undone. */
+      const delivery: { accepted?: { emailId: string | undefined } } = {};
+      let historyId: string;
       try {
-        sent = await prisma.$transaction(
+        historyId = await prisma.$transaction(
           async (tx) => {
             const began = Date.now();
-            // closeStaleCheckouts is not needed: the balance does not change,
-            // and no payment page can be opened for a draft.
-            const reserved = await tx.invoice.updateMany({
-              where: {
-                id,
-                ...mine,
-                status: invoice.status,
-                updatedAt: invoice.updatedAt,
-              },
-              data: {
-                status: "SENT",
-                sentDate: new Date(),
-                publicToken,
-                ...(newExpiresAt
-                  ? {
-                      publicTokenExpiresAt: newExpiresAt,
-                      publicTokenRotatedAt: newRotatedAt,
-                    }
-                  : {}),
-              },
-            });
-            if (reserved.count === 0) throw new ChangedWhileSendingError();
-
-            // Written before the email goes, so a sent invoice always has it.
-            const history = await tx.invoiceEmail.create({
-              data: {
-                invoiceId: id,
-                emailType: "SENT",
-                recipientEmail: invoice.customerEmail,
-                subject: `Invoice ${invoice.invoiceNumber}`,
-              },
-              select: { id: true },
-            });
-            await tx.invoiceAuditLog.create({
-              data: {
-                invoiceId: id,
-                userId,
-                action: "sent",
-                description: `Invoice sent to ${invoice.customerEmail}`,
-              },
-            });
+            const history = await markSent(tx);
 
             // Too slow so far to hear back from the provider and still save:
             // stop now, while nothing has gone.
@@ -238,11 +277,29 @@ export async function POST(
               throw new EmailNotSentError(error);
             });
             if (sent.error) throw new EmailNotSentError(sent.error);
-            return { historyId: history.id, emailId: sent.data?.id };
+            delivery.accepted = { emailId: sent.data?.id };
+            return history;
           },
           { timeout: EMAIL_SEND_TIMEOUT_MS + SAVE_ALLOWANCE_MS },
-        );
+        ).catch(async (error: unknown) => {
+          if (!delivery.accepted) throw error;
+          // The customer has the email, but its save was lost and the link in
+          // it with that. Save the same again, so the link opens.
+          console.error("Invoice emailed, but not saved as sent:", error);
+          return prisma.$transaction(markSent);
+        });
       } catch (error: unknown) {
+        if (delivery.accepted) {
+          console.error("Invoice emailed, and still not saved as sent:", error);
+          return apiError(request, {
+            code: "INTERNAL",
+            message:
+              "The email went to your customer, but the invoice could not be marked as sent, so its link may not open. Reload this page. If it does not say sent, send it again and tell your customer to use the newer email.",
+            status: 500,
+            err: error,
+            stage: "send-save",
+          });
+        }
         if (error instanceof ChangedWhileSendingError) {
           const response = apiError(request, {
             code: "CONFLICT",
@@ -270,7 +327,7 @@ export async function POST(
 
       // The email has gone. Failing to note the provider's reference must not
       // read as a failed send, or the customer is sent it twice.
-      const { historyId, emailId } = sent;
+      const emailId = delivery.accepted?.emailId;
       if (emailId) {
         await prisma.invoiceEmail
           .update({ where: { id: historyId }, data: { resendEmailId: emailId } })

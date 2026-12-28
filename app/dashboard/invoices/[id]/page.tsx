@@ -174,7 +174,7 @@ export default function InvoiceDetailPage({
   const [loadingVariations, setLoadingVariations] = useState(false);
   const [variationsFailed, setVariationsFailed] = useState(false);
   // One send, however often it is tried, until its answer arrives.
-  const sendKey = useRef<string | null>(null);
+  const sendKey = useRef<{ key: string; version?: string } | null>(null);
 
   useEffect(() => {
     const getParams = async () => {
@@ -239,13 +239,20 @@ export default function InvoiceDetailPage({
   };
 
   const handleSendInvoice = async () => {
-    if (!invoiceId) return;
+    if (!invoiceId || !invoice) return;
 
     try {
-      sendKey.current ??= `invoice-send:${crypto.randomUUID()}`;
+      // Another version on the screen is another send.
+      const version = invoice.updatedAt;
+      if (sendKey.current?.version !== version) sendKey.current = null;
+      sendKey.current ??= { key: `invoice-send:${crypto.randomUUID()}`, version };
       const response = await fetch(`/api/invoices/${invoiceId}/send`, {
         method: "POST",
-        headers: { "Idempotency-Key": sendKey.current },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": sendKey.current.key,
+        },
+        body: JSON.stringify({ expectedUpdatedAt: version }),
       });
       if (response.status < 500 && response.status !== 409) {
         sendKey.current = null;
@@ -262,6 +269,8 @@ export default function InvoiceDetailPage({
           error.message ||
           "Failed to send invoice";
         toast.error(message);
+        // Show what changed before it can be sent again.
+        if (response.status === 409) fetchInvoice();
       }
     } catch (error) {
       console.error("Failed to send invoice:", error);

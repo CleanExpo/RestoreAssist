@@ -55,8 +55,16 @@ async function draft(lineItems: object[] = [{ description: "Drying", quantity: 1
 }
 const put = (id: string, body: object) =>
   PUT(json("PUT", `/${id}`, body), { params: Promise.resolve({ id }) });
-const send = (id: string) =>
-  SEND(json("POST", `/${id}/send`), { params: Promise.resolve({ id }) });
+/** Sends what is saved now, unless told what the sender was looking at. */
+const send = async (id: string, expectedUpdatedAt?: string | null) => {
+  const shown =
+    expectedUpdatedAt === undefined
+      ? (await prisma.invoice.findUniqueOrThrow({ where: { id } })).updatedAt.toISOString()
+      : expectedUpdatedAt;
+  return SEND(json("POST", `/${id}/send`, { expectedUpdatedAt: shown }), {
+    params: Promise.resolve({ id }),
+  });
+};
 const saved = (id: string) =>
   prisma.invoice.findUniqueOrThrow({
     where: { id },
@@ -274,4 +282,49 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
       await prisma.invoiceAuditLog.count({ where: { invoiceId: invoice.id, action: "sent" } }),
     ).toBe(1);
   });
+
+  it("sends only the version the sender was looking at", async () => {
+    const invoice = await draft();
+    // Two pages open on the same draft: the first one sends it.
+    expect((await send(invoice.id, invoice.updatedAt)).status).toBe(200);
+    expect((await send(invoice.id, invoice.updatedAt)).status).toBe(409);
+    expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
+
+    const edited = await draft();
+    const change = await put(edited.id, {
+      expectedUpdatedAt: edited.updatedAt,
+      lineItems: [{ description: "Drying", quantity: 2, unitPrice: 10000, gstRate: 10 }],
+    });
+    expect(change.status).toBe(200);
+    expect((await send(edited.id, edited.updatedAt)).status).toBe(409);
+    // A page from before this rule does not say what it was showing.
+    expect((await send(edited.id, null)).status).toBe(409);
+    expect(await saved(edited.id)).toMatchObject({ status: "DRAFT", emails: [] });
+    expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the emailed link when the save is lost after the email has gone", async () => {
+    const invoice = await draft();
+    sendTransactionalEmail.mockImplementationOnce(async () => {
+      // The connection holding this invoice drops, as in a database restart.
+      const waiting = prisma.$transaction(
+        (tx) => tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${invoice.id} FOR UPDATE`,
+        { timeout: 15_000 },
+      );
+      await vi.waitFor(async () => {
+        const ended = await prisma.$queryRaw<unknown[]>`
+          SELECT pg_terminate_backend(holder) FROM pg_stat_activity, unnest(pg_blocking_pids("pid")) AS holder
+          WHERE "query" LIKE '%FROM "Invoice" WHERE "id" = $1 FOR UPDATE%'`;
+        expect(ended).not.toHaveLength(0);
+      });
+      await waiting;
+      return { data: { id: "mail_1" }, error: null };
+    });
+    expect((await send(invoice.id)).status).toBe(200);
+    const after = await saved(invoice.id);
+    expect(after.status).toBe("SENT");
+    expect(after.emails).toHaveLength(1);
+    const [email] = sendTransactionalEmail.mock.calls[0] as [{ html: string }];
+    expect(email.html).toContain(after.publicToken);
+  }, 30_000);
 });

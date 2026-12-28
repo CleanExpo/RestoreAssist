@@ -16,10 +16,9 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
 import { completeInterview } from "@/lib/interview/complete-interview";
 import {
-  answeredCount,
+  FOLLOW_UP_ID,
   askedQuestions,
   interviewProgress,
-  questionTotal,
   savedAnswers,
 } from "@/lib/interview/saved-answers";
 import { ownRecords } from "@/lib/auth/own-records";
@@ -39,6 +38,23 @@ async function findQuestion(
     where: { id, isActive: true },
     select: { text: true, type: true },
   });
+}
+
+/** An AI follow-up somebody accepted. It brings its own question with it. */
+function followUp(id: string, text: unknown) {
+  return FOLLOW_UP_ID.test(id) &&
+    typeof text === "string" &&
+    text.trim() !== "" &&
+    text.length <= 2_000
+    ? { text: `AI follow-up: ${text.trim()}`, type: "TEXT" as const }
+    : null;
+}
+
+/** When the answer was given, by the page's own count. Never in the future. */
+function givenAt(value: unknown): Date {
+  const now = Date.now();
+  const at = typeof value === "string" ? Date.parse(value) : NaN;
+  return new Date(Number.isNaN(at) ? now : Math.min(at, now));
 }
 
 export async function POST(request: NextRequest) {
@@ -81,6 +97,7 @@ export async function POST(request: NextRequest) {
       const answer: unknown = body?.answer;
       const sessionId: unknown = body?.sessionId;
       const questionId: unknown = body?.questionId;
+      const answeredAt = givenAt(body?.answeredAt);
 
       if (
         typeof sessionId !== "string" ||
@@ -111,9 +128,10 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const question = await findQuestion(questionId);
+      const extra = followUp(questionId, body?.followUpQuestion);
+      const question = extra ?? (await findQuestion(questionId));
       const asked = askedQuestions(interviewSession.standardsReferences);
-      if (!question || (asked && !asked.has(questionId))) {
+      if (!question || (!extra && asked && !asked.has(questionId))) {
         return apiError(request, {
           code: "VALIDATION",
           message:
@@ -121,7 +139,6 @@ export async function POST(request: NextRequest) {
           status: 422,
         });
       }
-      const totalQuestions = questionTotal(interviewSession.totalQuestionsAsked);
 
       const saved = await prisma.$transaction(async (tx) => {
         // One answer at a time per interview. Two answers read and written
@@ -133,25 +150,35 @@ export async function POST(request: NextRequest) {
         );
         if (!locked) return null;
         const answers = savedAnswers(locked.answers);
-        answers[questionId] = answer;
         const responses = await tx.interviewResponse.findMany({
           where: { interviewSessionId: sessionId },
-          select: { questionId: true },
+          select: { questionId: true, answerValue: true, answeredAt: true },
         });
-        const totalAnswered = answeredCount(answers, responses);
+        // A slow request must not undo a correction made after it was sent.
+        const newer = responses.some(
+          (saved) => saved.questionId === questionId && saved.answeredAt > answeredAt,
+        );
+        if (newer) return "newer" as const;
+        if (!extra) answers[questionId] = answer;
+        const progress = interviewProgress({
+          ...interviewSession,
+          answers,
+          responses: responses.filter((saved) => saved.questionId !== questionId),
+        });
         // A finished interview stays finished when an answer is corrected.
         const wasFinished = locked.status === "COMPLETED";
-        const finished = wasFinished || totalAnswered >= totalQuestions;
+        const finished = wasFinished || progress.finished;
 
         await tx.interviewSession.update({
           where: { id: sessionId, ...mine },
           data: {
             answers: JSON.stringify(answers),
-            totalAnswersGiven: totalAnswered,
+            totalAnswersGiven: progress.answered,
             ...(finished ? {} : { status: "IN_PROGRESS" as const }),
           },
         });
-        if (finished && !wasFinished) await completeInterview(tx, sessionId);
+        const done =
+          finished && !wasFinished ? await completeInterview(tx, sessionId) : null;
 
         // A changed or repeated answer replaces the earlier one.
         await tx.interviewResponse.deleteMany({
@@ -167,11 +194,12 @@ export async function POST(request: NextRequest) {
                 ? answer
                 : JSON.stringify(answer),
             answerType: question.type,
-            answeredAt: new Date(),
+            answeredAt,
           },
         });
         return {
-          totalAnswered,
+          done,
+          progress,
           status: finished ? ("COMPLETED" as const) : ("IN_PROGRESS" as const),
         };
       });
@@ -183,15 +211,22 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      if (saved === "newer") {
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "A newer answer to this question is already saved, so this one was not. Reload the page to see it.",
+          status: 409,
+        });
+      }
+      saved.done?.afterSave();
+
       return NextResponse.json({
         success: true,
         sessionId,
-        totalAnswered: saved.totalAnswered,
-        totalQuestions,
-        progressPercentage: interviewProgress(
-          saved.totalAnswered,
-          totalQuestions,
-        ),
+        totalAnswered: saved.progress.answered,
+        totalQuestions: saved.progress.total,
+        progressPercentage: saved.progress.percentage,
         sessionStatus: saved.status,
         message: "Answer recorded successfully",
       });

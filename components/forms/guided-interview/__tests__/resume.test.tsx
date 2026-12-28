@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 // Coming back to an interview asks what someone who never left would be asked.
@@ -32,13 +33,16 @@ let saved: Record<string, string>;
 beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/answer")) {
+      return new Response(JSON.stringify({ totalAnswered: 2, totalQuestions: 4, progressPercentage: 50 }));
+    }
     const body = String(input).startsWith("/api/interviews/")
       ? {
           session: {
             id: "s1",
             formTemplateId: "t1",
             responses: Object.entries(saved).map(([questionId, answer]) => ({
-              questionId, answerValue: JSON.stringify(answer),
+              questionId, questionText: `Ask ${questionId}`, answerValue: JSON.stringify(answer),
             })),
           },
         }
@@ -52,7 +56,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const resume = () => render(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" />);
+const resume = (onComplete?: ComponentProps<typeof GuidedInterviewPanel>["onComplete"]) =>
+  render(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onComplete={onComplete} />);
 
 it("goes on to the later questions, and does not start over", async () => {
   saved = { area: "large", source: "clean" };
@@ -70,4 +75,21 @@ it("leaves out a question the answers so far rule out", async () => {
   resume();
   expect(await screen.findByRole("button", { name: "Ask mould" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Ask structure" })).not.toBeInTheDocument();
+});
+
+it("shows the progress that was saved, so a corrected answer counts once", async () => {
+  saved = { area: "large", source: "clean" };
+  resume();
+  expect(await screen.findByText(/2 of 5 questions answered/)).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "Ask structure" }));
+  expect(await screen.findByText(/2 of 4 questions answered/)).toBeInTheDocument();
+});
+
+it("keeps an accepted follow-up when the interview is opened again", async () => {
+  saved = { area: "small", source: "clean", mould: "no", access: "yes", "ai-suggestion-1": "Yes" };
+  const onComplete = vi.fn();
+  resume(onComplete);
+  fireEvent.click(await screen.findByRole("button", { name: "View full summary" }));
+  expect(onComplete.mock.calls[0][0]).toHaveLength(5);
+  expect(onComplete.mock.calls[0][0].at(-1)).toMatchObject({ questionId: "ai-suggestion-1" });
 });
