@@ -9,8 +9,6 @@
  * Areas carry their size in `affectedSquareFootage`, which in the form holds
  * m² (see lib/forms/affected-area-payload.ts).
  */
-import { isMoistureProgress } from "@/lib/moisture/judged-readings";
-import { averagesByScale, type ScaleAverage } from "@/lib/moisture/scale-averages";
 import { classifyInspection } from "@/lib/nir-classification-engine";
 
 export interface ClassificationPreviewInput {
@@ -28,9 +26,6 @@ export interface ClassificationPreviewInput {
     /** RA-7610: a linked reading is matched to an area by its sketch room. */
     sketchRoomId?: string | null;
     sketchRoom?: { id?: string; name: string } | null;
-    isBaseline?: boolean;
-    invalidatedAt?: string | null;
-    unit?: string | null;
   }>;
   environmentalData?: {
     ambientTemperature: number;
@@ -46,38 +41,16 @@ export interface ClassificationPreviewInput {
 export interface ClassificationPreview {
   category: string;
   class: string;
-  /** One per meter scale, wettest first; the scales are never averaged together. */
-  averages: ScaleAverage[];
+  avgMoisture: number;
   totalArea: number;
-}
-
-/**
- * The form's readings that say how wet the job is. References, humidity,
- * temperature and withdrawn readings say nothing about it.
- */
-const wetnessReadings = (readings: ClassificationPreviewInput["moistureReadings"]) =>
-  readings.filter((r) =>
-    isMoistureProgress({
-      unit: r.unit,
-      isBaseline: r.isBaseline ?? false,
-      invalidatedAt: r.invalidatedAt ?? null,
-    }),
-  );
-
-/** The average a suggested class is based on: the wettest meter scale's own. */
-export function suggestionMoisture(
-  readings: ClassificationPreviewInput["moistureReadings"],
-): number | undefined {
-  return averagesByScale(wetnessReadings(readings))[0]?.average;
 }
 
 export function calculateClassificationPreview({
   affectedAreas,
-  moistureReadings: allReadings,
+  moistureReadings,
   environmentalData,
   manualClassification,
 }: ClassificationPreviewInput): ClassificationPreview | null {
-  const moistureReadings = wetnessReadings(allReadings);
   if (affectedAreas.length === 0 || moistureReadings.length === 0) {
     return null;
   }
@@ -95,6 +68,9 @@ export function calculateClassificationPreview({
     manual: manualClassification,
   });
 
+  const avgMoisture =
+    moistureReadings.reduce((sum, r) => sum + r.moistureLevel, 0) /
+    moistureReadings.length;
   const totalArea = affectedAreas.reduce(
     (sum, a) => sum + a.affectedSquareFootage,
     0,
@@ -103,7 +79,7 @@ export function calculateClassificationPreview({
   return {
     category: result.category,
     class: result.class,
-    averages: averagesByScale(moistureReadings),
+    avgMoisture,
     totalArea,
   };
 }

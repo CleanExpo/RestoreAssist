@@ -53,8 +53,6 @@ export interface ScopeDeterminationInput {
     affectedSquareFootage: number;
     surfaceType?: string;
     moistureLevel?: number;
-    /** Every wet material in the area, when it has more than one. */
-    materials?: Array<{ surfaceType: string; moistureLevel: number }>;
   }>;
   buildingCodeRequirements?: BuildingCodeRequirements;
   buildingCodeTriggers?: {
@@ -91,22 +89,6 @@ const STRUCTURAL_DRYING_CLAUSE = "IICRC S500:2021 §5";
 
 /** Drywall demolition / building code — S500 §6 */
 const DRYWALL_CLAUSE = "IICRC S500:2021 §6";
-
-type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
-
-const DRYWALL = /drywall|gyprock|plaster/;
-const CARPET = /carpet/;
-
-/** The area's materials of one kind, each with its own moisture level. */
-const materialsNamed = (area: ScopeArea, kind: RegExp) =>
-  (area.materials ?? [area]).filter((m) => kind.test(m.surfaceType?.toLowerCase() ?? ""));
-
-const areasWith = (areas: ScopeArea[], kind: RegExp) =>
-  areas.filter((area) => materialsNamed(area, kind).length > 0);
-
-/** True when that material itself reads above the limit, whatever is beside it. */
-const readsAbove = (areas: ScopeArea[], kind: RegExp, limit: number) =>
-  areas.some((area) => materialsNamed(area, kind).some((m) => (m.moistureLevel ?? 0) > limit));
 
 // ─── SCOPE DETERMINATION ──────────────────────────────────────────────────────
 
@@ -196,10 +178,24 @@ export function determineScopeItems(
 
   // ── Drywall: demolish if high moisture or Cat 2/3 ──────────────────────────
 
-  const drywallAreas = areasWith(input.affectedAreas, DRYWALL);
+  const hasDrywall = input.affectedAreas.some(
+    (area) =>
+      area.surfaceType?.toLowerCase().includes("drywall") ||
+      area.surfaceType?.toLowerCase().includes("gyprock") ||
+      area.surfaceType?.toLowerCase().includes("plaster"),
+  );
 
-  if (drywallAreas.length > 0) {
-    const highMoistureDrywall = readsAbove(drywallAreas, DRYWALL, 20);
+  if (hasDrywall) {
+    const drywallAreas = input.affectedAreas.filter(
+      (area) =>
+        area.surfaceType?.toLowerCase().includes("drywall") ||
+        area.surfaceType?.toLowerCase().includes("gyprock") ||
+        area.surfaceType?.toLowerCase().includes("plaster"),
+    );
+
+    const highMoistureDrywall = drywallAreas.some(
+      (area) => (area.moistureLevel ?? 0) > 20,
+    );
 
     if (
       highMoistureDrywall ||
@@ -226,13 +222,19 @@ export function determineScopeItems(
 
   // ── Carpet removal (Cat 2/3 or high moisture) ──────────────────────────────
 
-  const carpetAreas = areasWith(input.affectedAreas, CARPET);
+  const hasCarpet = input.affectedAreas.some((area) =>
+    area.surfaceType?.toLowerCase().includes("carpet"),
+  );
 
-  if (carpetAreas.length > 0) {
+  if (hasCarpet) {
+    const carpetAreas = input.affectedAreas.filter((area) =>
+      area.surfaceType?.toLowerCase().includes("carpet"),
+    );
+
     if (
       input.category === "2" ||
       input.category === "3" ||
-      readsAbove(carpetAreas, CARPET, 15)
+      carpetAreas.some((area) => (area.moistureLevel ?? 0) > 15)
     ) {
       scopeItems.push({
         itemType: "remove_carpet",

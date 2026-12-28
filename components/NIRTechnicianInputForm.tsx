@@ -50,9 +50,7 @@ import {
   calculateClassificationPreview as computeClassificationPreview,
   manualClassificationPayload,
   resumedManualClassification,
-  suggestionMoisture,
 } from "@/lib/forms/classification-preview";
-import { averagesText } from "@/lib/moisture/scale-averages";
 import {
   fromNormalizedMoistureMapPoint,
   toNormalizedMoistureMapPoint,
@@ -2564,7 +2562,7 @@ export default function NIRTechnicianInputForm({
                   className={cn("text-sm", "text-brand-harbour-700 dark:text-brand-harbour-400")}
                 >
                   <strong>Average Moisture:</strong>{" "}
-                  {averagesText(classificationPreview.averages)}
+                  {classificationPreview.avgMoisture.toFixed(1)}%
                 </p>
               </div>
             )}
@@ -4284,7 +4282,15 @@ export default function NIRTechnicianInputForm({
           />
           <ClassificationSuggestion
             description={damageDescription}
-            averageMoistureReading={suggestionMoisture(moistureReadings)}
+            averageMoistureReading={
+              moistureReadings.length > 0
+                ? moistureReadings.reduce(
+                    (sum: number, r: { moistureLevel: number }) =>
+                      sum + r.moistureLevel,
+                    0,
+                  ) / moistureReadings.length
+                : undefined
+            }
             onApply={(result, _claimTypes) => {
               if (result.damageCategory || result.damageClass) {
                 setManualClassification({

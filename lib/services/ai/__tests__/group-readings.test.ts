@@ -66,7 +66,7 @@ describe("groupReadings", () => {
       expect(r.data.groups).toHaveLength(2);
       expect(r.data.groups[0].name).toBe("Master Bedroom");
       expect(r.data.groups[0].readingIds).toEqual(["r1", "r2"]);
-      expect(r.data.groups[0].averages).toEqual([{ scale: null, average: 20 }]);
+      expect(r.data.groups[0].averageMoisture).toBeCloseTo(20, 2);
       expect(r.data.groups[0].elevatedCount).toBe(2);
       expect(r.data.unsortedReadingIds).toEqual([]);
     }

@@ -64,15 +64,14 @@ OUTPUT: Professional business document. Markdown formatting acceptable (bold hea
 export interface MoistureReadingInput {
   location: string;
   surfaceType: string;
-  /** The reading and its goal as printed, each with its meter scale. */
-  reading: string;
-  goal: string;
+  moistureLevel: number;
+  target: number;
   /**
    * RA-8508: "reference" = the job's reading from unaffected like material;
    * "guide" = a starting guide value that is not a published standard.
    */
   targetBasis?: "reference" | "guide";
-  status: "DRY" | "DRYING" | "WET" | "UNRESOLVED";
+  status: "DRY" | "DRYING" | "WET";
 }
 
 export interface EquipmentItemInput {
@@ -211,13 +210,13 @@ export function buildScopeUserMessage(input: ScopeNarrativeInput): string {
     lines.push(`**Moisture Readings:**`);
     for (const r of moistureReadings) {
       const statusEmoji =
-        { DRY: "✅", DRYING: "🟡", WET: "🔴", UNRESOLVED: "❔" }[r.status];
+        r.status === "DRY" ? "✅" : r.status === "DRYING" ? "🟡" : "🔴";
       const basis =
         r.targetBasis === "reference"
           ? "reference reading from unaffected like material"
           : "starting guide, not a standard";
       lines.push(
-        `- ${r.location} (${r.surfaceType}): ${r.reading} [${r.status === "UNRESOLVED" ? "reference is on another meter scale, so not compared" : `goal ${r.goal}, ${basis}`}] ${statusEmoji} ${r.status}`,
+        `- ${r.location} (${r.surfaceType}): ${r.moistureLevel}% [goal ≤${r.target}%, ${basis}] ${statusEmoji} ${r.status}`,
       );
     }
     lines.push(
@@ -227,16 +226,9 @@ export function buildScopeUserMessage(input: ScopeNarrativeInput): string {
     const dryingCount = moistureReadings.filter(
       (r) => r.status === "DRYING",
     ).length;
-    const unresolvedCount = moistureReadings.filter((r) => r.status === "UNRESOLVED").length;
-    const dryCount = moistureReadings.length - wetCount - dryingCount - unresolvedCount;
     lines.push(
-      `- Summary (latest reading of each point): ${wetCount} WET · ${dryingCount} DRYING · ${dryCount} DRY · ${unresolvedCount} UNRESOLVED`,
+      `- Summary: ${wetCount} WET · ${dryingCount} DRYING · ${moistureReadings.length - wetCount - dryingCount} DRY`,
     );
-    if (unresolvedCount > 0) {
-      lines.push(
-        `- UNRESOLVED points can't be called dry or wet until a reference reading is taken on the same meter scale. Say so; do not treat them as dry.`,
-      );
-    }
   }
 
   if (notes?.trim()) {

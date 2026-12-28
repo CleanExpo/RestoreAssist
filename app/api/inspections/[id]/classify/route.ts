@@ -28,7 +28,6 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { classifyInspection } from "@/lib/services/ai/classify-inspection";
 import {
   resolveWorkspaceAiKey,
@@ -97,9 +96,7 @@ export async function POST(
         inspectionNumber: true,
         propertyAddress: true,
         propertyPostcode: true,
-        // Undamaged reference readings and withdrawn ones would read as damage.
         moistureReadings: {
-          where: { isBaseline: false, invalidatedAt: null },
           take: 200,
           select: {
             location: true,
@@ -131,12 +128,8 @@ export async function POST(
       });
     }
 
-    // Humidity and temperature say nothing about how wet the material is.
-    const moistureReadings = inspection.moistureReadings.filter((r) =>
-      isMoistureContentUnit(r.unit),
-    );
     if (
-      moistureReadings.length === 0 &&
+      inspection.moistureReadings.length === 0 &&
       inspection.affectedAreas.length === 0
     ) {
       return apiError(req, {
@@ -170,7 +163,7 @@ export async function POST(
       payload: {
         inspectionNumber: inspection.inspectionNumber,
         propertyPostcode: inspection.propertyPostcode,
-        moistureReadings,
+        moistureReadings: inspection.moistureReadings,
         affectedAreas: inspection.affectedAreas,
       },
     });
@@ -222,7 +215,7 @@ export async function POST(
       confidence: Math.max(0, Math.min(100, Math.round(parsed.confidence))),
       reasoning: parsed.reasoning,
       inputSummary: {
-        moistureReadings: moistureReadings.length,
+        moistureReadings: inspection.moistureReadings.length,
         affectedAreas: inspection.affectedAreas.length,
       },
     });
