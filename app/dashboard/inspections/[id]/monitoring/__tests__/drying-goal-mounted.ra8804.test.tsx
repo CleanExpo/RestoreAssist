@@ -10,8 +10,8 @@ vi.mock("@/components/inspection/MeterPhotoCapture", () => ({ MeterPhotoCapture:
 import MonitoringPage from "../page";
 
 // The charts need a real browser's layout and are tested on their own.
-vi.mock("@/components/inspection/MoistureTrendChart", () => ({ default: () => null }));
-vi.mock("@/components/inspection/DryingProgressChart", () => ({ default: () => null }));
+vi.mock("@/components/inspection/MoistureTrendChart", () => ({ default: () => <p data-testid="chart" /> }));
+vi.mock("@/components/inspection/DryingProgressChart", () => ({ default: () => <p data-testid="chart" /> }));
 
 afterEach(() => {
   cleanup();
@@ -77,10 +77,11 @@ it("loads the log again before offering a sign-off on readings added elsewhere",
     }
     if (logFails) return Response.json({ error: "Down" }, { status: 500 });
     const dailyLogs = [log(version === "v1" ? "Hall" : "Kitchen")];
-    return Response.json({ report: { ...report, overallDryingStatus: "ACHIEVED", dailyLogs, evidenceVersion: version } });
+    return Response.json({ report: { ...report, currentMoisture: [{ scale: "WME", average: 15, highest: 15 }], overallDryingStatus: "ACHIEVED", dailyLogs, evidenceVersion: version } });
   });
   await show();
   expect(screen.getByText("All points at goal")).toBeTruthy();
+  expect(screen.getByText("15% WME")).toBeTruthy();
   expect(screen.getByText("Day's readings at goal")).toBeTruthy();
 
   version = "v2";
@@ -88,12 +89,18 @@ it("loads the log again before offering a sign-off on readings added elsewhere",
   fireEvent.focus(window);
   await screen.findByText(/latest readings could not be loaded/);
   expect(screen.getByText("Hall")).toBeTruthy();
+  // The old log stays as history. Nothing on the page says the job is dry now.
+  expect(screen.queryByText("All points at goal")).toBeNull();
+  expect(screen.queryByText("15% WME")).toBeNull();
+  expect(screen.queryByTestId("chart")).toBeNull();
   fireEvent.click(await screen.findByRole("checkbox"));
   expect(await screen.findByRole("button", { name: "Certify drying" })).toHaveProperty("disabled", true);
 
   logFails = false;
   fireEvent.click(await screen.findByRole("button", { name: "Show the latest readings" }));
   await screen.findByText("Kitchen");
+  expect(screen.getByText("All points at goal")).toBeTruthy();
+  expect(screen.getAllByTestId("chart")).toHaveLength(2);
   fireEvent.click(await screen.findByRole("checkbox"));
   expect(await screen.findByRole("button", { name: "Certify drying" })).toHaveProperty("disabled", false);
 });

@@ -26,10 +26,9 @@ import { DRYING_GOAL_BASIS_SHORT, canCompare, goalText } from "@/lib/iicrc-dry-s
 import {
   DRYING_READING_ORDER,
   DRYING_READING_SELECT,
-  REFERENCE_NEEDED_FOR_MATERIAL,
-  REFERENCE_ON_OTHER_SCALE,
   evidenceVersion,
   judgeDrying,
+  whyNotCompared,
   type DryingReading,
 } from "@/lib/drying-goal/evidence";
 import { judgeReadings, type JudgedReading } from "@/lib/moisture/judged-readings";
@@ -61,6 +60,8 @@ interface ReadingSnapshot {
   unit: string | null;
   /** The scale was worked out from the point's other readings. */
   unitAssumed?: true;
+  /** It could be of any of several pinned points. */
+  unplaced?: true;
   /** Null when there is nothing to hold the reading to yet. */
   target: number | null;
   aboveTarget: boolean;
@@ -287,6 +288,7 @@ async function buildReport(
     depth: row.depth,
     unit: row.unit,
     ...(row.unitAssumed && { unitAssumed: true as const }),
+    ...(row.unplaced && { unplaced: true as const }),
     target: canCompare(goal!) ? goal!.target : null,
     aboveTarget: status === "wet" || status === "drying",
     notCompared: canCompare(goal!) ? null : goalText(goal!, row.unit),
@@ -321,12 +323,7 @@ async function buildReport(
     return {
       aboveTargetCount: 0,
       dryingStatus: "UNRESOLVED",
-      statusReason: [
-        unresolved.some((goal) => goal.otherScale) && REFERENCE_ON_OTHER_SCALE,
-        unresolved.some((goal) => goal.noGuide) && REFERENCE_NEEDED_FOR_MATERIAL,
-      ]
-        .filter(Boolean)
-        .join(" "),
+      statusReason: whyNotCompared(unresolved).join(" "),
     };
   };
 

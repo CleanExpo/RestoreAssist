@@ -237,10 +237,22 @@ export interface DryingGoal {
   otherScale?: true;
   /** The material has no reference and no guide value: there is no goal yet. */
   noGuide?: true;
+  /** The reading is low enough, but could be of any of several pinned points. */
+  unplaced?: true;
 }
 
 /** Whether a reading can be held to this goal at all. */
-export const canCompare = (goal: DryingGoal): boolean => !goal.otherScale && !goal.noGuide;
+export const canCompare = (goal: DryingGoal): boolean =>
+  !goal.otherScale && !goal.noGuide && !goal.unplaced;
+
+/** A low reading nobody can place proves no point dry; a high one still says wet. */
+const heldUntilPlaced = (
+  goal: DryingGoal,
+  reading: { moistureLevel: number; unplaced?: true },
+): DryingGoal =>
+  reading.unplaced && canCompare(goal) && reading.moistureLevel <= goal.target
+    ? { ...goal, unplaced: true }
+    : goal;
 
 /**
  * `unit` is a required key (RA-8508 review): a reader that does not select the
@@ -450,6 +462,8 @@ export interface MonitoredReading {
   unit: string | null | undefined;
   /** The unit was worked out from the point's other readings (`withPointScales`). */
   unitAssumed?: true;
+  /** It could be of any of several pinned points (`dryingPoints`). */
+  unplaced?: true;
   recordedAt?: Date | string | null;
   createdAt?: Date | string | null;
 }
@@ -515,11 +529,9 @@ export function evaluateDryingGoal(
   const used = new Set<DryingGoalBasis>();
   const stored = storedTargetsByMaterial(storedTargets);
   for (const r of readings) {
-    const goal = resolveDryingGoal(
-      r.surfaceType,
-      references,
-      storedTargetFor(stored, r.surfaceType),
-      r.unit,
+    const goal = heldUntilPlaced(
+      resolveDryingGoal(r.surfaceType, references, storedTargetFor(stored, r.surfaceType), r.unit),
+      r,
     );
     const comparable = canCompare(goal);
     if (comparable) used.add(goal.basis);
@@ -581,11 +593,19 @@ export interface MoistureRowInput {
  * nothing to compare it with is "unresolved", never dry and never wet.
  */
 export function readingGoalStatus(
-  reading: { surfaceType: string; moistureLevel: number; unit: string | null | undefined },
+  reading: {
+    surfaceType: string;
+    moistureLevel: number;
+    unit: string | null | undefined;
+    unplaced?: true;
+  },
   references: Record<string, number>,
   storedTarget?: number | null,
 ): { goal: DryingGoal; status: GoalStatus } {
-  const goal = resolveDryingGoal(reading.surfaceType, references, storedTarget, reading.unit);
+  const goal = heldUntilPlaced(
+    resolveDryingGoal(reading.surfaceType, references, storedTarget, reading.unit),
+    reading,
+  );
   if (!canCompare(goal)) return { goal, status: "unresolved" };
   return {
     goal,
@@ -596,6 +616,7 @@ export function readingGoalStatus(
 /** A drying goal as people read it, on the scale it is measured on. */
 export function goalText(goal: DryingGoal, unit: string | null | undefined): string {
   if (goal.otherScale) return "Needs a matching reference";
+  if (goal.unplaced) return "Needs its place on the plan";
   return goal.noGuide ? "Needs a reference" : `≤${moistureText(goal.target, unit)}`;
 }
 
@@ -712,7 +733,13 @@ export interface ChartReadingGoal extends DryingGoal {
  * the reading carries it as `target`, then the material's own guide row.
  */
 export function chartReadingGoal(
-  reading: { surfaceType: string; moistureLevel: number; unit?: string | null; target?: number | null },
+  reading: {
+    surfaceType: string;
+    moistureLevel: number;
+    unit?: string | null;
+    target?: number | null;
+    unplaced?: true;
+  },
   references: Record<string, number> = {},
 ): ChartReadingGoal {
   const { goal, status } = readingGoalStatus(
@@ -779,7 +806,11 @@ export function chartGuideText(
   references: Record<string, number>,
 ): string {
   const guide = chartSharedGuide(readings, references);
-  if (guide !== null) return `Guide ≤${guide}%`;
+  if (guide !== null) {
+    // Named only when every reading was taken on it.
+    const scales = new Set(readings.map((r) => meterScale(r.unit)));
+    return `Guide ≤${moistureText(guide, scales.size === 1 ? [...scales][0] : null)}`;
+  }
   return readings.every((r) => canCompare(chartReadingGoal(r, references)))
     ? "Guide: each material's own"
     : "Some readings need a reference reading first";

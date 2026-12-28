@@ -51,6 +51,16 @@ describe("homeowner day-by-day drying", () => {
     expect(room.summary).toBe("Kitchen: at the dry standard, 1 of 1 reading at the dry standard");
   });
 
+  it("gives no percentage while a point can't be judged, alone or beside a dry one", () => {
+    const tile = r({ surfaceType: "Ceramic tile", moistureLevel: 8 });
+    const [alone] = buildPortalDryingProgress([tile]);
+    expect(alone.days.map((d) => d.pct)).toEqual([null]);
+    expect(alone.summary).toContain("still being checked");
+    const [mixed] = buildPortalDryingProgress([tile, r({ moistureLevel: dry })]);
+    expect(mixed.days.map((d) => d.pct)).toEqual([null]);
+    expect(mixed.status).toBe("drying");
+  });
+
   it("uses the floor-plan room name over the free-text location", () => {
     const [room] = buildPortalDryingProgress([r({ sketchRoomId: "s1", sketchRoom: { name: "Bedroom 1", floorNumber: 0 } })]);
     expect(room.room).toBe("Bedroom 1");

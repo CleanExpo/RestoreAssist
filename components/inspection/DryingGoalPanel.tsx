@@ -76,7 +76,7 @@ const STATUS_WORDS = {
   dry: "at goal",
   drying: "above goal",
   wet: "above goal",
-  unresolved: "needs a matching reference",
+  unresolved: "can't be compared yet",
 } as const;
 
 /** One group of the readings being signed for. */

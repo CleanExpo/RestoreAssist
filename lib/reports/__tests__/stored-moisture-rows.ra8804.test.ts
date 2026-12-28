@@ -5,7 +5,7 @@ vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 import { evaluateDryingGoal, hasGuideValue, moistureRowGoal } from "@/lib/iicrc-dry-standards";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { toClientReportView } from "@/lib/portal/client-report-view";
-import { moistureOmittedNotice, storedMoistureRows } from "../stored-moisture-rows";
+import { judgeStoredRows, moistureOmittedNotice, storedMoistureRows } from "../stored-moisture-rows";
 
 const hall = { location: "Hall", surfaceType: "timber", moistureLevel: 30, unit: "WME" };
 const view = (moistureReadings: unknown, inspection: unknown = null) =>
@@ -47,9 +47,29 @@ describe("readings kept in a report's own JSON", () => {
     const typed = { location: "Hall", material: "timber", moistureContent: "15", targetLevel: "12", timestamp: "2026-12-01T00:00:00Z" };
     const copy = view([typed]);
     expect(copy.moistureReadings).toMatchObject([{ readingText: "15%", goalText: "≤12%", status: "MONITORING" }]);
-    expect(copy.dryingGoalRows).toEqual([expect.objectContaining({ material: "timber", target: 12 })]);
+    // It is this reading's own limit. The table keeps the material's goal.
+    expect(copy.dryingGoalRows).toEqual([expect.objectContaining({ material: "timber", target: 19 })]);
     // A loose target can't make a wet reading pass: timber's guide value stands.
     expect(view([{ ...typed, moistureContent: "24", targetLevel: "30" }]).moistureReadings[0]).toMatchObject({ goalText: "≤19%", status: "MONITORING" });
+  });
+
+  it.each([[false], [true]])("one room's typed target never changes another room's verdict (reversed: %s)", (reversed) => {
+    const typed = [
+      { location: "Kitchen", material: "timber", moistureContent: "15", targetLevel: "16" },
+      { location: "Hall", material: "timber", moistureContent: "10", targetLevel: "11" },
+    ];
+    const rows = view(reversed ? typed.reverse() : typed).moistureReadings;
+    expect(rows.find((r) => r.location === "Kitchen")).toMatchObject({ goalText: "≤16%", status: "WITHIN GOAL" });
+    expect(rows.find((r) => r.location === "Hall")).toMatchObject({ goalText: "≤11%", status: "WITHIN GOAL" });
+  });
+
+  it("a typed target gives no goal to a material that has none", () => {
+    const tile = { location: "Hall", material: "Ceramic tile", moistureContent: "8", targetLevel: "12" };
+    const copy = view([tile]);
+    expect(copy.moistureReadings).toMatchObject([{ goalText: "Needs a reference", status: "NOT COMPARED" }]);
+    expect(copy.dryingGoalRows).toMatchObject([{ target: null }]);
+    const office = judgeStoredRows(storedMoistureRows([tile]));
+    expect(office.readings).toMatchObject([{ goalText: "Needs a reference", status: "NOT COMPARED" }]);
   });
 
   it("the goal stored for the job is used, as it is for the job's own readings", () => {

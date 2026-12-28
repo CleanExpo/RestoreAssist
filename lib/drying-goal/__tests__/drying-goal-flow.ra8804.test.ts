@@ -70,6 +70,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => {
 
 import { GET, POST, PUT } from "@/app/api/inspections/[id]/drying-goal/route";
 import { getDryStandard } from "@/lib/iicrc-dry-standards";
+import { READING_UNPLACED, SCALE_NOT_RECORDED } from "@/lib/drying-goal/evidence";
 import { certifyDryingGuard } from "@/lib/progress/guards/drying";
 import {
   DRYING_CATEGORIES,
@@ -351,6 +352,17 @@ describe("one reading clears one point at most", () => {
     expect((await certify(rows)).status).toBe("IN_PROGRESS");
   });
 
+  it("a dry visit nobody pinned holds the sign-off, until it is pinned", async () => {
+    const loose = at(0.2, 10, 3);
+    Object.assign(loose, { mapX: null, mapY: null });
+    const res = await certify([at(0.2, 10, 1), at(0.8, 10, 2), loose]);
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.message).toContain(READING_UNPLACED);
+    expect((await guard()).passed).toBe(false);
+    Object.assign(loose, { mapX: 0.8, mapY: 0.5 });
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+  });
+
   it("a dry pin back on the wet one still clears it, with another point close by", async () => {
     const rows = [at(0.2, 30, 1), at(0.3, 10, 2), at(0.249, 10, 3), at(0.2, 10, 4)];
     expect((await certify(rows)).status).toBe("ACHIEVED");
@@ -431,6 +443,15 @@ describe("readings on two meter scales", () => {
     expect(res.failingReadings).toEqual(
       expect.arrayContaining([expect.objectContaining({ moistureLevel: 30, target: 12 })]),
     );
+  });
+
+  it("two visits that don't say their scale never clear one another once both are in use", async () => {
+    const point = { isMonitoringPoint: true, unit: null };
+    const res = await certify(mc, wme, { ...point, moistureLevel: 30, ...early }, { ...point, moistureLevel: 0.8 });
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.failingReadings).toMatchObject([{ moistureLevel: 30 }]);
+    expect(res.message).toContain(SCALE_NOT_RECORDED);
+    expect((await guard()).passed).toBe(false);
   });
 
   it("a wet reading read again on its own scale can be signed off", async () => {
@@ -717,6 +738,16 @@ describe("the forecast and the record of a sign-off", () => {
         expect.objectContaining({ id: reference.id, kind: "reference", location: reference.location, moistureLevel: reference.moistureLevel }),
       ]),
     );
+  });
+
+  it("covers the floor the signer was shown", async () => {
+    const room = { sketchRoomId: "s1", sketchRoom: { floorNumber: 1 } };
+    h.readings = h.readings.map((r) => ({ ...r, ...room }));
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+    expect((await guard()).passed).toBe(true);
+    h.readings = h.readings.map((r) => ({ ...r, sketchRoom: { floorNumber: 2 } }));
+    expect((await guard()).passed).toBe(false);
   });
 
   it("a sign-off from before versions were kept is never called a change", async () => {
