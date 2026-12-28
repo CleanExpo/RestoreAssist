@@ -308,6 +308,31 @@ async function seedClientAndJob(owner: Owner, tag: string): Promise<{ clientId: 
   return { clientId: c.json.id, jobId, email };
 }
 
+/** Saves a scope and a priced estimate, then asks the client about the price. */
+async function askAboutPrice(owner: Owner, reportId: string): Promise<Hit> {
+  const scope = await hit(owner.ctx.request, "POST", "/api/scopes", {
+    reportId,
+    scopeType: "WATER",
+    siteVariables: { affectedAreaM2: 30 },
+    summary: { labourCostTotal: 1000, totalDuration: 3 },
+  });
+  if (scope.status >= 300) return scope;
+  const estimate = await hit(owner.ctx.request, "POST", "/api/estimates", {
+    reportId,
+    scopeId: scope.json?.id,
+    lineItems: [
+      { category: "Labour", description: "Water extraction", qty: 1, unit: "item", rate: 1000, subtotal: 1000 },
+    ],
+    labourSubtotal: 1000,
+    subtotalExGST: 1000,
+    gst: 100,
+    totalIncGST: 1100,
+    estimatedDuration: 3,
+  });
+  if (estimate.status >= 300) return estimate;
+  return hit(owner.ctx.request, "POST", `/api/reports/${reportId}/approvals`, { approvalType: "COST_ESTIMATE" });
+}
+
 // ── the journey ─────────────────────────────────────────────────────────────
 
 test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }) => {
@@ -571,7 +596,7 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
     const techName = `Sam Walkthrough (updated ${new Date().toISOString().slice(11, 16)} UTC)`;
     const submit = await hit(owner.ctx.request, "POST", `/api/inspections/${F.jobId}/submit`, {}, undefined, 60_000);
     const approval = F.reportId
-      ? await hit(owner.ctx.request, "POST", `/api/reports/${F.reportId}/approvals`, { approvalType: "COST_ESTIMATE" })
+      ? await askAboutPrice(owner, F.reportId)
       : null;
     const patch = await hit(owner.ctx.request, "PATCH", `/api/inspections/${F.jobId}`, { technicianName: techName });
     const [afterRes] = await Promise.all([
@@ -587,7 +612,7 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
       ` | client feed ${sig(before.json?.data)} -> ${sig(after.json?.data)}; step moved=${stepMoved};` +
       ` sees "Action needed: Cost estimate"=${actionSeen}; sees new technician name=${techSeen}`;
     const pr = { status: afterRes.status(), url: afterRes.url(), method: "GET" };
-    if (afterRes.ok() && (stepMoved || actionSeen || techSeen)) return { outcome: "PASS", note, ...pr };
+    if (afterRes.ok() && (approval ? actionSeen : stepMoved || techSeen)) return { outcome: "PASS", note, ...pr };
     return fail(note, [
       "every owner mutation was refused (see statuses)",
       "portal resolves a newer job for this client than F.jobId",
@@ -695,6 +720,8 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
       clientId = s.clientId;
       email = s.email;
       notes.push("used a fresh client + job (journey client missing, already has a login, or has a mixed-case email)");
+      const [job] = await localQuery<{ reportId: string }>(`SELECT "reportId" FROM "Inspection" WHERE id = $1`, [s.jobId]);
+      notes.push(`asked about the price ${brief(await askAboutPrice(owner, job.reportId))}`);
     }
     const inv = await hit(owner.ctx.request, "POST", "/api/portal/invitations", { clientId, message: "Your job portal" });
     let token: string | undefined = inv.json?.invitation?.token;
@@ -749,11 +776,11 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
       ]);
       notes.push(`report page Download PDF ${dl.status()}`);
     } else notes.push("report page shows no Download PDF (report DRAFT)");
-    // An owner-requested approval (C5 asks for COST_ESTIMATE) renders a PENDING badge, not a button.
-    notes.push(`PENDING badges with no answer button=${await page.getByText("PENDING", { exact: true }).count()}`);
-    const approveBtn = page.getByRole("button", { name: "Review & Approve" }).first();
-    if (!(await visible(approveBtn, 15_000))) return fail(`${notes.join("; ")}; no Review & Approve button`, [
-      "both approvals already decided or pending", "report page failed to load", "button label changed",
+    // The price, never the scope: the first button on the page can be the scope's.
+    const costCard = page.getByRole("heading", { name: "Cost Estimate", exact: true }).locator("xpath=../..");
+    const approveBtn = costCard.getByRole("button", { name: "Review & Approve" });
+    if (!(await visible(approveBtn, 15_000))) return fail(`${notes.join("; ")}; no Review & Approve button for the price`, [
+      "the price was never asked about (see the statuses above)", "report page failed to load", "button label changed",
     ]);
     await approveBtn.click();
     await page.locator("#approval-decision").selectOption("APPROVED");
@@ -764,7 +791,9 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
     ]);
     notes.push(`approve ${appr.status()}`);
     const pr = { status: appr.status(), url: appr.url(), method: "POST" };
-    if (acc.status() === 201 && login.ok() && appr.ok()) return { outcome: "PASS", note: notes.join("; "), ...pr };
+    const asked = appr.request().postDataJSON()?.approvalType;
+    notes.push(`answered ${asked}`);
+    if (acc.status() === 201 && login.ok() && appr.ok() && asked === "COST_ESTIMATE") return { outcome: "PASS", note: notes.join("; "), ...pr };
     return fail(notes.join("; "), [
       "approval POST refused (idempotency or unique approval type)", "sign up failed but an older account let login pass", "portal JWT rejected",
     ], pr);

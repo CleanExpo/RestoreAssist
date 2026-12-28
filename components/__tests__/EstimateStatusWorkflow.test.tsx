@@ -47,7 +47,7 @@ describe("EstimateStatusWorkflow", () => {
       "was not saved",
       async () => jsonResponse(200, { estimate: { status: "EXPIRED" } }),
       false,
-      /was not changed/i,
+      /hasn't changed yet/i,
     ],
     [
       "can't be checked",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import toast from "react-hot-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -85,6 +85,9 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
 
   // Form state for creating a new approval
   const [newType, setNewType] = useState<ApprovalType | "">("");
+  // One key for one request, so sending it again after a lost reply can't ask
+  // twice and wipe an answer the client gave in between.
+  const createKey = useRef<{ type: ApprovalType; key: string } | null>(null);
 
   const fetchApprovals = useCallback(async () => {
     try {
@@ -115,13 +118,20 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
   const handleCreate = async () => {
     if (!newType) return;
     setSubmitting(true);
+    if (createKey.current?.type !== newType) {
+      createKey.current = { type: newType, key: crypto.randomUUID() };
+    }
     try {
       const res = await fetch(`/api/reports/${reportId}/approvals`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": createKey.current.key,
+        },
         body: JSON.stringify({ approvalType: newType }),
       });
       if (res.ok) {
+        createKey.current = null;
         setDialogOpen(false);
         setNewType("");
         await fetchApprovals();
@@ -130,6 +140,7 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
       }
     } catch (err) {
       console.error("Failed to create approval:", err);
+      toast.error("The request may not have been sent. Try again");
     } finally {
       setSubmitting(false);
     }

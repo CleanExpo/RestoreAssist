@@ -68,8 +68,8 @@ export async function lockInvoiceForMutation(
  * RA-9326 — an invoice stays DRAFT until the email provider answers. Without a
  * mark, it could be changed, or deleted and raised again, while the customer
  * was being sent it. The send route writes `sending` before it hands over the
- * email and `sent` or `send_failed` after. A mark older than this belongs to a
- * send that died, and no longer holds the invoice.
+ * email, then `sent`, or `send_failed` only when the provider refused it. When
+ * nobody can say whether it went, the mark is left to run out.
  */
 const SEND_WINDOW_MS = 2 * 60_000;
 
@@ -95,7 +95,18 @@ export class InvoiceSendRefused extends Error {}
 /** Mark the invoice as on its way, if it is still what was read. */
 export async function reserveInvoiceSend(
   tx: Prisma.TransactionClient,
-  args: { id: string; userId: string; updatedAt: Date; recipient: string },
+  args: {
+    id: string;
+    userId: string;
+    updatedAt: Date;
+    recipient: string;
+    /** A new customer link, saved now so it works however the send ends. */
+    link: {
+      publicToken: string;
+      publicTokenExpiresAt: Date;
+      publicTokenRotatedAt: Date;
+    } | null;
+  },
 ): Promise<void> {
   await tx.$queryRaw(
     Prisma.sql`SELECT "id" FROM "Invoice" WHERE "id" = ${args.id} FOR UPDATE`,
@@ -112,6 +123,16 @@ export async function reserveInvoiceSend(
     throw new InvoiceSendRefused(
       "This invoice has changed. Refresh it, then send it again",
     );
+  }
+  if (args.link) {
+    await tx.invoice.update({
+      where: { id: args.id },
+      data: {
+        publicToken: args.link.publicToken,
+        publicTokenExpiresAt: args.link.publicTokenExpiresAt,
+        publicTokenRotatedAt: args.link.publicTokenRotatedAt,
+      },
+    });
   }
   await tx.invoiceAuditLog.create({
     data: {

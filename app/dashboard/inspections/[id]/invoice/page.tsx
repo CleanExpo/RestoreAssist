@@ -126,6 +126,7 @@ export default function InspectionInvoicePage({
         toast.error(message);
         return;
       }
+      if (!data.invoiceNumber) throw new Error("The reply was cut short");
       toast.success(
         data.reused
           ? `Invoice ${data.invoiceNumber} already exists`

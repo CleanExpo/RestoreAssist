@@ -25,7 +25,7 @@ vi.mock("@/lib/lifecycle/subscribers/next-action", () => ({
 // The email provider: `during` runs while it is holding the message.
 const provider = vi.hoisted(() => ({
   during: null as null | (() => Promise<void>),
-  error: null as null | { message: string },
+  error: null as null | { name?: string; message: string },
   sent: 0,
 }));
 vi.mock("@/lib/email/resolve-platform-config", async (importOriginal) => ({
@@ -311,18 +311,89 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-9326 no dead ends on the way to a
   it("lets go of an invoice whose email was refused, or whose send died", async () => {
     const job = await seedJob("refused");
     const { invoiceId } = (await raise(job.inspection)).json;
-    provider.error = { message: "bad address" };
+    provider.error = { name: "mailtrap_422", message: "bad address" };
     expect(await send(invoiceId)).toBe(503);
     provider.error = null;
+    expect(await remove(invoiceId)).toBe(200);
+
+    // Its own job, so nothing but the mark's age can let go of it.
+    const other = await seedJob("died");
+    const died = (await raise(other.inspection)).json.invoiceId;
     await prisma.invoiceAuditLog.create({
       data: {
-        invoiceId,
+        invoiceId: died,
         action: "sending",
         description: "A send that never came back",
         createdAt: new Date(Date.now() - 3 * 60_000),
       },
     });
-    expect(await remove(invoiceId)).toBe(200);
+    expect(await remove(died)).toBe(200);
+  });
+
+  it.each(["send_failed", "mailtrap_missing_receipt"])(
+    "holds an invoice, with a working link, when nobody can say whether it went (%s)",
+    async (name) => {
+      const job = await seedJob(`unsure-${name}`);
+      const { invoiceId } = (await raise(job.inspection)).json;
+      provider.error = { name, message: "no answer" };
+      expect(await send(invoiceId)).toBe(503);
+      provider.error = null;
+      expect(await remove(invoiceId)).toBe(409);
+      const row = await prisma.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
+      expect(row.publicToken).toBeTruthy();
+      expect(row.publicTokenExpiresAt!.getTime()).toBeGreaterThan(Date.now());
+    },
+  );
+
+  it("keeps a payment and a new link that arrive while it is sent again", async () => {
+    const job = await seedJob("resend");
+    const { invoiceId } = (await raise(job.inspection)).json;
+    expect(await send(invoiceId)).toBe(200);
+    const fresh = `${S}-fresh-link`;
+    provider.during = async () => {
+      await prisma.invoice.update({
+        where: { id: invoiceId },
+        data: { status: "PAID", amountDue: 0, publicToken: fresh },
+      });
+    };
+    expect(await send(invoiceId)).toBe(200);
+    expect(
+      await prisma.invoice.findUniqueOrThrow({
+        where: { id: invoiceId },
+        select: { status: true, publicToken: true },
+      }),
+    ).toEqual({ status: "PAID", publicToken: fresh });
+  });
+
+  it("still bills the job when only a variation for extra work is left", async () => {
+    const job = await seedJob("variation");
+    const first = await raise(job.inspection);
+    const extra = await billByHand(job);
+    await prisma.invoice.update({
+      where: { id: extra.id },
+      data: {
+        invoiceNumber: `${extra.invoiceNumber}-V`,
+        originalInvoiceId: first.json.invoiceId,
+      },
+    });
+    expect(await remove(first.json.invoiceId)).toBe(200);
+    expect((await raise(job.inspection)).status).toBe(201);
+  });
+
+  it("keeps the claim invoiced until the last bill for the job is gone", async () => {
+    const job = await seedJob("claim-hand");
+    await prisma.claimProgress.create({
+      data: { reportId: job.report, inspectionId: job.inspection, currentState: "CLOSEOUT" },
+    });
+    const state = async () =>
+      (await prisma.claimProgress.findUniqueOrThrow({ where: { reportId: job.report } }))
+        .currentState;
+    const first = await raise(job.inspection);
+    const byHand = await billByHand(job);
+    await remove(first.json.invoiceId);
+    expect(await state()).toBe("INVOICE_ISSUED");
+    await remove(byHand.id);
+    expect(await state()).toBe("CLOSEOUT");
   });
 
   it.each(["REJECTED", "EXPIRED", "WITHDRAWN"])(

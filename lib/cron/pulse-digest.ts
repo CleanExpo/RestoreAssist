@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { openClientRequests } from "@/lib/estimate/client-approval";
 import type { CronJobResult } from "./runner";
 import { dispatchPulseNotification } from "@/lib/pulse/dispatcher";
 import { buildDailyDigest } from "@/lib/pulse/digest";
@@ -136,12 +137,7 @@ export async function runPulseDigest(): Promise<CronJobResult> {
         where: { inspectionId: { in: inspectionIds } },
         select: { inspectionId: true, submissionScore: true },
       }),
-      reportIds.length
-        ? prisma.reportApproval.findMany({
-            where: { reportId: { in: reportIds }, status: "PENDING" },
-            select: { id: true, approvalType: true, reportId: true },
-          })
-        : Promise.resolve([]),
+      openClientRequests(prisma, reportIds),
       prisma.clientCommsLog.groupBy({
         by: ["inspectionId"],
         where: { inspectionId: { in: inspectionIds }, status: "SENT" },

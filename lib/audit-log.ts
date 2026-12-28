@@ -54,6 +54,29 @@ function extractContext(req?: NextRequest): {
   return { ipAddress, userAgent };
 }
 
+/** The stored row for a mutation, for a caller that must write it in its own transaction. */
+export function mutationAuditRow(input: MutationAuditInput) {
+  const { ipAddress, userAgent } = extractContext(input.request);
+  return {
+    eventType: "MUTATION",
+    severity: "INFO",
+    userId: input.actorUserId ?? null,
+    email: input.actorEmail ?? null,
+    ipAddress,
+    userAgent,
+    details: JSON.stringify(auditDetails(input)),
+  };
+}
+
+const auditDetails = (input: MutationAuditInput) => ({
+  resource: input.resource,
+  resourceId: input.resourceId ?? null,
+  verb: input.verb,
+  action: input.action,
+  organizationId: input.organizationId ?? null,
+  metadata: input.metadata ?? null,
+});
+
 /**
  * Record a mutation audit event. Never throws — failures are logged but
  * do not bubble to the caller.
@@ -61,37 +84,17 @@ function extractContext(req?: NextRequest): {
 export async function recordMutationAudit(
   input: MutationAuditInput,
 ): Promise<void> {
-  const { ipAddress, userAgent } = extractContext(input.request);
-  const details = {
-    resource: input.resource,
-    resourceId: input.resourceId ?? null,
-    verb: input.verb,
-    action: input.action,
-    organizationId: input.organizationId ?? null,
-    metadata: input.metadata ?? null,
-  };
-
   // Structured log → Vercel Observability (searchable by tag).
   console.info(
     "[audit.mutation]",
     JSON.stringify({
       actorUserId: input.actorUserId ?? null,
-      ...details,
+      ...auditDetails(input),
     }),
   );
 
   try {
-    await prisma.securityEvent.create({
-      data: {
-        eventType: "MUTATION",
-        severity: "INFO",
-        userId: input.actorUserId ?? null,
-        email: input.actorEmail ?? null,
-        ipAddress,
-        userAgent,
-        details: JSON.stringify(details),
-      },
-    });
+    await prisma.securityEvent.create({ data: mutationAuditRow(input) });
   } catch (err) {
     console.error("[audit.mutation] persist failed:", err);
   }

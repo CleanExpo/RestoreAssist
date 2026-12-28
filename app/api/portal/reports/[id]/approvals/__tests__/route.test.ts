@@ -51,8 +51,10 @@ vi.mock("@/lib/prisma", () => {
     clientUser: {
       findUnique: (...a: unknown[]) => clientUserFindUnique(...a),
     },
-    report: { findFirst: (...a: unknown[]) => reportFindFirst(...a) },
-    estimate: { findFirst: async () => db.estimate },
+    report: {
+      findFirst: (...a: unknown[]) => reportFindFirst(...a),
+      findUniqueOrThrow: async () => ({ estimates: [db.estimate], scope: { id: "s_1" } }),
+    },
     reportApproval: {
       findUnique: async (args: {
         where: { reportId_approvalType: { approvalType: string } };

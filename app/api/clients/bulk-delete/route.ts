@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -62,10 +63,14 @@ export async function DELETE(request: NextRequest) {
 
     // The same rule as deleting one client. A report that lost its client would
     // carry their answers and notes to whoever is linked to it next.
-    const withReports = await prisma.report.count({
-      where: { clientId: { in: ids } },
+    // The rows are held first, so a report can't be linked to one meanwhile.
+    const mine = await ownRecords(session.user.id);
+    const deletedCount = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Client" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`;
+      if (await tx.report.count({ where: { clientId: { in: ids } } })) return null;
+      return (await tx.client.deleteMany({ where: { id: { in: ids }, ...mine } })).count;
     });
-    if (withReports > 0) {
+    if (deletedCount === null) {
       return apiError(request, {
         code: "CONFLICT",
         message:
@@ -74,16 +79,9 @@ export async function DELETE(request: NextRequest) {
       });
     }
 
-    await prisma.client.deleteMany({
-      where: {
-        id: { in: ids },
-        ...(await ownRecords(session.user.id)),
-      },
-    });
-
     return NextResponse.json({
-      message: `${ids.length} clients deleted successfully`,
-      deletedCount: ids.length,
+      message: `${deletedCount} clients deleted successfully`,
+      deletedCount,
     });
   } catch (error) {
     return fromException(request, error, { stage: "clients-bulk-delete" });

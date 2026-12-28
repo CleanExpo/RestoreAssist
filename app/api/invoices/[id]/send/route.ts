@@ -115,15 +115,8 @@ export async function POST(
         invoice.publicToken &&
         (!(invoice as any).publicTokenExpiresAt ||
           new Date((invoice as any).publicTokenExpiresAt).getTime() > now);
-      let publicToken = invoice.publicToken ?? "";
-      let newExpiresAt: Date | undefined;
-      let newRotatedAt: Date | undefined;
-      if (!existingValid) {
-        const minted = mintPublicToken();
-        publicToken = minted.token;
-        newExpiresAt = minted.expiresAt;
-        newRotatedAt = minted.rotatedAt;
-      }
+      const minted = existingValid ? null : mintPublicToken();
+      const publicToken = minted?.token ?? invoice.publicToken ?? "";
 
       // The business sends the invoice, whoever on staff raised it.
       const seller = invoiceSeller(invoice.user);
@@ -158,6 +151,11 @@ export async function POST(
             userId,
             updatedAt: invoice.updatedAt,
             recipient: invoice.customerEmail,
+            link: minted && {
+              publicToken: minted.token,
+              publicTokenExpiresAt: minted.expiresAt,
+              publicTokenRotatedAt: minted.rotatedAt,
+            },
           }),
         );
       } catch (error) {
@@ -182,6 +180,7 @@ export async function POST(
             console.error("Could not record the failed send:", error),
           );
 
+      let emailId: string | undefined;
       try {
         const sent = await withEmailTimeout(
           sendTransactionalEmail({
@@ -192,71 +191,18 @@ export async function POST(
             ...(replyTo ? { replyTo } : {}),
           }),
         );
-        const emailData = sent.data;
-        const emailError = sent.error;
-
-        if (emailError) {
-          await sendFailed();
-          const message = emailError.message || "Email provider rejected the send";
-          console.error("Email send error:", emailError);
-          return apiError(request, {
-            code: "UPSTREAM_FAILED",
-            message: isEmailConfigError(message)
-              ? "Email service misconfigured — check MAILTRAP_API_KEY and SENDER_EMAIL (verified domain)."
-              : "Failed to send invoice email. Please try again shortly.",
-            status: 503,
-            err: emailError,
-            stage: "send-email",
-          });
-        }
-
-        // Update invoice in transaction
-        await prisma.$transaction([
-          prisma.invoice.update({
-            where: { id, ...(await ownRecords(userId)) },
-            data: {
-              status: "SENT",
-              sentDate: new Date(),
-              publicToken,
-              ...(newExpiresAt
-                ? {
-                    publicTokenExpiresAt: newExpiresAt,
-                    publicTokenRotatedAt: newRotatedAt,
-                  }
-                : {}),
-            } as any,
-          }),
-          prisma.invoiceEmail.create({
-            data: {
-              invoiceId: id,
-              emailType: "SENT",
-              recipientEmail: invoice.customerEmail,
-              subject: `Invoice ${invoice.invoiceNumber}`,
-              resendEmailId: emailData?.id,
-            },
-          }),
-          prisma.invoiceAuditLog.create({
-            data: {
-              invoiceId: id,
-              userId,
-              action: "sent",
-              description: `Invoice sent to ${invoice.customerEmail}`,
-            },
-          }),
-        ]);
-
-        return NextResponse.json({
-          success: true,
-          message: "Invoice sent successfully",
-          emailId: emailData?.id,
-        });
+        if (sent.error) throw sent.error;
+        emailId = sent.data?.id;
       } catch (emailError: unknown) {
         // RA-786: do not leak raw provider messages to clients
         console.error("Email send error:", emailError);
-        const raw =
-          emailError instanceof Error ? emailError.message : String(emailError);
-        // A timeout doesn't say whether it went, so the hold runs its time.
-        if (/timed out/i.test(raw)) {
+        const { name = "", message = "" } = (emailError ?? {}) as {
+          name?: string;
+          message?: string;
+        };
+        // Only these say it was not sent. After anything else (a timeout, a lost
+        // reply, no receipt) the customer may have it, so the hold runs its time.
+        if (!/^(not_configured|mailtrap_4\d\d)$/.test(name)) {
           return apiError(request, {
             code: "UPSTREAM_FAILED",
             message:
@@ -269,7 +215,7 @@ export async function POST(
         await sendFailed();
         return apiError(request, {
           code: "UPSTREAM_FAILED",
-          message: isEmailConfigError(raw)
+          message: isEmailConfigError(message)
             ? "Email service misconfigured — check MAILTRAP_API_KEY and SENDER_EMAIL (verified domain)."
             : "Failed to send invoice email. Please try again shortly.",
           status: 503,
@@ -277,6 +223,53 @@ export async function POST(
           stage: "send-email",
         });
       }
+
+      try {
+        await prisma.$transaction([
+          // Only a draft becomes SENT: a payment or a view that came in while
+          // the email was on its way keeps the status it set.
+          prisma.invoice.updateMany({
+            where: { id, status: "DRAFT" },
+            data: { status: "SENT" },
+          }),
+          prisma.invoice.update({
+            where: { id, ...(await ownRecords(userId)) },
+            data: { sentDate: new Date() },
+          }),
+          prisma.invoiceEmail.create({
+            data: {
+              invoiceId: id,
+              emailType: "SENT",
+              recipientEmail: invoice.customerEmail,
+              subject: `Invoice ${invoice.invoiceNumber}`,
+              resendEmailId: emailId,
+            },
+          }),
+          prisma.invoiceAuditLog.create({
+            data: {
+              invoiceId: id,
+              userId,
+              action: "sent",
+              description: `Invoice sent to ${invoice.customerEmail}`,
+            },
+          }),
+        ]);
+      } catch (recordError: unknown) {
+        return apiError(request, {
+          code: "INTERNAL",
+          message:
+            "The customer was emailed this invoice, but we couldn't save that. Don't send it again. Contact support if it still shows as a draft.",
+          status: 500,
+          err: recordError,
+          stage: "record-send",
+        });
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: "Invoice sent successfully",
+        emailId,
+      });
     } catch (error: unknown) {
       console.error("Error sending invoice:", error);
       return fromException(request, error, { stage: "send" });

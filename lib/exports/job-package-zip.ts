@@ -151,10 +151,10 @@ export async function buildJobPackageStream(
 
   // ── /invoice.pdf ───────────────────────────────────────────────────────
   // Invoice is linked Report→Invoice (Invoice.reportId). Resolve the most
-  // recent non-DRAFT invoice for this report (if any).
+  // recent standing, non-DRAFT invoice for this report (if any).
   if (inspection.reportId) {
     const invoice = await prisma.invoice.findFirst({
-      where: { reportId: inspection.reportId, status: { not: "DRAFT" } },
+      where: { reportId: inspection.reportId, status: { notIn: ["DRAFT", "CANCELLED"] } },
       orderBy: { invoiceDate: "desc" },
       select: { id: true, invoiceNumber: true },
     });

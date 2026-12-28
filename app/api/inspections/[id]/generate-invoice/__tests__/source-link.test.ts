@@ -513,6 +513,21 @@ describe("inspection generate-invoice source link", () => {
     });
     expect(estimateFindFirst).not.toHaveBeenCalled();
     expect(txInvoiceCreate).not.toHaveBeenCalled();
+    // Only the job's own invoices are looked at.
+    expect(txInvoiceFindMany.mock.calls[0][0].where).toMatchObject({
+      status: { not: "CANCELLED" },
+      originalInvoiceId: null,
+      OR: [
+        {
+          reportId: "report_1",
+          userId: { in: ["u_1"] },
+          OR: [
+            { source: "inspection:insp_1" },
+            { source: "inspection", notes: { contains: "INS-100" } },
+          ],
+        },
+      ],
+    });
   });
 
   it("zero-rates EXEMPT lines while retaining GST on taxable lines", async () => {

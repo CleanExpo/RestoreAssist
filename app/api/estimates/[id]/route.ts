@@ -139,7 +139,7 @@ export async function DELETE(
 
     // Under the report's lock, and only the row checked above: a save or a move
     // since then means this delete was asked of a different quote.
-    const outcome = await prisma.$transaction(async (tx) => {
+    const deleted = await prisma.$transaction(async (tx) => {
       await lockReportForPricing(tx, estimate.reportId);
       const removed = await tx.estimate.deleteMany({
         where: {
@@ -149,12 +149,11 @@ export async function DELETE(
           ...(await ownRecords(session.user.id)),
         },
       });
-      if (removed.count !== 1) return null;
-      return {
-        retired: await retireClientAnswer(tx, estimate.reportId, "COST_ESTIMATE"),
-      };
+      if (removed.count !== 1) return false;
+      await retireClientAnswer(tx, estimate.reportId, "COST_ESTIMATE", session.user.id);
+      return true;
     });
-    if (!outcome) {
+    if (!deleted) {
       return apiError(request, {
         code: "CONFLICT",
         message: "This estimate changed while it was being deleted. Check it, then try again",
@@ -168,10 +167,7 @@ export async function DELETE(
       verb: "DELETE",
       action: "estimate.delete",
       actorUserId: session.user.id,
-      metadata: {
-        previousStatus: estimate.status,
-        ...(outcome.retired ? { retiredClientAnswer: outcome.retired } : {}),
-      },
+      metadata: { previousStatus: estimate.status },
       request,
     });
 

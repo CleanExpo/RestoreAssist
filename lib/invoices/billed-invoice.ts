@@ -31,6 +31,10 @@ export async function billedInvoice(
   const standing = await tx.invoice.findMany({
     where: {
       status: { not: "CANCELLED" },
+      // A variation bills extra work, so the job itself is still to be billed.
+      // Its link to the first invoice goes when that is deleted; its number stays.
+      originalInvoiceId: null,
+      NOT: { invoiceNumber: { endsWith: "-V" } },
       OR: [
         ...(job.estimateId ? [{ estimateId: job.estimateId }] : []),
         {
@@ -57,11 +61,8 @@ export async function billedInvoice(
       estimateId: true,
       invoiceNumber: true,
       totalIncGST: true,
-      lineItems: {
-        orderBy: { sortOrder: "asc" },
-        take: 500,
-        select: { id: true },
-      },
+      // All of them: the reply says how many there are.
+      lineItems: { orderBy: { sortOrder: "asc" }, select: { id: true } },
     },
   });
   const theJobs = standing.find(
@@ -83,9 +84,14 @@ export async function billedInvoice(
  */
 export async function returnClaimToCloseout(
   tx: Prisma.TransactionClient,
-  deleted: { userId: string; reportId: string | null; source: string | null },
+  deleted: {
+    userId: string;
+    reportId: string | null;
+    source: string | null;
+    estimateId: string | null;
+  },
 ): Promise<void> {
-  if (!deleted.reportId || !deleted.source) return;
+  if (!deleted.reportId) return;
   // The tag alone proves nothing (POST /api/invoices accepts one), so the job
   // is found from the report and has to match it.
   const jobs = await tx.inspection.findMany({
@@ -99,7 +105,11 @@ export async function returnClaimToCloseout(
       claimProgress: { select: { currentState: true } },
     },
   });
-  const job = jobs.find((j) => jobInvoiceTag(j.id) === deleted.source);
+  // A bill made by hand has no tag. It is the job's when it bills the estimate of
+  // the report's only job.
+  const job =
+    jobs.find((j) => jobInvoiceTag(j.id) === deleted.source) ??
+    (deleted.estimateId && jobs.length === 1 ? jobs[0] : undefined);
   if (job?.claimProgress?.currentState !== ClaimState.INVOICE_ISSUED) return;
   const invoiceOwnerIds = await jobInvoiceOwnerIds(job);
   if (!invoiceOwnerIds.includes(deleted.userId)) return;
@@ -108,7 +118,7 @@ export async function returnClaimToCloseout(
     inspectionNumber: job.inspectionNumber,
     reportId: deleted.reportId,
     invoiceOwnerIds,
-    estimateId: null,
+    estimateId: deleted.estimateId,
   });
   if (billed) return;
   await mirrorClaimProgressLifecycleState(tx, {

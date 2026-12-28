@@ -160,8 +160,9 @@ export function EstimateStatusWorkflow({
       if (saved === nextStatus) {
         onStatusChange(nextStatus);
       } else if (saved === currentStatus) {
+        // The first request can still be waiting its turn on the server.
         setError(
-          "The status was not changed. Check your connection and try again.",
+          "The status hasn't changed yet. Wait a moment, refresh the page, and try again if it is the same.",
         );
       } else {
         setError(

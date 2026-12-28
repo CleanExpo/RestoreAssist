@@ -48,7 +48,14 @@ beforeEach(() => {
   });
   p.inspectionWorkflow.findUnique.mockResolvedValue({ submissionScore: 80 });
   p.reportApproval.findMany.mockResolvedValue([
-    { id: "ra_1", approvalType: "SCOPE_OF_WORK" },
+    {
+      id: "ra_1",
+      reportId: "r_1",
+      approvalType: "SCOPE_OF_WORK",
+      status: "PENDING",
+      amount: null,
+      report: { scope: { id: "s_1" }, estimates: [] },
+    },
   ]);
   p.dryingGoalRecord.findUnique.mockResolvedValue(null);
 });

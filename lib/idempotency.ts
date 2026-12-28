@@ -436,7 +436,8 @@ export async function withIdempotencyFingerprint({
         error:
           "A request with this Idempotency-Key is already in progress. Retry shortly.",
       },
-      { status: 409 },
+      // Tells this 409 from the handler's own: the same request is worth sending again.
+      { status: 409, headers: { "Retry-After": "2" } },
     );
   }
 

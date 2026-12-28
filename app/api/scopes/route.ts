@@ -18,7 +18,11 @@ import {
   resolveOwnReach,
 } from "@/lib/auth/assert-tenancy";
 import { recordMutationAudit } from "@/lib/audit-log";
-import { retireClientAnswer, scopeChanged } from "@/lib/estimate/client-approval";
+import {
+  retireAnswersToScope,
+  retireClientAnswer,
+  scopeChanged,
+} from "@/lib/estimate/client-approval";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
 
@@ -179,10 +183,10 @@ export async function POST(request: NextRequest) {
           where: { reportId },
         });
         if (!existingScope) {
+          // A request from before there was a scope was about nothing.
+          await retireClientAnswer(tx, reportId, "SCOPE_OF_WORK", userId);
           return {
             created: true,
-            // A request from before there was a scope was about nothing.
-            retired: await retireClientAnswer(tx, reportId, "SCOPE_OF_WORK"),
             saved: await tx.scope.create({
               data: {
                 ...scopeFields,
@@ -199,10 +203,10 @@ export async function POST(request: NextRequest) {
           data: scopeFields,
         });
         // RA-8455: the client answers one exact scope.
-        const retired = scopeChanged(existingScope, saved)
-          ? await retireClientAnswer(tx, reportId, "SCOPE_OF_WORK")
-          : null;
-        return { created: false, saved, retired } as const;
+        if (scopeChanged(existingScope, saved)) {
+          await retireAnswersToScope(tx, reportId, saved.id, userId);
+        }
+        return { created: false, saved } as const;
       });
 
       if (outcome.refused) {
@@ -216,11 +220,7 @@ export async function POST(request: NextRequest) {
         verb: outcome.created ? "CREATE" : "UPDATE",
         action: "scope.save",
         actorUserId: userId,
-        metadata: {
-          reportId,
-          reportOwnerId,
-          ...(outcome.retired ? { retiredClientAnswer: outcome.retired } : {}),
-        },
+        metadata: { reportId, reportOwnerId },
         request,
       });
 

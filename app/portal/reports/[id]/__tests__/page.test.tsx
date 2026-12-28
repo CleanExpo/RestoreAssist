@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { Suspense } from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // RA-8455: a restorer's approval request is saved as a PENDING ReportApproval
@@ -139,6 +139,7 @@ function serve(loads: () => Promise<Response>, sends: () => Promise<Response>) {
 beforeEach(() => {
   portalFetch.mockReset();
   router.push.mockReset();
+  sessionStorage.clear();
 });
 
 describe("/portal/reports/[id] approvals", () => {
@@ -219,6 +220,55 @@ describe("/portal/reports/[id] approvals", () => {
     );
     await answerWith(card, "APPROVED");
     expect(router.push).toHaveBeenCalledWith("/portal/login");
+  });
+
+  const reviewIn = (card: HTMLElement) =>
+    fireEvent.click(within(card).getByRole("button", { name: /review & approve/i }));
+
+  it.each([
+    ["the session has ended", 401],
+    ["the request has changed", 409],
+  ])("keeps the note, never the decision, when %s", async (_why, status) => {
+    const card = await renderWith([pendingCost]);
+    serve(
+      async () => jsonResponse({ report: report([{ ...pendingCost, id: "ap_new" }]) }),
+      async () => jsonResponse({ error: { message: "No" } }, status),
+    );
+    await answerWith(card, "REJECTED", "Please keep the cabinets");
+    if (status === 401) {
+      // Signed in again, on a fresh page.
+      cleanup();
+      reviewIn(await renderWith([pendingCost]));
+    } else {
+      reviewIn(card);
+    }
+    expect(await screen.findByLabelText(/comments/i)).toHaveValue("Please keep the cabinets");
+    expect(screen.getByLabelText("Your Decision")).toHaveValue("");
+  });
+
+  it("leaves the form alone while the first try is still being saved", async () => {
+    const card = await renderWith([pendingCost]);
+    serve(
+      async () => jsonResponse({ report: report([pendingCost]) }),
+      async () => new Response("{}", { status: 409, headers: { "Retry-After": "2" } }),
+    );
+    await answerWith(card, "REJECTED", "Too dear");
+    expect(screen.getByLabelText(/comments/i)).toHaveValue("Too dear");
+    await send();
+    const [first, second] = posts().map((p) => p.headers["Idempotency-Key"]);
+    expect(second).toBe(first);
+  });
+
+  it("doesn't show a replayed yes beside a price it may no longer belong to", async () => {
+    const card = await renderWith([pendingCost]);
+    serve(
+      async () => jsonResponse({}, 500),
+      async () =>
+        new Response("{}", { status: 201, headers: { "Idempotent-Replayed": "true" } }),
+    );
+    await answerWith(card, "APPROVED");
+    expect(within(card).queryByText("APPROVED")).toBeNull();
+    expect(within(card).getByRole("button", { name: /review & approve/i })).toBeDisabled();
   });
 
   it("shows the total beside the button and again before the client submits", async () => {
