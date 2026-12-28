@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
+import { reportCompletedAt } from "@/lib/analytics/report-period";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 
@@ -133,6 +134,8 @@ export async function POST(
         reportVersion: newVersion,
         lastEditedBy: user.id,
         lastEditedAt: new Date(),
+        // Finished without a date: keep the one its figures go by.
+        completionDate: report.completionDate ?? reportCompletedAt(report),
       },
     });
 

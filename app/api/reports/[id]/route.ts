@@ -12,6 +12,7 @@ import { parseDate } from "@/lib/parse-date";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
+import { reportCompletedAt } from "@/lib/analytics/report-period";
 import {
   currentReportEquipment,
   withCurrentEquipment,
@@ -458,7 +459,12 @@ export async function PUT(
 
         // Optional fields
         // RA-1300 — validated parse above; falls back to existing value when not supplied.
-        completionDate: completionDateParsed ?? existingReport.completionDate,
+        // A finished report with no date gets the one its figures go by, so this
+        // edit doesn't move it.
+        completionDate:
+          completionDateParsed ??
+          existingReport.completionDate ??
+          reportCompletedAt(existingReport),
         // RA-8494: a technician's save never writes money; their copy of the
         // report was served without it.
         totalCost: mayPrice ? body.totalCost : undefined,

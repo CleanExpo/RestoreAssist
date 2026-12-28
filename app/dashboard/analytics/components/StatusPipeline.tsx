@@ -12,6 +12,7 @@ import {
 } from "recharts";
 import { Loader2, GitBranch } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { shortMoney } from "@/lib/analytics/report-period";
 import { CHART_TOOLTIP_STYLE, colourForKey } from "@/lib/charts/palette";
 import { EmptyState } from "@/components/EmptyState";
 
@@ -188,7 +189,7 @@ export default function StatusPipeline({
               className={cn("text-xs", "text-muted-foreground")}
             >
               {d.name}: {d.count}
-              {d.revenue != null && ` · $${(d.revenue / 1000).toFixed(1)}K`}
+              {d.revenue != null && ` · ${shortMoney(d.revenue)}`}
             </span>
           </div>
         ))}

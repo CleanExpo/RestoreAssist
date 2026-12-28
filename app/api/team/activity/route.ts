@@ -1,3 +1,4 @@
+import { reportCompletedAt } from "@/lib/analytics/report-period";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -122,6 +123,7 @@ export async function GET(request: NextRequest) {
           createdAt: true,
           updatedAt: true,
           completionDate: true,
+          lastEditedAt: true,
           userId: true,
           hazardType: true,
         },
@@ -230,10 +232,8 @@ export async function GET(request: NextRequest) {
 
       const updatedLater =
         report.updatedAt.getTime() - report.createdAt.getTime() > 60_000;
-      if (
-        report.status === "COMPLETED" &&
-        (report.completionDate || report.updatedAt > report.createdAt)
-      ) {
+      const completedAt = reportCompletedAt(report);
+      if (report.status === "COMPLETED" && completedAt) {
         addActivity({
           id: `report-completed-${report.id}`,
           type: "report_completed",
@@ -242,7 +242,7 @@ export async function GET(request: NextRequest) {
           actorEmail: member.email,
           actorRole: member.role,
           description: `completed report ${report.jobNumber || report.id.slice(0, 8)}`,
-          timestamp: (report.completionDate || report.updatedAt).toISOString(),
+          timestamp: completedAt.toISOString(),
           metadata: {
             reportId: report.id,
             jobNumber: report.jobNumber,

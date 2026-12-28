@@ -344,23 +344,7 @@ class PDFWriter {
     const safe = sanitize(text);
     if (!safe) return;
 
-    const words = safe.split(" ");
-    let line = "";
-
-    for (const word of words) {
-      if (!word) continue;
-      const testLine = line + (line ? " " : "") + word;
-      const w = font.widthOfTextAtSize(testLine, size);
-      if (w > maxWidth && line.length > 0) {
-        this.ensureSpace(LINE_HEIGHT);
-        this.currentPage.drawText(line, { x, y: this.y, size, font, color });
-        this.y -= LINE_HEIGHT;
-        line = word;
-      } else {
-        line = testLine;
-      }
-    }
-    if (line.length > 0) {
+    for (const line of this.linesOf(safe, maxWidth, size, font)) {
       this.ensureSpace(LINE_HEIGHT);
       this.currentPage.drawText(line, { x, y: this.y, size, font, color });
       this.y -= LINE_HEIGHT;
@@ -503,6 +487,7 @@ class PDFWriter {
     const lines: string[] = [];
     let line = "";
     for (let word of sanitize(text).split(" ")) {
+      if (!word) continue;
       if (line && !fits(`${line} ${word}`)) {
         lines.push(line);
         line = "";
@@ -1043,7 +1028,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
 
   w.tableHeaderRow(cols);
 
-  for (const item of data.evidenceItems) {
+  for (const [index, item] of data.evidenceItems.entries()) {
     w.tableRow([
       {
         // RA-7090 (MUST-FIX 1 / round-4 MUST-FIX A): show the SERVER receipt
@@ -1062,7 +1047,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
         x: cols[1].x,
         width: cols[1].width,
       },
-      { text: item.title, x: cols[2].x, width: cols[2].width },
+      { text: `${index + 1}. ${item.title}`, x: cols[2].x, width: cols[2].width },
       {
         text: s500SectionForEvidenceClass(item.evidenceClass),
         x: cols[3].x,
@@ -1193,7 +1178,7 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
     );
   } else {
     w.drawText(
-      data.prices
+      data.prices && data.costEstimates.length > 0
         ? "All selected scope items with quantities, rates, and the reason recorded for each. Rates sourced from cost library or manual entry."
         : "All selected scope items with quantities and the reason recorded for each.",
       { size: 8, color: SECONDARY },
@@ -1206,14 +1191,22 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
     return;
   }
 
-  const cols = [
-    { label: "Item", x: MARGIN, width: 150 },
-    { label: "Qty", x: MARGIN + 152, width: 35 },
-    { label: "Unit", x: MARGIN + 189, width: 40 },
-    { label: "Rate", x: MARGIN + 231, width: 55 },
-    { label: "Total", x: MARGIN + 288, width: 60 },
-    { label: "Reason", x: MARGIN + 350, width: 145 },
-  ];
+  // A copy without prices has no columns for them.
+  const cols = data.prices
+    ? [
+        { label: "Item", x: MARGIN, width: 150 },
+        { label: "Qty", x: MARGIN + 152, width: 35 },
+        { label: "Unit", x: MARGIN + 189, width: 40 },
+        { label: "Rate", x: MARGIN + 231, width: 55 },
+        { label: "Total", x: MARGIN + 288, width: 60 },
+        { label: "Reason", x: MARGIN + 350, width: 145 },
+      ]
+    : [
+        { label: "Item", x: MARGIN, width: 200 },
+        { label: "Qty", x: MARGIN + 202, width: 35 },
+        { label: "Unit", x: MARGIN + 239, width: 40 },
+        { label: "Reason", x: MARGIN + 281, width: 214 },
+      ];
   w.tableHeaderRow(cols);
   for (const { line, match } of estimate.lines) {
     const item = "item" in match ? match.item : undefined;
@@ -1221,8 +1214,7 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
       line.description,
       line.quantity.toString(),
       line.unit,
-      data.prices ? fmtCurrency(line.rate) : "-",
-      data.prices ? fmtCurrency(line.total) : "-",
+      ...(data.prices ? [fmtCurrency(line.rate), fmtCurrency(line.total)] : []),
       match.kind === "job" ? "-" : item?.justification?.trim() || "Not recorded",
     ], [LINE_NOTES[match.kind], allWhole(line.description, item?.justification) ? null : NOT_WHOLE]
       .filter(Boolean).join(". ") || null);
@@ -1288,15 +1280,15 @@ function drawEstimateTotals(w: PDFWriter, data: DisputePackData): void {
 }
 
 /**
- * An item's name in running text: never blank, never one word wider than the
- * page. A name these fonts can't draw in full comes with the time the evidence
- * was captured, which finds it in the timeline.
+ * An item's name in running text, after its number in the Evidence Timeline:
+ * several items can share a name. It is never blank, and a name these fonts
+ * can't draw in full comes with the time the evidence was captured.
  */
-function evidenceName({ title, capturedAt }: DisputePackData["evidenceItems"][number]): string {
+function evidenceName({ title, capturedAt }: DisputePackData["evidenceItems"][number], number: number): string {
   const { text, whole } = pdfText(title ?? "");
   const name = text || (whole ? "an item with no name" : "an item whose name can't be shown here");
   const short = name.length > 60 ? `${name.slice(0, 57)}...` : name;
-  return whole ? short : `${short} (captured ${fmtDateTime(capturedAt)})`;
+  return `item ${number}, ${whole ? short : `${short} (captured ${fmtDateTime(capturedAt)})`}`;
 }
 
 /** Says how many evidence items carry a hash, and names those that do not. */
@@ -1310,7 +1302,7 @@ function custodyHashStatement(data: DisputePackData): string {
   return (
     `${items.length - without.length} of ${items.length} evidence items are cryptographically hashed ` +
     "(SHA-256) for chain-of-custody integrity. No hash is recorded for: " +
-    `${without.map(evidenceName).join("; ")}.`
+    `${without.map((item) => evidenceName(item, items.indexOf(item) + 1)).join("; ")}.`
   );
 }
 
@@ -1363,7 +1355,10 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
 }
 
 function drawChainOfCustody(w: PDFWriter, data: DisputePackData): void {
-  const hashItems = data.evidenceItems.filter((e) => e.hashSha256);
+  // Numbered as they are in the Evidence Timeline.
+  const hashItems = data.evidenceItems
+    .map((item, index) => ({ item, number: index + 1 }))
+    .filter(({ item }) => item.hashSha256);
   if (hashItems.length === 0) return;
 
   w.heading("Appendix: Chain of Custody — SHA-256 Hashes");
@@ -1381,9 +1376,9 @@ function drawChainOfCustody(w: PDFWriter, data: DisputePackData): void {
 
   w.tableHeaderRow(cols);
 
-  for (const item of hashItems) {
+  for (const { item, number } of hashItems) {
     w.tableRow([
-      { text: item.title, x: cols[0].x, width: cols[0].width },
+      { text: `${number}. ${item.title}`, x: cols[0].x, width: cols[0].width },
       { text: item.hashSha256 ?? "", x: cols[1].x, width: cols[1].width },
     ]);
   }

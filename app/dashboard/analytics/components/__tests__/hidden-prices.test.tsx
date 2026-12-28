@@ -1,14 +1,23 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+// Charts measure the page, which has no size here.
+vi.mock("recharts", async (original) => ({
+  ...(await original<typeof import("recharts")>()),
+  ResponsiveContainer: ({ children }: { children: ReactElement<object> }) =>
+    cloneElement(children, { width: 600, height: 300 } as object),
+}));
 
 // A reader who may not see prices gets null for every amount. The cards show
 // the counts and leave the money out: no crash, and no "$0" that isn't true.
 
+import { cloneElement, type ReactElement } from "react";
 import ActivityByDay from "../ActivityByDay";
 import InsightsMovers from "../InsightsMovers";
 import KPICards from "../KPICards";
+import MonthlyVolumeChart from "../MonthlyVolumeChart";
 import PeriodComparison from "../PeriodComparison";
 import RevenueChart from "../RevenueChart";
 import RevenueProjection from "../RevenueProjection";
@@ -58,7 +67,7 @@ it("shows no change as neither good nor bad", () => {
 
 it("shows the forecast totals it was given, not the rounded days added up", () => {
   const day = (date: string) => ({ date, revenue: 10, isProjected: true });
-  render(<RevenueProjection historical={[day("2026-12-26"), day("2026-12-27")]} projected={[day("2026-12-28")]}
+  render(<RevenueProjection historical={[day("2026-12-26"), day("2026-12-27")]} observedDays={2} projected={[day("2026-12-28")]}
     totals={{ days30: 312, days60: 624, days90: 1936 }} />);
   for (const shown of ["$312", "$624", "$1,936"]) expect(screen.getByText(shown)).toBeInTheDocument();
 });
@@ -72,7 +81,7 @@ it("calls a client with nothing before new, and gives no percentage", () => {
 });
 
 it("says there isn't enough history instead of forecasting a stable $0", () => {
-  render(<RevenueProjection historical={[]} projected={[{ date: "2026-12-28", revenue: 0, isProjected: true }]} totals={{ days30: 0, days60: 0, days90: 0 }} />);
+  render(<RevenueProjection historical={[]} observedDays={0} projected={[{ date: "2026-12-28", revenue: 0, isProjected: true }]} totals={{ days30: 0, days60: 0, days90: 0 }} />);
   expect(screen.getByText("Not enough historical data for projection")).toBeInTheDocument();
   expect(screen.queryByText("Stable")).not.toBeInTheDocument();
 });
@@ -96,4 +105,41 @@ it("shows small growth as small, not as none, and how many jobs a time is from",
   for (const shown of ["+0.4%", "+<0.1%", "+50% reports", "(1 job)", "(2 jobs)"]) {
     expect(screen.getByText(shown)).toBeInTheDocument();
   }
+});
+
+it("shows $25 as $25, not as nothing", () => {
+  render(<PeriodComparison data={{
+    current: { reports: 1, revenue: 25 }, previous: { reports: 1, revenue: 1200 },
+    changes: { reports: "0%", revenue: "-97.9%" },
+  }} />);
+  expect(screen.getByText("$25")).toBeInTheDocument();
+  expect(screen.getByText("$1.2K")).toBeInTheDocument();
+  render(<StatusPipeline data={[{ status: "DRAFT", count: 1, revenue: 25 }]} />);
+  expect(document.body.textContent).toContain("· $25");
+});
+
+it("forecasts nothing from a single day, though the other 89 are there as $0", () => {
+  const historical = Array.from({ length: 90 }, (_, i) => ({ date: `day ${i}`, revenue: i === 4 ? 500 : 0 }));
+  const forecast = (observedDays: number) => (
+    <RevenueProjection historical={historical} observedDays={observedDays} projected={[]} totals={{ days30: 1, days60: 2, days90: 3 }} />
+  );
+  const { rerender } = render(forecast(1));
+  expect(screen.getByText("Not enough historical data for projection")).toBeInTheDocument();
+  rerender(forecast(2));
+  expect(screen.queryByText("Not enough historical data for projection")).not.toBeInTheDocument();
+});
+
+it("shows a month's revenue as dollars when it is pointed at", async () => {
+  const month = (monthLabel: string) => ({ month: monthLabel, monthLabel, reports: 2, revenue: 1200, completed: 1, pending: 1 });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+    monthlyData: [month("Nov 2026"), month("Dec 2026")],
+    summary: {
+      totalReports: 4, totalRevenue: 2400, avgMonthlyReports: 2, avgMonthlyRevenue: 1200, growthRate: 0,
+      bestMonth: null, worstMonth: null, ytd: { reports: 4, revenue: 2400 },
+    },
+  }))));
+  const { container } = render(<MonthlyVolumeChart />);
+  fireEvent.click(await screen.findByRole("button", { name: "Revenue" }));
+  fireEvent.mouseMove(container.querySelector(".recharts-wrapper")!, { clientX: 300, clientY: 120 });
+  await waitFor(() => expect(container.querySelector(".recharts-tooltip-wrapper")!.textContent).toMatch(/Revenue\s*:\s*\$1,200/));
 });

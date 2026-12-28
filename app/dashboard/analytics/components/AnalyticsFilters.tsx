@@ -3,7 +3,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useSession } from "next-auth/react";
 import { Download, Loader2, ChevronDown, Users } from "lucide-react";
-import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
 
 export interface AnalyticsFiltersValue {
@@ -18,6 +17,7 @@ export interface AnalyticsFiltersValue {
 interface AnalyticsFiltersProps {
   onFiltersChange: (filters: AnalyticsFiltersValue) => void;
   isLoading: boolean;
+  /** Tells the reader itself when a file couldn't be made. */
   onExport?: (format: "csv" | "excel" | "pdf") => Promise<void>;
 }
 
@@ -36,6 +36,7 @@ const statuses = [
   { value: "PENDING", label: "Pending" },
   { value: "APPROVED", label: "Approved" },
   { value: "COMPLETED", label: "Completed" },
+  { value: "ARCHIVED", label: "Archived" },
 ];
 
 /**
@@ -167,9 +168,6 @@ export default function AnalyticsFilters({
       setExportLoading(true);
       await onExport(format);
       setShowExportMenu(false);
-    } catch (error) {
-      console.error("Export error:", error);
-      toast.error(`Failed to export ${format}`);
     } finally {
       setExportLoading(false);
     }
@@ -230,7 +228,11 @@ export default function AnalyticsFilters({
             />
             {!isRange(customFrom, customTo) && (
               <span className="text-xs text-muted-foreground" role="status">
-                Choose both dates to change the period
+                {!customFrom || !customTo
+                  ? "Choose both dates to change the period"
+                  : customFrom < EARLIEST
+                    ? "Choose a first date from 1900 on"
+                    : "Choose a last date on or after the first"}
               </span>
             )}
           </div>

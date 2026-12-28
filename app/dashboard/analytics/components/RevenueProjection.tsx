@@ -31,11 +31,12 @@ interface ProjectionData {
   date: string;
   revenue: number;
   isProjected: boolean;
-  confidence?: number;
 }
 
 interface RevenueProjectionProps {
   historical: Array<{ date: string; revenue: number }>;
+  /** How many of those days had a report. The rest are there as $0. */
+  observedDays: number;
   projected: ProjectionData[];
   /** Each worked out whole, not added from the rounded days on the chart. */
   totals: { days30: number; days60: number; days90: number };
@@ -45,6 +46,7 @@ interface RevenueProjectionProps {
 
 export default function RevenueProjection({
   historical,
+  observedDays,
   projected,
   totals,
   trend = "stable",
@@ -79,7 +81,7 @@ export default function RevenueProjection({
   ];
 
   // One day makes no trend: without two there is nothing to forecast from.
-  if (historical.length < 2) {
+  if (observedDays < 2) {
     return (
       <div
         className={cn(
@@ -280,7 +282,7 @@ export default function RevenueProjection({
       <p className={cn("text-xs mt-4", "text-muted-foreground")}>
         Projections are based on linear regression analysis of the last 90 days,
         whichever date range is chosen above.
-        Confidence decreases as predictions extend further into the future.
+        The further ahead a day is, the less certain its amount.
       </p>
     </div>
   );

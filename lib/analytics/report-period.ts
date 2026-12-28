@@ -19,7 +19,12 @@ export interface ReportPeriod {
   previousStart: Date;
 }
 
-/** How far a time zone's clock is ahead of UTC at a moment. Unknown zones use the server's. */
+/**
+ * How far a time zone's clock is ahead of UTC at a moment. Without a zone, or
+ * with one this computer doesn't know, the clock is the one where this runs:
+ * the reader's in the browser, UTC on the server. Refusing it instead would
+ * leave a reader whose browser gives an unusual name with no page at all.
+ */
 function clockAhead(at: Date, timeZone?: string | null): number {
   const parts = {
     year: "numeric", month: "numeric", day: "numeric",
@@ -67,7 +72,11 @@ function daysBefore(at: Date, days: number, timeZone?: string | null): Date {
   return new Date(earlier.getTime() + moved);
 }
 
-/** Null when the range is unknown, or custom without two valid dates in order. */
+/**
+ * Null when the range is unknown, when only one end of it is given, or when the
+ * two given aren't what the range names: dates in order, a preset's own length,
+ * or a year from its first midnight where the reader is.
+ */
 export function reportPeriod(
   { dateRange, from, to, timeZone }: {
     dateRange: string;
@@ -80,18 +89,21 @@ export function reportPeriod(
   if (dateRange !== "custom" && dateRange !== "ytd" && !Object.hasOwn(PRESET_DAYS, dateRange)) return null;
   let start: Date;
   let end = now;
-  if (from && (to || dateRange === "ytd")) {
+  const yearOf = (at: Date) => new Date(at.getTime() + clockAhead(at, timeZone)).getUTCFullYear();
+  if ((from ?? null) !== null || (to ?? null) !== null) {
+    if (!from || !to) return null;
     start = moment(from, "start", timeZone);
-    if (to) end = moment(to, "end", timeZone);
+    end = moment(to, "end", timeZone);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null;
     // Two moments that aren't the length the range names would be labelled with
     // a period they don't cover.
     const named = PRESET_DAYS[dateRange];
     const asked = end.getTime() - start.getTime();
-    if (named ? asked !== named * DAY : dateRange === "ytd" && asked > 367 * DAY) return null;
+    if (named && asked !== named * DAY) return null;
+    if (dateRange === "ytd" && +start !== +whenClockShows(Date.UTC(yearOf(end), 0, 1), timeZone)) return null;
   } else if (dateRange === "ytd") {
     // Midnight on 1 January where the reader is, not where the server is.
-    const year = new Date(now.getTime() + clockAhead(now, timeZone)).getUTCFullYear();
-    start = whenClockShows(Date.UTC(year, 0, 1), timeZone);
+    start = whenClockShows(Date.UTC(yearOf(now), 0, 1), timeZone);
   } else if (Object.hasOwn(PRESET_DAYS, dateRange)) {
     start = new Date(now.getTime() - PRESET_DAYS[dateRange] * DAY);
   } else {
@@ -133,6 +145,7 @@ export function periodLabel(dateRange: string, { start, end }: ReportPeriod): st
   if (dateRange === "ytd") return "Year to date";
   const days = Math.round((end.getTime() - start.getTime()) / DAY);
   if (Object.hasOwn(PRESET_DAYS, dateRange)) return `Last ${PRESET_DAYS[dateRange]} days`;
+  if (days === 0) return "Part of a day";
   return days === 1 ? "The chosen day" : `The chosen ${days} days`;
 }
 
@@ -194,6 +207,19 @@ export function analyticsQuery(filters: {
 export const cents = (amount: number) => Math.round(amount * 100) / 100 + 0;
 
 /**
+ * An amount in few characters: "$12.4K", or its dollars when it is less than a
+ * thousand, so that $25 isn't shown as $0.0K.
+ */
+export function shortMoney(amount: number): string {
+  const size = Math.abs(cents(amount));
+  const shown =
+    size >= 1000
+      ? `${(size / 1000).toFixed(1)}K`
+      : size.toLocaleString("en-AU", size < 1 && size > 0 ? { minimumFractionDigits: 2 } : { maximumFractionDigits: 0 });
+  return `${cents(amount) < 0 ? "-" : ""}$${shown}`;
+}
+
+/**
  * What a report is worth, to the cent: its latest estimate, or the cost recorded
  * on it when the estimate has no total. An estimate revised to $0 is worth $0.
  */
@@ -211,18 +237,22 @@ export function totalRevenue(reports: Array<Parameters<typeof reportRevenue>[0]>
 
 /**
  * When a report was finished, or null while it isn't. An edit to a draft
- * finishes nothing; an approved or completed report with no completion date of
- * its own falls back to its last change.
+ * finishes nothing, nor does the date it was due going by. A finished report
+ * saved before finishing was dated falls back to when someone last worked on
+ * it, else to when it was made: never to `updatedAt`, which every export and
+ * background save moves.
  */
 export function reportCompletedAt(report: {
   status: string;
   completionDate: Date | null;
-  updatedAt: Date;
+  lastEditedAt: Date | null;
+  createdAt: Date;
 }): Date | null {
+  if (report.status === "DRAFT" || report.status === "PENDING") return null;
   // A date still to come is when it is due, not when it was finished.
   if (report.completionDate && report.completionDate <= new Date()) return report.completionDate;
   return report.status === "COMPLETED" || report.status === "APPROVED"
-    ? report.updatedAt
+    ? (report.lastEditedAt ?? report.createdAt)
     : null;
 }
 
@@ -234,7 +264,7 @@ export function reportCompletedAt(report: {
  * what happened in it.
  */
 export function reportEvent(
-  report: Parameters<typeof reportCompletedAt>[0] & { createdAt: Date },
+  report: Parameters<typeof reportCompletedAt>[0] & { updatedAt: Date },
   { start }: Pick<ReportPeriod, "start">,
 ): { type: "completed" | "updated" | "created"; at: Date } {
   const completed = reportCompletedAt(report);
@@ -350,7 +380,7 @@ export const listed = (names: string[]) =>
 
 /** Hours from creation to completion, or null if unfinished or dated before it began. */
 export function turnaroundHours(
-  report: Parameters<typeof reportCompletedAt>[0] & { createdAt: Date },
+  report: Parameters<typeof reportCompletedAt>[0],
 ): number | null {
   const completed = reportCompletedAt(report);
   if (!completed) return null;

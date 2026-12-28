@@ -10,7 +10,7 @@ import { madeElsewhere, ownRecords } from "@/lib/auth/own-records";
 import { redirect } from "next/navigation";
 import { getServerSession, type Session } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { leaversLeftOut, resolveTotalsReach } from "@/lib/auth/assert-tenancy";
+import { businessWork, resolveTotalsReach } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
 import { ClaimState, type Prisma } from "@prisma/client";
 import Link from "next/link";
@@ -75,6 +75,10 @@ async function readClaims(
   // Counted in the database, never from the page of rows below, so the figures
   // stay right once a workspace has more claims than one page holds.
   const total = await db.claimProgress.count({ where });
+  const { _max } = await db.claimProgress.aggregate({ where, _max: { updatedAt: true } });
+  // Stands for the order the pages are cut from. Any claim that changes moves to
+  // the front, and one added or removed changes how many there are.
+  const order = `${total}-${_max.updatedAt?.getTime() ?? 0}`;
   const openCount = await db.claimProgress.count({ where: { ...where, closedAt: null } });
   const reviewCount = await db.claimProgress.count({
     where: { ...where, managerReviewRequired: true },
@@ -134,7 +138,7 @@ async function readClaims(
     });
   }
 
-  return { total, openCount, reviewCount, pageCount, page, claims, board };
+  return { total, openCount, reviewCount, pageCount, page, claims, board, order };
 }
 
 /**
@@ -151,22 +155,22 @@ async function businessReports(
   });
   if (admin?.role !== "ADMIN" || !admin.organizationId) return null;
   // First: the reach then goes by the same list of people who have left.
-  const leftOut = await leaversLeftOut(admin.organizationId);
+  const work = await businessWork(admin.organizationId);
   const [reach, elsewhere] = await Promise.all([
     resolveTotalsReach<Prisma.ReportWhereInput>(session, "read"),
     madeElsewhere(admin.organizationId),
   ]);
   if (!reach.ok) throw new Error(reach.reason);
   return {
-    reports: { AND: [reach.data, { NOT: elsewhere }] },
-    leftOut,
+    reports: { AND: [reach.data, work.reports, { NOT: elsewhere }] },
+    leftOut: work.leftOut,
   };
 }
 
 export default async function ClaimsIndexPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ page?: string | string[] }>;
+  searchParams?: Promise<{ page?: string | string[]; order?: string | string[] }>;
 } = {}) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) redirect("/login");
@@ -188,13 +192,19 @@ export default async function ClaimsIndexPage({
   // record (the rest are read-only reports that haven't entered the lifecycle).
   const where = { report: reportScope };
 
-  const askedFor = Number((await searchParams)?.page);
-  const { total, openCount, reviewCount, pageCount, page, claims, board } =
+  const asked = await searchParams;
+  const askedFor = Number(asked?.page);
+  const { total, openCount, reviewCount, pageCount, page, claims, board, order } =
     await prisma.$transaction((tx) => readClaims(tx, where, askedFor), {
       isolationLevel: "RepeatableRead",
       maxWait: 10_000,
       timeout: 20_000,
     });
+
+  // The page before was cut from another order: a claim may have moved past the
+  // reader, from a page they hadn't reached to one they had.
+  const moved = asked?.order !== undefined && asked.order !== order;
+  const pageLink = (to: number) => `/dashboard/claims?page=${to}&order=${order}`;
 
   return (
     <SimpleDashboardPageFrame className="space-y-6 pb-10 pt-2">
@@ -314,6 +324,16 @@ export default async function ClaimsIndexPage({
             })}
           </div>
 
+        {moved ? (
+          <p role="status" className="rounded-md border bg-muted/40 px-4 py-3 text-sm">
+            Claims have changed since the last page you looked at, so one may have moved to a page
+            you&apos;ve already seen.{" "}
+            <Link href="/dashboard/claims" className="font-medium underline">
+              Start again from the newest
+            </Link>
+          </p>
+        ) : null}
+
         <div className="overflow-x-auto rounded-md border">
           <table className="min-w-full text-sm">
             <thead className="bg-muted/50">
@@ -361,7 +381,7 @@ export default async function ClaimsIndexPage({
         {pageCount > 1 ? (
           <nav aria-label="Claims pages" className="flex items-center justify-between text-sm">
             {page > 1 ? (
-              <Link href={`/dashboard/claims?page=${page - 1}`} className="hover:underline">
+              <Link href={pageLink(page - 1)} className="hover:underline">
                 ← Newer
               </Link>
             ) : (
@@ -371,7 +391,7 @@ export default async function ClaimsIndexPage({
               Page {page} of {pageCount}
             </span>
             {page < pageCount ? (
-              <Link href={`/dashboard/claims?page=${page + 1}`} className="hover:underline">
+              <Link href={pageLink(page + 1)} className="hover:underline">
                 Older →
               </Link>
             ) : (

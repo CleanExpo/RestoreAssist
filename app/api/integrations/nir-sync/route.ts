@@ -18,6 +18,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -30,7 +31,14 @@ import {
 } from "@/lib/integrations/nir-sync-orchestrator";
 import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 import { computeGstCents } from "@/lib/gst-rules";
+import { cents } from "@/lib/analytics/report-period";
 import { matchEstimate } from "@/lib/estimate-scope-match";
+
+const syncRequest = z.object({
+  reportId: z.string().trim().min(1),
+  /** Left out, the job goes to every connected system. A blank one names none. */
+  targetIntegrationId: z.string().trim().min(1).optional(),
+});
 
 export async function POST(request: NextRequest) {
   try {
@@ -42,13 +50,14 @@ export async function POST(request: NextRequest) {
         status: 401,
       });
 
-    const { reportId, targetIntegrationId } = await request.json();
-    if (!reportId)
+    const body = syncRequest.safeParse(await request.json().catch(() => null));
+    if (!body.success)
       return apiError(request, {
         code: "VALIDATION",
-        message: "reportId required",
+        message: "reportId required, and targetIntegrationId must name one integration or be left out",
         status: 400,
       });
+    const { reportId, targetIntegrationId } = body.data;
 
     const report = await prisma.report.findUnique({
       where: { id: reportId },
@@ -125,8 +134,26 @@ export async function POST(request: NextRequest) {
     );
     const gstTreatment = await resolveUserGstTreatment(session.user.id);
 
+    // An estimate that comes to nothing although its lines carry a price doesn't
+    // add up, and neither $0 nor an older amount is what it says.
+    if (
+      estimatedExGST === 0 &&
+      [
+        (line: (typeof costEstimates)[number]) => line.total ?? 0,
+        (line: (typeof costEstimates)[number]) => (line.rate ?? 0) * (line.quantity ?? 0),
+      ].some((amount) => cents(costEstimates.reduce((sum, line) => sum + amount(line), 0)) !== 0)
+    ) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "The saved cost estimate comes to $0 although its lines have prices. Generate the cost estimate again, then sync this job.",
+        status: 409,
+      });
+    }
+    // The amount recorded on the report stands only where there is no estimate:
+    // one that comes to $0 is worth $0.
     const totalExGST =
-      estimatedExGST > 0 ? estimatedExGST : Math.round((report.totalCost ?? 0) * 100);
+      costEstimates.length > 0 ? estimatedExGST : Math.round((report.totalCost ?? 0) * 100);
     const gstAmount = computeGstCents(totalExGST, gstTreatment.country);
     const totalIncGST = totalExGST + gstAmount;
 

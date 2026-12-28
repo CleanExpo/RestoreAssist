@@ -6,11 +6,12 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { reportEvent, reportPeriod } from "@/lib/analytics/report-period";
-import { everyRow, askedFilters, readAsOf } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
 
 /**
  * GET /api/analytics/activity-feed
- * Returns team activity feed (report creation, completion, updates)
+ * Report creation, completion and updates: the whole business's when no person
+ * is named, or that person's own. Naming yourself asks for your own.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -25,8 +26,8 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const limit = Number(searchParams.get("limit") || "50");
-    if (!Number.isInteger(limit) || limit < 1) {
+    const limit = askedNumber(searchParams, "limit", { otherwise: 50, most: 100 });
+    if (limit === null) {
       return apiError(request, {
         code: "VALIDATION",
         message: "limit must be a whole number above 0",
@@ -41,17 +42,18 @@ export async function GET(request: NextRequest) {
       select: { organizationId: true, role: true },
     });
 
-    if (!currentUser?.organizationId) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "You are not part of an organization",
-        status: 400,
-      });
-    }
+    const organizationId = currentUser?.organizationId;
 
-    // Determine target user
-    let targetUserId: string | null = null;
-    if (userIdParam && userIdParam !== session.user.id) {
+    // Someone in no business has only their own activity.
+    const targetUserId = userIdParam || (organizationId ? null : session.user.id);
+    if (targetUserId && targetUserId !== session.user.id) {
+      if (!organizationId) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "You are not part of an organization",
+          status: 400,
+        });
+      }
       const isAdmin = currentUser.role === "ADMIN";
       const isManager = currentUser.role === "MANAGER";
 
@@ -65,13 +67,13 @@ export async function GET(request: NextRequest) {
       }
 
       const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
+        where: { id: targetUserId },
         select: { id: true, organizationId: true, role: true },
       });
 
       if (
         !targetUser ||
-        targetUser.organizationId !== currentUser.organizationId
+        targetUser.organizationId !== organizationId
       ) {
         return apiError(request, {
           code: "FORBIDDEN",
@@ -99,19 +101,17 @@ export async function GET(request: NextRequest) {
           status: 403,
         });
       }
-
-      targetUserId = userIdParam;
     }
 
     // Build where clause
     const where: Prisma.ReportWhereInput = { isSample: false };
     if (targetUserId) {
       Object.assign(where, await ownRecords(targetUserId));
-    } else {
+    } else if (organizationId) {
       // Everyone in the business, less what they made for another one before
       // joining it.
-      where.user = { organizationId: currentUser.organizationId };
-      where.NOT = await madeElsewhere(currentUser.organizationId);
+      where.user = { organizationId };
+      where.NOT = await madeElsewhere(organizationId);
     }
 
     // The same period and filters as the figures beside it.
@@ -144,6 +144,7 @@ export async function GET(request: NextRequest) {
       createdAt: true,
       updatedAt: true,
       completionDate: true,
+      lastEditedAt: true,
       hazardType: true,
       user: {
         select: {
@@ -154,28 +155,40 @@ export async function GET(request: NextRequest) {
         },
       },
     };
-    // Stamped by the reports the figures beside it are made from.
+    // Two stamps. `asOf` is of the reports the figures beside it are made from,
+    // so the page can tell whether its cards agree. `feedAsOf` is of the reports
+    // listed here, which for a whole business are other people's too.
     // The demo job every new account is given is not work.
     const own = { ...(await ownRecords(targetUserId ?? session.user.id)), isSample: false };
-    const { read: reports, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) =>
+    const {
+      read: { read: reports, asOf: feedAsOf },
+      asOf,
+    } = await readAsOf(own, () => readAsOf(where, () => everyRow(filters.hazardType, (page, db) =>
       db.report.findMany({
         where: {
           AND: [
             where,
             filters.status,
-            { OR: [{ completionDate: during }, { updatedAt: during }, { createdAt: during }] },
+            {
+              OR: [
+                { completionDate: during },
+                { lastEditedAt: during },
+                { updatedAt: during },
+                { createdAt: during },
+              ],
+            },
           ],
         },
         ...page,
         select,
       }),
-    ));
+    )));
     const verbs = { completed: "Completed", updated: "Updated", created: "Created" };
     const activities = reports
       .map((report) => ({ report, ...reportEvent(report, period) }))
       .filter(({ at }) => at >= period.start && at <= period.end)
       .sort((a, b) => b.at.getTime() - a.at.getTime())
-      .slice(0, Math.min(limit, 100))
+      .slice(0, limit)
       .map(({ report, type, at }) => ({
         id: `${report.id}-${type}`,
         type,
@@ -192,6 +205,8 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       asOf,
+      feedAsOf,
+      wholeBusiness: !targetUserId,
       activities,
       total: activities.length,
     });

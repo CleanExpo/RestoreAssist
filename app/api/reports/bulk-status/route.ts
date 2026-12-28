@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
+import { reportCompletedAt } from "@/lib/analytics/report-period";
 import { ReportStatus } from "@prisma/client";
 import {
   rateLimit,
@@ -126,17 +127,52 @@ export async function PATCH(request: NextRequest) {
     const _errors: Array<{ reportId: string; error: string }> = [];
 
     try {
+      const newStatus = status.toUpperCase() as ReportStatus;
+      const now = new Date();
+      const chosen = {
+        id: { in: ownedIds },
+        ...(await ownRecords(session.user.id)), // Double-check user ownership
+      };
       // Update all reports atomically
-      const updateResult = await prisma.report.updateMany({
-        where: {
-          id: { in: ownedIds },
-          ...(await ownRecords(session.user.id)), // Double-check user ownership
-        },
-        data: {
-          status: status.toUpperCase() as ReportStatus,
-          lastEditedBy: session.user.id,
-          lastEditedAt: new Date(),
-        },
+      const updateResult = await prisma.$transaction(async (tx) => {
+        if (newStatus !== "DRAFT" && newStatus !== "PENDING") {
+          // Finished without a date: keep the one the figures go by, which this
+          // change would otherwise move to today.
+          const undated = await tx.report.findMany({
+            where: {
+              ...chosen,
+              completionDate: null,
+              status: { in: ["APPROVED", "COMPLETED"] },
+            },
+            select: {
+              id: true,
+              status: true,
+              completionDate: true,
+              lastEditedAt: true,
+              createdAt: true,
+            },
+          });
+          for (const report of undated) {
+            await tx.report.update({
+              where: { id: report.id },
+              data: { completionDate: reportCompletedAt(report) },
+            });
+          }
+        }
+        if (newStatus === "APPROVED") {
+          await tx.report.updateMany({
+            where: { ...chosen, completionDate: null },
+            data: { completionDate: now },
+          });
+        }
+        return tx.report.updateMany({
+          where: chosen,
+          data: {
+            status: newStatus,
+            lastEditedBy: session.user.id,
+            lastEditedAt: now,
+          },
+        });
       });
 
       // 8. Create audit log entries

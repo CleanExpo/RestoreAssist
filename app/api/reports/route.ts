@@ -117,8 +117,9 @@ export async function GET(request: NextRequest) {
     const reportsWithCost = reports.map((report: (typeof reports)[number]) => ({
       ...report,
       estimatedCost:
-        report.estimates?.[0]?.totalIncGST ||
-        (report as any).estimatedCost ||
+        // An estimate of nothing is still an estimate.
+        report.estimates?.[0]?.totalIncGST ??
+        (report as any).estimatedCost ??
         null,
     }));
 
@@ -467,7 +468,9 @@ export async function POST(request: NextRequest) {
 
           // Optional fields
           // RA-1300 — use validated parse; null if unparseable.
-          completionDate: completionDateParsed,
+          // It is saved as completed, so it is dated: without one, when it was
+          // finished would have to be guessed from later changes.
+          completionDate: completionDateParsed ?? new Date(),
           totalCost: body.totalCost,
           description: body.description,
 

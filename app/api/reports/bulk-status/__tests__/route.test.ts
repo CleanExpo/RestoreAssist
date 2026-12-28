@@ -25,12 +25,18 @@ vi.mock("@/lib/bulk-operations", () => ({
   ),
   createAuditLogEntry: vi.fn(async () => undefined),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    report: { updateMany: vi.fn(async () => ({ count: 1 })) },
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    report: {
+      findMany: vi.fn(async () => []),
+      update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
     user: { findUnique: vi.fn(), findFirst: vi.fn() },
-  },
-}));
+    $transaction: vi.fn((run: (tx: unknown) => unknown) => run(prisma)),
+  };
+  return { prisma };
+});
 vi.mock("@/lib/api-errors", () => ({
   apiError: (_req: unknown, { status }: { status: number }) =>
     new Response(null, { status }),
@@ -71,6 +77,33 @@ describe("PATCH /api/reports/bulk-status closure-gate safeguard", () => {
   it("still allows a housekeeping status (ARCHIVED)", async () => {
     const res = await PATCH(makeRequest("ARCHIVED"));
     expect(res.status).toBe(200);
+    expect(prisma.report.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("dates a report when it is approved, and leaves a date it already has", async () => {
+    expect((await PATCH(makeRequest("APPROVED"))).status).toBe(200);
+    const [dated, moved] = vi.mocked(prisma.report.updateMany).mock.calls.map(([call]) => call);
+    expect(dated.where).toMatchObject({ completionDate: null });
+    expect(dated.data).toEqual({ completionDate: expect.any(Date) });
+    expect(moved.data).toMatchObject({ status: "APPROVED" });
+    expect(moved.data).not.toHaveProperty("completionDate");
+  });
+
+  it("keeps the finish of an undated report when it is filed away", async () => {
+    const lastEditedAt = new Date("2026-03-02T00:00:00Z");
+    vi.mocked(prisma.report.findMany).mockResolvedValueOnce([
+      { id: "r1", status: "APPROVED", completionDate: null, lastEditedAt, createdAt: new Date("2026-03-01T00:00:00Z") },
+    ] as never);
+    expect((await PATCH(makeRequest("ARCHIVED"))).status).toBe(200);
+    expect(prisma.report.update).toHaveBeenCalledWith({
+      where: { id: "r1" },
+      data: { completionDate: lastEditedAt },
+    });
+  });
+
+  it("dates nothing when a report goes back to a draft", async () => {
+    expect((await PATCH(makeRequest("DRAFT"))).status).toBe(200);
+    expect(prisma.report.findMany).not.toHaveBeenCalled();
     expect(prisma.report.updateMany).toHaveBeenCalledTimes(1);
   });
 });

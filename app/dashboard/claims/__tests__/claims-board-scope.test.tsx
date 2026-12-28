@@ -12,6 +12,7 @@ const reportReach = vi.hoisted(() => vi.fn());
 const progressFindMany = vi.hoisted(() => vi.fn());
 const progressCount = vi.hoisted(() => vi.fn());
 const progressGroupBy = vi.hoisted(() => vi.fn());
+const newestChange = vi.hoisted(() => ({ at: new Date("2026-10-20T01:00:00Z") }));
 
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next-auth", () => ({
@@ -19,7 +20,7 @@ vi.mock("next-auth", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
-  leaversLeftOut: async () => viewer.left,
+  businessWork: async () => ({ reports: { user: { organizationId: "org-1" } }, leftOut: viewer.left }),
   resolveTotalsReach: (...a: unknown[]) => reportReach(...a),
 }));
 const madeElsewhere = vi.hoisted(() => vi.fn());
@@ -39,6 +40,7 @@ vi.mock("@/lib/prisma", () => {
       findMany: (...a: unknown[]) => progressFindMany(...a),
       count: (...a: unknown[]) => progressCount(...a),
       groupBy: (...a: unknown[]) => progressGroupBy(...a),
+      aggregate: async () => ({ _max: { updatedAt: newestChange.at } }),
     },
   };
   return { prisma };
@@ -49,7 +51,7 @@ import ClaimsIndexPage from "../page";
 
 // The workspace reach the tenancy helper gives an admin of org-1.
 const ORG_REACH = { AND: [{ OR: [{ userId: "u1" }, { user: { organizationId: "org-1" } }] }] };
-const ORG_SCOPE = { AND: [ORG_REACH, { NOT: [] }] };
+const ORG_SCOPE = { AND: [ORG_REACH, { user: { organizationId: "org-1" } }, { NOT: [] }] };
 
 // Active claims in two workspaces: org-1 (the viewer u1 and member u2) and org-9.
 const rows = [
@@ -297,6 +299,19 @@ describe("claims board past one page", () => {
       (a, b) => +b.updatedAt - +a.updatedAt || (a.id < b.id ? -1 : 1),
     );
     expect(seen.map((n) => `cp-${n}`)).toEqual(newestFirst.map((c) => c.id));
+  });
+
+  it("says so when a claim changed since the page before, so one isn't missed", async () => {
+    const at = async (page: string, order?: string) =>
+      renderToStaticMarkup(await ClaimsIndexPage({ searchParams: Promise.resolve({ page, order }) }));
+    const next = /claims\?page=2&amp;order=([\d-]+)/.exec(await at("1"))![1];
+    expect(await at("2", next)).not.toContain("Claims have changed");
+    expect(await at("2")).not.toContain("Claims have changed");
+    // An older claim is worked on: it goes to the front, and the rest move down.
+    newestChange.at = new Date("2026-10-21T01:00:00Z");
+    const moved = await at("2", next);
+    expect(moved).toContain("Claims have changed");
+    expect(moved).toContain('href="/dashboard/claims"');
   });
 
   it.each<[string | string[], number]>([

@@ -186,3 +186,40 @@ describe("POST /api/integrations/nir-sync totals (RA-7725)", () => {
     },
   );
 });
+
+describe("POST /api/integrations/nir-sync what it is asked and what it sends", () => {
+  const ask = (body: string) =>
+    POST(new NextRequest("http://localhost/api/integrations/nir-sync", { method: "POST", body }));
+
+  it.each([
+    "null", "{not json", "", "[]", '{"reportId":7}', '{"reportId":" "}',
+    '{"reportId":"rep-1","targetIntegrationId":""}', '{"reportId":"rep-1","targetIntegrationId":null}',
+    '{"reportId":"rep-1","targetIntegrationId":{"not":"x"}}',
+  ])("refuses %s, and sends nothing anywhere", async (body) => {
+    expect((await ask(body)).status).toBe(400);
+    expect(syncAll).not.toHaveBeenCalled();
+    expect(syncSpecific).not.toHaveBeenCalled();
+  });
+
+  const free = { rate: 0, subtotal: 0, contingency: 0, total: 0 };
+  const estimated = (over: Record<string, unknown>) => {
+    const job = report();
+    job.totalCost = 900 as never;
+    job.inspection.scopeItems = job.inspection.scopeItems.slice(0, 1);
+    job.inspection.costEstimates = [{ ...costEstimates[0], ...over }];
+    reportFindUnique.mockResolvedValue(job);
+    mockGst.mockResolvedValue(getGstTreatment("AU"));
+  };
+
+  it("sends an estimate of $0 as $0, not the older amount on the report", async () => {
+    estimated(free);
+    expect((await ask('{"reportId":"rep-1"}')).status).toBe(200);
+    expect(syncAll.mock.calls[0][1]).toMatchObject({ totalExGST: 0, gstAmount: 0, totalIncGST: 0 });
+  });
+
+  it.each([{ ...free, rate: 50 }, { ...free, total: 50 }])("refuses a $0 estimate whose line says %o", async (over) => {
+    estimated(over);
+    expect((await ask('{"reportId":"rep-1"}')).status).toBe(409);
+    expect(syncAll).not.toHaveBeenCalled();
+  });
+});

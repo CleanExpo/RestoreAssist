@@ -10,6 +10,7 @@ import {
   reportPeriod,
   reportRevenue,
   reportState,
+  shortMoney,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
 
@@ -105,6 +106,14 @@ describe("reportPeriod", () => {
     { dateRange: "7days", from: "2026-01-01", to: "2026-01-31" },
     { dateRange: "30days", from: "2026-12-20", to: "2026-12-27" },
     { dateRange: "ytd", from: "2024-01-01", to: "2026-12-27" },
+    { dateRange: "ytd", from: "2026-04-01", to: "2026-12-27" },
+    { dateRange: "ytd", from: "2026-01-01T01:00:00.000Z", to: "2026-12-27T02:00:00.000Z", timeZone: "UTC" },
+    // One end alone, whatever the range.
+    { dateRange: "7days", from: "2026-12-20T02:00:00.000Z" },
+    { dateRange: "30days", to: "2026-12-27" },
+    { dateRange: "ytd", from: "2026-01-01" },
+    { dateRange: "custom", from: "", to: "" },
+    { dateRange: "7days", from: "", to: "" },
   ])("refuses %o instead of quietly using another range", (filters) => {
     expect(reportPeriod(filters, now)).toBeNull();
   });
@@ -125,6 +134,17 @@ describe("reportPeriod", () => {
   });
 });
 
+it("doesn't call part of a day 0 days", () => {
+  const hour = { dateRange: "custom", from: "2026-12-01T01:00:00.000Z", to: "2026-12-01T02:00:00.000Z" };
+  expect(periodLabel("custom", reportPeriod(hour)!)).toBe("Part of a day");
+});
+
+it.each([
+  [25, "$25"], [0, "$0"], [0.4, "$0.40"], [999, "$999"], [1000, "$1.0K"], [12_440, "$12.4K"], [-25, "-$25"], [-1500, "-$1.5K"],
+])("writes %d in few characters as %s", (amount, shown) => {
+  expect(shortMoney(amount)).toBe(shown);
+});
+
 describe("calendarDay", () => {
   const morning = new Date("2026-11-30T22:00:00Z"); // 8 am on 1 December in Brisbane
   it("uses the reader's day, not the server's", () => {
@@ -138,17 +158,23 @@ describe("calendarDay", () => {
 
 describe("completion", () => {
   const createdAt = new Date("2026-12-01T00:00:00Z");
-  const updatedAt = new Date("2026-12-02T00:00:00Z");
+  const lastEditedAt = new Date("2026-12-02T00:00:00Z");
   const report = (status: string, completionDate: Date | null = null) => ({
-    status, completionDate, createdAt, updatedAt,
+    status, completionDate, createdAt, lastEditedAt,
+    // An export or a background save, long after anyone worked on it.
+    updatedAt: new Date("2026-12-20T00:00:00Z"),
   });
   it("doesn't count an edited draft as finished", () => {
     expect(reportCompletedAt(report("DRAFT"))).toBeNull();
     expect(turnaroundHours(report("PENDING"))).toBeNull();
+    // The day it was due has gone by, and it is still a draft.
+    expect(reportCompletedAt(report("DRAFT", lastEditedAt))).toBeNull();
   });
   it("counts completed and approved reports, from their own date when they have one", () => {
     expect(turnaroundHours(report("APPROVED"))).toBe(24);
     expect(turnaroundHours(report("COMPLETED", new Date("2026-12-01T06:00:00Z")))).toBe(6);
+    // Saved as completed and never worked on since: it was finished when made.
+    expect(reportCompletedAt({ ...report("COMPLETED"), lastEditedAt: null })).toEqual(createdAt);
   });
 });
 

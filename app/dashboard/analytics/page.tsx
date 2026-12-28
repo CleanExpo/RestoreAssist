@@ -69,7 +69,7 @@ import ActivityByDay from "./components/ActivityByDay";
 import PeriodComparison from "./components/PeriodComparison";
 import InsightsMovers from "./components/InsightsMovers";
 import AINarrativeCard from "./components/AINarrativeCard";
-import { analyticsQuery, leaders, listed, periodLabel, reportPeriod } from "@/lib/analytics/report-period";
+import { analyticsQuery, leaders, listed, periodLabel, reportPeriod, shortMoney } from "@/lib/analytics/report-period";
 import { useIsPlatformOperator } from "@/app/dashboard/PlatformOperatorContext";
 import {
   CHART_ACCENT,
@@ -151,12 +151,8 @@ interface InsightsData {
 
 interface ProjectionData {
   historical: Array<{ date: string; revenue: number }>;
-  projected: Array<{
-    date: string;
-    revenue: number;
-    isProjected: boolean;
-    confidence: number;
-  }>;
+  observedDays: number;
+  projected: Array<{ date: string; revenue: number; isProjected: boolean }>;
   projectedTotals: { days30: number; days60: number; days90: number };
   trend: "improving" | "stable" | "declining";
 }
@@ -184,7 +180,23 @@ interface ActivityFeedData {
     user: { id: string; name: string | null; email: string; role: string };
     report: { id: string; title: string; clientName: string; status: string };
   }>;
+  /** False when it lists one person's activity. */
+  wholeBusiness: boolean;
   total: number;
+}
+
+/** Stands where a card would be when its figures didn't come. */
+function NotLoaded({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <DashboardPanel>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">{what} couldn&apos;t be loaded.</p>
+        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+          Retry
+        </Button>
+      </div>
+    </DashboardPanel>
+  );
 }
 
 /**
@@ -349,6 +361,13 @@ function AnalyticsForReader() {
   // Every card and the export answer for the same period, person and filters.
   const query = useMemo(() => analyticsQuery(filters), [filters]);
 
+  // The forecast and the monthly card have windows of their own. They follow the
+  // person, hazard and status, and are asked for no dates they wouldn't use.
+  const ownWindow = useMemo(() => {
+    const { dateRange: _range, from: _from, to: _to, ...rest } = query;
+    return rest;
+  }, [query]);
+
   // Fetch analytics data
   useEffect(() => {
     // A slower answer to an earlier choice must not replace this one's.
@@ -359,9 +378,9 @@ function AnalyticsForReader() {
         setLoading(true);
         setError(null);
 
-        const load = (path: string, extra: Record<string, string> = {}) => {
+        const load = (path: string, extra: Record<string, string> = {}, asked = query) => {
           const url = new URL(path, window.location.origin);
-          for (const [name, value] of Object.entries({ ...query, ...extra })) {
+          for (const [name, value] of Object.entries({ ...asked, ...extra })) {
             url.searchParams.set(name, value);
           }
           return fetch(url);
@@ -372,7 +391,7 @@ function AnalyticsForReader() {
         for (;;) {
           const answers = await Promise.all([
             load("/api/analytics"),
-            load("/api/analytics/revenue-projections", { days: "90" }),
+            load("/api/analytics/revenue-projections", { days: "90" }, ownWindow),
             load("/api/analytics/completion-metrics"),
             load("/api/analytics/activity-feed", { limit: "50" }),
             load("/api/analytics/insights"),
@@ -421,7 +440,7 @@ function AnalyticsForReader() {
     return () => {
       current = false;
     };
-  }, [query]);
+  }, [query, ownWindow]);
 
   const reload = () => {
     reloads.current = 0;
@@ -490,12 +509,67 @@ function AnalyticsForReader() {
       if (signal?.aborted) return;
       console.error("Export error:", err);
       toast.error(`Failed to export as ${format}`);
-      throw err;
     }
   };
 
   const currentPeriod = reportPeriod(query as { dateRange: string });
   const periodName = currentPeriod ? periodLabel(filters.dateRange, currentPeriod) : "";
+
+  // These answer for a window or for people of their own, so they stand whether
+  // or not the person chosen has a report in the period.
+  const forecastCard = !moneyWithheld && (
+    <DashboardPanel padded={false}>
+      {projectionData ? (
+        <RevenueProjection
+          historical={projectionData.historical}
+          observedDays={projectionData.observedDays}
+          projected={projectionData.projected}
+          totals={projectionData.projectedTotals}
+          trend={projectionData.trend}
+        />
+      ) : projectionUnavailable ? (
+        <div className="p-10 sm:p-12 text-center space-y-2">
+          <p className="font-medium text-foreground">
+            Revenue forecast unavailable
+          </p>
+          <p className="text-sm text-muted-foreground">
+            It is worked out from the last 90 days, whatever the date
+            range above.
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={reload}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <div className="p-10 sm:p-12 text-center space-y-3">
+          <Loader2 className="h-7 w-7 text-brand-harbour-500 animate-spin mx-auto" />
+          <p className="text-sm text-muted-foreground">
+            Calculating revenue forecast…
+          </p>
+        </div>
+      )}
+    </DashboardPanel>
+  );
+  const monthlyCard = (
+    <DashboardPanel padded={false}>
+      <MonthlyVolumeChart filters={ownWindow} months={12} onAsOf={onAsOf} />
+    </DashboardPanel>
+  );
+  const billingCard = isPlatformOperator && (
+      <DashboardPanel padded={false}>
+        <BillingOverview />
+      </DashboardPanel>
+  );
+  const activityCard = activityFeedData ? (
+    <DashboardPanel padded={false}>
+      <ActivityFeed
+        activities={activityFeedData.activities}
+        whose={activityFeedData.wholeBusiness ? "everyone in your business" : undefined}
+      />
+    </DashboardPanel>
+  ) : (
+    <NotLoaded what="The recent activity" onRetry={reload} />
+  );
 
   return (
     <DashboardPageFrame className="w-full space-y-6 pb-10 pt-2">
@@ -605,31 +679,37 @@ function AnalyticsForReader() {
           Analytics could not be loaded for this period.
         </p>
       ) : isEmpty && !hadReportsBefore ? (
-        <div className="rounded-lg border border-border bg-card p-8 sm:p-12 text-center space-y-4">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-muted">
-            <BarChart3 className="h-7 w-7 text-muted-foreground" />
+        <div className="space-y-6">
+          <div className="rounded-lg border border-border bg-card p-8 sm:p-12 text-center space-y-4">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-muted">
+              <BarChart3 className="h-7 w-7 text-muted-foreground" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="text-lg font-semibold text-foreground">
+                {isFiltered ? "No reports match these filters" : "No reports in this period"}
+              </h2>
+              <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                {isFiltered
+                  ? "Try another hazard, status or person, or a longer date range."
+                  : "Try a longer date range, or create a report to see revenue trends and performance here."}
+              </p>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2 pt-1">
+              <Button asChild>
+                <Link href="/dashboard/reports/new">
+                  <FileText className="h-4 w-4 mr-2" />
+                  Create a report
+                </Link>
+              </Button>
+              <Button variant="outline" asChild>
+                <Link href="/dashboard/inspections">Go to inspections</Link>
+              </Button>
+            </div>
           </div>
-          <div className="space-y-2">
-            <h2 className="text-lg font-semibold text-foreground">
-              {isFiltered ? "No reports match these filters" : "No reports in this period"}
-            </h2>
-            <p className="text-sm text-muted-foreground max-w-md mx-auto">
-              {isFiltered
-                ? "Try another hazard, status or person, or a longer date range."
-                : "Try a longer date range, or create a report to see revenue trends and performance here."}
-            </p>
-          </div>
-          <div className="flex flex-wrap justify-center gap-2 pt-1">
-            <Button asChild>
-              <Link href="/dashboard/reports/new">
-                <FileText className="h-4 w-4 mr-2" />
-                Create a report
-              </Link>
-            </Button>
-            <Button variant="outline" asChild>
-              <Link href="/dashboard/inspections">Go to inspections</Link>
-            </Button>
-          </div>
+          {forecastCard}
+          {monthlyCard}
+          {billingCard}
+          {activityCard}
         </div>
       ) : (
         <div className="space-y-6">
@@ -703,7 +783,7 @@ function AnalyticsForReader() {
                       Avg value / report
                     </p>
                     <p className="text-2xl font-semibold text-foreground tabular-nums mt-1">
-                      ${(insights.avgValuePerReport / 1000).toFixed(1)}K
+                      {shortMoney(insights.avgValuePerReport)}
                     </p>
                   </div>
                   <DollarSign className="h-7 w-7 text-muted-foreground shrink-0" />
@@ -913,48 +993,15 @@ function AnalyticsForReader() {
             </div>
           )}
 
-          {!moneyWithheld && (
-          <DashboardPanel padded={false}>
-            {projectionData ? (
-              <RevenueProjection
-                historical={projectionData.historical}
-                projected={projectionData.projected}
-                totals={projectionData.projectedTotals}
-                trend={projectionData.trend}
-              />
-            ) : projectionUnavailable ? (
-              <div className="p-10 sm:p-12 text-center space-y-2">
-                <p className="font-medium text-foreground">
-                  Revenue forecast unavailable
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  It is worked out from the last 90 days, whatever the date
-                  range above.
-                </p>
-                <Button type="button" variant="outline" size="sm" onClick={reload}>
-                  Retry
-                </Button>
-              </div>
-            ) : (
-              <div className="p-10 sm:p-12 text-center space-y-3">
-                <Loader2 className="h-7 w-7 text-brand-harbour-500 animate-spin mx-auto" />
-                <p className="text-sm text-muted-foreground">
-                  Calculating revenue forecast…
-                </p>
-              </div>
-            )}
-          </DashboardPanel>
-          )}
+          {forecastCard}
 
           <DashboardPanel padded={false}>
             <TopClientsTable data={data?.topClients ?? []} />
           </DashboardPanel>
 
-          <DashboardPanel padded={false}>
-            <MonthlyVolumeChart filters={query} months={12} onAsOf={onAsOf} />
-          </DashboardPanel>
+          {monthlyCard}
 
-          {completionData && (
+          {completionData ? (
             <DashboardPanel padded={false}>
               <CompletionMetrics
                 overall={completionData.overall}
@@ -963,22 +1010,13 @@ function AnalyticsForReader() {
                 trend={completionData.trend}
               />
             </DashboardPanel>
+          ) : (
+            <NotLoaded what="The completion times" onRetry={reload} />
           )}
 
-          {isPlatformOperator && (
-            <DashboardPanel padded={false}>
-              <BillingOverview />
-            </DashboardPanel>
-          )}
+          {billingCard}
 
-          {activityFeedData && (
-            <DashboardPanel padded={false}>
-              <ActivityFeed
-                activities={activityFeedData.activities}
-                whose={filters.userId ? undefined : "everyone in your business"}
-              />
-            </DashboardPanel>
-          )}
+          {activityCard}
 
           {data?.reportTrendData && data.reportTrendData.length > 0 && (
             <DashboardPanel>

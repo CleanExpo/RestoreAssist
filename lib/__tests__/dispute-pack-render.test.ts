@@ -242,7 +242,7 @@ describe("dispute pack rendering: what it says about custody hashes", () => {
       await drawnTextFor(withItems({}, { title: "older-photo.jpg", hashSha256: null }))
     ).join(" ");
     expect(joined).toContain("1 of 2 evidence items are cryptographically hashed");
-    expect(joined).toContain("No hash is recorded for: older-photo.jpg.");
+    expect(joined).toContain("No hash is recorded for: item 2, older-photo.jpg.");
     expect(joined).not.toContain("Every evidence item is cryptographically hashed");
   });
 
@@ -250,7 +250,7 @@ describe("dispute pack rendering: what it says about custody hashes", () => {
     const joined = (
       await drawnTextFor(withItems({ title: "房屋", hashSha256: null }, { title: "Māori hall", hashSha256: null }))
     ).join(" ");
-    expect(joined).toMatch(/an item whose name can't be shown here \(captured [^)]+\); Maori hall \(captured/);
+    expect(joined).toMatch(/an item whose name can't be shown here \(captured [^)]+\); item 2, Maori hall \(captured/);
     expect(joined).not.toContain("an item with no name");
   });
 
@@ -260,9 +260,22 @@ describe("dispute pack rendering: what it says about custody hashes", () => {
         withItems({ title: " ", hashSha256: null }, { title: "x".repeat(300), hashSha256: null }),
       )
     ).join(" ");
-    expect(joined).toContain("an item with no name");
+    expect(joined).toContain("item 1, an item with no name");
     expect(joined).toContain(`${"x".repeat(57)}...`);
   });
+});
+
+it("tells apart evidence items that share a name, by their number in the timeline", async () => {
+  const inspection = inspectionFixture();
+  const [first] = inspection.evidenceItems;
+  const drawn = await drawnTextFor({
+    ...inspection,
+    evidenceItems: [null, "b".repeat(64), null].map((hashSha256) => ({ ...first, title: "photo.jpg", hashSha256 })),
+  });
+  expect(drawn.join(" ")).toContain("No hash is recorded for: item 1, photo.jpg; item 3, photo.jpg.");
+  expect(drawn.filter((text) => /^\d\. photo\.jpg$/.test(text))).toEqual([
+    "1. photo.jpg", "2. photo.jpg", "3. photo.jpg", "2. photo.jpg",
+  ]);
 });
 
 describe("dispute pack rendering: an estimate and the scope it was made for", () => {
@@ -354,6 +367,29 @@ describe("dispute pack rendering: an estimate and the scope it was made for", ()
     const letters = [item("hall", { justification: "Wall 房 wet" })];
     expect((await pack(letters, await estimateOf(letters))).replace(/\s+/g, " ")).toContain("Some characters here can't be shown");
     expect(await pack(letters, [])).toContain("Some characters here can't be shown");
+  });
+
+  it("promises no rates before there is an estimate, and has no price columns in a copy without prices", async () => {
+    const items = [item("hall")];
+    const unpriced = await pack(items, []);
+    expect(unpriced).toContain("All selected scope items with quantities and the reason");
+    expect(unpriced).not.toMatch(/rates/i);
+    const columns = async (prices: boolean) =>
+      (await drawnTextFor({ ...inspectionFixture(), scopeItems: items, costEstimates: await estimateOf(items) }, prices))
+        .filter((text) => ["Item", "Qty", "Unit", "Rate", "Total", "Reason"].includes(text));
+    expect(await columns(true)).toEqual(["Item", "Qty", "Unit", "Rate", "Total", "Reason"]);
+    expect(await columns(false)).toEqual(["Item", "Qty", "Unit", "Reason"]);
+  });
+
+  it("breaks a word too long for the page, and loses none of it", async () => {
+    const long = "W".repeat(200);
+    const drawn = await drawnTextFor({
+      ...inspectionFixture(), scopeItems: [item("hall", { description: long, justification: long })], costEstimates: [],
+    });
+    const pieces = drawn.filter((text) => text.includes("WWW"));
+    expect(pieces.join("").match(/W/g)).toHaveLength(400);
+    // 495 points across at 8 point, where a W is 7.55 wide.
+    expect(Math.max(...pieces.map((piece) => piece.length))).toBeLessThan(80);
   });
 
   it("leaves a charge for the whole job unmarked", async () => {

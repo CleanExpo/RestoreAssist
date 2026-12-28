@@ -974,11 +974,8 @@ export async function POST(
               "N/A",
             subFloor:
               scope.siteVariables?.subFloor || report.structuralDamage || "N/A",
-            age:
-              scope.siteVariables?.age ||
-              (report.completionDate
-                ? `Built ${new Date(report.completionDate).getFullYear()}`
-                : "N/A"),
+            // The report's completion date says nothing of the building's age.
+            age: scope.siteVariables?.age || "N/A",
             insulation:
               scope.siteVariables?.insulation ||
               report.structuralDamage ||
@@ -1530,7 +1527,8 @@ function _generateComprehensiveAssessment(
   assessment += "CONCLUSION\n\n";
   assessment += `This assessment complies with Australian restoration industry standards and IICRC S500 guidelines. `;
   if (report.completionDate) {
-    assessment += `Expected completion: ${formatDate(report.completionDate)}. `;
+    const due = new Date(report.completionDate) > new Date();
+    assessment += `${due ? "Expected completion" : "Completed"}: ${formatDate(report.completionDate)}. `;
   }
   assessment += `For questions or clarifications, please contact our office.\n\n`;
 

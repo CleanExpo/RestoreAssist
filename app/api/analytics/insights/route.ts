@@ -16,6 +16,7 @@ import {
   listed,
   reportPeriod,
   reportRevenue,
+  shortMoney,
   totalRevenue,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
@@ -121,6 +122,7 @@ export async function GET(request: NextRequest) {
       createdAt: true,
       updatedAt: true,
       completionDate: true,
+      lastEditedAt: true,
       status: true,
       hazardType: true,
       totalCost: true,
@@ -259,14 +261,15 @@ export async function GET(request: NextRequest) {
     const revenueTrend =
       revenueChangePct > 5 ? "up" : revenueChangePct < -5 ? "down" : "stable";
     const revenueMoved = changeText(totalCurrentRevenue, totalPrevRevenue).replace(/^[+-]/, "");
+    const reportsNow = `${currentReports.length} report${currentReports.length === 1 ? "" : "s"}`;
     const revenueSentence =
       cents(totalPrevRevenue) === 0 && cents(totalCurrentRevenue) !== 0
-        ? `Revenue is $${(totalCurrentRevenue / 1000).toFixed(1)}K across ${currentReports.length} reports, with none in the period before.`
+        ? `Revenue is ${shortMoney(totalCurrentRevenue)} across ${reportsNow}, with none in the period before.`
         : revenueTrend === "up"
-        ? `Revenue is up ${revenueMoved} with ${currentReports.length} reports this period.`
+        ? `Revenue is up ${revenueMoved} with ${reportsNow} this period.`
         : revenueTrend === "down"
-          ? `Revenue is down ${revenueMoved} with ${currentReports.length} reports.`
-          : `Revenue is stable at $${(totalCurrentRevenue / 1000).toFixed(1)}K across ${currentReports.length} reports.`;
+          ? `Revenue is down ${revenueMoved} with ${reportsNow}.`
+          : `Revenue is stable at ${shortMoney(totalCurrentRevenue)} across ${reportsNow}.`;
     const hazardReports = `${topHazardCount} report${topHazardCount !== 1 ? "s" : ""}`;
     const hazardSentence =
       topHazards.length > 1

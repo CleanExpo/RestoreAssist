@@ -29,6 +29,7 @@ vi.mock("../components/PeriodComparison", stub);
 vi.mock("../components/InsightsMovers", stub);
 
 import toast from "react-hot-toast";
+import { ReportStatus } from "@prisma/client";
 import AnalyticsPage from "../page";
 
 const kpi = { value: 1, formatted: "1", change: "0%" };
@@ -93,18 +94,23 @@ it("sends the same filters to every card and the export", async () => {
     await ready();
   }
 
-  const chosen = { status: "APPROVED", hazardType: "Water", userId: "tech", dateRange: "14days" };
+  const chosen = { status: "APPROVED", hazardType: "Water", userId: "tech" };
   await waitFor(() => {
     for (const card of CARDS) {
       expect(Object.fromEntries(last(card) ?? []), `card ${card || "main"}`).toMatchObject(chosen);
     }
   });
+  // The forecast and the months go by a window of their own, and are sent no other.
+  const ownWindow = ["/revenue-projections", "/monthly-volume"];
+  for (const card of ownWindow) {
+    expect([...last(card)!.keys()], card).not.toEqual(expect.arrayContaining([expect.stringMatching(/^(dateRange|from|to)$/)]));
+  }
 
   // One period, to the millisecond: no card works out its own "now".
   const { from, to } = Object.fromEntries(last("") ?? []);
   expect(new Date(to).getTime() - new Date(from).getTime()).toBe(14 * 24 * 60 * 60 * 1000);
-  for (const card of CARDS) {
-    expect(Object.fromEntries(last(card) ?? []), `card ${card || "main"}`).toMatchObject({ from, to });
+  for (const card of CARDS.filter((c) => !ownWindow.includes(c))) {
+    expect(Object.fromEntries(last(card) ?? []), `card ${card || "main"}`).toMatchObject({ dateRange: "14days", from, to });
   }
 
   fireEvent.click(screen.getByRole("button", { name: /export/i }));
@@ -136,6 +142,12 @@ it("asks for a custom range only once it has two dates in order", async () => {
   const waiting = asked.length;
   fireEvent.change(dates[0], { target: { value: "0202-12-01" } });
   fireEvent.change(dates[1], { target: { value: "0202-12-05" } });
+  expect(asked).toHaveLength(waiting);
+  // It says which rule the dates break.
+  expect(screen.getByRole("status")).toHaveTextContent("Choose a first date from 1900 on");
+  fireEvent.change(dates[0], { target: { value: "2026-12-09" } });
+  fireEvent.change(dates[1], { target: { value: "2026-12-05" } });
+  expect(screen.getByRole("status")).toHaveTextContent("Choose a last date on or after the first");
   expect(asked).toHaveLength(waiting);
   fireEvent.change(dates[0], { target: { value: "2026-12-01" } });
   fireEvent.change(dates[1], { target: { value: "2026-12-05" } });
@@ -417,4 +429,46 @@ it("asks for one summary for each choice, once the rest of the page has loaded",
   expect(loads("")).toBe(2);
   expect(loads("/narrative")).toBe(2);
   expect(screen.queryByText(/may not agree/)).not.toBeInTheDocument();
+});
+
+it("says once when a file couldn't be made", async () => {
+  render(<AnalyticsPage />);
+  await ready();
+  fireEvent.click(screen.getByRole("button", { name: /export/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Export as CSV" }));
+  const said = () => vi.mocked(toast.error).mock.calls.filter(([text]) => /export/i.test(String(text)));
+  await waitFor(() => expect(said()).not.toHaveLength(0));
+  await settle();
+  expect(said()).toHaveLength(1);
+});
+
+it("filters by every status a report can have", async () => {
+  render(<AnalyticsPage />);
+  await ready();
+  expect([...field("Status").options].map((o) => o.value)).toEqual(["", ...Object.values(ReportStatus)]);
+});
+
+it.each([
+  ["completion times", "/completion-metrics"],
+  ["recent activity", "/activity-feed"],
+])("says when the %s couldn't be loaded, and tries again", async (what, card) => {
+  render(<AnalyticsPage />);
+  await ready();
+  const before = loads(card);
+  const said = screen.getByText(new RegExp(`${what} couldn't be loaded`));
+  fireEvent.click(within(said.parentElement!).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(loads(card)).toBe(before + 1));
+});
+
+it("keeps the cards with a window or people of their own when the person has no reports", async () => {
+  const none = { ...kpi, value: 0 };
+  analytics = {
+    ...ANALYTICS, reportTrendData: [],
+    kpis: { totalReports: none, totalRevenue: none, avgReportValue: none, avgCompletion: { ...none, value: "0" } },
+  };
+  render(<AnalyticsPage />);
+  await screen.findByText("No reports in this period");
+  expect(screen.getByText("Revenue forecast unavailable")).toBeInTheDocument();
+  expect(screen.getByText(/recent activity couldn't be loaded/)).toBeInTheDocument();
+  await waitFor(() => expect(loads("/monthly-volume")).toBe(1));
 });

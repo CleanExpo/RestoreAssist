@@ -44,6 +44,12 @@ export async function POST(
   // double-runs. A later retry makes the pack again (see notStored),
   // and the ledger name keeps out any pack an earlier version stored.
   return withIdempotency(request, `${userId}:fresh-file`, async () => {
+    // Every answer is made again on a retry with the same key: a refusal goes by
+    // where the job is now, and a file can't be kept as text.
+    return notStored(await makePack());
+  });
+
+  async function makePack(): Promise<NextResponse> {
     try {
       const inspection = await prisma.inspection.findUnique({
         where: { id },
@@ -86,19 +92,17 @@ export async function POST(
 
       const filename = `dispute-pack-${inspection.inspectionNumber}.pdf`;
 
-      return notStored(
-        new NextResponse(Buffer.from(pdfBytes), {
-          headers: {
-            "Content-Type": "application/pdf",
-            "Content-Disposition": `attachment; filename="${filename}"`,
-            "Content-Length": String(pdfBytes.length),
-          },
-        }),
-      );
+      return new NextResponse(Buffer.from(pdfBytes), {
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `attachment; filename="${filename}"`,
+          "Content-Length": String(pdfBytes.length),
+        },
+      });
     } catch (error: unknown) {
       return fromException(request, error, {
         stage: "inspection-dispute-pack",
       });
     }
-  });
+  }
 }

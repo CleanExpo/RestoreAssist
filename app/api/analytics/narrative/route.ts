@@ -39,7 +39,8 @@ import {
 import { analyticsTarget, everyRow, askedFilters, readAsOf } from "@/lib/analytics/report-query";
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
-
+/** Summaries kept at once. Past this the oldest goes, whoever it was for. */
+const MOST_KEPT = 500;
 
 interface CacheEntry {
   narrative: string;
@@ -63,6 +64,10 @@ async function writeNarrative(
   const result = await generateAnalyticsNarrative(request);
   const generatedAt = new Date().toISOString();
   if (result.ok) {
+    // Put back at the end, as the newest.
+    narrativeCache.delete(cacheKey);
+    const oldest = narrativeCache.keys().next();
+    if (narrativeCache.size >= MOST_KEPT && !oldest.done) narrativeCache.delete(oldest.value);
     narrativeCache.set(cacheKey, {
       narrative: result.data.narrative,
       generatedAt,

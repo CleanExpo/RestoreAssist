@@ -146,6 +146,7 @@ export async function GET(request: NextRequest) {
         createdAt: true,
         updatedAt: true,
         completionDate: true,
+        lastEditedAt: true,
         hazardType: true,
       },
     })));

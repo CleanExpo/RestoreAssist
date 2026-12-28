@@ -47,8 +47,8 @@ export async function everyRow<T extends { id: string; hazardType: string | null
   return prisma.$transaction(
     async (tx) => {
       const rows: T[] = [];
+      let last: T | undefined;
       for (;;) {
-        const last = rows.at(-1);
         const page = await read(
           {
             take: PAGE,
@@ -57,8 +57,11 @@ export async function everyRow<T extends { id: string; hazardType: string | null
           },
           tx,
         );
-        for (const row of page) rows.push(row);
-        if (page.length < PAGE) return rows.filter((row) => hazardMatches(row.hazardType, hazardType));
+        // Only the rows asked for are kept: two kilobytes each at most, so twenty
+        // thousand reports in one period take under 40 MB.
+        for (const row of page) if (hazardMatches(row.hazardType, hazardType)) rows.push(row);
+        if (page.length < PAGE) return rows;
+        last = page.at(-1);
       }
     },
     { isolationLevel: "RepeatableRead", maxWait: 10_000, timeout: 30_000 },
@@ -143,6 +146,7 @@ const FIGURES = {
   createdAt: true,
   updatedAt: true,
   completionDate: true,
+  lastEditedAt: true,
   totalCost: true,
   propertyAddress: true,
   propertyPostcode: true,
@@ -181,7 +185,11 @@ export async function figuresFor(
   const version = createHash("sha256");
   for (const report of [...reports, null, ...previous]) {
     // A save that changes nothing shown isn't a change to the figures.
-    const shown = report && { ...report, updatedAt: reportCompletedAt(report) };
+    const shown = report && {
+      ...report,
+      updatedAt: reportCompletedAt(report),
+      lastEditedAt: null,
+    };
     version.update(`${JSON.stringify(shown)}\n`);
   }
   return { reports, previous, version: version.digest("hex") };

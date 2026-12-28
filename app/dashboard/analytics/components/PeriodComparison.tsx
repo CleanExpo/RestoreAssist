@@ -2,6 +2,7 @@
 
 import { ArrowRight, TrendingUp, TrendingDown, Minus } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { shortMoney } from "@/lib/analytics/report-period";
 
 interface PeriodComparisonData {
   // Revenue is null for a reader who may not see prices.
@@ -131,7 +132,7 @@ export default function PeriodComparison({
                 "text-foreground/90",
               )}
             >
-              ${(data.previous.revenue / 1000).toFixed(1)}K
+              {shortMoney(data.previous.revenue)}
             </p>
           )}
         </div>
@@ -198,7 +199,7 @@ export default function PeriodComparison({
                 "text-amber-600 dark:text-amber-400",
               )}
             >
-              ${(data.current.revenue / 1000).toFixed(1)}K
+              {shortMoney(data.current.revenue)}
             </p>
           )}
         </div>

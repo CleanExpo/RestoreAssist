@@ -17,7 +17,7 @@ import { analyticsTarget, figuresFor, statusFilter } from "@/lib/analytics/repor
 
 const exportRequest = z.object({
   format: z.enum(["csv", "excel", "pdf"]),
-  dateRange: z.object({ from: z.string(), to: z.string() }),
+  dateRange: z.object({ from: z.string().min(1), to: z.string().min(1) }),
   /** The range the page chose, such as "30days", which decides the one before it. */
   range: z.string().min(1).nullish(),
   userId: z.string().nullish(),

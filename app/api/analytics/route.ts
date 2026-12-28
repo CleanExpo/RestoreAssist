@@ -16,6 +16,7 @@ import {
   hazardName,
   reportPeriod,
   reportRevenue,
+  shortMoney,
   reportState,
   turnaroundHours,
   totalRevenue as revenueOf,
@@ -23,16 +24,26 @@ import {
 } from "@/lib/analytics/report-period";
 import { askedFilters, figuresFor, readAsOf } from "@/lib/analytics/report-query";
 
-// Helper function to format date for grouping
-// By day for up to a month, then by week. The year is named once a period
-// spans more than one, so the same week of two years never shares a point.
-function formatDateForGrouping(date: Date, { start, end }: ReportPeriod): string {
-  const days = (end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000);
-  if (days <= 31) {
-    return date.toLocaleDateString("en-AU", { month: "short", day: "numeric" });
-  }
-  const year = start.getFullYear() === end.getFullYear() ? "" : ` ${date.getFullYear()}`;
-  return `${date.toLocaleDateString("en-AU", { month: "short" })} Week ${Math.ceil(date.getDate() / 7)}${year}`;
+/**
+ * The point of the chart a day belongs to: the day itself for up to a month, or
+ * else its week of the month. Points are kept apart by their year, whatever the
+ * label says. The label names the year once the period, by the reader's
+ * calendar, touches more than one.
+ */
+function chartPoint(period: ReportPeriod, dayOf: (at: Date) => Date) {
+  const byDay = calendarDaysIn(period, dayOf) <= 31;
+  const oneYear = dayOf(period.start).getFullYear() === dayOf(period.end).getFullYear();
+  return (day: Date): { key: string; label: string } => {
+    if (byDay) {
+      return { key: dayKey(day), label: day.toLocaleDateString("en-AU", { month: "short", day: "numeric" }) };
+    }
+    const week = Math.ceil(day.getDate() / 7);
+    const label = `${day.toLocaleDateString("en-AU", { month: "short" })} Week ${week}`;
+    return {
+      key: `${day.getFullYear()}-${day.getMonth()}-${week}`,
+      label: oneYear ? label : `${label} ${day.getFullYear()}`,
+    };
+  };
 }
 
 export async function GET(request: NextRequest) {
@@ -188,19 +199,22 @@ export async function GET(request: NextRequest) {
     // Report trends over time
     const trendMap = new Map<
       string,
-      { reports: number; revenue: number; date: Date }
+      { label: string; reports: number; revenue: number; date: Date }
     >();
+    const pointOf = chartPoint(period, dayOf);
     reportsWithCost.forEach((report) => {
-      const dateKey = formatDateForGrouping(dayOf(report.createdAt), period);
-      const existing = trendMap.get(dateKey);
+      const { key, label } = pointOf(dayOf(report.createdAt));
+      const existing = trendMap.get(key);
       if (existing) {
-        trendMap.set(dateKey, {
+        trendMap.set(key, {
+          label,
           reports: existing.reports + 1,
           revenue: existing.revenue + (report.cost || 0),
           date: existing.date, // keep earliest date for sorting
         });
       } else {
-        trendMap.set(dateKey, {
+        trendMap.set(key, {
+          label,
           reports: 1,
           revenue: report.cost || 0,
           date: report.createdAt,
@@ -209,9 +223,9 @@ export async function GET(request: NextRequest) {
     });
 
     // Sort trend data by original date
-    const reportTrendData = Array.from(trendMap.entries())
-      .map(([dateKey, data]) => ({
-        date: dateKey,
+    const reportTrendData = Array.from(trendMap.values())
+      .map((data) => ({
+        date: data.label,
         reports: data.reports,
         revenue: cents(data.revenue),
         sortDate: data.date,
@@ -332,17 +346,15 @@ export async function GET(request: NextRequest) {
       });
     });
 
+    // To the cent before they are compared: what is left over from adding
+    // decimals would decide which of two level clients comes first.
     const topClients = Array.from(clientRevenue.values())
+      .map((client) => ({ name: client.name, reports: client.reports, revenue: cents(client.revenue) }))
       .sort(
         (a, b) =>
           (mayPrice ? b.revenue - a.revenue : 0) || b.reports - a.reports || (a.name < b.name ? -1 : 1),
       )
-      .slice(0, 5)
-      .map((client) => ({
-        name: client.name,
-        reports: client.reports,
-        revenue: cents(client.revenue),
-      }));
+      .slice(0, 5);
 
     // Status distribution (report pipeline)
     const statusOrder = [
@@ -427,7 +439,7 @@ export async function GET(request: NextRequest) {
         },
         totalRevenue: {
           value: Math.round(totalRevenue),
-          formatted: `$${(totalRevenue / 1000).toFixed(2)}K`,
+          formatted: shortMoney(totalRevenue),
           change: changeText(totalRevenue, prevTotalRevenue),
         },
         avgReportValue: {

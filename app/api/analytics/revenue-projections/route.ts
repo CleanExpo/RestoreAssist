@@ -9,6 +9,13 @@ import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { calendarDay, cents, dayKey, reportRevenue } from "@/lib/analytics/report-period";
 import { everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
 
+/**
+ * GET /api/analytics/revenue-projections
+ * The forecast has a window of its own: it learns from the last 90 days and
+ * runs for `days` from tomorrow. A person, hazard and status narrow it; a date
+ * range is not read, and the page sends none.
+ */
+
 /** The calendar day a number of days after `day`. */
 const daysAfter = (day: Date, days: number) =>
   new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
@@ -196,14 +203,13 @@ export async function GET(request: NextRequest) {
       date: dayKey(daysAfter(today, i + 1)),
       revenue: cents(forecast(i + 1)),
       isProjected: true,
-      // Decays from about 1 to about 0.73 over the days asked for
-      confidence:
-        reports.length > 0 ? (1 - (i + 1) / (days * 1.5)) * 0.4 + 0.6 : 0.3,
     }));
 
     return NextResponse.json({
       asOf,
       historical,
+      /** How many of the 90 days had a report: the rest are filled in as $0. */
+      observedDays: dailyRevenue.size,
       projected,
       slope,
       intercept: regression.intercept,

@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
-import { calendarDay, shownPercent, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
+import { calendarDay, cents, shownPercent, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
 import { analyticsTarget, everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
 
 interface MonthlyData {
@@ -17,6 +17,12 @@ interface MonthlyData {
   pending: number;
 }
 
+/**
+ * GET /api/analytics/monthly-volume
+ * The months have a window of their own: the last `months` of them, this one
+ * included. A person, hazard and status narrow them; a date range is not read,
+ * and the page sends none.
+ */
 export async function GET(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
@@ -77,6 +83,7 @@ export async function GET(request: NextRequest) {
         createdAt: true,
         updatedAt: true,
         completionDate: true,
+        lastEditedAt: true,
         status: true,
         totalCost: true,
         estimates: {
@@ -142,13 +149,13 @@ export async function GET(request: NextRequest) {
     });
 
     // Convert to array and sort
-    const monthlyData = Array.from(monthlyMap.values()).sort((a, b) =>
-      a.month.localeCompare(b.month),
-    );
+    const monthlyData = Array.from(monthlyMap.values())
+      .map((month) => ({ ...month, revenue: cents(month.revenue) }))
+      .sort((a, b) => a.month.localeCompare(b.month));
 
     // Calculate trends
     const totalReports = monthlyData.reduce((sum, m) => sum + m.reports, 0);
-    const totalRevenue = monthlyData.reduce((sum, m) => sum + m.revenue, 0);
+    const totalRevenue = cents(monthlyData.reduce((sum, m) => sum + m.revenue, 0));
     const avgMonthlyReports = totalReports / months;
     const avgMonthlyRevenue = totalRevenue / months;
 
@@ -185,7 +192,7 @@ export async function GET(request: NextRequest) {
           : null,
         ytd: {
           reports: ytdReports,
-          revenue: ytdRevenue,
+          revenue: cents(ytdRevenue),
         },
       },
     }));

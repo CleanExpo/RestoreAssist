@@ -272,15 +272,21 @@ function removedMembersOf(organizationId: string): Promise<RemovedMember[]> {
 }
 
 /**
- * How many people have left the organisation whose work its reach leaves out:
- * those whose start isn't known, and any past the most recent few. Reads the
- * list afresh, and a reach resolved next uses the same one, so a page that
- * shows both agrees with itself.
+ * The reports a business's own people made for it: everyone in it now, and
+ * those who have left, for the time they belonged. A colleague's personal
+ * workspace, which the reach includes, isn't the business's work.
+ *
+ * `leftOut` is how many people have left with claims it can't include: those
+ * whose start isn't known, and any past the most recent few. Reads the list
+ * afresh, and a reach resolved next uses the same one, so a page that shows
+ * both agrees with itself.
  */
-export async function leaversLeftOut(organizationId: string): Promise<number> {
+export async function businessWork(
+  organizationId: string,
+): Promise<{ reports: Prisma.ReportWhereInput; leftOut: number }> {
   removedMembersCache.delete(organizationId);
   const included = await removedMembersOf(organizationId);
-  return prisma.user.count({
+  const others = await prisma.user.findMany({
     where: {
       organizationLeftId: organizationId,
       organizationLeftAt: { not: null },
@@ -288,7 +294,26 @@ export async function leaversLeftOut(organizationId: string): Promise<number> {
       // Someone who came back is in the organisation, and so is their work.
       OR: [{ organizationId: null }, { organizationId: { not: organizationId } }],
     },
+    select: { id: true, organizationLeftAt: true },
   });
+  const claimsLeftOut = others.length
+    ? await prisma.report.groupBy({
+        by: ["userId"],
+        where: {
+          claimProgress: { isNot: null },
+          OR: others.map((u) => ({ userId: u.id, createdAt: { lt: u.organizationLeftAt ?? undefined } })),
+        },
+      })
+    : [];
+  return {
+    reports: {
+      OR: [
+        { user: { organizationId } },
+        ...included.map((m) => ({ userId: m.userId, createdAt: { gte: m.from, lt: m.until } })),
+      ],
+    },
+    leftOut: claimsLeftOut.length,
+  };
 }
 
 async function loadRemovedMembers(organizationId: string): Promise<RemovedMember[]> {

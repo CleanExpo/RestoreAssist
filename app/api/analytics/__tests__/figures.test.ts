@@ -306,6 +306,19 @@ describe("analytics figures", () => {
     const months = (await get(monthly, "timeZone=Australia/Brisbane")).body.monthlyData;
     expect(months.at(-1)).toMatchObject({ month: "2026-12", reports: 1 });
     expect(months.at(-2).reports).toBe(0);
+    // The same report, for a reader in UTC, whatever clock this runs on.
+    const inUtc = (await get(monthly, "timeZone=UTC")).body.monthlyData;
+    expect([inUtc.at(-2).reports, inUtc.at(-1).reports]).toEqual([1, 0]);
+  });
+
+  it("counts a month's finished and unfinished reports", async () => {
+    db.reports = [
+      report(daysAgo(1), { status: "COMPLETED", completionDate: daysAgo(0.5) }),
+      report(daysAgo(2), { status: "APPROVED" }),
+      report(daysAgo(3)),
+      report(daysAgo(4), { status: "PENDING", completionDate: daysAgo(1) }),
+    ];
+    expect((await get(monthly)).body.monthlyData.at(-1)).toMatchObject({ reports: 4, completed: 2, pending: 2 });
   });
 
   // The older limits were 5,000 for the page and 10,000 for the export.
@@ -357,7 +370,47 @@ describe("analytics figures", () => {
   });
 });
 
+describe("the chart's points", () => {
+  const points = async (from: string, to: string) =>
+    (await get(main, `dateRange=custom&timeZone=Australia/Brisbane&from=${from}&to=${to}`)).body.reportTrendData;
+
+  it("keeps the same week of two years apart, by the reader's calendar", async () => {
+    // Both ends fall in 2026 on a server that keeps UTC. In Brisbane the first
+    // is 1 January 2026 and the last is 1 January 2027.
+    db.reports = [report(new Date("2026-01-01T12:00:00Z")), report(new Date("2026-12-31T20:00:00Z"))];
+    const shown = await points("2025-12-31T14:00:00.000Z", "2026-12-31T21:00:00.000Z");
+    expect(shown.map((p: { date: string; reports: number }) => [p.date, p.reports])).toEqual([
+      ["Jan Week 1 2026", 1], ["Jan Week 1 2027", 1],
+    ]);
+  });
+
+  it("goes by day for a whole month, and by week past it", async () => {
+    db.reports = [report(new Date("2026-10-05T00:00:00Z")), report(new Date("2026-10-06T00:00:00Z"))];
+    expect(await points("2026-10-01", "2026-10-31")).toHaveLength(2);
+    expect(await points("2026-10-01", "2026-11-01")).toHaveLength(1);
+  });
+});
+
 describe("what the figures say", () => {
+  it("adds money to the cent before it shows or ranks it", async () => {
+    // 0.1 + 0.2 is a hair over 0.3, which would put Zed first.
+    db.reports = [
+      ...[0.1, 0.2].map((totalCost) => report(daysAgo(1), { clientName: "Zed", totalCost })),
+      ...[0.3, 0].map((totalCost) => report(daysAgo(1), { clientName: "Amy", totalCost })),
+    ];
+    expect((await get(main)).body.topClients.map((c: { name: string }) => c.name)).toEqual(["Amy", "Zed"]);
+    db.reports.pop();
+    db.reports.pop();
+    const { monthlyData, summary } = (await get(monthly)).body;
+    expect([monthlyData.at(-1).revenue, summary.totalRevenue, summary.ytd.revenue]).toEqual([0.3, 0.3, 0.3]);
+  });
+
+  it("shows $25 as $25", async () => {
+    db.reports = [report(daysAgo(1), { totalCost: 25 })];
+    expect((await get(main)).body.kpis.totalRevenue.formatted).toBe("$25");
+    expect((await get(insights)).body.summary).toContain("Revenue is $25 across 1 report,");
+  });
+
   it("shows no change when amounts that cancel out leave a residue", async () => {
     db.reports = [0.1, 0.2, -0.3].map((totalCost) => report(daysAgo(1), { totalCost }));
     expect((await get(main)).body.kpis.totalRevenue).toMatchObject({ value: 0, change: "0%" });
@@ -571,7 +624,7 @@ describe("what the figures say", () => {
     const { body } = await get(insights);
     expect(body.periodComparison).toMatchObject({ revenueChangePct: null, reportChangePct: null });
     expect(body.topGrowingClients).toMatchObject([{ name: "Client", isNew: true }]);
-    expect(body.summary).toContain("Revenue is $0.1K across 1 reports, with none in the period before.");
+    expect(body.summary).toContain("Revenue is $100 across 1 report, with none in the period before.");
     await get(narrative, "refresh=1");
     expect(writeNarrative.mock.calls[0][0].input.deltas.revenue.changePct).toBeNull();
   });
@@ -589,7 +642,7 @@ describe("what the figures say", () => {
   it("doesn't call a report finished before the day it is due", async () => {
     db.reports = [
       report(daysAgo(5), { completionDate: daysAgo(-9) }),
-      report(daysAgo(5), { status: "COMPLETED", completionDate: daysAgo(-9), updatedAt: daysAgo(4) }),
+      report(daysAgo(5), { status: "COMPLETED", completionDate: daysAgo(-9), lastEditedAt: daysAgo(4), updatedAt: daysAgo(1) }),
     ];
     expect((await get(completion)).body.overall).toMatchObject({ totalReports: 2, completedReports: 1 });
     expect((await get(main)).body.kpis.avgCompletion.value).toBe("24.0");
@@ -660,7 +713,7 @@ describe("recent activity", () => {
     db.reports = [
       report(created, { title: "New", updatedAt: new Date("2026-12-26T00:00:10Z") }),
       report(daysAgo(60), { title: "Approved", status: "APPROVED", completionDate: daysAgo(50), updatedAt: daysAgo(0.5) }),
-      report(daysAgo(60), { title: "Undated", status: "COMPLETED", updatedAt: daysAgo(0.5) }),
+      report(daysAgo(60), { title: "Undated", status: "COMPLETED", lastEditedAt: daysAgo(0.5), updatedAt: daysAgo(0.1) }),
     ];
     const on = async (day: string) =>
       (await get(activity, `dateRange=custom&timeZone=UTC&from=${day}&to=${day}`)).body.activities;
@@ -675,6 +728,30 @@ describe("recent activity", () => {
     expect(db.transactions).toEqual(Array(3).fill(expect.objectContaining({ isolationLevel: "RepeatableRead" })));
   });
 
+  it("lists only your own when you ask for your own, and says which it is", async () => {
+    db.reports = [report(daysAgo(1), { title: "Mine" }), report(daysAgo(2), { title: "Theirs", userId: "tech" })];
+    expect(await titles("")).toEqual(["Mine", "Theirs"]);
+    expect(await titles("userId=boss")).toEqual(["Mine"]);
+    expect(await titles("userId=tech")).toEqual(["Theirs"]);
+    expect((await get(activity)).body.wholeBusiness).toBe(true);
+    expect((await get(activity, "userId=boss")).body.wholeBusiness).toBe(false);
+    // Someone in no business has only their own to list.
+    db.users.boss.organizationId = null;
+    expect(await titles("")).toEqual(["Mine"]);
+    expect((await get(activity, "userId=tech")).status).toBe(400);
+  });
+
+  it("stamps what it lists apart from the figures beside it", async () => {
+    db.reports = [report(daysAgo(1)), report(daysAgo(2), { userId: "tech" })];
+    const before = (await get(activity)).body;
+    expect((await get(activity)).body.feedAsOf).toBe(before.feedAsOf);
+    db.reports[1].updatedAt = daysAgo(0.1);
+    const after = (await get(activity)).body;
+    // A colleague's change isn't one to the reader's figures.
+    expect(after.asOf).toBe(before.asOf);
+    expect(after.feedAsOf).not.toBe(before.feedAsOf);
+  });
+
   it("reads the whole business, however many people are in it, and no other", async () => {
     db.reports = [
       ...Array.from({ length: 600 }, (_, i) => report(daysAgo(2), { userId: `person-${i}` })),
@@ -684,7 +761,7 @@ describe("recent activity", () => {
     expect(await titles("limit=1")).toEqual(["Newest"]);
   });
 
-  it.each(["soon", "0", "-1", "1.5"])("refuses limit=%s", async (limit) => {
+  it.each(["soon", "0", "-1", "1.5", "", "1e1"])("refuses limit=%s", async (limit) => {
     expect((await get(activity, `limit=${limit}`)).status).toBe(400);
   });
 });
@@ -718,6 +795,20 @@ describe("the written summary", () => {
     vi.setSystemTime(at(66));
     expect((await ask(page(66))).body.cacheHit).toBe(false);
     expect(writeNarrative).toHaveBeenCalledTimes(3);
+  });
+
+  it("lets the oldest go once there are 500", async () => {
+    await ask("");
+    for (let i = 0; i < 500; i++) {
+      db.reports[0].totalCost = 1000 + i;
+      await ask("");
+    }
+    writeNarrative.mockClear();
+    await ask("");
+    expect(writeNarrative).not.toHaveBeenCalled();
+    db.reports[0].totalCost = 100;
+    await ask("");
+    expect(writeNarrative).toHaveBeenCalledTimes(1);
   });
 
   it("is not handed back once the subscription has ended", async () => {
@@ -772,6 +863,14 @@ describe("whose reports count", () => {
 });
 
 describe("the revenue forecast", () => {
+  it("says how many days had a report, and claims no confidence it can't work out", async () => {
+    db.reports = [report(daysAgo(3)), report(daysAgo(3)), report(daysAgo(9))];
+    const { body } = await get(projections, "days=30&timeZone=UTC");
+    expect(body.historical).toHaveLength(90);
+    expect(body.observedDays).toBe(2);
+    expect(body.projected[0]).not.toHaveProperty("confidence");
+  });
+
   it("learns from the reader's last 90 days, today included", async () => {
     // 28 September is 90 days before 27 December, so it is one day too old.
     db.reports = [
@@ -904,7 +1003,7 @@ describe("whose reports", () => {
     expect(text).toContain("Report ID");
   });
 
-  it.each([undefined, {}, { from: "2026-12-05", to: "2026-12-01" }])(
+  it.each([undefined, {}, { from: "2026-12-05", to: "2026-12-01" }, { from: "", to: "" }])(
     "asks for dates when an export has %o",
     async (dateRange) => {
       expect((await csv({ format: "csv", dateRange })).status).toBe(400);

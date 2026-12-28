@@ -8,7 +8,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { matches } from "@/lib/__tests__/helpers/where-matches";
 
 const day = (n: number) => new Date(Date.UTC(2026, 9, n));
-const db = vi.hoisted(() => ({ users: [] as Array<Record<string, unknown>>, invites: [] as Array<Record<string, unknown>> }));
+const db = vi.hoisted(() => ({
+  users: [] as Array<Record<string, unknown>>,
+  invites: [] as Array<Record<string, unknown>>,
+  extra: [] as Array<[string, string, Date, string[]?]>,
+}));
 
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: "owner", role: "ADMIN" } }) }));
@@ -25,12 +29,14 @@ vi.mock("@/lib/prisma", () => {
       ["Made before either", "mover", day(1)],
       ["Made by the owner", "owner", day(10)],
       ["Made at the first business by its owner", "elsewhere", day(10)],
-    ].map(([address, userId, createdAt], i) => ({
+      ...db.extra,
+    ].map(([address, userId, createdAt, sharedWith = []], i) => ({
       id: `cp-${i}`, reportId: `rep-${i}`, currentState: "INTAKE", version: 1, closedAt: null,
       managerReviewRequired: false, createdAt: day(26), updatedAt: day(26),
       report: {
         id: `rep-${i}`, propertyAddress: address, title: null, hazardType: "Water", userId, createdAt,
-        user: db.users.find((u) => u.id === userId), workspace: { members: [] },
+        user: db.users.find((u) => u.id === userId), workspace: { members: (sharedWith as string[]).map((id) => ({ userId: id, status: "ACTIVE" })) },
+        claimProgress: { id: `cp-${i}` },
       },
     }));
   const visible = ({ where }: { where: Record<string, unknown> }) =>
@@ -42,7 +48,15 @@ vi.mock("@/lib/prisma", () => {
       findMany: async ({ where }: { where: Record<string, unknown> }) => db.users.filter((u) => matches(u, where)),
       count: async ({ where }: { where: Record<string, unknown> }) => db.users.filter((u) => matches(u, where)).length,
     },
+    report: {
+      groupBy: async ({ where }: { where: Record<string, unknown> }) => {
+        const { claimProgress: _has, ...rest } = where;
+        const made = claims().map((claim) => claim.report).filter((report) => matches(report, rest));
+        return [...new Set(made.map((report) => report.userId))].map((userId) => ({ userId }));
+      },
+    },
     claimProgress: {
+      aggregate: async () => ({ _max: { updatedAt: day(26) } }),
       findMany: async (args: { where: Record<string, unknown> }) => visible(args),
       count: async (args: { where: Record<string, unknown> }) => visible(args).length,
       groupBy: async (args: { where: Record<string, unknown> }) => [
@@ -60,6 +74,7 @@ const person = (id: string, organizationId: string, over = {}) => ({
 });
 
 beforeEach(() => {
+  db.extra = [];
   db.users = [
     person("owner", "second"),
     person("elsewhere", "first"),
@@ -97,6 +112,12 @@ it("says whose claims it can't include, going by who has left now", async () => 
   expect(await board()).toContain("All claims across the workspace");
   // Left a moment ago, with no record of when they joined.
   db.users.push(person("leaver", "", { organizationId: null, organizationLeftAt: day(22), organizationLeftId: "second" }));
+  // They made no claims, so none are left out.
+  expect(await board()).toContain("All claims across the workspace");
+  // Nor is one they made after leaving this business's to count.
+  db.extra = [["Made since", "leaver", day(24)]];
+  expect(await board()).toContain("All claims across the workspace");
+  db.extra = [["Made here once", "leaver", day(12)]];
   expect(await board()).toContain("except those made by 1 person who has left");
   db.invites.push({ userId: "leaver", organizationId: "second", usedAt: day(2) });
   expect(await board()).toContain("All claims across the workspace");
@@ -104,4 +125,11 @@ it("says whose claims it can't include, going by who has left now", async () => 
   db.invites.pop();
   Object.assign(db.users.at(-1)!, { organizationId: "second" });
   expect(await board()).toContain("All claims across the workspace");
+});
+
+it("doesn't count another business's claims because the admin shares a workspace with it", async () => {
+  db.extra = [["Shared from the first business", "elsewhere", day(12), ["owner"]]];
+  const html = await board();
+  expect(html).not.toContain("Shared from the first business");
+  expect(html).toContain("3 total");
 });

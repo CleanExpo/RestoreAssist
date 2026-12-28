@@ -59,11 +59,19 @@ interface Summary {
 }
 
 interface MonthlyVolumeChartProps {
-  /** The page's filters. The months shown don't follow its date range. */
+  /** Whose reports and which. The months shown have a window of their own. */
   filters?: Record<string, string>;
   months?: number;
   /** Told what the months were read from, so the page can keep its cards together. */
   onAsOf?: (asOf: string | undefined) => void;
+}
+
+/** What the chart's tooltip says for a value, by the field it comes from. */
+export function tooltipLine(value: number | null, name: string, item: { dataKey?: unknown }): [string | number, string] {
+  if (item.dataKey === "revenue") {
+    return [value == null ? "" : `$${value.toLocaleString("en-AU")}`, name];
+  }
+  return [value ?? "", name];
 }
 
 const NO_FILTERS: Record<string, string> = {};
@@ -451,16 +459,7 @@ export default function MonthlyVolumeChart({
             />
             <Tooltip
               contentStyle={CHART_TOOLTIP_STYLE}
-              formatter={
-                ((value: any, name: string) => {
-                  if (name === "reports") return [value, "Reports"];
-                  if (name === "revenue")
-                    return [value == null ? "" : `$${value.toLocaleString()}`, "Revenue"];
-                  if (name === "completed") return [value, "Finished"];
-                  if (name === "pending") return [value, "Unfinished"];
-                  return [value, name];
-                }) as any
-              }
+              formatter={tooltipLine as any}
             />
             <Legend />
             {viewMode === "reports" ? (
