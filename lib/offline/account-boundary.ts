@@ -1,10 +1,18 @@
 "use client";
 
 import { OFFLINE_OWNER_HEADER, parseOfflineOwner, sameOfflineOwner, type OfflineOwner } from "./ownership";
-import { forgetDeviceIdentity, loadDeviceIdentity, rememberDeviceIdentity } from "./device-identity";
+import { DEVICE_IDENTITY_TTL_MS, forgetDeviceIdentity, loadDeviceIdentity, rememberDeviceIdentity } from "./device-identity";
 export type { OfflineOwner } from "./ownership";
 
 export const OFFLINE_CONTEXT_EVENT = "restoreassist-offline-context";
+/**
+ * RA-9325 - for the session provider, which decides who is on screen.
+ * SESSION_ENDED_EVENT: a sign-out on this page reached the server.
+ * ACCOUNT_REFUSED_EVENT: the server refused the account on screen. `named` is
+ * true when it named somebody else, false when it answered 401.
+ */
+export const SESSION_ENDED_EVENT = "restoreassist-session-ended";
+export const ACCOUNT_REFUSED_EVENT = "restoreassist-account-refused";
 const INVALIDATE_KEY = "restoreassist-offline-context-invalidated";
 let sessionUserId: string | null = null;
 // Who the page's session says is signed in, whether or not that has been verified.
@@ -18,6 +26,8 @@ let declaredUserId: string | null = null;
 // here (RA-7877). Cleared only by a verified owner or by endOfflineSession().
 let identityUncertain = false;
 let context: OfflineOwner | null = null;
+// When the server last verified `context`, for resolveOfflineActor().
+let verifiedAt = 0;
 // Counts the times this tab stopped knowing that the same person is signed in
 // (sign-out, another account or workspace, another tab's change). See beginCapture().
 let identityEpoch = 0;
@@ -31,6 +41,16 @@ let controller = new AbortController();
 
 function changed() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(OFFLINE_CONTEXT_EVENT));
+}
+
+export function announceSessionEnded() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
+}
+
+function announceAccountRefused(named: boolean) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(ACCOUNT_REFUSED_EVENT, { detail: { named } }));
+  }
 }
 
 /** Call before sign-out; invalidates other tabs without sharing identity/data. */
@@ -92,7 +112,7 @@ export function getOfflineOwner(): OfflineOwner | null {
 /**
  * Who may START or LIST offline capture on this page right now. The one owner of
  * that rule (RA-7877):
- *   - a verified owner, else
+ *   - an owner verified within DEVICE_IDENTITY_TTL_MS, else
  *   - the device copy, but never against a session this page already knows is
  *     someone else. A different account that is signed in but not yet verified
  *     (a failed or slow check) gets nothing, not the previous account's data.
@@ -100,7 +120,9 @@ export function getOfflineOwner(): OfflineOwner | null {
  */
 export async function resolveOfflineActor(): Promise<OfflineOwner | null> {
   const verified = getOfflineOwner();
-  if (verified) return verified;
+  // A page left open keeps its owner, but may not start work for longer than the
+  // device copy could (RA-9325).
+  if (verified && Date.now() - verifiedAt < DEVICE_IDENTITY_TTL_MS) return verified;
   if (identityUncertain) return null;
   const known = declaredUserId;
   const stored = (await loadDeviceIdentity())?.owner ?? null;
@@ -214,17 +236,20 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
     try {
       const response = await fetch("/api/auth/offline-context", { credentials: "same-origin", cache: "no-store", signal: controller.signal });
       if (generation !== started) return null;
-      // No signal, answered by our own service worker (public/sw.js): the same as
-      // a failed request, so the verified account may go on saving here (RA-9325).
-      if (response.headers?.get("x-nir-offline") === "true") return null;
+      // A server fault, or no signal answered by our own service worker
+      // (public/sw.js, a 503): nothing was said about who is signed in, so the
+      // verified account may go on saving here (RA-9325).
+      if (response.status >= 500) return null;
       const owner = response.ok ? parseOfflineOwner((await response.json()).owner) : null;
       if (generation !== started) return null;
       if (!owner || owner.userId !== userId) {
         // Only a definite answer ends the device copy: the server says this is
         // not a signed-in session (401), or it names someone else. A 5xx or a
         // malformed reply proves nothing about who is signed in.
-        if (response.status === 401 || (owner && owner.userId !== userId)) void forgetDeviceIdentity();
+        const refused = response.status === 401 || (owner !== null && owner.userId !== userId);
+        if (refused) void forgetDeviceIdentity();
         clearOfflineContext();
+        if (refused) announceAccountRefused(owner !== null);
         return null;
       }
       if (context && !sameOfflineOwner(context, owner)) {
@@ -237,6 +262,7 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
       lastVerified = owner;
       const identityChanged = !sameOfflineOwner(context, owner);
       context = Object.freeze(owner);
+      verifiedAt = Date.now();
       identityUncertain = false;
       void rememberDeviceIdentity(owner);
       if (identityChanged) changed();
@@ -291,6 +317,7 @@ export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: s
       // any page can ask again (RA-7877).
       if (response.status === 401) void forgetDeviceIdentity();
       clearOfflineContext();
+      if (response.status === 401) announceAccountRefused(false);
       await notSent();
       return null;
     }

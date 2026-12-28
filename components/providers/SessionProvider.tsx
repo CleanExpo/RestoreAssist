@@ -3,10 +3,20 @@
 import {
   SessionContext,
   SessionProvider as NextAuthSessionProvider,
+  getCsrfToken,
 } from "next-auth/react";
 import type { Session } from "next-auth";
-import { ReactNode, useContext, useEffect, useMemo, useState } from "react";
-import { askWhoIsSignedIn } from "@/lib/auth/session-answer";
+import { ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { askWhoIsSignedIn, type SessionAnswer } from "@/lib/auth/session-answer";
+import {
+  ACCOUNT_REFUSED_EVENT,
+  SESSION_ENDED_EVENT,
+  clearOfflineContext,
+  endOfflineSession,
+  refreshOfflineOwner,
+  setOfflineSession,
+} from "@/lib/offline/account-boundary";
+import { forgetDeviceIdentity } from "@/lib/offline/device-identity";
 
 interface SessionProviderProps {
   children: ReactNode;
@@ -14,23 +24,156 @@ interface SessionProviderProps {
 
 /** How often to ask again while the last question went unanswered. */
 const ASK_AGAIN_MS = 30_000;
+/** The localStorage key next-auth's tabs talk to each other through. */
+const TAB_MESSAGE_KEY = "nextauth.message";
 
-/**
- * Makes next-auth read the session again. It ignores focus and update() once its
- * session is null, but it always listens for the storage event another tab sends,
- * so this sends itself that one. Pinned by the tests, which run the real library.
- */
-function makeNextAuthReadAgain() {
-  window.dispatchEvent(
-    new StorageEvent("storage", {
-      key: "nextauth.message",
-      newValue: JSON.stringify({
+type Held = {
+  status: "loading" | "authenticated" | "unauthenticated";
+  data: Session | null;
+  /** False while the server's last word is not known. */
+  confirmed: boolean;
+};
+
+const LOADING: Held = { status: "loading", data: null, confirmed: false };
+
+const scopeOf = ({ user }: Session) =>
+  JSON.stringify([user.organizationId ?? null, user.organizationScopeVerified === true]);
+
+function tellOtherTabs() {
+  try {
+    localStorage.setItem(
+      TAB_MESSAGE_KEY,
+      JSON.stringify({
         event: "session",
         data: { trigger: "getSession" },
         timestamp: Math.floor(Date.now() / 1000),
       }),
-    }),
-  );
+    );
+  } catch {
+    /* storage can be disabled */
+  }
+}
+
+/**
+ * Who is signed in, as this page knows it. Plain object, no React: `publish`
+ * hands each change to the provider.
+ */
+function createSessionKeeper(publish: (held: Held) => void) {
+  let held: Held = LOADING;
+  // Bumped when the page learns something newer than any question already out,
+  // so a late answer can't bring back an account that has gone.
+  let generation = 0;
+  let running: Promise<void> | null = null;
+  let askAgain = false;
+  // Another check refused the account on screen. Keep it only if the server
+  // still names it.
+  let doubted = false;
+
+  const set = (next: Partial<Held>) => {
+    held = { ...held, ...next };
+    publish(held);
+  };
+
+  /** Take the account off the screen now, whatever the server says next. */
+  const hide = (confirmed: boolean) => {
+    if (held.data) endOfflineSession();
+    set({ status: "unauthenticated", data: null, confirmed });
+  };
+
+  const apply = (answer: SessionAnswer) => {
+    if (answer.kind === "no-answer") {
+      // Keep whoever was there. With nobody there, there is nothing to show yet.
+      if (doubted || !held.data) hide(false);
+      else set({ confirmed: false });
+      return;
+    }
+    doubted = false;
+    if (answer.kind === "nobody") {
+      // Signed out for certain: this device may no longer start work as them.
+      if (!held.data) void forgetDeviceIdentity();
+      hide(true);
+      return;
+    }
+    const { session } = answer;
+    const before = held.data;
+    if (before && before.user.id !== session.user.id) endOfflineSession();
+    else if (before && scopeOf(before) !== scopeOf(session)) {
+      // Same person, another business: what the device holds is for the old one
+      // until the server verifies the new one.
+      void forgetDeviceIdentity();
+      clearOfflineContext(false);
+      setOfflineSession(session.user.id);
+      void refreshOfflineOwner();
+    }
+    set({ status: "authenticated", data: session, confirmed: true });
+  };
+
+  /** Ask the server. Asked again while asking, it asks once more afterwards. */
+  const ask = (): Promise<void> => {
+    if (running) {
+      askAgain = true;
+      return running;
+    }
+    running = (async () => {
+      do {
+        askAgain = false;
+        const asked = generation;
+        const answer = await askWhoIsSignedIn();
+        if (asked === generation) apply(answer);
+      } while (askAgain);
+    })().finally(() => {
+      running = null;
+    });
+    return running;
+  };
+
+  return {
+    ask,
+    hasAccount: () => held.data !== null,
+    needsAnswer: () => !held.confirmed,
+    /** A sign-out, here or in another tab. */
+    ended() {
+      generation++;
+      hide(false);
+      void ask();
+    },
+    /** The server refused this account to another part of the app. */
+    refused(named: boolean) {
+      if (!held.data) return;
+      generation++;
+      doubted = true;
+      // It named somebody else, so this is not their screen any more.
+      if (named) hide(false);
+      void ask();
+    },
+    /**
+     * next-auth's own client saw somebody sign in. Its answer can be older than
+     * ours, so it is a reason to ask and never the answer itself. Meanwhile the
+     * page is "loading", so the dashboard doesn't send them back to sign in.
+     */
+    signedInHere() {
+      if (!held.data) set(LOADING);
+      void ask();
+    },
+    async update(data?: unknown): Promise<Session | null> {
+      if (!held.data) {
+        await ask();
+        return held.data;
+      }
+      const asked = ++generation;
+      const answer = await askWhoIsSignedIn({
+        csrfToken: await getCsrfToken(),
+        data,
+      });
+      if (asked === generation) {
+        // A check that began before this update is older than its result.
+        generation++;
+        apply(answer);
+        if (answer.kind === "named") tellOtherTabs();
+      }
+      return answer.kind === "named" ? answer.session : null;
+    },
+  };
 }
 
 /**
@@ -38,58 +181,86 @@ function makeNextAuthReadAgain() {
  *
  * next-auth asks who is signed in each time the page comes back to the front, and
  * reads a failed answer as "nobody". With no signal, switching apps took the open
- * form away. So when a session that was there disappears, this keeps showing it
- * and asks the server itself. Only a real "nobody" answer signs the person out.
+ * form away. So this asks instead, and only a real answer, a sign-out or another
+ * account changes who is on screen.
+ *
+ * next-auth's provider stays mounted underneath for signIn(), which reads the
+ * session through it. It is given no session and no focus check, so it asks
+ * nothing else by itself.
  */
 function KeepSessionUntilAnswered({ children }: SessionProviderProps) {
-  const current = useContext(SessionContext);
-  const [lastSession, setLastSession] = useState<Session | null>(null);
-
-  const liveSession = current?.status === "authenticated" ? current.data : null;
-  if (liveSession && liveSession !== lastSession) setLastSession(liveSession);
-
-  const unconfirmed =
-    current?.status === "unauthenticated" && lastSession !== null;
+  const fromNextAuth = useContext(SessionContext)?.data ?? null;
+  const [held, setHeld] = useState<Held>(LOADING);
+  const keeperRef = useRef<ReturnType<typeof createSessionKeeper> | null>(null);
 
   useEffect(() => {
-    if (!unconfirmed) return;
-    let stopped = false;
-    let asking = false;
-    const ask = async () => {
-      if (asking) return;
-      asking = true;
-      const answer = await askWhoIsSignedIn();
-      asking = false;
-      if (stopped) return;
-      if (answer === "signed-out") setLastSession(null);
-      if (answer === "signed-in") makeNextAuthReadAgain();
-    };
-    const askWhenVisible = () => {
-      if (document.visibilityState === "visible") void ask();
-    };
-    void ask();
-    const timer = setInterval(askWhenVisible, ASK_AGAIN_MS);
-    window.addEventListener("online", ask);
-    document.addEventListener("visibilitychange", askWhenVisible);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-      window.removeEventListener("online", ask);
-      document.removeEventListener("visibilitychange", askWhenVisible);
-    };
-  }, [unconfirmed]);
+    let mounted = true;
+    const keeper = createSessionKeeper((next) => {
+      if (mounted) setHeld(next);
+    });
+    keeperRef.current = keeper;
+    void keeper.ask();
 
-  const value = useMemo(
-    () =>
-      current && unconfirmed && lastSession
-        ? {
-            status: "authenticated" as const,
-            data: lastSession,
-            update: current.update,
-          }
-        : current,
-    [current, unconfirmed, lastSession],
-  );
+    const visible = () => document.visibilityState === "visible";
+    const onVisible = () => {
+      if (visible() && (keeper.hasAccount() || keeper.needsAnswer())) void keeper.ask();
+    };
+    const onOnline = () => {
+      if (keeper.needsAnswer()) void keeper.ask();
+    };
+    const timer = setInterval(() => {
+      if (visible() && keeper.needsAnswer()) void keeper.ask();
+    }, ASK_AGAIN_MS);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== TAB_MESSAGE_KEY || !event.newValue) return;
+      let trigger: unknown;
+      try {
+        trigger = JSON.parse(event.newValue)?.data?.trigger;
+      } catch {
+        return;
+      }
+      if (trigger === "signout") keeper.ended();
+      else void keeper.ask();
+    };
+    const onEnded = () => keeper.ended();
+    const onRefused = (event: Event) =>
+      keeper.refused((event as CustomEvent<{ named: boolean }>).detail.named);
+
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(SESSION_ENDED_EVENT, onEnded);
+    window.addEventListener(ACCOUNT_REFUSED_EVENT, onRefused);
+    return () => {
+      mounted = false;
+      keeperRef.current = null;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(SESSION_ENDED_EVENT, onEnded);
+      window.removeEventListener(ACCOUNT_REFUSED_EVENT, onRefused);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (fromNextAuth) keeperRef.current?.signedInHere();
+  }, [fromNextAuth]);
+
+  const value = useMemo(() => {
+    const update = async (data?: unknown) =>
+      (await keeperRef.current?.update(data)) ?? null;
+    return held.data
+      ? { status: "authenticated" as const, data: held.data, update }
+      : {
+          status:
+            held.status === "loading"
+              ? ("loading" as const)
+              : ("unauthenticated" as const),
+          data: null,
+          update,
+        };
+  }, [held]);
 
   return (
     <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
@@ -98,7 +269,7 @@ function KeepSessionUntilAnswered({ children }: SessionProviderProps) {
 
 export default function SessionProvider({ children }: SessionProviderProps) {
   return (
-    <NextAuthSessionProvider>
+    <NextAuthSessionProvider session={null} refetchOnWindowFocus={false}>
       <KeepSessionUntilAnswered>{children}</KeepSessionUntilAnswered>
     </NextAuthSessionProvider>
   );

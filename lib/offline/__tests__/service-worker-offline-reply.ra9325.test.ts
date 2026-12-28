@@ -28,12 +28,34 @@ beforeEach(async () => {
 });
 afterEach(() => {
   uninstall();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 it("keeps the verified account able to save when the worker answers for a dead network", async () => {
   reply = workerReply;
   expect(await boundary.refreshOfflineOwner()).toBeNull();
+  expect(boundary.requireOfflineOwner()).toEqual(A);
+});
+
+it("keeps it through any other server fault", async () => {
+  reply = () => new Response("down", { status: 502 });
+  await boundary.refreshOfflineOwner();
+  expect(boundary.requireOfflineOwner()).toEqual(A);
+});
+
+it("believes a 401 even when it carries the worker's offline header", async () => {
+  reply = () => new Response("{}", { status: 401, headers: { "X-NIR-Offline": "true" } });
+  await boundary.refreshOfflineOwner();
+  expect(boundary.getOfflineOwner()).toBeNull();
+});
+
+it("a page left open can't start work for longer than the device copy could", async () => {
+  const now = Date.now();
+  expect(await boundary.resolveOfflineActor()).toEqual(A);
+  vi.spyOn(Date, "now").mockReturnValue(now + 12 * 60 * 60 * 1000 + 1_000);
+  expect(await boundary.resolveOfflineActor()).toBeNull();
+  // What is already on the screen can still be saved here for its owner.
   expect(boundary.requireOfflineOwner()).toEqual(A);
 });
 

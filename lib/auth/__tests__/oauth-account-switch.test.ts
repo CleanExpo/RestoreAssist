@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { signInMock, signOutMock, clearOfflineMock } = vi.hoisted(() => ({
+const { signInMock, signOutMock, clearOfflineMock, sessionEndedMock } = vi.hoisted(() => ({
   signInMock: vi.fn(),
   signOutMock: vi.fn(),
   clearOfflineMock: vi.fn(),
+  sessionEndedMock: vi.fn(),
 }));
-vi.mock("@/lib/offline/account-boundary", () => ({ endOfflineSession: clearOfflineMock }));
+vi.mock("@/lib/offline/account-boundary", () => ({
+  endOfflineSession: clearOfflineMock,
+  announceSessionEnded: sessionEndedMock,
+}));
 
 vi.mock("next-auth/react", () => ({
   signIn: signInMock,
@@ -88,9 +92,21 @@ describe("OAuth interruption and repeated clicks", () => {
     expect(signInMock).not.toHaveBeenCalled();
   });
   it("refuses to link a provider while a cached app session remains", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ user: { id: "previous-user" } }))));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      user: { id: "previous-user" },
+      expires: "2099-01-01T00:00:00.000Z",
+    }))));
     await expect(signInWithOAuth("google")).rejects.toThrow();
     expect(signInMock).not.toHaveBeenCalled();
+  });
+  it("takes the account off the page only when the server doesn't still name it (RA-9325)", async () => {
+    const named = { user: { id: "previous-user" }, expires: "2099-01-01T00:00:00.000Z" };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(named))));
+    await expect(signInWithOAuth("google")).rejects.toThrow("did not complete");
+    expect(sessionEndedMock).not.toHaveBeenCalled();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    await expect(signInWithOAuth("google")).rejects.toThrow("Could not confirm");
+    expect(sessionEndedMock).toHaveBeenCalledTimes(1);
   });
   it.each([503, 403])("fails closed when session clearance cannot be checked (%s)", async (status) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status })));
