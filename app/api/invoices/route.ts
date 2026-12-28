@@ -15,14 +15,17 @@ import {
   totalTooLarge,
   validateAdjustments,
 } from "@/lib/invoices/validate-adjustments";
+import { applyInvoiceAdjustments } from "@/lib/invoices/calc";
 import {
-  applyInvoiceAdjustments,
-  gstCents,
-  lineSubtotalCents,
-} from "@/lib/invoices/calc";
+  InvoiceInputError,
+  checkCurrency,
+  checkEstimateLines,
+  readDate,
+  readLines,
+  readText,
+} from "@/lib/invoices/read-invoice";
 import { mergeAdjustments, NO_ADJUSTMENTS } from "@/lib/invoices/merge-adjustments";
 import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
-import { resolveLineGstRatePercent } from "@/lib/gst-rules";
 import {
   assertFinancialWriter,
   canLinkRecord,
@@ -34,6 +37,7 @@ import {
   parseEnumList,
 } from "@/lib/validation/parse-enum-list";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   invoiceSequenceScope,
   issueInvoiceNumber,
@@ -230,7 +234,7 @@ export async function POST(request: NextRequest) {
 
   // RA-1266: Idempotency-Key guard prevents duplicate invoice creation
   // when a client retries a POST it never saw a response for.
-  return withIdempotency(request, userId, async (rawBody) => {
+  const response = await withIdempotency(request, userId, async (rawBody) => {
     try {
       let body: any;
       try {
@@ -270,8 +274,12 @@ export async function POST(request: NextRequest) {
         discountPercentage,
         shippingAmount,
         source: bodySource,
+        currency,
       } = body;
       const gstTreatment = await resolveUserGstTreatment(userId);
+      for (const [field, value] of Object.entries({ clientId, reportId, estimateId })) {
+        readText(value, field);
+      }
 
       // D-021: a linked client, report or estimate is read back through this
       // invoice, so each id must be one the caller can already read.
@@ -289,110 +297,36 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      // Validate required fields
-      if (!customerName || !customerEmail) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "Customer name and email are required",
-          status: 400,
-        });
+      for (const [field, value] of Object.entries({
+        customerName,
+        customerEmail,
+        customerPhone,
+        customerAddress,
+        customerABN,
+        contactId,
+        companyId,
+        notes,
+        terms,
+        footer,
+      })) {
+        readText(value, field);
       }
-
-      if (!lineItems || lineItems.length === 0) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "At least one line item is required",
-          status: 400,
-        });
+      if (!customerName?.trim() || !customerEmail?.trim()) {
+        throw new InvoiceInputError("Customer name and email are required");
       }
-
-      if (
-        !Array.isArray(lineItems) ||
-        !lineItems.every((item) => item !== null && typeof item === "object")
-      ) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "lineItems must be a list of lines",
-          status: 400,
-        });
-      }
-
-      if (!dueDate) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "Due date is required",
-          status: 400,
-        });
-      }
-
-      // Calculate financials
-      let subtotalExGST = 0;
-      let gstAmount = 0;
-
-      // Validate numeric line-item fields BEFORE computing totals. A
-      // non-numeric / missing value (e.g. quantity: "abc") would otherwise
-      // produce NaN via parseFloat/parseInt and silently corrupt subtotal,
-      // gstAmount, totalIncGST and amountDue when persisted. Mirrors the
-      // Number.isFinite guard already used in the PUT route.
-      for (let index = 0; index < lineItems.length; index++) {
-        const item = lineItems[index];
-        const quantity = parseFloat(item.quantity);
-        const unitPrice = parseInt(item.unitPrice);
-        const requestedGstRate =
-          item.gstRate === null || item.gstRate === undefined || item.gstRate === ""
-            ? gstTreatment.ratePercent
-            : Number(item.gstRate);
-
-        if (!Number.isFinite(quantity) || quantity < 0) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} has an invalid quantity — must be a non-negative number`,
-            status: 400,
-            fields: { [`lineItems.${index}.quantity`]: "Must be a non-negative number" },
-          });
-        }
-        if (!Number.isFinite(unitPrice) || unitPrice < 0) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} has an invalid unit price — must be a non-negative number`,
-            status: 400,
-            fields: { [`lineItems.${index}.unitPrice`]: "Must be a non-negative number" },
-          });
-        }
-        if (!Number.isFinite(requestedGstRate) || requestedGstRate < 0) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} has an invalid GST rate — must be a non-negative number`,
-            status: 400,
-            fields: { [`lineItems.${index}.gstRate`]: "Must be a non-negative number" },
-          });
-        }
-      }
-
-      const processedLineItems = lineItems.map((item: any, index: number) => {
-        const quantity = parseFloat(item.quantity);
-        const unitPrice = Math.round(parseFloat(item.unitPrice));
-        const subtotal = lineSubtotalCents(quantity, unitPrice);
-        const gstRate = resolveLineGstRatePercent(item.gstRate, gstTreatment);
-        const itemGst = gstCents(subtotal, gstRate);
-        const total = subtotal + itemGst;
-
-        subtotalExGST += subtotal;
-        gstAmount += itemGst;
-
-        return {
-          description: item.description,
-          category: item.category,
-          quantity,
-          unitPrice,
-          subtotal,
-          gstRate,
-          gstAmount: itemGst,
-          total,
-          sortOrder: index,
-          estimateLineItemId: item.estimateLineItemId,
-        };
-      });
+      checkCurrency(currency, gstTreatment.currency);
+      const { lines, subtotalExGST, gstAmount } = readLines(
+        lineItems,
+        gstTreatment,
+      );
+      const dueOn = readDate(dueDate, "dueDate");
+      if (!dueOn) throw new InvoiceInputError("Due date is required");
+      const invoicedOn = readDate(invoiceDate, "invoiceDate") ?? new Date();
+      await checkEstimateLines(
+        prisma,
+        lines.map(({ fields }) => fields.estimateLineItemId),
+        estimateId,
+      );
 
       // Validate adjustment fields before they touch the computed totals.
       // Unbounded / non-finite discounts or shipping would corrupt the
@@ -413,6 +347,10 @@ export async function POST(request: NextRequest) {
         gstTreatment.ratePercent,
       );
       const { totalIncGST } = totals;
+      // A Rounding line can take more off the taxed lines than they come to.
+      if (totalIncGST < 0 || totals.gstAmount < 0) {
+        throw new InvoiceInputError("An invoice cannot total less than zero");
+      }
       if (totalIncGST > MAX_CENTS) return totalTooLarge(request);
       const year = new Date().getFullYear();
 
@@ -446,8 +384,8 @@ export async function POST(request: NextRequest) {
               customerPhone,
               customerAddress,
               customerABN,
-              invoiceDate: invoiceDate ? new Date(invoiceDate) : new Date(),
-              dueDate: new Date(dueDate),
+              invoiceDate: invoicedOn,
+              dueDate: dueOn,
               ...totals,
               amountDue: totalIncGST,
               currency: gstTreatment.currency,
@@ -464,7 +402,7 @@ export async function POST(request: NextRequest) {
                     ? "estimate"
                     : "manual",
               lineItems: {
-                create: processedLineItems,
+                create: lines.map(({ fields }) => fields),
               },
             },
             include: {
@@ -554,7 +492,35 @@ export async function POST(request: NextRequest) {
         },
       );
     } catch (error) {
+      if (error instanceof InvoiceInputError) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: error.message,
+          status: 400,
+          fields: error.fields,
+        });
+      }
       return fromException(request, error, { stage: "create" });
     }
   }, { successCompletedInHandler: "when-marked" });
+
+  // A kept answer shows the invoice as it was first made, so it goes only to
+  // someone who can open that invoice now.
+  if (response.ok && response.headers.get("Idempotent-Replayed") === "true") {
+    const id = (await response.clone().json())?.invoice?.id;
+    const readable =
+      typeof id === "string" &&
+      (await prisma.invoice.findFirst({
+        where: { id, ...(await ownRecords(userId)) },
+        select: { id: true },
+      }));
+    if (!readable) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Invoice not found",
+        status: 404,
+      });
+    }
+  }
+  return response;
 }

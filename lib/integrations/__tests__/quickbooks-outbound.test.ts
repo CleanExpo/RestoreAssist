@@ -43,6 +43,7 @@ function baseInvoice(overrides: Record<string, unknown> = {}) {
         category: "Labour",
         quantity: 2,
         unitPrice: 5000, // $50.00 ex GST (cents)
+        subtotal: 10000,
         total: 11000, // $110.00 inc GST (cents)
         gstRate: 10,
       },
@@ -124,7 +125,7 @@ describe("syncInvoiceToQuickBooks — create", () => {
 
 describe("syncInvoiceToQuickBooks — discount and shipping", () => {
   it.each([ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE])(
-    "sends lines that add up to the invoice total (%#)",
+    "sends lines that add up to the invoice before GST (%#)",
     async (adjusted) => {
       let sent: any;
       vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
@@ -142,14 +143,20 @@ describe("syncInvoiceToQuickBooks — discount and shipping", () => {
         Math.round(line.Amount * 100),
         line.SalesItemLineDetail.TaxCodeRef?.value === "GST",
       ]);
+      // QuickBooks adds the GST, so every amount leaves it out and says so.
+      expect(sent.GlobalTaxCalculation).toBe("TaxExcluded");
+      for (const line of sent.Line) {
+        const { Qty, UnitPrice } = line.SalesItemLineDetail;
+        expect(line.Amount).toBeCloseTo(Qty * UnitPrice, 2);
+      }
       expect(lines).toEqual([
-        ["Drying", 11000, true],
+        ["Drying", 10000, true],
         ["Medical supplies", 10000, false],
-        ["Discount", -1100, true],
+        ["Discount", -1000, true],
         ["Discount", -1000, false],
-        ["Shipping & Delivery", 5500, true],
+        ["Shipping & Delivery", 5000, true],
       ]);
-      expect(lines.reduce((sum: number, l: any) => sum + l[1], 0)).toBe(adjusted.totalIncGST);
+      expect(lines.reduce((sum: number, l: any) => sum + l[1], 0)).toBe(adjusted.subtotalExGST);
     },
   );
 });

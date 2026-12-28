@@ -408,7 +408,7 @@ export class AscoraClient extends BaseIntegrationClient {
         update: {
           title: job.title,
           status: job.status,
-          clientExternalId: job.clientExternalId ?? null,
+          clientExternalId: job.clientExternalId,
           address: job.address,
           description: job.description,
           rawData: job.rawData as any,

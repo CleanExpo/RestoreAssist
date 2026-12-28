@@ -3,9 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
+import { track, isFirstTime } from "@/lib/analytics/track";
 import { apiError, fromException } from "@/lib/api-errors";
-import { completeInterview } from "@/lib/interview/complete-interview";
-import { allResponses } from "@/lib/interview/saved-answers";
 
 // GET - Get single interview session by ID
 export async function GET(
@@ -79,12 +78,7 @@ export async function GET(
       });
     }
 
-    return NextResponse.json({
-      session: {
-        ...interviewSession,
-        responses: allResponses(interviewSession.answers, interviewSession.responses),
-      },
-    });
+    return NextResponse.json({ session: interviewSession });
   } catch (error) {
     // RA-786: do not leak error.message to clients (fromException emits a
     // generic message; detail goes to reportError only).
@@ -147,7 +141,8 @@ export async function PATCH(
 
     const data: {
       autoPopulatedFields?: string;
-      status?: "IN_PROGRESS" | "STARTED" | "ABANDONED";
+      status?: string;
+      completedAt?: Date;
     } = {};
     if (typeof autoPopulatedFields === "string")
       data.autoPopulatedFields = autoPopulatedFields;
@@ -158,49 +153,42 @@ export async function PATCH(
       data.autoPopulatedFields = JSON.stringify(autoPopulatedFields);
     }
     if (
+      status === "COMPLETED" ||
       status === "IN_PROGRESS" ||
       status === "STARTED" ||
       status === "ABANDONED"
     ) {
       data.status = status;
     }
-    const finishedAt = completedAt == null ? null : new Date(completedAt);
-    const validFinish =
-      finishedAt && !Number.isNaN(finishedAt.getTime()) ? finishedAt : undefined;
-    // A finishing time on its own also says the interview is finished.
-    const finishing =
-      status === "COMPLETED" || (!data.status && validFinish !== undefined);
+    if (completedAt != null) {
+      const d = new Date(completedAt);
+      if (!Number.isNaN(d.getTime())) data.completedAt = d;
+    } else if (status === "COMPLETED") {
+      data.completedAt = new Date();
+    }
 
-    if (Object.keys(data).length === 0 && !finishing) {
+    if (Object.keys(data).length === 0) {
       return NextResponse.json({ success: true, sessionId: id });
     }
 
-    const mine = await ownRecords(user.id);
-    const saved = await prisma.$transaction(async (tx) => {
-      const { count } = await tx.interviewSession.updateMany({
-        where: {
-          id,
-          ...mine,
-          // A page left open must not reopen a finished interview.
-          ...(data.status
-            ? { completedAt: null, status: { not: "COMPLETED" as const } }
-            : {}),
-        },
-        data,
-      });
-      if (count === 0) return null;
-      return { done: finishing ? await completeInterview(tx, id, validFinish) : null };
+    await prisma.interviewSession.update({
+      where: { id, ...(await ownRecords(user.id)) },
+      data: data as {
+        autoPopulatedFields?: string;
+        status?: "COMPLETED" | "IN_PROGRESS" | "STARTED" | "ABANDONED";
+        completedAt?: Date;
+      },
     });
-    if (!saved) {
-      return apiError(request, {
-        code: "CONFLICT",
-        message:
-          "This interview is already finished, so nothing was changed. Reload the page to see it.",
-        status: 409,
-      });
-    }
 
-    saved.done?.afterSave();
+    // RA-1246 — first_interview_completed (first-time only)
+    if (
+      data.status === "COMPLETED" &&
+      (await isFirstTime(user.id, "first_interview_completed"))
+    ) {
+      track(user.id, "first_interview_completed", { sessionId: id }).catch(
+        () => {},
+      );
+    }
 
     return NextResponse.json({ success: true, sessionId: id });
   } catch (error) {

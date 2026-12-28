@@ -155,6 +155,10 @@ beforeEach(() => {
       // RA-8273: the row lock returns the locked status row.
       $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
       invoiceLineItem: { findMany: vi.fn().mockResolvedValue([]) },
+      // Every line this invoice names is on its own estimate.
+      estimateLineItem: {
+        count: vi.fn(async ({ where }) => (where.estimateId ? where.id.in.length : 0)),
+      },
       invoice: {
         findFirst: txInvoiceFindFirst,
         create: txInvoiceCreate,
@@ -872,6 +876,7 @@ describe("inspection generate-invoice source link", () => {
       status: "DRAFT",
       currency: "AUD",
       invoiceNumber: created.invoiceNumber,
+      estimateId: created.estimateId,
       subtotalExGST: created.subtotalExGST,
     });
     txInvoiceUpdate.mockImplementation(async (arg: any) => ({

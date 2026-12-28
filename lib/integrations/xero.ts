@@ -28,6 +28,20 @@ async function getInvoiceAccessToken(integration: Integration): Promise<string> 
   return result.data;
 }
 
+/**
+ * The Xero tax type of a line, from the GST it was billed with. The category
+ * only says why a line without GST has none; it never outvotes the saved rate.
+ */
+function xeroTaxType(
+  line: { gstRate?: number | null; category?: string | null },
+  gst: { xeroTaxType: string; country?: Country },
+): string {
+  if (line.gstRate !== 0) return gst.xeroTaxType;
+  return gst.country === "AU" && getGSTTreatment(line.category).taxType === "EXEMPT"
+    ? "EXEMPTOUTPUT"
+    : "NONE";
+}
+
 interface XeroInvoice {
   Type: "ACCREC"; // Accounts Receivable (customer invoice)
   Contact: {
@@ -87,7 +101,9 @@ export async function syncInvoiceToXero(
   // Map invoice status to Xero status
   const xeroStatus = mapInvoiceStatusToXero(invoice.status);
 
-  const adjustments = invoiceAdjustmentLines(invoice, gst.ratePercent);
+  const adjustments = invoiceAdjustmentLines(invoice, gst.ratePercent, (line) =>
+    xeroTaxType(line, gst),
+  );
 
   // Prepare Xero invoice payload
   const xeroInvoice: XeroInvoice = {
@@ -113,17 +129,6 @@ export async function syncInvoiceToXero(
     InvoiceNumber: invoice.invoiceNumber,
     Status: xeroStatus,
     LineItems: invoice.lineItems.map((item: any) => {
-      // RA-875: Category-based GST treatment per ATO GSTR 2000/10.
-      // OUTPUT classes use country-specific Xero tax type; EXEMPT/INPUT/NONE use ATO rule.
-      const treatment = getGSTTreatment(item.category);
-      // RA-7650: a line billed without GST says so on the line itself; its
-      // category cannot.
-      const taxType =
-        treatment.taxType !== "OUTPUT"
-          ? treatment.taxType
-          : item.gstRate === 0
-            ? "NONE"
-            : gst.xeroTaxType;
       // RA-855: Tracking categories let Xero reports slice by Damage Type + State
       const tracking: Array<{ Name: string; Option: string }> = [];
       if (invoice.damageType)
@@ -134,7 +139,7 @@ export async function syncInvoiceToXero(
           item.description + (item.category ? ` (${item.category})` : ""),
         Quantity: item.quantity,
         UnitAmount: (item.unitPrice / 100).toFixed(2),
-        TaxType: taxType,
+        TaxType: xeroTaxType(item, gst),
         LineAmount: (item.subtotal / 100).toFixed(2),
         TrackingCategories: tracking,
       };
@@ -153,7 +158,7 @@ export async function syncInvoiceToXero(
       Description: line.description,
       Quantity: 1,
       UnitAmount: line.unitPrice / 100,
-      TaxType: line.gstRate === 0 ? "NONE" : gst.xeroTaxType,
+      TaxType: line.taxType ?? xeroTaxType(line, gst),
       TaxAmount: line.gstAmount / 100,
       LineAmount: line.subtotal / 100,
     });

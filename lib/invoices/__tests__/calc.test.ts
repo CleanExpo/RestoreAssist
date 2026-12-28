@@ -27,9 +27,9 @@ function serverComputeTotals(body: {
   body.lineItems.forEach((item) => {
     const quantity = item.quantity;
     const unitPrice = item.unitPrice;
-    const subtotal = Math.round(quantity * unitPrice);
+    const subtotal = share(quantity, unitPrice);
     const gstRate = item.gstRate ?? 10.0;
-    const itemGst = Math.round(subtotal * (gstRate / 100));
+    const itemGst = share(subtotal, gstRate, 100);
     subtotalExGST += subtotal;
     gstAmount += itemGst;
   });
@@ -39,28 +39,60 @@ function serverComputeTotals(body: {
     subtotalExGST -= discountAmount;
     gstAmount =
       preDiscountSubtotal > 0
-        ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
+        ? share(gstAmount, subtotalExGST, preDiscountSubtotal)
         : 0;
   } else if (discountPercentage) {
-    const discount = Math.round(subtotalExGST * (discountPercentage / 100));
+    const discount = share(subtotalExGST, discountPercentage, 100);
     subtotalExGST -= discount;
     gstAmount =
       preDiscountSubtotal > 0
-        ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
+        ? share(gstAmount, subtotalExGST, preDiscountSubtotal)
         : 0;
   }
 
   if (shippingAmount) {
     subtotalExGST += shippingAmount;
-    gstAmount += Math.round(shippingAmount * 0.1);
+    gstAmount += share(shippingAmount, 10, 100);
   }
 
   const totalIncGST = subtotalExGST + gstAmount;
   return { subtotalExGST, gstAmount, totalIncGST };
 }
 
+/**
+ * a × b ÷ whole, a half up, in whole numbers. Floating point is what these
+ * tests are here to catch, so they must not use it themselves.
+ */
+function share(a: number, b: number, whole = 1): number {
+  const exact = (n: number): [bigint, bigint] => {
+    const [units, decimals = ""] = String(n).split(".");
+    return [BigInt(units + decimals), 10n ** BigInt(decimals.length)];
+  };
+  const [top, topScale] = exact(a);
+  const [times, timesScale] = exact(b);
+  const divisor = topScale * timesScale * BigInt(whole);
+  return Number((2n * top * times + divisor) / (2n * divisor));
+}
+
+it("works out the expected figures without floating point", () => {
+  expect(share(11450, 29, 100)).toBe(3321); // a double says 3320
+  expect(share(0.69, 2250)).toBe(1553); // a double says 1552
+  expect(share(165, 1155, 1650)).toBe(116); // a double says 115
+});
+
 describe("calculateInvoiceTotals matches the server", () => {
   const cases: Array<{ name: string; input: InvoiceCalcInput }> = [
+    {
+      name: "a percentage discount that ends on half a cent",
+      input: {
+        lineItems: [{ quantity: 1, unitPrice: 11450, gstRate: 10 }],
+        discountPercentage: 29,
+      },
+    },
+    {
+      name: "a line that ends on half a cent",
+      input: { lineItems: [{ quantity: 0.69, unitPrice: 2250, gstRate: 10 }] },
+    },
     {
       name: "single line, no extras",
       input: { lineItems: [{ quantity: 1, unitPrice: 10000, gstRate: 10 }] },

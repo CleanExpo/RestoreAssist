@@ -18,8 +18,6 @@ import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord } from "@/lib/auth/assert-tenancy";
 import { readOptionalBodyId } from "@/lib/auth/body-id";
-import { ownRecords } from "@/lib/auth/own-records";
-import { askedQuestions } from "@/lib/interview/saved-answers";
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -93,33 +91,6 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Carrying on: the questions this interview started with, whatever job
-      // type the link names, and no second interview.
-      const resumeRef = readOptionalBodyId(
-        body.resumeSessionId,
-        "resumeSessionId",
-      );
-      if (!resumeRef.ok) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: resumeRef.message,
-          status: 400,
-        });
-      }
-      const resumed = resumeRef.id
-        ? await prisma.interviewSession.findFirst({
-            where: { id: resumeRef.id, ...(await ownRecords(user.id)) },
-            select: { id: true, standardsReferences: true },
-          })
-        : null;
-      if (resumeRef.id && !resumed) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "Interview session not found",
-          status: 404,
-        });
-      }
-
       // Get form template — scope to the caller's own templates or shared
       // system templates so a crafted formTemplateId cannot bind an
       // InterviewSession to another tenant's private template (IDOR).
@@ -128,7 +99,7 @@ export async function POST(request: NextRequest) {
           id: formTemplateId,
           OR: [{ userId: session.user.id }, { isSystemTemplate: true }],
           // RA-7957: an archived template starts no new interviews.
-          ...(resumed ? {} : { isActive: true }),
+          isActive: true,
         },
       });
 
@@ -148,8 +119,6 @@ export async function POST(request: NextRequest) {
         userId: user.id,
         userTierLevel: (user.interviewTier?.toLowerCase() ||
           "standard") as SubscriptionTier,
-        questionIds:
-          (resumed && askedQuestions(resumed.standardsReferences)) || undefined,
       };
 
       // Generate questions (already filtered by tier in QuestionGenerationEngine)
@@ -169,8 +138,8 @@ export async function POST(request: NextRequest) {
 
       // Use the tiered questions directly - they're already filtered by userTierLevel
       const filteredTieredQuestions = questionResponse.tieredQuestions;
-      const allQuestions = Object.values(filteredTieredQuestions).flat();
-      const totalAvailable = allQuestions.length;
+      const totalAvailable = Object.values(filteredTieredQuestions).flat()
+        .length;
 
       if (totalAvailable === 0) {
         // Safer than 500 — the client renders "Please check your subscription tier"
@@ -194,7 +163,7 @@ export async function POST(request: NextRequest) {
       }
 
       // Create interview session in database (optionally linked to a report)
-      const interviewSession = resumed ?? await prisma.interviewSession.create({
+      const interviewSession = await prisma.interviewSession.create({
         data: {
           userId: user.id,
           formTemplateId,
@@ -204,14 +173,11 @@ export async function POST(request: NextRequest) {
           technicianExperience: experienceLevel || "experienced",
           estimatedTimeMinutes: questionResponse.estimatedDurationMinutes,
           totalQuestionsAsked: totalAvailable,
-          // Also says which questions this interview was made of.
-          standardsReferences: JSON.stringify(
-            Object.fromEntries(
-              allQuestions.map((q) => [q.id, q.standardsReference ?? []]),
-            ),
-          ),
         },
       });
+
+      // Flatten all questions for the questions array
+      const allQuestions = Object.values(filteredTieredQuestions).flat();
 
       // Ensure tier1 has questions, otherwise use first questions from all tiers
       const tier1Questions =
@@ -223,8 +189,6 @@ export async function POST(request: NextRequest) {
       const response = {
         success: true,
         sessionId: interviewSession.id,
-        // The page times its answers by this clock, not by the device's.
-        serverTime: Date.now(),
         estimatedDuration: questionResponse.estimatedDurationMinutes,
         totalQuestions: allQuestions.length,
         currentTier: 1,

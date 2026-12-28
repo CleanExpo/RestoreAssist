@@ -28,6 +28,7 @@ import {
   getStatusConfig,
   isDraft,
   isCancelled,
+  isOutstanding,
   type InvoiceStatus,
 } from "@/lib/invoice-status";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
@@ -39,7 +40,15 @@ import {
 import { DetailLoadErrorPanel } from "@/components/dashboard/DetailLoadErrorPanel";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { shownDiscountCents } from "@/lib/invoices/calc";
-import { choosePaymentIntent, clearPaymentIntent } from "@/lib/invoices/payment-intent";
+import {
+  EMAIL_NOT_CONFIRMED,
+  lastEmailUnconfirmed,
+} from "@/lib/invoices/email-not-confirmed";
+import {
+  choosePaymentIntent,
+  clearPaymentIntent,
+  settlePaymentIntents,
+} from "@/lib/invoices/payment-intent";
 import { AddonOffer } from "@/components/addons/AddonOffer";
 import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
 
@@ -127,6 +136,7 @@ interface Invoice {
 
   lineItems: LineItem[];
   payments: Payment[];
+  emails?: { emailType: string; sentAt: string; resendEmailId: string | null }[];
   auditLogs: AuditLog[];
 
   // P1-MNY-01: computed by GET /api/invoices/[id] (flag, workspace, PAYMENTS
@@ -187,6 +197,7 @@ export default function InvoiceDetailPage({
   useEffect(() => {
     if (!invoiceId) return;
     void fetchInvoice();
+    void sayWhatWasRecorded();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch when id changes only
   }, [invoiceId]);
 
@@ -238,6 +249,24 @@ export default function InvoiceDetailPage({
     }
   };
 
+  /**
+   * Tells the person about a payment whose answer never came and which was
+   * recorded after all. True when there was one, so it is on the invoice now.
+   */
+  const sayWhatWasRecorded = async () => {
+    if (!invoiceId) return false;
+    const recorded = await settlePaymentIntents(invoiceId);
+    if (recorded.length === 0) return false;
+    const amounts = recorded.map(
+      ({ details }) => `$${(JSON.parse(details).amount / 100).toFixed(2)}`,
+    );
+    toast.success(
+      `Your earlier payment of ${amounts.join(" and ")} was recorded. If you have another one to record, add it now.`,
+    );
+    await fetchInvoice();
+    return true;
+  };
+
   const handleSendInvoice = async () => {
     if (!invoiceId || !invoice) return;
 
@@ -259,7 +288,9 @@ export default function InvoiceDetailPage({
       }
 
       if (response.ok) {
-        toast.success("Invoice sent successfully");
+        const answer = await response.json().catch(() => null);
+        if (answer?.confirmed === false) toast.error(EMAIL_NOT_CONFIRMED);
+        else toast.success("Invoice sent successfully");
         fetchInvoice();
       } else {
         const error = await response.json();
@@ -350,6 +381,9 @@ export default function InvoiceDetailPage({
 
     try {
       setRecordingPayment(true);
+      // An earlier try that was recorded is said first, so this one is only
+      // sent by someone who has seen it.
+      if (await sayWhatWasRecorded()) return;
       const chosen = await choosePaymentIntent(invoiceId, typed, invoice.amountDue);
       if ("refused" in chosen) {
         if (chosen.refused === "check-last-try") fetchInvoice();
@@ -383,7 +417,7 @@ export default function InvoiceDetailPage({
       if (response.ok) {
         toast.success(
           response.headers.get("Idempotent-Replayed")
-            ? "That payment was already recorded. It has not been added again."
+            ? "That payment was already recorded. It has not been added again. If this is another one, record it again."
             : "Payment recorded successfully",
         );
         setShowRecordPayment(false);
@@ -552,7 +586,8 @@ export default function InvoiceDetailPage({
   const canEdit = draft;
   const canDelete = draft || cancelled;
   const canSend = draft;
-  const canRecordPayment = !draft && !cancelled && invoice.amountDue > 0;
+  const canRecordPayment =
+    isOutstanding(invoice.status) && invoice.amountDue > 0;
 
   return (
     <div className="space-y-6 pb-12">
@@ -756,6 +791,23 @@ export default function InvoiceDetailPage({
           </div>
         )}
       </div>
+
+      {lastEmailUnconfirmed(invoice) && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          <AlertTriangle className="h-4 w-4" aria-hidden />
+          <span className="flex-1">{EMAIL_NOT_CONFIRMED}</span>
+          <button
+            type="button"
+            onClick={handleSendInvoice}
+            className="min-h-11 rounded-lg border border-amber-400 px-4 font-medium"
+          >
+            Send it again
+          </button>
+        </div>
+      )}
 
       {/* Sync Error Display */}
       {invoice.externalSyncStatus === "FAILED" && invoice.externalSyncError && (

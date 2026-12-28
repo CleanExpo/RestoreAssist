@@ -1,6 +1,7 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useState } from "react";
+import { useSession } from "next-auth/react";
 import {
   Droplets,
   Flame,
@@ -19,11 +20,7 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { quoteToInvoiceLineItems } from "@/lib/quotes/quote-calc";
 import { apiErrorMessage } from "@/lib/api-error-message";
-import {
-  CHECK_LAST_INVOICE,
-  postInvoiceOnce,
-  type UnansweredInvoice,
-} from "@/lib/invoices/post-invoice-once";
+import { postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
 import {
   readBlockedPricing,
   type BlockedPricing,
@@ -172,9 +169,9 @@ export default function QuotePage() {
   const [blockedQuote, setBlockedQuote] = useState<BlockedPricing | null>(null);
   const [calculating, setCalculating] = useState(false);
   const [savingEstimate, setSavingEstimate] = useState(false);
+  const { data: session } = useSession();
   const [savingInvoice, setSavingInvoice] = useState(false);
   const [savedEstimateId, setSavedEstimateId] = useState<string | null>(null);
-  const lastTry = useRef<UnansweredInvoice | null>(null);
   const [savedInvoiceId, setSavedInvoiceId] = useState<string | null>(null);
   // RA-7710: a toast disappears after four seconds, so a failed invoice draft
   // also leaves its reason on the page until the next attempt.
@@ -305,7 +302,7 @@ export default function QuotePage() {
         gstTreatment.ratePercent,
       );
 
-      const res = await postInvoiceOnce(lastTry, {
+      const posted = await postInvoiceOnce(session?.user?.id ?? "", {
         customerName: quoteResult.client.name || "Quote client",
         customerEmail: email,
         customerPhone: quoteResult.client.phone || undefined,
@@ -315,25 +312,19 @@ export default function QuotePage() {
         source: "quote_generator",
         lineItems,
       });
-      if (!res) {
-        fail(CHECK_LAST_INVOICE);
+      if (posted.kind !== "made") {
+        fail(posted.message);
         return;
       }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        fail(apiErrorMessage(data) ?? `Failed to create invoice draft (${res.status})`);
-        return;
-      }
-      const id = (data.invoice?.id || data.id) as string | undefined;
-      if (id) {
-        setSavedInvoiceId(id);
-        toast.success("AR Invoice draft created");
-        router.push(`/dashboard/invoices/${id}`);
-      } else {
-        toast.success("Invoice draft created");
-      }
+      setSavedInvoiceId(posted.id);
+      toast.success(
+        posted.already
+          ? "That invoice draft was already made. Here it is."
+          : "AR Invoice draft created",
+      );
+      router.push(`/dashboard/invoices/${posted.id}`);
     } catch {
-      fail("Network error — could not create the invoice draft. Check your connection and try again.");
+      fail("Could not create the invoice draft. Please try again.");
     } finally {
       setSavingInvoice(false);
     }

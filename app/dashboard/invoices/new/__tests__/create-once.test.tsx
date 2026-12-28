@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 /** Pressing Create again after a lost answer makes one invoice, for one customer. */
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const push = vi.hoisted(() => vi.fn());
 vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: { user: { id: "owner_1" } }, status: "authenticated" }),
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, refresh: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
@@ -24,6 +27,7 @@ const lost = () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   vi.spyOn(console, "error").mockImplementation(() => {});
   sent = [];
   answers = [];
@@ -90,6 +94,43 @@ it("asks the person to look first when the details changed after a lost answer",
   await create();
   expect(sent).toHaveLength(2);
   expect(sent[1].key).not.toBe(sent[0].key);
+});
+
+it.each([
+  ["cut off", () => new Response('{"invoice":{"id":', { status: 201 })],
+  ["without an invoice", () => Response.json({}, { status: 201 })],
+])("does not take an answer %s for a new invoice", async (_name, answer) => {
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  answers = [answer];
+  await create();
+  expect(push).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+  await create();
+  expect(sent[1]).toEqual(sent[0]);
+  expect(push).toHaveBeenCalledWith("/dashboard/invoices/inv_1");
+});
+
+it("sends the same key after a reload, and after going back to the same details", async () => {
+  let create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  answers = [lost, lost, lost];
+  await create();
+  cleanup();
+  create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  await create();
+  type("Email *", "jo.mock@example.com");
+  await create();
+  type("Email *", "jo@example.com");
+  await create();
+  expect(sent).toHaveLength(3);
+  expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
+  // What is kept says nothing about the customer.
+  expect(JSON.stringify({ ...localStorage })).not.toMatch(/jo/i);
 });
 
 it("uses a new key after the server refused what was typed", async () => {

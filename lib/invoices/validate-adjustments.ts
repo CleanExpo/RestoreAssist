@@ -12,6 +12,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { apiError } from "@/lib/api-errors";
+import { strictNumber } from "./strict-number";
 
 /** The largest amount the database can hold, about $21.4 million. */
 export const MAX_CENTS = 2_147_483_647;
@@ -30,6 +31,10 @@ export interface InvoiceAdjustments {
   shippingAmount?: unknown;
 }
 
+/** An emptied form field is no adjustment, the same as null. */
+const isSent = (value: unknown) =>
+  value !== undefined && value !== null && value !== "";
+
 /**
  * Returns a 400 `apiError` NextResponse when an adjustment field is invalid,
  * or `null` when every provided field is acceptable.
@@ -42,8 +47,8 @@ export function validateAdjustments(
   { discountAmount, discountPercentage, shippingAmount }: InvoiceAdjustments,
   subtotalExGST: number,
 ): NextResponse | null {
-  if (discountAmount !== undefined && discountAmount !== null) {
-    const amount = Number(discountAmount);
+  if (isSent(discountAmount)) {
+    const amount = strictNumber(discountAmount);
     if (!Number.isInteger(amount) || amount < 0 || amount > subtotalExGST) {
       return apiError(request, {
         code: "VALIDATION",
@@ -57,8 +62,8 @@ export function validateAdjustments(
     }
   }
 
-  if (discountPercentage !== undefined && discountPercentage !== null) {
-    const percent = Number(discountPercentage);
+  if (isSent(discountPercentage)) {
+    const percent = strictNumber(discountPercentage);
     if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
       return apiError(request, {
         code: "VALIDATION",
@@ -71,8 +76,8 @@ export function validateAdjustments(
     }
   }
 
-  if (shippingAmount !== undefined && shippingAmount !== null) {
-    const shipping = Number(shippingAmount);
+  if (isSent(shippingAmount)) {
+    const shipping = strictNumber(shippingAmount);
     if (!Number.isInteger(shipping) || shipping < 0 || shipping > MAX_CENTS) {
       return apiError(request, {
         code: "VALIDATION",

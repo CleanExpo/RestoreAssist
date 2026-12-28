@@ -1,3 +1,5 @@
+import { oneTabAtATime } from "@/lib/one-tab-at-a-time";
+
 /**
  * A payment sent from an invoice page and not yet clearly answered. It is kept
  * in the browser, so another tab or a reload sends the same request under the
@@ -60,15 +62,26 @@ export function clearPaymentIntent(invoiceId: string, key: string) {
 }
 
 /**
- * One tab at a time for this invoice. Browsers without Web Locks run it
- * straight away; the server still refuses a payment worked out from an old
- * balance.
+ * Asks the server about every try whose answer never came, and forgets the ones
+ * it can answer for. Returns those that were recorded, so the person is told
+ * and an equal payment made later is not taken for one of them.
+ *
+ * One that was not recorded is forgotten too: should it still arrive, it names
+ * the balance it was worked out from, and is refused once that has changed.
  */
-function oneTabAtATime<T>(invoiceId: string, work: () => T): Promise<T> {
-  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
-  return locks
-    ? (locks.request(`invoice-payment:${invoiceId}`, async () => work()) as Promise<T>)
-    : Promise.resolve(work());
+export async function settlePaymentIntents(invoiceId: string): Promise<PaymentIntent[]> {
+  const recorded: PaymentIntent[] = [];
+  for (const intent of readPaymentIntents(invoiceId)) {
+    const outcome = await fetch(
+      `/api/invoices/${invoiceId}/payments?attempt=${encodeURIComponent(intent.key)}`,
+    )
+      .then(async (response) => (response.ok ? (await response.json()).outcome : null))
+      .catch(() => null);
+    if (outcome !== "recorded" && outcome !== "not-recorded") continue;
+    clearPaymentIntent(invoiceId, intent.key);
+    if (outcome === "recorded") recorded.push(intent);
+  }
+  return recorded;
 }
 
 export type ChosenPayment =
@@ -88,7 +101,7 @@ export function choosePaymentIntent(
   typed: { amount: number } & Record<string, unknown>,
   amountDue: number,
 ): Promise<ChosenPayment> {
-  return oneTabAtATime(invoiceId, (): ChosenPayment => {
+  return oneTabAtATime(`invoice-payment:${invoiceId}`, (): ChosenPayment => {
     const details = JSON.stringify(typed);
     const unanswered = readPaymentIntents(invoiceId);
     const sameAgain = unanswered.find((sent) => sent.details === details);

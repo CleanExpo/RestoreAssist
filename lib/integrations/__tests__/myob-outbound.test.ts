@@ -99,6 +99,9 @@ describe("syncInvoiceToMYOB — discount and shipping", () => {
         [-1100, true],
         [-1000, false],
       ]);
+      // The invoice says its amounts include GST, so the unit prices do too.
+      expect(sent.IsTaxInclusive).toBe(true);
+      expect(sent.Lines.map((line: any) => line.UnitPrice)).toEqual([110, 100, -11, -10]);
       expect(sent.Freight).toBe(55);
       expect(
         lines.reduce((sum: number, l: any) => sum + l[0], 0) + sent.Freight * 100,

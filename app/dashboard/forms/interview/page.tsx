@@ -132,19 +132,15 @@ export default function InterviewPage() {
       const sessionIdForSave = searchParams.get("sessionId");
       if (sessionIdForSave) {
         try {
-          const res = await fetch(`/api/interviews/${sessionIdForSave}`, {
+          await fetch(`/api/interviews/${sessionIdForSave}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ status: "COMPLETED" }),
           });
-          if (!res.ok) throw new Error(`Not marked finished: ${res.status}`);
           // RA-1213: interview submitted, discard local autosave snapshot.
           clearLocalSnapshot(sessionIdForSave);
         } catch {
-          // Non-blocking: summary still shown, and this device keeps its copy.
-          toast.error(
-            "Your answers are shown below, but the interview could not be marked finished. Check your connection, then open it again.",
-          );
+          // Non-blocking: summary still shown
         }
       }
     },

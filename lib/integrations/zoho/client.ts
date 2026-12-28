@@ -24,18 +24,7 @@ import {
   markIntegrationError,
   storeTokens,
 } from "../oauth-handler";
-import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { ownRecords } from "@/lib/auth/own-records";
-import {
-  fillBlankClientDetails,
-  findClientByEmail,
-  holdReportsOfSyncedClient,
-  lockClient,
-  lockSyncedClient,
-  otherPersonLinked,
-} from "@/lib/clients/keep-client-details";
-import { linkLateClient } from "@/lib/clients/link-late-client";
 import { isOAuthIntegration } from "../identity";
 import { DEFAULT_RETRY_OPTIONS, retryWithExponentialBackoff } from "../retry";
 import { withRateLimit } from "../rate-limiter";
@@ -60,10 +49,8 @@ import {
   type ZohoModule,
 } from "./map";
 
+const MAX_PAGES = 25;
 const PER_PAGE = 200;
-/** Zoho lists at most 100,000 records, and only the first 2,000 without a page token. */
-const MAX_PAGES = 100_000 / PER_PAGE;
-const PAGES_WITHOUT_TOKEN = 2_000 / PER_PAGE;
 
 function httpFailure(message: string, status: number): Error {
   const error = new Error(message) as Error & { status: number };
@@ -75,17 +62,6 @@ interface ZohoBinding {
   region: ZohoRegion;
   apiDomain: string;
   userId: string;
-  workspaceId: string | null;
-}
-
-/** Who the lead is. Its title can be a job, so it is not a name. */
-function leadName(raw: Record<string, unknown> | undefined): string | undefined {
-  const text = (value: unknown) =>
-    typeof value === "string" ? value.trim() : "";
-  const person =
-    text(raw?.Full_Name) ||
-    [text(raw?.First_Name), text(raw?.Last_Name)].filter(Boolean).join(" ");
-  return person || text(raw?.Company) || undefined;
 }
 
 export class ZohoClient extends BaseIntegrationClient {
@@ -229,25 +205,9 @@ export class ZohoClient extends BaseIntegrationClient {
     const binding = await this.binding();
     const clients = await this.fetchClients();
     let processed = 0;
-    const own = await ownRecords(binding.userId);
     for (const client of clients) {
-      await this.saveCustomer(binding, own, client);
-      processed++;
-    }
-    await this.logSyncResult("CLIENTS", processed);
-    return processed;
-  }
-
-  /** Keeps one synced customer, their client, and the jobs of theirs that are in. */
-  private async saveCustomer(
-    binding: ZohoBinding,
-    own: Awaited<ReturnType<typeof ownRecords>>,
-    client: ExternalClientData,
-  ): Promise<void> {
-    await prisma.$transaction(async (tx) => {
-      await lockSyncedClient(tx, this.integrationId, client.externalId);
-      const contactId = await this.mirrorCustomer(tx, binding, own, client);
-      await tx.externalClient.upsert({
+      const contactId = await this.mirrorCustomer(binding.userId, client);
+      await prisma.externalClient.upsert({
         where: {
           integrationId_externalId: {
             integrationId: this.integrationId,
@@ -269,32 +229,15 @@ export class ZohoClient extends BaseIntegrationClient {
           email: client.email,
           phone: client.phone,
           address: client.address,
-          // No email now does not undo a link made before.
-          contactId: contactId ?? undefined,
+          contactId,
           rawData: (client.rawData || {}) as object,
           lastSyncedAt: new Date(),
         },
       });
-      if (!contactId) return;
-
-      // Their jobs that were imported first get them now.
-      const reports = await holdReportsOfSyncedClient(
-        tx,
-        this.integrationId,
-        client.externalId,
-      );
-      if (reports.length === 0) return;
-      const kept = await tx.client.findUniqueOrThrow({
-        where: { id: contactId },
-        select: { id: true, name: true },
-      });
-      await linkLateClient(
-        tx,
-        { ...own, workspaceId: binding.workspaceId, id: { in: reports } },
-        kept,
-        client.name,
-      );
-    });
+      processed++;
+    }
+    await this.logSyncResult("CLIENTS", processed);
+    return processed;
   }
 
   /**
@@ -306,7 +249,6 @@ export class ZohoClient extends BaseIntegrationClient {
     await assertOAuthIntegration(this.integrationId, this.provider);
     const binding = await this.binding();
     const jobs = await this.fetchJobs();
-    const own = await ownRecords(binding.userId);
     let processed = 0;
     for (const job of jobs) {
       await prisma.externalJob.upsert({
@@ -329,8 +271,7 @@ export class ZohoClient extends BaseIntegrationClient {
         update: {
           title: job.title,
           status: job.status,
-          // Taken off the deal in Zoho means it is nobody's now.
-          clientExternalId: job.clientExternalId ?? null,
+          clientExternalId: job.clientExternalId,
           address: job.address,
           description: job.description,
           rawData: (job.rawData || {}) as object,
@@ -338,16 +279,12 @@ export class ZohoClient extends BaseIntegrationClient {
         },
       });
       await this.mirrorHistorical(binding.userId, job);
-      if (job.externalId.startsWith("lead:")) {
-        const text = (value: unknown) =>
-          typeof value === "string" && value.trim() ? value.trim() : undefined;
-        const email = text(job.rawData?.Email);
-        await this.saveCustomer(binding, own, {
+      const leadEmail = typeof job.rawData?.Email === "string" ? job.rawData.Email : undefined;
+      if (job.externalId.startsWith("lead:") && leadEmail) {
+        await this.mirrorCustomer(binding.userId, {
           externalId: job.externalId,
-          name: leadName(job.rawData) ?? email ?? job.title,
-          email,
-          phone: text(job.rawData?.Phone),
-          address: job.address,
+          name: job.title,
+          email: leadEmail,
           rawData: job.rawData,
         });
       }
@@ -374,15 +311,8 @@ export class ZohoClient extends BaseIntegrationClient {
     return id;
   }
 
-  /**
-   * The client this record is, made if there is none yet. Details kept on a
-   * client in RestoreAssist are never replaced by a sync: only blanks are
-   * filled in.
-   */
   private async mirrorCustomer(
-    tx: Prisma.TransactionClient,
-    { userId, workspaceId }: ZohoBinding,
-    own: Awaited<ReturnType<typeof ownRecords>>,
+    userId: string,
     client: ExternalClientData,
   ): Promise<string | null> {
     const email = client.email?.trim().toLowerCase();
@@ -392,47 +322,25 @@ export class ZohoClient extends BaseIntegrationClient {
       : client.rawData && typeof client.rawData.Account_Name === "object" && client.rawData.Account_Name && typeof (client.rawData.Account_Name as { name?: unknown }).name === "string"
         ? (client.rawData.Account_Name as { name: string }).name
         : undefined;
-    const details = { phone: client.phone, address: client.address, company };
-    // Linked before: still that client, whatever its email is now.
-    const synced = await tx.externalClient.findUnique({
-      where: {
-        integrationId_externalId: {
-          integrationId: this.integrationId,
-          externalId: client.externalId,
-        },
-      },
-      select: { contactId: true },
+    const existing = await prisma.client.findFirst({
+      where: { userId, email },
+      select: { id: true },
     });
-    const linked = synced?.contactId
-      ? await tx.client.findFirst({
-          where: { id: synced.contactId, userId, workspaceId },
-          select: { id: true },
-        })
-      : null;
-    if (linked && (await lockClient(tx, linked.id))) {
-      await fillBlankClientDetails(tx, linked.id, details);
-      return linked.id;
-    }
-    const existing = await findClientByEmail(tx, own, email);
-    // An email belongs to one client. One in another workspace is not this one.
-    if (existing && existing.workspaceId !== workspaceId) return null;
-    // Still there, and nobody has corrected its email since.
-    const held = existing && (await lockClient(tx, existing.id));
-    if (existing && held?.email === existing.email) {
-      // Two people can share a mailbox, and the second is not the first.
-      const other = await otherPersonLinked(tx, existing.id, {
-        integrationId: this.integrationId,
-        externalId: client.externalId,
-        name: client.name,
+    if (existing) {
+      await prisma.client.update({
+        where: { id: existing.id },
+        data: {
+          name: client.name,
+          phone: client.phone,
+          address: client.address,
+          ...(company ? { company } : {}),
+        },
       });
-      if (other) return null;
-      await fillBlankClientDetails(tx, existing.id, details);
       return existing.id;
     }
-    const created = await tx.client.create({
+    const created = await prisma.client.create({
       data: {
         userId,
-        workspaceId,
         email,
         name: client.name,
         phone: client.phone,
@@ -476,47 +384,23 @@ export class ZohoClient extends BaseIntegrationClient {
   }
 
   private async listModule(module: ZohoModule): Promise<Record<string, unknown>[]> {
-    // By id: a record that moves between pages while we read is listed twice.
-    const rows = new Map<unknown, Record<string, unknown>>();
-    const seenTokens = new Set<string>();
-    const fields = encodeURIComponent(ZOHO_MODULE_FIELDS[module]);
-    let pageToken: string | undefined;
+    const rows: Record<string, unknown>[] = [];
     for (let page = 1; page <= MAX_PAGES; page++) {
-      // Zoho refuses a request that carries both.
-      const position = pageToken
-        ? `page_token=${encodeURIComponent(pageToken)}`
-        : `page=${page}`;
+      const fields = encodeURIComponent(ZOHO_MODULE_FIELDS[module]);
       const body = await this.crmRequest(
-        `/${module}?fields=${fields}&per_page=${PER_PAGE}&${position}`,
+        `/${module}?fields=${fields}&per_page=${PER_PAGE}&page=${page}`,
       );
       const parsed = readZohoPage(body);
       if (parsed.errorCode) {
         throw new Error(`Zoho ${module} list failed: ${parsed.errorCode}`);
       }
-      // Not a record list. Reading it as an empty one would pass off part of
-      // the list, or none of it, as all of it.
-      if (parsed.emptyShape) {
+      if (parsed.rows.length === 0 && parsed.emptyShape && parsed.emptyShape.some((key) => key !== "info")) {
         console.warn("[zoho] list returned no rows", { module, keys: parsed.emptyShape });
-        throw new Error(`Zoho ${module} list was not a record list on page ${page}`);
       }
-      const before = rows.size;
-      for (const row of parsed.rows) rows.set(row.id, row);
-      if (!parsed.more) return [...rows.values()];
-      // The same records or the same token again would go round without end.
-      const token = parsed.nextPageToken;
-      if (rows.size === before || (token && seenTokens.has(token))) {
-        throw new Error(`Zoho ${module} list did not move past page ${page}`);
-      }
-      if (token) seenTokens.add(token);
-      else if (page >= PAGES_WITHOUT_TOKEN) {
-        throw new Error(`Zoho ${module} list gave no way past page ${page}`);
-      }
-      pageToken = token;
+      rows.push(...parsed.rows);
+      if (!parsed.more) break;
     }
-    // Say so rather than pass off part of the list as all of it.
-    throw new Error(
-      `Zoho ${module} has more records than can be listed (${MAX_PAGES * PER_PAGE})`,
-    );
+    return rows;
   }
 
   private async crmRequest(path: string, init: RequestInit = {}): Promise<unknown> {
@@ -578,7 +462,6 @@ export class ZohoClient extends BaseIntegrationClient {
       where: { id: this.integrationId },
       select: {
         userId: true,
-        workspaceId: true,
         tenantId: true,
         companyId: true,
         provider: true,
@@ -600,7 +483,6 @@ export class ZohoClient extends BaseIntegrationClient {
       region,
       apiDomain: allowApiDomain(integration.tenantId) ?? apiDomainForRegion(region),
       userId: integration.userId,
-      workspaceId: integration.workspaceId ?? null,
     };
   }
 

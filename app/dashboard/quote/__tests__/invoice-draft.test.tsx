@@ -30,6 +30,9 @@ vi.mock("react-hot-toast", () => ({
 }));
 
 const push = vi.fn();
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: { user: { id: "owner_1" } }, status: "authenticated" }),
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, refresh: vi.fn() }),
 }));
@@ -67,16 +70,12 @@ function quoteResponse(email: string) {
 type Reply = { ok: boolean; status: number; body: unknown };
 
 function mockFetch(email: string, invoiceReply: Reply) {
-  const fetchMock = vi.fn(async (url: string) => {
+  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url === "/api/calculate") {
       return { ok: true, status: 200, json: async () => quoteResponse(email) };
     }
     if (url === "/api/invoices") {
-      return {
-        ok: invoiceReply.ok,
-        status: invoiceReply.status,
-        json: async () => invoiceReply.body,
-      };
+      return Response.json(invoiceReply.body, { status: invoiceReply.status });
     }
     // RA-7743: a failed lookup disables the draft, so the tenant's treatment
     // must load for the draft path to be reachable.
@@ -102,6 +101,7 @@ function invoiceCalls(fetchMock: ReturnType<typeof mockFetch>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -142,6 +142,26 @@ describe("RA-7710 quote page — Create Invoice Draft reaches Billing → Invoic
     ]);
 
     await waitFor(() => expect(push).toHaveBeenCalledWith("/dashboard/invoices/inv_7710"));
+  });
+
+  it("makes one draft when the first answer is cut off", async () => {
+    const fetchMock = mockFetch("jane@example.com", { ok: true, status: 201, body: {} });
+    render(<QuotePage />);
+    await calculate();
+    const press = () =>
+      fireEvent.click(screen.getByRole("button", { name: /Create Invoice Draft/i }));
+    press();
+    // Saved, perhaps, but nothing says which invoice it is.
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm/);
+    expect(push).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalledWith(expect.stringMatching(/invoice/i));
+    press();
+    await waitFor(() => expect(invoiceCalls(fetchMock)).toHaveLength(2));
+    const keys = invoiceCalls(fetchMock).map(([, init]) =>
+      new Headers((init as RequestInit).headers).get("Idempotency-Key"),
+    );
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it("on a 4xx shows the server's error message as a toast AND on the page", async () => {

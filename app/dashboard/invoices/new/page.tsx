@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo, useRef } from "react";
+import { useSession } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
@@ -18,11 +19,7 @@ import {
   addDaysLocalDateInputValue,
 } from "@/lib/invoices/calc";
 import { lineItemsError } from "@/lib/invoices/line-items-error";
-import {
-  CHECK_LAST_INVOICE,
-  postInvoiceOnce,
-  type UnansweredInvoice,
-} from "@/lib/invoices/post-invoice-once";
+import { postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
 import { LineExIncPrices } from "@/components/invoices/LineExIncPrices";
 import { DEFAULT_GST_TREATMENT } from "@/lib/gst-rules";
 import { useOrganizationGst } from "@/hooks/use-organization-gst";
@@ -73,7 +70,7 @@ export default function NewInvoicePage() {
   );
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedClientId, setSelectedClientId] = useState("");
-  const lastTry = useRef<UnansweredInvoice | null>(null);
+  const { data: session } = useSession();
   // Whose details are in the form, so choosing a client fills them in once.
   const shownClientId = useRef("");
 
@@ -364,25 +361,17 @@ export default function NewInvoicePage() {
         payload.shippingAmount = dollarsToCents(parseFloat(shippingAmount));
       }
 
-      const response = await postInvoiceOnce(lastTry, payload);
-      if (!response) {
-        toast.error(CHECK_LAST_INVOICE);
+      const posted = await postInvoiceOnce(session?.user?.id ?? "", payload);
+      if (posted.kind !== "made") {
+        toast.error(posted.message);
         return;
       }
-
-      if (response.ok) {
-        const data = await response.json();
-        toast.success("Invoice created successfully");
-        router.push(`/dashboard/invoices/${data.invoice.id}`);
-      } else {
-        const error = await response.json();
-        const message =
-          (typeof error.error === "string" && error.error) ||
-          error.error?.message ||
-          error.message ||
-          "Failed to create invoice";
-        toast.error(message);
-      }
+      toast.success(
+        posted.already
+          ? "That invoice was already made. Here it is."
+          : "Invoice created successfully",
+      );
+      router.push(`/dashboard/invoices/${posted.id}`);
     } catch (error) {
       console.error("Failed to create invoice:", error);
       toast.error("An error occurred while creating the invoice");

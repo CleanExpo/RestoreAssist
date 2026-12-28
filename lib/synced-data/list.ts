@@ -1,5 +1,4 @@
 import { prisma } from "@/lib/prisma";
-import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import type {
   ExternalDataSource,
@@ -38,27 +37,6 @@ function formatAscoraAddress(parts: {
     .filter(Boolean)
     .join(", ");
   return line || null;
-}
-
-/** Which of these are still here. A copy deleted since can be imported again. */
-async function stillHere(
-  userId: string,
-  kind: "report" | "client",
-  ids: Array<string | null>,
-): Promise<(id: string | null) => string | null> {
-  const linked = ids.filter((id): id is string => id !== null);
-  if (linked.length === 0) return () => null;
-  const query = {
-    where: { ...(await ownRecords(userId)), id: { in: linked } },
-    select: { id: true },
-    take: linked.length,
-  };
-  const rows =
-    kind === "report"
-      ? await prisma.report.findMany(query)
-      : await prisma.client.findMany(query);
-  const here = new Set(rows.map((row) => row.id));
-  return (id) => (id && here.has(id) ? id : null);
 }
 
 async function listXeroClients(
@@ -100,11 +78,6 @@ async function listXeroClients(
     }),
     prisma.externalClient.count({ where }),
   ]);
-  const importedAs = await stillHere(
-    params.userId,
-    "client",
-    rows.map((row) => row.contactId),
-  );
 
   return {
     connected: true,
@@ -117,10 +90,10 @@ async function listXeroClients(
       email: row.email,
       phone: row.phone,
       address: row.address,
-      importedNativeId: importedAs(row.contactId),
+      importedNativeId: row.contactId,
       jobCount: null,
       lastSyncedAt: row.lastSyncedAt.toISOString(),
-      canImport: !importedAs(row.contactId),
+      canImport: !row.contactId,
     })),
   };
 }
@@ -272,11 +245,6 @@ async function listXeroJobs(
     }),
     prisma.externalJob.count({ where }),
   ]);
-  const importedAs = await stillHere(
-    params.userId,
-    "report",
-    rows.map((row) => row.claimId),
-  );
 
   // Resolve client names for display when clientExternalId is present.
   const clientIds = [
@@ -318,9 +286,9 @@ async function listXeroJobs(
       claimType: null,
       totalExTax: null,
       completedAt: null,
-      importedNativeId: importedAs(row.claimId),
+      importedNativeId: row.claimId,
       lastSyncedAt: row.lastSyncedAt.toISOString(),
-      canImport: !importedAs(row.claimId),
+      canImport: !row.claimId,
     })),
   };
 }

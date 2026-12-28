@@ -7,7 +7,7 @@ import { balanceAddsUp } from "@/lib/invoices/chargeable";
 import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { PaymentMethod } from "@prisma/client";
-import { isDraft, isCancelled } from "@/lib/invoice-status";
+import { isOutstanding } from "@/lib/invoice-status";
 import {
   MAX_BODY_CACHE_BYTES,
   completeIdempotentSuccessInTransaction,
@@ -32,6 +32,16 @@ function paymentConflict(): Error & { code: "P2034" } {
 function retryable(response: NextResponse): NextResponse {
   response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
   return response;
+}
+
+/** The page does not say what it was looking at, so its payment may be old. */
+function outOfDate(request: NextRequest): NextResponse {
+  return apiError(request, {
+    code: "CONFLICT",
+    message:
+      "This page is out of date, so nothing was recorded. Reload it, check the payments, then try again if yours is not there.",
+    status: 409,
+  });
 }
 
 export async function POST(
@@ -68,17 +78,33 @@ export async function POST(
 
   const { id } = await params;
 
-  const mayStillRecord = async () => {
-    const owned = await prisma.invoice.findUnique({
-      where: { id, ...(await ownRecords(userId)) },
-      select: { userId: true, createdAt: true },
+  // RA-7893: the PAYMENTS gate above reads the caller's CURRENT business, so
+  // the invoice must belong to that business (resourceBillsToCaller): never one
+  // its creator made before joining it. Asked before a kept answer is given
+  // back, which holds the invoice and its payments.
+  const owned = await prisma.invoice.findUnique({
+    where: { id, ...(await ownRecords(userId)) },
+    select: { userId: true, createdAt: true },
+  });
+  if (!owned) {
+    return apiError(request, {
+      code: "NOT_FOUND",
+      message: "Invoice not found",
+      status: 404,
     });
-    return owned !== null && (await resourceBillsToCaller(userId, owned));
-  };
+  }
+  if (!(await resourceBillsToCaller(userId, owned))) {
+    return apiError(request, {
+      code: "PAYMENT_REQUIRED",
+      message: `The "${PAYMENTS_SKU}" add-on is required for this feature`,
+      status: 402,
+    });
+  }
+  // A page from before this rule could record the same money twice.
+  if (request.headers.get("Idempotency-Key") === null) return outOfDate(request);
 
-  // RA-1266: wrap the mutation with Idempotency-Key so a retried POST
-  // doesn't double-record a payment. Opt-in — clients without the
-  // header behave as before.
+  // RA-1266: the Idempotency-Key keeps a retried POST from recording the
+  // payment twice.
   const response = await withIdempotency(request, userId, async (rawBody) => {
     try {
       let body: any;
@@ -106,6 +132,8 @@ export async function POST(
         paymentDate,
         expectedAmountDue,
       } = body;
+
+      if (!Number.isInteger(expectedAmountDue)) return retryable(outOfDate(request));
 
       if (!Number.isInteger(amount) || amount <= 0) {
         return apiError(request, {
@@ -152,23 +180,6 @@ export async function POST(
         });
       }
 
-      // RA-7893: the PAYMENTS gate above reads the caller's CURRENT business,
-      // so the invoice must belong to that business (resourceBillsToCaller):
-      // never one its creator made before joining it.
-      // userId and createdAt never change, so this read can sit outside the
-      // payment transaction. A missing invoice falls through to its 404.
-      const owned = await prisma.invoice.findUnique({
-        where: { id, ...(await ownRecords(userId)) },
-        select: { userId: true, createdAt: true },
-      });
-      if (owned && !(await resourceBillsToCaller(userId, owned))) {
-        return apiError(request, {
-          code: "PAYMENT_REQUIRED",
-          message: `The "${PAYMENTS_SKU}" add-on is required for this feature`,
-          status: 402,
-        });
-      }
-
       // The wrapper has already checked this header.
       const keyResult = getIdempotencyKey(request);
       const key = keyResult.ok ? keyResult.key : null;
@@ -201,7 +212,7 @@ export async function POST(
               });
 
               if (!invoice) return { kind: "not-found" as const };
-              if (isDraft(invoice.status) || isCancelled(invoice.status)) {
+              if (!isOutstanding(invoice.status)) {
                 return { kind: "invalid-status" as const };
               }
               if (
@@ -213,10 +224,7 @@ export async function POST(
               }
               // The caller worked from another balance, so there is a payment
               // or credit it has not seen. It may be this very one.
-              if (
-                expectedAmountDue !== undefined &&
-                expectedAmountDue !== invoice.amountDue
-              ) {
+              if (expectedAmountDue !== invoice.amountDue) {
                 return { kind: "stale-balance" as const };
               }
               if (amount > invoice.amountDue) {
@@ -411,7 +419,8 @@ export async function POST(
       if (result.kind === "invalid-status") {
         return apiError(request, {
           code: "VALIDATION",
-          message: "Cannot record payment for draft or cancelled invoices",
+          message:
+            "A payment can only be recorded on an invoice that has been sent and is not yet settled",
           status: 400,
         });
       }
@@ -459,10 +468,71 @@ export async function POST(
 
   // The balance has changed, so a payment page for the old one must go. A
   // replayed answer comes here too: the first try may have stopped before this.
-  // That one is only for someone who could still record a payment on it.
-  const replayed = response.headers.get("Idempotent-Replayed") === "true";
-  if (response.ok && (!replayed || (await mayStillRecord()))) {
-    await closeStaleCheckouts(id);
-  }
+  if (response.ok) await closeStaleCheckouts(id);
   return response;
+}
+
+/**
+ * Whether a payment sent earlier under a key was recorded, for a page that
+ * never saw the answer. It changes nothing.
+ */
+export async function GET(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return apiError(request, {
+        code: "UNAUTHORIZED",
+        message: "Unauthorized",
+        status: 401,
+      });
+    }
+    // RA-8494: prices only for a caller who may see money (never a technician).
+    const priceGate = await assertMoneyViewer(session);
+    if (!priceGate.ok) {
+      return apiError(request, {
+        code: priceGate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+        message: priceGate.reason,
+        status: priceGate.status,
+      });
+    }
+    const userId = session.user.id;
+    const { id } = await params;
+    const key = request.nextUrl.searchParams.get("attempt");
+    if (!key) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "attempt is required",
+        status: 400,
+      });
+    }
+    const owned = await prisma.invoice.findUnique({
+      where: { id, ...(await ownRecords(userId)) },
+      select: { id: true },
+    });
+    if (!owned) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Invoice not found",
+        status: 404,
+      });
+    }
+    const kept = await prisma.idempotencyRecord.findFirst({
+      where: { scope: userId, key },
+      select: { status: true, responseStatus: true },
+    });
+    const outcome =
+      kept?.status === "COMPLETE"
+        ? kept.responseStatus === 201
+          ? "recorded"
+          : "not-recorded"
+        : kept
+          ? "pending"
+          : "not-recorded";
+    return NextResponse.json({ outcome });
+  } catch (error) {
+    return fromException(request, error, { stage: "payment-attempt" });
+  }
 }

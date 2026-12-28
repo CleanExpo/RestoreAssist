@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import { shownDiscountCents } from "@/lib/invoices/calc";
 import { isChargeable } from "@/lib/invoices/chargeable";
 import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
@@ -33,7 +34,10 @@ type SelectedInvoice = NonNullable<
  * `publicTokenExpiresAt` is renamed to `expiresAt`. `user` is renamed
  * to `contractor`.
  */
-function toPublicInvoiceDto(invoice: SelectedInvoice): PublicInvoiceDto {
+function toPublicInvoiceDto(
+  invoice: SelectedInvoice,
+  creditedCents: number,
+): PublicInvoiceDto {
   return {
     id: invoice.id,
     invoiceNumber: invoice.invoiceNumber,
@@ -47,6 +51,9 @@ function toPublicInvoiceDto(invoice: SelectedInvoice): PublicInvoiceDto {
     subtotalExGST: invoice.subtotalExGST,
     gstAmount: invoice.gstAmount,
     totalIncGST: invoice.totalIncGST,
+    discountCents: shownDiscountCents(invoice),
+    shippingCents: invoice.shippingAmount ?? 0,
+    creditedCents,
     amountPaid: invoice.amountPaid,
     amountDue: invoice.amountDue,
     currency: invoice.currency,
@@ -149,11 +156,13 @@ export async function GET(
     // payment (never the reason, which is the restorer's business) and the
     // optional finance partner link. Kept beside the DTO, not in it, so the
     // allowlisted invoice shape is unchanged.
-    const dto = toPublicInvoiceDto(invoice!);
+    // Best-effort: without the credit the amount due still shows.
+    const credited = await withAppliedCredit(prisma, invoice!).catch(() => null);
+    const dto = toPublicInvoiceDto(invoice!, credited?.creditedCents ?? 0);
     // The checkout's own rule, so Pay now never shows on an invoice it refuses.
     // Best-effort: a failed payment lookup hides Pay now; it never stops the
     // homeowner seeing the invoice.
-    const payable = await withAppliedCredit(prisma, dto).then(isChargeable, () => false);
+    const payable = credited !== null && isChargeable(credited);
     let online = false;
     if (payable) {
       try {

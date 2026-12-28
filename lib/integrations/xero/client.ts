@@ -630,7 +630,7 @@ export class XeroClient extends BaseIntegrationClient {
             update: {
               title: job.title,
               status: job.status,
-              clientExternalId: job.clientExternalId ?? null,
+              clientExternalId: job.clientExternalId,
               description: job.description,
               rawData: job.rawData as any,
               lastSyncedAt: new Date(),

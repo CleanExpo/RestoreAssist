@@ -50,6 +50,10 @@ let variationsStatus: number;
 let sendKeys: string[];
 let sendBodies: string[];
 let status: string;
+/** What the server says became of an unanswered payment. */
+let outcome: string;
+let emails: object[];
+let confirmed: boolean;
 
 beforeEach(async () => {
   keys = [];
@@ -60,12 +64,18 @@ beforeEach(async () => {
   sendKeys = [];
   sendBodies = [];
   status = "SENT";
+  outcome = "pending";
+  emails = [];
+  confirmed = true;
   localStorage.clear();
   toast.error.mockClear();
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/invoices/inv_1/payments?attempt=")) {
+        return { ok: true, status: 200, json: async () => ({ outcome }) };
+      }
       if (url === "/api/invoices/inv_1/payments") {
         keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
         bodies.push(String(init?.body));
@@ -90,14 +100,14 @@ beforeEach(async () => {
         sendBodies.push(String(init?.body));
         const answer = answers.shift();
         if (answer === "lost") throw new TypeError("network");
-        return { ok: answer === 200, status: answer, json: async () => ({}) };
+        return { ok: answer === 200, status: answer, json: async () => ({ confirmed }) };
       }
       return {
         ok: true,
         status: 200,
         json: async () =>
           url === "/api/invoices/inv_1"
-            ? { invoice: { ...invoice, status, amountDue, creditedCents } }
+            ? { invoice: { ...invoice, status, amountDue, creditedCents, emails } }
             : { variations: [], addons: [], owned: [] },
       };
     }),
@@ -277,4 +287,88 @@ it("tries a send again under the same key until it is answered", async () => {
   expect(new Set(sendBodies)).toEqual(
     new Set([JSON.stringify({ expectedUpdatedAt: invoice.updatedAt })]),
   );
+});
+
+it("says a lost payment was recorded, then takes an equal one as another payment", async () => {
+  answers = ["lost", 201];
+  await open();
+  await pay("30");
+  outcome = "recorded";
+  amountDue = 8000;
+  await pay("30");
+  // Nothing is sent until the person has seen that the first one is there.
+  expect(keys).toHaveLength(1);
+  expect(toast.success).toHaveBeenLastCalledWith(
+    expect.stringMatching(/earlier payment of \$30\.00 was recorded/),
+  );
+  await pay("30");
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).not.toBe(keys[0]);
+  expect(JSON.parse(bodies[1])).toMatchObject({ amount: 3000, expectedAmountDue: 8000 });
+});
+
+it("says so on opening the invoice again", async () => {
+  answers = ["lost"];
+  await open();
+  await pay("30");
+  cleanup();
+  outcome = "recorded";
+  await act(async () => {
+    render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+  });
+  expect(toast.success).toHaveBeenLastCalledWith(
+    expect.stringMatching(/earlier payment of \$30\.00 was recorded/),
+  );
+  expect(localStorage).toHaveLength(0);
+});
+
+it("starts afresh once the server says the lost payment was never recorded", async () => {
+  answers = ["lost", 201];
+  await open();
+  await pay("30");
+  outcome = "not-recorded";
+  await pay("40");
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).not.toBe(keys[0]);
+});
+
+it.each(["PAID", "WRITTEN_OFF", "REFUNDED", "CANCELLED", "DRAFT"])(
+  "does not offer to record a payment on a %s invoice",
+  async (settled) => {
+    cleanup();
+    status = settled;
+    await act(async () => {
+      render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+    });
+    expect(screen.queryByRole("button", { name: /record payment/i })).toBeNull();
+  },
+);
+
+it("says when the email was not confirmed, and sends again only when asked", async () => {
+  cleanup();
+  status = "DRAFT";
+  await act(async () => {
+    render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+  });
+  expect(screen.queryByRole("button", { name: "Send it again" })).toBeNull();
+  answers = [200, 200];
+  confirmed = false;
+  status = "SENT";
+  emails = [{ emailType: "SENT", sentAt: "2026-11-03T01:00:00.000Z", resendEmailId: null }];
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Send Invoice" }));
+  });
+  expect(toast.error).toHaveBeenLastCalledWith(expect.stringMatching(/could not confirm/));
+  expect(screen.getByRole("status")).toHaveTextContent(/could not confirm/);
+  confirmed = true;
+  emails = [
+    { emailType: "SENT", sentAt: "2026-11-03T02:00:00.000Z", resendEmailId: "mail_2" },
+    ...emails,
+  ];
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Send it again" }));
+  });
+  expect(sendKeys).toHaveLength(2);
+  expect(sendKeys[1]).not.toBe(sendKeys[0]);
+  expect(screen.queryByText(/could not confirm/)).toBeNull();
 });

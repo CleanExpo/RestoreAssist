@@ -45,6 +45,7 @@ interface QuickBooksInvoice {
       };
     };
   }>;
+  GlobalTaxCalculation: "TaxExcluded";
   CustomerRef: {
     name?: string;
     value: string; // Customer ID (create if not exists)
@@ -208,7 +209,7 @@ export async function syncInvoiceToQuickBooks(
     ...(adjustments.shipping ? [adjustments.shipping] : []),
   ].map(
     (item: any) => {
-      const amount = item.total / 100; // Convert cents to dollars with GST included
+      const amount = item.subtotal / 100; // Excluding GST, as TaxExcluded says
       const unitPrice = item.unitPrice / 100; // Unit price excluding GST
 
       return {
@@ -230,6 +231,8 @@ export async function syncInvoiceToQuickBooks(
   // Prepare QuickBooks invoice payload
   const qbInvoice: QuickBooksInvoice = {
     Line: lineItems,
+    // Every amount above leaves GST out. QuickBooks adds it by tax code.
+    GlobalTaxCalculation: "TaxExcluded",
     CustomerRef: {
       value: customerId,
       name: invoice.customerName,

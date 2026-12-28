@@ -9,9 +9,9 @@ import {
   FieldMapping,
   QuestionGenerationContext,
   GenerateQuestionsResponse,
+  ConditionalShow,
   SubscriptionTier,
 } from "./types";
-import { isQuestionShown } from "./conditions";
 import { INTERVIEW_QUESTION_LIBRARY } from "./question-templates";
 
 /**
@@ -50,9 +50,6 @@ export class QuestionGenerationEngine {
     context: QuestionGenerationContext,
   ): Question[] {
     const questionLibrary = this.getQuestionTemplates();
-
-    const { questionIds } = context;
-    if (questionIds) return questionLibrary.filter((q) => questionIds.has(q.id));
 
     // Filter questions based on context
     return questionLibrary.filter((q) => {
@@ -198,7 +195,48 @@ export class QuestionGenerationEngine {
     question: Question,
     previousAnswers: Map<string, any>,
   ): boolean {
-    return isQuestionShown(question, (field) => previousAnswers.get(field));
+    if (!question.conditionalShows || question.conditionalShows.length === 0) {
+      return true; // Always show if no conditions
+    }
+
+    // All conditions must be met (AND logic)
+    return question.conditionalShows.every((condition) => {
+      const answer = previousAnswers.get(condition.field);
+      return this.evaluateCondition(answer, condition);
+    });
+  }
+
+  /**
+   * Evaluate a single condition
+   */
+  private static evaluateCondition(
+    answer: any,
+    condition: ConditionalShow,
+  ): boolean {
+    if (answer === undefined || answer === null) return false;
+
+    switch (condition.operator) {
+      case "eq":
+        return answer === condition.value;
+      case "neq":
+        return answer !== condition.value;
+      case "gt":
+        return Number(answer) > Number(condition.value);
+      case "lt":
+        return Number(answer) < Number(condition.value);
+      case "gte":
+        return Number(answer) >= Number(condition.value);
+      case "lte":
+        return Number(answer) <= Number(condition.value);
+      case "includes":
+        return Array.isArray(answer) && answer.includes(condition.value);
+      case "excludes":
+        return Array.isArray(answer) && !answer.includes(condition.value);
+      case "contains":
+        return String(answer).includes(String(condition.value));
+      default:
+        return false;
+    }
   }
 
   /**

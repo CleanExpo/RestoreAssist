@@ -12,11 +12,14 @@ interface Line {
   subtotal: number;
   gstRate: number;
   gstAmount: number;
+  category?: string | null;
 }
 
 export interface AdjustmentLine extends Line {
   description: string;
   category: null;
+  /** The tax type of the lines a discount comes off, when asked for. */
+  taxType?: string;
   quantity: 1;
   unitPrice: number;
   total: number;
@@ -50,6 +53,7 @@ const adjustmentLine = (
 export function invoiceAdjustmentLines(
   invoice: AdjustedInvoice,
   gstRatePercent: number,
+  taxTypeOf?: (line: Line) => string,
 ): { discount: AdjustmentLine[]; shipping: AdjustmentLine | null } {
   const shippingCents = invoice.shippingAmount ?? 0;
   const shipping =
@@ -65,16 +69,23 @@ export function invoiceAdjustmentLines(
   const discountCents = shownDiscountCents(invoice);
   if (discountCents <= 0) return { discount: [], shipping };
 
-  const byRate = new Map<number, { subtotal: number; gst: number }>();
-  for (const { gstRate, subtotal, gstAmount } of invoice.lineItems) {
-    const group = byRate.get(gstRate) ?? { subtotal: 0, gst: 0 };
-    group.subtotal += subtotal;
-    group.gst += gstAmount;
-    byRate.set(gstRate, group);
+  // Lines taxed the same way share one discount line, taxed that way too.
+  const byTax = new Map<
+    string,
+    { gstRate: number; taxType?: string; subtotal: number; gst: number }
+  >();
+  for (const line of invoice.lineItems) {
+    const { gstRate } = line;
+    const taxType = taxTypeOf?.(line);
+    const key = `${gstRate}:${taxType ?? ""}`;
+    const group = byTax.get(key) ?? { gstRate, taxType, subtotal: 0, gst: 0 };
+    group.subtotal += line.subtotal;
+    group.gst += line.gstAmount;
+    byTax.set(key, group);
   }
-  const groups = [...byRate].sort(([a], [b]) => b - a);
-  const linesSubtotal = groups.reduce((sum, [, g]) => sum + g.subtotal, 0);
-  const linesGst = groups.reduce((sum, [, g]) => sum + g.gst, 0);
+  const groups = [...byTax.values()].sort((a, b) => b.gstRate - a.gstRate);
+  const linesSubtotal = groups.reduce((sum, g) => sum + g.subtotal, 0);
+  const linesGst = groups.reduce((sum, g) => sum + g.gst, 0);
   const discountGst =
     linesGst + (shipping?.gstAmount ?? 0) - invoice.gstAmount;
 
@@ -85,7 +96,7 @@ export function invoiceAdjustmentLines(
   let shared = 0;
   let gstShared = 0;
   const discount: AdjustmentLine[] = [];
-  for (const [gstRate, group] of groups) {
+  for (const group of groups) {
     subtotalSoFar += group.subtotal;
     gstSoFar += group.gst;
     const share =
@@ -98,7 +109,10 @@ export function invoiceAdjustmentLines(
     shared += share;
     gstShared += gstShare;
     if (share !== 0 || gstShare !== 0) {
-      discount.push(adjustmentLine("Discount", -share, gstRate, -gstShare));
+      discount.push({
+        ...adjustmentLine("Discount", -share, group.gstRate, -gstShare),
+        ...(group.taxType ? { taxType: group.taxType } : {}),
+      });
     }
   }
   return { discount, shipping };

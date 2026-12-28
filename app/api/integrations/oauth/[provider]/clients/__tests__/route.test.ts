@@ -6,9 +6,7 @@ const checkIntegrationAccess = vi.fn();
 const integrationFindFirst = vi.fn();
 const externalClientFindMany = vi.fn();
 const clientFindFirst = vi.fn();
-const clientCreate = vi.fn();
-const clientUpdate = vi.fn();
-const otherLink = vi.fn();
+const clientUpsert = vi.fn();
 const externalClientUpdate = vi.fn();
 
 vi.mock("@/lib/auth/own-records", () =>
@@ -26,44 +24,21 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
     result,
   }),
 }));
-vi.mock("@/lib/prisma", () => {
-  const db = {
-    $transaction: (save: (tx: unknown) => unknown) => save(db),
-    // The client held is the one the last look found, with the email it has.
-    $queryRaw: vi.fn(async (query: { sql: string }) => {
-      // The database test covers the jobs that were waiting for a client.
-      if (query.sql.includes("ExternalJob")) return [];
-      const found = await clientFindFirst.mock.results.at(-1)?.value;
-      const asked = clientFindFirst.mock.calls.at(-1)?.[0] as { where: { email?: unknown } };
-      return found ? [{ email: asked.where.email }] : [];
-    }),
+vi.mock("@/lib/prisma", () => ({
+  prisma: {
     integration: {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },
     externalClient: {
-      // Asked for by client, it is who else is linked to them already.
-      findMany: async (args: { where: { contactId?: string } }) => {
-        if (!args.where.contactId) return externalClientFindMany(args);
-        const other = await otherLink(args);
-        return other ? [other] : [];
-      },
-      updateMany: (...args: unknown[]) => externalClientUpdate(...args),
-      findUnique: vi.fn(async () => null),
+      findMany: (...args: unknown[]) => externalClientFindMany(...args),
+      update: (...args: unknown[]) => externalClientUpdate(...args),
     },
     client: {
       findFirst: (...args: unknown[]) => clientFindFirst(...args),
-      findMany: async ({ where }: { where: { email: { equals: string } } }) => {
-        const email = where.email.equals;
-        const found = await clientFindFirst({ where: { ...where, email } });
-        return found ? [{ email, ...found }] : [];
-      },
-      create: (...args: unknown[]) => clientCreate(...args),
-      updateMany: (...args: unknown[]) => clientUpdate(...args),
+      upsert: (...args: unknown[]) => clientUpsert(...args),
     },
-    $executeRaw: vi.fn(async () => 1),
-  };
-  return { prisma: db };
-});
+  },
+}));
 
 import { POST } from "../route";
 
@@ -87,10 +62,8 @@ beforeEach(() => {
   integrationFindFirst.mockReset();
   externalClientFindMany.mockReset();
   clientFindFirst.mockReset();
-  clientCreate.mockReset();
-  clientUpdate.mockReset();
-  otherLink.mockReset().mockResolvedValue(null);
-  externalClientUpdate.mockReset().mockResolvedValue({ count: 1 });
+  clientUpsert.mockReset();
+  externalClientUpdate.mockReset();
 
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
   checkIntegrationAccess.mockResolvedValue({ isAllowed: true });
@@ -110,7 +83,8 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
         contactId: null,
       },
     ]);
-    clientCreate.mockResolvedValue({ id: "client_1" });
+    clientUpsert.mockResolvedValue({ id: "client_1" });
+    externalClientUpdate.mockResolvedValue({});
 
     const response = await POST(postRequest({ clientIds: ["xero-1"] }), routeContext());
     const body = await response.json();
@@ -119,16 +93,18 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     expect(body.imported).toBe(1);
     expect(body.errors).toEqual([]);
 
-    expect(clientCreate).toHaveBeenCalledTimes(1);
-    expect(clientCreate.mock.calls[0][0].data).toMatchObject({
-      userId: "user_1",
-      workspaceId: null,
-      email: "jane@example.com",
-    });
+    // Find-or-create by (userId, email) — never a bare create.
+    expect(clientUpsert).toHaveBeenCalledTimes(1);
+    expect(clientUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId_email: { userId: "user_1", email: "jane@example.com" }, workspaceId: null },
+        create: expect.objectContaining({ workspaceId: null }),
+      }),
+    );
 
     // Link is written back onto ExternalClient.contactId (no `as any` needed).
     expect(externalClientUpdate).toHaveBeenCalledWith({
-      where: { id: "ext_1", integrationId: "integration_1", contactId: null },
+      where: { id: "ext_1", integrationId: "integration_1" },
       data: { contactId: "client_1" },
     });
   });
@@ -152,7 +128,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
 
     expect(response.status).toBe(200);
     expect(body.imported).toBe(1);
-    expect(clientCreate).not.toHaveBeenCalled();
+    expect(clientUpsert).not.toHaveBeenCalled();
     expect(externalClientUpdate).not.toHaveBeenCalled();
   });
 
@@ -175,20 +151,29 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
         return { id: "client_legacy", email: legacyEmail, workspaceId: null };
       }
       if (emailFilter === legacyEmail) {
-        return { id: "client_legacy", workspaceId: null, phone: null, address: null };
+        return { workspaceId: null };
       }
       return null;
     });
-    clientCreate.mockResolvedValue({ id: "client_legacy" });
+    clientUpsert.mockResolvedValue({ id: "client_legacy" });
+    externalClientUpdate.mockResolvedValue({});
 
     const response = await POST(postRequest({ clientIds: ["xero-2"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.imported).toBe(1);
-    expect(clientCreate).not.toHaveBeenCalled();
+    expect(clientUpsert).toHaveBeenCalledTimes(1);
+    expect(clientUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          workspaceId: null,
+          userId_email: { userId: "user_1", email: legacyEmail },
+        },
+      }),
+    );
     expect(externalClientUpdate).toHaveBeenCalledWith({
-      where: { id: "ext_2", integrationId: "integration_1", contactId: null },
+      where: { id: "ext_2", integrationId: "integration_1" },
       data: { contactId: "client_legacy" },
     });
   });
@@ -205,15 +190,24 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
         contactId: null,
       },
     ]);
-    clientCreate.mockResolvedValue({ id: "client_2" });
+    clientUpsert.mockResolvedValue({ id: "client_2" });
+    externalClientUpdate.mockResolvedValue({});
 
     const response = await POST(postRequest({ clientIds: ["xero-2"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.imported).toBe(1);
-    expect(clientCreate.mock.calls[0][0].data.email).toBe(
-      "ext-integration_1-xero-2@client.invalid",
+    expect(clientUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          workspaceId: null,
+          userId_email: {
+            userId: "user_1",
+            email: "ext-integration_1-xero-2@client.invalid",
+          },
+        },
+      }),
     );
   });
 
@@ -230,93 +224,80 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
       },
     ]);
     clientFindFirst.mockResolvedValue(null); // stale link — Client no longer exists
-    clientCreate.mockResolvedValue({ id: "client_new" });
+    clientUpsert.mockResolvedValue({ id: "client_new" });
+    externalClientUpdate.mockResolvedValue({});
 
     const response = await POST(postRequest({ clientIds: ["xero-1"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
     expect(body.imported).toBe(1);
-    expect(clientCreate).toHaveBeenCalledTimes(1);
+    expect(clientUpsert).toHaveBeenCalledTimes(1);
     expect(externalClientUpdate).toHaveBeenCalledWith({
-      where: { id: "ext_1", integrationId: "integration_1", contactId: "client_deleted" },
+      where: { id: "ext_1", integrationId: "integration_1" },
       data: { contactId: "client_new" },
     });
   });
 
-  const existing = (extra: object) =>
-    clientFindFirst.mockResolvedValue({
-      id: "client_existing",
-      workspaceId: null,
-      phone: null,
-      address: null,
-      ...extra,
-    });
-  const incoming = {
-    id: "ext_4",
-    externalId: "xero-4",
-    name: "ACME PTY LTD",
-    email: "acme@example.com",
-    phone: "0411111111",
-    address: "9 New Rd",
-    contactId: null,
-  };
-
-  it("keeps the name, phone and address of a client already in RestoreAssist", async () => {
-    externalClientFindMany.mockResolvedValue([incoming]);
-    existing({ phone: "0400000000", address: "1 Curated St" });
-    const response = await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
-    expect((await response.json()).imported).toBe(1);
-    // Every write is to a blank detail only; the database test proves it.
-    for (const [{ where }] of clientUpdate.mock.calls) {
-      expect(where.OR).toHaveLength(2);
-    }
-    expect(clientCreate).not.toHaveBeenCalled();
-    expect(externalClientUpdate.mock.calls[0][0].data).toEqual({ contactId: "client_existing" });
-  });
-
-  it("fills in only what that client has empty", async () => {
-    externalClientFindMany.mockResolvedValue([incoming]);
-    existing({ phone: "0400000000" });
-    await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
-    expect(clientUpdate.mock.calls.map(([call]) => call)).toEqual([
+  it("does not NULL a user's curated phone/address when the imported external lacks them", async () => {
+    // Adopting a pre-existing same-email Client the user created: the provider
+    // record has no phone/address. The update payload must send `undefined`
+    // (Prisma: "leave unchanged"), never null, so curated data is preserved.
+    externalClientFindMany.mockResolvedValue([
       {
-        where: { id: "client_existing", OR: [{ phone: null }, { phone: "" }] },
-        data: { phone: "0411111111" },
-      },
-      {
-        where: { id: "client_existing", OR: [{ address: null }, { address: "" }] },
-        data: { address: "9 New Rd" },
+        id: "ext_3",
+        externalId: "xero-3",
+        name: "Jane Doe",
+        email: "jane@example.com",
+        phone: null,
+        address: null,
+        contactId: null,
       },
     ]);
-  });
+    clientUpsert.mockResolvedValue({ id: "client_existing" });
+    externalClientUpdate.mockResolvedValue({});
 
-  it("writes nothing over that client when the other system has no phone or address", async () => {
-    externalClientFindMany.mockResolvedValue([{ ...incoming, phone: null, address: null }]);
-    existing({ phone: "0400000000", address: "1 Curated St" });
-    const response = await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
-    expect((await response.json()).imported).toBe(1);
-    expect(clientUpdate).not.toHaveBeenCalled();
-  });
-
-  it("reports a second person on the same mailbox instead of folding them into the first", async () => {
-    externalClientFindMany.mockResolvedValue([incoming]);
-    existing({});
-    otherLink.mockResolvedValue({ name: "Jane Doe" });
-    const response = await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
+    const response = await POST(postRequest({ clientIds: ["xero-3"] }), routeContext());
     const body = await response.json();
-    expect(response.status).toBe(422);
-    expect(body.errors).toEqual([
-      { id: "xero-4", error: expect.stringContaining("same email as Jane Doe") },
-    ]);
-    expect(clientUpdate).not.toHaveBeenCalled();
-    expect(externalClientUpdate).not.toHaveBeenCalled();
+
+    expect(response.status).toBe(200);
+    expect(body.imported).toBe(1);
+
+    const upsertArg = clientUpsert.mock.calls[0][0];
+    expect(upsertArg.update).toEqual({
+      name: "Jane Doe",
+      phone: undefined,
+      address: undefined,
+    });
+    // Explicit guard against the regression: null would overwrite the field.
+    expect(upsertArg.update.phone).not.toBeNull();
+    expect(upsertArg.update.address).not.toBeNull();
   });
 
-  it("refuses ids that are not text", async () => {
-    const response = await POST(postRequest({ clientIds: [{ contains: "" }] }), routeContext());
-    expect(response.status).toBe(400);
-    expect(externalClientFindMany).not.toHaveBeenCalled();
+  it("still refreshes phone/address in the update branch when the external supplies them", async () => {
+    externalClientFindMany.mockResolvedValue([
+      {
+        id: "ext_4",
+        externalId: "xero-4",
+        name: "Acme Restorations",
+        email: "acme@example.com",
+        phone: "0411111111",
+        address: "9 New Rd",
+        contactId: null,
+      },
+    ]);
+    clientUpsert.mockResolvedValue({ id: "client_acme" });
+    externalClientUpdate.mockResolvedValue({});
+
+    const response = await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
+    await response.json();
+
+    const upsertArg = clientUpsert.mock.calls[0][0];
+    expect(upsertArg.update).toEqual({
+      name: "Acme Restorations",
+      phone: "0411111111",
+      address: "9 New Rd",
+    });
   });
 
   it("persists the selected workspace and scopes linked-contact reuse and email upserts", async () => {
@@ -325,18 +306,20 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     externalClientFindMany.mockResolvedValue([{ id: "ext_a", externalId: "contact-a", name: "Scoped Contact",
       email: "shared@example.com", phone: null, address: null, contactId: "foreign-contact" }]);
     clientFindFirst.mockResolvedValue(null);
-    clientCreate.mockResolvedValue({ id: "contact-a" });
+    clientUpsert.mockResolvedValue({ id: "contact-a" });
+    externalClientUpdate.mockResolvedValue({});
 
     const response = await POST(postRequest({ clientIds: ["contact-a"] }), routeContext());
     expect(response.status).toBe(200);
     expect(clientFindFirst).toHaveBeenCalledWith({
       where: { id: "foreign-contact", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true },
     });
-    expect(clientCreate.mock.calls[0][0].data).toMatchObject({
-      userId: "user_1", workspaceId: "workspace-a", email: "shared@example.com",
-    });
+    expect(clientUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { userId_email: { userId: "user_1", email: "shared@example.com" }, workspaceId: "workspace-a" },
+      create: expect.objectContaining({ userId: "user_1", workspaceId: "workspace-a" }),
+    }));
     expect(externalClientUpdate).toHaveBeenCalledWith({
-      where: { id: "ext_a", integrationId: "integration_1", contactId: "foreign-contact" }, data: { contactId: "contact-a" },
+      where: { id: "ext_a", integrationId: "integration_1" }, data: { contactId: "contact-a" },
     });
   });
 
@@ -350,9 +333,9 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     expect(response.status).toBe(422);
     expect((await response.json()).imported).toBe(0);
     expect(clientFindFirst).toHaveBeenCalledWith({
-      where: { userId: "user_1", email: "shared@example.com" },
+      where: { userId: "user_1", email: "shared@example.com" }, select: { workspaceId: true },
     });
-    expect(clientCreate).not.toHaveBeenCalled();
+    expect(clientUpsert).not.toHaveBeenCalled();
     expect(externalClientUpdate).not.toHaveBeenCalled();
   });
 
@@ -368,7 +351,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
         contactId: null,
       },
     ]);
-    clientCreate.mockRejectedValue(new Error("rejected by the database"));
+    clientUpsert.mockRejectedValue(new Error("rejected by the database"));
 
     const response = await POST(
       postRequest({ clientIds: ["xero-9"] }),

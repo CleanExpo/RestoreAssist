@@ -15,32 +15,20 @@ vi.mock("@/lib/rate-limiter", () => ({
 const findUnique = vi.fn();
 const updateMany = vi.fn();
 const update = vi.fn();
-const tx = {
-  teacherToolCall: {
-    updateMany: (...a: unknown[]) => updateMany(...a),
-    update: (...a: unknown[]) => update(...a),
-  },
-};
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    teacherToolCall: { findUnique: (...a: unknown[]) => findUnique(...a) },
-    $transaction: (save: (t: unknown) => unknown) => save(tx),
+    teacherToolCall: {
+      findUnique: (...a: unknown[]) => findUnique(...a),
+      updateMany: (...a: unknown[]) => updateMany(...a),
+      update: (...a: unknown[]) => update(...a),
+    },
   },
 }));
 
-// The real dispatcher runs saveWith after its access check; its own tests and
-// the database test cover that.
-const writeIncident = vi.fn();
-const dispatchTool = vi.fn(
-  async (_n: unknown, _a: unknown, ctx: { saveWith: (w: unknown) => unknown }) =>
-    ctx.saveWith(writeIncident),
-);
+const dispatchTool = vi.fn();
 vi.mock("@/lib/live-teacher/tools", () => ({
-  dispatchTool: (n: unknown, a: unknown, c: never) => dispatchTool(n, a, c),
+  dispatchTool: (...a: unknown[]) => dispatchTool(...a),
 }));
-
-const access = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/auth/assert-tenancy", () => ({ assertInspectionTenancy: access }));
 
 import { getServerSession } from "next-auth";
 const mockSession = vi.mocked(getServerSession);
@@ -65,10 +53,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockSession.mockResolvedValue({ user: { id: "user-1" } } as never);
   findUnique.mockResolvedValue(validProposal);
-  access.mockResolvedValue({ ok: true });
   updateMany.mockResolvedValue({ count: 1 });
   update.mockResolvedValue({});
-  writeIncident.mockResolvedValue({ id: "whs-1" });
+  dispatchTool.mockResolvedValue({ id: "whs-1" });
 });
 
 async function post(b?: unknown) {
@@ -105,29 +92,19 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
     expect(dispatchTool).not.toHaveBeenCalled();
   });
 
-  it("returns the saved incident when the proposal is already confirmed", async () => {
+  it("409 when the proposal is already confirmed", async () => {
     findUnique.mockResolvedValueOnce({
       ...validProposal,
       result: { proposed: false, confirmed: true, incidentId: "whs-0" },
     });
-    const res = await post({ toolCallId: "tc-1" });
-    expect(res.status).toBe(200);
-    expect((await res.json()).data.incidentId).toBe("whs-0");
+    expect((await post({ toolCallId: "tc-1" })).status).toBe(409);
     expect(dispatchTool).not.toHaveBeenCalled();
-    expect(access).toHaveBeenCalledWith(expect.anything(), "insp-1");
-
-    access.mockResolvedValue({ ok: false, status: 404, reason: "Inspection not found" });
-    findUnique.mockResolvedValueOnce({
-      ...validProposal,
-      result: { proposed: false, confirmed: true, incidentId: "whs-0" },
-    });
-    expect((await post({ toolCallId: "tc-1" })).status).toBe(404);
   });
 
   it("409 when the atomic claim loses the race", async () => {
     updateMany.mockResolvedValueOnce({ count: 0 });
     expect((await post({ toolCallId: "tc-1" })).status).toBe(409);
-    expect(writeIncident).not.toHaveBeenCalled();
+    expect(dispatchTool).not.toHaveBeenCalled();
   });
 
   it("writes the incident from stored args (source=user_reported, real id) and confirms the row", async () => {
@@ -138,7 +115,6 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
 
     // dispatched with the server's stored args, forced source + injected id.
     const [name, args, ctx] = dispatchTool.mock.calls[0];
-    expect(writeIncident).toHaveBeenCalledWith(tx);
     expect(name).toBe("flag_whs_hazard");
     expect(args).toMatchObject({
       hazardType: "asbestos",
@@ -146,7 +122,7 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
       inspectionId: "insp-1",
       source: "user_reported",
     });
-    expect(ctx).toMatchObject({ userId: "user-1" });
+    expect(ctx).toEqual({ userId: "user-1" });
 
     // the row is marked confirmed with the incident id.
     const finalUpdate = update.mock.calls.at(-1)?.[0];
@@ -157,10 +133,14 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
     });
   });
 
-  it("answers with an error and confirms nothing when the write fails", async () => {
-    writeIncident.mockRejectedValueOnce(new Error("write failed"));
+  it("reverts the claim and surfaces an error when the write fails", async () => {
+    dispatchTool.mockRejectedValueOnce(new Error("tenancy check failed"));
     const res = await post({ toolCallId: "tc-1" });
     expect(res.status).toBeGreaterThanOrEqual(500);
-    expect(update).not.toHaveBeenCalled();
+    // claim reverted so the tech can retry.
+    const revert = update.mock.calls.find(
+      ([arg]) => (arg as { data?: { result?: { proposed?: boolean } } }).data?.result?.proposed === true,
+    );
+    expect(revert).toBeTruthy();
   });
 });

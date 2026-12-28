@@ -218,9 +218,9 @@ export async function syncInvoiceToMYOB(
     Type: "Transaction",
     Description:
       item.description + (item.category ? ` (${item.category})` : ""),
-    Total: item.total / 100, // Convert cents to dollars (tax inclusive)
+    Total: item.total / 100, // Including GST, as IsTaxInclusive says
     Quantity: item.quantity,
-    UnitPrice: item.unitPrice / 100, // Unit price excluding GST
+    UnitPrice: unitPriceIncGst(item),
     ...(item.gstRate > 0 && {
       TaxCode: { UID: gst.myobTaxCode }, // Resolved by MYOB — AU: "GST", NZ: "GST15"
     }),
@@ -286,6 +286,22 @@ export async function syncInvoiceToMYOB(
   const invoiceDetails = await getMYOBInvoice(uid!, integration);
 
   return mapMYOBInvoiceResponse(invoiceDetails);
+}
+
+/**
+ * One unit's share of the line total, GST included like every other amount on
+ * the invoice. MYOB keeps six decimals.
+ */
+function unitPriceIncGst(item: {
+  quantity: number;
+  unitPrice: number;
+  gstRate?: number | null;
+  total: number;
+}): number {
+  const dollars = item.quantity
+    ? item.total / item.quantity / 100
+    : (item.unitPrice * (1 + (item.gstRate ?? 0) / 100)) / 100;
+  return Number(dollars.toFixed(6));
 }
 
 /**

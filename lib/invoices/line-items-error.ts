@@ -10,7 +10,7 @@ export function lineItemsError(
     if (!line.description.trim()) {
       return `Line ${index + 1} needs a description, or remove it`;
     }
-    if (!(line.quantity > 0)) {
+    if (!(line.quantity > 0) || !Number.isFinite(line.quantity)) {
       return `Line ${index + 1} needs a quantity above 0, or remove it`;
     }
     if (!Number.isFinite(line.unitPrice)) {

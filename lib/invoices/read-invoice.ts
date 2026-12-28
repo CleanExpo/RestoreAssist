@@ -1,0 +1,205 @@
+/**
+ * Reads what a caller sent for an invoice. Both writers (create and edit) use
+ * this, so one cannot take what the other refuses.
+ *
+ * Nothing is guessed: "2hours" is not 2, `true` is not 1 and 30 February is
+ * not 2 March. A value that cannot be read as it stands is refused, and the
+ * answer says which one.
+ */
+import type { GstTreatment } from "@/lib/gst-rules";
+import { gstCents, lineSubtotalCents } from "./calc";
+import { ROUNDING_LINE_CATEGORY } from "./rounding-line";
+import { strictNumber } from "./strict-number";
+import { MAX_CENTS } from "./validate-adjustments";
+
+/** The caller's input is wrong. The message is safe to show them. */
+export class InvoiceInputError extends Error {
+  constructor(
+    message: string,
+    readonly fields?: Record<string, string>,
+  ) {
+    super(message);
+  }
+}
+
+const isBlank = (value: unknown) =>
+  value === undefined || value === null || value === "";
+
+/** Text, null, or undefined when it was not sent. */
+export function readText(value: unknown, field: string): string | null | undefined {
+  if (value === undefined || value === null || typeof value === "string") {
+    return value;
+  }
+  throw new InvoiceInputError(`${field} must be text`, { [field]: "Must be text" });
+}
+
+/** A day on the calendar, with or without a time. Undefined when left blank. */
+export function readDate(value: unknown, field: string): Date | undefined {
+  if (isBlank(value)) return undefined;
+  const parts =
+    typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})(?:T.+)?$/.exec(value) : null;
+  if (parts) {
+    const [year, month, day] = parts.slice(1).map(Number);
+    const onCalendar = new Date(Date.UTC(year, month - 1, day));
+    const date = new Date(value as string);
+    if (
+      onCalendar.getUTCMonth() === month - 1 &&
+      onCalendar.getUTCDate() === day &&
+      !Number.isNaN(date.getTime())
+    ) {
+      return date;
+    }
+  }
+  throw new InvoiceInputError(`${field} must be a date, such as 2026-12-31`, {
+    [field]: "Must be a date",
+  });
+}
+
+/** An invoice keeps the currency its business bills in. */
+export function checkCurrency(value: unknown, currency: string): void {
+  if (!isBlank(value) && value !== currency) {
+    throw new InvoiceInputError(`This invoice is in ${currency}`, {
+      currency: `Must be ${currency}`,
+    });
+  }
+}
+
+export interface ReadLine {
+  /** The saved line this one changes, when the caller named one. */
+  id: string | null;
+  fields: {
+    description: string;
+    category: string | null | undefined;
+    quantity: number;
+    unitPrice: number;
+    subtotal: number;
+    gstRate: number;
+    gstAmount: number;
+    total: number;
+    sortOrder: number;
+    estimateLineItemId: string | null | undefined;
+  };
+}
+
+export interface ReadLines {
+  lines: ReadLine[];
+  subtotalExGST: number;
+  gstAmount: number;
+}
+
+export function readLines(value: unknown, treatment: GstTreatment): ReadLines {
+  if (!Array.isArray(value) || !value.every((l) => l !== null && typeof l === "object" && !Array.isArray(l))) {
+    throw new InvoiceInputError("lineItems must be a list of lines");
+  }
+  if (value.length === 0) {
+    throw new InvoiceInputError("At least one line item is required");
+  }
+  const lines = value.map((item: Record<string, unknown>, index) =>
+    readLine(item, index, treatment),
+  );
+  const ids = lines.flatMap(({ id }) => (id === null ? [] : [id]));
+  if (new Set(ids).size !== ids.length) {
+    throw new InvoiceInputError("The same line was sent twice");
+  }
+  const sum = (of: "subtotal" | "gstAmount") =>
+    lines.reduce((total, { fields }) => total + fields[of], 0);
+  const subtotalExGST = sum("subtotal");
+  // RA-7650: a negative Rounding line may never take the invoice below zero.
+  if (subtotalExGST < 0) {
+    throw new InvoiceInputError("Line items cannot total less than zero");
+  }
+  return { lines, subtotalExGST, gstAmount: sum("gstAmount") };
+}
+
+function readLine(
+  item: Record<string, unknown>,
+  index: number,
+  treatment: GstTreatment,
+): ReadLine {
+  const refuse = (field: string, problem: string): never => {
+    throw new InvoiceInputError(`Line item ${index + 1}: ${field} ${problem}`, {
+      [`lineItems.${index}.${field}`]: problem,
+    });
+  };
+  const text = (field: string) => {
+    const value = item[field];
+    return value === undefined || value === null || typeof value === "string"
+      ? value
+      : refuse(field, "must be text");
+  };
+
+  const description = text("description");
+  if (!description?.trim()) return refuse("description", "is required");
+  const category = text("category");
+
+  const quantity = strictNumber(item.quantity);
+  if (!(quantity >= 0)) return refuse("quantity", "must be a number, 0 or more");
+
+  const unitPrice = Math.round(strictNumber(item.unitPrice));
+  // RA-7650: only the Rounding line of a generated invoice may be negative.
+  if (
+    Number.isNaN(unitPrice) ||
+    (unitPrice < 0 && category !== ROUNDING_LINE_CATEGORY)
+  ) {
+    return refuse("unitPrice", "must be an amount in cents, 0 or more");
+  }
+
+  const gstRate = isBlank(item.gstRate)
+    ? treatment.ratePercent
+    : strictNumber(item.gstRate);
+  if (gstRate !== 0 && gstRate !== treatment.ratePercent) {
+    return refuse("gstRate", `must be ${treatment.ratePercent}, or 0 for no GST`);
+  }
+
+  const subtotal = lineSubtotalCents(quantity, unitPrice);
+  const gstAmount = gstCents(subtotal, gstRate);
+  const total = subtotal + gstAmount;
+  // Each is stored on its own, so a discount cannot make up for it.
+  if (Math.abs(unitPrice) > MAX_CENTS || Math.abs(total) > MAX_CENTS) {
+    return refuse("total", "is too large to save");
+  }
+
+  return {
+    id: text("id") ?? null,
+    fields: {
+      description,
+      category,
+      quantity,
+      unitPrice,
+      subtotal,
+      gstRate,
+      gstAmount,
+      total,
+      sortOrder: index,
+      estimateLineItemId: text("estimateLineItemId"),
+    },
+  };
+}
+
+/** The lines of an estimate, looked up by id. A prisma client or transaction. */
+interface EstimateLines {
+  estimateLineItem: {
+    count(args: { where: { id: { in: string[] }; estimateId: string } }): Promise<number>;
+  };
+}
+
+/**
+ * A line may say it came from an estimate line only when that line is on the
+ * invoice's own estimate.
+ */
+export async function checkEstimateLines(
+  db: EstimateLines,
+  ids: Array<string | null | undefined>,
+  estimateId: string | null | undefined,
+): Promise<void> {
+  const named = [...new Set(ids.filter((id): id is string => !!id))];
+  if (named.length === 0) return;
+  const found = estimateId
+    ? await db.estimateLineItem.count({ where: { id: { in: named }, estimateId } })
+    : 0;
+  if (found !== named.length) {
+    throw new InvoiceInputError("A line names an estimate line that is not on this invoice's estimate", {
+      lineItems: "estimateLineItemId must be on this invoice's estimate",
+    });
+  }
+}

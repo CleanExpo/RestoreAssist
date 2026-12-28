@@ -120,8 +120,6 @@ export interface FieldMapping {
  * Question Context for Generation
  */
 export interface QuestionGenerationContext {
-  /** Carrying on an interview: just the questions it started with. */
-  questionIds?: Set<string>;
   formTemplateId: string;
   jobType?: string; // WATER_DAMAGE, MOLD, FIRE, etc.
   waterCategory?: string; // 1, 2, 3

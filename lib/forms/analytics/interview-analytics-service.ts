@@ -5,8 +5,6 @@
  */
 
 import { prisma } from "@/lib/prisma";
-import { completeInterview } from "@/lib/interview/complete-interview";
-import { interviewProgress, savedAnswers } from "@/lib/interview/saved-answers";
 
 /**
  * RA-6968 — hard cap on the number of InterviewSession rows loaded per
@@ -213,24 +211,17 @@ export class InterviewAnalyticsService {
     averageConfidence: number,
     conflictCount: number,
   ): Promise<InterviewSessionMetrics | null> {
-    // RA-6983: only real columns are written, with no cast, so the compiler
-    // enforces that. The figures are read once it is finished, so an answer
-    // saved a moment before is in them.
-    const finished = await prisma.$transaction(async (tx) => {
-      const done = await completeInterview(tx, sessionId);
-      const session =
-        done &&
-        (await tx.interviewSession.findUnique({
-          where: { id: sessionId },
-          include: { responses: true },
-        }));
-      return session ? { done, session } : null;
+    const session = await prisma.interviewSession.findUnique({
+      where: { id: sessionId },
+      include: { responses: true },
     });
-    if (!finished) return null;
-    const { done, session } = finished;
-    done.afterSave();
-    const endTime = done.completedAt;
-    const startTime = session.startedAt || endTime;
+
+    if (!session) {
+      return null;
+    }
+
+    const endTime = new Date();
+    const startTime = session.startedAt || new Date();
     const totalDurationSeconds = Math.round(
       (endTime.getTime() - startTime.getTime()) / 1000,
     );
@@ -246,9 +237,27 @@ export class InterviewAnalyticsService {
     // fields) and has no relationship to the AI-guided interview's
     // generated question set. Fall back to 25 only for legacy rows
     // predating this column (default 0).
-    const progress = interviewProgress({
-      ...session,
-      answers: savedAnswers(session.answers),
+    const questionsAnswered = session.responses.length;
+    const totalQuestions =
+      session.totalQuestionsAsked > 0 ? session.totalQuestionsAsked : 25;
+    const completionRate = Math.min(
+      100,
+      Math.round((questionsAnswered / totalQuestions) * 100),
+    );
+
+    // RA-6983: this update previously also wrote a `metadata` object — a
+    // field that does not exist on InterviewSession — behind an `as any`
+    // cast. Prisma's runtime validation threw ("Unknown argument
+    // `metadata`"), the catch swallowed it, and the method returned null:
+    // no session was ever marked COMPLETED and the complete route 404'd
+    // sessions that exist. Only real columns are written now, and the cast
+    // is gone so the compiler enforces that.
+    await prisma.interviewSession.update({
+      where: { id: sessionId },
+      data: {
+        completedAt: endTime,
+        status: "COMPLETED",
+      },
     });
 
     return {
@@ -258,9 +267,9 @@ export class InterviewAnalyticsService {
       startTime,
       endTime,
       totalDurationSeconds,
-      questionsAnswered: progress.answered,
-      totalQuestions: progress.total,
-      completionRate: progress.percentage,
+      questionsAnswered,
+      totalQuestions,
+      completionRate,
       status: "completed",
       autoPopulatedFieldsCount,
       averageConfidence,

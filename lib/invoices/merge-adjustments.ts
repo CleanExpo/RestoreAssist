@@ -1,3 +1,5 @@
+import { strictNumber } from "./strict-number";
+
 /** The discount and shipping an invoice carries, in the units it stores. */
 export interface StoredAdjustments {
   discountAmount: number | null; // cents
@@ -12,12 +14,11 @@ export const NO_ADJUSTMENTS: StoredAdjustments = {
   shippingAmount: null,
 };
 
-type SentAdjustments = {
-  [K in keyof StoredAdjustments]?: number | string | null;
-};
+type SentAdjustments = { [K in keyof StoredAdjustments]?: unknown };
 
-const sentValue = (value: number | string | null | undefined): number | null =>
-  value === null || value === undefined || value === "" ? null : Number(value);
+/** NaN for anything that is not a number, which validateAdjustments refuses. */
+const sentValue = (value: unknown): number | null =>
+  value === null || value === undefined || value === "" ? null : strictNumber(value);
 
 /**
  * The adjustments an edited invoice ends up with.

@@ -30,7 +30,6 @@ import type {
   SyncedListResponse,
 } from "@/lib/synced-data/types";
 import { apiErrorMessage } from "@/lib/api-error-message";
-import { LossTypeSelect } from "@/components/integrations/LossTypeSelect";
 
 const STATUS_TONES: Record<string, StatusTone> = {
   COMPLETED: "success",
@@ -62,7 +61,6 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
     totalPages: 0,
   });
   const [importingId, setImportingId] = useState<string | null>(null);
-  const [lossType, setLossType] = useState("");
   const [detail, setDetail] = useState<SyncedJobRow | null>(null);
 
   // When source/search change, always fetch page 1 (avoid racing page=N
@@ -129,32 +127,22 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
 
   const importJob = async (row: SyncedJobRow) => {
     if (!row.canImport || row.source !== "xero") return;
-    if (!lossType) {
-      toast.error("Choose the type of loss above the list, then import the job");
-      return;
-    }
     try {
       setImportingId(row.id);
       const res = await fetch("/api/integrations/oauth/xero/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jobIds: [row.externalId], jobType: lossType }),
+        body: JSON.stringify({ jobIds: [row.externalId] }),
       });
-      const body = await res.json().catch(() => null);
-      if (!body || res.status >= 500) throw new Error("No clear answer");
+      const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(
-          body.errors?.[0]?.error || apiErrorMessage(body) || body.message || "Import failed",
-        );
+        toast.error(body.error || body.message || "Import failed");
         return;
       }
       toast.success(body.message || "Job imported as report");
       void fetchItems();
     } catch {
-      toast.error(
-        "No clear answer came back, so the job may be in already. Check the list below once it has loaded again.",
-      );
-      void fetchItems();
+      toast.error("Import failed");
     } finally {
       setImportingId(null);
     }
@@ -214,11 +202,6 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
 
   return (
     <>
-      {items.some((row) => row.canImport) && (
-        <div className="mb-3">
-          <LossTypeSelect value={lossType} onChange={setLossType} />
-        </div>
-      )}
       <div className="rounded-lg border border-slate-200/50 dark:border-slate-700/50 bg-slate-100/30 dark:bg-slate-800/30 overflow-hidden">
         <div className="sm:hidden space-y-3 p-4">
           {items.map((row) => (

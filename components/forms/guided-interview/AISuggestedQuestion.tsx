@@ -23,7 +23,7 @@ export interface AISuggestedQuestionProps {
     question: string;
     reasoning: string;
     answer: string;
-  }) => Promise<void>;
+  }) => void;
 }
 
 interface Suggestion {
@@ -44,8 +44,6 @@ export function AISuggestedQuestion({
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [addendum, setAddendum] = useState("");
   const [showAddendum, setShowAddendum] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState(false);
   const lastFetchKeyRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -133,26 +131,16 @@ export function AISuggestedQuestion({
     setShowAddendum(false);
   };
 
-  const handleAccept = async () => {
+  const handleAccept = () => {
     if (!addendum.trim()) {
       setShowAddendum(true);
       return;
     }
-    setSaving(true);
-    setSaveError(false);
-    try {
-      await onAccept({
-        question: suggestion.question,
-        reasoning: suggestion.reasoning,
-        answer: addendum.trim(),
-      });
-    } catch {
-      // What was typed stays in the box to save again.
-      setSaveError(true);
-      return;
-    } finally {
-      setSaving(false);
-    }
+    onAccept({
+      question: suggestion.question,
+      reasoning: suggestion.reasoning,
+      answer: addendum.trim(),
+    });
     setSuggestion(null);
     setShowAddendum(false);
     setAddendum("");
@@ -198,19 +186,12 @@ export function AISuggestedQuestion({
             </div>
           )}
 
-          {saveError && (
-            <p role="alert" className="mt-1 text-xs text-red-700 dark:text-red-300">
-              Your answer was not saved. Check your connection and try again.
-            </p>
-          )}
-
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button
               type="button"
               size="sm"
               variant="default"
-              onClick={() => void handleAccept()}
-              disabled={saving}
+              onClick={handleAccept}
               className="h-7 px-2.5 text-xs"
             >
               {showAddendum ? "Save answer" : "Answer this"}

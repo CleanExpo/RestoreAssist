@@ -5,27 +5,16 @@ const interviewSessionCount = vi.fn();
 const interviewSessionFindUnique = vi.fn();
 const interviewSessionUpdate = vi.fn();
 
-vi.mock("@/lib/prisma", () => {
-  const prisma = {
-    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
-    $executeRaw: async () => 0,
-    activationEvent: { count: async () => 1 },
+vi.mock("@/lib/prisma", () => ({
+  prisma: {
     interviewSession: {
       findMany: (...args: unknown[]) => interviewSessionFindMany(...args),
       count: (...args: unknown[]) => interviewSessionCount(...args),
-      // Asked for on its own after the save, the finishing time is what was saved.
-      findUnique: (args: { select?: object }) =>
-        args.select
-          ? { completedAt: interviewSessionUpdate.mock.calls[0]?.[0].data.completedAt }
-          : interviewSessionFindUnique(args),
-      updateMany: async (...args: unknown[]) => {
-        await interviewSessionUpdate(...args);
-        return { count: 1 };
-      },
+      findUnique: (...args: unknown[]) => interviewSessionFindUnique(...args),
+      update: (...args: unknown[]) => interviewSessionUpdate(...args),
     },
-  };
-  return { prisma };
-});
+  },
+}));
 
 import { InterviewAnalyticsService } from "../interview-analytics-service";
 
@@ -320,7 +309,7 @@ describe("InterviewAnalyticsService — write-side schema validity (RA-6983)", (
     startedAt: new Date(Date.now() - 5 * 60 * 1000),
     reportId: null,
     totalQuestionsAsked: 4,
-    responses: [{ questionId: "q1" }],
+    responses: [{ id: "resp_1" }],
   };
 
   it("trackSessionCompletion persists completion under a strict schema-validating client (no unknown `metadata` argument)", async () => {
@@ -361,6 +350,7 @@ describe("InterviewAnalyticsService — write-side schema validity (RA-6983)", (
     );
 
     expect(metrics).toBeNull();
+    expect(interviewSessionUpdate).not.toHaveBeenCalled();
   });
 
   it("computes duration and completion metrics from the real session row", async () => {
@@ -396,7 +386,7 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
       startedAt: new Date(),
       reportId: null,
       totalQuestionsAsked: 12,
-      responses: [{ questionId: "q1" }, { questionId: "q2" }, { questionId: "q3" }],
+      responses: [{ id: "r1" }, { id: "r2" }, { id: "r3" }],
     });
     interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
 
@@ -420,7 +410,7 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
       startedAt: new Date(),
       reportId: null,
       totalQuestionsAsked: 0,
-      responses: [{ questionId: "q1" }],
+      responses: [{ id: "r1" }],
     });
     interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
 
@@ -443,7 +433,7 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
       startedAt: new Date(),
       reportId: null,
       totalQuestionsAsked: 2,
-      responses: [{ questionId: "q1" }, { questionId: "q2" }, { questionId: "q3" }],
+      responses: [{ id: "r1" }, { id: "r2" }, { id: "r3" }],
     });
     interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
 
@@ -486,5 +476,6 @@ describe("InterviewAnalyticsService — completion write failure (RA-6989 — wa
     await expect(
       InterviewAnalyticsService.trackSessionCompletion("sess_missing", 0, 0, 0),
     ).resolves.toBeNull();
+    expect(interviewSessionUpdate).not.toHaveBeenCalled();
   });
 });

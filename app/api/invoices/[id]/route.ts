@@ -18,18 +18,18 @@ import {
   totalTooLarge,
   validateAdjustments,
 } from "@/lib/invoices/validate-adjustments";
+import { applyInvoiceAdjustments } from "@/lib/invoices/calc";
 import {
-  applyInvoiceAdjustments,
-  gstCents,
-  lineSubtotalCents,
-} from "@/lib/invoices/calc";
+  InvoiceInputError,
+  checkCurrency,
+  checkEstimateLines,
+  readDate,
+  readLines,
+  readText,
+} from "@/lib/invoices/read-invoice";
 import { mergeAdjustments } from "@/lib/invoices/merge-adjustments";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
-import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
-import {
-  getGstTreatmentForCurrency,
-  resolveLineGstRatePercent,
-} from "@/lib/gst-rules";
+import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { canLinkRecord } from "@/lib/auth/assert-tenancy";
 
@@ -352,6 +352,7 @@ export async function PUT(
       discountAmount,
       discountPercentage,
       shippingAmount,
+      currency,
       expectedUpdatedAt,
     } = body;
 
@@ -366,10 +367,38 @@ export async function PUT(
       });
     }
 
+    for (const [field, value] of Object.entries({
+      clientId,
+      customerName,
+      customerEmail,
+      customerPhone,
+      customerAddress,
+      customerABN,
+      notes,
+      terms,
+      footer,
+    })) {
+      readText(value, field);
+    }
+    checkCurrency(currency, gstTreatment.currency);
+    const clientChanged =
+      clientId !== undefined && (clientId || null) !== existing.clientId;
+    // Another customer's invoice says who it is for: nothing of the last one
+    // may stay on it.
+    for (const [field, value] of Object.entries({ customerName, customerEmail })) {
+      if (value === undefined ? clientChanged : !value?.trim()) {
+        throw new InvoiceInputError("Customer name and email are required", {
+          [field]: "Required",
+        });
+      }
+    }
+    const read =
+      lineItems === undefined ? null : readLines(lineItems, gstTreatment);
+
     // D-021: a linked client is read back through this invoice.
     if (
       clientId &&
-      clientId !== existing.clientId &&
+      clientChanged &&
       !(await canLinkRecord(session, "client", clientId))
     ) {
       return apiError(request, {
@@ -400,26 +429,25 @@ export async function PUT(
       }
     };
 
-    // If line items are provided, recalculate financials
+    /** A detail not sent stays as it is, unless it was the former client's. */
+    const keepOrClear = (value: string | null | undefined) =>
+      value === undefined && clientChanged ? null : value;
+
     const updateData: any = {
-      clientId,
+      clientId: clientId === "" ? null : clientId,
       customerName,
       customerEmail,
-      customerPhone,
-      customerAddress,
-      // The former client's ABN must not stay on another client's invoice.
-      customerABN:
-        customerABN === undefined && clientId && clientId !== existing.clientId
-          ? null
-          : customerABN,
-      invoiceDate: invoiceDate ? new Date(invoiceDate) : undefined,
-      dueDate: dueDate ? new Date(dueDate) : undefined,
+      customerPhone: keepOrClear(customerPhone),
+      customerAddress: keepOrClear(customerAddress),
+      customerABN: keepOrClear(customerABN),
+      invoiceDate: readDate(invoiceDate, "invoiceDate"),
+      dueDate: readDate(dueDate, "dueDate"),
       notes,
       terms,
       footer,
       // A link made for the former customer must not open this one's invoice.
       ...((customerEmail !== undefined && customerEmail !== existing.customerEmail) ||
-      (clientId !== undefined && clientId !== existing.clientId)
+      clientChanged
         ? { publicToken: null, publicTokenExpiresAt: null }
         : {}),
     };
@@ -479,112 +507,8 @@ export async function PUT(
       };
     };
 
-    if (lineItems && lineItems.length > 0) {
-      let subtotalExGST = 0;
-      let gstAmount = 0;
-
-      if (
-        !Array.isArray(lineItems) ||
-        !lineItems.every((item) => item !== null && typeof item === "object")
-      ) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "lineItems must be a list of lines",
-          status: 400,
-        });
-      }
-
-      const sentIds = lineItems.flatMap((item: { id?: unknown }) =>
-        typeof item.id === "string" ? [item.id] : [],
-      );
-      if (new Set(sentIds).size !== sentIds.length) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "The same line was sent twice",
-          status: 400,
-        });
-      }
-
-      // Validate numeric line-item fields BEFORE computing totals. A
-      // non-numeric / missing value (e.g. quantity: "abc") would otherwise
-      // produce NaN via parseFloat/parseInt and silently corrupt subtotal,
-      // gstAmount, totalIncGST and amountDue when persisted. Mirrors the
-      // Number.isFinite guard already used elsewhere in this file.
-      for (let index = 0; index < lineItems.length; index++) {
-        const item = lineItems[index];
-        const quantity = parseFloat(item.quantity);
-        const unitPrice = Math.round(parseFloat(item.unitPrice));
-        const requestedGstRate =
-          item.gstRate === null || item.gstRate === undefined || item.gstRate === ""
-            ? gstTreatment.ratePercent
-            : Number(item.gstRate);
-
-        if (!Number.isFinite(quantity) || quantity < 0) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} has an invalid quantity — must be a non-negative number`,
-            status: 400,
-            fields: { [`lineItems.${index}.quantity`]: "Must be a non-negative number" },
-          });
-        }
-        // RA-7650: only the Rounding line of a generated invoice may be negative.
-        if (
-          !Number.isFinite(unitPrice) ||
-          (unitPrice < 0 && item.category !== ROUNDING_LINE_CATEGORY)
-        ) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} has an invalid unit price — must be a non-negative number`,
-            status: 400,
-            fields: { [`lineItems.${index}.unitPrice`]: "Must be a non-negative number" },
-          });
-        }
-        if (!Number.isFinite(requestedGstRate) || requestedGstRate < 0) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} has an invalid GST rate — must be a non-negative number`,
-            status: 400,
-            fields: { [`lineItems.${index}.gstRate`]: "Must be a non-negative number" },
-          });
-        }
-      }
-
-      const processedLineItems = lineItems.map((item: any, index: number) => {
-        const quantity = parseFloat(item.quantity);
-        const unitPrice = Math.round(parseFloat(item.unitPrice));
-        const subtotal = lineSubtotalCents(quantity, unitPrice);
-        const gstRate = resolveLineGstRatePercent(item.gstRate, gstTreatment);
-        const itemGst = gstCents(subtotal, gstRate);
-        const total = subtotal + itemGst;
-
-        subtotalExGST += subtotal;
-        gstAmount += itemGst;
-
-        return {
-          id: typeof item.id === "string" ? item.id : null,
-          fields: {
-            description: item.description,
-            category: item.category,
-            quantity,
-            unitPrice,
-            subtotal,
-            gstRate,
-            gstAmount: itemGst,
-            total,
-            sortOrder: index,
-            estimateLineItemId: item.estimateLineItemId,
-          },
-        };
-      });
-
-      // RA-7650: a negative Rounding line may never take the invoice below zero.
-      if (subtotalExGST < 0) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "Line items cannot total less than zero",
-          status: 400,
-        });
-      }
+    if (read) {
+      const { lines: sentLines, subtotalExGST, gstAmount } = read;
 
       // Refuse a bad discount or shipping before opening the transaction. The
       // same check runs again below on the values that will be saved.
@@ -614,30 +538,41 @@ export async function PUT(
         // A line already on the invoice is changed in place, so what the form
         // does not show stays with it: the estimate line it came from, its
         // account code, unit and tax type.
-        const savedRates = new Map(
+        const savedLines = new Map(
           (
             await tx.invoiceLineItem.findMany({
               where: { invoiceId: id },
-              select: { id: true, gstRate: true },
+              select: { id: true, gstRate: true, estimateLineItemId: true },
             })
-          ).map((line) => [line.id, line.gstRate]),
+          ).map((line) => [line.id, line]),
+        );
+        await checkEstimateLines(
+          tx,
+          sentLines
+            .filter(
+              ({ id: lineId, fields }) =>
+                fields.estimateLineItemId !==
+                savedLines.get(lineId ?? "")?.estimateLineItemId,
+            )
+            .map(({ fields }) => fields.estimateLineItemId),
+          existing.estimateId,
         );
         const update: Prisma.InvoiceLineItemUpdateWithWhereUniqueWithoutInvoiceInput[] =
           [];
         const create: Prisma.InvoiceLineItemCreateWithoutInvoiceInput[] = [];
-        for (const line of processedLineItems) {
-          const savedRate = savedRates.get(line.id ?? "");
-          if (line.id === null || savedRate === undefined) {
+        for (const line of sentLines) {
+          const saved = savedLines.get(line.id ?? "");
+          if (line.id === null || saved === undefined) {
             create.push(line.fields);
             continue;
           }
-          savedRates.delete(line.id);
+          savedLines.delete(line.id);
           update.push({
             where: { id: line.id },
             data: {
               ...line.fields,
               // The tax type names the rate, so it changes when the rate does.
-              ...(savedRate === line.fields.gstRate
+              ...(saved.gstRate === line.fields.gstRate
                 ? {}
                 : {
                     taxType:
@@ -656,7 +591,7 @@ export async function PUT(
             ...updateData,
             ...totals,
             lineItems: {
-              deleteMany: { id: { in: [...savedRates.keys()] } },
+              deleteMany: { id: { in: [...savedLines.keys()] } },
               update,
               create,
             },
@@ -708,12 +643,20 @@ export async function PUT(
         metadata: {
           invoiceNumber: existing.invoiceNumber,
           linesReplaced: true,
-          lineCount: lineItems.length,
+          lineCount: sentLines.length,
         },
         request,
       });
       return NextResponse.json({ invoice });
     } else {
+      // An amount over the lines is refused below, once they are read.
+      const adjustmentError = validateAdjustments(
+        request,
+        { discountAmount, discountPercentage, shippingAmount },
+        MAX_CENTS,
+      );
+      if (adjustmentError) return adjustmentError;
+
       // The lines stay as they are. A discount or shipping change still moves
       // the totals, which the ledger exports and the customer's invoice use.
       const invoice = await prisma.$transaction(async (tx) => {
@@ -791,6 +734,14 @@ export async function PUT(
     }
   } catch (error: any) {
     if (error instanceof AdjustmentsRefusedError) return error.response;
+    if (error instanceof InvoiceInputError) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: error.message,
+        status: 400,
+        fields: error.fields,
+      });
+    }
     if (error instanceof ChangedSinceOpenedError) {
       return apiError(request, {
         code: "CONFLICT",

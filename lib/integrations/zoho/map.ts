@@ -36,8 +36,6 @@ export interface ZohoExternalJob {
 export interface InboundPage {
   rows: Record<string, unknown>[];
   more: boolean;
-  /** Zoho needs this to go past its first 2,000 records. */
-  nextPageToken?: string;
   /** Key names only, when the body was not a record list. */
   emptyShape?: string[];
   errorCode?: string;
@@ -129,14 +127,9 @@ export function readZohoPage(body: unknown): InboundPage {
   const info = isRecord(body.info) ? body.info : {};
   const more = info.more_records === true;
   if (Array.isArray(body.data)) {
-    const nextPageToken = text(info.next_page_token);
-    return {
-      rows: body.data.filter(isRecord),
-      more,
-      ...(nextPageToken ? { nextPageToken } : {}),
-    };
+    return { rows: body.data.filter(isRecord), more };
   }
-  return { rows: [], more, emptyShape: Object.keys(body) };
+  return { rows: [], more: false, emptyShape: Object.keys(body) };
 }
 
 export function mapZohoContact(row: Record<string, unknown>): ZohoExternalClient | null {
@@ -213,8 +206,6 @@ export function mapZohoLead(row: Record<string, unknown>): ZohoExternalJob | nul
     externalId: zohoExternalId("Leads", id),
     title,
     status: text(row.Lead_Status) || "LEAD",
-    // A lead is its own customer: the sync keeps the person under the same id.
-    clientExternalId: zohoExternalId("Leads", id),
     customerName: person || company,
     description: text(row.Description),
     address: joinAddress([

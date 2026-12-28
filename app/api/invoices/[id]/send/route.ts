@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoiceSentEmail } from "@/lib/invoices/email-templates";
 import { isDraft } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { mintPublicToken } from "@/lib/invoices/public-token";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
@@ -17,6 +17,7 @@ import {
   withEmailTimeout,
 } from "@/lib/email";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { EMAIL_NOT_CONFIRMED } from "@/lib/invoices/email-not-confirmed";
 import {
   INVOICE_SELLER_USER_SELECT,
   invoiceSeller,
@@ -33,21 +34,15 @@ function isEmailConfigError(message: string): boolean {
   );
 }
 
-/** Time for the database around the email: half before it goes, half after. */
-const SAVE_ALLOWANCE_MS = 10_000;
-
-/** Undoes the send: the invoice is not the version that was read. */
+/** The invoice is not the version that was read. */
 class ChangedWhileSendingError extends Error {}
 
-/** Undoes the send: the provider refused the email or never answered. */
-class EmailNotSentError extends Error {
-  constructor(readonly reason: unknown) {
-    super(
-      typeof (reason as { message?: unknown } | null)?.message === "string"
-        ? (reason as { message: string }).message
-        : String(reason),
-    );
-  }
+/**
+ * True only when the provider said no. A timeout, a dropped connection or a
+ * success without a receipt can all follow an email that went.
+ */
+function wasRefused(error: { name?: string }): boolean {
+  return error.name === "not_configured" || /^mailtrap_4\d\d$/.test(error.name ?? "");
 }
 
 /** The version on the sender's screen, or null when the page did not say. */
@@ -199,145 +194,140 @@ export async function POST(
         appUrl: process.env.NEXT_PUBLIC_APP_URL || "https://restoreassist.app",
       });
 
-      // The email goes while this transaction holds the invoice, already marked
-      // sent. Until it commits everyone else still sees the invoice as it was,
-      // and an edit waits, then is refused, so the figures in the email are the
-      // figures on the invoice. A refusal, a timeout or a server that stops
-      // undoes the mark and the new link together.
+      // Marked sent, with the link and its history, before the email goes. From
+      // here an edit is refused, so the figures in the email are the figures on
+      // the invoice, and the link in it opens whatever happens next.
       const mine = await ownRecords(userId);
-      /**
-       * Marks it sent, with its link, history and, once the provider has given
-       * one, its reference for the email. Call in a transaction.
-       */
-      const markSent = async (tx: Prisma.TransactionClient, emailId?: string) => {
-        // closeStaleCheckouts is not needed: the balance does not change,
-        // and no payment page can be opened for a draft.
-        const reserved = await tx.invoice.updateMany({
-          where: {
-            id,
-            ...mine,
-            status: invoice.status,
-            updatedAt: invoice.updatedAt,
-          },
-          data: {
-            status: "SENT",
-            sentDate: new Date(),
-            publicToken,
-            ...(newExpiresAt
-              ? {
-                  publicTokenExpiresAt: newExpiresAt,
-                  publicTokenRotatedAt: newRotatedAt,
-                }
-              : {}),
-          },
-        });
-        if (reserved.count === 0) throw new ChangedWhileSendingError();
-
-        // Written before the email goes, so a sent invoice always has it.
-        const history = await tx.invoiceEmail.create({
-          data: {
-            invoiceId: id,
-            emailType: "SENT",
-            recipientEmail: invoice.customerEmail,
-            subject: `Invoice ${invoice.invoiceNumber}`,
-            resendEmailId: emailId,
-          },
-          select: { id: true },
-        });
-        await tx.invoiceAuditLog.create({
-          data: {
-            invoiceId: id,
-            userId,
-            action: "sent",
-            description: `Invoice sent to ${invoice.customerEmail}`,
-          },
-        });
-        return history.id;
-      };
-
-      /** Set once the provider has taken the email, which cannot be undone. */
-      const delivery: { accepted?: { emailId: string | undefined } } = {};
+      let attempt: { emailId: string; auditId: string; updatedAt: Date };
       try {
-        await prisma.$transaction(
-          async (tx) => {
-            const began = Date.now();
-            const historyId = await markSent(tx);
-
-            // Too slow so far to hear back from the provider and still save:
-            // stop now, while nothing has gone.
-            if (Date.now() - began > SAVE_ALLOWANCE_MS / 2) {
-              throw new EmailNotSentError("The invoice took too long to save");
-            }
-            const sent = await withEmailTimeout(
-              sendTransactionalEmail({
-                from: fromAddress,
-                to: invoice.customerEmail,
-                subject: `Invoice ${invoice.invoiceNumber} from ${displayName}`,
-                html: emailHtml,
-                ...(replyTo ? { replyTo } : {}),
-              }),
-            ).catch((error: unknown) => {
-              throw new EmailNotSentError(error);
-            });
-            if (sent.error) throw new EmailNotSentError(sent.error);
-            delivery.accepted = { emailId: sent.data?.id };
-            // Saved with the send or not at all: without it a bounce or a
-            // delivery can never be matched to this invoice.
-            await tx.invoiceEmail.update({
-              where: { id: historyId },
-              data: { resendEmailId: sent.data?.id },
-            });
-          },
-          { timeout: EMAIL_SEND_TIMEOUT_MS + SAVE_ALLOWANCE_MS },
-        ).catch(async (error: unknown) => {
-          if (!delivery.accepted) throw error;
-          // The customer has the email, but its save was lost and the link in
-          // it with that. Save the same again, so the link opens.
-          console.error("Invoice emailed, but not saved as sent:", error);
-          const { emailId } = delivery.accepted;
-          await prisma.$transaction((tx) => markSent(tx, emailId));
+        attempt = await prisma.$transaction(async (tx) => {
+          // closeStaleCheckouts is not needed here: the balance does not
+          // change, and no payment page can be opened for a draft.
+          const reserved = await tx.invoice.updateMany({
+            where: {
+              id,
+              ...mine,
+              status: invoice.status,
+              updatedAt: invoice.updatedAt,
+            },
+            data: {
+              status: "SENT",
+              sentDate: new Date(),
+              publicToken,
+              ...(newExpiresAt
+                ? {
+                    publicTokenExpiresAt: newExpiresAt,
+                    publicTokenRotatedAt: newRotatedAt,
+                  }
+                : {}),
+            },
+          });
+          if (reserved.count === 0) throw new ChangedWhileSendingError();
+          const { updatedAt } = await tx.invoice.findUniqueOrThrow({
+            where: { id },
+            select: { updatedAt: true },
+          });
+          const email = await tx.invoiceEmail.create({
+            data: {
+              invoiceId: id,
+              emailType: "SENT",
+              recipientEmail: invoice.customerEmail,
+              subject: `Invoice ${invoice.invoiceNumber}`,
+            },
+            select: { id: true },
+          });
+          const audit = await tx.invoiceAuditLog.create({
+            data: {
+              invoiceId: id,
+              userId,
+              action: "sent",
+              description: `Invoice sent to ${invoice.customerEmail}`,
+            },
+            select: { id: true },
+          });
+          return { emailId: email.id, auditId: audit.id, updatedAt };
         });
       } catch (error: unknown) {
-        if (delivery.accepted) {
-          console.error("Invoice emailed, and still not saved as sent:", error);
-          return apiError(request, {
-            code: "INTERNAL",
-            message:
-              "The email went to your customer, but the invoice could not be marked as sent, so its link may not open. Reload this page. If it does not say sent, send it again and tell your customer to use the newer email.",
-            status: 500,
-            err: error,
-            stage: "send-save",
-          });
-        }
-        if (error instanceof ChangedWhileSendingError) {
-          const response = apiError(request, {
-            code: "CONFLICT",
-            message:
-              "This invoice changed while it was being sent, so it was not sent. Check it, then send it again.",
-            status: 409,
-          });
-          // The same key may send it once the invoice has been checked.
-          response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
-          return response;
-        }
-        if (!(error instanceof EmailNotSentError)) throw error;
+        if (!(error instanceof ChangedWhileSendingError)) throw error;
+        return notWhatWasShown(request);
+      }
+
+      const sent = await withEmailTimeout(
+        sendTransactionalEmail({
+          from: fromAddress,
+          to: invoice.customerEmail,
+          subject: `Invoice ${invoice.invoiceNumber} from ${displayName}`,
+          html: emailHtml,
+          ...(replyTo ? { replyTo } : {}),
+        }),
+        // Longer than the send's own limit, which says what went wrong.
+        EMAIL_SEND_TIMEOUT_MS + 1_000,
+      ).catch((error: unknown) => ({
+        data: null,
+        error: { name: "send_failed", message: String(error) },
+      }));
+
+      if (sent.error && wasRefused(sent.error)) {
         // RA-786: do not leak raw provider messages to clients
-        console.error("Email send error:", error.reason);
+        console.error("Email send error:", sent.error);
+        // Nothing went, so put it back as it was, version and all, unless
+        // something has happened to the invoice since.
+        await prisma.$transaction(async (tx) => {
+          const undone = await tx.invoice.updateMany({
+            where: { id, status: "SENT", updatedAt: attempt.updatedAt },
+            data: {
+              status: invoice.status,
+              sentDate: invoice.sentDate,
+              publicToken: invoice.publicToken,
+              publicTokenExpiresAt: invoice.publicTokenExpiresAt,
+              publicTokenRotatedAt: invoice.publicTokenRotatedAt,
+              updatedAt: invoice.updatedAt,
+            },
+          });
+          if (undone.count === 0) return;
+          await tx.invoiceEmail.delete({ where: { id: attempt.emailId } });
+          await tx.invoiceAuditLog.delete({ where: { id: attempt.auditId } });
+        });
+        // It could be paid online while it was marked sent. A draft cannot.
+        await closeStaleCheckouts(id);
         return apiError(request, {
           code: "UPSTREAM_FAILED",
-          message: isEmailConfigError(error.message)
+          message: isEmailConfigError(sent.error.message ?? "")
             ? "Email service misconfigured — check MAILTRAP_API_KEY and SENDER_EMAIL (verified domain)."
             : "Failed to send invoice email. Please try again shortly.",
           status: 503,
-          err: error.reason,
+          err: sent.error,
           stage: "send-email",
         });
       }
 
+      if (sent.error || !sent.data?.id) {
+        // It may have gone. Sending it again could be a second email, so the
+        // invoice stays sent and the person is told to find out first. This
+        // answer is kept under the key, so a retry does not send either.
+        console.error("Invoice email not confirmed:", sent.error);
+        return NextResponse.json({ success: true, confirmed: false, message: EMAIL_NOT_CONFIRMED });
+      }
+
+      // Without this a bounce or a delivery cannot be matched to the invoice.
+      const emailId = sent.data.id;
+      const saveReference = () =>
+        prisma.invoiceEmail.update({
+          where: { id: attempt.emailId },
+          data: { resendEmailId: emailId },
+          select: { id: true },
+        });
+      await saveReference()
+        .catch(saveReference)
+        .catch((error: unknown) =>
+          console.error("Invoice emailed, but its reference was not saved:", error),
+        );
+
       return NextResponse.json({
         success: true,
+        confirmed: true,
         message: "Invoice sent successfully",
-        emailId: delivery.accepted?.emailId,
+        emailId,
       });
     } catch (error: unknown) {
       console.error("Error sending invoice:", error);
