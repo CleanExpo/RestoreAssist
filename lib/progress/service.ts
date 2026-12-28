@@ -96,9 +96,8 @@ export interface TransitionArgs {
  *
  * This function adds the missing WHICH-report dimension. The rule is exactly
  * `assertReportTenancy`'s, and is delegated to it so there is one place to
- * change it: the report owner; an ADMIN — per the database — of the owner's
- * own organisation; or an allowlisted platform-support ADMIN
- * (`PLATFORM_SUPPORT_USER_IDS`, fails closed when unset).
+ * change it: the report owner, or an ADMIN — per the database — of the owner's
+ * own organisation. RestoreAssist staff are no exception (RA-9330).
  *
  * RA-7628: `actorRole` is deliberately NOT consulted. It was a global ADMIN
  * bypass, and every firm that self-registers is ADMIN of its own account, so

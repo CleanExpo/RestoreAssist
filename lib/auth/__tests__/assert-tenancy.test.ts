@@ -316,27 +316,27 @@ describe("resolveInspectionWrite", () => {
     expect(r.status).toBe(404);
   });
 
-  // Was "admin: bypasses ownership — id-only scope, no child relation filter".
-  // The id-only write scope is the dangerous one: it let a later update touch
-  // a record the caller does not own. It now belongs to platform support only.
-  it("platform support operator: id-only scope, no child relation filter", async () => {
+  // An id-only write scope lets a later update touch a record the caller does
+  // not own. RA-9330: staff no longer get one either.
+  it("RestoreAssist staff: 404 on another business's job, never an id-only scope", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "admin_1");
     userFindUnique.mockResolvedValue({
       role: "ADMIN",
       organizationId: "org_a",
     });
     inspFindUnique.mockResolvedValue({ id: "insp_1" });
+    inspFindFirst.mockResolvedValue(null);
     const r = await resolveInspectionWrite(
       { user: { id: "admin_1", role: "ADMIN" } },
       "insp_1",
     );
-    expect(r.ok).toBe(true);
-    if (!r.ok) throw new Error("unreachable");
-    expect(r.data.inspectionWhere).toEqual({ id: "insp_1" });
-    expect(r.data.childInspectionFilter).toBeUndefined();
-    // a platform operator must not be narrowed by an ownership findFirst
-    expect(inspFindFirst).not.toHaveBeenCalled();
     vi.unstubAllEnvs();
+    expect(r).toMatchObject({ ok: false, status: 404 });
+    expect(inspFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ OR: expect.any(Array) }),
+      }),
+    );
   });
 
   it("tenant ADMIN gets a SCOPED write filter, never id-only", async () => {
