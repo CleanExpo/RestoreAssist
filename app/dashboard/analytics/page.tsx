@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Link from "next/link";
 import {
   Loader2,
@@ -82,7 +82,15 @@ import {
 const REVENUE_COLOUR = CHART_SERIES[0];
 const REPORTS_COLOUR = CHART_SERIES[1];
 
+/** How many times the page loads again by itself while reports are changing. */
+const MOST_RELOADS = 2;
+
+/** The figures of an answer that came, or null. */
+const figuresIn = async (res: Response) => (res.ok ? res.json() : null);
+
 interface AnalyticsData {
+  /** What the figures were read from: cards that agree carry the same stamp. */
+  asOf?: string;
   kpis: {
     totalReports: { value: number; change: string };
     totalRevenue: { value: number; formatted: string; change: string } | null;
@@ -214,6 +222,25 @@ function AnalyticsForReader() {
   const [insightsData, setInsightsData] = useState<InsightsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Set when reports kept changing while the cards were read.
+  const [unsettled, setUnsettled] = useState(false);
+  const reloads = useRef(0);
+  const loadAgain = useCallback(() => setFilters((f) => ({ ...f })), []);
+  // Two cards load by themselves, once the rest of the page has. One that read
+  // newer reports than the page shows has the page read again.
+  const pageAsOf = useRef<string | undefined>(undefined);
+  const onAsOf = useCallback(
+    (asOf: string | undefined) => {
+      if (!asOf || !pageAsOf.current || asOf === pageAsOf.current) return;
+      if (reloads.current >= MOST_RELOADS) {
+        setUnsettled(true);
+        return;
+      }
+      reloads.current += 1;
+      loadAgain();
+    },
+    [loadAgain],
+  );
   const [chosenMetric, setSelectedMetric] = useState<"revenue" | "reports">(
     "revenue",
   );
@@ -331,6 +358,7 @@ function AnalyticsForReader() {
   useEffect(() => {
     // A slower answer to an earlier choice must not replace this one's.
     let current = true;
+    pageAsOf.current = undefined;
     const fetchAnalytics = async () => {
       try {
         setLoading(true);
@@ -344,60 +372,41 @@ function AnalyticsForReader() {
           return fetch(url);
         };
 
-        const [
-          analyticsRes,
-          projectionsRes,
-          completionRes,
-          activityFeedRes,
-          insightsRes,
-        ] = await Promise.all([
-          load("/api/analytics"),
-          load("/api/analytics/revenue-projections", { days: "90" }),
-          load("/api/analytics/completion-metrics"),
-          load("/api/analytics/activity-feed", { limit: "50" }),
-          load("/api/analytics/insights"),
-        ]);
-
-        if (!current) return;
-        if (!analyticsRes.ok) throw new Error("Failed to load analytics");
-
-        const analyticsJson = await analyticsRes.json();
-        if (!current) return;
-        setData(analyticsJson);
-        setAnswered(query);
-
-        if (projectionsRes.ok) {
-          const projectionsJson = await projectionsRes.json();
+        // The cards are read one by one. If a report changed between two of
+        // them they would disagree, so they are all read again.
+        for (;;) {
+          const answers = await Promise.all([
+            load("/api/analytics"),
+            load("/api/analytics/revenue-projections", { days: "90" }),
+            load("/api/analytics/completion-metrics"),
+            load("/api/analytics/activity-feed", { limit: "50" }),
+            load("/api/analytics/insights"),
+          ]);
           if (!current) return;
-          setProjectionData(projectionsJson);
-          setProjectionUnavailable(false);
-        } else {
-          setProjectionData(null);
-          setProjectionUnavailable(true);
-        }
-
-        if (completionRes.ok) {
-          const completionJson = await completionRes.json();
+          if (!answers[0].ok) throw new Error("Failed to load analytics");
+          const [main, projections, completion, activityFeed, movers] = await Promise.all(
+            answers.map(figuresIn),
+          );
           if (!current) return;
-          setCompletionData(completionJson);
-        } else {
-          setCompletionData(null);
-        }
 
-        if (activityFeedRes.ok) {
-          const activityFeedJson = await activityFeedRes.json();
-          if (!current) return;
-          setActivityFeedData(activityFeedJson);
-        } else {
-          setActivityFeedData(null);
-        }
-
-        if (insightsRes.ok) {
-          const insightsJson = await insightsRes.json();
-          if (!current) return;
-          setInsightsData(insightsJson);
-        } else {
-          setInsightsData(null);
+          const stamps = [main, projections, completion, activityFeed, movers].flatMap(
+            (answer) => answer?.asOf ?? [],
+          );
+          const agree = new Set(stamps).size < 2;
+          if (!agree && reloads.current < MOST_RELOADS) {
+            reloads.current += 1;
+            continue;
+          }
+          setUnsettled(!agree);
+          setData(main);
+          setAnswered(query);
+          setProjectionData(projections);
+          setProjectionUnavailable(!projections);
+          setCompletionData(completion);
+          setActivityFeedData(activityFeed);
+          setInsightsData(movers);
+          pageAsOf.current = agree ? main?.asOf : undefined;
+          break;
         }
       } catch (err) {
         if (!current) return;
@@ -419,7 +428,14 @@ function AnalyticsForReader() {
     };
   }, [query]);
 
-  const reload = () => setFilters((f) => ({ ...f }));
+  const reload = () => {
+    reloads.current = 0;
+    loadAgain();
+  };
+  const choose = (chosen: AnalyticsFiltersType) => {
+    reloads.current = 0;
+    setFilters(chosen);
+  };
 
   const handleExport = async (format: "csv" | "excel" | "pdf") => {
     try {
@@ -484,7 +500,7 @@ function AnalyticsForReader() {
 
       <DashboardPanel className="p-3 sm:p-4">
         <AnalyticsFilters
-          onFiltersChange={setFilters}
+          onFiltersChange={choose}
           isLoading={loading}
           onExport={data?.period && data.version && !moneyWithheld ? handleExport : undefined}
         />
@@ -533,6 +549,20 @@ function AnalyticsForReader() {
             onClick={reload}
           >
             Retry
+          </Button>
+        </div>
+      )}
+
+      {unsettled && !loading && !error && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-4 py-3"
+        >
+          <p className="text-sm text-foreground">
+            Reports are being changed right now, so some cards may not agree with each other yet.
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={reload}>
+            Refresh figures
           </Button>
         </div>
       )}
@@ -675,7 +705,7 @@ function AnalyticsForReader() {
             </div>
           )}
 
-          {!moneyWithheld && <AINarrativeCard filters={query} />}
+          {!moneyWithheld && <AINarrativeCard filters={query} onAsOf={onAsOf} />}
 
           {insightsData ? (
             <ExecutiveSummary
@@ -912,7 +942,7 @@ function AnalyticsForReader() {
           </DashboardPanel>
 
           <DashboardPanel padded={false}>
-            <MonthlyVolumeChart filters={query} months={12} />
+            <MonthlyVolumeChart filters={query} months={12} onAsOf={onAsOf} />
           </DashboardPanel>
 
           {completionData && (

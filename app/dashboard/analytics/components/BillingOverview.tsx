@@ -49,6 +49,7 @@ interface BillingData {
     byPlan: {
       monthly: number;
       yearly: number;
+      other: number;
     };
   };
   metrics: {
@@ -267,6 +268,8 @@ export default function BillingOverview() {
             >
               {data.subscriptions.byPlan.monthly} monthly,{" "}
               {data.subscriptions.byPlan.yearly} yearly
+              {data.subscriptions.byPlan.other > 0 &&
+                `, ${data.subscriptions.byPlan.other} on other plans not counted here`}
             </span>
           </div>
         </div>
@@ -380,7 +383,7 @@ export default function BillingOverview() {
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              Conversion Rate
+              Trials That Subscribed
             </p>
             <p
               className={cn(
@@ -566,13 +569,13 @@ export default function BillingOverview() {
                   label: "Monthly Plan",
                   count: data.subscriptions.byPlan.monthly,
                   color: "bg-blue-500",
-                  revenue: `$${(data.subscriptions.byPlan.monthly * 99).toLocaleString()}/mo`,
+                  revenue: `$${data.mrr.monthly.toLocaleString()}/mo`,
                 },
                 {
                   label: "Yearly Plan",
                   count: data.subscriptions.byPlan.yearly,
                   color: "bg-purple-500",
-                  revenue: `$${(data.subscriptions.byPlan.yearly * 99).toLocaleString()}/mo equiv`,
+                  revenue: `$${data.mrr.yearly.toLocaleString()}/mo equiv`,
                 },
               ].map((plan) => (
                 <div
@@ -624,7 +627,7 @@ export default function BillingOverview() {
                 "text-foreground",
               )}
             >
-              Credit Usage (Active Users)
+              Credit Usage (Active and Trial Users)
             </h4>
             <div className="grid grid-cols-2 gap-3">
               <div

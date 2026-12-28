@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -756,6 +757,7 @@ async function processInspectionComplete(
     : null;
 
   // Step 4: Determine scope items
+  // Each gets its id here, so the cost worked out for it below can name it.
   const scopeItems = determineScopeItems({
     category: primaryCategory,
     class: primaryClass,
@@ -775,11 +777,12 @@ async function processInspectionComplete(
     buildingCodeRequirements: buildingCodeRequirements || undefined,
     buildingCodeTriggers: buildingCodeTriggers || undefined,
     environmentalData: inspection.environmentalData,
-  });
+  }).map((scopeItem) => ({ ...scopeItem, id: randomUUID() }));
 
   // Save scope items — one batched write instead of N sequential creates.
   await prisma.scopeItem.createMany({
     data: scopeItems.map((scopeItem) => ({
+      id: scopeItem.id,
       inspectionId,
       itemType: scopeItem.itemType,
       description: scopeItem.description,

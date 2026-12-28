@@ -15,9 +15,12 @@ import { NextRequest } from "next/server";
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => {
+  const aggregate = async () => ({ _count: { _all: 0 }, _max: { updatedAt: null } });
   const prisma = {
     user: { findUnique: vi.fn() },
-    report: { findMany: vi.fn() },
+    report: { findMany: vi.fn(), aggregate },
+    estimate: { aggregate },
+    client: { aggregate },
     $transaction: (run: (tx: unknown) => unknown) => run(prisma),
   };
   return { prisma };

@@ -15,6 +15,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { inflateSync } from "zlib";
 import { generateDisputePack } from "../dispute-pack";
+import { buildEstimateLines } from "../estimate-lines";
+import { estimateCosts, type CostEstimateResult } from "../nir-cost-estimation";
 
 vi.mock("@/lib/auth/own-records", () =>
   import("@/lib/auth/__tests__/helpers/own-records-current-member"),
@@ -196,7 +198,7 @@ describe("dispute pack rendering: reasons beside each cost", () => {
   const kitchen = scope("s1", "Remove wet plasterboard in kitchen", "Kitchen reason");
   const laundry = scope("s2", "Remove wet plasterboard in laundry", "Laundry reason");
   const reasons = async (scopeItems: unknown[], costEstimates: unknown[]) =>
-    (await drawnTextFor({ ...inspectionFixture(), scopeItems, costEstimates })).filter((t) => / reason$/.test(t));
+    (await drawnTextFor({ ...inspectionFixture(), scopeItems, costEstimates })).filter((t) => /^\w+ reason$/.test(t));
 
   it("gives a cost the reason of the item it was made for", async () => {
     expect(await reasons([kitchen, laundry], [cost(laundry.description, "s2"), cost(kitchen.description, "s1")]))
@@ -260,5 +262,84 @@ describe("dispute pack rendering: what it says about custody hashes", () => {
     ).join(" ");
     expect(joined).toContain("an item with no name");
     expect(joined).toContain(`${"x".repeat(57)}...`);
+  });
+});
+
+describe("dispute pack rendering: an estimate and the scope it was made for", () => {
+  const item = (id: string, over: Record<string, unknown> = {}) => ({
+    id, itemType: "remove_carpet", description: `Remove carpet ${id}`, quantity: 4, unit: "m²",
+    justification: `${id} reason`, isSelected: true, ...over,
+  });
+  /** The rows a real estimate of these items is saved as. */
+  const estimateOf = async (items: ReturnType<typeof item>[]) =>
+    buildEstimateLines((await estimateCosts(items)) as CostEstimateResult);
+  const pack = async (scopeItems: unknown[], costEstimates: unknown[], prices = true) =>
+    (await drawnTextFor({ ...inspectionFixture(), scopeItems, costEstimates }, prices)).join(" ");
+  const STALE = "The scope of works has changed since this estimate was saved";
+
+  it("names on every line, priced or not, the item it was made for", async () => {
+    const items = [item("hall"), item("den", { description: "Remove carpet hall" }), item("odd", { itemType: "nobody_prices_this" })];
+    const lines = await estimateOf(items);
+    expect(lines.map((line) => line.scopeItemId)).toEqual(["hall", "den", "odd", null]);
+    // Two items with the same words each keep their own reason.
+    const text = await pack(items, lines);
+    expect(text).toContain("hall reason");
+    expect(text).toContain("den reason");
+    expect(text).toContain("All selected scope items");
+    expect(text).not.toContain(STALE);
+    expect(text).not.toMatch(/not recorded|Not in the current scope|Estimated Value \(/);
+  });
+
+  it("says the estimate is out of date when other work was selected since", async () => {
+    for (const prices of [true, false]) {
+      const text = await pack([item("repair")], await estimateOf([item("extract")]), prices);
+      expect(text).toContain(STALE);
+      expect(text).toContain("Not in the current scope");
+      expect(text).toContain("In the current scope, but not in this estimate");
+      expect(text).toContain("- Remove carpet repair (4 m²)");
+      expect(text).not.toContain("All selected scope items");
+      expect(text.includes("Estimated Value (saved before the scope changed)")).toBe(prices);
+    }
+  });
+
+  it.each([
+    ["its quantity", { quantity: 9 }],
+    ["its description", { description: "Lift carpet" }],
+  ])("marks a line whose item has had %s changed", async (_what, change) => {
+    const text = await pack([item("hall", change)], await estimateOf([item("hall")]));
+    expect(text).toContain(STALE);
+    expect(text).toContain("Item changed since this estimate");
+  });
+
+  it("leaves a charge for the whole job unmarked", async () => {
+    const lines = await estimateOf([item("hall")]);
+    expect(lines.at(-1)!.description).toContain("Contingency");
+    expect(await pack([item("hall")], lines)).not.toMatch(/Not in the current scope/);
+  });
+
+  it("accounts for older lines by their words, and marks the ones it can't place", async () => {
+    const items = [item("hall"), item("den")];
+    const older = (await estimateOf(items)).map((line) => ({ ...line, scopeItemId: null }));
+    const plain = await pack(items, older);
+    expect(plain).not.toContain(STALE);
+    expect(plain).toContain("den reason");
+
+    const twins = [item("hall"), item("den", { description: "Remove carpet hall" })];
+    const unclear = await pack(twins, (await estimateOf(twins)).map((line) => ({ ...line, scopeItemId: null })));
+    expect(unclear).not.toContain(STALE);
+    expect(unclear).toContain("Which item this is for was not");
+    expect(unclear).not.toMatch(/hall reason|den reason/);
+    // Three lines can't be for two items.
+    const three = [older[0], older[0], older[1]];
+    expect(await pack(items, three)).toContain("Not in the current scope");
+  });
+
+  it("prints a long reason in full, with the headings again on each page it reaches", async () => {
+    const words = Array.from({ length: 900 }, (_, i) => `w${i}`);
+    const items = [item("hall", { justification: words.join(" ") })];
+    const drawn = await drawnTextFor({ ...inspectionFixture(), scopeItems: items, costEstimates: await estimateOf(items) });
+    const all = drawn.join(" ").split(" ");
+    expect(words.filter((word) => !all.includes(word))).toEqual([]);
+    expect(drawn.filter((text) => text === "S500 Reference").length).toBeGreaterThan(1);
   });
 });

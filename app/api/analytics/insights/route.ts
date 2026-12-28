@@ -17,7 +17,7 @@ import {
   totalRevenue,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
-import { everyRow, askedFilters } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, readAsOf } from "@/lib/analytics/report-query";
 
 export async function GET(request: NextRequest) {
   try {
@@ -141,10 +141,15 @@ export async function GET(request: NextRequest) {
           select: baseSelect,
         }),
       );
-    const [currentReports, previousReports] = await Promise.all([
-      reportsBetween({ gte: period.start, lte: period.end }),
-      reportsBetween({ gte: period.previousStart, lt: period.start }),
-    ]);
+    const {
+      read: [currentReports, previousReports],
+      asOf,
+    } = await readAsOf(own, () =>
+      Promise.all([
+        reportsBetween({ gte: period.start, lte: period.end }),
+        reportsBetween({ gte: period.previousStart, lt: period.start }),
+      ]),
+    );
 
     const currentWithCost = currentReports.map((r) => ({
       ...r,
@@ -272,6 +277,7 @@ export async function GET(request: NextRequest) {
       .join(" ");
 
     return NextResponse.json(await moneySafe(session, {
+      asOf,
       summary,
       periodComparison: {
         currentReports: currentReports.length,

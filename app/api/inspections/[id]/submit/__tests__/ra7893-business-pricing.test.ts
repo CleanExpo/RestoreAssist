@@ -241,6 +241,20 @@ describe("submit route — RA-7893 business pricing", () => {
     expect(statusesWritten()).toContain("ESTIMATED");
   });
 
+  it("prices the scope items it saved, by the ids it saved them with", async () => {
+    mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: BUSINESS_RATES });
+    const { POST } = await import("../route");
+    expect((await POST(submit(), params)).status).toBe(200);
+
+    const saved = mockScopeItemCreateMany.mock.calls[0][0].data as Array<{ id: string; description: string }>;
+    const priced = mockEstimateCosts.mock.calls[0][0] as Array<{ id: string; description: string }>;
+    expect(saved.length).toBeGreaterThan(1);
+    expect(new Set(saved.map((item) => item.id)).size).toBe(saved.length);
+    expect(priced.map(({ id, description }) => ({ id, description }))).toEqual(
+      saved.map(({ id, description }) => ({ id, description })),
+    );
+  });
+
   it("prices nothing when the inspection's business cannot be proven", async () => {
     mockResolveInspectionRates.mockResolvedValue({ ok: false });
     const { POST } = await import("../route");

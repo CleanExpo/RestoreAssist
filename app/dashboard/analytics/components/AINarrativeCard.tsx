@@ -21,11 +21,14 @@ interface NarrativeResponse {
   narrative: string;
   generatedAt: string;
   cacheHit: boolean;
+  asOf?: string;
 }
 
 interface AINarrativeCardProps {
   /** The page's filters, as every other card sends them. */
   filters?: Record<string, string>;
+  /** Told what the summary was read from, so the page can keep its cards together. */
+  onAsOf?: (asOf: string | undefined) => void;
 }
 
 /**
@@ -56,6 +59,7 @@ const NO_FILTERS: Record<string, string> = {};
 
 export default function AINarrativeCard({
   filters = NO_FILTERS,
+  onAsOf,
 }: AINarrativeCardProps) {
   const [narrative, setNarrative] = useState<string | null>(null);
   const [generatedAt, setGeneratedAt] = useState<string | null>(null);
@@ -67,6 +71,10 @@ export default function AINarrativeCard({
 
   // A slower answer to an earlier choice must not replace this one's.
   const latest = useRef(0);
+  const tellPage = useRef(onAsOf);
+  useEffect(() => {
+    tellPage.current = onAsOf;
+  }, [onAsOf]);
 
   const fetchNarrative = useCallback(async (refresh = false) => {
     const mine = ++latest.current;
@@ -106,6 +114,7 @@ export default function AINarrativeCard({
       setEmpty(
         data.narrative.toLowerCase().includes("no reports in the selected"),
       );
+      tellPage.current?.(data.asOf);
     } catch (err) {
       if (mine !== latest.current) return;
       const message =
@@ -119,6 +128,10 @@ export default function AINarrativeCard({
 
   useEffect(() => {
     fetchNarrative();
+    // Nor one still on its way when the card is taken off the page.
+    return () => {
+      latest.current += 1;
+    };
   }, [fetchNarrative]);
 
   if (loading) {

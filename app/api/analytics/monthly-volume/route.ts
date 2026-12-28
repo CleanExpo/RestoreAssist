@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 import { calendarDay, changePercent, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, askedFilters } from "@/lib/analytics/report-query";
+import { analyticsTarget, everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
 
 interface MonthlyData {
   month: string;
@@ -32,17 +32,16 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     // RA-1307 — cap months so ?months=1e9 doesn't aggregate over a gigantic
     // range. Clamp to [1, 60] — 5 years of monthly data is the practical ceiling.
-    const months = Math.min(
-      60,
-      Math.max(1, parseInt(searchParams.get("months") || "12") || 12),
-    );
+    const months = askedNumber(searchParams, "months", { otherwise: 12, most: 60 });
     const target = await analyticsTarget(session.user.id, searchParams.get("userId"));
     if (!target.ok) return apiError(request, target);
     const filters = askedFilters(searchParams);
-    if (!filters) {
+    if (!filters || months === null) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "Choose a listed status, and give each filter once",
+        message: filters
+          ? "months must be a whole number above 0"
+          : "Choose a listed status, and give each filter once",
         status: 400,
       });
     }
@@ -62,7 +61,7 @@ export async function GET(request: NextRequest) {
 
     // Fetch reports grouped by month
     const own = await ownRecords(target.userId);
-    const reports = await everyRow(filters.hazardType, (page, db) => db.report.findMany({
+    const { read: reports, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
         // Two days early: time zones can be 26 hours apart. A report from the
@@ -85,7 +84,7 @@ export async function GET(request: NextRequest) {
           select: { totalIncGST: true },
         },
       },
-    }));
+    })));
 
     // Group by month
     const monthlyMap = new Map<string, MonthlyData>();
@@ -163,6 +162,7 @@ export async function GET(request: NextRequest) {
     const worstMonth = sortedByReports[sortedByReports.length - 1];
 
     return NextResponse.json(await moneySafe(session, {
+      asOf,
       monthlyData,
       summary: {
         totalReports,

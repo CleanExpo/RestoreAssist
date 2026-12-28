@@ -36,7 +36,7 @@ import {
   reportPeriod,
   reportRevenue,
 } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, askedFilters } from "@/lib/analytics/report-query";
+import { analyticsTarget, everyRow, askedFilters, readAsOf } from "@/lib/analytics/report-query";
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
@@ -264,10 +264,15 @@ export async function GET(request: NextRequest) {
           select: reportSelect,
         }),
       );
-    const [currentReports, previousReports] = await Promise.all([
-      reportsBetween({ gte: period.start, lte: period.end }),
-      reportsBetween({ gte: period.previousStart, lt: period.start }),
-    ]);
+    const {
+      read: [currentReports, previousReports],
+      asOf,
+    } = await readAsOf(own, () =>
+      Promise.all([
+        reportsBetween({ gte: period.start, lte: period.end }),
+        reportsBetween({ gte: period.previousStart, lt: period.start }),
+      ]),
+    );
 
     const clientOf = clientNamer([...currentReports, ...previousReports]);
     const current = aggregate(currentReports, clientOf);
@@ -306,6 +311,7 @@ export async function GET(request: NextRequest) {
     const cached = narrativeCache.get(cacheKey);
     if (cached && searchParams.get("refresh") !== "1") {
       return NextResponse.json({
+        asOf,
         narrative: cached.narrative,
         generatedAt: cached.generatedAt,
         cacheHit: true,
@@ -332,6 +338,7 @@ export async function GET(request: NextRequest) {
 
     if (currentReports.length === 0 && previousReports.length === 0) {
       return NextResponse.json({
+        asOf,
         narrative:
           "No reports in the selected period yet. Generate your first report to see trends.",
         generatedAt: new Date().toISOString(),
@@ -398,6 +405,7 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({
+      asOf,
       narrative: result.data.narrative,
       generatedAt,
       cacheHit: false,

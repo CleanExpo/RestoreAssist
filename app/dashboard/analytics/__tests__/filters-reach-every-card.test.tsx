@@ -280,3 +280,97 @@ it("names both hazards when they are level", async () => {
   expect(await screen.findByText("Fire and Water")).toBeInTheDocument();
   expect(screen.getByText("3 reports each")).toBeInTheDocument();
 });
+
+/** Answers every card, each with the stamp `stampOf` gives it for that load. */
+function stamped(stampOf: (card: string, load: number) => string) {
+  const others = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/workspace/provider-connections") {
+      return new Response(JSON.stringify({ workspaceId: "w", connections: [{ provider: "ANTHROPIC", status: "ACTIVE" }] }));
+    }
+    const card = url.pathname.replace("/api/analytics", "");
+    if (!url.pathname.startsWith("/api/analytics") || !CARDS.includes(card)) return others(input, init);
+    asked.push(url);
+    const load = asked.filter((u) => u.pathname === url.pathname).length;
+    const asOf = stampOf(card, load);
+    const body: Record<string, unknown> = {
+      "": { ...ANALYTICS, hazardDistribution: [{ name: "Water", value: load, color: "" }] },
+      "/insights": { summary: `Read ${load}` },
+      "/monthly-volume": { monthlyData: [], summary: null },
+      "/narrative": { narrative: `Written ${load}`, generatedAt: "2026-12-15T00:00:00Z", cacheHit: false },
+    };
+    return new Response(JSON.stringify({ ...(body[card] ?? {}) as object, asOf }), { status: body[card] ? 200 : 404 });
+  }));
+}
+const loads = (card: string) => asked.filter((u) => u.pathname === `/api/analytics${card}`).length;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+it("loads once when every card was read from the same reports", async () => {
+  stamped(() => "same");
+  render(<AnalyticsPage />);
+  await screen.findByText("Written 1");
+  await settle();
+  expect(loads("")).toBe(1);
+  expect(screen.queryByText(/may not agree/)).not.toBeInTheDocument();
+});
+
+it("reads the cards again when a report changed between two of them, and never shows both", async () => {
+  // The totals were read before the change and the summary after it.
+  stamped((card, load) => (card === "" && load === 1 ? "old" : "new"));
+  render(<AnalyticsPage />);
+  await screen.findByText("Read 2");
+  await settle();
+  expect(loads("")).toBe(2);
+  expect(screen.getByText("2 reports")).toBeInTheDocument();
+  expect(screen.queryByText(/may not agree/)).not.toBeInTheDocument();
+});
+
+it.each(["/narrative", "/monthly-volume"])("reloads the page when %s alone read newer reports", async (card) => {
+  stamped((asked, load) => (load === 1 && asked !== card ? "old" : "new"));
+  render(<AnalyticsPage />);
+  await waitFor(() => expect(loads("")).toBe(2));
+  await screen.findByText("Read 2");
+  await settle();
+  expect(loads("")).toBe(2);
+});
+
+it("reloads the page when only the written summary is refreshed and figures have changed", async () => {
+  let changed = false;
+  stamped(() => (changed ? "new" : "old"));
+  render(<AnalyticsPage />);
+  await screen.findByText("Written 1");
+  await settle();
+  expect(loads("")).toBe(1);
+  changed = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh AI narrative" }));
+  await waitFor(() => expect(loads("")).toBe(2));
+});
+
+it("stops, and says so, when reports keep changing", async () => {
+  let n = 0;
+  stamped(() => `stamp ${n++}`);
+  render(<AnalyticsPage />);
+  await screen.findByText(/some cards may not agree/);
+  await settle();
+  const before = loads("");
+  expect(before).toBeLessThanOrEqual(3);
+  await settle();
+  expect(loads("")).toBe(before);
+  stamped(() => "calm");
+  fireEvent.click(screen.getByRole("button", { name: "Refresh figures" }));
+  await waitFor(() => expect(screen.queryByText(/may not agree/)).not.toBeInTheDocument());
+});
+
+it("asks for one summary for each choice, once the rest of the page has loaded", async () => {
+  // Were the summary asked for as the page starts loading, it would be from before the change.
+  stamped((_card, load) => (load === 1 ? "first" : "second"));
+  render(<AnalyticsPage />);
+  await screen.findByText("Written 1");
+  fireEvent.change(field("Status"), { target: { value: "APPROVED" } });
+  await screen.findByText("Written 2");
+  await settle();
+  expect(loads("")).toBe(2);
+  expect(loads("/narrative")).toBe(2);
+  expect(screen.queryByText(/may not agree/)).not.toBeInTheDocument();
+});

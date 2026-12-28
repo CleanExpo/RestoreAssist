@@ -26,6 +26,7 @@ export function matches(row: Record<string, unknown>, where: Record<string, unkn
       if (op === "startsWith") return String(value).toLowerCase().startsWith(String(wanted).toLowerCase());
       if (op === "gte") return (value as Date) >= (wanted as Date);
       if (op === "lte") return (value as Date) <= (wanted as Date);
+      if (op === "gt") return (value as Date) > (wanted as Date);
       if (op === "lt") return (value as Date) < (wanted as Date);
       throw new Error(`matches: ${key}.${op} is not supported`);
     });

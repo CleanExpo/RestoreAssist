@@ -12,7 +12,7 @@ import {
   reportPeriod,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
-import { everyRow, askedFilters } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, readAsOf } from "@/lib/analytics/report-query";
 import { average, median, calculatePercentiles } from "@/lib/analytics-utils";
 
 export async function GET(request: NextRequest) {
@@ -132,7 +132,7 @@ export async function GET(request: NextRequest) {
 
     // Fetch all reports (for completion rate calculation)
     const own = await ownRecords(targetUserId);
-    const allReports = await everyRow(filters.hazardType, (page, db) => db.report.findMany({
+    const { read: allReports, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
         createdAt: { gte: period.start, lte: period.end },
@@ -147,7 +147,7 @@ export async function GET(request: NextRequest) {
         completionDate: true,
         hazardType: true,
       },
-    }));
+    })));
 
     // Filter completed reports for time calculations
     const reports = allReports.filter(reportCompletedAt).map((r) => {
@@ -166,6 +166,7 @@ export async function GET(request: NextRequest) {
     // Handle empty data case
     if (reports.length === 0) {
       return NextResponse.json({
+        asOf,
         overall: {
           avgDays: 0,
           medianDays: 0,
@@ -267,6 +268,7 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({
+      asOf,
       overall: {
         avgDays: Math.round(avgDays * 10) / 10,
         medianDays: Math.round(medianDays * 10) / 10,

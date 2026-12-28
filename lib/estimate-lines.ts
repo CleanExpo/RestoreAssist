@@ -11,6 +11,14 @@
  */
 import Decimal from "decimal.js";
 
+/** Description prefix on a line whose item type has no configured rate. */
+export const NO_RATE_PREFIX = "No rate configured";
+
+/** What a line is called when its scope item has no words of its own. */
+export function defaultDescription(itemType: string): string {
+  return itemType.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 /**
  * Line total for `qty` units at `rate` AUD per unit: qty × rate, rounded to
  * cents with ROUND_HALF_UP in decimal (not binary floating point, which rounds

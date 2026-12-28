@@ -6,7 +6,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { reportEvent, reportPeriod } from "@/lib/analytics/report-period";
-import { everyRow, askedFilters } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, readAsOf } from "@/lib/analytics/report-query";
 
 /**
  * GET /api/analytics/activity-feed
@@ -154,7 +154,9 @@ export async function GET(request: NextRequest) {
         },
       },
     };
-    const reports = await everyRow(filters.hazardType, (page, db) =>
+    // Stamped by the reports the figures beside it are made from.
+    const own = await ownRecords(targetUserId ?? session.user.id);
+    const { read: reports, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) =>
       db.report.findMany({
         where: {
           AND: [
@@ -166,7 +168,7 @@ export async function GET(request: NextRequest) {
         ...page,
         select,
       }),
-    );
+    ));
     const verbs = { completed: "Completed", updated: "Updated", created: "Created" };
     const activities = reports
       .map((report) => ({ report, ...reportEvent(report, period) }))
@@ -188,6 +190,7 @@ export async function GET(request: NextRequest) {
       }));
 
     return NextResponse.json({
+      asOf,
       activities,
       total: activities.length,
     });

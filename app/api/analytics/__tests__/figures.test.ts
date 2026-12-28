@@ -12,6 +12,8 @@ const db = vi.hoisted(() => ({
   users: {} as Record<string, { organizationId: string | null; role: string; organizationLeftAt?: Date }>,
   pages: [] as number[],
   transactions: [] as unknown[],
+  /** Something that happens while the next figures are being read. */
+  meanwhile: undefined as (() => void) | undefined,
   /** Days that are not the person's own, as ownRecords would leave them out. */
   notOwn: undefined as { gte: Date; lt: Date } | undefined,
   /** What people made for another business before joining this one. */
@@ -40,7 +42,23 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
 }));
 vi.mock("@/lib/services/ai/analytics-narrative", () => ({ generateAnalyticsNarrative: writeNarrative }));
 vi.mock("@/lib/prisma", () => {
+  const totalsOf = (rows: Array<{ updatedAt?: Date; createdAt?: Date }>) => ({
+    _count: { _all: rows.length },
+    _max: {
+      updatedAt: rows.length ? new Date(Math.max(...rows.map((r) => +(r.updatedAt ?? r.createdAt ?? 0)))) : null,
+    },
+  });
+  type Where = Record<string, unknown>;
+  const owned = (where: Where) => db.reports.filter((r) => matches(r, where));
   const prisma = {
+    estimate: {
+      aggregate: async ({ where }: { where: { report: Where } }) =>
+        totalsOf(owned(where.report).flatMap((r) => r.estimates)),
+    },
+    client: {
+      aggregate: async ({ where }: { where: { reports: { some: Where } } }) =>
+        totalsOf(owned(where.reports.some).flatMap((r) => r.client ?? [])),
+    },
     $transaction: (run: (tx: unknown) => unknown, options: unknown) => {
       db.transactions.push(options);
       return run(prisma);
@@ -49,6 +67,7 @@ vi.mock("@/lib/prisma", () => {
       findUnique: async ({ where }: { where: { id: string } }) => db.users[where.id] ?? null,
     },
     report: {
+      aggregate: async ({ where }: { where: Where }) => totalsOf(owned(where)),
       findMany: async ({ where, orderBy, take, cursor, skip = 0, select }: Query) => {
         const [[by, way]] = Object.entries(orderBy) as Array<[keyof Row, string]>;
         const rows = db.reports
@@ -57,6 +76,8 @@ vi.mock("@/lib/prisma", () => {
         const from = cursor ? rows.findIndex((r) => r.id === cursor.id) + skip : 0;
         const page = rows.slice(from, from + take);
         db.pages.push(page.length);
+        db.meanwhile?.();
+        db.meanwhile = undefined;
         // A report's estimates in the order, and as many, as the query asks for.
         const wanted = select?.estimates;
         if (!wanted) return page;
@@ -105,7 +126,7 @@ function report(createdAt: Date, over: Record<string, unknown> = {}) {
     updatedAt: createdAt,
     completionDate: null as Date | null,
     totalCost: 100 as number | null,
-    estimates: [] as Array<{ totalIncGST: number; createdAt?: Date }>,
+    estimates: [] as Array<{ totalIncGST: number; createdAt?: Date; updatedAt?: Date }>,
     propertyAddress: "1 Victoria Street, Brisbane QLD 4000",
     propertyPostcode: "4000",
     hazardType: "Water",
@@ -113,7 +134,7 @@ function report(createdAt: Date, over: Record<string, unknown> = {}) {
     clientName: "Client",
     insurerName: null,
     clientId: null as string | null,
-    client: null as { name: string; company: string | null } | null,
+    client: null as { name: string; company: string | null; updatedAt?: Date } | null,
     user: { organizationId: "org", organization: { country: "AU" } },
     ...over,
   };
@@ -136,6 +157,7 @@ beforeEach(() => {
   db.reports = [];
   db.pages = [];
   db.transactions = [];
+  db.meanwhile = undefined;
   db.notOwn = undefined;
   db.elsewhere = [];
   db.users = {
@@ -723,12 +745,6 @@ describe("the revenue forecast", () => {
     const { body } = await get(projections, "days=30&timeZone=UTC");
     expect(body.projectedTotals).toEqual({ days30: 3000, days60: 6000, days90: 9000 });
   });
-
-  it.each(["0", "-5", "soon", "1000000000"])("answers for days=%s with a sensible length", async (days) => {
-    const { body } = await get(projections, `days=${days}`);
-    expect(body.projected.length).toBeGreaterThan(0);
-    expect(body.projected.length).toBeLessThanOrEqual(365);
-  });
 });
 
 describe("whose reports", () => {
@@ -828,4 +844,61 @@ describe("whose reports", () => {
       expect((await csv({ format: "csv", dateRange })).status).toBe(400);
     },
   );
+});
+
+describe("cards read one by one", () => {
+  const cards = { main, completion, insights, monthly, projections, narrative, activity };
+  const stamps = async (query = "") =>
+    Promise.all(Object.values(cards).map(async (card) => (await get(card, query)).body.asOf as string));
+
+  it("carry one stamp while nothing changes, whatever period each reads", async () => {
+    db.reports = [report(daysAgo(1)), report(daysAgo(40)), report(daysAgo(200))];
+    const all = await stamps();
+    expect(all).toHaveLength(7);
+    expect(all.every(Boolean)).toBe(true);
+    expect(new Set(all).size).toBe(1);
+    expect(new Set([...all, ...(await stamps("dateRange=7days&hazardType=Fire"))]).size).toBe(1);
+  });
+
+  it.each([
+    ["an estimate is changed", () => { db.reports[0].estimates[0].updatedAt = NOW; }],
+    ["an estimate is added", () => { db.reports[0].estimates.push({ totalIncGST: 5, updatedAt: daysAgo(300) }); }],
+    ["a report is changed", () => { db.reports[1].updatedAt = NOW; }],
+    ["a report is deleted", () => { db.reports.pop(); }],
+    ["a client is renamed", () => { db.reports[0].client!.updatedAt = NOW; }],
+  ])("carry another once %s", async (_what, change) => {
+    db.reports = [
+      report(daysAgo(1), {
+        estimates: [{ totalIncGST: 10, updatedAt: daysAgo(1) }],
+        client: { name: "Ann", company: null, updatedAt: daysAgo(9) },
+      }),
+      report(daysAgo(2)),
+    ];
+    const [before] = await stamps();
+    change();
+    const after = await stamps();
+    expect(new Set(after).size).toBe(1);
+    expect(after[0]).not.toBe(before);
+  });
+
+  it.each(Object.entries(cards))("%s matches no other when a report changed as it was read", async (_name, card) => {
+    db.reports = [report(daysAgo(1)), report(daysAgo(2))];
+    const before = (await get(main)).body.asOf;
+    db.meanwhile = () => { db.reports[0].updatedAt = NOW; };
+    const during = (await get(card)).body.asOf;
+    const after = (await get(main)).body.asOf;
+    expect(during).toBeTruthy();
+    expect([before, after]).not.toContain(during);
+  });
+});
+
+it("refuses a number that isn't whole instead of rounding it", async () => {
+  for (const [card, name] of [[projections, "days"], [monthly, "months"]] as const) {
+    for (const bad of ["1.9", "0", "-3", "3x", "soon", "", "1e3"]) {
+      expect((await get(card, `${name}=${bad}`)).status, `${name}=${bad}`).toBe(400);
+    }
+  }
+  expect((await get(projections, "days=7")).body.projected).toHaveLength(7);
+  expect((await get(projections, "days=100000")).body.projected).toHaveLength(365);
+  expect((await get(monthly, "months=1000000000")).body.monthlyData).toHaveLength(60);
 });

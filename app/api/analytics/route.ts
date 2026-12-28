@@ -21,7 +21,7 @@ import {
   totalRevenue as revenueOf,
   type ReportPeriod,
 } from "@/lib/analytics/report-period";
-import { askedFilters, figuresFor } from "@/lib/analytics/report-query";
+import { askedFilters, figuresFor, readAsOf } from "@/lib/analytics/report-query";
 
 // Helper function to format date for grouping
 // By day for up to a month, then by week. The year is named once a period
@@ -155,7 +155,10 @@ export async function GET(request: NextRequest) {
     }
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const own = await ownRecords(targetUserId);
-    const { reports, previous: previousReports, version } = await figuresFor(own, filters, period);
+    const {
+      read: { reports, previous: previousReports, version },
+      asOf,
+    } = await readAsOf(own, () => figuresFor(own, filters, period));
     reports.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
     // Process reports data
@@ -445,6 +448,7 @@ export async function GET(request: NextRequest) {
       // The export asks for exactly this period, and for these same figures.
       period: { from: period.start.toISOString(), to: period.end.toISOString() },
       ...(mayPrice && { version }),
+      asOf,
       daily,
       reportTrendData,
       hazardDistribution,

@@ -7,7 +7,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { linearRegression } from "@/lib/analytics-utils";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { calendarDay, dayKey, reportRevenue } from "@/lib/analytics/report-period";
-import { everyRow, askedFilters } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
 
 /** The calendar day a number of days after `day`. */
 const daysAfter = (day: Date, days: number) =>
@@ -36,10 +36,14 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const days = Math.min(
-      365,
-      Math.max(1, parseInt(searchParams.get("days") || "30", 10) || 30),
-    );
+    const days = askedNumber(searchParams, "days", { otherwise: 30, most: 365 });
+    if (days === null) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "days must be a whole number above 0",
+        status: 400,
+      });
+    }
     const userIdParam = searchParams.get("userId");
 
     // If userId is provided, validate that the user belongs to the same organization
@@ -135,7 +139,7 @@ export async function GET(request: NextRequest) {
       });
     }
     const own = await ownRecords(targetUserId);
-    const read = await everyRow(filters.hazardType, (page, db) => db.report.findMany({
+    const { read, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
         createdAt: { gte: daysAfter(today, -91) },
@@ -153,7 +157,7 @@ export async function GET(request: NextRequest) {
           select: { totalIncGST: true },
         },
       },
-    }));
+    })));
 
     const reports = read.filter((report) => dayKey(dayOf(report.createdAt)) >= firstDay);
 
@@ -194,6 +198,7 @@ export async function GET(request: NextRequest) {
     }));
 
     return NextResponse.json({
+      asOf,
       historical,
       projected,
       slope: regression.slope,

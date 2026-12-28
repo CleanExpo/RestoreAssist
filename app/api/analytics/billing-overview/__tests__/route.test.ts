@@ -31,6 +31,7 @@ vi.mock("@/lib/prisma", () => ({
 // lib/ios-billing-guard is deliberately NOT mocked. The iOS control below is
 // only worth having if it exercises the real header check.
 import { GET } from "../route";
+import { matches } from "@/lib/__tests__/helpers/where-matches";
 
 function request(headers: Record<string, string> = {}) {
   return new NextRequest("http://localhost/api/analytics/billing-overview", {
@@ -101,5 +102,69 @@ describe("GET /api/analytics/billing-overview", () => {
     // Reached the auth layer rather than being stopped at the shell guard.
     expect(getServerSession).toHaveBeenCalled();
     expect(verifyPlatformSupportOperator).toHaveBeenCalled();
+  });
+});
+
+describe("what the panel counts", () => {
+  const NOW = new Date();
+  const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000);
+  const user = (over: Record<string, unknown>) => ({
+    id: "u", subscriptionStatus: null, subscriptionPlan: null, subscriptionId: null,
+    trialEndsAt: null, subscriptionEndsAt: null, updatedAt: NOW, ...over,
+  });
+  const over = async (users: Array<ReturnType<typeof user>>) => {
+    type Where = { where?: Record<string, unknown> };
+    userCount.mockImplementation(async ({ where }: Where = {}) => users.filter((u) => matches(u, where)).length);
+    userGroupBy.mockImplementation(async ({ by: [field], where }: Where & { by: [keyof (typeof users)[number]] }) => {
+      const rows = users.filter((u) => matches(u, where));
+      return [...new Set(rows.map((r) => r[field]))].map((value) => ({
+        [field]: value, _count: { id: rows.filter((r) => r[field] === value).length },
+      }));
+    });
+    userAggregate.mockResolvedValue({ _sum: { totalCreditsUsed: 0, creditsRemaining: 0 } });
+    addonPurchaseAggregate.mockResolvedValue({ _sum: { amount: 0 }, _count: { id: 0 } });
+    addonPurchaseFindMany.mockResolvedValue([]);
+    queryRaw.mockResolvedValue([]);
+    vi.resetModules();
+    const { GET: fresh } = await import("../route");
+    return (await fresh(request())).json();
+  };
+  const on = (subscriptionPlan: string | null) => user({ subscriptionStatus: "ACTIVE", subscriptionPlan });
+
+  it("prices every active plan by its interval, whatever the rest of its name", async () => {
+    const { mrr, subscriptions } = await over([
+      on("Monthly Plan"), on("Monthly Plan - 50 Reports"), on("Yearly Plan"),
+      on("Yearly Plan - 70 Reports/Month"), on("Lifetime"), on(null),
+    ]);
+    expect(mrr).toMatchObject({ total: 396, monthly: 198, yearly: 198 });
+    // Every active subscriber is in one of the three.
+    expect(subscriptions.byPlan).toEqual({ monthly: 2, yearly: 2, other: 2 });
+    expect(subscriptions.active).toBe(6);
+  });
+
+  it("dates a cancellation by when it ended, not by the last edit", async () => {
+    const { metrics } = await over([
+      user({ subscriptionStatus: "CANCELED", subscriptionEndsAt: daysAgo(3), updatedAt: daysAgo(3) }),
+      user({ subscriptionStatus: "CANCELED", subscriptionEndsAt: daysAgo(200), updatedAt: NOW }),
+    ]);
+    expect(metrics.canceledLast30Days).toBe(1);
+  });
+
+  it("measures conversion over the trials that are over", async () => {
+    const { metrics } = await over([
+      user({ subscriptionStatus: "ACTIVE", trialEndsAt: daysAgo(5), subscriptionId: "a" }),
+      // Subscribed before the trial ran out.
+      user({ subscriptionStatus: "ACTIVE", trialEndsAt: daysAgo(-5), subscriptionId: "b" }),
+      // Subscribed, then left.
+      user({ subscriptionStatus: "CANCELED", trialEndsAt: daysAgo(90), subscriptionId: "c" }),
+      // Never did: once marked expired, once not yet.
+      user({ subscriptionStatus: "EXPIRED", trialEndsAt: daysAgo(5) }),
+      user({ subscriptionStatus: "TRIAL", trialEndsAt: daysAgo(1) }),
+      // Not in the group: still on trial, and never had one.
+      user({ subscriptionStatus: "TRIAL", trialEndsAt: daysAgo(-9) }),
+      user({ subscriptionStatus: "CANCELED", subscriptionId: "d" }),
+      user({ subscriptionStatus: "ACTIVE", subscriptionId: "e" }),
+    ]);
+    expect(metrics.conversionRate).toBe(60);
   });
 });

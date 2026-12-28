@@ -135,22 +135,21 @@ export async function POST(request: NextRequest) {
         | "3"
         | "4"
         | undefined,
-      scopeItems: (inspection?.scopeItems ?? []).map((item: any) => ({
-        description: item.description,
-        category: item.itemType,
-        quantity: item.quantity ?? 1,
-        unit: item.unit ?? "each",
-        unitPriceExGST: Math.round(
-          (costEstimates.find((ce) => ce.scopeItemId === item.id)?.rate ?? 0) *
-            100,
-        ),
-        gstRate: gstTreatment.ratePercent,
-        subtotalExGST: Math.round(
-          (costEstimates.find((ce) => ce.scopeItemId === item.id)?.subtotal ??
-            0) * 100,
-        ),
-        iicrcRef: item.justification ?? undefined,
-      })),
+      scopeItems: (inspection?.scopeItems ?? []).map((item: any) => {
+        // The quantity that was priced: an item with none of its own was given
+        // one by the estimate, and quantity times price has to be the subtotal.
+        const cost = costEstimates.find((ce) => ce.scopeItemId === item.id);
+        return {
+          description: item.description,
+          category: item.itemType,
+          quantity: cost?.quantity ?? item.quantity ?? 1,
+          unit: cost?.unit ?? item.unit ?? "each",
+          unitPriceExGST: Math.round((cost?.rate ?? 0) * 100),
+          gstRate: gstTreatment.ratePercent,
+          subtotalExGST: Math.round((cost?.subtotal ?? 0) * 100),
+          iicrcRef: item.justification ?? undefined,
+        };
+      }),
       // RA-7736: the contingency row has no scope item (RA-7708), so the
       // scope mapping above never carries it. Hand it over separately.
       contingencyExGST: Math.round(

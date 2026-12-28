@@ -37,7 +37,7 @@ import {
   validateRateInRange,
 } from "@/lib/nrpg-rate-ranges";
 import Decimal from "decimal.js";
-import { lineTotal } from "@/lib/estimate-lines";
+import { defaultDescription, lineTotal, NO_RATE_PREFIX } from "@/lib/estimate-lines";
 
 // ─── TYPES ────────────────────────────────────────────────────────────────────
 
@@ -78,8 +78,7 @@ export interface BlockedCostEstimateItem
   rateSource: "none";
 }
 
-/** Description prefix on a line whose item type has no configured rate. */
-export const NO_RATE_PREFIX = "No rate configured";
+export { NO_RATE_PREFIX };
 
 /**
  * A rate outside its NRPG range. It names the field and the contractor's own
@@ -379,6 +378,8 @@ function midpoint(field: keyof typeof NRPG_RATE_RANGES): number {
 // ─── MAIN ESTIMATION FUNCTION ─────────────────────────────────────────────────
 
 interface ScopeItemInput {
+  /** The saved item, which its line then names. */
+  id?: string;
   itemType: string;
   description: string;
   quantity?: number | null;
@@ -542,8 +543,9 @@ function buildEstimateItem(
     // No rate for this item type: emit an explicit $0 warning line so the
     // required item stays visible on the estimate (RA-7708).
     const description =
-      scopeItem.description || getDefaultDescription(scopeItem.itemType);
+      scopeItem.description || defaultDescription(scopeItem.itemType);
     return {
+      scopeItemId: scopeItem.id,
       category: "Other",
       description: `${NO_RATE_PREFIX}: ${description}`,
       quantity:
@@ -572,9 +574,10 @@ function buildEstimateItem(
     const [unset] = blockedRates(rates, [config.nrpgField]);
     if (unset) {
       return {
+        scopeItemId: scopeItem.id,
         category: config.category,
         description:
-          scopeItem.description || getDefaultDescription(scopeItem.itemType),
+          scopeItem.description || defaultDescription(scopeItem.itemType),
         quantity: resolveQuantity(scopeItem, config),
         unit: config.unit,
         rate: null,
@@ -612,9 +615,10 @@ function buildEstimateItem(
   // Items with nrpgField: null are market composites — compliant by convention
 
   return {
+    scopeItemId: scopeItem.id,
     category: config.category,
     description:
-      scopeItem.description || getDefaultDescription(scopeItem.itemType),
+      scopeItem.description || defaultDescription(scopeItem.itemType),
     quantity,
     unit: config.unit,
     rate,
@@ -650,10 +654,6 @@ function resolveQuantity(
     default:
       return 1;
   }
-}
-
-function getDefaultDescription(itemType: string): string {
-  return itemType.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 // ─── PRICING CONFIG FETCH ─────────────────────────────────────────────────────

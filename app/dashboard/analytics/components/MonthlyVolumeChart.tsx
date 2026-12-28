@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Bar,
   XAxis,
@@ -61,6 +61,8 @@ interface MonthlyVolumeChartProps {
   /** The page's filters. The months shown don't follow its date range. */
   filters?: Record<string, string>;
   months?: number;
+  /** Told what the months were read from, so the page can keep its cards together. */
+  onAsOf?: (asOf: string | undefined) => void;
 }
 
 const NO_FILTERS: Record<string, string> = {};
@@ -68,12 +70,18 @@ const NO_FILTERS: Record<string, string> = {};
 export default function MonthlyVolumeChart({
   filters = NO_FILTERS,
   months = 12,
+  onAsOf,
 }: MonthlyVolumeChartProps) {
   const [data, setData] = useState<MonthlyData[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"reports" | "revenue">("reports");
+
+  const tellPage = useRef(onAsOf);
+  useEffect(() => {
+    tellPage.current = onAsOf;
+  }, [onAsOf]);
 
   useEffect(() => {
     // A slower answer to an earlier choice must not replace this one's.
@@ -99,6 +107,7 @@ export default function MonthlyVolumeChart({
         if (!current) return;
         setData(json.monthlyData || []);
         setSummary(json.summary || null);
+        tellPage.current?.(json.asOf);
       } catch (err) {
         if (!current) return;
         console.error("Error fetching monthly volume:", err);

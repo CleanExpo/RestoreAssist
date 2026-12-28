@@ -1,5 +1,5 @@
 /** The database side of the analytics filters: whose reports, which, and all of them. */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
@@ -89,6 +89,51 @@ export function askedFilters(
   const status = statusFilter(params.get("status"));
   if (!status || new Set(names).size < names.length) return null;
   return { hazardType: params.get("hazardType"), status };
+}
+
+/**
+ * A whole number a request asks for, held to `most`. Null for one that isn't
+ * whole or isn't above 0: rounding it would answer for something nobody asked.
+ */
+export function askedNumber(
+  params: URLSearchParams,
+  name: string,
+  { otherwise, most }: { otherwise: number; most: number },
+): number | null {
+  const asked = params.get(name);
+  if (asked === null) return otherwise;
+  return /^\d+$/.test(asked) && Number(asked) > 0 ? Math.min(most, Number(asked)) : null;
+}
+
+/**
+ * What a person's reports stood at: how many there are, and when they, their
+ * estimates or their clients last changed. No amount is in it, so a reader who
+ * may not see prices can be given it.
+ */
+async function stateOf(own: Prisma.ReportWhereInput): Promise<string> {
+  const totals = { _count: { _all: true }, _max: { updatedAt: true } } as const;
+  const state = await Promise.all([
+    prisma.report.aggregate({ where: own, ...totals }),
+    prisma.estimate.aggregate({ where: { report: own }, ...totals }),
+    prisma.client.aggregate({ where: { reports: { some: own } }, ...totals }),
+  ]);
+  return createHash("sha256").update(JSON.stringify(state)).digest("hex");
+}
+
+/**
+ * Reads figures, with a stamp of what they were read from. Each card on the
+ * page asks for its own figures, and two cards that carry the same stamp were
+ * read from the same reports. If something changed during the read, the figures
+ * can't be placed before or after it, so their stamp matches no other.
+ */
+export async function readAsOf<T>(
+  own: Prisma.ReportWhereInput,
+  read: () => Promise<T>,
+): Promise<{ read: T; asOf: string }> {
+  const before = await stateOf(own);
+  const result = await read();
+  const after = await stateOf(own);
+  return { read: result, asOf: before === after ? before : randomUUID() };
 }
 
 /** Everything the page's figures and the export are made from. */

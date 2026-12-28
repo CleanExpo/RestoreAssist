@@ -9,6 +9,7 @@
  */
 
 import { ownsRecord } from "@/lib/auth/own-records";
+import { matchEstimate, type LineMatch } from "@/lib/estimate-scope-match";
 import { pdfText } from "@/lib/pdf-text";
 import {
   PDFDocument,
@@ -101,6 +102,7 @@ interface DisputePackData {
     unit: string;
     rate: number;
     subtotal: number;
+    contingency: number | null;
     total: number;
   }[];
   evidenceItems: {
@@ -501,6 +503,65 @@ class PDFWriter {
     this.y -= hasSub ? 22 : 14;
   }
 
+  /** A cell's text as the lines it takes, breaking a word too long for one. */
+  private linesOf(text: string, width: number, size: number, font: PDFFont): string[] {
+    const fits = (t: string) => font.widthOfTextAtSize(t, size) <= width;
+    const lines: string[] = [];
+    let line = "";
+    for (let word of sanitize(text).split(" ")) {
+      if (line && !fits(`${line} ${word}`)) {
+        lines.push(line);
+        line = "";
+      }
+      while (word.length > 1 && !fits(word)) {
+        let end = word.length - 1;
+        while (end > 1 && !fits(word.slice(0, end))) end -= 1;
+        lines.push(word.slice(0, end));
+        word = word.slice(end);
+      }
+      line = line ? `${line} ${word}` : word;
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+
+  /**
+   * Draw a table row in full: a cell too long for its column goes on below. A
+   * row that reaches the foot of the page carries on under the headings on the
+   * next. `note` goes beneath the first cell.
+   */
+  wrappedRow(
+    columns: { label: string; x: number; width: number }[],
+    texts: string[],
+    note: string | null,
+  ): void {
+    const cells = columns.map((col, i) => this.linesOf(texts[i], col.width, 7, this.helvetica));
+    const noteLines = note ? this.linesOf(note, columns[0].width, 6, this.helvetica) : [];
+    const height = Math.max(cells[0].length + noteLines.length, ...cells.map((lines) => lines.length));
+    for (let i = 0; i < height; i += 1) {
+      // The first lines of a row stay together.
+      if (this.y - (i === 0 ? Math.min(height, 3) * 9 : 9) < MARGIN + 30) {
+        this.newPage();
+        this.tableHeaderRow(columns);
+      }
+      cells.forEach((lines, c) => {
+        if (lines[i]) {
+          this.currentPage.drawText(lines[i], {
+            x: columns[c].x, y: this.y, size: 7, font: this.helvetica, color: TEXT_COLOR,
+          });
+        }
+      });
+      const noteLine = noteLines[i - cells[0].length];
+      if (noteLine) {
+        this.currentPage.drawText(noteLine, {
+          x: columns[0].x, y: this.y, size: 6, font: this.helvetica, color: RED,
+        });
+      }
+      this.y -= 9;
+    }
+    this.y -= 5;
+  }
+
   /** Draw a key-value pair */
   kvPair(key: string, value: string, opts?: { x?: number }): void {
     const x = opts?.x ?? MARGIN;
@@ -670,6 +731,7 @@ export async function generateDisputePack(
           unit: true,
           rate: true,
           subtotal: true,
+          contingency: true,
           total: true,
         },
         orderBy: { category: "asc" as const },
@@ -940,7 +1002,8 @@ function drawExecutiveSummary(w: PDFWriter, data: DisputePackData): void {
   if (data.prices && data.costEstimates.length > 0) {
     const totalValue = data.costEstimates.reduce((s, c) => s + c.total, 0);
     const gst = totalValue * data.gstTreatment.rate;
-    w.subHeading("Estimated Value");
+    const { current } = matchEstimate(data.costEstimates, data.scopeItems);
+    w.subHeading(current ? "Estimated Value" : "Estimated Value (saved before the scope changed)");
     w.kvPair("Subtotal (ex GST)", fmtCurrency(totalValue));
     w.kvPair(`GST (${data.gstTreatment.percentLabel})`, fmtCurrency(gst));
     w.kvPair("Total (inc GST)", fmtCurrency(totalValue + gst));
@@ -1086,19 +1149,29 @@ function drawMoistureProgression(w: PDFWriter, data: DisputePackData): void {
   }
 }
 
-/**
- * The scope item a cost was made for. Two items can begin with the same words,
- * and one's reasons must not be given for the other, so a cost that names no
- * item takes one only when exactly one has its whole description.
- */
-function scopeItemFor(
-  cost: DisputePackData["costEstimates"][number],
-  scopeItems: DisputePackData["scopeItems"],
-) {
-  if (cost.scopeItemId) return scopeItems.find((s) => s.id === cost.scopeItemId);
-  const plain = (text: string) => text.trim().toLowerCase();
-  const same = scopeItems.filter((s) => plain(s.description) === plain(cost.description));
-  return same.length === 1 ? same[0] : undefined;
+/** What a line is marked with when it doesn't price an item as it stands now. */
+const LINE_NOTES: Record<LineMatch<unknown>["kind"], string | null> = {
+  current: null,
+  job: null,
+  changed: "Item changed since this estimate",
+  unclear: "Which item this is for was not recorded",
+  gone: "Not in the current scope",
+};
+
+function scopeItemLine(item: DisputePackData["scopeItems"][number]): string {
+  return `- ${item.description}${item.quantity ? ` (${item.quantity} ${item.unit ?? ""})` : ""}`;
+}
+
+function drawScopeItems(w: PDFWriter, items: DisputePackData["scopeItems"]): void {
+  for (const item of items) {
+    w.drawText(scopeItemLine(item), { size: 8 });
+    if (item.justification) {
+      w.drawText(`  Justification: ${item.justification}`, {
+        size: 7,
+        color: SECONDARY,
+      });
+    }
+  }
 }
 
 function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
@@ -1108,102 +1181,104 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
   if (!data.prices) {
     w.drawText("Prices are left out of this copy.", { size: 8, color: SECONDARY });
   }
-  w.drawText(
-    data.prices
-      ? "All selected scope items with quantities, rates, and IICRC S500:2021 references. Rates sourced from cost library or manual entry."
-      : "All selected scope items with quantities and IICRC S500:2021 references.",
-    { size: 8, color: SECONDARY },
-  );
-  w.skip(8);
-
-  // If we have cost estimates, show the costed table
-  if (data.costEstimates.length > 0) {
-    const cols = [
-      { label: "Item", x: MARGIN, width: 150 },
-      { label: "Qty", x: MARGIN + 152, width: 35 },
-      { label: "Unit", x: MARGIN + 189, width: 40 },
-      { label: "Rate", x: MARGIN + 231, width: 55 },
-      { label: "Total", x: MARGIN + 288, width: 60 },
-      { label: "S500 Reference", x: MARGIN + 350, width: 145 },
-    ];
-
-    w.tableHeaderRow(cols);
-
-    for (const item of data.costEstimates) {
-      const scopeMatch = scopeItemFor(item, data.scopeItems);
-
-      w.tableRow([
-        { text: item.description, x: cols[0].x, width: cols[0].width },
-        { text: item.quantity.toString(), x: cols[1].x, width: cols[1].width },
-        { text: item.unit, x: cols[2].x, width: cols[2].width },
-        { text: data.prices ? fmtCurrency(item.rate) : "-", x: cols[3].x, width: cols[3].width },
-        { text: data.prices ? fmtCurrency(item.total) : "-", x: cols[4].x, width: cols[4].width },
-        {
-          text: scopeMatch?.justification ?? "IICRC S500:2021",
-          x: cols[5].x,
-          width: cols[5].width,
-        },
-      ]);
-    }
-
-    // Totals
-    if (!data.prices) return;
-    w.skip(4);
-    w.hr();
-    const total = data.costEstimates.reduce((s, c) => s + c.total, 0);
-    const gst = total * data.gstTreatment.rate;
-    w.tableRow(
-      [
-        { text: "Subtotal (ex GST)", x: MARGIN, width: 280 },
-        { text: "", x: MARGIN + 152, width: 35 },
-        { text: "", x: MARGIN + 189, width: 40 },
-        { text: "", x: MARGIN + 231, width: 55 },
-        { text: fmtCurrency(total), x: MARGIN + 288, width: 60 },
-        { text: "", x: MARGIN + 350, width: 145 },
-      ],
-      { bold: true },
-    );
-    w.tableRow(
-      [
-        {
-          text: `GST (${data.gstTreatment.percentLabel})`,
-          x: MARGIN,
-          width: 280,
-        },
-        { text: "", x: MARGIN + 152, width: 35 },
-        { text: "", x: MARGIN + 189, width: 40 },
-        { text: "", x: MARGIN + 231, width: 55 },
-        { text: fmtCurrency(gst), x: MARGIN + 288, width: 60 },
-        { text: "", x: MARGIN + 350, width: 145 },
-      ],
-      { bold: true },
-    );
-    w.tableRow(
-      [
-        { text: "Total (inc GST)", x: MARGIN, width: 280 },
-        { text: "", x: MARGIN + 152, width: 35 },
-        { text: "", x: MARGIN + 189, width: 40 },
-        { text: "", x: MARGIN + 231, width: 55 },
-        { text: fmtCurrency(total + gst), x: MARGIN + 288, width: 60 },
-        { text: "", x: MARGIN + 350, width: 145 },
-      ],
-      { bold: true },
+  const estimate = matchEstimate(data.costEstimates, data.scopeItems);
+  // The estimate is a copy made when it was generated. Where the scope has
+  // changed since, the table is that estimate and not the scope.
+  const outOfDate = data.costEstimates.length > 0 && !estimate.current;
+  if (outOfDate) {
+    w.subHeading("Saved estimate, not the current scope");
+    w.drawText(
+      "The scope of works has changed since this estimate was saved, and the two do not match. " +
+        "Each difference is marked below. Generate the cost estimate again before relying on it.",
+      { size: 8, color: RED },
     );
   } else {
-    // Fallback: scope items without cost breakdown
-    for (const item of data.scopeItems) {
-      w.drawText(
-        `- ${item.description}${item.quantity ? ` (${item.quantity} ${item.unit ?? ""})` : ""}`,
-        { size: 8 },
-      );
-      if (item.justification) {
-        w.drawText(`  Justification: ${item.justification}`, {
-          size: 7,
-          color: SECONDARY,
-        });
-      }
-    }
+    w.drawText(
+      data.prices
+        ? "All selected scope items with quantities, rates, and IICRC S500:2021 references. Rates sourced from cost library or manual entry."
+        : "All selected scope items with quantities and IICRC S500:2021 references.",
+      { size: 8, color: SECONDARY },
+    );
   }
+  w.skip(8);
+
+  if (data.costEstimates.length === 0) {
+    drawScopeItems(w, data.scopeItems);
+    return;
+  }
+
+  const cols = [
+    { label: "Item", x: MARGIN, width: 150 },
+    { label: "Qty", x: MARGIN + 152, width: 35 },
+    { label: "Unit", x: MARGIN + 189, width: 40 },
+    { label: "Rate", x: MARGIN + 231, width: 55 },
+    { label: "Total", x: MARGIN + 288, width: 60 },
+    { label: "S500 Reference", x: MARGIN + 350, width: 145 },
+  ];
+  w.tableHeaderRow(cols);
+  for (const { line, match } of estimate.lines) {
+    const item = "item" in match ? match.item : undefined;
+    w.wrappedRow(cols, [
+      line.description,
+      line.quantity.toString(),
+      line.unit,
+      data.prices ? fmtCurrency(line.rate) : "-",
+      data.prices ? fmtCurrency(line.total) : "-",
+      item?.justification ?? "IICRC S500:2021",
+    ], LINE_NOTES[match.kind]);
+  }
+
+  if (data.prices) drawEstimateTotals(w, data);
+
+  if (estimate.unpriced.length > 0) {
+    w.skip(4);
+    w.subHeading("In the current scope, but not in this estimate");
+    drawScopeItems(w, estimate.unpriced);
+  }
+}
+
+function drawEstimateTotals(w: PDFWriter, data: DisputePackData): void {
+  w.skip(4);
+  w.hr();
+  const total = data.costEstimates.reduce((s, c) => s + c.total, 0);
+  const gst = total * data.gstTreatment.rate;
+  w.tableRow(
+    [
+      { text: "Subtotal (ex GST)", x: MARGIN, width: 280 },
+      { text: "", x: MARGIN + 152, width: 35 },
+      { text: "", x: MARGIN + 189, width: 40 },
+      { text: "", x: MARGIN + 231, width: 55 },
+      { text: fmtCurrency(total), x: MARGIN + 288, width: 60 },
+      { text: "", x: MARGIN + 350, width: 145 },
+    ],
+    { bold: true },
+  );
+  w.tableRow(
+    [
+      {
+        text: `GST (${data.gstTreatment.percentLabel})`,
+        x: MARGIN,
+        width: 280,
+      },
+      { text: "", x: MARGIN + 152, width: 35 },
+      { text: "", x: MARGIN + 189, width: 40 },
+      { text: "", x: MARGIN + 231, width: 55 },
+      { text: fmtCurrency(gst), x: MARGIN + 288, width: 60 },
+      { text: "", x: MARGIN + 350, width: 145 },
+    ],
+    { bold: true },
+  );
+  w.tableRow(
+    [
+      { text: "Total (inc GST)", x: MARGIN, width: 280 },
+      { text: "", x: MARGIN + 152, width: 35 },
+      { text: "", x: MARGIN + 189, width: 40 },
+      { text: "", x: MARGIN + 231, width: 55 },
+      { text: fmtCurrency(total + gst), x: MARGIN + 288, width: 60 },
+      { text: "", x: MARGIN + 350, width: 145 },
+    ],
+    { bold: true },
+  );
 }
 
 /**

@@ -11,10 +11,13 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
 vi.mock("@/lib/prisma", () => {
+  const aggregate = async () => ({ _count: { _all: 0 }, _max: { updatedAt: null } });
   const prisma = {
     $transaction: (run: (tx: unknown) => unknown) => run(prisma),
     user: { findUnique: async () => ({ subscriptionStatus: "TRIAL" }) },
-    report: { findMany: async () => [] },
+    report: { findMany: async () => [], aggregate },
+    estimate: { aggregate },
+    client: { aggregate },
   };
   return { prisma };
 });

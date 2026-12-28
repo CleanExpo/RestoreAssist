@@ -105,3 +105,37 @@ describe("POST /api/integrations/nir-sync contingency (RA-7736)", () => {
     expect(payload.contingencyExGST).toBe(27108);
   });
 });
+
+it("sends the quantity that was priced, so quantity times price is the subtotal", async () => {
+  const base = report();
+  reportFindUnique.mockResolvedValue({
+    ...base,
+    inspection: {
+      ...base.inspection,
+      scopeItems: [
+        // No quantity of its own: the estimate priced two days.
+        { id: "a", description: "Dehumidifier", itemType: "dehumidification", quantity: null, unit: null, justification: null },
+        // Never priced.
+        { id: "b", description: "Other", itemType: "other", quantity: 3, unit: "each", justification: null },
+      ],
+      costEstimates: [
+        { scopeItemId: "a", quantity: 2, unit: "days", rate: 90, subtotal: 180, contingency: 0, total: 180 },
+      ],
+    },
+  });
+  const res = await POST(
+    new NextRequest("http://localhost/api/integrations/nir-sync", {
+      method: "POST",
+      body: JSON.stringify({ reportId: "rep-1" }),
+    }),
+  );
+  expect(res.status).toBe(200);
+  const { scopeItems } = syncAll.mock.calls[0][1] as { scopeItems: Array<Record<string, number>> };
+  expect(scopeItems).toMatchObject([
+    { quantity: 2, unit: "days", unitPriceExGST: 9000, subtotalExGST: 18000 },
+    { quantity: 3, unit: "each", unitPriceExGST: 0, subtotalExGST: 0 },
+  ]);
+  for (const item of scopeItems) {
+    expect(item.quantity * item.unitPriceExGST).toBe(item.subtotalExGST);
+  }
+});
