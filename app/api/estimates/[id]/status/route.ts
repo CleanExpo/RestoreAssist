@@ -41,6 +41,10 @@ import {
   invoiceableJobStillHeld,
   resolvePriceableReport,
 } from "@/lib/auth/assert-tenancy";
+import {
+  priceStillStands,
+  retireClientAnswer,
+} from "@/lib/estimate/client-approval";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
 export async function PATCH(
@@ -239,16 +243,13 @@ export async function PATCH(
             "Client cost approval is required before the estimate can be approved",
           );
         }
-        // On a colleague's job the client must have said yes to a figure.
-        if (row.amount === null && priceable.data.colleague) {
+        // The client must have said yes to a figure.
+        if (row.amount === null) {
           return refuse(
             "The client cost approval has no amount. Request a new cost approval for the current estimate total",
           );
         }
-        if (
-          row.amount !== null &&
-          Math.abs(row.amount - (estimate.totalIncGST ?? 0)) > 0.01
-        ) {
+        if (!priceStillStands(row.amount, estimate)) {
           return refuse(
             "Client approval amount does not match the current estimate total",
           );
@@ -279,19 +280,14 @@ export async function PATCH(
       });
       if (transitioned.count === 0) return { refused: changedMeanwhile };
 
-      // RA-9326: a yes with no figure on it was a yes to the quote that just
-      // closed. Put that total on it, so it cannot approve the next price.
-      if (nextStatus === "DRAFT" && CLOSED_STATUSES.has(currentStatus)) {
-        await tx.reportApproval.updateMany({
-          where: {
-            reportId: estimate.reportId,
-            approvalType: "COST_ESTIMATE",
-            status: "APPROVED",
-            amount: null,
-          },
-          data: { amount: estimate.totalIncGST ?? 0 },
-        });
-      }
+      // RA-8455: a quote that has closed no longer asks the client anything, and
+      // an earlier yes doesn't outlive it. Their refusal stays on file.
+      const retired = CLOSED_STATUSES.has(nextStatus)
+        ? await retireClientAnswer(tx, estimate.reportId, "COST_ESTIMATE", [
+            "PENDING",
+            "APPROVED",
+          ])
+        : null;
 
       if (nextStatus === "APPROVED") {
         await freezeEstimateApprovalSnapshot(tx, {
@@ -305,6 +301,7 @@ export async function PATCH(
       return {
         updated: await tx.estimate.findUnique({ where: { id } }),
         clientApprovalId: approval?.id,
+        retired,
       } as const;
     });
 
@@ -325,6 +322,7 @@ export async function PATCH(
         ...(outcome.clientApprovalId
           ? { clientApprovalId: outcome.clientApprovalId }
           : {}),
+        ...(outcome.retired ? { retiredClientAnswer: outcome.retired } : {}),
       },
       request,
     });

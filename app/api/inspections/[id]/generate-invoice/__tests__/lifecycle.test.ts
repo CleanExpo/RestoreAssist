@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   invoiceFindFirst: vi.fn(),
   estimateFindFirst: vi.fn(),
   transaction: vi.fn(),
-  txInvoiceFindFirst: vi.fn(),
+  txInvoiceFindMany: vi.fn(),
   txInvoiceCreate: vi.fn(),
   txEstimateUpdateMany: vi.fn(),
   txInspectionUpdateMany: vi.fn(),
@@ -49,13 +49,6 @@ vi.mock("@prisma/client", () => ({
     CLOSEOUT: "CLOSEOUT",
     INVOICE_ISSUED: "INVOICE_ISSUED",
   },
-}));
-vi.mock("@/lib/idempotency", () => ({
-  withIdempotency: (
-    _request: NextRequest,
-    _userId: string,
-    fn: () => Promise<Response>,
-  ) => fn(),
 }));
 // RA-8066: whose invoices count for a job is proven on a database in
 // technician-job-invoice.integration.test.ts; here the caller is a solo account.
@@ -110,7 +103,7 @@ describe("inspection invoice lifecycle", () => {
     });
     mocks.invoiceFindFirst.mockResolvedValue(null);
     mocks.resolveCanonicalClient.mockResolvedValue(null);
-    mocks.txInvoiceFindFirst.mockResolvedValue(null);
+    mocks.txInvoiceFindMany.mockResolvedValue([]);
     mocks.txEstimateUpdateMany.mockResolvedValue({ count: 1 });
     mocks.txInspectionUpdateMany.mockResolvedValue({ count: 1 });
     mocks.txSequenceUpsert.mockResolvedValue({ prefix: "RA", lastNumber: 1 });
@@ -125,8 +118,9 @@ describe("inspection invoice lifecycle", () => {
     mocks.transaction.mockImplementation(
       async (callback: (tx: unknown) => unknown) =>
         callback({
+          $queryRaw: vi.fn().mockResolvedValue([]),
           invoice: {
-            findFirst: mocks.txInvoiceFindFirst,
+            findMany: mocks.txInvoiceFindMany,
             create: mocks.txInvoiceCreate,
           },
           estimate: { updateMany: mocks.txEstimateUpdateMany },
@@ -319,11 +313,23 @@ describe("inspection invoice lifecycle", () => {
         },
       },
     });
-    mocks.invoiceFindFirst.mockResolvedValue({
-      id: "inv-existing",
-      invoiceNumber: "RA-2026-0042",
-      totalIncGST: 11_000,
-      lineItems: [{ id: "li1" }],
+    mocks.txInvoiceFindMany.mockResolvedValue([
+      {
+        id: "inv-existing",
+        userId: "u1",
+        reportId: "r1",
+        source: "inspection:i1",
+        estimateId: "e1",
+        invoiceNumber: "RA-2026-0042",
+        totalIncGST: 11_000,
+        lineItems: [{ id: "li1" }],
+      },
+    ]);
+
+    mocks.txInspectionUpdateMany.mockResolvedValue({ count: 0 });
+    mocks.txInspectionFindFirst.mockResolvedValue({
+      status: "IN_BILLING",
+      signedAt: new Date("2026-08-09T00:00:00.000Z"),
     });
 
     const response = await POST(
@@ -334,18 +340,23 @@ describe("inspection invoice lifecycle", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mocks.transaction).not.toHaveBeenCalled();
     expect(mocks.txInvoiceCreate).not.toHaveBeenCalled();
     expect(mocks.onNextAction).not.toHaveBeenCalled();
   });
 
   it("heals a signed SUBMITTED inspection when its invoice already exists", async () => {
-    mocks.invoiceFindFirst.mockResolvedValue({
-      id: "inv-existing",
-      invoiceNumber: "RA-2026-0042",
-      totalIncGST: 11_000,
-      lineItems: [{ id: "li1" }],
-    });
+    mocks.txInvoiceFindMany.mockResolvedValue([
+      {
+        id: "inv-existing",
+        userId: "u1",
+        reportId: "r1",
+        source: "inspection:i1",
+        estimateId: "e1",
+        invoiceNumber: "RA-2026-0042",
+        totalIncGST: 11_000,
+        lineItems: [{ id: "li1" }],
+      },
+    ]);
 
     const response = await POST(
       new NextRequest("http://localhost/api/inspections/i1/generate-invoice", {

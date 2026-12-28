@@ -25,10 +25,6 @@ vi.mock("@/lib/gst/resolve-user-gst", () => ({
     qboTaxRateName: "GST",
   }),
 }));
-vi.mock("@/lib/idempotency", () => ({
-  withIdempotency: (_req: unknown, _uid: string, fn: () => Promise<unknown>) =>
-    fn(),
-}));
 vi.mock("@prisma/client", () => ({
   // PUT /api/invoices/[id] builds its row lock with Prisma.sql.
   Prisma: { sql: () => ({}) },
@@ -48,7 +44,7 @@ const {
   invoiceFindFirst,
   clientFindFirst,
   $transaction,
-  txInvoiceFindFirst,
+  txInvoiceFindMany,
   txInvoiceCreate,
   txEstimateUpdateMany,
   txSequenceUpsert,
@@ -68,7 +64,7 @@ const {
   invoiceFindFirst: vi.fn(),
   clientFindFirst: vi.fn(),
   $transaction: vi.fn(),
-  txInvoiceFindFirst: vi.fn(),
+  txInvoiceFindMany: vi.fn(),
   txInvoiceCreate: vi.fn(),
   txEstimateUpdateMany: vi.fn(),
   txSequenceUpsert: vi.fn(),
@@ -136,7 +132,7 @@ beforeEach(() => {
   });
   invoiceFindFirst.mockResolvedValue(null);
   resolveCanonicalClient.mockResolvedValue(null);
-  txInvoiceFindFirst.mockResolvedValue(null);
+  txInvoiceFindMany.mockResolvedValue([]);
   txEstimateUpdateMany.mockResolvedValue({ count: 1 });
   txSequenceUpsert.mockResolvedValue({ prefix: "RA", lastNumber: 1 });
   txAuditCreate.mockResolvedValue({});
@@ -156,13 +152,16 @@ beforeEach(() => {
       $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
       invoiceLineItem: { deleteMany: vi.fn() },
       invoice: {
-        findFirst: txInvoiceFindFirst,
+        findMany: txInvoiceFindMany,
         create: txInvoiceCreate,
         update: txInvoiceUpdate,
       },
       estimate: { updateMany: txEstimateUpdateMany },
       inspection: { updateMany: txInspectionUpdateMany },
-      invoiceAuditLog: { create: txAuditCreate },
+      invoiceAuditLog: {
+        create: txAuditCreate,
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
       auditLog: { create: txInspectionAuditCreate },
       claimProgress: {
         findFirst: vi.fn().mockResolvedValue({ id: "cp_1", version: 1 }),
@@ -189,6 +188,7 @@ describe("inspection generate-invoice source link", () => {
     expect(invoiceFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
+          status: { not: "CANCELLED" },
           OR: [
             {
               reportId: "report_1",
@@ -234,6 +234,7 @@ describe("inspection generate-invoice source link", () => {
     });
     estimateFindFirst.mockResolvedValue({
       id: "estimate_1",
+      status: "APPROVED",
       version: 1,
       overheads: 0,
       profit: 0,
@@ -280,7 +281,12 @@ describe("inspection generate-invoice source link", () => {
       }),
     );
     expect(txEstimateUpdateMany).toHaveBeenCalledWith({
-      where: { id: "estimate_1", userId: "u_1", status: "APPROVED" },
+      where: {
+        id: "estimate_1",
+        userId: "u_1",
+        status: { in: ["APPROVED", "LOCKED"] },
+        version: 1,
+      },
       data: { status: "LOCKED", updatedBy: "u_1" },
     });
     expect(txInspectionAuditCreate).toHaveBeenCalledWith({
@@ -368,7 +374,7 @@ describe("inspection generate-invoice source link", () => {
         where: {
           reportId: "report_1",
           userId: "u_1",
-          status: "APPROVED",
+          status: { in: ["APPROVED", "LOCKED"] },
         },
         orderBy: { version: "desc" },
       }),
@@ -452,7 +458,7 @@ describe("inspection generate-invoice source link", () => {
         }),
       }),
     );
-    expect($transaction).not.toHaveBeenCalled();
+    expect(txInvoiceCreate).not.toHaveBeenCalled();
   });
 
   it("reuses an existing inspection invoice before looking for another approved estimate", async () => {
@@ -479,12 +485,18 @@ describe("inspection generate-invoice source link", () => {
         },
       },
     });
-    invoiceFindFirst.mockResolvedValue({
-      id: "inv_existing",
-      invoiceNumber: "RA-2026-0042",
-      totalIncGST: 16_000,
-      lineItems: [{ id: "invoice_line_existing" }],
-    });
+    txInvoiceFindMany.mockResolvedValue([
+      {
+        id: "inv_existing",
+        userId: "u_1",
+        reportId: "report_1",
+        source: "inspection:insp_1",
+        estimateId: "estimate_1",
+        invoiceNumber: "RA-2026-0042",
+        totalIncGST: 16_000,
+        lineItems: [{ id: "invoice_line_existing" }],
+      },
+    ]);
 
     const res = await POST(
       new NextRequest("http://localhost/api/x", { method: "POST" }),
@@ -499,18 +511,8 @@ describe("inspection generate-invoice source link", () => {
       lineItemCount: 1,
       reused: true,
     });
-    expect(invoiceFindFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          userId: { in: ["u_1"] },
-          reportId: "report_1",
-          estimateId: { not: null },
-          source: "inspection:insp_1",
-        },
-      }),
-    );
     expect(estimateFindFirst).not.toHaveBeenCalled();
-    expect($transaction).not.toHaveBeenCalled();
+    expect(txInvoiceCreate).not.toHaveBeenCalled();
   });
 
   it("zero-rates EXEMPT lines while retaining GST on taxable lines", async () => {

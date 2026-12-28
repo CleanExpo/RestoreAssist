@@ -26,7 +26,10 @@ vi.mock("@/lib/prisma", () => ({
         $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
         invoiceLineItem: { deleteMany: txLineItemDeleteMany },
         invoice: { update: txInvoiceUpdate },
-        invoiceAuditLog: { create: txAuditCreate },
+        invoiceAuditLog: {
+          create: txAuditCreate,
+          findFirst: vi.fn().mockResolvedValue(null),
+        },
       }),
     ),
   },

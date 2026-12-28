@@ -11,7 +11,8 @@ import {
 } from "@/lib/invoices/lock-invoice-for-mutation";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { apiError, fromException } from "@/lib/api-errors";
-import { releaseEstimateOfDeletedInvoice } from "@/lib/invoices/release-estimate";
+import { returnClaimToCloseout } from "@/lib/invoices/billed-invoice";
+import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
 import { lineSubtotalCents } from "@/lib/invoices/calc";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
@@ -244,8 +245,9 @@ function invoiceNotMutableResponse(
   }
   return apiError(request, {
     code: "CONFLICT",
-    message:
-      error.mutation === "edit"
+    message: error.sending
+      ? "This invoice is being sent. Wait a minute, then refresh to see whether it went"
+      : error.mutation === "edit"
         ? "Only draft invoices can be edited"
         : "Only draft or cancelled invoices can be deleted",
     status: 409,
@@ -677,13 +679,16 @@ export async function DELETE(
     // status is re-checked under the row lock; the read above is only an early
     // answer and can be stale by the time the delete runs.
     await prisma.$transaction(async (tx) => {
+      // RA-9326: taken first, as raising the job's invoice does, so neither can
+      // act on what the other is about to change.
+      if (invoice.reportId) await lockReportForPricing(tx, invoice.reportId);
       await lockInvoiceForMutation(tx, {
         id,
         userId: session.user.id,
         mutation: "delete",
       });
       await tx.invoice.delete({ where: { id, ...(await ownRecords(session.user.id)) } });
-      await releaseEstimateOfDeletedInvoice(tx, invoice, session.user.id);
+      await returnClaimToCloseout(tx, invoice);
     });
 
     await recordMutationAudit({

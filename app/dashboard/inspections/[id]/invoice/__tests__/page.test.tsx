@@ -84,9 +84,6 @@ describe("InspectionInvoicePage", () => {
       "/api/inspections/inspection_mock/generate-invoice",
       {
         method: "POST",
-        headers: {
-          "Idempotency-Key": "11111111-1111-4111-8111-111111111111",
-        },
       },
     );
 
@@ -97,9 +94,6 @@ describe("InspectionInvoicePage", () => {
       "/api/inspections/inspection_mock/generate-invoice",
       {
         method: "POST",
-        headers: {
-          "Idempotency-Key": "11111111-1111-4111-8111-111111111111",
-        },
       },
     );
     expect(screen.getByText("No invoice generated yet")).toBeInTheDocument();

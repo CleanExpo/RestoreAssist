@@ -22,10 +22,36 @@ vi.mock("@/lib/pulse/notify-client-change", () => ({
 vi.mock("@/lib/lifecycle/subscribers/next-action", () => ({
   onNextAction: async () => undefined,
 }));
+// The email provider: `during` runs while it is holding the message.
+const provider = vi.hoisted(() => ({
+  during: null as null | (() => Promise<void>),
+  error: null as null | { message: string },
+  sent: 0,
+}));
+vi.mock("@/lib/email/resolve-platform-config", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  isEmailServiceConfigured: () => true,
+  resolveFromAddress: () => "accounts@test.local",
+}));
+vi.mock("@/lib/email/send-transactional", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  sendTransactionalEmail: async () => {
+    const step = provider.during;
+    provider.during = null;
+    await step?.();
+    if (provider.error) return { data: null, error: provider.error };
+    provider.sent += 1;
+    return { data: { id: "email" }, error: null };
+  },
+}));
 
 import { prisma } from "@/lib/prisma";
 import { POST as generateInvoice } from "../route";
 import { DELETE as deleteInvoice } from "@/app/api/invoices/[id]/route";
+import { POST as sendInvoice } from "@/app/api/invoices/[id]/send/route";
+import { POST as saveEstimate } from "@/app/api/estimates/route";
+import { POST as askClient } from "@/app/api/reports/[id]/approvals/route";
+import { POST as recordAnswer } from "@/app/api/reports/[id]/approvals/[approvalId]/respond/route";
 import { PATCH as changeStatus } from "@/app/api/estimates/[id]/status/route";
 
 const S = `ra9326-${Date.now().toString(36)}`;
@@ -85,11 +111,11 @@ async function seedJob(tag: string, status: "APPROVED" | "CLIENT_REVIEW" = "APPR
   return { inspection: inspection.id, report: report.id, estimate: estimate.id };
 }
 
-const raise = async (inspectionId: string) => {
+const raise = async (inspectionId: string, key = `${S}-${++calls}`) => {
   const res = await generateInvoice(
     new NextRequest(`http://localhost/api/inspections/${inspectionId}/generate-invoice`, {
       method: "POST",
-      headers: { "content-type": "application/json", "Idempotency-Key": `${S}-${++calls}` },
+      headers: { "content-type": "application/json", "Idempotency-Key": key },
       body: "{}",
     }),
     { params: Promise.resolve({ id: inspectionId }) },
@@ -116,6 +142,38 @@ const move = async (estimateId: string, status: string) =>
   ).status;
 const statusOf = async (id: string) =>
   (await prisma.estimate.findUniqueOrThrow({ where: { id }, select: { status: true } })).status;
+const post = (path: string, body: object = {}) =>
+  new NextRequest(`http://localhost${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "Idempotency-Key": `${S}-${++calls}` },
+    body: JSON.stringify(body),
+  });
+const send = async (id: string) =>
+  (await sendInvoice(post(`/api/invoices/${id}/send`), { params: Promise.resolve({ id }) })).status;
+const invoicesOf = (reportId: string) => prisma.invoice.count({ where: { reportId } });
+
+/** Another invoice on the job's estimate, as the invoice form saves one. */
+const billByHand = (
+  job: { report: string; estimate: string },
+  over: { source?: string; status?: "DRAFT" | "PAID" | "CANCELLED" } = {},
+) =>
+  prisma.invoice.create({
+    data: {
+      invoiceNumber: `${S}-hand-${++calls}`,
+      userId: ownerId,
+      reportId: job.report,
+      estimateId: job.estimate,
+      source: "estimate",
+      customerName: "Client",
+      customerEmail: `${S}@client.local`,
+      dueDate: new Date(),
+      subtotalExGST: 100000,
+      gstAmount: 10000,
+      totalIncGST: 110000,
+      amountDue: 110000,
+      ...over,
+    },
+  });
 
 describe.skipIf(!process.env.DATABASE_URL)("RA-9326 no dead ends on the way to an invoice", () => {
   beforeAll(async () => {
@@ -143,6 +201,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-9326 no dead ends on the way to a
     await prisma.estimate.deleteMany(mine);
     await prisma.report.deleteMany(mine);
     await prisma.organization.deleteMany({ where: { id: orgId } });
+    await prisma.idempotencyRecord.deleteMany({ where: { key: { startsWith: S } } });
     await prisma.user.deleteMany({ where: { id: ownerId } });
   });
 
@@ -153,7 +212,8 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-9326 no dead ends on the way to a
     expect(await statusOf(job.estimate)).toBe("LOCKED");
 
     expect(await remove(first.json.invoiceId)).toBe(200);
-    expect(await statusOf(job.estimate)).toBe("APPROVED");
+    // The price stays the one the client approved.
+    expect(await statusOf(job.estimate)).toBe("LOCKED");
 
     const second = await raise(job.inspection);
     expect(second.status, JSON.stringify(second.json)).toBe(201);
@@ -161,79 +221,164 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-9326 no dead ends on the way to a
     expect(second.json.totalIncGST).toBe(first.json.totalIncGST);
   });
 
-  it("keeps the estimate locked while another invoice of the job is left", async () => {
-    const job = await seedJob("two");
-    const first = await raise(job.inspection);
-    const { id } = await prisma.invoice.create({
-      data: {
-        invoiceNumber: `${S}-second`,
-        userId: ownerId,
-        reportId: job.report,
-        estimateId: job.estimate,
-        source: `inspection:${job.inspection}`,
-        customerName: "Client",
-        customerEmail: `${S}@client.local`,
-        dueDate: new Date(),
-        subtotalExGST: 100,
-        gstAmount: 10,
-        totalIncGST: 110,
-        amountDue: 110,
-      },
+  it("doesn't report a deleted invoice as created when its request is retried", async () => {
+    const job = await seedJob("retry");
+    const first = await raise(job.inspection, `${S}-one-key`);
+    expect((await raise(job.inspection, `${S}-one-key`)).json).toMatchObject({
+      invoiceId: first.json.invoiceId,
+      reused: true,
     });
     expect(await remove(first.json.invoiceId)).toBe(200);
-    expect(await statusOf(job.estimate)).toBe("LOCKED");
-    expect(await remove(id)).toBe(200);
-    expect(await statusOf(job.estimate)).toBe("APPROVED");
+    const retry = await raise(job.inspection, `${S}-one-key`);
+    expect(retry.status).toBe(201);
+    expect(retry.json.invoiceId).not.toBe(first.json.invoiceId);
+    expect(await invoicesOf(job.report)).toBe(1);
   });
 
-  it("leaves the estimate alone when the deleted invoice was made by hand", async () => {
-    const job = await seedJob("hand");
-    await prisma.estimate.update({ where: { id: job.estimate }, data: { status: "LOCKED" } });
-    const { id } = await prisma.invoice.create({
+  it("makes one invoice when two people raise it together", async () => {
+    const job = await seedJob("together");
+    const both = await Promise.all([raise(job.inspection), raise(job.inspection)]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect(await invoicesOf(job.report)).toBe(1);
+  });
+
+  it("raises one invoice again after the last two were deleted at once", async () => {
+    const job = await seedJob("bulk");
+    const first = await raise(job.inspection);
+    const { id } = await billByHand(job);
+    expect(await Promise.all([remove(first.json.invoiceId), remove(id)])).toEqual([200, 200]);
+    expect((await raise(job.inspection)).status).toBe(201);
+  });
+
+  it.each([
+    ["made by hand", { status: "PAID" as const }],
+    ["with another job's tag", { status: "PAID" as const, source: "inspection:other" }],
+  ])("never bills the estimate twice while an invoice %s stands", async (name, over) => {
+    const job = await seedJob(`second ${name}`);
+    const first = await raise(job.inspection);
+    const { invoiceNumber } = await billByHand(job, over);
+    expect(await remove(first.json.invoiceId)).toBe(200);
+    const again = await raise(job.inspection);
+    expect(again.status).toBe(409);
+    expect(again.json.error.message).toContain(invoiceNumber);
+    expect(await invoicesOf(job.report)).toBe(1);
+  });
+
+  it("raises a new invoice when the only one was cancelled", async () => {
+    const job = await seedJob("cancelled");
+    const first = await raise(job.inspection);
+    await prisma.invoice.update({
+      where: { id: first.json.invoiceId },
+      data: { status: "CANCELLED" },
+    });
+    const second = await raise(job.inspection);
+    expect(second.status, JSON.stringify(second.json)).toBe(201);
+    expect(second.json.invoiceId).not.toBe(first.json.invoiceId);
+  });
+
+  it("shows the claim as invoiced only while the job has an invoice", async () => {
+    const job = await seedJob("claim");
+    await prisma.claimProgress.create({
+      data: { reportId: job.report, inspectionId: job.inspection, currentState: "CLOSEOUT" },
+    });
+    const state = async () =>
+      (await prisma.claimProgress.findUniqueOrThrow({ where: { reportId: job.report } }))
+        .currentState;
+    const first = await raise(job.inspection);
+    expect(await state()).toBe("INVOICE_ISSUED");
+    await remove(first.json.invoiceId);
+    expect(await state()).toBe("CLOSEOUT");
+    await raise(job.inspection);
+    expect(await state()).toBe("INVOICE_ISSUED");
+  });
+
+  it("holds an invoice while the customer is being sent it", async () => {
+    const job = await seedJob("sending");
+    const { invoiceId } = (await raise(job.inspection)).json;
+    const during: number[] = [];
+    provider.during = async () => {
+      during.push(await remove(invoiceId), await send(invoiceId));
+    };
+    const before = provider.sent;
+    expect(await send(invoiceId)).toBe(200);
+    expect(during).toEqual([409, 409]);
+    expect(provider.sent).toBe(before + 1);
+    expect(
+      (await prisma.invoice.findUniqueOrThrow({ where: { id: invoiceId } })).status,
+    ).toBe("SENT");
+  });
+
+  it("lets go of an invoice whose email was refused, or whose send died", async () => {
+    const job = await seedJob("refused");
+    const { invoiceId } = (await raise(job.inspection)).json;
+    provider.error = { message: "bad address" };
+    expect(await send(invoiceId)).toBe(503);
+    provider.error = null;
+    await prisma.invoiceAuditLog.create({
       data: {
-        invoiceNumber: `${S}-hand`,
-        userId: ownerId,
-        reportId: job.report,
-        estimateId: job.estimate,
-        source: "estimate",
-        customerName: "Client",
-        customerEmail: `${S}@client.local`,
-        dueDate: new Date(),
-        subtotalExGST: 100,
-        gstAmount: 10,
-        totalIncGST: 110,
-        amountDue: 110,
+        invoiceId,
+        action: "sending",
+        description: "A send that never came back",
+        createdAt: new Date(Date.now() - 3 * 60_000),
       },
     });
-    expect(await remove(id)).toBe(200);
-    expect(await statusOf(job.estimate)).toBe("LOCKED");
+    expect(await remove(invoiceId)).toBe(200);
   });
 
   it.each(["REJECTED", "EXPIRED", "WITHDRAWN"])(
-    "prices a %s quote again, and an old yes without a figure does not approve the new price",
+    "prices a %s quote again, and only a new yes to the new price approves it",
     async (closed) => {
       const job = await seedJob(`closed-${closed}`, "CLIENT_REVIEW");
-      const yes = await prisma.reportApproval.create({
-        data: {
-          reportId: job.report,
-          approvalType: "COST_ESTIMATE",
-          status: "APPROVED",
-          respondedAt: new Date(),
-          amount: null,
-        },
-      });
+      const ask = async () => {
+        const res = await askClient(
+          post(`/api/reports/${job.report}/approvals`, { approvalType: "COST_ESTIMATE" }),
+          { params: Promise.resolve({ id: job.report }) },
+        );
+        expect(res.status).toBe(201);
+        return (await res.json()).approval.id as string;
+      };
+      const yes = async (approvalId: string) =>
+        (
+          await recordAnswer(post("/api/respond", { status: "APPROVED" }), {
+            params: Promise.resolve({ id: job.report, approvalId }),
+          })
+        ).status;
+
+      const old = await ask();
+      expect(await yes(old)).toBe(200);
       expect(await move(job.estimate, closed)).toBe(200);
       expect(await move(job.estimate, "APPROVED")).toBe(409);
       expect(await move(job.estimate, "DRAFT")).toBe(200);
 
-      // The office prices it again and takes it back to the client.
+      const saved = await saveEstimate(
+        post("/api/estimates", {
+          reportId: job.report,
+          lineItems: [
+            {
+              category: "Labour",
+              description: "Make safe",
+              qty: 1,
+              unit: "item",
+              rate: 800,
+              subtotal: 800,
+            },
+          ],
+          labourSubtotal: 800,
+          subtotalExGST: 800,
+          gst: 80,
+          totalIncGST: 880,
+        }),
+      );
+      expect(saved.status, JSON.stringify(await saved.json())).toBe(200);
+      // The completeness check on the way back to review has its own suite.
       await prisma.estimate.update({
         where: { id: job.estimate },
-        data: { totalIncGST: 880, status: "CLIENT_REVIEW", version: { increment: 1 } },
+        data: { status: "CLIENT_REVIEW" },
       });
       expect(await move(job.estimate, "APPROVED")).toBe(409);
+      expect(await yes(old)).toBe(404);
 
-      await prisma.reportApproval.update({ where: { id: yes.id }, data: { amount: 880 } });
+      expect(await yes(await ask())).toBe(200);
       expect(await move(job.estimate, "APPROVED")).toBe(200);
       const invoice = await raise(job.inspection);
       expect(invoice.status, JSON.stringify(invoice.json)).toBe(201);

@@ -14,6 +14,7 @@ import {
 import { ownRecords } from "@/lib/auth/own-records";
 import { assertMoneyViewer, moneySafe } from "@/lib/auth/redact-money";
 import { recordMutationAudit } from "@/lib/audit-log";
+import { askClient, priceStillStands } from "@/lib/estimate/client-approval";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
 
@@ -65,6 +66,7 @@ export async function GET(
         approvalType: true,
         status: true,
         amount: true,
+        requestedAt: true,
         clientComments: true,
         respondedAt: true,
         createdAt: true,
@@ -160,57 +162,27 @@ export async function POST(
         });
       }
 
-      if (priceable) {
-        const outcome = await askForCostApproval(id, priceable, amount);
-        if ("refused" in outcome) {
-          return apiError(request, outcome.refused);
-        }
-        await recordMutationAudit({
-          resource: "report-approval",
-          resourceId: outcome.approval.id,
-          verb: outcome.replaced ? "UPDATE" : "CREATE",
-          action: "report.approval.request",
-          actorUserId: userId,
-          metadata: {
-            reportId: id,
-            amount: outcome.approval.amount,
-            // The one row is asked again, so what it said before is kept here.
-            ...(outcome.replaced ? { replaced: outcome.replaced } : {}),
-          },
-          request,
-        });
-        return NextResponse.json(
-          { approval: await moneySafe(session, outcome.approval) },
-          { status: 201 },
-        );
+      const outcome = await askForApproval(id, userId, approvalType, priceable, amount);
+      if ("refused" in outcome) {
+        return apiError(request, outcome.refused);
       }
-
-      const report = await prisma.report.findFirst({
-        where: {
-          id,
-          ...(await ownRecords(userId)),
-        },
-      });
-
-      if (!report) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "Report not found",
-          status: 404,
-        });
-      }
-
-      const approval = await prisma.reportApproval.create({
-        data: {
+      await recordMutationAudit({
+        resource: "report-approval",
+        resourceId: outcome.approval.id,
+        verb: "CREATE",
+        action: "report.approval.request",
+        actorUserId: userId,
+        metadata: {
           reportId: id,
           approvalType,
-          status: "PENDING",
-          amount: amount ?? null,
+          amount: outcome.approval.amount,
+          // What an earlier request said is kept here.
+          ...(outcome.replaced ? { replaced: outcome.replaced } : {}),
         },
+        request,
       });
-
       return NextResponse.json(
-        { approval: await moneySafe(session, approval) },
+        { approval: await moneySafe(session, outcome.approval) },
         { status: 201 },
       );
     } catch (error) {
@@ -220,13 +192,15 @@ export async function POST(
 }
 
 /**
- * RA-8809 — put the current price to the client. A report holds one cost
- * approval, so asking again re-opens that row for the new figure, until the
- * estimate itself is approved.
+ * RA-8809 — put the scope or the current price to the client. The price asked
+ * is always the saved estimate's total including GST (RA-8455), so what the
+ * client says yes to is what can be approved and invoiced.
  */
-async function askForCostApproval(
+async function askForApproval(
   reportId: string,
-  priceable: PriceableReport,
+  userId: string,
+  approvalType: ApprovalType,
+  priceable: PriceableReport | null,
   requestedAmount: number | null,
 ) {
   return prisma.$transaction(async (tx) => {
@@ -236,63 +210,66 @@ async function askForCostApproval(
       }) as const;
 
     await lockReportForPricing(tx, reportId);
-    if (!(await invoiceableJobStillHeld(tx, priceable))) {
-      return refuse("NOT_FOUND", "Report not found");
+    const held = priceable
+      ? await invoiceableJobStillHeld(tx, priceable)
+      : await tx.report.findFirst({
+          where: { id: reportId, ...(await ownRecords(userId)) },
+          select: { id: true },
+        });
+    if (!held) return refuse("NOT_FOUND", "Report not found");
+
+    const freeze = await readPricingFreeze(tx, reportId);
+    if (!priceable) {
+      if (freeze.scopeApproved) {
+        return refuse(
+          "CONFLICT",
+          "The client has already approved the scope. Use the variation workflow for changes",
+        );
+      }
+      const scope = await tx.scope.findUnique({
+        where: { reportId },
+        select: { id: true },
+      });
+      if (!scope) {
+        return refuse(
+          "CONFLICT",
+          "Save the scope before asking the client to approve it",
+        );
+      }
+      return askClient(tx, reportId, approvalType, null);
     }
 
-    const estimate = await tx.estimate.findFirst({
-      where: { reportId, userId: priceable.reportOwnerId },
-      orderBy: { createdAt: "desc" },
-      select: { totalIncGST: true },
-    });
-    const current = await tx.reportApproval.findUnique({
-      where: {
-        reportId_approvalType: { reportId, approvalType: "COST_ESTIMATE" },
-      },
-      select: {
-        id: true,
-        status: true,
-        amount: true,
-        respondedAt: true,
-        clientComments: true,
-      },
-    });
     // Read from the report, so it holds with or without a cost approval row.
-    if ((await readPricingFreeze(tx, reportId)).estimateFrozen) {
+    if (freeze.estimateFrozen) {
       return refuse(
         "CONFLICT",
         "The estimate is already approved. Use the variation workflow for changes",
       );
     }
-    if (!estimate && priceable.colleague) {
+    const estimate = await tx.estimate.findFirst({
+      where: { reportId, userId: priceable.reportOwnerId },
+      orderBy: { createdAt: "desc" },
+      select: { status: true, totalIncGST: true },
+    });
+    const total = estimate?.totalIncGST ?? null;
+    if (total === null) {
       return refuse(
         "CONFLICT",
         "Save the estimate before asking the client to approve it",
       );
     }
-    const asked = {
-      status: "PENDING",
-      amount: requestedAmount ?? estimate?.totalIncGST ?? null,
-      requestedAt: new Date(),
-      respondedAt: null,
-      clientComments: null,
-    } as const;
-
-    if (!current) {
-      return {
-        replaced: null,
-        approval: await tx.reportApproval.create({
-          data: { reportId, approvalType: "COST_ESTIMATE", ...asked },
-        }),
-      } as const;
+    if (!priceStillStands(total, estimate)) {
+      return refuse(
+        "CONFLICT",
+        "This quote is closed, so the client can't be asked to approve it",
+      );
     }
-    const { id: currentId, ...replaced } = current;
-    return {
-      replaced,
-      approval: await tx.reportApproval.update({
-        where: { id: currentId },
-        data: asked,
-      }),
-    } as const;
+    if (requestedAmount !== null && !priceStillStands(requestedAmount, estimate)) {
+      return refuse(
+        "CONFLICT",
+        "The amount does not match the saved estimate. The client is asked about its total including GST",
+      );
+    }
+    return askClient(tx, reportId, approvalType, total);
   });
 }

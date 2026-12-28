@@ -84,14 +84,16 @@ describe("RA-7710 inspection invoice — Generate Invoice says why not", () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ invoice: null }) })
-      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      // The reply was lost, so the page looks again before it says anything.
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ invoice: null }) });
     vi.stubGlobal("fetch", fetchMock);
     await renderPage();
 
     const [button] = await screen.findAllByRole("button", { name: "Generate Invoice" });
     fireEvent.click(button);
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/could not generate the invoice/i);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/couldn't confirm the invoice was made/i);
   });
 });

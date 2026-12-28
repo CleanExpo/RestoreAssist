@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import type { Prisma, Scope } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -9,6 +10,9 @@ import {
   type SessionLike,
 } from "@/lib/auth/assert-tenancy";
 import { ownRecords, ownsRecord } from "@/lib/auth/own-records";
+import { retireClientAnswer, scopeChanged } from "@/lib/estimate/client-approval";
+import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
+import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
 /**
  * GET / PATCH / DELETE /api/scopes/[id]
@@ -41,6 +45,45 @@ async function loadScopeForUser(
   const priceable = await resolvePriceableReport(session, scope.report.id);
   if (!priceable.ok) return { kind: "forbidden" };
   return { kind: "ok", scope };
+}
+
+/**
+ * Change or delete a scope under its report's pricing lock, as saving one does
+ * (app/api/scopes/route.ts): never once it is approved, and a client who was
+ * asked about it is asked again (RA-8455).
+ */
+async function changeScope(
+  id: string,
+  userId: string,
+  write: (tx: Prisma.TransactionClient) => Promise<Scope | null>,
+) {
+  return prisma.$transaction(async (tx) => {
+    const mine = { id, report: { ...(await ownRecords(userId)) } };
+    const found = await tx.scope.findFirst({ where: mine, select: { reportId: true } });
+    if (found) await lockReportForPricing(tx, found.reportId);
+    const before = found && (await tx.scope.findFirst({ where: mine }));
+    if (!before) {
+      return {
+        refused: { code: "NOT_FOUND", message: "Not found", status: 404 },
+      } as const;
+    }
+    const freeze = await readPricingFreeze(tx, before.reportId);
+    if (freeze.scopeApproved || freeze.estimateFrozen) {
+      return {
+        refused: {
+          code: "CONFLICT",
+          message:
+            "Approved scope content is immutable. Use the scope variation workflow for changes.",
+          status: 409,
+        },
+      } as const;
+    }
+    const scope = await write(tx);
+    if (!scope || scopeChanged(before, scope)) {
+      await retireClientAnswer(tx, before.reportId, "SCOPE_OF_WORK");
+    }
+    return { scope } as const;
+  });
 }
 
 export async function GET(
@@ -151,12 +194,12 @@ export async function PATCH(
       });
     }
 
-    const updated = await prisma.scope.update({
-      where: { id, report: { ...(await ownRecords(session.user.id)) } },
-      data,
-    });
+    const outcome = await changeScope(id, session.user.id, (tx) =>
+      tx.scope.update({ where: { id }, data }),
+    );
+    if (outcome.refused) return apiError(request, outcome.refused);
 
-    return NextResponse.json({ scope: updated });
+    return NextResponse.json({ scope: outcome.scope });
   } catch (error) {
     return fromException(request, error, { stage: "patch" });
   }
@@ -197,9 +240,11 @@ export async function DELETE(
       });
     }
 
-    await prisma.scope.delete({
-      where: { id, report: { ...(await ownRecords(session.user.id)) } },
+    const outcome = await changeScope(id, session.user.id, async (tx) => {
+      await tx.scope.delete({ where: { id } });
+      return null;
     });
+    if (outcome.refused) return apiError(_request, outcome.refused);
     return NextResponse.json({ deleted: true, id });
   } catch (error) {
     return fromException(_request, error, { stage: "delete" });

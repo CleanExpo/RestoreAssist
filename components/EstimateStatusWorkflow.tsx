@@ -75,6 +75,20 @@ function issueMessages(value: unknown): string[] {
   });
 }
 
+/** The status the server holds now, or null when it can't be read. */
+async function savedStatus(estimateId: string): Promise<string | null> {
+  try {
+    const response = await fetch(`/api/estimates/${estimateId}`, {
+      cache: "no-store",
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    return payload?.estimate?.status ?? null;
+  } catch {
+    return null;
+  }
+}
+
 interface EstimateStatusWorkflowProps {
   /** Absent until the estimate has been saved; no buttons show without it. */
   estimateId?: string | null;
@@ -140,9 +154,20 @@ export function EstimateStatusWorkflow({
       setWarnings(issueMessages(payload.warnings));
       onStatusChange(nextStatus);
     } catch {
-      setError(
-        "The status change did not reach the server. Check your connection and try again.",
-      );
+      // The reply was lost, so the change may have been made. Ask before saying
+      // it was not (RA-9326).
+      const saved = await savedStatus(estimateId);
+      if (saved === nextStatus) {
+        onStatusChange(nextStatus);
+      } else if (saved === currentStatus) {
+        setError(
+          "The status was not changed. Check your connection and try again.",
+        );
+      } else {
+        setError(
+          "We couldn't confirm whether the status changed. Refresh the page to see where it is up to.",
+        );
+      }
     } finally {
       setTransitioningTo(null);
     }

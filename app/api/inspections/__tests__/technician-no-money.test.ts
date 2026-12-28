@@ -864,11 +864,14 @@ describe("RA-8494 report reads: the report without its money", () => {
     },
     {
       name: "POST /api/reports/[id]/approvals/[approvalId]/respond (response)",
-      run: async () =>
-        (await import("../../reports/[id]/approvals/[approvalId]/respond/route")).POST(
-          req("/api/reports/rep_1/approvals/ap_1/respond", "POST", { status: "APPROVED" }),
-          ctx({ id: "rep_1", approvalId: "ap_1" }) as any,
-        ),
+      run: async () => {
+        const waiting = { ...moneyRow(), approvalType: "SCOPE_OF_WORK", status: "PENDING" };
+        h.fns.set("reportApproval.findUnique", vi.fn(async () => waiting));
+        return (await import("../../reports/[id]/approvals/[approvalId]/respond/route")).POST(
+          req("/api/reports/rep_1/approvals/row_1/respond", "POST", { status: "APPROVED" }),
+          ctx({ id: "rep_1", approvalId: "row_1" }) as any,
+        );
+      },
     },
     {
       name: "GET /api/reports/[id]/nir-data",

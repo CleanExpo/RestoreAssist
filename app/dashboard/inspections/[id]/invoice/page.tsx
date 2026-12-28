@@ -80,7 +80,6 @@ export default function InspectionInvoicePage({
   const [invoice, setInvoice] = useState<InvoiceSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
   // RA-7710: the reason a generate attempt failed stays on the page. A toast
   // alone vanished after four seconds and the operator saw nothing.
   const [generateError, setGenerateError] = useState<{
@@ -115,9 +114,6 @@ export default function InspectionInvoicePage({
       setGenerateError(null);
       const res = await fetch(`/api/inspections/${id}/generate-invoice`, {
         method: "POST",
-        headers: {
-          "Idempotency-Key": idempotencyKey,
-        },
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -137,10 +133,13 @@ export default function InspectionInvoicePage({
       );
       await fetchInvoice();
     } catch {
+      // The reply was lost, so the invoice may be there. Trying again never
+      // makes a second one.
       const message =
-        "Network error — could not generate the invoice. Check your connection and try again.";
+        "We couldn't confirm the invoice was made. Check your connection and try again.";
       setGenerateError({ message, needsReport: false });
       toast.error(message);
+      await fetchInvoice();
     } finally {
       setGenerating(false);
     }

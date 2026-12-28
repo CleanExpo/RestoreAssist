@@ -13,6 +13,7 @@ import {
   resolveOwnReach,
 } from "@/lib/auth/assert-tenancy";
 import { recordMutationAudit } from "@/lib/audit-log";
+import { quoteContent, retireClientAnswer } from "@/lib/estimate/client-approval";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
 import { computeEstimateTotals } from "@/lib/estimate/totals";
@@ -287,6 +288,11 @@ export async function POST(request: NextRequest) {
               version: true,
               rateTables: true,
               commercialParams: true,
+              totalIncGST: true,
+              assumptions: true,
+              inclusions: true,
+              exclusions: true,
+              allowances: true,
             },
           });
 
@@ -328,7 +334,15 @@ export async function POST(request: NextRequest) {
           const existingLineItems = existingEstimate
             ? await tx.estimateLineItem.findMany({
                 where: { estimateId: existingEstimate.id },
-                select: { id: true, subtotal: true },
+                select: {
+                  id: true,
+                  category: true,
+                  description: true,
+                  qty: true,
+                  unit: true,
+                  rate: true,
+                  subtotal: true,
+                },
                 orderBy: { displayOrder: "asc" },
                 take: MAX_ESTIMATE_LINE_ITEMS + 1,
               })
@@ -416,6 +430,8 @@ export async function POST(request: NextRequest) {
           if (!existingEstimate) {
             return {
               created: true,
+              // An answer from before this estimate existed was to another price.
+              retired: await retireClientAnswer(tx, reportId, "COST_ESTIMATE"),
               saved: await tx.estimate.create({
                 data: {
                   ...estimateData,
@@ -459,21 +475,26 @@ export async function POST(request: NextRequest) {
             });
           }
 
-          return {
-            created: false,
-            saved: await tx.estimate.update({
-              where: { id: existingEstimate.id },
-              data: {
-                ...estimateData,
-                lineItems: {
-                  create: pricedLineItems
-                    .filter((item) => !storedIds.has(item.id))
-                    .map(newLineItem),
-                },
+          const saved = await tx.estimate.update({
+            where: { id: existingEstimate.id },
+            data: {
+              ...estimateData,
+              lineItems: {
+                create: pricedLineItems
+                  .filter((item) => !storedIds.has(item.id))
+                  .map(newLineItem),
               },
-              include: { lineItems: true },
-            }),
-          } as const;
+            },
+            include: { lineItems: true },
+          });
+          // RA-8455: the client answers one exact quote, so changing it means
+          // asking again.
+          const retired =
+            quoteContent({ ...existingEstimate, lineItems: existingLineItems }) ===
+            quoteContent(saved)
+              ? null
+              : await retireClientAnswer(tx, reportId, "COST_ESTIMATE");
+          return { created: false, saved, retired } as const;
         },
         { timeout: 15_000 },
       );
@@ -494,6 +515,7 @@ export async function POST(request: NextRequest) {
           reportOwnerId,
           version: estimate.version,
           totalIncGST: estimate.totalIncGST,
+          ...(outcome.retired ? { retiredClientAnswer: outcome.retired } : {}),
         },
         request,
       });
@@ -504,6 +526,8 @@ export async function POST(request: NextRequest) {
         scopeId: estimate.scopeId,
         status: estimate.status,
         version: estimate.version,
+        // The client has to be asked again about the changed quote.
+        clientAnswerRetired: outcome.retired !== null,
         rateTables: estimate.rateTables
           ? JSON.parse(estimate.rateTables)
           : null,

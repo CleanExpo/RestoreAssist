@@ -20,7 +20,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CheckCircle, XCircle, Clock, Plus } from "lucide-react";
 
@@ -86,7 +85,6 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
 
   // Form state for creating a new approval
   const [newType, setNewType] = useState<ApprovalType | "">("");
-  const [newAmount, setNewAmount] = useState("");
 
   const fetchApprovals = useCallback(async () => {
     try {
@@ -121,15 +119,11 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
       const res = await fetch(`/api/reports/${reportId}/approvals`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          approvalType: newType,
-          amount: newAmount ? parseFloat(newAmount) : undefined,
-        }),
+        body: JSON.stringify({ approvalType: newType }),
       });
       if (res.ok) {
         setDialogOpen(false);
         setNewType("");
-        setNewAmount("");
         await fetchApprovals();
       } else {
         await showRefusal(res, "Could not request the approval");
@@ -159,6 +153,8 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
         await fetchApprovals();
       } else {
         await showRefusal(res, "Could not record the answer");
+        // Show what is being asked now, if that is why it was refused.
+        if (res.status === 409) await fetchApprovals();
       }
     } catch (err) {
       console.error("Failed to respond to approval:", err);
@@ -318,21 +314,10 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
             </div>
 
             {newType === "COST_ESTIMATE" && (
-              <div className="space-y-2">
-                <Label htmlFor="approval-amount" className="text-slate-300">
-                  Amount (optional)
-                </Label>
-                <Input
-                  id="approval-amount"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  placeholder="0.00"
-                  value={newAmount}
-                  onChange={(e) => setNewAmount(e.target.value)}
-                  className="bg-slate-700/50 border-slate-600 text-slate-100 placeholder:text-slate-500"
-                />
-              </div>
+              <p className="text-sm text-slate-300">
+                The client is asked to approve the saved estimate&apos;s total,
+                including GST. Changing the estimate later means asking again.
+              </p>
             )}
           </div>
 

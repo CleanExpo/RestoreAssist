@@ -45,6 +45,10 @@ export async function loadJobInvoiceOwnerIds(
   return job ? jobInvoiceOwnerIds(job) : [];
 }
 
+/** The source tag an invoice raised from a job carries. */
+export const jobInvoiceTag = (inspectionId: string) =>
+  `inspection:${inspectionId}`;
+
 export function inspectionInvoiceQuery(
   inspectionId: string,
   reportId: string,
@@ -53,7 +57,7 @@ export function inspectionInvoiceQuery(
   return {
     where: {
       reportId,
-      source: `inspection:${inspectionId}`,
+      source: jobInvoiceTag(inspectionId),
       userId: { in: invoiceOwnerIds },
     },
     orderBy: { invoiceDate: "desc" },

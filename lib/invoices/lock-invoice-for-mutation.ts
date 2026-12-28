@@ -33,11 +33,15 @@ export class InvoiceNotMutableError extends Error {
   constructor(
     readonly mutation: InvoiceMutation,
     readonly status: string | null,
+    /** True while its email is on the way to the customer. */
+    readonly sending = false,
   ) {
     super(
       status === null
         ? "Invoice not found"
-        : `Invoice in status ${status} cannot be ${mutation === "edit" ? "edited" : "deleted"}`,
+        : sending
+          ? "Invoice is being sent"
+          : `Invoice in status ${status} cannot be ${mutation === "edit" ? "edited" : "deleted"}`,
     );
     this.name = "InvoiceNotMutableError";
   }
@@ -54,5 +58,67 @@ export async function lockInvoiceForMutation(
   if (status === null || !MAY_MUTATE[args.mutation](status)) {
     throw new InvoiceNotMutableError(args.mutation, status);
   }
+  if (await invoiceIsBeingSent(tx, args.id)) {
+    throw new InvoiceNotMutableError(args.mutation, status, true);
+  }
   return { status };
+}
+
+/**
+ * RA-9326 — an invoice stays DRAFT until the email provider answers. Without a
+ * mark, it could be changed, or deleted and raised again, while the customer
+ * was being sent it. The send route writes `sending` before it hands over the
+ * email and `sent` or `send_failed` after. A mark older than this belongs to a
+ * send that died, and no longer holds the invoice.
+ */
+const SEND_WINDOW_MS = 2 * 60_000;
+
+async function invoiceIsBeingSent(
+  tx: Prisma.TransactionClient,
+  invoiceId: string,
+): Promise<boolean> {
+  const last = await tx.invoiceAuditLog.findFirst({
+    where: {
+      invoiceId,
+      action: { in: ["sending", "sent", "send_failed"] },
+      createdAt: { gt: new Date(Date.now() - SEND_WINDOW_MS) },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { action: true },
+  });
+  return last?.action === "sending";
+}
+
+/** Thrown when the invoice cannot be sent now. */
+export class InvoiceSendRefused extends Error {}
+
+/** Mark the invoice as on its way, if it is still what was read. */
+export async function reserveInvoiceSend(
+  tx: Prisma.TransactionClient,
+  args: { id: string; userId: string; updatedAt: Date; recipient: string },
+): Promise<void> {
+  await tx.$queryRaw(
+    Prisma.sql`SELECT "id" FROM "Invoice" WHERE "id" = ${args.id} FOR UPDATE`,
+  );
+  if (await invoiceIsBeingSent(tx, args.id)) {
+    throw new InvoiceSendRefused("This invoice is already being sent");
+  }
+  // The email was written from the row as read. If that has changed since, it
+  // would describe an invoice that no longer exists.
+  const unchanged = await tx.invoice.count({
+    where: { id: args.id, updatedAt: args.updatedAt },
+  });
+  if (unchanged !== 1) {
+    throw new InvoiceSendRefused(
+      "This invoice has changed. Refresh it, then send it again",
+    );
+  }
+  await tx.invoiceAuditLog.create({
+    data: {
+      invoiceId: args.id,
+      userId: args.userId,
+      action: "sending",
+      description: `Sending invoice to ${args.recipient}`,
+    },
+  });
 }

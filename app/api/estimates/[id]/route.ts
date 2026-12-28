@@ -7,6 +7,8 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { resolvePriceableReport } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
+import { retireClientAnswer } from "@/lib/estimate/client-approval";
+import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
 /**
  * GET /api/estimates/[id] — fetch a single estimate with full line items
@@ -105,7 +107,7 @@ export async function DELETE(
 
     const estimate = await prisma.estimate.findUnique({
       where: { id },
-      select: { id: true, userId: true, reportId: true, status: true },
+      select: { id: true, userId: true, reportId: true, status: true, version: true },
     });
 
     // Deleting stays with the account the estimate is saved under, and only
@@ -135,7 +137,30 @@ export async function DELETE(
       });
     }
 
-    await prisma.estimate.delete({ where: { id, ...(await ownRecords(session.user.id)) } });
+    // Under the report's lock, and only the row checked above: a save or a move
+    // since then means this delete was asked of a different quote.
+    const outcome = await prisma.$transaction(async (tx) => {
+      await lockReportForPricing(tx, estimate.reportId);
+      const removed = await tx.estimate.deleteMany({
+        where: {
+          id,
+          status: estimate.status,
+          version: estimate.version,
+          ...(await ownRecords(session.user.id)),
+        },
+      });
+      if (removed.count !== 1) return null;
+      return {
+        retired: await retireClientAnswer(tx, estimate.reportId, "COST_ESTIMATE"),
+      };
+    });
+    if (!outcome) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "This estimate changed while it was being deleted. Check it, then try again",
+        status: 409,
+      });
+    }
 
     await recordMutationAudit({
       resource: "estimate",
@@ -143,7 +168,10 @@ export async function DELETE(
       verb: "DELETE",
       action: "estimate.delete",
       actorUserId: session.user.id,
-      metadata: { previousStatus: estimate.status },
+      metadata: {
+        previousStatus: estimate.status,
+        ...(outcome.retired ? { retiredClientAnswer: outcome.retired } : {}),
+      },
       request,
     });
 

@@ -11,6 +11,10 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
 import { getFromEmail, withEmailTimeout } from "@/lib/email";
+import {
+  InvoiceSendRefused,
+  reserveInvoiceSend,
+} from "@/lib/invoices/lock-invoice-for-mutation";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   INVOICE_SELLER_USER_SELECT,
@@ -145,6 +149,39 @@ export async function POST(
         appUrl: process.env.NEXT_PUBLIC_APP_URL || "https://restoreassist.app",
       });
 
+      // RA-9326: from here until the provider answers, the invoice can't be
+      // edited, deleted or sent a second time.
+      try {
+        await prisma.$transaction((tx) =>
+          reserveInvoiceSend(tx, {
+            id,
+            userId,
+            updatedAt: invoice.updatedAt,
+            recipient: invoice.customerEmail,
+          }),
+        );
+      } catch (error) {
+        if (!(error instanceof InvoiceSendRefused)) throw error;
+        return apiError(request, {
+          code: "CONFLICT",
+          message: error.message,
+          status: 409,
+        });
+      }
+      const sendFailed = () =>
+        prisma.invoiceAuditLog
+          .create({
+            data: {
+              invoiceId: id,
+              userId,
+              action: "send_failed",
+              description: `Invoice was not sent to ${invoice.customerEmail}`,
+            },
+          })
+          .catch((error: unknown) =>
+            console.error("Could not record the failed send:", error),
+          );
+
       try {
         const sent = await withEmailTimeout(
           sendTransactionalEmail({
@@ -159,6 +196,7 @@ export async function POST(
         const emailError = sent.error;
 
         if (emailError) {
+          await sendFailed();
           const message = emailError.message || "Email provider rejected the send";
           console.error("Email send error:", emailError);
           return apiError(request, {
@@ -217,6 +255,18 @@ export async function POST(
         console.error("Email send error:", emailError);
         const raw =
           emailError instanceof Error ? emailError.message : String(emailError);
+        // A timeout doesn't say whether it went, so the hold runs its time.
+        if (/timed out/i.test(raw)) {
+          return apiError(request, {
+            code: "UPSTREAM_FAILED",
+            message:
+              "We couldn't confirm the email was sent. Check with the customer, or wait two minutes and send it again.",
+            status: 503,
+            err: emailError,
+            stage: "send-email",
+          });
+        }
+        await sendFailed();
         return apiError(request, {
           code: "UPSTREAM_FAILED",
           message: isEmailConfigError(raw)

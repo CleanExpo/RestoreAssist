@@ -3,9 +3,12 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
+import { answerClientRequest } from "@/lib/estimate/client-approval";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
-// POST /api/portal/reports/[id]/approvals - Create or update approval (bearer JWT)
+// POST /api/portal/reports/[id]/approvals - Answer a request (bearer JWT).
+// RA-8455: `approvalId` is the request on the client's screen. They answer what
+// they were asked, so there is nothing to create here and no price to send.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -16,8 +19,6 @@ export async function POST(
   const clientId = auth.claims.clientId;
   const { id: reportId } = await params;
 
-  // RA-1266: find-or-create pattern is race-prone — parallel retries
-  // without idempotency can both fail the find and create duplicate rows.
   return withIdempotency(request, clientId, async (rawBody) => {
     try {
       let body: any;
@@ -30,7 +31,8 @@ export async function POST(
           status: 400,
         });
       }
-      const { approvalType, status, clientComments, amount } = body;
+      if (typeof body !== "object" || body === null) body = {};
+      const { approvalType, approvalId, status, clientComments } = body;
 
       // Validate approvalType and status
       if (
@@ -55,61 +57,48 @@ export async function POST(
         });
       }
 
-      // Verify report belongs to this client
-      const report = await prisma.report.findFirst({
-        where: {
-          id: reportId,
-          clientId,
-        },
+      if (clientComments != null && typeof clientComments !== "string") {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Comments must be text",
+          status: 400,
+        });
+      }
+
+      // RA-8809: under the report's lock, like every other write that decides
+      // what the job costs. The link to this client is read under it too, so
+      // an answer can't land after the job has moved to someone else.
+      const outcome = await prisma.$transaction(async (tx) => {
+        await lockReportForPricing(tx, reportId);
+        const report = await tx.report.findFirst({
+          where: { id: reportId, clientId },
+          select: { id: true },
+        });
+        if (!report) return null;
+        return answerClientRequest(tx, {
+          reportId,
+          approvalType,
+          approvalId,
+          status,
+          clientComments: clientComments || null,
+        });
       });
 
-      if (!report) {
+      if (!outcome) {
         return apiError(request, {
           code: "NOT_FOUND",
           message: "Report not found",
           status: 404,
         });
       }
-
-      const answer = {
-        status,
-        respondedAt: new Date(),
-        clientComments: clientComments || null,
-      };
-
-      // RA-8809: under the report's lock, like every other write that decides
-      // what the job costs.
-      const approval = await prisma.$transaction(async (tx) => {
-        await lockReportForPricing(tx, reportId);
-        // Check if there's already a pending approval for this type
-        const pending = await tx.reportApproval.findFirst({
-          where: { reportId, approvalType, status: "PENDING" },
-          select: { id: true, amount: true },
-        });
-        if (!pending) {
-          return tx.reportApproval.create({
-            data: { reportId, approvalType, ...answer, amount: amount || null },
-          });
-        }
-        // The client answers the figure they were asked about; their reply
-        // cannot change it.
-        const answered = await tx.reportApproval.updateMany({
-          where: { id: pending.id, status: "PENDING" },
-          data: { ...answer, amount: pending.amount ?? (amount || null) },
-        });
-        if (answered.count === 0) return null;
-        return tx.reportApproval.findUnique({ where: { id: pending.id } });
-      });
-
-      if (!approval) {
+      if ("refused" in outcome) {
         return apiError(request, {
           code: "CONFLICT",
-          message: "This approval has already been answered",
+          message: outcome.refused,
           status: 409,
         });
       }
-
-      return NextResponse.json({ approval }, { status: 201 });
+      return NextResponse.json({ approval: outcome.approval }, { status: 201 });
     } catch (error) {
       console.error("Error creating/updating approval:", error);
       return fromException(request, error, {

@@ -35,6 +35,57 @@ afterEach(() => {
 });
 
 describe("EstimateStatusWorkflow", () => {
+  // RA-9326: the change may have been made before the reply was lost.
+  it.each<[string, () => Promise<unknown>, boolean, RegExp | null]>([
+    [
+      "was saved",
+      async () => jsonResponse(200, { estimate: { status: "DRAFT" } }),
+      true,
+      null,
+    ],
+    [
+      "was not saved",
+      async () => jsonResponse(200, { estimate: { status: "EXPIRED" } }),
+      false,
+      /was not changed/i,
+    ],
+    [
+      "can't be checked",
+      async () => {
+        throw new TypeError("offline");
+      },
+      false,
+      /couldn't confirm/i,
+    ],
+  ])(
+    "with the reply lost, says what is true when the change %s",
+    async (_name, readBack, confirmed, words) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((_url: string, init?: RequestInit) =>
+          init?.method === "PATCH"
+            ? Promise.reject(new TypeError("offline"))
+            : readBack(),
+        ),
+      );
+      const onStatusChange = vi.fn();
+      render(
+        <EstimateStatusWorkflow
+          estimateId="est_1"
+          status="EXPIRED"
+          onStatusChange={onStatusChange}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Return to Draft" }));
+      if (words) {
+        expect(await screen.findByRole("alert")).toHaveTextContent(words);
+      } else {
+        await waitFor(() => expect(onStatusChange).toHaveBeenCalledWith("DRAFT"));
+      }
+      expect(onStatusChange).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    },
+  );
+
   it.each([
     ["DRAFT", ["Submit for Internal Review", "Withdraw Estimate"]],
     [

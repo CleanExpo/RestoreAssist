@@ -13,6 +13,7 @@ import {
 } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 import { recordMutationAudit } from "@/lib/audit-log";
+import { answerClientRequest } from "@/lib/estimate/client-approval";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
 export async function POST(
@@ -85,41 +86,41 @@ export async function POST(
         });
       }
 
-      const answer = {
-        status,
-        clientComments: clientComments ?? null,
-        respondedAt: new Date(),
-      };
-
-      let updated;
-      if (priceable) {
-        const outcome = await recordCostAnswer(
-          id,
+      const outcome = await prisma.$transaction(async (tx) => {
+        await lockReportForPricing(tx, id);
+        const held = priceable
+          ? await invoiceableJobStillHeld(tx, priceable)
+          : await tx.report.findFirst({
+              where: { id, ...(await ownRecords(userId)) },
+              select: { id: true },
+            });
+        if (!held) return null;
+        return answerClientRequest(tx, {
+          reportId: id,
+          approvalType: asked.approvalType,
           approvalId,
-          priceable,
-          answer,
-        );
-        if (outcome.refused) {
-          return apiError(request, outcome.refused);
-        }
-        updated = outcome.approval;
+          status,
+          clientComments: clientComments ?? null,
+        });
+      });
+      if (!outcome) return missing();
+      if ("refused" in outcome) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message: outcome.refused,
+          status: 409,
+        });
+      }
+      const updated = outcome.approval;
+      if (!outcome.replayed) {
         await recordMutationAudit({
           resource: "report-approval",
           resourceId: approvalId,
           verb: "UPDATE",
           action: "report.approval.respond",
           actorUserId: userId,
-          metadata: { reportId: id, status, amount: updated?.amount ?? null },
+          metadata: { reportId: id, status, amount: updated.amount },
           request,
-        });
-      } else {
-        const approval = await prisma.reportApproval.findFirst({
-          where: { id: approvalId, reportId: id, report: { ...(await ownRecords(userId)) } },
-        });
-        if (!approval) return missing();
-        updated = await prisma.reportApproval.update({
-          where: { id: approvalId },
-          data: answer,
         });
       }
 
@@ -128,49 +129,5 @@ export async function POST(
     } catch (error) {
       return fromException(request, error, { stage: "approval-respond" });
     }
-  });
-}
-
-/** RA-8809 — a cost approval is answered once, until it is asked again. */
-async function recordCostAnswer(
-  reportId: string,
-  approvalId: string,
-  priceable: PriceableReport,
-  answer: {
-    status: ApprovalStatus;
-    clientComments: string | null;
-    respondedAt: Date;
-  },
-) {
-  return prisma.$transaction(async (tx) => {
-    await lockReportForPricing(tx, reportId);
-    if (!(await invoiceableJobStillHeld(tx, priceable))) {
-      return {
-        refused: {
-          code: "NOT_FOUND",
-          message: "Approval not found",
-          status: 404,
-        },
-      } as const;
-    }
-    const answered = await tx.reportApproval.updateMany({
-      where: { id: approvalId, reportId, status: "PENDING" },
-      data: answer,
-    });
-    if (answered.count === 0) {
-      return {
-        refused: {
-          code: "CONFLICT",
-          message:
-            "This cost approval has already been answered. Request a new one to change it",
-          status: 409,
-        },
-      } as const;
-    }
-    return {
-      approval: await tx.reportApproval.findUnique({
-        where: { id: approvalId },
-      }),
-    } as const;
   });
 }
