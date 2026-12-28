@@ -341,4 +341,33 @@ describe("ImportModal provider boundaries", () => {
     expect(await screen.findByText(/Multiple workspace connections/)).toBeInTheDocument();
     expect(screen.queryByRole("button", {name: "Xero"})).toBeNull();
   });
+
+  it("asks for the type of loss again for another connection", async () => {
+    const base = { hasOAuthCredentials: true, status: "CONNECTED" };
+    global.fetch = vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (u === "/api/integrations") {
+        return jsonResponse({
+          integrations: [
+            { ...base, id: "a", provider: "SERVICEM8", name: "ServiceM8" },
+            { ...base, id: "b", provider: "MYOB", name: "MYOB", tenantId: "org", realmId: "org", companyId: "org" },
+          ],
+        });
+      }
+      return jsonResponse(
+        u.includes("/jobs")
+          ? { jobs: [{ id: "ej_1", externalId: "job-1", title: "Synthetic job" }] }
+          : { clients: [] },
+      );
+    }) as unknown as typeof fetch;
+    render(<ImportModal isOpen onClose={() => {}} />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    fireEvent.click(await screen.findByText(/^Jobs \(/));
+    fireEvent.click(await screen.findByText("Synthetic job"));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "WATER" } });
+    fireEvent.click(screen.getByText(/^Back/));
+    fireEvent.click(await screen.findByText("MYOB"));
+    fireEvent.click(await screen.findByText("Synthetic job"));
+    expect(screen.getByRole("combobox")).toHaveValue("");
+  });
 });

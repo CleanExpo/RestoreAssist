@@ -213,6 +213,8 @@ export function mapZohoLead(row: Record<string, unknown>): ZohoExternalJob | nul
     externalId: zohoExternalId("Leads", id),
     title,
     status: text(row.Lead_Status) || "LEAD",
+    // A lead is its own customer: the sync keeps the person under the same id.
+    clientExternalId: zohoExternalId("Leads", id),
     customerName: person || company,
     description: text(row.Description),
     address: joinAddress([

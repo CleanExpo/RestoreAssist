@@ -161,6 +161,8 @@ export default function ImportModal({
   const handleSelectProvider = async (provider: string) => {
     if (!connectedIntegrations.some(connection => connection.provider === provider)) return;
     setSelectedProvider(provider);
+    // Chosen for the last provider's jobs, and it cannot be changed once saved.
+    setLossType("");
     setReasons([]);
     setStep("select-data");
     await fetchData(provider);

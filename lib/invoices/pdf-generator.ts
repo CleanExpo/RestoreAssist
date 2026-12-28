@@ -291,10 +291,16 @@ async function renderInvoicePage(
   yPosition = table.yPosition - 30;
 
   // Everything after the table goes on the table's last page, or on a new
-  // page when the totals would reach the footer. The height is
-  // measured from what will be drawn, not guessed (RA-7896 review).
+  // page when the totals would reach the footer. A list of payments that fits
+  // on one page with them stays with them. The height is measured from what
+  // will be drawn, not guessed (RA-7896 review).
   let lastPage = table.page;
-  const tailHeight = totalsHeight(data.invoice);
+  const totals = totalsHeight(data.invoice);
+  const paymentCount = data.payments?.length ?? 0;
+  // totals return -10, gap -30, heading -20, then 15 per further payment
+  const both =
+    paymentCount > 0 ? totals + 10 + 30 + 20 + 15 * (paymentCount - 1) : totals;
+  const tailHeight = height - margin - both >= FOOTER_CLEARANCE ? both : totals;
   if (yPosition - tailHeight < FOOTER_CLEARANCE) {
     lastPage = addPage();
     yPosition = height - margin;

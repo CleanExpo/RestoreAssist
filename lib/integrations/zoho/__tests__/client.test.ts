@@ -14,6 +14,9 @@ const { externalUpsert, clientFind, clientCreate } = vi.hoisted(() => ({
 vi.mock("@/lib/prisma", () => {
   const prisma = {
     $transaction: (save: (tx: unknown) => unknown) => save(prisma),
+    $executeRaw: vi.fn(async () => 1),
+    $queryRaw: vi.fn(async () => []),
+    user: { findUnique: vi.fn(async () => null) },
     integration: {
       findUnique: vi.fn(async ({ select }: { select?: Record<string, boolean> }) =>
         select
@@ -25,7 +28,7 @@ vi.mock("@/lib/prisma", () => {
     },
     externalClient: { upsert: externalUpsert, findUnique: vi.fn(async () => null) },
     integrationSyncLog: { create: vi.fn() },
-    client: { findFirst: clientFind, create: clientCreate },
+    client: { findFirst: clientFind, findMany: vi.fn(async () => []), create: clientCreate },
   };
   return { prisma };
 });

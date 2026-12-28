@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** The other system does not say what kind of loss a job is, so the person does. */
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
@@ -9,7 +9,10 @@ vi.mock("react-hot-toast", () => ({ default: toast }));
 
 import { SyncedJobsPanel } from "../SyncedJobsPanel";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 it("asks for the type of loss, then sends it with the job", async () => {
   const sent: unknown[] = [];
@@ -38,4 +41,33 @@ it("asks for the type of loss, then sends it with the job", async () => {
   fireEvent.change(screen.getByLabelText(/type of loss/i), { target: { value: "WATER" } });
   fireEvent.click(screen.getByRole("button", { name: "Import Burst pipe" }));
   await waitFor(() => expect(sent).toEqual([{ jobIds: ["x-1"], jobType: "WATER" }]));
+});
+
+it("does not call an import failed when its answer was lost, and loads the list again", async () => {
+  let imported = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        imported = true;
+        throw new TypeError("network");
+      }
+      return Response.json({
+        connected: true,
+        items: [
+          { id: "j1", externalId: "x-1", source: "xero", title: "Burst pipe", canImport: !imported, importedNativeId: imported ? "r1" : null },
+        ],
+        pagination: { page: 1, pageSize: 10, total: 1, totalPages: 1 },
+      });
+    }),
+  );
+  render(<SyncedJobsPanel source="xero" searchTerm="" />);
+  fireEvent.change(await screen.findByLabelText(/type of loss/i), { target: { value: "WATER" } });
+  fireEvent.click(screen.getByRole("button", { name: "Import Burst pipe" }));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenLastCalledWith(expect.stringMatching(/may be in already/)),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Import Burst pipe" })).not.toBeInTheDocument(),
+  );
 });

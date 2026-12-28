@@ -26,10 +26,16 @@ import {
 } from "../oauth-handler";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   fillBlankClientDetails,
+  findClientByEmail,
+  holdReportsOfSyncedClient,
   lockClient,
+  lockSyncedClient,
+  otherPersonLinked,
 } from "@/lib/clients/keep-client-details";
+import { linkLateClient } from "@/lib/clients/link-late-client";
 import { isOAuthIntegration } from "../identity";
 import { DEFAULT_RETRY_OPTIONS, retryWithExponentialBackoff } from "../retry";
 import { withRateLimit } from "../rate-limiter";
@@ -223,42 +229,72 @@ export class ZohoClient extends BaseIntegrationClient {
     const binding = await this.binding();
     const clients = await this.fetchClients();
     let processed = 0;
+    const own = await ownRecords(binding.userId);
     for (const client of clients) {
-      await prisma.$transaction(async (tx) => {
-        const contactId = await this.mirrorCustomer(tx, binding, client);
-        await tx.externalClient.upsert({
-          where: {
-            integrationId_externalId: {
-              integrationId: this.integrationId,
-              externalId: client.externalId,
-            },
-          },
-          create: {
-            integrationId: this.integrationId,
-            externalId: client.externalId,
-            name: client.name,
-            email: client.email,
-            phone: client.phone,
-            address: client.address,
-            contactId,
-            rawData: (client.rawData || {}) as object,
-          },
-          update: {
-            name: client.name,
-            email: client.email,
-            phone: client.phone,
-            address: client.address,
-            // No email now does not undo a link made before.
-            contactId: contactId ?? undefined,
-            rawData: (client.rawData || {}) as object,
-            lastSyncedAt: new Date(),
-          },
-        });
-      });
+      await this.saveCustomer(binding, own, client);
       processed++;
     }
     await this.logSyncResult("CLIENTS", processed);
     return processed;
+  }
+
+  /** Keeps one synced customer, their client, and the jobs of theirs that are in. */
+  private async saveCustomer(
+    binding: ZohoBinding,
+    own: Awaited<ReturnType<typeof ownRecords>>,
+    client: ExternalClientData,
+  ): Promise<void> {
+    await prisma.$transaction(async (tx) => {
+      await lockSyncedClient(tx, this.integrationId, client.externalId);
+      const contactId = await this.mirrorCustomer(tx, binding, own, client);
+      await tx.externalClient.upsert({
+        where: {
+          integrationId_externalId: {
+            integrationId: this.integrationId,
+            externalId: client.externalId,
+          },
+        },
+        create: {
+          integrationId: this.integrationId,
+          externalId: client.externalId,
+          name: client.name,
+          email: client.email,
+          phone: client.phone,
+          address: client.address,
+          contactId,
+          rawData: (client.rawData || {}) as object,
+        },
+        update: {
+          name: client.name,
+          email: client.email,
+          phone: client.phone,
+          address: client.address,
+          // No email now does not undo a link made before.
+          contactId: contactId ?? undefined,
+          rawData: (client.rawData || {}) as object,
+          lastSyncedAt: new Date(),
+        },
+      });
+      if (!contactId) return;
+
+      // Their jobs that were imported first get them now.
+      const reports = await holdReportsOfSyncedClient(
+        tx,
+        this.integrationId,
+        client.externalId,
+      );
+      if (reports.length === 0) return;
+      const kept = await tx.client.findUniqueOrThrow({
+        where: { id: contactId },
+        select: { id: true, name: true },
+      });
+      await linkLateClient(
+        tx,
+        { ...own, workspaceId: binding.workspaceId, id: { in: reports } },
+        kept,
+        client.name,
+      );
+    });
   }
 
   /**
@@ -270,6 +306,7 @@ export class ZohoClient extends BaseIntegrationClient {
     await assertOAuthIntegration(this.integrationId, this.provider);
     const binding = await this.binding();
     const jobs = await this.fetchJobs();
+    const own = await ownRecords(binding.userId);
     let processed = 0;
     for (const job of jobs) {
       await prisma.externalJob.upsert({
@@ -292,7 +329,8 @@ export class ZohoClient extends BaseIntegrationClient {
         update: {
           title: job.title,
           status: job.status,
-          clientExternalId: job.clientExternalId,
+          // Taken off the deal in Zoho means it is nobody's now.
+          clientExternalId: job.clientExternalId ?? null,
           address: job.address,
           description: job.description,
           rawData: (job.rawData || {}) as object,
@@ -300,16 +338,18 @@ export class ZohoClient extends BaseIntegrationClient {
         },
       });
       await this.mirrorHistorical(binding.userId, job);
-      const leadEmail = typeof job.rawData?.Email === "string" ? job.rawData.Email : undefined;
-      if (job.externalId.startsWith("lead:") && leadEmail) {
-        await prisma.$transaction((tx) =>
-          this.mirrorCustomer(tx, binding, {
-            externalId: job.externalId,
-            name: leadName(job.rawData) ?? leadEmail,
-            email: leadEmail,
-            rawData: job.rawData,
-          }),
-        );
+      if (job.externalId.startsWith("lead:")) {
+        const text = (value: unknown) =>
+          typeof value === "string" && value.trim() ? value.trim() : undefined;
+        const email = text(job.rawData?.Email);
+        await this.saveCustomer(binding, own, {
+          externalId: job.externalId,
+          name: leadName(job.rawData) ?? email ?? job.title,
+          email,
+          phone: text(job.rawData?.Phone),
+          address: job.address,
+          rawData: job.rawData,
+        });
       }
       processed++;
     }
@@ -342,6 +382,7 @@ export class ZohoClient extends BaseIntegrationClient {
   private async mirrorCustomer(
     tx: Prisma.TransactionClient,
     { userId, workspaceId }: ZohoBinding,
+    own: Awaited<ReturnType<typeof ownRecords>>,
     client: ExternalClientData,
   ): Promise<string | null> {
     const email = client.email?.trim().toLowerCase();
@@ -372,23 +413,17 @@ export class ZohoClient extends BaseIntegrationClient {
       await fillBlankClientDetails(tx, linked.id, details);
       return linked.id;
     }
-    const existing = await tx.client.findFirst({
-      where: { userId, email },
-      select: { id: true, workspaceId: true },
-    });
+    const existing = await findClientByEmail(tx, own, email);
     // An email belongs to one client. One in another workspace is not this one.
     if (existing && existing.workspaceId !== workspaceId) return null;
     // Still there, and nobody has corrected its email since.
     const held = existing && (await lockClient(tx, existing.id));
-    if (existing && held?.email === email) {
+    if (existing && held?.email === existing.email) {
       // Two people can share a mailbox, and the second is not the first.
-      const other = await tx.externalClient.findFirst({
-        where: {
-          integrationId: this.integrationId,
-          contactId: existing.id,
-          externalId: { not: client.externalId },
-        },
-        select: { id: true },
+      const other = await otherPersonLinked(tx, existing.id, {
+        integrationId: this.integrationId,
+        externalId: client.externalId,
+        name: client.name,
       });
       if (other) return null;
       await fillBlankClientDetails(tx, existing.id, details);

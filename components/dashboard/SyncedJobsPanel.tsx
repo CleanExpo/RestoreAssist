@@ -140,7 +140,8 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ jobIds: [row.externalId], jobType: lossType }),
       });
-      const body = await res.json().catch(() => ({}));
+      const body = await res.json().catch(() => null);
+      if (!body || res.status >= 500) throw new Error("No clear answer");
       if (!res.ok) {
         toast.error(
           body.errors?.[0]?.error || apiErrorMessage(body) || body.message || "Import failed",
@@ -150,7 +151,10 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
       toast.success(body.message || "Job imported as report");
       void fetchItems();
     } catch {
-      toast.error("Import failed");
+      toast.error(
+        "No clear answer came back, so the job may be in already. Check the list below once it has loaded again.",
+      );
+      void fetchItems();
     } finally {
       setImportingId(null);
     }

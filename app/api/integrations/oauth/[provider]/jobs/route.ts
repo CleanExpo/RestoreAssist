@@ -307,6 +307,7 @@ export async function POST(
       report: { id: string; hazardType: string },
       clientId: string | undefined,
       clientName: string | undefined,
+      importedName?: string,
     ) => {
       // The type of loss is fixed once saved, so say the choice was not used.
       if (report.hazardType !== lossType.hazardType) {
@@ -330,7 +331,9 @@ export async function POST(
             integration.id,
             clientExternalId,
           );
-          if (theirs.includes(report.id)) await linkLateClient(tx, where, client);
+          if (theirs.includes(report.id)) {
+            await linkLateClient(tx, where, client, importedName);
+          }
         });
       }
       imported.push(externalId);
@@ -342,6 +345,8 @@ export async function POST(
     ): Promise<void> => {
       let clientId: string | undefined;
       let clientName: string | undefined;
+      /** What the other system calls them. */
+      let importedName: string | undefined;
       /** The client this job is for, if they have been imported. */
       const findClient = async (db: Prisma.TransactionClient) => {
         if (!externalJob.clientExternalId) return;
@@ -351,7 +356,8 @@ export async function POST(
             externalId: externalJob.clientExternalId,
           },
         });
-        clientName = synced?.name;
+        importedName = synced?.name;
+        clientName = importedName;
         if (!synced?.contactId) return;
         const kept = await db.client.findFirst({
           where: { id: synced.contactId, ...own, workspaceId },
@@ -383,7 +389,13 @@ export async function POST(
 
         if (existingReport) {
           await findClient(prisma);
-          await alreadyImported(externalJob, existingReport, clientId, clientName);
+          await alreadyImported(
+            externalJob,
+            existingReport,
+            clientId,
+            clientName,
+            importedName,
+          );
           return;
         }
 
@@ -458,7 +470,13 @@ export async function POST(
             const theirs = now?.claimId ? await importedReport(now.claimId) : null;
             if (theirs) {
               // It may have been made before this job's client was here.
-              await alreadyImported(externalJob, theirs, clientId, clientName);
+              await alreadyImported(
+                externalJob,
+                theirs,
+                clientId,
+                clientName,
+                importedName,
+              );
               return;
             }
           } catch (error) {

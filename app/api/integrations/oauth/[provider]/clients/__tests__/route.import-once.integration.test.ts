@@ -15,6 +15,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
 import { prisma } from "@/lib/prisma";
 import { POST } from "../route";
+import { listSyncedClients, listSyncedJobs } from "@/lib/synced-data/list";
 import { ZohoClient } from "@/lib/integrations/zoho/client";
 
 const S = `client-once-${Date.now().toString(36)}`;
@@ -349,6 +350,125 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
       await prisma.client.findFirst({ where: { userId: ids.user, email: "lead@example.com" } }),
     ).toMatchObject({ name: "Jo Mock" });
     await prisma.historicalJob.deleteMany({ where: { tenantId: ids.user } });
+  });
+
+  /** A job that was imported before anybody knew who it was for. */
+  const importedJob = async (integrationId: string, externalId: string, clientExternalId: string | null, clientName: string) => {
+    const report = await prisma.report.create({
+      data: {
+        userId: ids.user,
+        title: "Job",
+        description: "",
+        clientName,
+        propertyAddress: "1 Example St",
+        hazardType: "Water",
+        insuranceType: "UNKNOWN",
+      },
+    });
+    await prisma.externalJob.create({
+      data: { integrationId, externalId, title: "Job", clientExternalId, claimId: report.id, rawData: {} },
+    });
+    return () =>
+      prisma.report.findUniqueOrThrow({
+        where: { id: report.id },
+        select: { clientName: true, client: { select: { name: true } } },
+      });
+  };
+
+  it("gives a Zoho customer, or a lead, to the job imported before them", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const zoho = await connectZoho();
+    const client = new ZohoClient(zoho.id);
+    const deal = await importedJob(zoho.id, "deal:9", "contact:9", "Old Name");
+    const lead = await importedJob(zoho.id, "lead:9", null, "To be completed");
+    // Kept here under another name, and the report shows the one it came with.
+    await prisma.client.create({
+      data: { userId: ids.user, name: "Kept Here", email: "Nine@Example.com" },
+    });
+    vi.spyOn(client, "fetchClients").mockResolvedValue([
+      { externalId: "contact:9", name: "Old Name", email: "nine@example.com" },
+    ]);
+    vi.spyOn(client, "fetchJobs").mockResolvedValue([
+      {
+        externalId: "lead:9",
+        title: "Burst pipe",
+        clientExternalId: "lead:9",
+        rawData: { Email: "lead9@example.com", Full_Name: "Jo Lead" },
+      },
+    ]);
+    await client.syncClients();
+    await client.syncJobs();
+    expect(await deal()).toEqual({ clientName: "Kept Here", client: { name: "Kept Here" } });
+    expect(await lead()).toEqual({ clientName: "Jo Lead", client: { name: "Jo Lead" } });
+    expect(
+      await prisma.client.count({
+        where: { userId: ids.user, email: { equals: "nine@example.com", mode: "insensitive" } },
+      }),
+    ).toBe(1);
+
+    // The contact is taken off a deal in Zoho.
+    vi.spyOn(client, "fetchJobs").mockResolvedValue([{ externalId: "deal:9", title: "Job", rawData: {} }]);
+    await client.syncJobs();
+    expect(
+      await prisma.externalJob.findFirst({ where: { integrationId: zoho.id, externalId: "deal:9" } }),
+    ).toMatchObject({ clientExternalId: null });
+    await prisma.report.deleteMany({ where: { userId: ids.user } });
+    await prisma.historicalJob.deleteMany({ where: { tenantId: ids.user } });
+  });
+
+  it("knows a mailbox in capitals, and a second person in it from another system", async () => {
+    const zoho = await connectZoho();
+    const mailbox = await prisma.client.create({
+      data: { userId: ids.user, name: "Ann Mock", email: "Front_Desk@Example.com" },
+    });
+    // The database would read "_" as any letter. This is another mailbox.
+    await prisma.client.create({
+      data: { userId: ids.user, name: "Other", email: "front-desk@example.com" },
+    });
+    await prisma.externalClient.create({
+      data: { integrationId: zoho.id, externalId: "contact:ann", name: "Ann Mock", contactId: mailbox.id, rawData: {} },
+    });
+    await add("Bob Mock", "front_desk@example.com");
+    const bob = await send(["Bob Mock"]);
+    expect(bob).toMatchObject({ imported: 0, failed: 1 });
+    expect(bob.errors[0].error).toContain("same email as Ann Mock");
+    // The same person, brought in from both systems.
+    await add("ann  mock", "front_desk@example.com");
+    expect(await send(["ann  mock"])).toMatchObject({ imported: 1, failed: 0 });
+    expect(
+      await prisma.externalClient.count({ where: { contactId: mailbox.id } }),
+    ).toBe(2);
+  });
+
+  it("offers a job and a client again once their copies are deleted", async () => {
+    const xero = await prisma.integration.create({
+      data: {
+        userId: ids.user,
+        provider: "XERO",
+        name: "Xero",
+        status: "CONNECTED",
+        tenantId: `${S}-tenant`,
+        accessToken: "synthetic",
+        refreshToken: "synthetic",
+      },
+    });
+    const report = await importedJob(xero.id, "job", null, "Jo");
+    const client = await prisma.client.create({
+      data: { userId: ids.user, name: "Jo", email: "jo-copy@example.com" },
+    });
+    await prisma.externalClient.create({
+      data: { integrationId: xero.id, externalId: "jo", name: "Jo", contactId: client.id, rawData: {} },
+    });
+    const list = { userId: ids.user, source: "xero" as const, page: 1, limit: 10 };
+    const offered = async () => [
+      (await listSyncedJobs(list)).items.map((row) => row.canImport),
+      (await listSyncedClients(list)).items.map((row) => row.canImport),
+    ];
+    await report();
+    expect(await offered()).toEqual([[false], [false]]);
+    await prisma.report.deleteMany({ where: { userId: ids.user } });
+    await prisma.client.delete({ where: { id: client.id } });
+    expect(await offered()).toEqual([[true], [true]]);
   });
 
   it("leaves no client behind when the link cannot be saved", async () => {

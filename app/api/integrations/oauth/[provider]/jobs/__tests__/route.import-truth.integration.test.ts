@@ -88,6 +88,10 @@ describe.skipIf(!HAS_DB)(
 
     it("answers success: false, imported: 0, failed: 1 when the database rejects the report", async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
+      // The import reads the already-synced job; it must not call ServiceM8.
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("no external calls in this test"));
       // A rule of the database itself, for this user's reports only.
       const rule = `"ra7663_refuse_${S.replace(/\W/g, "_")}"`;
       await prisma.$executeRawUnsafe(
@@ -99,6 +103,8 @@ describe.skipIf(!HAS_DB)(
       } finally {
         await prisma.$executeRawUnsafe(`ALTER TABLE "Report" DROP CONSTRAINT ${rule}`);
       }
+      expect(fetchSpy).not.toHaveBeenCalled();
+      fetchSpy.mockRestore();
       expect(result).toEqual({
         status: 422,
         body: expect.objectContaining({

@@ -364,11 +364,11 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
       where: { id: "report_8", clientId: null },
       data: { clientId: "client_8" },
     });
-    // Only over the placeholder: a name typed into the report stays.
+    // Only over the placeholder or the name it came with: one typed here stays.
     expect(reportUpdateMany).toHaveBeenLastCalledWith({
       where: {
         id: "report_8",
-        clientName: { in: ["", "To be completed"] },
+        clientName: { in: ["", "To be completed", "Mock"] },
       },
       data: { clientName: "Mock Strata Pty Ltd" },
     });

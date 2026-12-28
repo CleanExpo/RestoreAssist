@@ -41,13 +41,22 @@ vi.mock("@/lib/prisma", () => {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },
     externalClient: {
-      findMany: (...args: unknown[]) => externalClientFindMany(...args),
+      // Asked for by client, it is who else is linked to them already.
+      findMany: async (args: { where: { contactId?: string } }) => {
+        if (!args.where.contactId) return externalClientFindMany(args);
+        const other = await otherLink(args);
+        return other ? [other] : [];
+      },
       updateMany: (...args: unknown[]) => externalClientUpdate(...args),
-      findFirst: (...args: unknown[]) => otherLink(...args),
       findUnique: vi.fn(async () => null),
     },
     client: {
       findFirst: (...args: unknown[]) => clientFindFirst(...args),
+      findMany: async ({ where }: { where: { email: { equals: string } } }) => {
+        const email = where.email.equals;
+        const found = await clientFindFirst({ where: { ...where, email } });
+        return found ? [{ email, ...found }] : [];
+      },
       create: (...args: unknown[]) => clientCreate(...args),
       updateMany: (...args: unknown[]) => clientUpdate(...args),
     },
@@ -282,6 +291,14 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     ]);
   });
 
+  it("writes nothing over that client when the other system has no phone or address", async () => {
+    externalClientFindMany.mockResolvedValue([{ ...incoming, phone: null, address: null }]);
+    existing({ phone: "0400000000", address: "1 Curated St" });
+    const response = await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
+    expect((await response.json()).imported).toBe(1);
+    expect(clientUpdate).not.toHaveBeenCalled();
+  });
+
   it("reports a second person on the same mailbox instead of folding them into the first", async () => {
     externalClientFindMany.mockResolvedValue([incoming]);
     existing({});
@@ -334,7 +351,6 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     expect((await response.json()).imported).toBe(0);
     expect(clientFindFirst).toHaveBeenCalledWith({
       where: { userId: "user_1", email: "shared@example.com" },
-      select: { id: true, workspaceId: true },
     });
     expect(clientCreate).not.toHaveBeenCalled();
     expect(externalClientUpdate).not.toHaveBeenCalled();

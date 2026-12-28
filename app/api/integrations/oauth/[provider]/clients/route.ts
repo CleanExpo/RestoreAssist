@@ -27,9 +27,11 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   fillBlankClientDetails,
+  findClientByEmail,
   holdReportsOfSyncedClient,
   lockClient,
   lockSyncedClient,
+  otherPersonLinked,
 } from "@/lib/clients/keep-client-details";
 import { linkLateClient } from "@/lib/clients/link-late-client";
 import { unimportedPage } from "@/lib/integrations/unimported";
@@ -322,10 +324,7 @@ export async function POST(
         await prisma.$transaction(async (tx) => {
           await lockSyncedClient(tx, integration.id, externalClient.externalId);
           // Email is unique for the user across all workspaces.
-          const sameEmail = await tx.client.findFirst({
-            where: { ...own, email },
-            select: { id: true, workspaceId: true },
-          });
+          const sameEmail = await findClientByEmail(tx, own, email);
           if (sameEmail && sameEmail.workspaceId !== workspaceId) {
             throw new Error("Client email belongs to another workspace");
           }
@@ -333,20 +332,13 @@ export async function POST(
           let contactId: string;
           // Still there, and nobody has corrected its email since.
           const held = sameEmail && (await lockClient(tx, sameEmail.id));
-          if (sameEmail && held?.email === email) {
+          if (sameEmail && held?.email === sameEmail.email) {
             // Two people can share a mailbox. The second is not the first, so
             // say so rather than fold them into one client.
-            const other = await tx.externalClient.findFirst({
-              where: {
-                integrationId: integration.id,
-                contactId: sameEmail.id,
-                id: { not: externalClient.id },
-              },
-              select: { name: true },
-            });
+            const other = await otherPersonLinked(tx, sameEmail.id, externalClient);
             if (other) {
               throw new ImportRefusedError(
-                `Uses the same email as ${other.name}, who is already imported. Change one of the emails, sync, then retry`,
+                `Uses the same email as ${other}, who is already imported. Change one of the emails, sync, then retry`,
               );
             }
             // This client is already in RestoreAssist. Its details are what the
@@ -395,6 +387,7 @@ export async function POST(
               tx,
               { ...own, workspaceId, id: { in: reports } },
               client,
+              externalClient.name,
             );
           }
         });

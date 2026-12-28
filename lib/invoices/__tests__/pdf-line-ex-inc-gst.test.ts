@@ -285,7 +285,7 @@ describe("RA-7896 invoice PDF — totals, payments and terms stay above the foot
     expect(pageOf(pages, "Amount Due:")).toBe(0);
   });
 
-  it("moves totals to a new page only when they would reach the footer", async () => {
+  it("moves totals and payments to a new page only when they would reach the footer", async () => {
     const payments = [1, 2, 3].map((n) => ({
       paymentDate: new Date(`2026-10-0${n}T00:00:00Z`),
       amount: 1000,
@@ -313,8 +313,8 @@ describe("RA-7896 invoice PDF — totals, payments and terms stay above the foot
         pages.flat().map((t) => t.str).filter((t) => /^REF-/.test(t)),
         `${n} lines`,
       ).toEqual(["REF-1", "REF-2", "REF-3"]);
-      // Payments follow the totals, on that page or over onto the next.
-      expect(pageOf(pages, "REF-1") - totalsPage, `${n} lines`).toBeGreaterThanOrEqual(0);
+      // A short list of payments stays with the totals.
+      expect([pageOf(pages, "REF-1"), pageOf(pages, "REF-3")], `${n} lines`).toEqual([totalsPage, totalsPage]);
       const lastRowPage = pageOf(pages, `Drying equipment day ${n}`);
       if (totalsPage > lastRowPage) movedToNewPage++;
     }

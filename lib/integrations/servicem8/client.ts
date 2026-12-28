@@ -297,7 +297,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
         update: {
           title: job.title,
           status: job.status,
-          clientExternalId: job.clientExternalId,
+          clientExternalId: job.clientExternalId ?? null,
           address: job.address,
           description: job.description,
           rawData: (job.rawData ?? null) as any,

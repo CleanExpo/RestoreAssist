@@ -20,6 +20,54 @@ export async function lockClient(
   return rows[0] ?? null;
 }
 
+/**
+ * The client with this email, in capitals or not: an email is the same mailbox
+ * either way. Nobody else can bring one in under it until the transaction ends.
+ */
+export async function findClientByEmail(
+  tx: Prisma.TransactionClient,
+  own: Prisma.ClientWhereInput & { userId: string },
+  email: string,
+): Promise<{ id: string; workspaceId: string | null; email: string } | null> {
+  const mailbox = email.toLowerCase();
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-email:${own.userId}:${mailbox}`}, 0))`;
+  const alike = await tx.client.findMany({
+    where: { ...own, email: { equals: email, mode: "insensitive" } },
+    select: { id: true, workspaceId: true, email: true },
+    orderBy: { createdAt: "asc" },
+    take: 50,
+  });
+  // The database reads "_" in an email as any letter, so look again here.
+  const same = alike.filter((client) => client.email.toLowerCase() === mailbox);
+  return same.find((client) => client.email === email) ?? same[0] ?? null;
+}
+
+const sameName = (a: string, b: string) => {
+  const plain = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  return plain(a) === plain(b);
+};
+
+/**
+ * Somebody else already linked to this client, through this connection or any
+ * other. Two people can share a mailbox, and the second is not the first. The
+ * same name with the same mailbox is the same person.
+ */
+export async function otherPersonLinked(
+  tx: Prisma.TransactionClient,
+  clientId: string,
+  incoming: { integrationId: string; externalId: string; name: string },
+): Promise<string | null> {
+  const linked = await tx.externalClient.findMany({
+    where: {
+      contactId: clientId,
+      NOT: { integrationId: incoming.integrationId, externalId: incoming.externalId },
+    },
+    select: { name: true },
+    take: 50,
+  });
+  return linked.find(({ name }) => !sameName(name, incoming.name))?.name ?? null;
+}
+
 const syncedClientKey = (integrationId: string, externalId: string) =>
   `synced-client:${integrationId}:${externalId}`;
 
