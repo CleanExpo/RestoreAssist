@@ -22,17 +22,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Separator } from "@/components/ui/separator";
+import { answerText, isAnswered } from "@/lib/interview/answer-value";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface InterviewResponse {
-  id: string;
   questionId: string;
   questionText: string;
-  answerValue: string;
-  answerType: string;
+  answer: unknown;
   answeredAt: string | null;
-  createdAt: string;
 }
 
 interface FormTemplate {
@@ -225,7 +223,9 @@ export default function InterviewDetailPage() {
   const statusCfg = STATUS_CONFIG[interview.status] ?? STATUS_CONFIG.STARTED;
   const StatusIcon = statusCfg.icon;
 
-  const autoPopulated = parseJsonField(interview.autoPopulatedFields);
+  // The page's own safety copy of the answers is not something it extracted.
+  const { __autosave: _copy, ...autoPopulated } =
+    parseJsonField(interview.autoPopulatedFields) ?? {};
 
   const duration =
     interview.actualTimeMinutes != null
@@ -370,7 +370,7 @@ export default function InterviewDetailPage() {
             </p>
           ) : (
             interview.responses.map((r, index) => (
-              <div key={r.id} className="space-y-2">
+              <div key={r.questionId} className="space-y-2">
                 {index > 0 && <Separator className="my-3" />}
                 {/* Question */}
                 <div className="flex items-start gap-2">
@@ -387,7 +387,9 @@ export default function InterviewDetailPage() {
                 <div className="ml-8">
                   <div className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-neutral-200 dark:border-slate-700">
                     <p className="text-sm text-neutral-800 dark:text-slate-300 whitespace-pre-wrap">
-                      {r.answerValue || (
+                      {isAnswered(r.answer) ? (
+                        answerText(r.questionId, r.answer)
+                      ) : (
                         <span className="italic text-brand-slate dark:text-slate-500">
                           No answer provided
                         </span>
@@ -407,7 +409,7 @@ export default function InterviewDetailPage() {
       </Card>
 
       {/* ── Extracted / Auto-populated Data ────────────────────────────── */}
-      {autoPopulated && Object.keys(autoPopulated).length > 0 && (
+      {Object.keys(autoPopulated).length > 0 && (
         <Card className="border-neutral-200 dark:border-slate-700/50 bg-white dark:bg-slate-900/50">
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-semibold text-neutral-600 dark:text-slate-400 uppercase tracking-wider flex items-center gap-2">

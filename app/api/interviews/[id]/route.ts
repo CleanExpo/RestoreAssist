@@ -3,8 +3,17 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
-import { track, isFirstTime } from "@/lib/analytics/track";
 import { apiError, fromException } from "@/lib/api-errors";
+import {
+  InterviewUnfinishedError,
+  completeInterview,
+  lockInterview,
+} from "@/lib/interview/complete-interview";
+import {
+  currentAnswers,
+  savedAnswers,
+  stillApplies,
+} from "@/lib/interview/saved-answers";
 
 // GET - Get single interview session by ID
 export async function GET(
@@ -56,7 +65,6 @@ export async function GET(
           select: { id: true, name: true, formType: true, category: true },
         },
         responses: {
-          orderBy: { createdAt: "asc" },
           select: {
             id: true,
             questionId: true,
@@ -64,7 +72,6 @@ export async function GET(
             answerValue: true,
             answerType: true,
             answeredAt: true,
-            createdAt: true,
           },
         },
       },
@@ -78,12 +85,81 @@ export async function GET(
       });
     }
 
-    return NextResponse.json({ session: interviewSession });
+    const answers = currentAnswers(
+      interviewSession.answers,
+      interviewSession.responses,
+    );
+    const applies = (questionId: string) => stillApplies(questionId, answers);
+    return NextResponse.json({
+      session: {
+        ...interviewSession,
+        responses: [...answers.values()].filter((a) => applies(a.questionId)),
+        // Answered, then ruled out by a later correction. Kept in case it is
+        // corrected back, and never shown as part of the interview.
+        ruledOut: [...answers.values()].filter((a) => !applies(a.questionId)),
+      },
+    });
   } catch (error) {
     // RA-786: do not leak error.message to clients (fromException emits a
     // generic message; detail goes to reportError only).
     return fromException(request, error, { stage: "get" });
   }
+}
+
+const STATUSES = ["IN_PROGRESS", "STARTED", "ABANDONED", "COMPLETED"] as const;
+type Fields = Record<string, unknown>;
+
+const isObject = (value: unknown): value is Fields =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** What a PATCH asks for, or what is wrong with it. */
+function readChange(
+  body: unknown,
+):
+  | { problem: string }
+  | { fields?: Fields; status?: (typeof STATUSES)[number] } {
+  if (!isObject(body)) return { problem: "The change must be a JSON object." };
+  const { autoPopulatedFields, completedAt } = body;
+
+  let fields: unknown = autoPopulatedFields ?? undefined;
+  if (typeof fields === "string") {
+    try {
+      fields = JSON.parse(fields);
+    } catch {
+      return { problem: "autoPopulatedFields is not valid JSON." };
+    }
+  }
+  if (fields !== undefined && !isObject(fields)) {
+    return { problem: "autoPopulatedFields must be a set of fields." };
+  }
+  if (
+    completedAt != null &&
+    (typeof completedAt !== "string" || Number.isNaN(Date.parse(completedAt)))
+  ) {
+    return { problem: "completedAt is not a date." };
+  }
+  // A finishing time on its own also says the interview is finished.
+  const asked = body.status ?? (completedAt != null ? "COMPLETED" : undefined);
+  const status = STATUSES.find((known) => known === asked);
+  if (asked !== undefined && !status) return { problem: "Unknown status." };
+  return { fields, status };
+}
+
+/**
+ * The page's safety copy of the answers and the fields read from them share a
+ * column. Saving one leaves the other alone, and a late copy never replaces a
+ * newer one.
+ */
+function mergeFields(kept: Fields, sent: Fields): Fields {
+  const { __autosave: old, ...fields } = kept;
+  const { __autosave: copy, ...sentFields } = sent;
+  const savedAt = (value: unknown) =>
+    isObject(value) && typeof value.savedAt === "string" ? Date.parse(value.savedAt) || 0 : 0;
+  const newest = copy !== undefined && savedAt(copy) >= savedAt(old) ? copy : old;
+  return {
+    ...(Object.keys(sentFields).length > 0 ? sentFields : fields),
+    ...(newest !== undefined ? { __autosave: newest } : {}),
+  };
 }
 
 // PATCH - Update interview session (e.g. save autoPopulatedFields and mark COMPLETED)
@@ -123,75 +199,69 @@ export async function PATCH(
       });
     }
 
-    const existing = await prisma.interviewSession.findFirst({
-      where: { id, ...(await ownRecords(user.id)) },
-      select: { id: true },
-    });
+    const mine = await ownRecords(user.id);
+    const body: unknown = await request.json().catch(() => undefined);
+    const change = readChange(body);
+    if ("problem" in change) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: change.problem,
+        status: 400,
+      });
+    }
 
-    if (!existing) {
+    const saved = await prisma.$transaction(async (tx) => {
+      const interview = await lockInterview(tx, id, mine);
+      if (!interview) return "missing" as const;
+      // A page left open must not reopen a finished interview.
+      const finished = interview.status === "COMPLETED" || interview.completedAt;
+      if (change.status && change.status !== "COMPLETED" && finished) {
+        return "finished" as const;
+      }
+      const fields =
+        change.fields && mergeFields(savedAnswers(interview.autoPopulatedFields), change.fields);
+      const status = change.status === "COMPLETED" ? undefined : change.status;
+      if (fields || status) {
+        await tx.interviewSession.update({
+          where: { id },
+          data: {
+            ...(fields ? { autoPopulatedFields: JSON.stringify(fields) } : {}),
+            ...(status ? { status } : {}),
+          },
+        });
+      }
+      // The server's own time: a device's clock can say anything.
+      return {
+        done: change.status === "COMPLETED" ? await completeInterview(tx, id) : null,
+      };
+    });
+    if (saved === "missing") {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Session not found",
         status: 404,
       });
     }
-
-    const body = await request.json().catch(() => ({}));
-    const { autoPopulatedFields, status, completedAt } = body;
-
-    const data: {
-      autoPopulatedFields?: string;
-      status?: string;
-      completedAt?: Date;
-    } = {};
-    if (typeof autoPopulatedFields === "string")
-      data.autoPopulatedFields = autoPopulatedFields;
-    else if (
-      autoPopulatedFields != null &&
-      typeof autoPopulatedFields === "object"
-    ) {
-      data.autoPopulatedFields = JSON.stringify(autoPopulatedFields);
-    }
-    if (
-      status === "COMPLETED" ||
-      status === "IN_PROGRESS" ||
-      status === "STARTED" ||
-      status === "ABANDONED"
-    ) {
-      data.status = status;
-    }
-    if (completedAt != null) {
-      const d = new Date(completedAt);
-      if (!Number.isNaN(d.getTime())) data.completedAt = d;
-    } else if (status === "COMPLETED") {
-      data.completedAt = new Date();
+    if (saved === "finished") {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "This interview is already finished, so nothing was changed. Reload the page to see it.",
+        status: 409,
+      });
     }
 
-    if (Object.keys(data).length === 0) {
-      return NextResponse.json({ success: true, sessionId: id });
-    }
-
-    await prisma.interviewSession.update({
-      where: { id, ...(await ownRecords(user.id)) },
-      data: data as {
-        autoPopulatedFields?: string;
-        status?: "COMPLETED" | "IN_PROGRESS" | "STARTED" | "ABANDONED";
-        completedAt?: Date;
-      },
-    });
-
-    // RA-1246 — first_interview_completed (first-time only)
-    if (
-      data.status === "COMPLETED" &&
-      (await isFirstTime(user.id, "first_interview_completed"))
-    ) {
-      track(user.id, "first_interview_completed", { sessionId: id }).catch(
-        () => {},
-      );
-    }
+    saved.done?.afterSave();
 
     return NextResponse.json({ success: true, sessionId: id });
   } catch (error) {
+    if (error instanceof InterviewUnfinishedError) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: error.message,
+        status: 409,
+      });
+    }
     return fromException(request, error, { stage: "update" });
   }
 }

@@ -32,6 +32,8 @@ import {
   useInterviewAutosave,
   type AutosaveStatus,
 } from "@/lib/interview/use-interview-autosave";
+import { answerText } from "@/lib/interview/answer-value";
+import { apiErrorMessage } from "@/lib/api-error-message";
 
 /**
  * Guided Interview Page
@@ -71,80 +73,74 @@ export default function InterviewPage() {
   );
 
   // View-only summary: when opened with sessionId only (e.g. from reports "View summary")
-  useEffect(() => {
-    if (!sessionId || formTemplateId) return;
-    let cancelled = false;
-    const load = async () => {
+  const viewOnly = Boolean(sessionId) && !formTemplateId;
+  const loadSummary = useCallback(
+    async (isCurrent: () => boolean = () => true) => {
+      setInterviewStatus("loading");
       try {
         const res = await fetch(`/api/interviews/${sessionId}`);
-        if (cancelled) return;
+        if (!isCurrent()) return;
         if (!res.ok) {
           setInterviewStatus("error");
           return;
         }
-        const data = await res.json();
-        const session = data.session;
-        if (!session || session.status !== "COMPLETED" || cancelled) {
-          if (!cancelled) router.push("/dashboard/reports");
+        const { session } = await res.json();
+        if (!isCurrent()) return;
+        if (session?.status !== "COMPLETED") {
+          router.push("/dashboard/reports");
           return;
         }
-        const qa: InterviewQuestionAnswer[] = (session.responses || []).map(
-          (r: {
-            questionId: string;
-            questionText: string;
-            answerValue: string | null;
-          }) => ({
-            questionId: r.questionId,
-            questionText: r.questionText || "",
-            answer:
-              r.answerValue != null
-                ? (() => {
-                    try {
-                      return JSON.parse(r.answerValue);
-                    } catch {
-                      return r.answerValue;
-                    }
-                  })()
-                : null,
-          }),
-        );
-        if (!cancelled) {
-          setQuestionsAndAnswers(qa);
-          setViewOnlyReportId(session.reportId ?? null);
-          setInterviewStatus("completed");
-        }
+        setQuestionsAndAnswers(session.responses ?? []);
+        setViewOnlyReportId(session.reportId ?? null);
+        setInterviewStatus("completed");
       } catch {
-        if (!cancelled) setInterviewStatus("error");
-      }
-    };
-    setInterviewStatus("loading");
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, formTemplateId, router]);
-
-  const handleInterviewComplete = useCallback(
-    async (qa: InterviewQuestionAnswer[]) => {
-      setQuestionsAndAnswers(qa);
-      setInterviewStatus("completed");
-
-      const sessionIdForSave = searchParams.get("sessionId");
-      if (sessionIdForSave) {
-        try {
-          await fetch(`/api/interviews/${sessionIdForSave}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ status: "COMPLETED" }),
-          });
-          // RA-1213: interview submitted, discard local autosave snapshot.
-          clearLocalSnapshot(sessionIdForSave);
-        } catch {
-          // Non-blocking: summary still shown
-        }
+        if (isCurrent()) setInterviewStatus("error");
       }
     },
-    [searchParams],
+    [sessionId, router],
+  );
+  useEffect(() => {
+    if (!viewOnly) return;
+    let current = true;
+    void loadSummary(() => current);
+    return () => {
+      current = false;
+    };
+  }, [viewOnly, loadSummary]);
+
+  // Whether the interview just answered has been marked finished.
+  const [finishing, setFinishing] = useState<
+    { state: "saving" | "saved" } | { state: "failed"; sessionId: string; why: string }
+  >({ state: "saved" });
+  const finishInterview = useCallback(async (id: string) => {
+    setFinishing({ state: "saving" });
+    let why = "Check your connection, then try again.";
+    try {
+      const res = await fetch(`/api/interviews/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "COMPLETED" }),
+      });
+      if (res.ok) {
+        // RA-1213: interview submitted, discard local autosave snapshot.
+        clearLocalSnapshot(id);
+        setFinishing({ state: "saved" });
+        return;
+      }
+      why = apiErrorMessage(await res.json().catch(() => null)) ?? why;
+    } catch {
+      // Said below, with a way to try again. This device keeps its copy.
+    }
+    setFinishing({ state: "failed", sessionId: id, why });
+  }, []);
+
+  const handleInterviewComplete = useCallback(
+    async (qa: InterviewQuestionAnswer[], id: string) => {
+      setQuestionsAndAnswers(qa);
+      setInterviewStatus("completed");
+      await finishInterview(id);
+    },
+    [finishInterview],
   );
 
   const [showCancelDialog, setShowCancelDialog] = useState(false);
@@ -175,12 +171,7 @@ export default function InterviewPage() {
       const exportData = {
         interviewSummary: questionsAndAnswers.map((qa) => ({
           question: qa.questionText,
-          answer:
-            typeof qa.answer === "string"
-              ? qa.answer
-              : Array.isArray(qa.answer)
-                ? qa.answer.join(", ")
-                : JSON.stringify(qa.answer),
+          answer: answerText(qa.questionId, qa.answer),
         })),
         timestamp: new Date().toISOString(),
         reportId: reportId || null,
@@ -289,12 +280,36 @@ export default function InterviewPage() {
       {interviewStatus === "completed" && questionsAndAnswers && (
         <div className="flex-1 overflow-y-auto px-6 py-6">
           <div className="max-w-9xl mx-auto space-y-6">
-            <Alert className="border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/20">
-              <CheckCircle2 className="h-4 w-4 text-success" />
-              <AlertDescription className="text-success">
-                <strong>Interview completed.</strong> Review your answers below.
-              </AlertDescription>
-            </Alert>
+            {finishing.state === "saved" && (
+              <Alert className="border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/20">
+                <CheckCircle2 className="h-4 w-4 text-success" />
+                <AlertDescription className="text-success">
+                  <strong>Interview completed.</strong> Review your answers below.
+                </AlertDescription>
+              </Alert>
+            )}
+            {finishing.state === "saving" && (
+              <Alert>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <AlertDescription>Finishing your interview…</AlertDescription>
+              </Alert>
+            )}
+            {finishing.state === "failed" && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>
+                  <strong>This interview is not finished yet.</strong> Your
+                  answers are saved. {finishing.why}{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => void finishInterview(finishing.sessionId)}
+                  >
+                    Try again
+                  </button>
+                </AlertDescription>
+              </Alert>
+            )}
             {sessionId && (
               <InterviewValidationPanel
                 sessionId={sessionId}
@@ -328,55 +343,11 @@ export default function InterviewPage() {
           <div className="max-w-9xl w-full space-y-4">
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
               Failed to load interview summary.
-              {sessionId && !formTemplateId && (
+              {viewOnly && (
                 <button
                   type="button"
                   className="ml-3 underline"
-                  onClick={() => {
-                    setInterviewStatus("loading");
-                    void (async () => {
-                      try {
-                        const res = await fetch(`/api/interviews/${sessionId}`);
-                        if (!res.ok) {
-                          setInterviewStatus("error");
-                          return;
-                        }
-                        const data = await res.json();
-                        const session = data.session;
-                        if (!session || session.status !== "COMPLETED") {
-                          router.push("/dashboard/reports");
-                          return;
-                        }
-                        const qa: InterviewQuestionAnswer[] = (
-                          session.responses || []
-                        ).map(
-                          (r: {
-                            questionId: string;
-                            questionText: string;
-                            answerValue: string | null;
-                          }) => ({
-                            questionId: r.questionId,
-                            questionText: r.questionText || "",
-                            answer:
-                              r.answerValue != null
-                                ? (() => {
-                                    try {
-                                      return JSON.parse(r.answerValue);
-                                    } catch {
-                                      return r.answerValue;
-                                    }
-                                  })()
-                                : null,
-                          }),
-                        );
-                        setQuestionsAndAnswers(qa);
-                        setViewOnlyReportId(session.reportId ?? null);
-                        setInterviewStatus("completed");
-                      } catch {
-                        setInterviewStatus("error");
-                      }
-                    })();
-                  }}
+                  onClick={() => void loadSummary()}
                 >
                   Retry
                 </button>
@@ -399,7 +370,8 @@ export default function InterviewPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Cancel interview?</AlertDialogTitle>
             <AlertDialogDescription>
-              Progress on this interview will be lost and cannot be recovered.
+              The answers you have saved are kept. You can carry on later from
+              Interviews.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

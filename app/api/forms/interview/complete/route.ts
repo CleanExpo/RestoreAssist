@@ -11,6 +11,7 @@ import { InterviewAnalyticsService } from "@/lib/forms/analytics";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { prisma } from "@/lib/prisma";
+import { InterviewUnfinishedError } from "@/lib/interview/complete-interview";
 
 interface CompletionRequest {
   sessionId: string;
@@ -41,7 +42,7 @@ export async function POST(request: NextRequest) {
     try {
       let body: CompletionRequest;
       try {
-        body = (rawBody ? JSON.parse(rawBody) : {}) as CompletionRequest;
+        body = ((rawBody ? JSON.parse(rawBody) : null) ?? {}) as CompletionRequest;
       } catch {
         return apiError(request, {
           code: "VALIDATION",
@@ -104,6 +105,13 @@ export async function POST(request: NextRequest) {
         metrics,
       });
     } catch (error) {
+      if (error instanceof InterviewUnfinishedError) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message: error.message,
+          status: 409,
+        });
+      }
       return fromException(request, error, { stage: "complete" });
     }
   });

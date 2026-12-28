@@ -19,14 +19,17 @@ export interface AISuggestedQuestionProps {
   sessionId: string;
   answeredQuestions: Array<{ questionText: string; answer: unknown }>;
   remainingQuestions: Array<{ questionText: string }>;
+  /** Rejects, with why, when the answer was not saved. */
   onAccept: (suggestion: {
+    /** The same each time this suggestion is saved. */
+    id: string;
     question: string;
-    reasoning: string;
     answer: string;
-  }) => void;
+  }) => Promise<void>;
 }
 
 interface Suggestion {
+  id: string;
   question: string;
   reasoning: string;
 }
@@ -44,6 +47,8 @@ export function AISuggestedQuestion({
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [addendum, setAddendum] = useState("");
   const [showAddendum, setShowAddendum] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const lastFetchKeyRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -56,7 +61,11 @@ export function AISuggestedQuestion({
     )
     .join("|");
 
+  // Something typed and not yet saved keeps its suggestion on the page.
+  const unsaved = saving || addendum.trim() !== "";
+
   useEffect(() => {
+    if (unsaved) return;
     if (!sessionId || answeredCount < MIN_ANSWERS) {
       setSuggestion(null);
       return;
@@ -72,7 +81,7 @@ export function AISuggestedQuestion({
       setIsLoading(true);
       setSuggestion(null);
       setShowAddendum(false);
-      setAddendum("");
+      setSaveError(null);
       try {
         const res = await fetch(`/api/interviews/${sessionId}/suggest-next`, {
           method: "POST",
@@ -91,6 +100,7 @@ export function AISuggestedQuestion({
           !dismissed.has(data.question)
         ) {
           setSuggestion({
+            id: crypto.randomUUID(),
             question: data.question,
             reasoning: typeof data.reasoning === "string" ? data.reasoning : "",
           });
@@ -108,7 +118,7 @@ export function AISuggestedQuestion({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, fetchKey, answeredCount]);
+  }, [sessionId, fetchKey, answeredCount, unsaved]);
 
   if (answeredCount < MIN_ANSWERS) return null;
   if (isLoading) {
@@ -129,18 +139,34 @@ export function AISuggestedQuestion({
     setDismissed((prev) => new Set(prev).add(suggestion.question));
     setSuggestion(null);
     setShowAddendum(false);
+    setAddendum("");
+    setSaveError(null);
   };
 
-  const handleAccept = () => {
+  const handleAccept = async () => {
     if (!addendum.trim()) {
       setShowAddendum(true);
       return;
     }
-    onAccept({
-      question: suggestion.question,
-      reasoning: suggestion.reasoning,
-      answer: addendum.trim(),
-    });
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await onAccept({
+        id: suggestion.id,
+        question: suggestion.question,
+        answer: addendum.trim(),
+      });
+    } catch (error) {
+      // What was typed stays in the box to save again.
+      setSaveError(
+        error instanceof Error && error.message
+          ? error.message
+          : "Your answer was not saved. Check your connection and try again.",
+      );
+      return;
+    } finally {
+      setSaving(false);
+    }
     setSuggestion(null);
     setShowAddendum(false);
     setAddendum("");
@@ -179,6 +205,7 @@ export function AISuggestedQuestion({
                 id="ai-suggestion-answer"
                 value={addendum}
                 onChange={(e) => setAddendum(e.target.value)}
+                readOnly={saving}
                 rows={2}
                 placeholder="Type your answer…"
                 className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
@@ -186,12 +213,19 @@ export function AISuggestedQuestion({
             </div>
           )}
 
+          {saveError && (
+            <p role="alert" className="mt-1 text-xs text-red-700 dark:text-red-300">
+              {saveError}
+            </p>
+          )}
+
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button
               type="button"
               size="sm"
               variant="default"
-              onClick={handleAccept}
+              onClick={() => void handleAccept()}
+              disabled={saving}
               className="h-7 px-2.5 text-xs"
             >
               {showAddendum ? "Save answer" : "Answer this"}
@@ -201,6 +235,7 @@ export function AISuggestedQuestion({
               size="sm"
               variant="ghost"
               onClick={handleDismiss}
+              disabled={saving}
               className="h-7 px-2 text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
             >
               <X className="mr-1 h-3 w-3" aria-hidden="true" />

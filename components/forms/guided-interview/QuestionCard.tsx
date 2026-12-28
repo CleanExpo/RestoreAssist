@@ -30,9 +30,11 @@ import { Badge } from "@/components/ui/badge";
 import { HelpCircle, Loader2, ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Question } from "@/lib/interview";
+import { answerProblem } from "@/lib/interview/answer-value";
 
 interface QuestionCardProps {
   question: Question;
+  /** Rejects, with why, when the answer was not saved. */
   onAnswer: (answer: any) => Promise<void> | void;
   isLoading?: boolean;
   answeredQuestions?: number;
@@ -51,35 +53,31 @@ export function QuestionCard({
 }: QuestionCardProps) {
   const [answer, setAnswer] = useState<any>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
 
   /**
    * Handle question answer
    */
   const handleSubmit = useCallback(async () => {
-    if (answer === null || answer === undefined || answer === "") {
-      return;
-    }
+    const invalid = answerProblem(question, answer);
+    setProblem(invalid);
+    if (invalid) return;
 
+    setIsSubmitting(true);
     try {
-      setIsSubmitting(true);
-
-      // Add a small delay for better UX (shows the button loading state)
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
       await onAnswer(answer);
-
-      // Reset for next question with a brief delay for smooth transition
-      setTimeout(() => {
-        setAnswer(null);
-        setSelectedItems(new Set());
-      }, 200);
     } catch (error) {
-      console.error("Error submitting answer:", error);
+      // What was entered stays, so it can be sent again.
+      setProblem(
+        error instanceof Error && error.message
+          ? error.message
+          : "Your answer was not saved. Check your connection and try again.",
+      );
     } finally {
       setIsSubmitting(false);
     }
-  }, [answer, onAnswer]);
+  }, [answer, onAnswer, question]);
 
   /**
    * Handle checkbox selection for multiselect
@@ -231,7 +229,7 @@ export function QuestionCard({
           <Input
             type="number"
             placeholder={question.exampleAnswer || "Enter a number..."}
-            value={answer || ""}
+            value={answer ?? ""}
             onChange={(e) =>
               setAnswer(e.target.value ? Number(e.target.value) : "")
             }
@@ -351,9 +349,12 @@ export function QuestionCard({
       <CardContent className="space-y-6 pt-2">
         {/* Input field */}
         <div className="space-y-4">
-          <div className="animate-in fade-in slide-in-from-bottom-2 duration-300">
+          <fieldset
+            disabled={isSubmitting}
+            className="animate-in fade-in slide-in-from-bottom-2 duration-300"
+          >
             {renderInput()}
-          </div>
+          </fieldset>
         </div>
 
         {/* Field mappings info - Enhanced */}
@@ -392,6 +393,12 @@ export function QuestionCard({
               ))}
             </div>
           </div>
+        )}
+
+        {problem && (
+          <p role="alert" className="text-sm font-medium text-destructive">
+            {problem}
+          </p>
         )}
 
         {/* Submit button - Enhanced */}

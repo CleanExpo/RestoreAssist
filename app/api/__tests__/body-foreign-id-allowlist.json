@@ -9,6 +9,8 @@
     { "file": "app/api/cost-items/route.ts", "field": "libraryId", "status": "covered", "check": "costLibrary.findFirst" },
     { "file": "app/api/create-checkout-session/route.ts", "field": "priceId", "status": "exempt", "reason": "A payment provider price id compared with the configured price id, not a tenant record." },
     { "file": "app/api/forms/interview/answer/route.ts", "field": "questionId", "status": "exempt", "reason": "InterviewQuestion is a global question library with no tenant column." },
+    { "file": "app/api/forms/interview/answer/route.ts", "field": "sessionId", "status": "covered", "check": "lockInterview(tx, sessionId, mine)" },
+    { "file": "app/api/forms/interview/start/route.ts", "field": "resumeSessionId", "status": "covered", "check": "where: { id: resumeRef.id, ...(await ownRecords(user.id)) }" },
     { "file": "app/api/inspections/[id]/affected-areas/[areaId]/route.ts", "field": "roomZoneId", "status": "exempt", "reason": "A free-text room label stored as a plain string, not a foreign key to another record." },
     { "file": "app/api/inspections/[id]/affected-areas/route.ts", "field": "roomZoneId", "status": "exempt", "reason": "A free-text room label stored as a plain string, not a foreign key to another record." },
     { "file": "app/api/inspections/[id]/appointments/route.ts", "field": "assignedUserId", "status": "covered", "check": "organizationId: callerOrgId" },

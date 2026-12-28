@@ -7,12 +7,48 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { QuestionType } from "@prisma/client";
+import type { QuestionType } from "@prisma/client";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
+import { answerProblem, storeAnswer } from "@/lib/interview/answer-value";
+import { completeInterview, lockInterview } from "@/lib/interview/complete-interview";
+import { sameAnswer } from "@/lib/interview/conditions";
+import type { Question } from "@/lib/interview/types";
+import {
+  FOLLOW_UP_ID,
+  askedQuestions,
+  currentAnswers,
+  interviewProgress,
+  savedAnswers,
+} from "@/lib/interview/saved-answers";
+import { ownRecords } from "@/lib/auth/own-records";
+
+type AnsweredQuestion = Pick<Question, "text" | "type" | "options">;
+
+/** The question being answered, or null when there is no such question. */
+async function findQuestion(id: string): Promise<AnsweredQuestion | null> {
+  const standard = INTERVIEW_QUESTION_LIBRARY.find((q) => q.id === id);
+  if (standard) return standard;
+  const own = await prisma.interviewQuestion.findFirst({
+    where: { id, isActive: true },
+    select: { text: true, type: true },
+  });
+  return own && { text: own.text, type: own.type.toLowerCase() as Question["type"] };
+}
+
+/** An AI follow-up somebody accepted. It brings its own question with it. */
+function followUp(id: string, text: unknown): AnsweredQuestion | null {
+  return FOLLOW_UP_ID.test(id) &&
+    typeof text === "string" &&
+    text.trim() !== "" &&
+    text.length <= 2_000
+    ? { text: `AI follow-up: ${text.trim()}`, type: "text" }
+    : null;
+}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -51,104 +87,150 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
-      const { sessionId, answer, confidence: _confidence } = body;
+      const answer: unknown = body?.answer;
+      const sessionId: unknown = body?.sessionId;
+      const questionId: unknown = body?.questionId;
+      // The answer this one corrects, as the page last saw it. None is a first answer.
+      const replaces: unknown = body?.replaces ?? null;
 
-      if (!sessionId || answer === undefined) {
+      if (
+        typeof sessionId !== "string" ||
+        !sessionId ||
+        typeof questionId !== "string" ||
+        !questionId ||
+        answer === undefined ||
+        (replaces !== null && typeof replaces !== "string")
+      ) {
         return apiError(request, {
           code: "VALIDATION",
-          message: "sessionId and answer are required",
+          message: "sessionId, questionId and answer are required",
           status: 400,
         });
       }
 
-      // Get interview session from database
-      const interviewSession = await prisma.interviewSession.findUnique({
-        where: { id: sessionId },
-        include: { formTemplate: true },
+      const mine = await ownRecords(user.id);
+      const extra = followUp(questionId, body?.followUpQuestion);
+      const question = extra ?? (await findQuestion(questionId));
+
+      const saved = await prisma.$transaction(async (tx) => {
+        const interview = await lockInterview(tx, sessionId, mine);
+        if (!interview) return "missing" as const;
+
+        const asked = askedQuestions(interview.standardsReferences);
+        if (!question || (!extra && asked && !asked.has(questionId))) {
+          return "not asked" as const;
+        }
+        const problem = answerProblem(question, answer);
+        if (problem) return { problem };
+
+        const before = currentAnswers(interview.answers, interview.responses);
+        const earlier = before.get(questionId);
+        const repeated = earlier && sameAnswer(earlier.answer, answer);
+        // A slow request, or a page left open, must not undo a correction it
+        // never saw. The same answer again is a retry, and changes nothing.
+        if (earlier && !repeated && earlier.revision !== replaces) {
+          return { newer: earlier };
+        }
+
+        const answers = savedAnswers(interview.answers);
+        if (!extra) answers[questionId] = answer;
+        const stored = JSON.stringify(answers);
+        let responses = interview.responses;
+        let revision = earlier?.revision ?? "";
+        if (!repeated || !responses.some((r) => r.questionId === questionId)) {
+          // A changed answer replaces the earlier one.
+          await tx.interviewResponse.deleteMany({
+            where: { interviewSessionId: sessionId, questionId },
+          });
+          const response = await tx.interviewResponse.create({
+            data: {
+              interviewSessionId: sessionId,
+              questionId,
+              questionText: question.text,
+              answerValue: storeAnswer(answer),
+              answerType: question.type.toUpperCase() as QuestionType,
+              answeredAt: new Date(),
+            },
+          });
+          revision = response.id;
+          responses = [
+            ...responses.filter((r) => r.questionId !== questionId),
+            response,
+          ];
+        }
+
+        const after = currentAnswers(stored, responses);
+        const progress = interviewProgress(interview, after);
+        // A finished interview stays finished when an answer is corrected,
+        // unless the correction brings in a question nobody has answered.
+        const wasFinished = interview.status === "COMPLETED";
+        const reopened =
+          wasFinished &&
+          interviewProgress(interview, before).open === 0 &&
+          !progress.finished;
+        const finished = reopened ? false : wasFinished || progress.finished;
+
+        await tx.interviewSession.update({
+          where: { id: sessionId },
+          data: {
+            answers: stored,
+            totalAnswersGiven: progress.answered,
+            // Which questions apply can change with every answer.
+            ...(progress.open === null ? {} : { totalQuestionsAsked: progress.total }),
+            ...(finished ? {} : { status: "IN_PROGRESS" as const, completedAt: null }),
+          },
+        });
+        const done =
+          finished && !wasFinished ? await completeInterview(tx, sessionId) : null;
+        return {
+          done,
+          progress,
+          revision,
+          status: finished ? ("COMPLETED" as const) : ("IN_PROGRESS" as const),
+        };
       });
 
-      if (!interviewSession) {
+      if (saved === "missing") {
         return apiError(request, {
           code: "NOT_FOUND",
           message: "Interview session not found",
           status: 404,
         });
       }
-
-      // Verify session belongs to user
-      if (interviewSession.userId !== user.id) {
+      if (saved === "not asked" || saved.problem) {
         return apiError(request, {
-          code: "FORBIDDEN",
-          message: "Unauthorized: session does not belong to user",
-          status: 403,
+          code: "VALIDATION",
+          message:
+            saved === "not asked"
+              ? "That question is no longer part of the interview. Nothing was saved."
+              : `${saved.problem} Nothing was saved.`,
+          status: 422,
         });
       }
-
-      // Parse stored session data
-      const storedAnswers = interviewSession.answers
-        ? JSON.parse(interviewSession.answers)
-        : {};
-      const _currentAutoPopulated = interviewSession.autoPopulatedFields
-        ? JSON.parse(interviewSession.autoPopulatedFields)
-        : {};
-
-      // Recreate interview state using FlowEngine
-      // Note: In production, you'd want to store InterviewSessionState in database
-      // For now, we reconstruct from stored data
-      // This is a simplified approach - in production, store full session state
-      // For now, we'll update the database and return the next question
-      storedAnswers[body.questionId] = answer;
-
-      // Update session in database
-      await prisma.interviewSession.update({
-        where: { id: sessionId },
-        data: {
-          answers: JSON.stringify(storedAnswers),
-          totalAnswersGiven: Object.keys(storedAnswers).length,
-          status:
-            Object.keys(storedAnswers).length ===
-            interviewSession.totalQuestionsAsked
-              ? "COMPLETED"
-              : "IN_PROGRESS",
-        },
-      });
-
-      // Create InterviewResponse record for this answer
-      if (body.questionId) {
-        const question = await prisma.interviewQuestion.findFirst({
-          where: { id: body.questionId, isActive: true },
+      if (saved.newer) {
+        // The page shows both, and can send its own again to replace this one.
+        const { answer: current, revision } = saved.newer;
+        const refusal = apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This question already has a different answer, so yours was not saved.",
+          status: 409,
         });
-        if (question) {
-          await prisma.interviewResponse.create({
-            data: {
-              interviewSessionId: sessionId,
-              questionId: body.questionId,
-              questionText: question.text,
-              answerValue:
-                typeof answer === "string" ? answer : JSON.stringify(answer),
-              answerType: question.type as unknown as QuestionType,
-              answeredAt: new Date(),
-            },
-          });
-        }
+        return NextResponse.json(
+          { ...(await refusal.json()), current: { answer: current, revision } },
+          { status: 409 },
+        );
       }
+      saved.done?.afterSave();
 
-      // Return response with interview progress
       return NextResponse.json({
         success: true,
         sessionId,
-        totalAnswered: Object.keys(storedAnswers).length,
-        totalQuestions: interviewSession.totalQuestionsAsked,
-        progressPercentage: Math.round(
-          (Object.keys(storedAnswers).length /
-            interviewSession.totalQuestionsAsked) *
-            100,
-        ),
-        sessionStatus:
-          Object.keys(storedAnswers).length ===
-          interviewSession.totalQuestionsAsked
-            ? "COMPLETED"
-            : "IN_PROGRESS",
+        totalAnswered: saved.progress.answered,
+        totalQuestions: saved.progress.total,
+        progressPercentage: saved.progress.percentage,
+        sessionStatus: saved.status,
+        revision: saved.revision,
         message: "Answer recorded successfully",
       });
     } catch (error) {

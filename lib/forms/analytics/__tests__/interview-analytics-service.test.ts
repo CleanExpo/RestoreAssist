@@ -5,16 +5,30 @@ const interviewSessionCount = vi.fn();
 const interviewSessionFindUnique = vi.fn();
 const interviewSessionUpdate = vi.fn();
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+// Like the database: no row matches a missing interview, so nothing is read
+// from it and an update of it fails.
+const eventCreate = vi.hoisted(() => vi.fn(async (_args: unknown) => ({})));
+vi.mock("@/lib/prisma", () => {
+  const find = (...args: unknown[]) => interviewSessionFindUnique(...args);
+  const prisma = {
+    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
+    $queryRaw: async () => [],
+    $executeRaw: async () => 0,
+    activationEvent: { count: async () => 0, create: eventCreate },
     interviewSession: {
       findMany: (...args: unknown[]) => interviewSessionFindMany(...args),
       count: (...args: unknown[]) => interviewSessionCount(...args),
-      findUnique: (...args: unknown[]) => interviewSessionFindUnique(...args),
-      update: (...args: unknown[]) => interviewSessionUpdate(...args),
+      findUnique: find,
+      findFirst: find,
+      update: async (...args: unknown[]) => {
+        if (!(await find(...args))) throw new Error("P2025: no row to update");
+        return interviewSessionUpdate(...args);
+      },
     },
-  },
-}));
+  };
+  return { prisma };
+});
+vi.mock("@/lib/analytics/track", () => ({ mirrorToPostHog: vi.fn() }));
 
 import { InterviewAnalyticsService } from "../interview-analytics-service";
 
@@ -44,6 +58,15 @@ const INTERVIEW_SESSION_WRITABLE_FIELDS = new Set([
   "reportId",
 ]);
 
+const given = (questionId: string) => ({
+  id: `r-${questionId}`,
+  questionId,
+  questionText: questionId,
+  answerValue: "answered",
+  answerType: "TEXT",
+  answeredAt: new Date("2026-01-01T00:01:00Z"),
+});
+
 function strictInterviewSessionUpdate(args: { data: Record<string, unknown> }) {
   for (const key of Object.keys(args.data)) {
     if (!INTERVIEW_SESSION_WRITABLE_FIELDS.has(key)) {
@@ -62,6 +85,7 @@ beforeEach(() => {
   interviewSessionCount.mockReset();
   interviewSessionFindUnique.mockReset();
   interviewSessionUpdate.mockReset();
+  eventCreate.mockClear();
   interviewSessionFindMany.mockResolvedValue([]);
   interviewSessionCount.mockResolvedValue(0);
 });
@@ -309,7 +333,7 @@ describe("InterviewAnalyticsService — write-side schema validity (RA-6983)", (
     startedAt: new Date(Date.now() - 5 * 60 * 1000),
     reportId: null,
     totalQuestionsAsked: 4,
-    responses: [{ id: "resp_1" }],
+    responses: [given("q1")],
   };
 
   it("trackSessionCompletion persists completion under a strict schema-validating client (no unknown `metadata` argument)", async () => {
@@ -351,6 +375,7 @@ describe("InterviewAnalyticsService — write-side schema validity (RA-6983)", (
 
     expect(metrics).toBeNull();
     expect(interviewSessionUpdate).not.toHaveBeenCalled();
+    expect(eventCreate).not.toHaveBeenCalled();
   });
 
   it("computes duration and completion metrics from the real session row", async () => {
@@ -386,7 +411,7 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
       startedAt: new Date(),
       reportId: null,
       totalQuestionsAsked: 12,
-      responses: [{ id: "r1" }, { id: "r2" }, { id: "r3" }],
+      responses: [given("q1"), given("q2"), given("q3")],
     });
     interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
 
@@ -410,7 +435,7 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
       startedAt: new Date(),
       reportId: null,
       totalQuestionsAsked: 0,
-      responses: [{ id: "r1" }],
+      responses: [given("q1")],
     });
     interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
 
@@ -433,7 +458,7 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
       startedAt: new Date(),
       reportId: null,
       totalQuestionsAsked: 2,
-      responses: [{ id: "r1" }, { id: "r2" }, { id: "r3" }],
+      responses: [given("q1"), given("q2"), given("q3")],
     });
     interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
 
@@ -477,5 +502,6 @@ describe("InterviewAnalyticsService — completion write failure (RA-6989 — wa
       InterviewAnalyticsService.trackSessionCompletion("sess_missing", 0, 0, 0),
     ).resolves.toBeNull();
     expect(interviewSessionUpdate).not.toHaveBeenCalled();
+    expect(eventCreate).not.toHaveBeenCalled();
   });
 });
