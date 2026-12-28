@@ -12,6 +12,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 const mockMoistureFindMany = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    dryingGoalRecord: { findUnique: async () => null },
     moistureReading: {
       findMany: (...a: unknown[]) => mockMoistureFindMany(...a),
     },
@@ -48,8 +49,8 @@ describe("GET /api/inspections/[id]/drying-status", () => {
     mockSession.mockResolvedValue({ user: { id: "u1" } } as any);
     mockAssertTenancy.mockResolvedValue({ ok: true });
     mockMoistureFindMany.mockResolvedValue([
-      { location: "Ref", surfaceType: "drywall", moistureLevel: 0.4, unit: "PERCENT_MC", isBaseline: true },
-      { location: "Bathroom", surfaceType: "drywall", moistureLevel: 22, unit: "PERCENT_MC", isBaseline: false },
+      { id: "ref", location: "Ref", surfaceType: "drywall", moistureLevel: 0.4, unit: "PERCENT_MC", isBaseline: true },
+      { id: "bath", isMonitoringPoint: true, location: "Bathroom", surfaceType: "drywall", moistureLevel: 22, unit: "PERCENT_MC", isBaseline: false },
     ]);
     const { GET } = await import("../drying-status/route");
     const res = await GET(req(), ctx);
@@ -65,8 +66,8 @@ describe("GET /api/inspections/[id]/drying-status", () => {
     mockSession.mockResolvedValue({ user: { id: "u1" } } as any);
     mockAssertTenancy.mockResolvedValue({ ok: true });
     mockMoistureFindMany.mockResolvedValue([
-      { location: "Ref", surfaceType: "drywall", moistureLevel: 0.4, unit: "PERCENT_MC", isBaseline: true },
-      { location: "Bathroom", surfaceType: "drywall", moistureLevel: 0.8, unit: "PERCENT_MC", isBaseline: false },
+      { id: "ref", location: "Ref", surfaceType: "drywall", moistureLevel: 0.4, unit: "PERCENT_MC", isBaseline: true },
+      { id: "bath", isMonitoringPoint: true, location: "Bathroom", surfaceType: "drywall", moistureLevel: 0.3, unit: "PERCENT_MC", isBaseline: false },
     ]);
     const { GET } = await import("../drying-status/route");
     const res = await GET(req(), ctx);

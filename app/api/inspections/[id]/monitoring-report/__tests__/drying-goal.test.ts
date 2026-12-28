@@ -123,7 +123,7 @@ describe("the report agrees with the sign-off (RA-8804)", () => {
       reading({ id: "dry", location: "Kitchen", moistureLevel: 10 }),
     ]);
     expect(r.dailyLogs[1].dryingStatus).toBe("ACHIEVED");
-    expect(r.overallDryingStatus).toBe("PROGRESSING");
+    expect(r.overallDryingStatus).toBe("ABOVE_GOAL");
   });
 
   it("keeps humidity out of the averages and the status", async () => {
@@ -216,7 +216,7 @@ describe("readings on two meter scales", () => {
 
   it("a change of meter is not drying", async () => {
     const r = await report([wme("a", 25), mc("b", 20, next)]);
-    expect(r.dailyLogs[1]).toMatchObject({ dryingStatus: "PROGRESSING", statusReason: expect.stringMatching(/nothing to compare/) });
+    expect(r.dailyLogs[1]).toMatchObject({ dryingStatus: "ABOVE_GOAL", statusReason: expect.stringMatching(/nothing to compare/) });
   });
 
   it("compares a point with its own last reading, not with another point's", async () => {
@@ -233,6 +233,16 @@ describe("readings on two meter scales", () => {
     ]);
     expect(r.dailyLogs[1]).toMatchObject({ dryingStatus: "PLATEAU", statusReason: expect.stringMatching(/No reduction.*\(% MC\)/) });
     expect(r.dailyLogs[2]).toMatchObject({ dryingStatus: "PLATEAU", statusReason: expect.stringMatching(/last two visits \(% MC\)/) });
+  });
+
+  it("names a point that got wetter, even while the others dry", async () => {
+    const den = { location: "Den" };
+    const r = await report([
+      wme("a1", 40), wme("a2", 25, next),
+      wme("b1", 22, den), wme("b2", 28, { ...den, ...next }),
+    ]);
+    expect(r.dailyLogs[1]).toMatchObject({ dryingStatus: "RISING", statusReason: expect.stringMatching(/Wetter.*Den/) });
+    expect(r.dailyLogs[1].statusReason).not.toMatch(/Lounge/);
   });
 
   it("never says at goal when the only reference is on the other scale", async () => {

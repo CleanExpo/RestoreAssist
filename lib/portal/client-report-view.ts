@@ -23,7 +23,7 @@ import {
   pickReferenceReadings,
 } from "@/lib/iicrc-dry-standards";
 import { lineTotal } from "@/lib/estimate-lines";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
+import { isMoistureContentUnit, readingText } from "@/lib/moisture/units";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
 import {
   prepareReportPhotos,
@@ -147,15 +147,20 @@ export const CLIENT_REPORT_SELECT = {
           observedAt: true,
         },
       },
+      dryingGoalRecord: { select: { materialTargets: true } },
       moistureReadings: {
         where: { invalidatedAt: null },
+        // Not limited here: a goal or a scale can come from any reading, so all
+        // are judged before the list is cut to MAX_ROWS.
         orderBy: { recordedAt: "asc" },
-        take: MAX_ROWS,
         select: {
+          id: true,
           location: true,
           surfaceType: true,
           depth: true,
           sketchRoomId: true,
+          mapX: true,
+          mapY: true,
           moistureLevel: true,
           unit: true,
           isBaseline: true,
@@ -380,15 +385,19 @@ function rooms(scopeAreas: unknown, structured: Rec): ClientRoom[] {
 
 function moisture(
   relational: unknown,
+  materialTargets: unknown,
   column: unknown,
   structured: Rec,
 ): ClientMoistureReading[] {
   const live = Array.isArray(relational) ? relational : [];
   let rows: Rec[] =
     live.length > 0
-      ? relationalMoistureToPdfRows(live as RelationalMoistureReading[])
+      ? relationalMoistureToPdfRows(live as RelationalMoistureReading[], materialTargets).slice(
+          -MAX_ROWS,
+        )
       : [];
-  if (rows.length === 0) {
+  const judged = rows.length > 0;
+  if (!judged) {
     const parsed = parseJson(column);
     rows = list(Array.isArray(parsed) ? parsed : Object.values(rec(parsed)));
   }
@@ -403,6 +412,11 @@ function moisture(
       unit: str(r.unit),
       isBaseline: r.isBaseline === true,
       date: dateText(r.date, r.readingDate),
+      // Set on rows from the job's own readings, which arrive already judged.
+      // The report's own older JSON can't claim a verdict.
+      readingText: judged ? str(r.readingText) : null,
+      goalText: judged ? str(r.goalText) : null,
+      status: judged ? str(r.status) : null,
     }))
     .filter((r) => r.moistureLevel !== null);
 
@@ -418,6 +432,9 @@ function moisture(
     })),
   );
   return picked.map((r) => {
+    if (r.readingText && r.goalText && r.status) {
+      return { ...r, readingText: r.readingText, goalText: r.goalText, status: r.status };
+    }
     // Only what the shared owner (lib/moisture/units.ts) counts as moisture
     // content is a percentage of it and has a drying goal. Anything else is
     // printed in its own unit and not judged, so a humidity figure never gets a
@@ -437,17 +454,11 @@ function moisture(
       : { goalText: "—", status: "—" };
     return {
       ...r,
-      readingText: ownUnit(r.moistureLevel as number, content ? "%" : r.unit),
+      readingText: readingText(r.moistureLevel as number, r.unit),
       goalText: goal.goalText,
       status: goal.status,
     };
   });
-}
-
-/** A figure followed by its unit; a percent sign sits against the number. */
-function ownUnit(level: number, unit: string | null): string {
-  const named = unit?.trim() ?? "";
-  return `${level}${named.startsWith("%") ? "" : " "}${named}`.trimEnd();
 }
 
 function psychrometric(
@@ -607,6 +618,7 @@ export function toClientReportView(source: unknown): ClientReportView {
     rooms: rooms(r.scopeAreas, structured),
     moistureReadings: moisture(
       inspection?.moistureReadings,
+      rec(inspection?.dryingGoalRecord).materialTargets,
       r.moistureReadings,
       structured,
     ),

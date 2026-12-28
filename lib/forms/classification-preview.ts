@@ -9,6 +9,8 @@
  * Areas carry their size in `affectedSquareFootage`, which in the form holds
  * m² (see lib/forms/affected-area-payload.ts).
  */
+import { isProgressReading } from "@/lib/iicrc-dry-standards";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { classifyInspection } from "@/lib/nir-classification-engine";
 
 export interface ClassificationPreviewInput {
@@ -26,6 +28,9 @@ export interface ClassificationPreviewInput {
     /** RA-7610: a linked reading is matched to an area by its sketch room. */
     sketchRoomId?: string | null;
     sketchRoom?: { id?: string; name: string } | null;
+    isBaseline?: boolean;
+    invalidatedAt?: string | null;
+    unit?: string | null;
   }>;
   environmentalData?: {
     ambientTemperature: number;
@@ -47,10 +52,17 @@ export interface ClassificationPreview {
 
 export function calculateClassificationPreview({
   affectedAreas,
-  moistureReadings,
+  moistureReadings: allReadings,
   environmentalData,
   manualClassification,
 }: ClassificationPreviewInput): ClassificationPreview | null {
+  // References, humidity, temperature and withdrawn readings say nothing about
+  // how wet the job is.
+  const moistureReadings = allReadings.filter(
+    (r) =>
+      isProgressReading({ isBaseline: r.isBaseline, invalidatedAt: r.invalidatedAt }) &&
+      isMoistureContentUnit(r.unit),
+  );
   if (affectedAreas.length === 0 || moistureReadings.length === 0) {
     return null;
   }

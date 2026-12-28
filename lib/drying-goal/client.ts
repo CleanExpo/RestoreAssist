@@ -9,6 +9,9 @@
  * held until someone signed it.
  */
 import { apiErrorMessage } from "@/lib/api-error-message";
+import type { AttestedReading } from "@/lib/drying-goal/evidence";
+
+export type { AttestedReading };
 
 export const DRYING_CATEGORIES = ["Category 1", "Category 2", "Category 3"] as const;
 export const DRYING_CLASSES = ["Class 1", "Class 2", "Class 3", "Class 4"] as const;
@@ -26,6 +29,8 @@ export interface DryingGoal {
   signOffCurrent: boolean;
   /** Names the readings this answer was judged on; sent back when signing. */
   evidenceVersion: string;
+  /** The references and latest point readings the sign-off is made on. */
+  evidence: AttestedReading[];
 }
 
 export interface FailingReading {
@@ -38,6 +43,8 @@ export interface FailingReading {
   mapX?: number | null;
   mapY?: number | null;
   unit?: string | null;
+  /** The scale was worked out from the point's other readings. */
+  unitAssumed?: true;
   moistureLevel: number;
   target: number;
 }
@@ -118,7 +125,7 @@ export async function startDryingGoal(
  */
 export async function certifyDryingGoal(
   inspectionId: string,
-  evidenceVersion?: string,
+  evidenceVersion: string,
 ): Promise<CertifyResult> {
   // The server records the signed-in person; the value only asks for sign-off.
   const data = await call<Partial<CertifyResult>>(

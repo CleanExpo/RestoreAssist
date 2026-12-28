@@ -71,6 +71,7 @@ it("loads the log again before offering a sign-off on readings added elsewhere",
           startedAt: "2026-12-19T00:00:00.000Z",
           goalAchieved: false,
           evidenceVersion: version,
+          evidence: [],
         },
       });
     }
@@ -103,7 +104,7 @@ it("an older load that fails late leaves no warning over the newer log", async (
   let version = "v1";
   vi.stubGlobal("fetch", async (url: string) => {
     if (!url.endsWith("/monitoring-report")) {
-      return Response.json({ dryingGoal: { startedAt: "2026-12-19T00:00:00.000Z", goalAchieved: false, evidenceVersion: version } });
+      return Response.json({ dryingGoal: { startedAt: "2026-12-19T00:00:00.000Z", goalAchieved: false, evidenceVersion: version, evidence: [] } });
     }
     logs += 1;
     if (logs === 2) {
@@ -166,7 +167,7 @@ it("shows each meter scale's figures, and a reading its reference can't judge", 
   expect(screen.getByText("25% WME")).toBeTruthy();
   expect(screen.getByText("15.5% MC")).toBeTruthy();
   expect(screen.getAllByText("meter scale not recorded")).toHaveLength(3);
-  expect(screen.getAllByText("Needs a matching reference")).toHaveLength(2);
+  expect(screen.getAllByText("Needs a matching reference")).toHaveLength(3);
   expect(screen.getByText("Reference is on another meter scale")).toBeTruthy();
   expect(screen.queryByText(/at goal/)).toBeNull();
 });

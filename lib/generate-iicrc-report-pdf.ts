@@ -63,6 +63,7 @@ import {
   standardDesignation,
   type StandardKey,
 } from "@/lib/nir-standards-mapping";
+import { moistureText, readingText } from "@/lib/moisture/units";
 import { readEquipmentDeploymentLog } from "@/lib/reports/stored-equipment-pricing";
 import {
   type StormReportAssessment,
@@ -114,6 +115,11 @@ export interface IICRCReportData {
    * it, and the office document prints as before (RA-8855 owns any change).
    */
   clientCopy?: boolean;
+  /**
+   * The moisture rows come from the job's own readings, already judged, so their
+   * printed text is used. Never set for figures kept in the report's own JSON.
+   */
+  readingsJudged?: boolean;
   /**
    * RA-8847: the work and price of a client copy, already picked field by field
    * by lib/portal/client-report-view.ts. A client copy sends this instead of
@@ -775,7 +781,7 @@ export async function generateIICRCReportPDF(
     const mCols = [
       "Location / Room",
       "Material",
-      data.clientCopy ? "Reading" : "Reading (%)",
+      "Reading",
       "Threshold",
       "Status",
       "Date",
@@ -787,20 +793,28 @@ export async function generateIICRCReportPDF(
     const rowReferences = pickReferenceReadings(pdfReferenceCandidates(moistureArr));
     moistureArr.forEach((r: any, i: number) => {
       const val = r.moistureLevel ?? r.value ?? r.reading ?? r.moisture ?? "";
-      const rowGoal = moistureRowGoal(
-        {
-          material: r.material ?? r.materialType,
-          surfaceType: r.surfaceType,
-          moistureLevel: val,
-          isBaseline: r.isBaseline,
-          unit: r.unit,
-        },
-        rowReferences,
-      );
-      const status = rowGoal.status;
-      const [reading, threshold, verdict] = data.clientCopy
-        ? [r.readingText, r.goalText, r.status]
-        : [val ? `${val}%` : "—", rowGoal.goalText, status];
+      // Rows from the job's own readings arrive already judged. Only a figure
+      // kept in the report's older JSON is judged here.
+      const judged = data.clientCopy || data.readingsJudged;
+      const rowGoal = judged
+        ? { goalText: r.goalText, status: r.status }
+        : moistureRowGoal(
+            {
+              material: r.material ?? r.materialType,
+              surfaceType: r.surfaceType,
+              moistureLevel: val,
+              isBaseline: r.isBaseline,
+              unit: r.unit,
+            },
+            rowReferences,
+          );
+      const level = Number.parseFloat(String(val));
+      const reading = judged
+        ? r.readingText
+        : Number.isFinite(level)
+          ? readingText(level, r.unit)
+          : "—";
+      const { goalText: threshold, status: verdict } = rowGoal;
       w.tableRow(
         [
           r.location ?? r.room ?? r.roomZoneId ?? "—",
@@ -1126,7 +1140,7 @@ export async function generateIICRCReportPDF(
         [
           // RA-8517: capitalised as in Section 4 (the owner returns lower-case keys).
           sanitise(g.material.charAt(0).toUpperCase() + g.material.slice(1)),
-          `≤${g.target}% MC`,
+          `≤${moistureText(g.target, g.scale)}`,
           g.basis === "reference" ? "Reference reading" : MOISTURE_GUIDE_LABEL,
         ],
         [170, 120, 160],

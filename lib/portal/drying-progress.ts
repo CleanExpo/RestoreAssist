@@ -5,42 +5,48 @@
  * plain English, for the homeowner's token-gated portal. It never carries a raw
  * moisture value (the portal shows state, not numbers; see the RA-8476 updates
  * feed and app/portal/__tests__/consumer-language-source.test.ts): each day is
- * "how many of the room's readings were at the dry standard". Uses the one owner of
- * drying goals (lib/iicrc-dry-standards.ts): the reference reading for the
- * material when there is one, otherwise the guide value. Customer surface:
+ * "how many of the room's points were at the dry standard". Every point is
+ * judged as the sign-off judges it (lib/moisture/judged-readings.ts), so the
+ * client is never told a room is dry before the job says so. Customer surface:
  * no standard names, no reading notes, no meter details, no technician data.
  */
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import {
-  isProgressReading,
-  surfaceKey,
-  pickReferenceReadings,
-  readingGoalStatus,
-} from "@/lib/iicrc-dry-standards";
-import { withPointScales } from "@/lib/moisture/latest-monitoring-readings";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
+import { DEFAULT_TIME_ZONE, resolveTimeZone } from "@/lib/calendar/zoned-time";
+import { judgeReadings, type JudgedReading } from "@/lib/moisture/judged-readings";
+import type { MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
 
 /** Bounded: a long job with daily readings stays far below this. */
 export const MAX_PORTAL_DRYING_READINGS = 2000;
 
-export interface PortalDryingReadingInput {
-  location: string | null;
-  roomName: string | null;
-  surfaceType: string | null;
-  moistureLevel: number | null;
-  unit: string | null;
-  isBaseline: boolean | null;
-  invalidatedAt: Date | string | null;
-  recordedAt: Date | string;
-}
+/** What the client's drying pages, updates and emails need of a reading. */
+export const PORTAL_READING_SELECT = {
+  id: true,
+  location: true,
+  surfaceType: true,
+  depth: true,
+  sketchRoomId: true,
+  sketchRoom: { select: { name: true, floorNumber: true } },
+  mapX: true,
+  mapY: true,
+  moistureLevel: true,
+  unit: true,
+  isBaseline: true,
+  invalidatedAt: true,
+  recordedAt: true,
+} satisfies Prisma.MoistureReadingSelect;
+
+export type PortalDryingReadingInput = MoistureReadingRow & {
+  sketchRoom?: { name: string; floorNumber: number } | null;
+};
 
 export interface PortalDryingPoint {
-  /** YYYY-MM-DD (UTC calendar day of the readings). */
+  /** YYYY-MM-DD, the calendar day where the business is. */
   date: string;
-  /** Materials measured that day whose latest reading was at the dry standard. */
+  /** Points whose newest reading by the end of that day was at the dry standard. */
   atGoal: number;
-  /** Materials measured that day. */
+  /** Points measured by the end of that day. */
   total: number;
   /** Whole-number percentage at the dry standard that day. */
   pct: number;
@@ -49,7 +55,7 @@ export interface PortalDryingPoint {
 export interface PortalDryingRoom {
   room: string;
   days: PortalDryingPoint[];
-  /** Materials whose latest reading is at or below its drying goal. */
+  /** Points whose latest reading is at or below its drying goal. */
   atGoal: number;
   total: number;
   status: "dry" | "drying";
@@ -57,123 +63,132 @@ export interface PortalDryingRoom {
   summary: string;
 }
 
-function dayKey(at: Date | string): string {
-  const d = at instanceof Date ? at : new Date(at);
-  return d.toISOString().slice(0, 10);
+export interface PortalDryingOptions {
+  /** The goals stored for the job (DryingGoalRecord.materialTargets). */
+  materialTargets?: unknown;
+  /** Older readings were left out, so a wet point may be missing. */
+  truncated?: boolean;
+  timeZone?: string;
 }
 
-function label(material: string): string {
-  const t = material.trim();
-  return t ? t.charAt(0).toUpperCase() + t.slice(1) : "Material";
+type Judged = JudgedReading<PortalDryingReadingInput>;
+
+const tidy = (text: string) => text.trim().toLowerCase();
+
+/**
+ * Sorts the points into rooms. Two plan rooms that share a name stay two rooms;
+ * a point with no plan room joins the one plan room of its name, if there is
+ * only one.
+ */
+function pointsByRoom(points: Judged[][]) {
+  const placed = points.map((point) => {
+    // Any reading of the point can place it: a later one may lack the room link.
+    const linked = point.find(({ row }) => row.sketchRoomId && row.sketchRoom);
+    return {
+      point,
+      id: linked?.row.sketchRoomId ?? null,
+      name: (linked?.row.sketchRoom?.name || point[0].row.location).trim() || "Unnamed area",
+      floor: linked?.row.sketchRoom?.floorNumber ?? null,
+    };
+  });
+  const rooms = new Map<string, { name: string; floor: number | null; points: Judged[][] }>();
+  for (const { point, id, name, floor } of placed) {
+    const linkedIds = new Set(
+      placed.filter((p) => p.id && tidy(p.name) === tidy(name)).map((p) => p.id),
+    );
+    const key = id ?? (linkedIds.size === 1 ? [...linkedIds][0]! : `place:${tidy(name)}`);
+    const room = rooms.get(key) ?? { name, floor, points: [] };
+    room.floor ??= floor;
+    room.points.push(point);
+    rooms.set(key, room);
+  }
+  return [...rooms.values()];
+}
+
+/** Gives rooms that share a name a floor, then a number, so each reads apart. */
+function roomLabels(rooms: Array<{ name: string; floor: number | null }>): string[] {
+  const used = new Set<string>();
+  return rooms.map(({ name, floor }) => {
+    const shared = rooms.filter((r) => tidy(r.name) === tidy(name)).length > 1;
+    const base = shared && floor !== null ? `${name} (floor ${floor})` : name;
+    let label = base;
+    for (let n = 2; used.has(tidy(label)); n++) label = `${base} ${n}`;
+    used.add(tidy(label));
+    return label;
+  });
 }
 
 /** Pure: build per-room progress from readings. Exported for tests. */
 export function buildPortalDryingProgress(
   readings: ReadonlyArray<PortalDryingReadingInput>,
+  options: PortalDryingOptions = {},
 ): PortalDryingRoom[] {
-  const references = pickReferenceReadings(
-    readings.map((r) => ({
-      surfaceType: r.surfaceType,
-      moistureLevel: r.moistureLevel,
-      isBaseline: r.isBaseline,
-      unit: r.unit,
-      invalidatedAt: r.invalidatedAt,
-      recordedAt: r.recordedAt,
-    })),
-  );
+  const timeZone = options.timeZone ?? DEFAULT_TIME_ZONE;
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone });
+  const dayOf = ({ row }: Judged) => day.format(new Date(row.recordedAt ?? row.createdAt ?? 0));
 
-  const progress = readings
-    // Humidity and temperature say nothing about how wet a material is.
-    .filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit))
-    .filter((r) => typeof r.moistureLevel === "number" && Number.isFinite(r.moistureLevel))
-    .slice()
-    .sort((a, b) => new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime());
+  const rooms = pointsByRoom(judgeReadings(readings, options.materialTargets).points);
+  const labels = roomLabels(rooms);
 
-  const byRoom = new Map<string, PortalDryingReadingInput[]>();
-  for (const r of progress) {
-    const room = (r.roomName ?? r.location ?? "").trim() || "Unnamed area";
-    const list = byRoom.get(room) ?? [];
-    list.push(r);
-    byRoom.set(room, list);
-  }
-
-  const atStandard = (r: PortalDryingReadingInput) =>
-    readingGoalStatus(
-      { surfaceType: r.surfaceType ?? "", moistureLevel: r.moistureLevel as number, unit: r.unit },
-      references,
-    ).status === "dry";
-
-  const rooms: PortalDryingRoom[] = [];
-  for (const [room, list] of byRoom) {
-    // Sorted ascending, so the last reading per material wins (per day and overall).
-    const days = new Map<string, Map<string, PortalDryingReadingInput>>();
-    const latest = new Map<string, PortalDryingReadingInput>();
-    for (const r of list) {
-      const material = label(surfaceKey(r.surfaceType));
-      const key = dayKey(r.recordedAt);
-      const day = days.get(key) ?? new Map<string, PortalDryingReadingInput>();
-      day.set(material, r);
-      days.set(key, day);
-      latest.set(material, r);
-    }
-
-    let atGoal = 0;
-    for (const r of latest.values()) if (atStandard(r)) atGoal += 1;
-    const total = latest.size;
-    const status = atGoal === total ? "dry" : "drying";
-    const phrase = status === "dry" ? "at the dry standard" : "drying";
-    rooms.push({
-      room,
-      days: [...days.entries()].map(([date, day]) => {
-        const dayTotal = day.size;
-        const dayAt = [...day.values()].filter(atStandard).length;
+  return rooms
+    .map((room, i): PortalDryingRoom => {
+      const dates = [...new Set(room.points.flat().map(dayOf))].sort();
+      const days = dates.map((date) => {
+        // Each point as it stood that night. A point not read again still counts
+        // as it last was, so 100% always means every point is dry.
+        const standing = room.points.flatMap((p) => p.find((r) => dayOf(r) <= date) ?? []);
+        const atGoal = standing.filter((r) => r.status === "dry").length;
         return {
           date,
-          atGoal: dayAt,
-          total: dayTotal,
-          pct: Math.round((dayAt / dayTotal) * 100),
+          atGoal,
+          total: standing.length,
+          pct: Math.floor((atGoal / standing.length) * 100),
         };
-      }),
-      atGoal,
-      total,
-      status,
-      summary: `${room}: ${phrase}, ${atGoal} of ${total} ${total === 1 ? "reading" : "readings"} at the dry standard`,
-    });
-  }
-  return rooms.sort((a, b) => a.room.localeCompare(b.room));
+      });
+
+      const newest = room.points.map(([r]) => r);
+      const total = newest.length;
+      const atGoal = newest.filter((r) => r.status === "dry").length;
+      const stillWet = newest.some((r) => r.status === "wet" || r.status === "drying");
+      const status = atGoal === total && !options.truncated ? "dry" : "drying";
+      const phrase =
+        status === "dry" ? "at the dry standard" : stillWet ? "drying" : "still being checked";
+      return {
+        room: labels[i],
+        days,
+        atGoal,
+        total,
+        status,
+        summary: `${labels[i]}: ${phrase}, ${atGoal} of ${total} ${total === 1 ? "reading" : "readings"} at the dry standard`,
+      };
+    })
+    .sort((a, b) => a.room.localeCompare(b.room));
 }
 
 /** Load and build the portal drying progress for one inspection. */
 export async function loadPortalDryingProgress(
   inspectionId: string,
 ): Promise<PortalDryingRoom[]> {
-  const rows = await prisma.moistureReading.findMany({
-    where: { inspectionId, invalidatedAt: null },
-    orderBy: { recordedAt: "asc" },
-    take: MAX_PORTAL_DRYING_READINGS,
-    select: {
-      location: true,
-      surfaceType: true,
-      depth: true,
-      sketchRoomId: true,
-      moistureLevel: true,
-      unit: true,
-      isBaseline: true,
-      invalidatedAt: true,
-      recordedAt: true,
-      sketchRoom: { select: { name: true } },
-    },
+  const [rows, goal, inspection] = await Promise.all([
+    prisma.moistureReading.findMany({
+      where: { inspectionId, invalidatedAt: null },
+      // Newest first, so the bound can only ever drop the oldest readings.
+      orderBy: { recordedAt: "desc" },
+      take: MAX_PORTAL_DRYING_READINGS + 1,
+      select: PORTAL_READING_SELECT,
+    }),
+    prisma.dryingGoalRecord.findUnique({
+      where: { inspectionId },
+      select: { materialTargets: true },
+    }),
+    prisma.inspection.findUnique({
+      where: { id: inspectionId },
+      select: { user: { select: { organization: { select: { timezone: true } } } } },
+    }),
+  ]);
+  return buildPortalDryingProgress(rows.slice(0, MAX_PORTAL_DRYING_READINGS), {
+    materialTargets: goal?.materialTargets,
+    truncated: rows.length > MAX_PORTAL_DRYING_READINGS,
+    timeZone: resolveTimeZone(inspection?.user?.organization?.timezone),
   });
-  return buildPortalDryingProgress(
-    withPointScales(rows).map((r) => ({
-      location: r.location,
-      roomName: r.sketchRoom?.name ?? null,
-      surfaceType: r.surfaceType,
-      moistureLevel: r.moistureLevel,
-      unit: r.unit,
-      isBaseline: r.isBaseline,
-      invalidatedAt: r.invalidatedAt,
-      recordedAt: r.recordedAt,
-    })),
-  );
 }

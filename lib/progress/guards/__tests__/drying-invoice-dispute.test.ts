@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { judgeDrying, signOffRecord } from "@/lib/drying-goal/evidence";
 import { certifyDryingGuard } from "../drying";
 import {
   initiateCloseoutGuard,
@@ -8,6 +7,7 @@ import {
 } from "../invoice";
 import { closeClaimGuard } from "../dispute";
 import type { GuardContext } from "../types";
+import { dryingRow, signedDrying } from "./signed-drying";
 
 function ctx(overrides: Partial<GuardContext> = {}): GuardContext {
   return {
@@ -24,20 +24,6 @@ function ctx(overrides: Partial<GuardContext> = {}): GuardContext {
 // ── certify_drying ──────────────────────────────────────────────────────────
 
 describe("certifyDryingGuard", () => {
-  const row = (over: Record<string, unknown>) => ({
-    location: "Hall",
-    surfaceType: "timber",
-    depth: "Surface",
-    sketchRoomId: null,
-    mapX: null,
-    mapY: null,
-    moistureLevel: 10,
-    unit: "%MC",
-    isBaseline: false,
-    isMonitoringPoint: false,
-    invalidatedAt: null,
-    ...over,
-  });
   function db(opts: {
     goalRecord?: {
       id: string;
@@ -52,24 +38,13 @@ describe("certifyDryingGuard", () => {
       dryingGoalRecord: {
         findFirst: async () =>
           opts.goalRecord === undefined
-            ? {
-                id: "g_1",
-                goalAchieved: true,
-                signedOffBy: "u_senior",
-                signedOffAt: new Date(),
-                finalReadingsSnapshot: signOffRecord(
-                  judgeDrying(
-                    [row({ id: "b", isBaseline: true }), row({ id: "m", isMonitoringPoint: true })] as never,
-                    undefined,
-                  ),
-                ),
-              }
+            ? signedDrying().dryingGoalRecord.findFirst()
             : opts.goalRecord,
       },
       moistureReading: {
         findMany: async () => [
-          ...Array.from({ length: opts.baselineCount ?? 1 }, () => row({ id: "b", isBaseline: true })),
-          row({ id: "m", isMonitoringPoint: (opts.monitoringCount ?? 1) > 0 }),
+          ...Array.from({ length: opts.baselineCount ?? 1 }, () => dryingRow({ id: "b", isBaseline: true })),
+          dryingRow({ id: "m", isMonitoringPoint: (opts.monitoringCount ?? 1) > 0 }),
         ],
       },
     };
@@ -139,6 +114,7 @@ describe("initiateCloseoutGuard", () => {
     openWhs?: Array<{ id: string; severity: string }>;
   }) {
     return {
+      ...signedDrying(),
       scopeVariation: {
         findMany: async () => opts.pendingVariations ?? [],
       },
@@ -174,9 +150,23 @@ describe("initiateCloseoutGuard", () => {
     expect(res.reason).toContain("WHSIncident");
   });
 
+  it("fails when a wet reading was added after drying was signed off", async () => {
+    const wetLater = dryingRow({ id: "w", location: "Bath", moistureLevel: 30 });
+    const signed = signedDrying();
+    const rows = await signed.moistureReading.findMany();
+    signed.moistureReading.findMany = async () => [...rows, wetLater];
+    const res = await initiateCloseoutGuard(
+      { ...db({}), ...signed },
+      ctx({ key: "initiate_closeout" }),
+    );
+    expect(res.passed).toBe(false);
+    expect(res.reason).toMatch(/still above/);
+  });
+
   it("caps both findMany queries with an explicit take (rule 3)", async () => {
     const seen: Array<{ take?: number }> = [];
     const capturingDb = {
+      ...signedDrying(),
       scopeVariation: {
         findMany: async (q: { take?: number }) => {
           seen.push(q);

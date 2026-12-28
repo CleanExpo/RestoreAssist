@@ -22,7 +22,7 @@ vi.mock("@/lib/pulse/notify-client-change", () => ({
 import { prisma } from "@/lib/prisma";
 import { waitsBehind } from "@/lib/__tests__/helpers/waits-behind";
 import { transition } from "@/lib/progress/service";
-import { PUT } from "../route";
+import { GET, PUT } from "../route";
 import { PATCH as groupReadings } from "../../group-readings/route";
 
 const S = `ra8804-${Date.now().toString(36)}`;
@@ -79,7 +79,14 @@ async function seedDryJob(tag: string) {
   return { id, hall: hall.id, report: report.id };
 }
 
-const certify = async (id: string, evidenceVersion?: string) => {
+/** The version of the readings the panel is showing now. */
+const shownNow = async (id: string): Promise<string> => {
+  const res = await GET(new NextRequest(`http://localhost/api/inspections/${id}/drying-goal`), {
+    params: Promise.resolve({ id }),
+  });
+  return (await res.json()).dryingGoal.evidenceVersion;
+};
+const certify = async (id: string, evidenceVersion: string) => {
   const res = await PUT(
     new NextRequest(`http://localhost/api/inspections/${id}/drying-goal`, {
       method: "PUT",
@@ -140,10 +147,11 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     const touched = async () =>
       (await prisma.inspection.findUniqueOrThrow({ where: { id: job.id } })).updatedAt;
     const before = await touched();
+    const shown = await shownNow(job.id);
     let signing: ReturnType<typeof certify> | undefined;
     await prisma.$transaction(async (tx) => {
       await save(tx, job);
-      signing = certify(job.id);
+      signing = certify(job.id, shown);
       await waitsBehind(tx, signing);
     }, TX);
     const res = await signing!;
@@ -167,7 +175,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
 
   it("a wet reading being saved as the claim moves past drying holds the claim", async () => {
     const job = await seedDryJob("claim");
-    await certify(job.id);
+    await certify(job.id, await shownNow(job.id));
     let moving: ReturnType<typeof step> | undefined;
     await prisma.$transaction(async (tx) => {
       await tx.moistureReading.create({ data: reading(job.id, { location: "Bath", moistureLevel: 30 }) });
@@ -180,7 +188,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
 
   it("a signed, still dry job moves past drying", async () => {
     const job = await seedDryJob("dry");
-    await certify(job.id);
+    await certify(job.id, await shownNow(job.id));
     expect(await step(job.report)).toMatchObject({ ok: true });
     expect(await stateOf(job.report)).toBe("DRYING_CERTIFIED");
   });
@@ -213,7 +221,8 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
 
   it("the same person pressing twice records one sign-off", async () => {
     const job = await seedDryJob("twice");
-    const both = await Promise.all([certify(job.id), certify(job.id)]);
+    const shown = await shownNow(job.id);
+    const both = await Promise.all([certify(job.id, shown), certify(job.id, shown)]);
     expect(both.filter((r) => r.json.signedOffBy === ownerId)).toHaveLength(1);
     expect(await goalOf(job.id)).toEqual({ goalAchieved: true, signedOffBy: ownerId });
   });
@@ -223,14 +232,13 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     ["signing again", 1],
   ])("two people %s at once record the one who got there first", async (what, earlier) => {
     const job = await seedDryJob(what);
-    let shown: string | undefined;
+    let shown = await shownNow(job.id);
     if (earlier) {
-      await certify(job.id);
+      await certify(job.id, shown);
       await prisma.moistureReading.create({ data: reading(job.id, { moistureLevel: 9 }) });
-      // Refused until it says which readings it is for; the answer names them.
-      const refused = await certify(job.id);
-      expect(refused.json).toMatchObject({ status: "IN_PROGRESS" });
-      shown = refused.json.evidenceVersion;
+      // The version shown before the new reading no longer signs anything.
+      expect((await certify(job.id, shown)).json).toMatchObject({ status: "IN_PROGRESS" });
+      shown = await shownNow(job.id);
     }
     const as = (id: string) =>
       getServerSession.mockResolvedValueOnce({ user: { id, name: id, role: "ADMIN" } });

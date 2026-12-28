@@ -23,6 +23,7 @@ import {
   STANDARDS_VERSIONS,
 } from "@/lib/nir-standards-mapping";
 import { sqmToSqft } from "@/lib/units";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { readingMatchesArea } from "@/lib/moisture/reading-room-join";
 
 // ─── TYPES ────────────────────────────────────────────────────────────────────
@@ -324,6 +325,10 @@ export interface InspectionClassificationInput {
     sketchRoomId?: string | null;
     /** Needed to match a linked reading to an area by the room's name. */
     sketchRoom?: { id?: string; name: string } | null;
+    /** A reference is dry by definition, so it never speaks for an area. */
+    isBaseline?: boolean;
+    /** Humidity and temperature are not moisture. */
+    unit?: string | null;
   }>;
   environmentalData: ClassificationInput["environmentalData"];
   /** The technician's own choice. Applied only when both fields are set. */
@@ -368,7 +373,7 @@ export function classifyInspection(
       waterSource: area.waterSource,
       affectedSquareFootage: sqmToSqft(area.areaSqm),
       moistureReadings: input.moistureReadings
-        .filter((r) => readingMatchesArea(r, area))
+        .filter((r) => isMoistureContentUnit(r.unit) && readingMatchesArea(r, area))
         .map((r) => ({
           surfaceType: r.surfaceType,
           moistureLevel: r.moistureLevel,

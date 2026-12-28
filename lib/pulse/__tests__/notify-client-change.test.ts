@@ -131,6 +131,14 @@ function job(over: Record<string, unknown> = {}) {
     affectedAreas: [{ id: "a1", roomZoneId: "Kitchen" }],
     moistureReadings: [
       {
+        id: "r1",
+        depth: null,
+        sketchRoomId: null,
+        mapX: null,
+        mapY: null,
+        unit: null,
+        isBaseline: false,
+        invalidatedAt: null,
         location: "Kitchen",
         surfaceType: "Drywall",
         moistureLevel: 30,
@@ -342,6 +350,7 @@ describe("notifyClientDryingChange", () => {
 
   // A reading high enough, on day one of a run, to be flagged against the curve.
   const wet = {
+    ...job().moistureReadings[0],
     location: "Kitchen",
     surfaceType: "Drywall",
     moistureLevel: 90,
@@ -420,7 +429,7 @@ describe("notifyClientDryingChange", () => {
     h.inspectionFindUnique.mockResolvedValue(
       job({
         ...twoAreas,
-        moistureReadings: [kitchen, { ...kitchen, location: "Lounge" }],
+        moistureReadings: [kitchen, { ...kitchen, id: "r2", location: "Lounge" }],
       }),
     );
     await notifyClientDryingChange("insp_1");

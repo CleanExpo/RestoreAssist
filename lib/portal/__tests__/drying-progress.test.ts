@@ -6,9 +6,15 @@ import { buildPortalDryingProgress, type PortalDryingReadingInput } from "../dry
 import { getDryStandard } from "@/lib/iicrc-dry-standards";
 
 const dry = getDryStandard("plasterboard").dryThreshold;
+let nextId = 0;
 const r = (over: Partial<PortalDryingReadingInput>): PortalDryingReadingInput => ({
+  id: `r${nextId++}`,
+  depth: null,
+  sketchRoomId: null,
+  mapX: null,
+  mapY: null,
   location: "Kitchen",
-  roomName: null,
+  sketchRoom: null,
   surfaceType: "plasterboard",
   moistureLevel: dry + 5,
   unit: null,
@@ -39,7 +45,7 @@ describe("homeowner day-by-day drying", () => {
   });
 
   it("uses the floor-plan room name over the free-text location", () => {
-    const [room] = buildPortalDryingProgress([r({ roomName: "Bedroom 1" })]);
+    const [room] = buildPortalDryingProgress([r({ sketchRoomId: "s1", sketchRoom: { name: "Bedroom 1", floorNumber: 0 } })]);
     expect(room.room).toBe("Bedroom 1");
   });
 
@@ -74,6 +80,40 @@ describe("homeowner day-by-day drying", () => {
       r({ surfaceType: "timber", moistureLevel: 12, isBaseline: true, recordedAt: "2026-11-01T06:00:00Z" }),
     ]);
     expect(rooms[0].days).toEqual([{ date: "2026-11-01", atGoal: 1, total: 1, pct: 100 }]);
+  });
+
+  it("a point not read again still counts as it last was", () => {
+    const [room] = buildPortalDryingProgress([
+      r({ depth: "Deep", moistureLevel: 40 }),
+      r({ moistureLevel: dry, recordedAt: "2026-11-02T01:00:00Z" }),
+    ]);
+    expect(room.days.map((d) => [d.atGoal, d.total, d.pct])).toEqual([[0, 1, 0], [1, 2, 50]]);
+    expect(room.status).toBe("drying");
+  });
+
+  it("keeps two plan rooms with one name apart", () => {
+    const up = { sketchRoomId: "up", sketchRoom: { name: "Bathroom", floorNumber: 1 } };
+    const down = { sketchRoomId: "down", sketchRoom: { name: "Bathroom", floorNumber: 0 } };
+    const rooms = buildPortalDryingProgress([r({ ...up, moistureLevel: 40 }), r({ ...down, moistureLevel: dry })]);
+    expect(rooms.map((room) => [room.room, room.status])).toEqual([
+      ["Bathroom (floor 0)", "dry"],
+      ["Bathroom (floor 1)", "drying"],
+    ]);
+  });
+
+  it("puts a reading on the day it is where the business works", () => {
+    const [room] = buildPortalDryingProgress([r({ recordedAt: "2026-11-01T22:00:00Z" })], { timeZone: "Australia/Brisbane" });
+    expect(room.days[0].date).toBe("2026-11-02");
+  });
+
+  it("is never dry when older readings were left out", () => {
+    const [room] = buildPortalDryingProgress([r({ moistureLevel: dry })], { truncated: true });
+    expect(room).toMatchObject({ status: "drying", summary: "Kitchen: still being checked, 1 of 1 reading at the dry standard" });
+  });
+
+  it("uses the goal stored for the job", () => {
+    const [room] = buildPortalDryingProgress([r({ surfaceType: "timber", moistureLevel: 15 })], { materialTargets: { timber: 12 } });
+    expect(room.status).toBe("drying");
   });
 
   it("never carries a raw moisture value or a standard name", () => {

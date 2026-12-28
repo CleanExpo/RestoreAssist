@@ -66,7 +66,7 @@ import { PATCH as patchGroupReadings } from "../group-readings/route";
 import { DELETE as deleteSketch } from "../sketches/[sketchId]/route";
 import { POST as postVoiceSession } from "../voice/session/route";
 import { POST as postEquipment } from "../equipment-calculator/route";
-import { POST as postDryingGoal, PUT as putDryingGoal } from "../drying-goal/route";
+import { GET as getDryingGoal, POST as postDryingGoal, PUT as putDryingGoal } from "../drying-goal/route";
 
 const S = `ra7755-${Date.now().toString(36)}`;
 const ids = { owner: "", tech: "", outsider: "", inspectionId: "", orgs: [] as string[] };
@@ -1291,9 +1291,11 @@ describe.skipIf(!process.env.DATABASE_URL)(
         ),
         200,
       );
+      const shown = await h(getDryingGoal)(jsonReq(job.id, "drying-goal", "GET"), cx({ id: job.id }));
+      const { evidenceVersion } = (await shown.json()).dryingGoal;
       await expectStatus(
         await h(putDryingGoal)(
-          jsonReq(job.id, "drying-goal", "PUT", { signedOffBy: "Not The Owner" }),
+          jsonReq(job.id, "drying-goal", "PUT", { signedOffBy: "Not The Owner", evidenceVersion }),
           cx({ id: job.id }),
         ),
         403,
@@ -1303,7 +1305,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
       as2(w.O);
       await expectStatus(
         await h(putDryingGoal)(
-          jsonReq(job.id, "drying-goal", "PUT", { signedOffBy: "Not The Owner" }),
+          jsonReq(job.id, "drying-goal", "PUT", { signedOffBy: "Not The Owner", evidenceVersion }),
           cx({ id: job.id }),
         ),
         200,

@@ -165,13 +165,16 @@ const mapReadings = [
   { id: "m1", location: "Hall floor", surfaceType: "timber", moistureLevel: 14, depth: "Surface", notes: null },
 ];
 
+/** Unaffected timber in the same building, read at 12%. */
+const mapReference = { id: "ref", location: "Study", surfaceType: "timber", moistureLevel: 12, depth: "Surface", notes: null, isBaseline: true };
+
 function readingBadge() {
   return screen.getByText("14%", { selector: "span" });
 }
 
 describe("MoistureMappingCanvas (RA-8509)", () => {
   it("colours a reading against its material's reference reading", () => {
-    render(<MoistureMappingCanvas readings={mapReadings} references={REFERENCES} />);
+    render(<MoistureMappingCanvas readings={[...mapReadings, mapReference]} />);
     expect(readingBadge()).toHaveStyle({ backgroundColor: STATUS_COLORS.drying.dot });
     expect(screen.getByText(DRYING_GOAL_BASIS_SHORT)).toBeInTheDocument();
   });
@@ -179,13 +182,12 @@ describe("MoistureMappingCanvas (RA-8509)", () => {
   it("labels the selected reading against the reference", () => {
     render(
       <MoistureMappingCanvas
-        readings={mapReadings}
-        references={REFERENCES}
+        readings={[...mapReadings, mapReference]}
         initialPoints={[{ id: "m1", x: 100, y: 100, reading: mapReadings[0] }]}
       />,
     );
     fireEvent.click(screen.getByTestId("moisture-marker-m1"));
-    expect(screen.getByText("Drying (above reference 12%)")).toBeInTheDocument();
+    expect(screen.getByText("Above goal (reference ≤12%)")).toBeInTheDocument();
   });
 
   it("clean twin: with no reference reading it colours and labels against the guide", () => {
@@ -196,9 +198,25 @@ describe("MoistureMappingCanvas (RA-8509)", () => {
       />,
     );
     fireEvent.click(screen.getByTestId("moisture-marker-m1"));
-    expect(screen.getByText("Dry (guide ≤19%)")).toBeInTheDocument();
+    expect(screen.getByText("At goal (guide ≤19%)")).toBeInTheDocument();
     expect(screen.queryByText(DRYING_GOAL_BASIS_SHORT)).not.toBeInTheDocument();
   });
+});
+
+it("the map gives a reference, a withdrawn or a humidity reading no verdict", () => {
+  const rows = [
+    mapReference,
+    { ...mapReadings[0], id: "old", moistureLevel: 30, invalidatedAt: "2026-11-20T09:00:00Z" },
+    { ...mapReadings[0], id: "rh", moistureLevel: 80, unit: "RH" },
+  ];
+  for (const [i, says] of ["Reference reading", "Withdrawn", "Not a moisture reading"].entries()) {
+    const reading = rows[i];
+    const view = render(<MoistureMappingCanvas readings={rows} initialPoints={[{ id: reading.id, x: 100, y: 100, reading }]} />);
+    fireEvent.click(screen.getByTestId(`moisture-marker-${reading.id}`));
+    expect(screen.getAllByText(says).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/At goal \(|Above goal \(|Wet \(/)).toBeNull();
+    view.unmount();
+  }
 });
 
 describe("two meter scales (RA-8804)", () => {
@@ -222,7 +240,7 @@ describe("two meter scales (RA-8804)", () => {
   ])("the %s chart never calls a reading dry when its reference is on the other scale", (_name, Chart) => {
     const { container } = render(<Chart readings={both} references={{ "timber (WME)": 30 }} />);
     expect(screen.getByText("Can't compare")).toBeInTheDocument();
-    expect(container.textContent).toMatch(/reference is on another meter scale/);
+    expect(container.textContent).toMatch(/another meter scale|not yet comparable/);
     expect(container.textContent).not.toMatch(/2 locations dry|All 2\/2/);
   });
 });

@@ -32,13 +32,13 @@ import {
   type MoistureReadingInput,
   type EquipmentItemInput,
 } from "@/lib/scope-narrative-prompts";
+import { DRYING_READING_SELECT } from "@/lib/drying-goal/evidence";
 import {
-  isProgressReading,
-  pickReferenceReadings,
-  readingGoalStatus,
-} from "@/lib/iicrc-dry-standards";
-import { withPointScales } from "@/lib/moisture/latest-monitoring-readings";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
+  currentReadings,
+  judgeReadings,
+  printedReading,
+  wettestNow,
+} from "@/lib/moisture/judged-readings";
 import { safeRetrieveSimilarJobs } from "@/lib/ai/rag-context";
 import { canSeeMoney } from "@/lib/auth/redact-money";
 import {
@@ -163,19 +163,9 @@ export async function POST(
       include: {
         moistureReadings: {
           orderBy: { createdAt: "desc" },
-          select: {
-            location: true,
-            surfaceType: true,
-            depth: true,
-            sketchRoomId: true,
-            moistureLevel: true,
-            isBaseline: true,
-            unit: true,
-            invalidatedAt: true,
-            recordedAt: true,
-            createdAt: true,
-          },
+          select: DRYING_READING_SELECT,
         },
+        dryingGoalRecord: { select: { materialTargets: true } },
         // RA-1383 (M-7): EnvironmentalData is now a time-series. Use the most
         // recent reading for scope generation.
         environmentalData: {
@@ -253,20 +243,19 @@ export async function POST(
     // Build moisture readings input
     // RA-8508: the goal is the job's reference reading for the material where
     // one was recorded; otherwise a guide value, labelled as such in the prompt.
-    const references = pickReferenceReadings(inspection.moistureReadings);
-    const moistureInputs: MoistureReadingInput[] = withPointScales(inspection.moistureReadings)
-      .filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit))
-      .map((r) => {
-        const { goal, status } = readingGoalStatus(r, references);
-        return {
-          location: r.location,
-          surfaceType: r.surfaceType,
-          moistureLevel: r.moistureLevel,
-          target: goal.target,
-          targetBasis: goal.basis,
-          status: status.toUpperCase() as "DRY" | "DRYING" | "WET",
-        };
-      });
+    const judged = judgeReadings(
+      inspection.moistureReadings,
+      inspection.dryingGoalRecord?.materialTargets,
+    );
+    // The latest reading of each point: an older one says nothing about now.
+    const moistureInputs: MoistureReadingInput[] = currentReadings(judged).map((r) => ({
+      location: r.row.location,
+      surfaceType: r.row.surfaceType,
+      reading: printedReading(r).readingText,
+      goal: printedReading(r).goalText,
+      targetBasis: r.goal!.basis,
+      status: r.status!.toUpperCase() as MoistureReadingInput["status"],
+    }));
 
     // Build equipment input from ScopeItems
     const equipmentInputs: EquipmentItemInput[] = inspection.scopeItems
@@ -515,18 +504,25 @@ export async function POST(
               // RA-7609: stamp clauseRef from determineScopeItems, not from the
               // AI narrative. Justification stays the existing workaround text
               // until every reader of that field has been checked.
+              const materials = [
+                ...new Set(currentReadings(judged).map(({ row }) => row.surfaceType)),
+              ];
               const determinedScopeItems = determineScopeItems({
                 category: classification.category,
                 class: classification.class,
                 waterSource: lossSourceDescription || "Clean Water",
-                affectedAreas: [
-                  {
+                // One entry per wet material, so each brings its own clause.
+                // They share the area out: only clauses are read from here,
+                // and the total must stay the job's.
+                affectedAreas: (materials.length > 0 ? materials : [undefined]).map(
+                  (surfaceType) => ({
                     roomZoneId: affectedRooms?.[0] ?? "default",
-                    affectedSquareFootage: affectedAreaM2,
-                    surfaceType: inspection.moistureReadings[0]?.surfaceType,
-                    moistureLevel: inspection.moistureReadings[0]?.moistureLevel,
-                  },
-                ],
+                    affectedSquareFootage: affectedAreaM2 / Math.max(materials.length, 1),
+                    surfaceType,
+                    moistureLevel: wettestNow(judged, (r) => r.surfaceType === surfaceType)
+                      ?.moistureLevel,
+                  }),
+                ),
                 environmentalData: inspection.environmentalData[0]
                   ? {
                       ambientTemperature:

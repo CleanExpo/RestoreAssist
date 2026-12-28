@@ -20,6 +20,7 @@ import {
   chartReadingGoal,
   chartReferenceLines,
   chartSharedGuide,
+  goalText,
   MOISTURE_GUIDE_LABEL,
   type ChartReadingGoal,
 } from "@/lib/iicrc-dry-standards";
@@ -41,6 +42,8 @@ interface MoistureReading {
   recordedAt: string;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit?: string | null;
+  /** The scale was worked out from the point's other readings. */
+  unitAssumed?: true;
   /** The goal the report judged this reading against, when it says. */
   target?: number | null;
 }
@@ -59,16 +62,16 @@ function goalFor(
   return chartReadingGoal(r, references);
 }
 
-function goalText(goal: ChartReadingGoal): string {
-  return goal.basis === "reference"
-    ? `reference ≤${goal.target}%`
-    : `guide ≤${goal.target}%${goal.otherScale ? ", reference is on another meter scale" : ""}`;
+/** The goal as shown beside a reading: "reference ≤12% WME". */
+function goalLabel(goal: ChartReadingGoal, unit: string | null | undefined): string {
+  return goal.otherScale ? "needs a matching reference" : `${goal.basis} ${goalText(goal, unit)}`;
 }
 
 const STATUS_TEXT = {
   dry: "text-success",
   drying: "text-amber-700 dark:text-amber-400",
   wet: "text-destructive",
+  unresolved: "text-slate-600 dark:text-slate-300",
 } as const;
 
 type SeriesData = Record<
@@ -160,7 +163,7 @@ function CustomTooltip({ active, payload, label, readings, references }: any) {
             {moistureText(entry.value, source?.unit)}
           </span>
           <span className="text-slate-500 dark:text-slate-500">
-            ({goalText(goal)})
+            ({goalLabel(goal, source?.unit)})
           </span>
           {goal.status === "dry" && (
             <CheckCircle2 size={11} className="text-success" />
@@ -247,7 +250,7 @@ export default function MoistureTrendChart({
             </p>
             <p className="text-amber-700 dark:text-amber-500 text-xs mt-0.5">
               {alerts
-                .map((a) => `${a.location} (${goalText(goalFor(a, references))})`)
+                .map((a) => `${a.location} (${goalLabel(goalFor(a, references), a.unit)})`)
                 .join(", ")}
             </p>
           </div>
@@ -399,7 +402,7 @@ export default function MoistureTrendChart({
                       STATUS_TEXT[goal.status],
                     )}
                   >
-                    {moistureText(r.moistureLevel, r.unit)}
+                    {moistureText(r.moistureLevel, r.unit, r.unitAssumed)}
                   </td>
                   <td className="px-4 py-2.5 text-right">
                     {goal.status === "dry" ? (
@@ -411,10 +414,13 @@ export default function MoistureTrendChart({
                           ? "At or below reference"
                           : "At or below guide"}
                       </span>
+                    ) : goal.status === "unresolved" ? (
+                      <span className="inline-flex items-center gap-1 text-xs text-warning-subtle-foreground bg-warning-subtle px-2 py-0.5 rounded-full">
+                        <AlertTriangle size={11} /> Can&apos;t compare
+                      </span>
                     ) : goal.status === "drying" ? (
                       <span className="inline-flex items-center gap-1 text-xs text-warning-subtle-foreground bg-warning-subtle px-2 py-0.5 rounded-full">
-                        <AlertTriangle size={11} />{" "}
-                        {goal.otherScale && r.moistureLevel <= goal.target ? "Can't compare" : "Caution"}
+                        <AlertTriangle size={11} /> Caution
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-xs text-destructive-subtle-foreground bg-destructive-subtle px-2 py-0.5 rounded-full">

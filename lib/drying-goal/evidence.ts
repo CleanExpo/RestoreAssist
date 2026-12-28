@@ -11,11 +11,13 @@ import {
   evaluateDryingGoal,
   pickReferenceReadings,
   referenceOnOtherScale,
+  type GoalStatus,
 } from "@/lib/iicrc-dry-standards";
 import {
   countMonitoringPoints,
   latestMonitoringReadingsForDryingGoal,
 } from "@/lib/moisture/latest-monitoring-readings";
+import { currentReadings, judgeReadings } from "@/lib/moisture/judged-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 
 export const DRYING_READING_SELECT = {
@@ -54,6 +56,8 @@ export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
   "The readings have changed since drying was signed off. Sign off again.";
+export const READINGS_CHANGED_SINCE_MET =
+  "The readings have changed since the drying goal was met. Check the latest ones, then sign off.";
 export const READINGS_CHANGED_WHILE_SIGNING =
   "The readings changed while you were signing, so nothing was recorded. Check the latest readings, then sign off again.";
 
@@ -141,6 +145,54 @@ export function evidenceVersion({ evidence }: DryingJudgement): string {
     .map((target) => JSON.stringify(target))
     .sort();
   return createHash("sha256").update(JSON.stringify([rows, targets])).digest("hex");
+}
+
+/** One reading the signer puts their name to. */
+export interface AttestedReading {
+  id: string;
+  /** A reference sets a goal; a point has to meet one. */
+  kind: "reference" | "point";
+  location: string;
+  surfaceType: string;
+  depth: string;
+  floor: number | null;
+  mapX: number | null;
+  mapY: number | null;
+  moistureLevel: number;
+  unit: string | null;
+  unitAssumed?: true;
+  recordedAt: string;
+  /** What the point is held to; null for a reference. */
+  goal: number | null;
+  /** Null for a reference. */
+  status: GoalStatus | null;
+}
+
+/**
+ * The readings a sign-off is made on, for the signer to see: every valid
+ * reference, then the newest reading of every point.
+ */
+export function attestedReadings({ evidence }: DryingJudgement): AttestedReading[] {
+  const judged = judgeReadings(evidence.rows, evidence.materialTargets);
+  return [
+    ...judged.readings.filter((r) => r.role === "reference"),
+    ...currentReadings(judged),
+  ].map(({ row, role, goal, status }) => ({
+    id: row.id,
+    kind: role === "reference" ? "reference" : "point",
+    location: row.location,
+    surfaceType: row.surfaceType,
+    depth: row.depth,
+    floor: row.sketchRoom?.floorNumber ?? null,
+    mapX: row.mapX,
+    mapY: row.mapY,
+    moistureLevel: row.moistureLevel,
+    unit: row.unit,
+    ...(row.unitAssumed && { unitAssumed: true as const }),
+    recordedAt: row.recordedAt.toISOString(),
+    goal: goal?.target ?? null,
+    status,
+  }));
 }
 
 /** What is stored with a sign-off: the readings judged, and their version. */

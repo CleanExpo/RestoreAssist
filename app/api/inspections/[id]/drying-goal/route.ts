@@ -25,22 +25,24 @@ import {
   MOISTURE_GUIDE_VALUES,
   dryingGoalAchievedMessage,
   dryingGoalCertificate,
-  isProgressReading,
 } from "@/lib/iicrc-dry-standards";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
+import { judgeReadings } from "@/lib/moisture/judged-readings";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   DRYING_READING_ORDER,
   DRYING_READING_SELECT,
+  READINGS_CHANGED_SINCE_MET,
   READINGS_CHANGED_WHILE_SIGNING,
   SIGN_OFF_OUT_OF_DATE,
+  attestedReadings,
   evidenceVersion,
   holdDryingReadings,
   judgeDrying,
   signOffCovers,
   signOffRecord,
+  type AttestedReading,
   type DryingJudgement,
 } from "@/lib/drying-goal/evidence";
 
@@ -123,7 +125,11 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     // (technicians can pass them as query params for a more precise curve).
     let targetCurve = null;
     let projectedCompletion = null;
-    let current = { signOffCurrent: false, evidenceVersion: "" };
+    let current: {
+      signOffCurrent: boolean;
+      evidenceVersion: string;
+      evidence: AttestedReading[];
+    } = { signOffCurrent: false, evidenceVersion: "", evidence: [] };
 
     if (record) {
       const rows = await prisma.moistureReading.findMany({
@@ -139,51 +145,46 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
           record.signedOffBy && signOffCovers(record.finalReadingsSnapshot, judged),
         ),
         evidenceVersion: evidenceVersion(judged),
+        evidence: attestedReadings(judged),
       };
 
-      // The curve starts from the wettest material reading of the job: never a
-      // reference, a withdrawn reading, or a humidity or temperature one.
-      const readings = rows.filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit));
-
-      if (readings.length > 0) {
-        const maxMC = Math.max(
-          ...readings.map((r: { moistureLevel: number }) => r.moistureLevel),
-        );
-        // Derive material from most common surfaceType in readings
-        const surfaceCounts: Record<string, number> = {};
-        for (const r of readings) {
-          surfaceCounts[r.surfaceType] =
-            (surfaceCounts[r.surfaceType] || 0) + 1;
+      // Optional query params for more precise curve
+      const url = new URL(request.url);
+      const positive = (name: string, fallback: number) => {
+        const value = parseFloat(url.searchParams.get(name) ?? "");
+        return value > 0 ? value : fallback;
+      };
+      const conditions = {
+        category: record.targetCategory ?? "Category 2",
+        waterClass: record.targetClass ?? "Class 2",
+        roomVolumeM3: positive("roomVolumeM3", 25),
+        dehumidifierCapacityLpd: positive("dehumidifierCapacityLpd", 50),
+      };
+      // One curve per point, against that point's own goal: never a reference,
+      // a withdrawn reading, or a humidity or temperature one. A point that
+      // can't be compared yet leaves the job without a finish date.
+      const { points } = judgeReadings(rows, record.materialTargets);
+      const comparable = points.filter(([newest]) => newest.status !== "unresolved");
+      const curves = comparable.map(([newest, ...earlier]) =>
+        computeTargetCurve({
+          ...conditions,
+          initialMC: Math.max(...[newest, ...earlier].map((r) => r.row.moistureLevel)),
+          materialType: newest.row.surfaceType,
+          goalMC: newest.goal!.target,
+        }),
+      );
+      // The job is dry when its slowest point is.
+      const slowest = curves.sort(
+        (a, b) => (b.completionDay ?? Infinity) - (a.completionDay ?? Infinity) || 0,
+      )[0];
+      if (slowest) {
+        targetCurve = slowest;
+        if (slowest.completionDay !== null && comparable.length === points.length) {
+          projectedCompletion = {
+            day: slowest.completionDay,
+            standardsRef: slowest.standardsRef,
+          };
         }
-        const primarySurface =
-          Object.entries(surfaceCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ??
-          "other";
-
-        // Optional query params for more precise curve
-        const url = new URL(request.url);
-        const roomVolumeM3 = parseFloat(
-          url.searchParams.get("roomVolumeM3") ?? "25",
-        );
-        const dehumidifierCapacityLpd = parseFloat(
-          url.searchParams.get("dehumidifierCapacityLpd") ?? "50",
-        );
-
-        const curve = computeTargetCurve({
-          initialMC: maxMC,
-          materialType: primarySurface,
-          category: record.targetCategory ?? "Category 2",
-          waterClass: record.targetClass ?? "Class 2",
-          roomVolumeM3: isNaN(roomVolumeM3) ? 25 : roomVolumeM3,
-          dehumidifierCapacityLpd: isNaN(dehumidifierCapacityLpd)
-            ? 50
-            : dehumidifierCapacityLpd,
-        });
-
-        targetCurve = curve;
-        projectedCompletion = {
-          day: curve.projectedCompletionDay,
-          standardsRef: curve.standardsRef,
-        };
       }
     }
 
@@ -378,6 +379,15 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const signOffRequested =
       signedOffBy === true || (named !== "" && !/^(false|no|0|null|undefined)$/i.test(named));
 
+    // Nobody signs without saying which readings they were shown.
+    if (signOffRequested && !shownVersion) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Open the drying goal and check the latest readings, then sign off.",
+        status: 400,
+      });
+    }
+
     // Verify ownership
     // D-028: the owner's reach, plus the technician assigned to the job.
     const tenancy = await assertInspectionAssignedWrite(session, inspectionId);
@@ -428,10 +438,12 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       });
     }
     if (!firstLook.met) return notMetResponse(firstLook);
-    // A plain check must never replace a recorded sign-off with an unsigned one,
-    // and nobody replaces one without saying which readings they were shown.
-    if (record.goalAchieved && (!signOffRequested || (record.signedOffBy && !shownVersion))) {
-      return notMetResponse({ ...firstLook, outstanding: [SIGN_OFF_OUT_OF_DATE] });
+    // A plain check must never replace a recorded sign-off with an unsigned one.
+    if (record.goalAchieved && !signOffRequested) {
+      return notMetResponse({
+        ...firstLook,
+        outstanding: [record.signedOffBy ? SIGN_OFF_OUT_OF_DATE : READINGS_CHANGED_SINCE_MET],
+      });
     }
 
     // ALL readings are at or below target. Marking the goal ACHIEVED is a

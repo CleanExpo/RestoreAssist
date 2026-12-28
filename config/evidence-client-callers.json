@@ -121,6 +121,9 @@
     "lib/reports/claim-sketch-floors.ts": {
       "unchanged": "Server code. Uses only a text helper from the room scan queue file."
     },
+    "lib/offline/use-queued-readings.ts": {
+      "unchanged": "Counts the readings waiting on this device. It sends nothing."
+    },
     "lib/sketch/floor-revision-server.ts": {
       "unchanged": "Server code. Uses only a text helper from the room scan queue file."
     },

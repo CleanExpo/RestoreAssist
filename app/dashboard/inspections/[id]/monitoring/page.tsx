@@ -17,7 +17,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { apiErrorMessage } from "@/lib/api-error-message";
-import { moistureText, type MeterScale } from "@/lib/moisture/units";
+import { moistureText, readingText, type MeterScale } from "@/lib/moisture/units";
 import { MeterPhotoCapture } from "@/components/inspection/MeterPhotoCapture";
 import MoistureTrendChart from "@/components/inspection/MoistureTrendChart";
 import DryingProgressChart from "@/components/inspection/DryingProgressChart";
@@ -25,11 +25,20 @@ import DryingGoalPanel from "@/components/inspection/DryingGoalPanel";
 
 // ── Types (mirrors API response) ─────────────────────────────────────────────
 
-type DryingStatus = "PROGRESSING" | "PLATEAU" | "ACHIEVED" | "UNRESOLVED" | "NO_DATA";
+type DryingStatus =
+  | "ABOVE_GOAL"
+  | "RISING"
+  | "PROGRESSING"
+  | "PLATEAU"
+  | "ACHIEVED"
+  | "UNRESOLVED"
+  | "NO_DATA";
 
 /** Moisture on one meter scale; the scales are never averaged together. */
 interface ScaleFigures {
   scale: MeterScale | null;
+  /** Some readings didn't name this scale; it was worked out. */
+  assumed?: true;
   average: number;
   highest: number;
 }
@@ -43,6 +52,7 @@ interface ReadingSnapshot {
   moistureLevel: number;
   depth: string;
   unit?: string | null;
+  unitAssumed?: true;
   target: number;
   aboveTarget: boolean;
   /** Its reference is on another meter scale, so it can't be compared yet. */
@@ -80,6 +90,7 @@ interface MonitoringReport {
   totalDaysMonitored: number;
   currentMoisture?: ScaleFigures[];
   overallDryingStatus: DryingStatus;
+  overallStatusReason?: string | null;
   dailyLogs: DailyLog[];
   /** Names the readings shown; the sign-off is offered only for these. */
   evidenceVersion?: string;
@@ -98,7 +109,10 @@ function statusBadgeVariant(
     case "PROGRESSING":
       return "secondary";
     case "PLATEAU":
+    case "RISING":
       return "destructive";
+    case "ABOVE_GOAL":
+      return "secondary";
     case "UNRESOLVED":
       return "outline";
     default:
@@ -115,6 +129,10 @@ function statusLabel(status: DryingStatus, atGoal: string): string {
       return "Progressing";
     case "PLATEAU":
       return "Plateau";
+    case "RISING":
+      return "Getting wetter";
+    case "ABOVE_GOAL":
+      return "Still above goal";
     case "UNRESOLVED":
       return "Needs a matching reference";
     default:
@@ -130,6 +148,9 @@ function StatusIcon({ status }: { status: DryingStatus }) {
       return <TrendingDown size={14} className="text-brand-harbour-600" />;
     case "PLATEAU":
       return <Minus size={14} className="text-amber-600" />;
+    case "RISING":
+      return <TrendingUp size={14} className="text-destructive" />;
+    case "ABOVE_GOAL":
     case "UNRESOLVED":
       return <AlertTriangle size={14} className="text-amber-600" />;
     default:
@@ -141,12 +162,6 @@ function moistureColor(level: number, target: number): string {
   if (level <= target) return "text-success";
   if (level <= target * 1.5) return "text-amber-700 dark:text-amber-400";
   return "text-destructive";
-}
-
-function environmentUnit(unit: string | null): string {
-  if (unit === "RH") return "% humidity";
-  if (unit === "CELSIUS") return "°C";
-  return unit ? ` ${unit}` : "";
 }
 
 /** One line per meter scale: "25% WME". Says so when no scale was recorded. */
@@ -162,7 +177,7 @@ function ScaleLines({
   if (figures.length === 0) return <p className={className}>—</p>;
   return figures.map((f) => (
     <p key={f.scale ?? "none"} className={className}>
-      {moistureText(f[figure], f.scale)}
+      {moistureText(f[figure], f.scale, f.assumed)}
       {f.scale === null && (
         <span className="block text-xs font-normal text-neutral-600 dark:text-slate-400">
           meter scale not recorded
@@ -273,7 +288,7 @@ export default function MonitoringPage({
   // and draw the goal from the job's reference readings.
   // Each point is its own line, so a dry point can't stand in for a wet one.
   const chartReadings = report.dailyLogs.flatMap((log) =>
-    log.readings.map((r) => ({ ...r, location: r.point ?? r.location })),
+    log.readings.map((r) => ({ ...r, location: r.point ?? r.location, date: log.date })),
   );
   const references = report.references ?? {};
 
@@ -362,6 +377,11 @@ export default function MonitoringPage({
             >
               {statusLabel(report.overallDryingStatus, "All points at goal")}
             </Badge>
+            {report.overallStatusReason && (
+              <p className="mt-2 text-xs text-neutral-600 dark:text-slate-400">
+                {report.overallStatusReason}
+              </p>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -579,10 +599,10 @@ export default function MonitoringPage({
                             <td
                               className={`px-3 py-2 text-right font-mono font-semibold ${r.otherScale ? "text-amber-700 dark:text-amber-400" : moistureColor(r.moistureLevel, r.target)}`}
                             >
-                              {moistureText(r.moistureLevel, r.unit)}
+                              {moistureText(r.moistureLevel, r.unit, r.unitAssumed)}
                             </td>
                             <td className="px-3 py-2 text-right font-mono text-brand-slate dark:text-slate-500">
-                              {r.otherScale ? `${r.target}% guide` : `${r.target}%`}
+                              {r.otherScale ? "Needs a matching reference" : moistureText(r.target, r.unit)}
                             </td>
                             <td className="px-3 py-2">
                               {r.aboveTarget ? (
@@ -609,7 +629,7 @@ export default function MonitoringPage({
                     <p className="text-xs text-neutral-600 dark:text-slate-300">
                       Also recorded, not moisture:{" "}
                       {log.environmentReadings!
-                        .map((r) => `${r.location} ${r.value}${environmentUnit(r.unit)}`)
+                        .map((r) => `${r.location} ${readingText(r.value, r.unit)}`)
                         .join(", ")}
                     </p>
                   )}

@@ -29,7 +29,6 @@ import {
   Legend,
   ReferenceLine,
   ResponsiveContainer,
-  Area,
   ComposedChart,
 } from "recharts";
 import {
@@ -37,7 +36,6 @@ import {
   AlertTriangle,
   TrendingDown,
   Droplets,
-  Calendar,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -51,17 +49,13 @@ import {
   chartReferenceLines,
   chartSharedGuide,
   getDryStandard,
+  goalText,
   STATUS_COLORS,
   MOISTURE_GUIDE_LABEL,
   type ChartReadingGoal,
 } from "@/lib/iicrc-dry-standards";
 import { moistureText } from "@/lib/moisture/units";
 import { newestFirst } from "@/lib/moisture/latest-monitoring-readings";
-import {
-  computeTargetCurve,
-  type TargetCurveResult,
-} from "@/lib/drying/target-curve";
-
 // ── Types ────────────────────────────────────────────────────────
 
 export interface DryingMoistureReading {
@@ -76,6 +70,10 @@ export interface DryingMoistureReading {
   meterType?: string;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit?: string | null;
+  /** The scale was worked out from the point's other readings. */
+  unitAssumed?: true;
+  /** YYYY-MM-DD where the business works; two dates are always two days. */
+  date?: string;
   /** The goal the report judged this reading against, when it says. */
   target?: number | null;
 }
@@ -86,18 +84,6 @@ interface DryingProgressChartProps {
   references?: Record<string, number>;
   inspectionStartDate?: string;
   className?: string;
-  /**
-   * Optional target-curve parameters. When provided, a dashed target curve
-   * is overlaid and a projected completion badge is shown.
-   * Drying-rate model; its end point is the guide value, not a standard.
-   */
-  targetCurveParams?: {
-    materialType: string;
-    category: string;
-    waterClass: string;
-    roomVolumeM3: number;
-    dehumidifierCapacityLpd: number;
-  };
 }
 
 // ── Helpers ───────────────────────────────────────────────────────
@@ -116,25 +102,19 @@ function goalFor(
   return chartReadingGoal(r, references);
 }
 
-/** At or below the guide, with its reference on another meter scale. */
-function cannotCompare(r: { moistureLevel: number }, goal: ChartReadingGoal): boolean {
-  return goal.otherScale === true && r.moistureLevel <= goal.target;
-}
-
-/** Day label relative to a start date */
-function _dayLabel(recordedAt: string, startMs: number): string {
-  const day =
-    Math.floor((new Date(recordedAt).getTime() - startMs) / 86_400_000) + 1;
-  return `Day ${day}`;
-}
-
 interface SeriesPoint {
   day: string;
   dayNum: number;
   [key: string]: number | string;
 }
 
-function buildChartData(readings: DryingMoistureReading[], startMs: number) {
+/** YYYY-MM-DD on this device's calendar. */
+const localDate = (at: string) => new Date(at).toLocaleDateString("en-CA");
+
+/** The reading's calendar day: a late reading and the next morning's are two. */
+const dateOf = (r: DryingMoistureReading) => r.date ?? localDate(r.recordedAt);
+
+function buildChartData(readings: DryingMoistureReading[], startDate: string) {
   // Group readings into day buckets per series
   const dayMap: Record<string, SeriesPoint> = {};
   const seriesSet = new Set<string>();
@@ -143,8 +123,7 @@ function buildChartData(readings: DryingMoistureReading[], startMs: number) {
   const sorted = [...readings].sort(newestFirst).reverse();
 
   for (const r of sorted) {
-    const dayNum =
-      Math.floor((new Date(r.recordedAt).getTime() - startMs) / 86_400_000) + 1;
+    const dayNum = (Date.parse(dateOf(r)) - Date.parse(startDate)) / 86_400_000 + 1;
     const day = `Day ${dayNum}`;
     const key = seriesKey(r);
 
@@ -187,6 +166,7 @@ function seriesColor(
   // never the only cue.
   if (status === "dry") return CHART_STATUS.good;
   if (status === "drying") return CHART_STATUS.warning;
+  if (status === "unresolved") return CHART_NEUTRAL;
   return CHART_STATUS.critical;
 }
 
@@ -225,8 +205,8 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
                   {moistureText(entry.value, source?.unit)}
                 </span>
                 <span className="text-neutral-600 dark:text-slate-500">
-                  / {goal.basis === "reference" ? "reference" : "guide"} ≤
-                  {goal.target}%{goal.otherScale && ", reference is on another meter scale"}
+                  / {!goal.otherScale && `${goal.basis} `}
+                  {goalText(goal, source?.unit)}
                 </span>
               </div>
             </div>
@@ -246,7 +226,6 @@ export default function DryingProgressChart({
   references = NO_REFERENCES,
   inspectionStartDate,
   className,
-  targetCurveParams,
 }: DryingProgressChartProps) {
   // ── Empty state ──
   if (!readings || readings.length < 2) {
@@ -271,12 +250,13 @@ export default function DryingProgressChart({
     );
   }
 
-  // ── Determine start date ──
-  const startMs = inspectionStartDate
-    ? new Date(inspectionStartDate).getTime()
-    : Math.min(...readings.map((r) => new Date(r.recordedAt).getTime()));
+  // Day 1 is the inspection's day, or the first reading's when that is earlier.
+  const startDate = [
+    ...readings.map(dateOf),
+    ...(inspectionStartDate ? [localDate(inspectionStartDate)] : []),
+  ].sort()[0];
 
-  const { data, series } = buildChartData(readings, startMs);
+  const { data, series } = buildChartData(readings, startDate);
   const latestMap = getLatestReadings(readings);
 
   // Summary stats
@@ -288,13 +268,12 @@ export default function DryingProgressChart({
   const dryingCount = series.filter((s) => {
     const r = latestMap[s];
     if (!r) return false;
-    const goal = goalFor(r, references);
-    return goal.status === "drying" && !cannotCompare(r, goal);
+    return goalFor(r, references).status === "drying";
   }).length;
   // Under the guide, but the reference to judge it by is on another meter scale.
   const otherScaleCount = series.filter((s) => {
     const r = latestMap[s];
-    return r ? cannotCompare(r, goalFor(r, references)) : false;
+    return r ? goalFor(r, references).status === "unresolved" : false;
   }).length;
   const wetCount = series.length - dryCount - dryingCount - otherScaleCount;
 
@@ -303,67 +282,6 @@ export default function DryingProgressChart({
   // Reference readings win; the guide line is drawn only when there is none.
   const referenceLines = chartReferenceLines(readings, references);
   const usesReference = referenceLines.length > 0;
-
-  // ── Target curve computation (drying-rate model) ─────────────────
-  // Use the highest initial reading across all series as the curve starting point
-  const maxInitialMC = Math.max(...readings.map((r) => r.moistureLevel));
-  const targetCurve: TargetCurveResult | null = targetCurveParams
-    ? computeTargetCurve({
-        initialMC: maxInitialMC,
-        materialType: targetCurveParams.materialType,
-        category: targetCurveParams.category,
-        waterClass: targetCurveParams.waterClass,
-        roomVolumeM3: targetCurveParams.roomVolumeM3,
-        dehumidifierCapacityLpd: targetCurveParams.dehumidifierCapacityLpd,
-      })
-    : null;
-
-  // Build a lookup map of day → targetMC for chart overlay
-  const targetByDay: Record<string, number> = {};
-  if (targetCurve) {
-    for (const pt of targetCurve.daily) {
-      targetByDay[`Day ${pt.day}`] = pt.targetMC;
-    }
-  }
-
-  // Merge target curve values into chart data points
-  const chartData = targetCurve
-    ? data.map((pt) => ({
-        ...pt,
-        __target: targetByDay[pt.day] ?? null,
-        // Gap = actual latest reading minus target (positive = behind schedule)
-        __gap:
-          pt.__target != null
-            ? Math.max(
-                0,
-                (Object.values(pt).find(
-                  (v) =>
-                    typeof v === "number" &&
-                    v !== pt.dayNum &&
-                    v !== pt.__target,
-                ) as number | undefined) ?? 0,
-              )
-            : null,
-      }))
-    : data;
-
-  // On/behind/ahead calculation using primary series vs target
-  let trackingStatus: "on-track" | "ahead" | "behind" | null = null;
-  if (targetCurve && data.length > 0) {
-    const lastDay = data[data.length - 1];
-    const lastDayLabel = lastDay.day as string;
-    const tgt = targetByDay[lastDayLabel];
-    // Find the minimum MC across active series on the last recorded day
-    const seriesVals = series
-      .map((s) => lastDay[s])
-      .filter((v) => typeof v === "number") as number[];
-    if (tgt != null && seriesVals.length > 0) {
-      const worstActual = Math.max(...seriesVals);
-      if (worstActual <= tgt - 2) trackingStatus = "ahead";
-      else if (worstActual <= tgt + 2) trackingStatus = "on-track";
-      else trackingStatus = "behind";
-    }
-  }
 
   return (
     <div className={cn("space-y-4", className)}>
@@ -394,33 +312,6 @@ export default function DryingProgressChart({
           </span>
         )}
 
-        {/* Projected completion badge */}
-        {targetCurve && targetCurve.projectedCompletionDay > 0 && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-brand-navy/10 text-brand-navy dark:bg-brand-gold/10 dark:text-brand-gold border border-brand-navy/20 dark:border-brand-gold/30">
-            <Calendar size={12} />
-            Projected complete Day {targetCurve.projectedCompletionDay}
-          </span>
-        )}
-
-        {/* On-track indicator */}
-        {trackingStatus === "ahead" && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-success-subtle text-success-subtle-foreground border border-success-subtle-foreground/30">
-            <TrendingDown size={12} />
-            Ahead of schedule
-          </span>
-        )}
-        {trackingStatus === "on-track" && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-info-subtle text-info-subtle-foreground border border-info-subtle-foreground/30">
-            <CheckCircle2 size={12} />
-            On track
-          </span>
-        )}
-        {trackingStatus === "behind" && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-warning-subtle text-warning-subtle-foreground border border-warning-subtle-foreground/30">
-            <AlertTriangle size={12} />
-            Behind schedule
-          </span>
-        )}
       </div>
 
       {/* Chart */}
@@ -432,7 +323,6 @@ export default function DryingProgressChart({
             </h4>
             <p className="text-xs text-neutral-600 dark:text-slate-500 mt-0.5">
               Moisture % per location over the drying period
-              {targetCurve && " · dashed = target curve"}
             </p>
           </div>
           {usesReference ? (
@@ -455,7 +345,7 @@ export default function DryingProgressChart({
 
         <ResponsiveContainer width="100%" height={280}>
           <ComposedChart
-            data={chartData as SeriesPoint[]}
+            data={data}
             margin={{ top: 4, right: 8, left: -16, bottom: 4 }}
           >
             <CartesianGrid
@@ -516,39 +406,6 @@ export default function DryingProgressChart({
                   fill: CHART_CHROME.reference,
                 }}
               />
-            )}
-
-            {/* Target curve overlay — dashed navy line */}
-            {targetCurve && (
-              <>
-                {/* Gap shading under the target curve (neutral, faint) */}
-                <Area
-                  type="monotone"
-                  dataKey="__target"
-                  name="Target curve"
-                  stroke="none"
-                  fill={CHART_NEUTRAL}
-                  fillOpacity={0.1}
-                  legendType="none"
-                  connectNulls
-                  dot={false}
-                  activeDot={false}
-                  isAnimationActive={false}
-                />
-                {/* Dashed target line, in ink so it reads on light and dark */}
-                <Line
-                  type="monotone"
-                  dataKey="__target"
-                  name="Target curve (guide end point)"
-                  stroke={CHART_CHROME.ink}
-                  strokeWidth={2}
-                  strokeDasharray="8 4"
-                  dot={false}
-                  activeDot={false}
-                  connectNulls
-                  isAnimationActive={false}
-                />
-              </>
             )}
 
             {/* One solid line per location-material series */}
@@ -626,13 +483,11 @@ export default function DryingProgressChart({
                         colors.text,
                       )}
                     >
-                      {moistureText(r.moistureLevel, r.unit)}
+                      {moistureText(r.moistureLevel, r.unit, r.unitAssumed)}
                     </td>
                     <td className="px-4 py-2.5 text-right text-neutral-600 dark:text-slate-500 tabular-nums">
-                      ≤{goal.target}%{" "}
-                      <span className="text-[10px]">
-                        ({goal.basis === "reference" ? "reference" : "guide"})
-                      </span>
+                      {goalText(goal, r.unit)}
+                      {!goal.otherScale && <span className="text-[10px]"> ({goal.basis})</span>}
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       <span
@@ -647,7 +502,7 @@ export default function DryingProgressChart({
                         {status === "dry" && <CheckCircle2 size={10} />}
                         {status === "drying" && <TrendingDown size={10} />}
                         {status === "wet" && <AlertTriangle size={10} />}
-                        {cannotCompare(r, goal)
+                        {status === "unresolved"
                           ? "Can't compare"
                           : status.charAt(0).toUpperCase() + status.slice(1)}
                       </span>

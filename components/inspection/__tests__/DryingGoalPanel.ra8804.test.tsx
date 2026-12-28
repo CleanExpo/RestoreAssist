@@ -10,6 +10,10 @@ vi.mock("@/lib/drying-goal/client", async (original) => ({
   certifyDryingGoal: api.certify,
 }));
 
+const queued = vi.hoisted(() => ({ count: 0 as number | null }));
+vi.mock("@/lib/offline/use-queued-readings", () => ({ useQueuedReadings: () => queued.count }));
+
+import { useState, type ComponentProps } from "react";
 import DryingGoalPanel from "../DryingGoalPanel";
 import { OutcomeUnknownError } from "@/lib/drying-goal/client";
 
@@ -24,17 +28,29 @@ const open = {
   signedOffAt: null,
   signOffCurrent: false,
   evidenceVersion: "v1",
+  evidence: [],
 };
 const met = { ...open, goalAchieved: true, goalAchievedAt: "2026-12-24T00:00:00.000Z", totalDryingDays: 4 };
 const signed = { ...met, signedOffBy: "u1", signedOffAt: "2026-12-24T00:00:00.000Z", signOffCurrent: true };
 // The screen shows the viewer's own date, so the expected text is worked out the same way.
 const signedDay = new Date(signed.signedOffAt).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
 
+type PanelProps = ComponentProps<typeof DryingGoalPanel>;
+
+/** A page showing the "v1" readings, which loads the "v2" ones when asked. */
+function PageWithPanel(props: Omit<PanelProps, "shownVersion" | "onOutOfDate">) {
+  const [shown, setShown] = useState("v1");
+  return <DryingGoalPanel {...props} shownVersion={shown} onOutOfDate={() => setShown("v2")} />;
+}
+
 const show = (areas: Array<{ category: string | null; class: string | null }> = []) =>
-  render(<DryingGoalPanel inspectionId="job-1" areas={areas} />);
+  render(<PageWithPanel inspectionId="job-1" areas={areas} />);
 const certifyButton = () => screen.findByRole("button", { name: "Certify drying" });
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  queued.count = 0;
+});
 afterEach(cleanup);
 
 describe("DryingGoalPanel", () => {
@@ -83,7 +99,7 @@ describe("DryingGoalPanel", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(button);
     expect(await screen.findByText(/Not certified/)).toBeTruthy();
-    expect(screen.getByRole("listitem").textContent).toBe("Kitchen (timber, Deep, floor 1, pin 20% across and 50% down the plan): 30, goal 12");
+    expect(screen.getByRole("listitem").textContent).toBe("Kitchen (timber, Deep, floor 1, pin 20% across and 50% down the plan): 30%, goal 12%");
     await waitFor(() => expect(button).toHaveProperty("disabled", true));
   });
 
@@ -141,6 +157,43 @@ describe("DryingGoalPanel", () => {
     expect((await screen.findByRole("status")).textContent).toMatch(
       new RegExp(`met on 22 Dec 2026 after 2 day.*signed off on ${signedDay}`),
     );
+  });
+
+  it("lists the readings being signed for, and why one can't be judged", async () => {
+    const at = { depth: "Surface", floor: null, mapX: null, mapY: null, recordedAt: "2026-12-24T00:00:00.000Z" };
+    api.load.mockResolvedValue({
+      ...open,
+      evidence: [
+        { ...at, id: "a", kind: "reference", location: "Study", surfaceType: "timber", unit: "WME", moistureLevel: 12, goal: null, status: null },
+        { ...at, id: "b", kind: "point", location: "Hall", surfaceType: "timber", unit: "WME", moistureLevel: 11, goal: 12, status: "dry" },
+        { ...at, id: "c", kind: "point", location: "Den", surfaceType: "timber", unit: "PERCENT_MC", moistureLevel: 14, goal: 19, status: "unresolved" },
+      ],
+    });
+    show();
+    await certifyButton();
+    const lines = screen.getAllByRole("listitem").map((li) => li.textContent);
+    expect(lines[0]).toMatch(/^Study \(timber, Surface, WME\): 12% WME\. Read /);
+    expect(lines[1]).toMatch(/^Hall .*11% WME, goal 12% WME, at goal\./);
+    expect(lines[2]).toMatch(/^Den .*14% MC, needs a matching reference\./);
+  });
+
+  it.each([[2, /2 moisture readings are saved on this device/], [null, null]])(
+    "holds the sign-off while %s readings wait on this device",
+    async (count, says) => {
+      queued.count = count;
+      api.load.mockResolvedValue(open);
+      show();
+      const button = await certifyButton();
+      fireEvent.click(screen.getByRole("checkbox"));
+      expect(button).toHaveProperty("disabled", true);
+      if (says) expect(screen.getByText(says)).toBeTruthy();
+    },
+  );
+
+  it("holds the sign-off when the page can't say which readings it shows", async () => {
+    api.load.mockResolvedValue(open);
+    render(<DryingGoalPanel inspectionId="job-1" areas={[]} shownVersion={undefined} />);
+    expect(await certifyButton()).toHaveProperty("disabled", true);
   });
 
   it("shows the server's refusal", async () => {
@@ -207,7 +260,7 @@ describe("DryingGoalPanel", () => {
     await certifyButton();
     fireEvent.click(screen.getByRole("checkbox"));
     api.load.mockReturnValue(new Promise(() => {}));
-    view.rerender(<DryingGoalPanel inspectionId="job-2" areas={[]} />);
+    view.rerender(<PageWithPanel inspectionId="job-2" areas={[]} />);
     expect(screen.queryByRole("button", { name: "Certify drying" })).toBeNull();
     expect(screen.getByText(/Loading the drying goal/)).toBeTruthy();
   });
@@ -217,8 +270,8 @@ describe("DryingGoalPanel", () => {
     api.load
       .mockReturnValueOnce(new Promise((resolve) => (old = resolve)))
       .mockResolvedValue({ ...signed, signOffCurrent: false });
-    const view = render(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
-    view.rerender(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
+    const view = render(<PageWithPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
+    view.rerender(<PageWithPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
     await screen.findByText(/readings have changed/);
     await act(async () => old(signed));
     expect(screen.getByText(/readings have changed/)).toBeTruthy();
@@ -229,11 +282,11 @@ describe("DryingGoalPanel", () => {
     let answer!: (result: unknown) => void;
     api.load.mockResolvedValue(open);
     api.certify.mockReturnValue(new Promise((resolve) => (answer = resolve)));
-    const view = render(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
+    const view = render(<PageWithPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
     const button = await certifyButton();
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(button);
-    view.rerender(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
+    view.rerender(<PageWithPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
     await act(async () =>
       answer({ status: "IN_PROGRESS", message: "1 reading(s) still above.", failingReadings: [] }),
     );
@@ -284,17 +337,17 @@ describe("DryingGoalPanel", () => {
 
   it("hides the sign-off while the readings are checked again", async () => {
     api.load.mockResolvedValueOnce(signed).mockReturnValue(new Promise(() => {}));
-    const view = render(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
+    const view = render(<PageWithPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
     await screen.findByText(/Certified and signed off/);
-    view.rerender(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
+    view.rerender(<PageWithPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
     expect(screen.queryByText(/Certified and signed off/)).toBeNull();
   });
 
   it("asks for a new sign-off as soon as another reading is added", async () => {
     api.load.mockResolvedValueOnce(signed).mockResolvedValue({ ...signed, signOffCurrent: false });
-    const view = render(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
+    const view = render(<PageWithPanel inspectionId="job-1" areas={[]} readingsVersion={0} />);
     await screen.findByText(/Certified and signed off/);
-    view.rerender(<DryingGoalPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
+    view.rerender(<PageWithPanel inspectionId="job-1" areas={[]} readingsVersion={1} />);
     expect(await screen.findByText(/readings have changed/)).toBeTruthy();
   });
 

@@ -4,6 +4,18 @@ import { buildDailyDigest } from "../digest";
 const NOW = new Date("2026-07-05T00:00:00Z");
 const FIVE_DAYS_AGO = new Date("2026-06-30T00:00:00Z");
 
+/** The fields every reading has, with nothing special recorded. */
+const reading = (id: string) => ({
+  id,
+  depth: null,
+  sketchRoomId: null,
+  mapX: null,
+  mapY: null,
+  unit: null,
+  isBaseline: false,
+  invalidatedAt: null,
+});
+
 describe("buildDailyDigest", () => {
   it("derives X of Y areas at drying goal from the curated timeline, never raw values", () => {
     const rawMoistureValues = [37.42, 68.91];
@@ -15,12 +27,14 @@ describe("buildDailyDigest", () => {
       readings: [
         // Master Bedroom dries all the way to below threshold -> at goal.
         {
+          ...reading("r1"),
           location: "Master Bedroom",
           surfaceType: "plasterboard",
           moistureLevel: rawMoistureValues[0],
           recordedAt: FIVE_DAYS_AGO,
         },
         {
+          ...reading("r2"),
           location: "Master Bedroom",
           surfaceType: "plasterboard",
           moistureLevel: 1.0, // at/below the plasterboard dry threshold
@@ -28,12 +42,14 @@ describe("buildDailyDigest", () => {
         },
         // Lounge is still well above the target curve -> not at goal.
         {
+          ...reading("r3"),
           location: "Lounge",
           surfaceType: "carpet",
           moistureLevel: rawMoistureValues[1],
           recordedAt: FIVE_DAYS_AGO,
         },
         {
+          ...reading("r4"),
           location: "Lounge",
           surfaceType: "carpet",
           moistureLevel: rawMoistureValues[1],

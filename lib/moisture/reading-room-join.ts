@@ -14,7 +14,7 @@ export interface ReadingRoomJoinInput {
   location: string;
   sketchRoomId?: string | null;
   sketchRoom?: { id?: string; name: string } | null;
-  isBaseline?: boolean;
+  isBaseline?: boolean | null;
 }
 
 export interface AreaRoomJoinInput {

@@ -72,7 +72,7 @@ import {
   DRYING_CATEGORIES,
   OutcomeUnknownError,
   agreedOption,
-  certifyDryingGoal,
+  certifyDryingGoal as sendSignOff,
   loadDryingGoal,
   startDryingGoal,
 } from "../client";
@@ -105,6 +105,10 @@ const guard = () =>
     toState: "DRYING_CERTIFIED",
     key: "certify_drying",
   });
+
+/** Signs for the readings the panel shows, or for the version a test names. */
+const certifyDryingGoal = async (id: string, shown?: string) =>
+  sendSignOff(id, shown ?? (await loadDryingGoal(id))!.evidenceVersion);
 
 const START = { targetCategory: "Category 1", targetClass: "Class 2" };
 
@@ -251,7 +255,8 @@ describe("start, certify, then the claim step", () => {
     expect((await plain.json()).status).toBe("IN_PROGRESS");
     expect(h.goal).toEqual(first);
     // Nor may a sign-off that doesn't say which readings it is for.
-    expect((await certifyDryingGoal("i1")).message).toMatch(/Sign off again/);
+    const unnamed = await fetch("/api/inspections/i1/drying-goal", { method: "PUT", body: '{"signedOffBy":true}' });
+    expect(unnamed.status).toBe(400);
     expect(h.goal).toEqual(first);
 
     const shown = (await loadDryingGoal("i1"))!.evidenceVersion;
@@ -282,8 +287,9 @@ describe("start, certify, then the claim step", () => {
 describe("signing for exactly what was shown", () => {
   it("a dry reading that arrives while signing needs another look", async () => {
     await startDryingGoal("i1", START);
+    const { evidenceVersion } = (await loadDryingGoal("i1"))!;
     h.arriving = reading({ location: "Kitchen", moistureLevel: 8 });
-    const res = await certifyDryingGoal("i1");
+    const res = await sendSignOff("i1", evidenceVersion);
     expect(res).toMatchObject({ status: "IN_PROGRESS", failingReadings: [] });
     expect(res.message).toMatch(/changed while you were signing/);
     expect(h.goal).toMatchObject({ goalAchieved: false, signedOffBy: null });
@@ -436,7 +442,8 @@ describe("met is not certified", () => {
   it("the certificate doesn't deny a reference the job has for another material", async () => {
     h.readings[0].surfaceType = "brick";
     await startDryingGoal("i1", START);
-    expect((await put('{"signedOffBy":true}')).certificate).toMatch(
+    const { evidenceVersion } = (await loadDryingGoal("i1"))!;
+    expect((await put(JSON.stringify({ signedOffBy: true, evidenceVersion }))).certificate).toMatch(
       /no reference reading was recorded for these materials/,
     );
   });
@@ -521,7 +528,7 @@ describe("what a sign-off covers", () => {
 
 it("a gateway's message about a lost reply still says to check first", async () => {
   vi.stubGlobal("fetch", async () => Response.json({ message: "Upstream timed out" }, { status: 504 }));
-  await expect(certifyDryingGoal("i1")).rejects.toBeInstanceOf(OutcomeUnknownError);
+  await expect(sendSignOff("i1", "v1")).rejects.toBeInstanceOf(OutcomeUnknownError);
 });
 
 describe("readings with the same time", () => {
@@ -606,12 +613,13 @@ describe("a body that is not an object", () => {
 describe("a save with no readable answer", () => {
   it("is never reported as unchanged", async () => {
     await startDryingGoal("i1", START);
+    const { evidenceVersion } = (await loadDryingGoal("i1"))!;
     const server = globalThis.fetch;
     vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
       await server(...args);
       throw new TypeError("network");
     });
-    await expect(certifyDryingGoal("i1")).rejects.toBeInstanceOf(OutcomeUnknownError);
+    await expect(sendSignOff("i1", evidenceVersion)).rejects.toBeInstanceOf(OutcomeUnknownError);
     expect(h.goal).toMatchObject({ signedOffBy: "manager_1" });
     await expect(loadDryingGoal("i1")).rejects.toThrow("No connection. Try again.");
   });

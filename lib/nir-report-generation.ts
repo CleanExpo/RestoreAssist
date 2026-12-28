@@ -51,6 +51,10 @@ export interface NirMoistureReading {
   moistureLevel: number;
   depth?: string | null;
   recordedAt?: Date | string | null;
+  /** As lib/moisture/judged-readings.ts prints it: value, goal and verdict. */
+  readingText: string;
+  goalText: string;
+  status: string;
 }
 
 export interface NirAffectedArea {
@@ -341,7 +345,7 @@ export async function generateNIRPDF(
     );
     inspection.moistureReadings.forEach((r, i) => {
       text(
-        `${i + 1}. ${r.location} — ${r.surfaceType ?? "unknown material"}: ${r.moistureLevel}%${r.depth ? ` (${r.depth})` : ""}`,
+        `${i + 1}. ${r.location} — ${r.surfaceType ?? "unknown material"}: ${r.readingText}${r.depth ? ` (${r.depth})` : ""}, goal ${r.goalText}, ${r.status}`,
         10,
       );
     });

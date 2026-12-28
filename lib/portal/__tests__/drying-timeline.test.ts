@@ -1,9 +1,31 @@
 import { describe, it, expect } from "vitest";
 import {
-  buildDryingTimeline,
+  buildDryingTimeline as buildTimeline,
   DRY_COMPLETE_ESTIMATE_LABEL,
   isAreaAtDryingGoal,
+  type BuildDryingTimelineInput,
+  type DryingTimelineReadingInput,
 } from "../drying-timeline";
+
+/** Fills in the fields a reading has when nothing special was recorded. */
+const buildDryingTimeline = ({
+  readings,
+  ...input
+}: Omit<BuildDryingTimelineInput, "readings"> & { readings: Array<Partial<DryingTimelineReadingInput>> }) =>
+  buildTimeline({
+    ...input,
+    readings: readings.map((r, i) => ({
+      id: `r${i}`,
+      depth: null,
+      sketchRoomId: null,
+      mapX: null,
+      mapY: null,
+      unit: null,
+      isBaseline: false,
+      invalidatedAt: null,
+      ...r,
+    })) as DryingTimelineReadingInput[],
+  });
 
 const NOW = new Date("2026-07-05T00:00:00Z");
 const FIVE_DAYS_AGO = new Date("2026-06-30T00:00:00Z");
@@ -297,8 +319,10 @@ describe("buildDryingTimeline", () => {
       expect(serialized).not.toContain(String(raw));
     }
     // Dry-standard threshold constants must not leak either.
-    expect(serialized).not.toContain("19"); // timber dryThreshold
-    expect(serialized).not.toContain("1.5"); // plasterboard dryThreshold
+    // The one number a client reads is a day in the estimate's date.
+    const withoutDates = serialized.replace(/dry by \d{2} \w+ \d{4}/g, "");
+    expect(withoutDates).not.toContain("19"); // timber dryThreshold
+    expect(withoutDates).not.toContain("1.5"); // plasterboard dryThreshold
   });
 });
 
@@ -391,4 +415,41 @@ it.each([
     now: NOW,
   });
   expect(isAreaAtDryingGoal(area)).toBe(false);
+});
+
+describe("an honest estimate (RA-8804)", () => {
+  const areas = [{ id: "a", roomZoneId: "Hall" }];
+  const at = (moistureLevel: number, recordedAt: Date, over = {}) => ({ location: "Hall", surfaceType: "timber", moistureLevel, recordedAt, ...over });
+
+  it("gives no date that has already gone", () => {
+    const long = new Date("2026-04-01T00:00:00Z");
+    const [area] = buildDryingTimeline({ areas, readings: [at(30, long)], now: NOW });
+    expect(area).toMatchObject({ status: "needs-attention", estimateLabel: expect.not.stringMatching(/\d/) });
+  });
+
+  it("forecasts to the job's own reference, not the guide", () => {
+    // 15 is dry by the timber guide, so only the 12 reference gives it a date to come.
+    const [area] = buildDryingTimeline({
+      areas,
+      readings: [at(12, FIVE_DAYS_AGO, { location: "Study", isBaseline: true }), at(15, NOW)],
+      now: NOW,
+    });
+    const date = /dry by (.*)\./.exec(area.estimateLabel)?.[1];
+    expect(new Date(date!).getTime()).toBeGreaterThan(NOW.getTime());
+  });
+
+  it("is not complete while another floor or depth is wet", () => {
+    const [area] = buildDryingTimeline({
+      areas,
+      readings: [at(30, FIVE_DAYS_AGO, { depth: "Deep" }), at(10, NOW, { depth: "Surface" })],
+      now: NOW,
+    });
+    expect(isAreaAtDryingGoal(area)).toBe(false);
+  });
+
+  it("never says complete when older readings were left out", () => {
+    const input = { areas, readings: [at(10, NOW)], now: NOW };
+    expect(isAreaAtDryingGoal(buildDryingTimeline(input)[0])).toBe(true);
+    expect(isAreaAtDryingGoal(buildDryingTimeline({ ...input, truncated: true })[0])).toBe(false);
+  });
 });

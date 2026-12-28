@@ -10,6 +10,7 @@ describe("formatClaimContextForPrompt", () => {
         claimType: "WATER",
         missingFields: ["clientId"],
         wetReadingCount: 2,
+        unresolvedReadingCount: 1,
         baselineCaptured: false,
         monitoringPointCount: 1,
         completenessHint: "Complete: clientId",

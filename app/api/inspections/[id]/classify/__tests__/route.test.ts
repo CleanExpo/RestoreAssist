@@ -120,5 +120,10 @@ describe("POST /api/inspections/[id]/classify", () => {
 
     expect(response.status).toBe(500);
     expect(body).toEqual({ error: "API_ERROR" });
+    // Reference and withdrawn readings are never sent as damage (RA-8804).
+    expect(inspectionFindUnique.mock.calls[0][0].select.moistureReadings.where).toEqual({
+      isBaseline: false,
+      invalidatedAt: null,
+    });
   });
 });

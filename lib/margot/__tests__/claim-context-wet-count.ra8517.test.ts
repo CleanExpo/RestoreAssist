@@ -117,6 +117,17 @@ describe("loadClaimContext wetReadingCount (RA-8517 item 6)", () => {
     expect(ctx?.wetReadingCount).toBe(1);
   });
 
+  it("reports a point it can't compare as unresolved, not as dry (RA-8804)", async () => {
+    const ctx = await loadClaimContext(
+      prismaWith([
+        row({ id: "b1", location: "Spare room", surfaceType: "timber", moistureLevel: 18, unit: "WME", isBaseline: true }),
+        row({ id: "m1", location: "Hall", surfaceType: "timber", moistureLevel: 5, unit: "PERCENT_MC" }),
+      ]),
+      { inspectionId: "insp-1" },
+    );
+    expect(ctx).toMatchObject({ wetReadingCount: 0, unresolvedReadingCount: 1 });
+  });
+
   it("does not count a plasterboard reading at or below its guide value", async () => {
     // Guide for plasterboard: 1.5%. Under the old fixed 15% this was also dry;
     // the clean twin shows the owner and the old number agree here.

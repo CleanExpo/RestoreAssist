@@ -5,7 +5,7 @@
  */
 
 import { isProgressReading, surfaceKey } from "@/lib/iicrc-dry-standards";
-import { isMoistureContentUnit, meterScale, type MeterScale } from "@/lib/moisture/units";
+import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
 
 export type MoistureReadingRow = {
   id: string;
@@ -44,9 +44,8 @@ const tidy = (text: string) => text.trim().toLowerCase();
 
 type SpotFields = Pick<
   MoistureReadingRow,
-  "location" | "surfaceType" | "unit" | "isBaseline" | "invalidatedAt"
-> &
-  Partial<Pick<MoistureReadingRow, "depth" | "sketchRoomId">>;
+  "location" | "surfaceType" | "depth" | "sketchRoomId" | "unit" | "isBaseline" | "invalidatedAt"
+>;
 
 /**
  * Names a spot: the plan room it is linked to, then place, material and depth.
@@ -70,28 +69,31 @@ function spotNames(readings: ReadonlyArray<SpotFields>) {
 }
 
 /**
- * The manual screens don't ask for the meter scale. Where every other reading at
- * a spot was on one scale, a reading that names none is taken to be on it too:
- * it is judged on that scale, and marked `unitAssumed`. Where the spot has two,
- * nobody can tell which it was, so it is left as recorded.
+ * Not every reading names its meter scale. Where every other reading of the same
+ * physical point was on one scale, a reading that names none is taken to be on
+ * it too: it is judged on that scale, and marked `unitAssumed`. A reading of
+ * another pin, floor or depth says nothing about it, and where the point has
+ * been read on both scales nobody can tell, so it is left as recorded.
  */
-export function withPointScales<T extends SpotFields>(
+export function withPointScales<T extends MoistureReadingRow>(
   readings: ReadonlyArray<T>,
 ): Array<T & { unitAssumed?: true }> {
-  const monitored = new Set(
-    readings.filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit)),
-  );
-  const spotName = spotNames([...monitored]);
-  const scales = new Map<string, Set<MeterScale>>();
-  for (const r of monitored) {
-    const scale = meterScale(r.unit);
-    if (scale) scales.set(spotName(r), (scales.get(spotName(r)) ?? new Set()).add(scale));
+  const monitored = readings.filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit));
+  const spotName = spotNames(monitored);
+  const spots = new Map<string, T[]>();
+  for (const r of [...monitored].sort(newestFirst)) {
+    spots.set(spotName(r), [...(spots.get(spotName(r)) ?? []), r]);
+  }
+  const assumed = new Map<T, string>();
+  for (const point of [...spots.values()].flatMap(pointsOfSpot)) {
+    const scales = new Set(point.map((r) => meterScale(r.unit)).filter((scale) => scale !== null));
+    if (scales.size !== 1) continue;
+    const unit = scales.has("WME") ? "WME" : "PERCENT_MC";
+    for (const r of point) if (!meterScale(r.unit)) assumed.set(r, unit);
   }
   return readings.map((r) => {
-    if (!monitored.has(r) || meterScale(r.unit)) return r;
-    const [scale, other] = scales.get(spotName(r)) ?? [];
-    if (!scale || other) return r;
-    return { ...r, unit: scale === "WME" ? "WME" : "PERCENT_MC", unitAssumed: true };
+    const unit = assumed.get(r);
+    return unit ? { ...r, unit, unitAssumed: true } : r;
   });
 }
 

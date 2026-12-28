@@ -13,11 +13,13 @@ import {
   certifyDryingGoal,
   loadDryingGoal,
   startDryingGoal,
+  type AttestedReading,
   type CertifyResult,
   type DryingGoal,
   type FailingReading,
 } from "@/lib/drying-goal/client";
-import { meterScale } from "@/lib/moisture/units";
+import { meterScale, moistureText } from "@/lib/moisture/units";
+import { useQueuedReadings } from "@/lib/offline/use-queued-readings";
 
 interface DryingGoalPanelProps {
   inspectionId: string;
@@ -26,9 +28,10 @@ interface DryingGoalPanelProps {
   readingsVersion?: number;
   /**
    * Names the readings the page around this panel is showing (the report's
-   * evidenceVersion). Nobody can sign until it is the one being signed for.
+   * evidenceVersion), or undefined when the page can't say. Nobody can sign
+   * until it is the one being signed for.
    */
-  shownVersion?: string;
+  shownVersion: string | undefined;
   /** Asks the page to load its readings again. */
   onOutOfDate?: () => void;
 }
@@ -49,7 +52,14 @@ const day = (iso: string | null) =>
 const share = (part: number) => `${Math.round(part * 100)}%`;
 
 /** Enough to find the point: material, depth, floor and place on the plan. */
-const pointDetail = ({ surfaceType, depth, floor, mapX, mapY, unit }: FailingReading) =>
+const pointDetail = ({
+  surfaceType,
+  depth,
+  floor,
+  mapX,
+  mapY,
+  unit,
+}: Omit<FailingReading, "moistureLevel" | "target" | "location">) =>
   [
     surfaceType,
     depth,
@@ -59,6 +69,38 @@ const pointDetail = ({ surfaceType, depth, floor, mapX, mapY, unit }: FailingRea
   ]
     .filter(Boolean)
     .join(", ");
+
+const STATUS_WORDS = {
+  dry: "at goal",
+  drying: "above goal",
+  wet: "above goal",
+  unresolved: "needs a matching reference",
+} as const;
+
+/** One group of the readings being signed for. */
+function EvidenceList({ title, readings }: { title: string; readings: AttestedReading[] }) {
+  return (
+    <div>
+      <p className="font-medium">
+        {title} ({readings.length})
+      </p>
+      {readings.length === 0 ? (
+        <p>None yet.</p>
+      ) : (
+        <ul className="mt-1 list-disc space-y-1 pl-5">
+          {readings.map((r) => (
+            <li key={r.id}>
+              {r.location} ({pointDetail(r)}): {moistureText(r.moistureLevel, r.unit, r.unitAssumed)}
+              {r.status && r.status !== "unresolved" && r.goal !== null &&
+                `, goal ${moistureText(r.goal, r.unit)}`}
+              {r.status && `, ${STATUS_WORDS[r.status]}`}. Read {day(r.recordedAt)}.
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 const isSigned = (goal: DryingGoal) =>
   goal.goalAchieved && Boolean(goal.signedOffBy) && goal.signOffCurrent;
@@ -159,7 +201,7 @@ function JobDryingGoal({
 
   // Sign for what is on the page: when it shows other readings than the ones
   // the goal was judged on, ask for them once and hold the sign-off until then.
-  const pageCurrent = shownVersion === undefined || shownVersion === version;
+  const pageCurrent = Boolean(version) && shownVersion === version;
   const asked = useRef("");
   useEffect(() => {
     if (state !== "ready" || !version || pageCurrent) return;
@@ -168,6 +210,19 @@ function JobDryingGoal({
     asked.current = pair;
     onOutOfDate?.();
   }, [onOutOfDate, pageCurrent, shownVersion, state, version]);
+
+  // A reading still on this device isn't on the job, so nobody can sign as if
+  // these were the latest. Once one arrives, both the page and the goal reload.
+  const queued = useQueuedReadings(inspectionId);
+  const queuedBefore = useRef<number | null>(null);
+  useEffect(() => {
+    const before = queuedBefore.current;
+    queuedBefore.current = queued;
+    if (queued === null || before === null || queued >= before) return;
+    if (onOutOfDate) onOutOfDate();
+    else void load();
+  }, [load, onOutOfDate, queued]);
+  const canSign = pageCurrent && queued === 0;
 
   // A tick was given for the readings shown at the time.
   useEffect(() => setConfirmed(false), [version]);
@@ -292,21 +347,39 @@ function JobDryingGoal({
                   : `This goal was marked met on ${day(goal.goalAchievedAt)} without a sign-off. It needs one before the claim can move past drying.`}
               </p>
             )}
+            <div className="space-y-3 rounded-lg border border-neutral-200 p-3 text-sm text-neutral-700 dark:border-slate-700 dark:text-slate-200">
+              <p className="font-medium">What this sign-off covers</p>
+              <EvidenceList
+                title="Reference readings"
+                readings={goal.evidence.filter((r) => r.kind === "reference")}
+              />
+              <EvidenceList
+                title="Latest reading of each point"
+                readings={goal.evidence.filter((r) => r.kind === "point")}
+              />
+            </div>
+            {queued !== null && queued > 0 && (
+              <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
+                {queued === 1 ? "1 moisture reading is" : `${queued} moisture readings are`} saved on
+                this device but not on the job yet. Sign-off opens once they have synced. If one
+                failed, fix it under Sync failed first.
+              </p>
+            )}
             <div className="flex items-start gap-2">
               <Checkbox
                 id={`${fieldId}-confirm`}
-                checked={confirmed && pageCurrent}
-                disabled={!pageCurrent}
+                checked={confirmed && canSign}
+                disabled={!canSign}
                 onCheckedChange={(value) => setConfirmed(value === true)}
               />
               <Label htmlFor={`${fieldId}-confirm`} className="leading-snug">
-                I have checked the latest readings. If every one is at its goal,
+                I have checked the readings listed above. If every point is at its goal,
                 record my sign-off. This cannot be undone.
               </Label>
             </div>
             <Button
               type="button"
-              disabled={busy || !confirmed || !pageCurrent}
+              disabled={busy || !confirmed || !canSign}
               onClick={() =>
                 void run(() => certifyDryingGoal(inspectionId, goal.evidenceVersion), isSigned)
               }
@@ -330,7 +403,8 @@ function JobDryingGoal({
                     {result.failingReadings.map((reading, index) => (
                       <li key={`${reading.location}-${index}`}>
                         {reading.location} ({pointDetail(reading)}):{" "}
-                        {reading.moistureLevel}, goal {reading.target}
+                        {moistureText(reading.moistureLevel, reading.unit, reading.unitAssumed)}, goal{" "}
+                        {moistureText(reading.target, reading.unit)}
                       </li>
                     ))}
                   </ul>

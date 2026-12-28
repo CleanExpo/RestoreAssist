@@ -35,7 +35,13 @@ import {
 import { resolveAreaSqm } from "@/lib/units";
 import { parseReadingInput } from "@/lib/forms/parse-reading-input";
 import MoistureMappingCanvas from "@/components/inspection/MoistureMappingCanvas";
-import { pickReferenceReadings } from "@/lib/iicrc-dry-standards";
+import { STATUS_COLORS, type GoalStatus } from "@/lib/iicrc-dry-standards";
+import {
+  currentReadings,
+  judgeScreenReadings,
+  verdictText,
+} from "@/lib/moisture/judged-readings";
+import { readingText } from "@/lib/moisture/units";
 import { useConfirmDialog } from "@/components/ConfirmDialog";
 import { NirPilotSurvey } from "@/components/nir-pilot-survey";
 import { MobileNav } from "@/components/mobile/MobileNav";
@@ -261,6 +267,8 @@ interface Inspection {
   // RA-7713: the API returns an array (time series since RA-1383); the demo
   // inspection returns a single object. Read it via latestEnvironmentalReading.
   environmentalData: EnvironmentalReading | EnvironmentalReading[] | null;
+  /** The goals set for the job, for judging readings as the sign-off does. */
+  dryingGoalRecord?: { materialTargets?: unknown } | null;
   moistureReadings: {
     id: string;
     location: string;
@@ -269,6 +277,8 @@ interface Inspection {
     depth: string;
     notes: string | null;
     photoUrl: string | null;
+    mapX?: number | null;
+    mapY?: number | null;
     sketchRoomId?: string | null;
     sketchRoom?: { id: string; name: string } | null;
     // RA-8509: the job API selects these so the map can use reference readings.
@@ -426,17 +436,20 @@ function StatusTimeline({ currentStatus }: { currentStatus: string }) {
   );
 }
 
-function moistureColor(level: number): string {
-  if (level < 15) return "text-success";
-  if (level < 25) return "text-amber-700 dark:text-amber-400";
-  return "text-destructive";
+type MeterUnit = "PERCENT_MC" | "WME";
+
+/** Points, not an average: scales, dates and references don't average. */
+function pointsSummary(judged: ReturnType<typeof judgeScreenReadings>): string {
+  const now = currentReadings(judged);
+  if (now.length === 0) return "No monitored points yet";
+  const atGoal = now.filter((r) => r.status === "dry").length;
+  return `${atGoal} of ${now.length} ${now.length === 1 ? "point" : "points"} at goal now`;
 }
 
-function moistureBg(level: number): string {
-  if (level < 15) return "bg-emerald-50 dark:bg-emerald-900/20";
-  if (level < 25) return "bg-amber-50 dark:bg-amber-900/20";
-  return "bg-red-50 dark:bg-red-900/20";
-}
+const verdictTone = ({ status }: { status: GoalStatus | null }) =>
+  status
+    ? cn(STATUS_COLORS[status].bg, STATUS_COLORS[status].text)
+    : "bg-slate-100 text-slate-700 dark:bg-slate-500/10 dark:text-slate-300";
 
 export default function InspectionDetailPage({
   params,
@@ -570,6 +583,7 @@ export default function InspectionDetailPage({
     surfaceType: string;
     moistureLevel: number | null;
     depth: string;
+    unit: MeterUnit | "";
     notes: string;
     isBaseline: boolean;
     isMonitoringPoint: boolean;
@@ -579,6 +593,7 @@ export default function InspectionDetailPage({
     surfaceType: "",
     moistureLevel: null,
     depth: "Surface",
+    unit: "",
     notes: "",
     isBaseline: false,
     isMonitoringPoint: false,
@@ -711,22 +726,12 @@ export default function InspectionDetailPage({
     [moistureReadings],
   );
 
-  // RA-8509: the job's reference readings, so the map colours each reading
-  // against its own material's reference and uses the guide only without one.
-  const moistureReferences = useMemo(
-    () =>
-      pickReferenceReadings(
-        moistureReadings.map((r) => ({
-          surfaceType: r.surfaceType,
-          moistureLevel: r.moistureLevel,
-          isBaseline: r.isBaseline,
-          unit: r.unit,
-          invalidatedAt: r.invalidatedAt,
-          recordedAt: r.recordedAt,
-          createdAt: r.createdAt,
-        })),
-      ),
-    [moistureReadings],
+  // Judged as the drying sign-off judges them, so no tab can call a reading
+  // dry while the sign-off holds it (RA-8804).
+  const materialTargets = inspection?.dryingGoalRecord?.materialTargets;
+  const judgedReadings = useMemo(
+    () => judgeScreenReadings(moistureReadings, materialTargets),
+    [materialTargets, moistureReadings],
   );
 
   const fetchInspection = useCallback(async () => {
@@ -1138,7 +1143,11 @@ export default function InspectionDetailPage({
       const res = await fetch(`/api/inspections/${inspection!.id}/moisture`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...moistureForm, sketchRoomId }),
+        body: JSON.stringify({
+          ...moistureForm,
+          unit: moistureForm.unit || undefined,
+          sketchRoomId,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(apiErrorMessage(data) ?? "Failed to save moisture reading");
@@ -1149,6 +1158,7 @@ export default function InspectionDetailPage({
         surfaceType: "",
         moistureLevel: null,
         depth: "Surface",
+        unit: "",
         notes: "",
         isBaseline: false,
         isMonitoringPoint: false,
@@ -1946,14 +1956,7 @@ export default function InspectionDetailPage({
               </div>
               {inspection.moistureReadings.length > 0 && (
                 <div className="text-xs text-neutral-500 mt-1">
-                  Avg:{" "}
-                  {(
-                    inspection.moistureReadings.reduce(
-                      (s, r) => s + r.moistureLevel,
-                      0,
-                    ) / inspection.moistureReadings.length
-                  ).toFixed(1)}
-                  %
+                  {pointsSummary(judgedReadings)}
                 </div>
               )}
             </div>
@@ -2471,6 +2474,29 @@ export default function InspectionDetailPage({
                     />
                   </div>
                   <div>
+                    <label
+                      htmlFor="moisture-unit"
+                      className="text-xs text-neutral-600 dark:text-neutral-400 uppercase tracking-wider block mb-1"
+                    >
+                      Meter scale
+                    </label>
+                    <select
+                      id="moisture-unit"
+                      value={moistureForm.unit}
+                      onChange={(e) =>
+                        setMoistureForm((f) => ({
+                          ...f,
+                          unit: e.target.value as MeterUnit | "",
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                    >
+                      <option value="">Not recorded</option>
+                      <option value="PERCENT_MC">% MC (moisture content)</option>
+                      <option value="WME">WME (wood moisture equivalent)</option>
+                    </select>
+                  </div>
+                  <div>
                     <label className="text-xs text-neutral-600 dark:text-neutral-400 uppercase tracking-wider block mb-1">
                       Depth
                     </label>
@@ -2575,7 +2601,7 @@ export default function InspectionDetailPage({
                         Surface Type
                       </th>
                       <th className="text-left px-4 py-3 text-xs font-semibold text-neutral-500 uppercase tracking-wider">
-                        Moisture %
+                        Reading
                       </th>
                       <th className="text-left px-4 py-3 text-xs font-semibold text-neutral-500 uppercase tracking-wider">
                         Depth
@@ -2587,7 +2613,9 @@ export default function InspectionDetailPage({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100 dark:divide-slate-800">
-                    {moistureReadings.map((reading) => (
+                    {judgedReadings.readings.map((judged) => {
+                      const reading = judged.row;
+                      return (
                       <tr
                         key={reading.id}
                         className="hover:bg-neutral-50 dark:hover:bg-slate-800/30"
@@ -2602,11 +2630,17 @@ export default function InspectionDetailPage({
                           <span
                             className={cn(
                               "px-2 py-0.5 rounded-full text-sm font-semibold",
-                              moistureBg(reading.moistureLevel),
-                              moistureColor(reading.moistureLevel),
+                              verdictTone(judged),
                             )}
                           >
-                            {reading.moistureLevel}%
+                            {readingText(
+                              reading.moistureLevel,
+                              reading.unit,
+                              reading.unitAssumed,
+                            )}
+                          </span>
+                          <span className="mt-1 block text-xs text-neutral-600 dark:text-slate-400">
+                            {verdictText(judged)}
                           </span>
                         </td>
                         <td className="px-4 py-3 text-sm text-neutral-600 dark:text-slate-300">
@@ -2627,7 +2661,8 @@ export default function InspectionDetailPage({
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2658,7 +2693,7 @@ export default function InspectionDetailPage({
                     ),
                   );
                 }}
-                references={moistureReferences}
+                materialTargets={materialTargets}
               />
             ) : (
               <div className="text-center py-12 text-neutral-600 dark:text-neutral-400">

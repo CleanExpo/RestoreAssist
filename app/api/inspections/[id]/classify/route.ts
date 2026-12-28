@@ -96,7 +96,9 @@ export async function POST(
         inspectionNumber: true,
         propertyAddress: true,
         propertyPostcode: true,
+        // Undamaged reference readings and withdrawn ones would read as damage.
         moistureReadings: {
+          where: { isBaseline: false, invalidatedAt: null },
           take: 200,
           select: {
             location: true,

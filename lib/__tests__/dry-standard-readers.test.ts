@@ -33,6 +33,22 @@ import { buildDryingTimeline, isAreaAtDryingGoal } from "@/lib/portal/drying-tim
 
 const t = (iso: string) => new Date(iso);
 
+/** The fields every reader selects, as a plain reading has them. */
+const row = (over: Record<string, unknown>) =>
+  ({
+    id: Math.random().toString(36),
+    location: "Lounge",
+    surfaceType: "timber",
+    depth: null,
+    sketchRoomId: null,
+    mapX: null,
+    mapY: null,
+    unit: null,
+    isBaseline: false,
+    invalidatedAt: null,
+    ...over,
+  }) as never;
+
 describe("kind 2: one rule for which readings count", () => {
   it("a progress reading is neither a reference nor invalidated", () => {
     expect(isProgressReading({ isBaseline: false })).toBe(true);
@@ -71,10 +87,10 @@ describe("kind 2: one rule for which readings count", () => {
       areas: [{ id: "a1", roomZoneId: "Lounge" }],
       now: t("2026-11-05T00:00:00Z"),
       readings: [
-        { location: "Lounge", surfaceType: "timber", moistureLevel: 22, recordedAt: t("2026-11-03T00:00:00Z") },
+        row({ location: "Lounge", surfaceType: "timber", moistureLevel: 22, recordedAt: t("2026-11-03T00:00:00Z") }),
         // later reading, invalidated: it must not make the area look dry
-        { location: "Lounge", surfaceType: "timber", moistureLevel: 10, recordedAt: t("2026-11-04T00:00:00Z"), invalidatedAt: t("2026-11-04T01:00:00Z") },
-        { location: "Hallway", surfaceType: "timber", moistureLevel: 12.5, recordedAt: t("2026-11-01T00:00:00Z"), isBaseline: true },
+        row({ location: "Lounge", surfaceType: "timber", moistureLevel: 10, recordedAt: t("2026-11-04T00:00:00Z"), invalidatedAt: t("2026-11-04T01:00:00Z") }),
+        row({ location: "Hallway", surfaceType: "timber", moistureLevel: 12.5, recordedAt: t("2026-11-01T00:00:00Z"), isBaseline: true }),
       ],
     });
     expect(isAreaAtDryingGoal(state)).toBe(false);
@@ -172,8 +188,8 @@ describe("kind 1: every reader gets the goal from the owner", () => {
       { surfaceType: "carpet", moistureLevel: 8 },
     ]);
     expect(rows).toEqual([
-      { material: "timber", target: 12.5, basis: "reference" },
-      { material: "carpet", target: getDryStandard("carpet").dryThreshold, basis: "guide" },
+      { material: "timber", target: 12.5, scale: null, basis: "reference" },
+      { material: "carpet", target: getDryStandard("carpet").dryThreshold, scale: null, basis: "guide" },
     ]);
   });
 
@@ -185,12 +201,12 @@ describe("kind 1: every reader gets the goal from the owner", () => {
 
   it("PDF rows keep the unit, so an RH baseline never becomes a moisture goal (verdict round)", () => {
     const rows = relationalMoistureToPdfRows([
-      { location: "Hallway", surfaceType: "timber", moistureLevel: 55, unit: "RH", isBaseline: true },
-      { location: "Lounge", surfaceType: "timber", moistureLevel: 20, unit: null },
+      row({ location: "Hallway", surfaceType: "timber", moistureLevel: 55, unit: "RH", isBaseline: true }),
+      row({ location: "Lounge", surfaceType: "timber", moistureLevel: 20, unit: null }),
     ]);
     expect(rows[0].unit).toBe("RH");
     const goal = dryingGoalTableRows(rows as never);
-    expect(goal).toEqual([{ material: "timber", target: getDryStandard("timber").dryThreshold, basis: "guide" }]);
+    expect(goal).toEqual([{ material: "timber", target: getDryStandard("timber").dryThreshold, scale: null, basis: "guide" }]);
   });
 
   it("water assessment counts readings with the owner's status, not its own comparison", () => {
@@ -201,7 +217,7 @@ describe("kind 1: every reader gets the goal from the owner", () => {
   });
 
   it("resolveDryingGoal applies a reference only to moisture-content readings", () => {
-    expect(resolveDryingGoal("timber", { timber: 12.5 }, undefined, "WME").basis).toBe("reference");
+    expect(resolveDryingGoal("timber", { "timber (WME)": 12.5 }, undefined, "WME").basis).toBe("reference");
     expect(resolveDryingGoal("timber", { timber: 12.5 }, undefined, "RH").basis).toBe("guide");
   });
 });

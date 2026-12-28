@@ -202,6 +202,7 @@ describe("waterDomain — moisture summary", () => {
   });
 
   it("counts WET / DRYING / DRY status accurately", async () => {
+    const point = (n: number) => ({ id: `r${n}`, location: `Room ${n}`, depth: null, sketchRoomId: null, mapX: null, mapY: null, unit: null, isBaseline: false, invalidatedAt: null });
     inspectionFindUnique.mockResolvedValueOnce({
       id: "i_1",
       propertyAddress: "x",
@@ -209,12 +210,12 @@ describe("waterDomain — moisture summary", () => {
       affectedAreas: [{ affectedAreaSqm: 10 }],
       moistureReadings: [
         // timber: dryThreshold 19, wetThreshold 25
-        { location: "Hall", surfaceType: "timber", moistureLevel: 30 }, // WET (> 25)
-        { location: "Hall", surfaceType: "timber", moistureLevel: 28 }, // WET (> 25)
-        { location: "Hall", surfaceType: "timber", moistureLevel: 22 }, // DRYING (19–25)
-        { location: "Hall", surfaceType: "timber", moistureLevel: 12 }, // DRY (≤ 19)
-        { location: "Hall", surfaceType: "timber", moistureLevel: 14 }, // DRY
-        { location: "Hall", surfaceType: "timber", moistureLevel: 18 }, // DRY
+        { ...point(1), surfaceType: "timber", moistureLevel: 30 }, // WET (> 25)
+        { ...point(2), surfaceType: "timber", moistureLevel: 28 }, // WET (> 25)
+        { ...point(3), surfaceType: "timber", moistureLevel: 22 }, // DRYING (19–25)
+        { ...point(4), surfaceType: "timber", moistureLevel: 12 }, // DRY (≤ 19)
+        { ...point(5), surfaceType: "timber", moistureLevel: 14 }, // DRY
+        { ...point(6), surfaceType: "timber", moistureLevel: 18 }, // DRY
       ],
     });
 
@@ -224,7 +225,7 @@ describe("waterDomain — moisture summary", () => {
     const evidence = r.data.report.sections.find(
       (s) => s.heading === "Evidence — moisture mapping",
     );
-    expect(evidence?.body).toContain("6 moisture readings");
+    expect(evidence?.body).toContain("6 moisture points");
     expect(evidence?.body).toContain("2 wet");
     expect(evidence?.body).toContain("1 drying");
     expect(evidence?.body).toContain("3 at or below");

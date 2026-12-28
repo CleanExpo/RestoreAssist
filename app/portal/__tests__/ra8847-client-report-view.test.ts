@@ -813,7 +813,7 @@ describe("RA-8847 the page behind a link does bounded work", () => {
     h.report = row;
     const html = await insurerPage();
     expect(html).not.toContain("31%");
-    expect(html).toContain("31 CELSIUS");
+    expect(html).toContain("31 °C");
   });
 });
 
@@ -920,8 +920,8 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
   // claim about it.
   it.each([
     ["%", "31%"],
-    ["RH", "31 RH"],
-    ["CELSIUS", "31 CELSIUS"],
+    ["RH", "31% RH"],
+    ["CELSIUS", "31 °C"],
   ])(
     "a %s reading prints in its own unit and is not judged",
     async (unit, printed) => {
@@ -931,7 +931,7 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
         (await pdf(`?token=${token}`)).text,
       ]) {
         expect(out).toContain(printed);
-        if (unit !== "%") expect(out).not.toContain("31%");
+        if (unit === "CELSIUS") expect(out).not.toContain("31%");
         expect(out).not.toMatch(/ABOVE GOAL|WITHIN GOAL|MONITORING/);
         expect(out).not.toContain("Reading (%)");
       }
