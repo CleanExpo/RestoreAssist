@@ -1,5 +1,6 @@
 import { portalInspectionWhere } from "@/lib/portal/portal-inspection-scope";
 import { NextRequest, NextResponse } from "next/server";
+import { openClientRequests } from "@/lib/estimate/client-approval";
 import { prisma } from "@/lib/prisma";
 import { lookupPortalAccount } from "@/lib/portal/lookup-portal-account";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -83,13 +84,7 @@ export async function GET(
         where: { inspectionId: inspection.id },
         select: { submissionScore: true },
       }),
-      inspection.report
-        ? // ra-query-ok: pending approvals for one report
-          prisma.reportApproval.findMany({
-            where: { reportId: inspection.report.id, status: "PENDING" },
-            select: { id: true, approvalType: true },
-          })
-        : Promise.resolve([]),
+      openClientRequests(prisma, inspection.report ? [inspection.report.id] : []),
       prisma.dryingGoalRecord.findUnique({
         where: { inspectionId: inspection.id },
         select: { targetCategory: true, targetClass: true },

@@ -49,7 +49,8 @@ vi.mock("@/lib/billing-completeness-check", () => ({
   checkBillingCompleteness: (...args: unknown[]) =>
     checkBillingCompleteness(...args),
 }));
-vi.mock("@/lib/audit-log", () => ({
+vi.mock("@/lib/audit-log", async (original) => ({
+  ...(await original<object>()),
   recordMutationAudit: (...args: unknown[]) => recordMutationAudit(...args),
 }));
 
@@ -74,6 +75,7 @@ function estimate(status: string) {
     reportId: "report_1",
     status,
     version: 2,
+    updatedAt: new Date("2026-08-08T10:00:00.000Z"), // before the client's yes
     subtotalExGST: 1000,
     totalIncGST: 1100,
     estimatedDuration: 3,
@@ -178,7 +180,7 @@ describe("PATCH /api/estimates/[id]/status", () => {
         status: "APPROVED",
         respondedAt: { not: null },
       },
-      select: { id: true, respondedAt: true, amount: true },
+      select: { id: true, respondedAt: true, requestedAt: true, amount: true },
     });
     expect(estimateUpdateMany).toHaveBeenCalledWith({
       where: {

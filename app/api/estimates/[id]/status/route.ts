@@ -43,6 +43,7 @@ import {
 import {
   priceStillStands,
   retireClientAnswer,
+  yesIsToThisQuote,
 } from "@/lib/estimate/client-approval";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
@@ -91,6 +92,7 @@ export async function PATCH(
         reportId: true,
         status: true,
         version: true,
+        updatedAt: true,
         subtotalExGST: true,
         totalIncGST: true,
         estimatedDuration: true,
@@ -233,7 +235,7 @@ export async function PATCH(
             status: "APPROVED",
             respondedAt: { not: null },
           },
-          select: { id: true, respondedAt: true, amount: true },
+          select: { id: true, requestedAt: true, respondedAt: true, amount: true },
         });
         const refuse = (message: string) =>
           ({ refused: { code: "CONFLICT", message, status: 409 } }) as const;
@@ -254,6 +256,11 @@ export async function PATCH(
           );
         }
         approval = { id: row.id, respondedAt: row.respondedAt };
+        if (!(await yesIsToThisQuote(tx, { ...row, ...approval }, estimate.updatedAt))) {
+          return refuse(
+            "This estimate was saved after the client approved it. Ask the client to approve it again",
+          );
+        }
       }
 
       // `version` too: a save since the figures above were read must not be
@@ -281,12 +288,12 @@ export async function PATCH(
 
       // RA-8455: a quote that has closed no longer asks the client anything, and
       // an earlier yes doesn't outlive it. Their refusal stays on file.
-      const retired = CLOSED_STATUSES.has(nextStatus)
-        ? await retireClientAnswer(tx, estimate.reportId, "COST_ESTIMATE", [
-            "PENDING",
-            "APPROVED",
-          ])
-        : null;
+      if (CLOSED_STATUSES.has(nextStatus)) {
+        await retireClientAnswer(tx, estimate.reportId, "COST_ESTIMATE", actorId, [
+          "PENDING",
+          "APPROVED",
+        ]);
+      }
 
       if (nextStatus === "APPROVED") {
         await freezeEstimateApprovalSnapshot(tx, {
@@ -300,7 +307,6 @@ export async function PATCH(
       return {
         updated: await tx.estimate.findUnique({ where: { id } }),
         clientApprovalId: approval?.id,
-        retired,
       } as const;
     });
 
@@ -321,7 +327,6 @@ export async function PATCH(
         ...(outcome.clientApprovalId
           ? { clientApprovalId: outcome.clientApprovalId }
           : {}),
-        ...(outcome.retired ? { retiredClientAnswer: outcome.retired } : {}),
       },
       request,
     });

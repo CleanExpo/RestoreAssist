@@ -293,6 +293,9 @@ export async function POST(request: NextRequest) {
               inclusions: true,
               exclusions: true,
               allowances: true,
+              complianceStatement: true,
+              disclaimer: true,
+              estimatedDuration: true,
             },
           });
 
@@ -431,7 +434,7 @@ export async function POST(request: NextRequest) {
             return {
               created: true,
               // An answer from before this estimate existed was to another price.
-              retired: await retireClientAnswer(tx, reportId, "COST_ESTIMATE"),
+              retired: await retireClientAnswer(tx, reportId, "COST_ESTIMATE", userId),
               saved: await tx.estimate.create({
                 data: {
                   ...estimateData,
@@ -493,7 +496,7 @@ export async function POST(request: NextRequest) {
             quoteContent({ ...existingEstimate, lineItems: existingLineItems }) ===
             quoteContent(saved)
               ? null
-              : await retireClientAnswer(tx, reportId, "COST_ESTIMATE");
+              : await retireClientAnswer(tx, reportId, "COST_ESTIMATE", userId);
           return { created: false, saved, retired } as const;
         },
         { timeout: 15_000 },
@@ -515,7 +518,6 @@ export async function POST(request: NextRequest) {
           reportOwnerId,
           version: estimate.version,
           totalIncGST: estimate.totalIncGST,
-          ...(outcome.retired ? { retiredClientAnswer: outcome.retired } : {}),
         },
         request,
       });

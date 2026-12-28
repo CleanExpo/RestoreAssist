@@ -16,12 +16,15 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/rate-limiter", () => ({
   applyRateLimit: vi.fn(async () => null),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
     client: { findMany: vi.fn(), deleteMany: vi.fn() },
     report: { count: vi.fn(async () => 0) },
-  },
-}));
+    $queryRaw: vi.fn(async () => []),
+    $transaction: (cb: (tx: unknown) => unknown) => cb(prisma),
+  };
+  return { prisma };
+});
 
 import { DELETE } from "../route";
 import { getServerSession } from "next-auth";

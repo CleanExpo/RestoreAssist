@@ -1,4 +1,4 @@
-import { priceStillStands } from "@/lib/estimate/client-approval";
+import { canBeAnswered } from "@/lib/estimate/client-approval";
 import { clientPriceForApproval } from "@/lib/portal/client-price";
 import { workspaceBusiness, type WorkspaceAuthor } from "@/lib/reports/workspace-business";
 
@@ -36,12 +36,12 @@ export function toClientPortalReportListItem(
     createdAt: Date;
     updatedAt: Date;
     completionDate: Date | null;
-    approvals: { status: string }[];
+    approvals: { approvalType: string; status: string; amount: number | null }[];
+    estimates: { status: string; totalIncGST: number | null }[];
+    scope: { id: string } | null;
   },
 ): ClientPortalReportListItem {
-  const pendingApprovals = report.approvals.filter(
-    (a) => a.status === "PENDING",
-  ).length;
+  const pendingApprovals = report.approvals.filter((a) => canBeAnswered(a, report)).length;
   const approvedCount = report.approvals.filter(
     (a) => a.status === "APPROVED",
   ).length;
@@ -83,6 +83,7 @@ export function toClientPortalReportDetail(report: {
   } & WorkspaceAuthor;
   /** The newest one, which is the one a client is asked about. */
   estimates: Array<{ status: string; totalIncGST: number | null }>;
+  scope: { id: string } | null;
   approvals: Array<{
     id: string;
     approvalType: string;
@@ -116,12 +117,8 @@ export function toClientPortalReportDetail(report: {
       respondedAt: a.respondedAt,
       clientComments: a.clientComments,
       price: clientPriceForApproval(a, report.user.organization?.country),
-      // False while the quote is being changed: there is nothing to answer yet.
-      open:
-        a.status === "PENDING" &&
-        (a.approvalType !== "COST_ESTIMATE" ||
-          a.amount === null ||
-          priceStillStands(a.amount, report.estimates[0])),
+      // False while what was asked is being changed: there is nothing to answer yet.
+      open: canBeAnswered(a, report),
     })),
   };
 }

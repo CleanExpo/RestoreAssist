@@ -12,6 +12,7 @@
 
 import { after } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { openClientRequests } from "@/lib/estimate/client-approval";
 import { reportError } from "@/lib/observability";
 import {
   buildClientStatusFeed,
@@ -95,13 +96,10 @@ async function checkStepChange(input: {
       return;
     }
 
-    const pendingApprovals = job.report
-      ? await prisma.reportApproval.findMany({
-          where: { reportId: job.report.id, status: "PENDING" },
-          select: { id: true, approvalType: true },
-          take: 25,
-        })
-      : [];
+    const pendingApprovals = await openClientRequests(
+      prisma,
+      job.report ? [job.report.id] : [],
+    );
     // No submission score here: that number measures internal evidence
     // completeness, and an email must state the stage the client can check.
     const feed = buildClientStatusFeed({

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ASKED_ABOUT } from "@/lib/estimate/client-approval";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
@@ -55,11 +56,7 @@ export async function GET(
             },
           },
         },
-        estimates: {
-          orderBy: { createdAt: "desc" },
-          take: 1,
-          select: { status: true, totalIncGST: true },
-        },
+        ...ASKED_ABOUT,
         approvals: {
           orderBy: {
             createdAt: "desc",

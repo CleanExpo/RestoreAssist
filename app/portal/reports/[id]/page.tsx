@@ -79,6 +79,30 @@ type AnswerDraft = {
   key: string;
 };
 
+/**
+ * A note the client wrote that couldn't be sent, kept in this tab so signing in
+ * again or a changed request doesn't lose it. Their decision is never kept.
+ */
+const unsentNote = (reportId: string, approvalType: string) => {
+  const key = `ra_portal_note:${reportId}:${approvalType}`;
+  const attempt = <T,>(step: () => T) => {
+    try {
+      return step();
+    } catch {
+      return null; // storage is blocked in this browser
+    }
+  };
+  return {
+    keep: (note: string) => attempt(() => note && sessionStorage.setItem(key, note)),
+    take: () =>
+      attempt(() => {
+        const note = sessionStorage.getItem(key);
+        sessionStorage.removeItem(key);
+        return note;
+      }) ?? "",
+  };
+};
+
 export default function PortalReportDetail({
   params,
 }: {
@@ -152,7 +176,7 @@ export default function PortalReportDetail({
     setDraft({
       request: state.approval,
       status: "",
-      comments: "",
+      comments: unsentNote(id, state.approval.approvalType).take(),
       key: crypto.randomUUID(),
     });
   };
@@ -185,16 +209,24 @@ export default function PortalReportDetail({
         },
       );
 
+      const note = unsentNote(id, request.approvalType);
       if (response.status === 401) {
+        note.keep(comments);
         toast.error("Please sign in again to send your answer");
         router.push("/portal/login");
         return;
       }
       if (response.status === 409) {
+        if (response.headers.get("Retry-After")) {
+          // The first try is still being saved, so the form stays as it is.
+          toast.error("Your answer is still being sent. Try again in a moment");
+          return;
+        }
         toast.error(
           apiErrorMessage(await response.json().catch(() => null)) ||
             "Failed to submit approval",
         );
+        note.keep(comments);
         setDraft(null);
         setStale(true);
         void fetchReport(); // Show what is being asked now
@@ -203,6 +235,14 @@ export default function PortalReportDetail({
       if (!response.ok) throw new Error("Failed to submit approval");
 
       toast.success("Your answer has been sent");
+      if (response.headers.get("Idempotent-Replayed")) {
+        // The first try did arrive. What was asked may have changed since, so
+        // only a fresh copy says where it stands.
+        setDraft(null);
+        setStale(true);
+        void fetchReport();
+        return;
+      }
       // Shown straight away, so a slow or failed refresh can't ask again.
       setReport(
         (current) =>

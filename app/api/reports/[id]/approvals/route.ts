@@ -176,8 +176,6 @@ export async function POST(
           reportId: id,
           approvalType,
           amount: outcome.approval.amount,
-          // What an earlier request said is kept here.
-          ...(outcome.replaced ? { replaced: outcome.replaced } : {}),
         },
         request,
       });
@@ -236,7 +234,7 @@ async function askForApproval(
           "Save the scope before asking the client to approve it",
         );
       }
-      return askClient(tx, reportId, approvalType, null);
+      return askClient(tx, reportId, approvalType, null, userId);
     }
 
     // Read from the report, so it holds with or without a cost approval row.
@@ -258,6 +256,9 @@ async function askForApproval(
         "Save the estimate before asking the client to approve it",
       );
     }
+    if (total <= 0) {
+      return refuse("CONFLICT", "The estimate has no price to approve yet");
+    }
     if (!priceStillStands(total, estimate)) {
       return refuse(
         "CONFLICT",
@@ -270,6 +271,6 @@ async function askForApproval(
         "The amount does not match the saved estimate. The client is asked about its total including GST",
       );
     }
-    return askClient(tx, reportId, approvalType, total);
+    return askClient(tx, reportId, approvalType, total, userId);
   });
 }

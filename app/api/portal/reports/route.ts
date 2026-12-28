@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
+import { ASKED_ABOUT } from "@/lib/estimate/client-approval";
 import { toClientPortalReportListItem } from "@/lib/portal/client-safe-report";
 
 // GET /api/portal/reports - Get reports for logged-in client (bearer JWT)
@@ -26,12 +27,15 @@ export async function GET(request: NextRequest) {
         createdAt: true,
         updatedAt: true,
         completionDate: true,
+        ...ASKED_ABOUT,
         approvals: {
           orderBy: {
             createdAt: "desc",
           },
           select: {
+            approvalType: true,
             status: true,
+            amount: true,
           },
         },
       },

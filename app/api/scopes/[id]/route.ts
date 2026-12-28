@@ -10,7 +10,7 @@ import {
   type SessionLike,
 } from "@/lib/auth/assert-tenancy";
 import { ownRecords, ownsRecord } from "@/lib/auth/own-records";
-import { retireClientAnswer, scopeChanged } from "@/lib/estimate/client-approval";
+import { retireAnswersToScope, scopeChanged } from "@/lib/estimate/client-approval";
 import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
@@ -55,7 +55,7 @@ async function loadScopeForUser(
 async function changeScope(
   id: string,
   userId: string,
-  write: (tx: Prisma.TransactionClient) => Promise<Scope | null>,
+  write: ((tx: Prisma.TransactionClient) => Promise<Scope>) | "delete",
 ) {
   return prisma.$transaction(async (tx) => {
     const mine = { id, report: { ...(await ownRecords(userId)) } };
@@ -78,10 +78,14 @@ async function changeScope(
         },
       } as const;
     }
-    const scope = await write(tx);
-    if (!scope || scopeChanged(before, scope)) {
-      await retireClientAnswer(tx, before.reportId, "SCOPE_OF_WORK");
+    const retire = () => retireAnswersToScope(tx, before.reportId, id, userId);
+    if (write === "delete") {
+      await retire();
+      await tx.scope.delete({ where: { id } });
+      return { scope: null } as const;
     }
+    const scope = await write(tx);
+    if (scopeChanged(before, scope)) await retire();
     return { scope } as const;
   });
 }
@@ -240,10 +244,7 @@ export async function DELETE(
       });
     }
 
-    const outcome = await changeScope(id, session.user.id, async (tx) => {
-      await tx.scope.delete({ where: { id } });
-      return null;
-    });
+    const outcome = await changeScope(id, session.user.id, "delete");
     if (outcome.refused) return apiError(_request, outcome.refused);
     return NextResponse.json({ deleted: true, id });
   } catch (error) {
