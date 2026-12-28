@@ -29,6 +29,8 @@ import {
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
 
+import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
+
 /** Format a Date to a YYYY-MM-DD string in local time */
 function toDateKey(date: Date): string {
   return date.toISOString().substring(0, 10);
@@ -261,11 +263,21 @@ async function buildReport(
     return log;
   });
 
-  // Overall status = status of most recent day (or NO_DATA if no readings)
-  const overallDryingStatus: DryingStatus =
+  // The most recent day's status, but the job is not dry while the last reading
+  // of any spot, on whichever day it was taken, is above its goal (RA-9362).
+  const latestDayStatus: DryingStatus =
     dailyLogs.length > 0
       ? dailyLogs[dailyLogs.length - 1].dryingStatus
       : "NO_DATA";
+  const someSpotStillWet = latestMonitoringReadingsForDryingGoal(allReadings).some(
+    (r) =>
+      r.moistureLevel >
+      resolveDryingGoal(r.surfaceType, references, undefined, r.unit).target,
+  );
+  const overallDryingStatus: DryingStatus =
+    latestDayStatus === "ACHIEVED" && someSpotStillWet
+      ? "PROGRESSING"
+      : latestDayStatus;
 
   const currentAvgMoisture =
     dailyLogs.length > 0 ? dailyLogs[dailyLogs.length - 1].avgMoisture : null;

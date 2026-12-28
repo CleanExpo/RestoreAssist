@@ -41,8 +41,9 @@ export async function GET(
         unit: true,
         isBaseline: true,
       },
+      // Every row: a wet spot last measured early in a long job, or a reading
+      // that reached the server late, is still wet (RA-9362).
       orderBy: { recordedAt: "desc" },
-      take: 200,
     });
 
     const readiness = assessDryingReadiness(

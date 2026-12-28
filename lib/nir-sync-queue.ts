@@ -16,7 +16,14 @@
  * Node.js server-side rendering. All public functions guard against SSR.
  */
 
-import { heldForHeader } from "@/lib/offline/captured-at";
+import { TAKEN_AT_HEADER } from "@/lib/offline/captured-at";
+import {
+  captureMoment,
+  ReadingTimeUncertainError,
+  ServerTimeUnavailableError,
+  takenAtOnServer,
+  type CaptureMoment,
+} from "@/lib/offline/device-clock";
 import { getOfflineOwner, requireOfflineOwner, ownerForCapture, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type CaptureOwner, type OfflineOwner } from "@/lib/offline/account-boundary";
 
 import { sameOfflineOwner } from "@/lib/offline/ownership";
@@ -158,6 +165,16 @@ export interface SyncQueueEntry {
   inspectionId: string;
   /** ISO timestamp when this entry was queued */
   queuedAt: string;
+  /**
+   * RA-9362 - when Save was pressed, by this device's clock, and how far that
+   * clock was from the server's. Older entries have neither.
+   */
+  takenAt?: string;
+  clockOffsetMs?: number;
+  /** RA-9362 - in the failed list until the user checks the time it was taken. */
+  checkTime?: boolean;
+  /** RA-9362 - the user was shown the time taken and chose to send it. */
+  timeConfirmed?: boolean;
   /** ISO timestamp of last sync attempt */
   lastAttemptAt?: string;
   /**
@@ -284,13 +301,20 @@ function generateId(): string {
 export async function queueWrite(
   {
     capturedBy,
+    taken,
     ...entry
-  }: Omit<SyncQueueEntry, "id" | "queuedAt" | "retryCount" | "status"> & {
+  }: Omit<
+    SyncQueueEntry,
+    "id" | "queuedAt" | "retryCount" | "status" | "takenAt" | "clockOffsetMs"
+  > & {
     id?: string;
+    /** RA-9362 - from captureMoment(), called as Save was pressed. */
+    taken?: CaptureMoment;
     /** RA-7968 - from beginCapture(); files the work under who captured it. */
     capturedBy?: CaptureOwner;
   },
 ): Promise<string> {
+  const moment = isInsertedReading(entry.type) ? (taken ?? captureMoment()) : undefined;
   const owner = capturedBy ? ownerForCapture(capturedBy) : requireOfflineOwner();
   const db = await openDatabase();
   if (!capturedBy && !ownsOfflineEntry({ owner })) throw new Error("Offline account changed; work was not overwritten");
@@ -298,6 +322,7 @@ export async function queueWrite(
 
   const queueEntry: SyncQueueEntry = {
     ...entry,
+    ...moment,
     owner,
     id,
     queuedAt: new Date().toISOString(),
@@ -542,6 +567,7 @@ export async function retryFailedEntry(id: string): Promise<boolean> {
       // The record of an earlier send stays whatever the user chose: choosing to
       // send does not say whether that one arrived.
       firstSentAt: earliestUncertainSend(entry),
+      ...(entry.checkTime ? { checkTime: undefined, timeConfirmed: true } : {}),
       ...(mayAlreadyBeOnJob(entry)
         ? { mayBeOnJob: undefined, sendAnywayFrom: new Date().toISOString() }
         : {}),
@@ -662,8 +688,6 @@ export async function drainQueue(ownRun = false): Promise<number> {
 
 type ExportMoistureRow = {
   readingDate?: string;
-  /** When it reached the server; readingDate is when it was taken. */
-  savedAt?: string;
   location?: string;
   material?: string;
   moistureContent?: number;
@@ -709,7 +733,7 @@ function findReading(
   const sentAt = Date.parse(earliestUncertainSend(entry) ?? entry.queuedAt);
   // Every comparison allows for the device clock running ahead of the server's.
   const earliest = sentAt - LISTED_READING_CLOCK_SLACK_MS;
-  const savedAt = (row: ExportMoistureRow) => Date.parse(row.savedAt ?? row.readingDate ?? "");
+  const savedAt = (row: ExportMoistureRow) => Date.parse(row.readingDate ?? "");
   // A matching row with no usable date may be this one, so it is not ruled out.
   if (rows.some((row) => sameReading(entry, row) && !(savedAt(row) < earliest))) {
     return "ambiguous";
@@ -770,6 +794,11 @@ export function mayAlreadyBeOnJob(entry: SyncQueueEntry): boolean {
     entry.mayBeOnJob === true ||
     (entry.type === "environmental-data" && earlierSendOutlivedItsKey(entry))
   );
+}
+
+/** RA-9362 - an entry from before the time was recorded has only `queuedAt`. */
+export function readingMoment(entry: SyncQueueEntry): CaptureMoment {
+  return { takenAt: entry.takenAt ?? entry.queuedAt, clockOffsetMs: entry.clockOffsetMs };
 }
 
 /** Rows the server inserts, so a repeat past the key's life is a second row. */
@@ -869,7 +898,6 @@ async function drainQueueImpl(): Promise<number> {
         // lost response + reconnect cannot double-insert (RA-1266 / RA-7568).
         "Idempotency-Key": entry.id,
         "X-RestoreAssist-Mutation-Id": entry.id,
-        ...(isInsertedReading(entry.type) ? heldForHeader(entry.queuedAt) : {}),
       };
       if (entry.type === "sketch-save") {
         const sketchPayload = entry.payload as SketchSavePayload | null;
@@ -895,6 +923,13 @@ async function drainQueueImpl(): Promise<number> {
         },
         stamp?.set,
         stamp?.undo,
+        isInsertedReading(entry.type)
+          ? () => ({
+              [TAKEN_AT_HEADER]: String(
+                takenAtOnServer(readingMoment(entry), entry.timeConfirmed === true),
+              ),
+            })
+          : undefined,
       );
 
       if (!response) break;
@@ -974,7 +1009,14 @@ async function drainQueueImpl(): Promise<number> {
         // Retriable error
         await incrementRetry(db, entry.id);
       }
-    } catch {
+    } catch (error) {
+      // RA-9362 - nothing was sent. Ask the user rather than guess the time.
+      if (error instanceof ReadingTimeUncertainError) {
+        await markEntryFailed(db, entry.id, { checkTime: true, timeConfirmed: undefined });
+        continue;
+      }
+      // Not this reading's fault: it waits for the next drain, retries intact.
+      if (error instanceof ServerTimeUnavailableError) continue;
       // A sign-out must not consume retries or discard work.
       if (ownsOfflineEntry(entry)) await incrementRetry(db, entry.id);
     }
@@ -1063,6 +1105,8 @@ export async function resolveConflictWithLocal(
     method: "PUT", // Force overwrite
     payload: entry.payload,
     inspectionId: entry.inspectionId,
+    taken: readingMoment(entry),
+    timeConfirmed: entry.timeConfirmed,
   });
 
   // Mark conflict resolved
@@ -1160,6 +1204,8 @@ async function markEntryFailed(
       | "mayBeOnJob"
       | "firstSentAt"
       | "sendAnywayFrom"
+      | "checkTime"
+      | "timeConfirmed"
     >
   > = {},
 ): Promise<void> {

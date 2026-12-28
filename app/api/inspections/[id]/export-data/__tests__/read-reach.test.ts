@@ -131,3 +131,15 @@ describe("export-data GET: read reach for a colleague's job", () => {
     await expectRefused(res, 401, /unauthori[sz]ed/i);
   });
 });
+
+it("lists a late reading by when it arrived, which the offline queue looks for, and says when it was taken (RA-9362)", async () => {
+  const taken = new Date("2026-12-14T03:00:00.000Z");
+  const arrived = new Date("2026-12-20T03:00:00.000Z");
+  signIn(OWNER);
+  inspectionFindFirst.mockResolvedValue({
+    ...inspectionRow(),
+    moistureReadings: [{ recordedAt: taken, createdAt: arrived, location: "Bedroom", surfaceType: "Timber", moistureLevel: 14 }],
+  });
+  const { moistureReadings } = await (await call()).json();
+  expect(moistureReadings).toMatchObject([{ readingDate: arrived.toISOString(), takenAt: taken.toISOString() }]);
+});

@@ -1,27 +1,30 @@
 /**
- * When a reading taken without signal was really taken.
+ * When a reading taken without signal was really taken (RA-9362).
  *
- * The server stamps a reading as it arrives. A reading that waited on the
- * device would then look newer than one taken after it, so an old dry reading
- * could stand in front of a newer wet one. The device says how long the
- * reading waited, not what time it was, so a wrong clock on the device can't
- * move it.
+ * The server stamps a reading as it arrives, so an old dry reading that waited
+ * for signal could stand in front of a newer wet one. A queued reading instead
+ * carries the time it was taken, already corrected to the server's clock by
+ * lib/offline/device-clock.ts.
  */
-export const HELD_FOR_HEADER = "x-restoreassist-held-ms";
+export const TAKEN_AT_HEADER = "x-restoreassist-taken-at";
 
-/** Longer than any reading should wait; past this the figure isn't believed. */
-const LONGEST_HOLD_MS = 90 * 24 * 60 * 60 * 1000;
+/** Two clocks closer than this are treated as agreeing. */
+export const CLOCK_TOLERANCE_MS = 2 * 60 * 1000;
 
-/** The header for an entry queued at `queuedAt`; none when the time isn't usable. */
-export function heldForHeader(queuedAt: string, now = Date.now()): Record<string, string> {
-  const held = now - Date.parse(queuedAt);
-  return held >= 0 ? { [HELD_FOR_HEADER]: String(Math.round(held)) } : {};
+export type CapturedAt = { ok: true; at: Date | undefined } | { ok: false };
+
+/**
+ * `at` is undefined for a reading sent at once, which keeps the time it
+ * arrived. A time that can't be right is refused, never swapped for the arrival
+ * time: that would make an old reading look like the newest one.
+ */
+export function capturedAt(headers: Headers, now = Date.now()): CapturedAt {
+  const sent = headers.get(TAKEN_AT_HEADER);
+  if (sent === null) return { ok: true, at: undefined };
+  const at = /^\d{1,14}$/.test(sent) ? Number(sent) : NaN;
+  if (!(at > 0) || at > now + CLOCK_TOLERANCE_MS) return { ok: false };
+  return { ok: true, at: new Date(Math.min(at, now)) };
 }
 
-/** The time a posted reading was taken, or undefined when it was sent at once. */
-export function capturedAt(headers: Headers, now = Date.now()): Date | undefined {
-  const sent = headers.get(HELD_FOR_HEADER) ?? "";
-  if (!/^\d{1,12}$/.test(sent)) return undefined;
-  const held = Number(sent);
-  return held > 0 && held <= LONGEST_HOLD_MS ? new Date(now - held) : undefined;
-}
+export const TAKEN_AT_REFUSED =
+  "The time this reading was taken can't be right. Check the time on this device.";

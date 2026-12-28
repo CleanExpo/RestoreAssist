@@ -266,9 +266,13 @@ describe("MeterPhotoCapture EnvironmentalConfirm — offline queue (RA-7605)", (
 
   it("queues on a network error even when navigator.onLine reports true", async () => {
     await reachConfirmForm();
-    operationFetch.mockRejectedValueOnce(
-      new TypeError("Failed to fetch"),
-    );
+    // The request hangs for four minutes before it fails (RA-9362).
+    const pressed = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    operationFetch.mockImplementation(async () => {
+      clock.mockReturnValue(pressed + 4 * 60_000);
+      throw new TypeError("Failed to fetch");
+    });
     confirmAndSave();
 
     await waitFor(() =>
@@ -280,6 +284,8 @@ describe("MeterPhotoCapture EnvironmentalConfirm — offline queue (RA-7605)", (
     const pending = await getPendingEntries(INSPECTION_ID);
     expect(pending).toHaveLength(1);
     expect(pending[0].type).toBe("environmental-data");
+    expect(Date.parse(pending[0].takenAt!) - pressed).toBeLessThan(60_000);
+    expect(pending[0].clockOffsetMs).toBeDefined();
   });
 
   it("posts directly when online and the route succeeds (regression guard)", async () => {

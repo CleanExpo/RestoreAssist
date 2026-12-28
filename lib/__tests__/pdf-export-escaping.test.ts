@@ -25,3 +25,14 @@ describe("buildReportHtml escapes stored text (RA-8515)", () => {
     expect(html).toContain("RH &lt; 40%");
   });
 });
+
+it("dates a reading by when it was taken, not when it reached the server (RA-9362)", () => {
+  const row = { location: "Bedroom", material: "Timber", moistureContent: 14 };
+  const html = (reading: object) =>
+    String(buildReportHtml({
+      inspection: { inspectionNumber: "N", status: "DRAFT", propertyAddress: "1 St", createdAt: "2026-11-21T00:00:00.000Z" },
+      moistureReadings: [{ ...row, readingDate: "2026-12-20T03:00:00.000Z", ...reading }],
+    }));
+  expect(html({ takenAt: "2026-12-14T03:00:00.000Z" })).toBe(html({ readingDate: "2026-12-14T03:00:00.000Z" }));
+  expect(html({ takenAt: "2026-12-14T03:00:00.000Z" })).not.toBe(html({}));
+});

@@ -1,0 +1,226 @@
+// @vitest-environment jsdom
+/** RA-9362 - a reading that waited for signal keeps the time it was taken, or asks. */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bootQueues, json, ownerA } from "@/lib/__tests__/helpers/finished-job-queues";
+import { capturedAt, TAKEN_AT_HEADER } from "@/lib/offline/captured-at";
+
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+/** The server's clock. The device's is `device` ahead of it. */
+const START = Date.parse("2026-12-20T00:00:00.000Z");
+
+let server = START;
+let device = 0;
+let uninstall: (() => void) | undefined;
+const at = (serverTime: number, ahead = device) => {
+  server = serverTime;
+  device = ahead;
+  vi.setSystemTime(server + device);
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  localStorage.clear();
+  at(START, 0);
+});
+afterEach(() => {
+  uninstall?.();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+type Check = () => unknown;
+async function boot(check: Check = () => ({ owner: ownerA, serverTime: server })) {
+  const app = await bootQueues(() =>
+    json({ moistureReading: { id: "m1" }, environmentalData: { id: "e1" } }, 201),
+  );
+  uninstall = app.uninstall;
+  const scripted = app.fetchMock.getMockImplementation()!;
+  let answer = check;
+  app.fetchMock.mockImplementation(async (url, init) =>
+    url === "/api/auth/offline-context" ? json(answer()) : scripted(url, init),
+  );
+  await app.boundary.refreshOfflineOwner();
+  const clock = await import("@/lib/offline/device-clock");
+  return { ...app, clock, answerWith: (next: Check) => { answer = next; } };
+}
+type App = Awaited<ReturnType<typeof boot>>;
+
+const save = (app: App, id: string, extra: object = {}, type: "moisture-reading" | "environmental-data" = "moisture-reading") =>
+  app.readings.queueWrite({
+    id,
+    type,
+    endpoint: "/api/inspections/job/moisture",
+    method: "POST",
+    payload: { location: "Bedroom" },
+    inspectionId: "job",
+    ...extra,
+  });
+const sentTimes = (app: App) =>
+  app.posts("/job/").map(([, init]) => Number(new Headers(init?.headers).get(TAKEN_AT_HEADER)));
+const failed = (app: App) => app.readings.getFailedEntries("job");
+
+describe("the time a queued reading is sent with", () => {
+  it.each(["moisture-reading", "environmental-data"] as const)("%s: when Save was pressed", async (type) => {
+    const app = await boot();
+    await save(app, "a", {}, type);
+    at(START + 2 * HOUR);
+    await app.readings.drainQueue();
+    expect(sentTimes(app)).toEqual([START]);
+  });
+
+  it("does not count the time a first request spent failing", async () => {
+    const app = await boot();
+    const taken = app.clock.captureMoment();
+    at(START + 4 * MIN); // the request hung, then the reading was queued
+    await save(app, "a", { taken });
+    at(START + HOUR);
+    await app.readings.drainQueue();
+    expect(sentTimes(app)).toEqual([START]);
+  });
+
+  it.each([-3 * HOUR, 3 * HOUR, 30 * DAY])("corrects a clock that is steadily wrong by %d ms", async (ahead) => {
+    const app = await boot();
+    at(START, ahead);
+    await app.boundary.refreshOfflineOwner();
+    await save(app, "a");
+    at(START + 5 * HOUR);
+    await app.readings.drainQueue();
+    expect(sentTimes(app)).toEqual([START]);
+  });
+
+  it("allows for a clock that drifts by seconds", async () => {
+    const app = await boot();
+    await save(app, "a");
+    at(START + DAY, 40_000);
+    await app.readings.drainQueue();
+    expect(sentTimes(app)).toEqual([START]);
+  });
+
+  it("keeps a reading that waited longer than 90 days at its own time", async () => {
+    const app = await boot();
+    await save(app, "a");
+    at(START + 120 * DAY);
+    await app.readings.drainQueue();
+    expect(sentTimes(app)).toEqual([START]);
+  });
+
+  it("does not move the time when the send itself is slow", async () => {
+    const app = await boot();
+    await save(app, "a");
+    at(START + HOUR);
+    const answered = app.fetchMock.getMockImplementation()!;
+    app.fetchMock.mockImplementation(async (url, init) => {
+      if (init?.method === "POST") at(server + 3 * MIN);
+      return answered(url, init);
+    });
+    await app.readings.drainQueue();
+    expect(sentTimes(app)).toEqual([START]);
+  });
+});
+
+describe("a time that can't be trusted", () => {
+  it.each([
+    ["forward", 3 * HOUR],
+    ["back", -3 * HOUR],
+    ["forward a day", DAY],
+  ])("asks when the clock was put %s before sending", async (_name, ahead) => {
+    const app = await boot();
+    await save(app, "a");
+    at(START + 5 * HOUR, ahead);
+    await app.readings.drainQueue();
+    expect(app.posts("/job/")).toHaveLength(0);
+    expect(await failed(app)).toMatchObject([{ id: "a", checkTime: true, retryCount: 0 }]);
+  });
+
+  it("asks when the clock was put back before the reading was taken", async () => {
+    const app = await boot();
+    at(START + HOUR, -3 * HOUR);
+    await save(app, "a");
+    at(START + 5 * HOUR, 0);
+    await app.readings.drainQueue();
+    expect(app.posts("/job/")).toHaveLength(0);
+    expect(await failed(app)).toMatchObject([{ checkTime: true }]);
+  });
+
+  it("sends the time shown once the person confirms it, whatever the clock did", async () => {
+    const app = await boot();
+    await save(app, "a");
+    at(START + 120 * DAY, 3 * HOUR);
+    await app.readings.drainQueue();
+    expect(await failed(app)).toHaveLength(1);
+    expect(await app.readings.retryFailedEntry("a")).toBe(true);
+    await vi.waitFor(() => expect(sentTimes(app)).toEqual([START]));
+    await vi.waitFor(async () => expect(await failed(app)).toEqual([]));
+  });
+
+  it("does not send a confirmed time that is still to come", async () => {
+    const app = await boot();
+    at(START, 3 * HOUR);
+    await save(app, "a"); // taken "3 hours from now"
+    at(START + HOUR, 0);
+    await app.readings.drainQueue();
+    await app.readings.retryFailedEntry("a");
+    await app.readings.drainQueue();
+    expect(app.posts("/job/")).toHaveLength(0);
+    const [entry] = await failed(app);
+    expect(entry).toMatchObject({ checkTime: true });
+    expect(entry.timeConfirmed).toBeUndefined();
+  });
+
+  it("waits, with its retries intact, when the server gives no time", async () => {
+    const app = await boot();
+    await save(app, "a");
+    app.answerWith(() => ({ owner: ownerA }));
+    await app.readings.drainQueue();
+    expect(app.posts("/job/")).toHaveLength(0);
+    expect(await app.readings.getPendingEntries("job")).toMatchObject([{ status: "pending", retryCount: 0 }]);
+    app.answerWith(() => ({ owner: ownerA, serverTime: server }));
+    await app.readings.drainQueue();
+    expect(sentTimes(app)).toEqual([START]);
+  });
+
+  it("holds back only the reading in doubt", async () => {
+    const app = await boot();
+    await save(app, "doubtful");
+    at(START + HOUR, 3 * HOUR);
+    await app.boundary.refreshOfflineOwner();
+    await save(app, "sound");
+    at(START + 2 * HOUR);
+    await app.readings.drainQueue();
+    expect(sentTimes(app)).toEqual([START + HOUR]);
+    expect(await failed(app)).toMatchObject([{ id: "doubtful" }]);
+  });
+});
+
+describe("measuring the clock", () => {
+  it("ignores an answer too slow to place the server's time", async () => {
+    const { clock } = await boot();
+    clock.noteServerTime(START + DAY, START, START + 2 * MIN);
+    expect(clock.captureMoment().clockOffsetMs).toBe(0);
+    expect(() => clock.takenAtOnServer(clock.captureMoment(), false)).toThrow(clock.ServerTimeUnavailableError);
+  });
+
+  it("treats an entry from before the time was recorded as unchecked", async () => {
+    const { clock, readings } = await boot();
+    const old = { queuedAt: new Date(START).toISOString() } as never;
+    expect(() => clock.takenAtOnServer(readings.readingMoment(old), false)).toThrow(clock.ReadingTimeUncertainError);
+    expect(clock.takenAtOnServer(readings.readingMoment(old), true)).toBe(START);
+  });
+});
+
+describe("what the server accepts", () => {
+  const read = (value?: string) =>
+    capturedAt(new Headers(value === undefined ? {} : { [TAKEN_AT_HEADER]: value }), START);
+  it("keeps the arrival time only when nothing was sent", () => {
+    expect(read()).toEqual({ ok: true, at: undefined });
+  });
+  it("takes a past time, however old, and never a later one than now", () => {
+    expect(read(String(START - 200 * DAY))).toEqual({ ok: true, at: new Date(START - 200 * DAY) });
+    expect(read(String(START + MIN))).toEqual({ ok: true, at: new Date(START) });
+  });
+  it.each(["", "0", "-5", "soon", "1e9", String(START + 3 * MIN)])("refuses '%s'", (value) => {
+    expect(read(value)).toEqual({ ok: false });
+  });
+});

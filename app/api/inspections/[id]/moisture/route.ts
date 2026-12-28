@@ -1,4 +1,4 @@
-import { capturedAt } from "@/lib/offline/captured-at";
+import { capturedAt, TAKEN_AT_REFUSED } from "@/lib/offline/captured-at";
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
@@ -155,8 +155,15 @@ export async function POST(
         };
         // A reading that waited for signal keeps the time it was taken; createdAt
         // is still when it arrived.
-        const takenAt = capturedAt(request.headers);
-        if (takenAt) createData.recordedAt = takenAt;
+        const taken = capturedAt(request.headers);
+        if (!taken.ok) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: TAKEN_AT_REFUSED,
+            status: 400,
+          });
+        }
+        if (taken.at) createData.recordedAt = taken.at;
         // Meter identity and unit (RA-1141 columns). A meter-photo reading now
         // keeps what the photo showed instead of dropping it. Unit is an
         // allow-list; vendor and model are sanitised free text.

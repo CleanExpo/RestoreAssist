@@ -1,0 +1,96 @@
+/**
+ * How far this device's clock is from the server's (RA-9362).
+ *
+ * Each account check measures it. A reading keeps the last figure known when it
+ * was taken; if the figure is different when the reading is sent, the clock was
+ * changed in between and only the person who took the reading can say when that
+ * was. A clock that is wrong by a steady amount is corrected silently.
+ *
+ * Not detected: a clock put forward AND back again between two checks, when the
+ * reading is sent later than the false time.
+ */
+import { CLOCK_TOLERANCE_MS } from "./captured-at";
+
+const ANCHOR_KEY = "restoreassist-clock-anchor";
+/** A slower answer can't place the server's time closely enough. */
+const SLOWEST_CHECK_MS = 60 * 1000;
+
+interface Anchor {
+  /** Server time minus device time. */
+  offsetMs: number;
+  /** Device time of the measurement. */
+  measuredAt: number;
+}
+
+export interface CaptureMoment {
+  /** ISO, by this device's clock. */
+  takenAt: string;
+  /** Absent when the clock could not be vouched for. */
+  clockOffsetMs?: number;
+}
+
+/** From the latest account check only: null when it gave no usable time. */
+let latest: Anchor | null = null;
+/** Kept in memory too, for a browser that refuses storage. */
+let anchor: Anchor | null = null;
+
+export function noteServerTime(serverTime: unknown, sentAt: number, receivedAt = Date.now()): void {
+  latest = null;
+  const took = receivedAt - sentAt;
+  if (typeof serverTime !== "number" || !Number.isFinite(serverTime)) return;
+  if (took < 0 || took > SLOWEST_CHECK_MS) return;
+  latest = { offsetMs: Math.round(serverTime - (sentAt + took / 2)), measuredAt: receivedAt };
+  anchor = latest;
+  try {
+    localStorage.setItem(ANCHOR_KEY, JSON.stringify(latest));
+  } catch {
+    /* storage can be disabled */
+  }
+}
+
+function lastAnchor(): Anchor | null {
+  try {
+    const stored = JSON.parse(localStorage.getItem(ANCHOR_KEY) ?? "null");
+    if (Number.isFinite(stored?.offsetMs) && Number.isFinite(stored?.measuredAt)) return stored;
+  } catch {
+    /* fall through */
+  }
+  return anchor;
+}
+
+/** Call when the person presses Save, before anything is awaited. */
+export function captureMoment(): CaptureMoment {
+  const now = Date.now();
+  const known = lastAnchor();
+  // Earlier than the last check means the clock has been put back since.
+  const trusted = known !== null && now >= known.measuredAt - CLOCK_TOLERANCE_MS;
+  return {
+    takenAt: new Date(now).toISOString(),
+    ...(trusted ? { clockOffsetMs: known.offsetMs } : {}),
+  };
+}
+
+/** The clock changed, or was never checked: the person has to say. */
+export class ReadingTimeUncertainError extends Error {}
+/** The server gave no usable time, so the clock can't be compared yet. */
+export class ServerTimeUnavailableError extends Error {}
+
+/**
+ * The server time a reading was taken. Call straight after an account check.
+ * `confirmed` means the person has said the time shown to them is right.
+ */
+export function takenAtOnServer(
+  moment: { takenAt: string; clockOffsetMs?: number },
+  confirmed: boolean,
+): number {
+  if (!latest) throw new ServerTimeUnavailableError("The server gave no time to compare with");
+  const serverNow = Date.now() + latest.offsetMs;
+  const agrees =
+    moment.clockOffsetMs !== undefined &&
+    Math.abs(moment.clockOffsetMs - latest.offsetMs) <= CLOCK_TOLERANCE_MS;
+  const at = Date.parse(moment.takenAt) + (confirmed ? 0 : (moment.clockOffsetMs ?? 0));
+  if ((!confirmed && !agrees) || !(at > 0) || at > serverNow + CLOCK_TOLERANCE_MS) {
+    throw new ReadingTimeUncertainError("The time this reading was taken needs checking");
+  }
+  return Math.min(at, serverNow);
+}

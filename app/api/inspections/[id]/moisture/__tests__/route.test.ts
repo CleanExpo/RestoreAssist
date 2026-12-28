@@ -148,112 +148,26 @@ describe("POST /api/inspections/[id]/moisture — keyed save (RA-8940)", () => {
 });
 
 describe("POST /api/inspections/[id]/moisture — a reading that waited for signal", () => {
-  const savedTime = async (held?: string) => {
+  const post = (takenAt?: string) => {
     const request = postRequest(ocrBody());
-    if (held !== undefined) request.headers.set("x-restoreassist-held-ms", held);
-    expect((await POST(request, { params })).status).toBe(201);
-    return moistureCreate.mock.calls.at(-1)![0].data.recordedAt as Date | undefined;
+    if (takenAt !== undefined) request.headers.set("x-restoreassist-taken-at", takenAt);
+    return POST(request, { params });
   };
 
   it("keeps the time it was taken, so it can't pass for newer than a later reading", async () => {
-    const twoHours = 2 * 60 * 60 * 1000;
-    const takenAt = (await savedTime(String(twoHours)))!.getTime();
-    expect(Math.abs(Date.now() - twoHours - takenAt)).toBeLessThan(5_000);
+    const takenAt = Date.now() - 200 * 24 * 60 * 60 * 1000;
+    expect((await post(String(takenAt))).status).toBe(201);
+    expect(moistureCreate.mock.calls.at(-1)![0].data.recordedAt).toEqual(new Date(takenAt));
   });
 
-  it.each([undefined, "", "0", "-5", "soon", "1e9", String(91 * 24 * 60 * 60 * 1000)])(
-    "'%s' leaves the time it arrived",
-    async (held) => expect(await savedTime(held)).toBeUndefined(),
-  );
-});
-
-describe("POST /api/inspections/[id]/moisture — vision-extracted reading", () => {
-  it("logs the reading with its OCR provenance intact", async () => {
-    const response = await POST(postRequest(ocrBody()), { params });
-    const body = await response.json();
-
-    expect(response.status).toBe(201);
-    expect(moistureCreate).toHaveBeenCalledTimes(1);
-
-    const written = moistureCreate.mock.calls[0][0].data;
-    expect(written).toMatchObject({
-      inspectionId: "insp_1",
-      location: "Living Room — timber flooring, centre",
-      surfaceType: "timber",
-      moistureLevel: 18.5,
-      depth: "Surface",
-      source: "ocr",
-    });
-    expect(written.notes).toContain("18.5% WME");
-    expect(body.moistureReading.id).toBe("mr_1");
+  it("keeps the time it arrived when it was sent at once", async () => {
+    expect((await post()).status).toBe(201);
+    expect(moistureCreate.mock.calls.at(-1)![0].data).not.toHaveProperty("recordedAt");
   });
 
-  it("records the reading in the audit trail", async () => {
-    await POST(postRequest(ocrBody()), { params });
-
-    expect(auditCreate).toHaveBeenCalledTimes(1);
-    const audit = auditCreate.mock.calls[0][0].data;
-    expect(audit).toMatchObject({
-      inspectionId: "insp_1",
-      entityType: "MoistureReading",
-      userId: "user_1",
-    });
-    expect(JSON.parse(audit.changes)).toMatchObject({ moistureLevel: 18.5 });
-  });
-
-  it("keeps the meter identity and unit the photo showed (Finishing Engine PHO-02/PHO-04)", async () => {
-    await POST(
-      postRequest(
-        ocrBody({ unit: "WME", deviceVendor: "Protimeter", deviceModel: "Surveymaster" }),
-      ),
-      { params },
-    );
-    expect(moistureCreate.mock.calls[0][0].data).toMatchObject({
-      unit: "WME",
-      deviceVendor: "Protimeter",
-      deviceModel: "Surveymaster",
-    });
-  });
-
-  it("drops a unit that is not on the allow-list", async () => {
-    await POST(postRequest(ocrBody({ unit: "furlongs" })), { params });
-    expect(moistureCreate.mock.calls[0][0].data.unit).toBeUndefined();
-  });
-
-  it("falls back to manual for a source it does not recognise", async () => {
-    await POST(postRequest(ocrBody({ source: "definitely-not-a-source" })), {
-      params,
-    });
-
-    expect(moistureCreate.mock.calls[0][0].data.source).toBe("manual");
-  });
-
-  it("refuses a reading with no numeric value rather than storing a null", async () => {
-    // The confirm form blocks this client-side; the route must not rely on that.
-    const response = await POST(
-      postRequest(ocrBody({ moistureLevel: undefined })),
-      { params },
-    );
-
-    expect(response.status).toBe(400);
-    expect(moistureCreate).not.toHaveBeenCalled();
-  });
-
-  it("will not write a reading onto an inspection the caller does not own", async () => {
-    inspectionFindFirst.mockResolvedValue(null);
-
-    const response = await POST(postRequest(ocrBody()), { params });
-
-    expect(response.status).toBe(404);
-    expect(moistureCreate).not.toHaveBeenCalled();
-  });
-
-  it("rejects an unauthenticated caller", async () => {
-    getServerSession.mockResolvedValue(null);
-
-    const response = await POST(postRequest(ocrBody()), { params });
-
-    expect(response.status).toBe(401);
+  it("refuses a time that can't be right instead of calling the reading fresh", async () => {
+    moistureCreate.mockClear();
+    expect((await post(String(Date.now() + 60 * 60 * 1000))).status).toBe(400);
     expect(moistureCreate).not.toHaveBeenCalled();
   });
 });

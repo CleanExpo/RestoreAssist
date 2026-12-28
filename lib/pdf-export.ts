@@ -29,6 +29,8 @@ export interface InspectionReportData {
   }>;
   moistureReadings?: Array<{
     readingDate: string;
+    /** When it was taken; readingDate is when it reached the server. */
+    takenAt?: string;
     location: string;
     material: string;
     moistureContent: number;
@@ -248,7 +250,7 @@ ${sectionHeading("Affected Areas")}
       return "#dc2626";
     };
     const rows = cappedReadings.map((r) => [
-      fmt(r.readingDate),
+      fmt(r.takenAt ?? r.readingDate),
       r.location,
       r.material,
       `${r.moistureContent}%`,

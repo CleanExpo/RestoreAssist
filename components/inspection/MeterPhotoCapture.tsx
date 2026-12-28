@@ -17,6 +17,7 @@
  * Falls back to <input capture="environment"> on web.
  */
 
+import { captureMoment } from "@/lib/offline/device-clock";
 import { useRef, useState } from "react";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
@@ -383,6 +384,7 @@ function MoistureConfirm({
       return;
     }
 
+    const taken = captureMoment();
     setSaving(true);
     setError(null);
 
@@ -442,6 +444,7 @@ function MoistureConfirm({
         inspectionId,
         firstSentAt,
         capturedBy,
+        taken,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -738,6 +741,7 @@ function EnvironmentalConfirm({
       return;
     }
 
+    const taken = captureMoment();
     setSaving(true);
     setError(null);
 
@@ -789,6 +793,7 @@ function EnvironmentalConfirm({
         inspectionId,
         firstSentAt,
         capturedBy,
+        taken,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
