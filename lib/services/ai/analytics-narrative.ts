@@ -13,11 +13,12 @@ import type { AnthropicReason } from "./anthropic-gateway";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
 
 const SYSTEM_PROMPT = [
-  "You are analysing a water-damage restoration business in Australia.",
+  "You are analysing a water-damage restoration business in Australia or New Zealand.",
   "Write 2-3 sentences in plain Australian English explaining what changed this period.",
   "Focus on the 2-3 largest drivers (job types, suburbs, insurers, clients).",
   "No speculation — only state what the numbers show.",
-  "Currency is AUD. Use $ and round to nearest $100 or 'K' (e.g. '$12.4K').",
+  "Amounts are in the business's own dollars. Use $, name no currency, and round to nearest $100 or 'K' (e.g. '$12.4K').",
+  "A changePct of null means there was nothing in the period before: say so, and give no percentage.",
   "Do not use bullet points. Write as flowing prose.",
 ].join(" ");
 
