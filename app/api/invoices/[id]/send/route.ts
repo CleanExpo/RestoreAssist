@@ -205,8 +205,11 @@ export async function POST(
       // figures on the invoice. A refusal, a timeout or a server that stops
       // undoes the mark and the new link together.
       const mine = await ownRecords(userId);
-      /** Marks it sent, with its link and history. Call in a transaction. */
-      const markSent = async (tx: Prisma.TransactionClient) => {
+      /**
+       * Marks it sent, with its link, history and, once the provider has given
+       * one, its reference for the email. Call in a transaction.
+       */
+      const markSent = async (tx: Prisma.TransactionClient, emailId?: string) => {
         // closeStaleCheckouts is not needed: the balance does not change,
         // and no payment page can be opened for a draft.
         const reserved = await tx.invoice.updateMany({
@@ -237,6 +240,7 @@ export async function POST(
             emailType: "SENT",
             recipientEmail: invoice.customerEmail,
             subject: `Invoice ${invoice.invoiceNumber}`,
+            resendEmailId: emailId,
           },
           select: { id: true },
         });
@@ -253,12 +257,11 @@ export async function POST(
 
       /** Set once the provider has taken the email, which cannot be undone. */
       const delivery: { accepted?: { emailId: string | undefined } } = {};
-      let historyId: string;
       try {
-        historyId = await prisma.$transaction(
+        await prisma.$transaction(
           async (tx) => {
             const began = Date.now();
-            const history = await markSent(tx);
+            const historyId = await markSent(tx);
 
             // Too slow so far to hear back from the provider and still save:
             // stop now, while nothing has gone.
@@ -278,7 +281,12 @@ export async function POST(
             });
             if (sent.error) throw new EmailNotSentError(sent.error);
             delivery.accepted = { emailId: sent.data?.id };
-            return history;
+            // Saved with the send or not at all: without it a bounce or a
+            // delivery can never be matched to this invoice.
+            await tx.invoiceEmail.update({
+              where: { id: historyId },
+              data: { resendEmailId: sent.data?.id },
+            });
           },
           { timeout: EMAIL_SEND_TIMEOUT_MS + SAVE_ALLOWANCE_MS },
         ).catch(async (error: unknown) => {
@@ -286,7 +294,8 @@ export async function POST(
           // The customer has the email, but its save was lost and the link in
           // it with that. Save the same again, so the link opens.
           console.error("Invoice emailed, but not saved as sent:", error);
-          return prisma.$transaction(markSent);
+          const { emailId } = delivery.accepted;
+          await prisma.$transaction((tx) => markSent(tx, emailId));
         });
       } catch (error: unknown) {
         if (delivery.accepted) {
@@ -325,21 +334,10 @@ export async function POST(
         });
       }
 
-      // The email has gone. Failing to note the provider's reference must not
-      // read as a failed send, or the customer is sent it twice.
-      const emailId = delivery.accepted?.emailId;
-      if (emailId) {
-        await prisma.invoiceEmail
-          .update({ where: { id: historyId }, data: { resendEmailId: emailId } })
-          .catch((error: unknown) => {
-            console.error("Invoice sent, but its email reference was not saved:", error);
-          });
-      }
-
       return NextResponse.json({
         success: true,
         message: "Invoice sent successfully",
-        emailId,
+        emailId: delivery.accepted?.emailId,
       });
     } catch (error: unknown) {
       console.error("Error sending invoice:", error);
