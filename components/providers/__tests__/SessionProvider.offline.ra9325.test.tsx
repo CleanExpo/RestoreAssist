@@ -364,6 +364,60 @@ describe("SessionProvider never keeps an account that has gone (RA-9325)", () =>
   });
 });
 
+describe("one reader of who is signed in (RA-9325)", () => {
+  const otherTabAsks = () =>
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "nextauth.message",
+        newValue: JSON.stringify({ event: "session", data: { trigger: "getSession" }, timestamp: 1 }),
+      }));
+    });
+
+  it("another tab's message is asked about once, so no second answer can arrive late", async () => {
+    await openPageAndType();
+    vi.mocked(fetch).mockClear();
+    otherTabAsks();
+    await nextTick();
+    expect(timesAsked()).toBe(1);
+  });
+
+  it("an empty answer to that one question signs them out", async () => {
+    await openPageAndType();
+    server = () => json({});
+    otherTabAsks();
+    expect(await screen.findByText("unauthenticated")).toBeInTheDocument();
+  });
+
+  it("two checks that disagree don't ask each other for ever", async () => {
+    await openPageAndType();
+    offlineContext = async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return json({ owner: null }, 401);
+    };
+    vi.mocked(fetch).mockClear();
+    setOfflineSession("alice");
+    await act(async () => void (await refreshOfflineOwner()));
+    for (let i = 0; i < 10; i++) await nextTick();
+    expect(timesAsked()).toBeLessThanOrEqual(3);
+    expect(screen.getByLabelText("notes")).toHaveValue("wall is 45%");
+  });
+
+  it("an answer that arrives after the page has gone touches nobody", async () => {
+    let answerLate!: (response: Response) => void;
+    server = () => new Promise<Response>((resolve) => (answerLate = resolve));
+    const view = render(<SessionProvider><Page /></SessionProvider>);
+    await nextTick();
+    view.unmount();
+    offlineContext = () => json({ owner: ownerOf("bob") });
+    setOfflineSession("bob");
+    await refreshOfflineOwner();
+    await act(async () => answerLate(json({})));
+    await nextTick();
+    expect(getOfflineOwner()?.userId).toBe("bob");
+    expect((await loadDeviceIdentity())?.owner.userId).toBe("bob");
+  });
+});
+
 describe("useSession().update (RA-9325)", () => {
   let update: ReturnType<typeof useSession>["update"];
   function Updater() {

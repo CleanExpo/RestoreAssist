@@ -15,7 +15,7 @@ import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
 // identity and replay boundary is exercised in offline-containment.test.ts.
 vi.mock("@/lib/offline/account-boundary", () => ({
   getOfflineOwner: () => ({ userId: "synthetic", organizationId: null, workspaceId: null, workspaceOwnerId: null }),
-  requireOfflineOwner: () => ({ userId: "synthetic", organizationId: null, workspaceId: null, workspaceOwnerId: null }),
+  requireRecentOfflineOwner: () => ({ userId: "synthetic", organizationId: null, workspaceId: null, workspaceOwnerId: null }),
   ownsOfflineEntry: (entry: { owner?: { userId: string } }) => entry.owner?.userId === "synthetic",
   fetchOfflineReplay: async (_owner: unknown, url: string, init: RequestInit, beforeSend?: () => Promise<void>) => {
     await beforeSend?.();

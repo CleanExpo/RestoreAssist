@@ -1,7 +1,7 @@
 "use client";
 
 import { OFFLINE_OWNER_HEADER, parseOfflineOwner, sameOfflineOwner, type OfflineOwner } from "./ownership";
-import { DEVICE_IDENTITY_TTL_MS, forgetDeviceIdentity, loadDeviceIdentity, rememberDeviceIdentity } from "./device-identity";
+import { DEVICE_IDENTITY_TTL_MS, forgetDeviceIdentity, loadDeviceIdentity, rememberDeviceIdentity, timesDeviceIdentityForgotten } from "./device-identity";
 export type { OfflineOwner } from "./ownership";
 
 export const OFFLINE_CONTEXT_EVENT = "restoreassist-offline-context";
@@ -109,6 +109,35 @@ export function getOfflineOwner(): OfflineOwner | null {
   return context && context.userId === sessionUserId ? context : null;
 }
 
+/**
+ * The session check named this account and business again, which is as good as
+ * asking offline-context: the 12 hours start from here (RA-9325).
+ */
+export function renewOfflineOwner(userId: string, organizationId: string | null): void {
+  const owner = getOfflineOwner();
+  if (!owner || owner.userId !== userId || (owner.organizationId ?? null) !== organizationId) return;
+  verifiedAt = Date.now();
+  void rememberDeviceIdentity(owner);
+}
+
+// The business this page's content was fetched for, and its verified owner. A
+// reading typed on that page is for that business's job, whatever business the
+// person has moved to since (RA-9325). Undefined on a page tied to none.
+let pageBusiness: string | null | undefined;
+let pageOwner: OfflineOwner | null = null;
+
+export function setPageBusiness(organizationId: string | null | undefined): void {
+  pageBusiness = organizationId;
+  pageOwner = null;
+  keepPageOwner(getOfflineOwner());
+}
+
+function keepPageOwner(owner: OfflineOwner | null) {
+  if (owner && pageBusiness !== undefined && (owner.organizationId ?? null) === pageBusiness) {
+    pageOwner = owner;
+  }
+}
+
 /** Verified recently enough to open this account's work on the device. */
 export function offlineOwnerIsRecent(): boolean {
   return getOfflineOwner() !== null && Date.now() - verifiedAt < DEVICE_IDENTITY_TTL_MS;
@@ -122,29 +151,69 @@ export function offlineOwnerIsRecent(): boolean {
  *     someone else. A different account that is signed in but not yet verified
  *     (a failed or slow check) gets nothing, not the previous account's data.
  * A read that was overtaken by a wipe returns null (see loadDeviceIdentity).
- *
- * `openedFor` is the account a form on this page was already opened for. The time
- * limit is on opening work, so it never takes away what they have typed: while
- * they are still the verified account, the form stays theirs to save (RA-9325).
  */
-export async function resolveOfflineActor(
-  openedFor: OfflineOwner | null = null,
-): Promise<OfflineOwner | null> {
+export async function resolveOfflineActor(): Promise<OfflineOwner | null> {
+  return (await openOfflineDraft())?.owner ?? null;
+}
+
+/** One claim on the offline page: whose it is, and until when it may be begun. */
+export interface OfflineDraft {
+  owner: OfflineOwner;
+  startBy: number;
+  epoch: number;
+  forgotten: number;
+}
+
+/** As resolveOfflineActor(), with what draftStanding() needs later. */
+export async function openOfflineDraft(): Promise<OfflineDraft | null> {
+  const draftFor = (owner: OfflineOwner, startBy: number): OfflineDraft => ({
+    owner,
+    startBy,
+    epoch: identityEpoch,
+    forgotten: timesDeviceIdentityForgotten(),
+  });
   const verified = getOfflineOwner();
-  if (verified && (offlineOwnerIsRecent() || sameOfflineOwner(openedFor, verified))) return verified;
+  if (verified && offlineOwnerIsRecent()) return draftFor(verified, verifiedAt + DEVICE_IDENTITY_TTL_MS);
   if (identityUncertain) return null;
   const known = declaredUserId;
-  const stored = (await loadDeviceIdentity())?.owner ?? null;
-  if (!stored) return null;
+  const copy = await loadDeviceIdentity();
+  if (!copy) return null;
+  const stored = copy.owner;
   if (known !== null && stored.userId !== known) return null;
   // The session may have changed while the copy was being read.
   if (declaredUserId !== known || identityUncertain) return null;
-  return stored;
+  return draftFor(stored, Date.parse(copy.expiresAt));
+}
+
+/**
+ * May a claim somebody has STARTED typing still be shown and saved as theirs? The
+ * 12 hours are on starting, so its age never matters here (RA-9325).
+ *   - "theirs"   the same person, or nothing has been heard against it
+ *   - "unknown"  another tab began a sign-out: hide it, but don't throw it away
+ *   - "gone"     they signed out, or somebody else is here
+ */
+export function draftStanding(draft: OfflineDraft): "theirs" | "unknown" | "gone" {
+  const verified = getOfflineOwner();
+  if (verified) return sameOfflineOwner(verified, draft.owner) ? "theirs" : "gone";
+  if (identityUncertain) return "unknown";
+  if (declaredUserId !== null && declaredUserId !== draft.owner.userId) return "gone";
+  return draft.epoch === identityEpoch && draft.forgotten === timesDeviceIdentityForgotten()
+    ? "theirs"
+    : "gone";
+}
+
+const VERIFY_FIRST = "Reconnect and verify your account before saving offline work. Existing work is preserved.";
+
+/** As requireOfflineOwner(), for work that begins now: not after 12 hours unverified. */
+export function requireRecentOfflineOwner(): OfflineOwner {
+  const owner = requireOfflineOwner();
+  if (!offlineOwnerIsRecent()) throw new Error(VERIFY_FIRST);
+  return owner;
 }
 
 export function requireOfflineOwner(): OfflineOwner {
   const owner = getOfflineOwner();
-  if (!owner) throw new Error("Reconnect and verify your account before saving offline work. Existing work is preserved.");
+  if (!owner) throw new Error(VERIFY_FIRST);
   return { ...owner };
 }
 
@@ -152,6 +221,8 @@ export function requireOfflineOwner(): OfflineOwner {
 export interface CaptureOwner {
   owner: OfflineOwner | null;
   epoch: number;
+  /** Begun more than 12 hours after the account was last verified (RA-9325). */
+  late?: boolean;
 }
 
 /**
@@ -161,8 +232,15 @@ export interface CaptureOwner {
  * work under the person who captured it, not whoever is signed in by then.
  */
 export function beginCapture(): CaptureOwner {
-  const owner = getOfflineOwner();
-  return { owner: owner ? { ...owner } : null, epoch: identityEpoch };
+  const current = getOfflineOwner();
+  const moved = current !== null && pageBusiness !== undefined && (current.organizationId ?? null) !== pageBusiness;
+  const owner = moved ? pageOwner : current;
+  return {
+    owner: owner ? { ...owner } : null,
+    epoch: identityEpoch,
+    // On a page of a business never verified here there is nobody to file it under.
+    ...((current && !offlineOwnerIsRecent()) || (moved && !owner) ? { late: true } : {}),
+  };
 }
 
 /**
@@ -189,6 +267,13 @@ export class CaptureAccountChangedError extends Error {
  * and only for that account.
  */
 export function ownerForCapture(capture: CaptureOwner): OfflineOwner {
+  // Verified again since, as the same account, makes it good.
+  if (
+    capture.late &&
+    !(offlineOwnerIsRecent() && sameOfflineOwner(capture.owner, getOfflineOwner()))
+  ) {
+    throw new Error(VERIFY_FIRST);
+  }
   if (capture.epoch === identityEpoch) {
     const current = requireOfflineOwner();
     return capture.owner ? { ...capture.owner } : current;
@@ -273,6 +358,7 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
       const identityChanged = !sameOfflineOwner(context, owner);
       context = Object.freeze(owner);
       verifiedAt = Date.now();
+      keepPageOwner(context);
       identityUncertain = false;
       void rememberDeviceIdentity(owner);
       if (identityChanged) changed();

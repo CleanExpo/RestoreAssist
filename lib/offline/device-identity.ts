@@ -60,6 +60,9 @@ export function usableDeviceIdentity(value: unknown, now = Date.now()): DeviceId
 }
 
 let epoch = 0;
+// Counts the wipes that came from a definite answer, not from the copy's age.
+let forgotten = 0;
+export const timesDeviceIdentityForgotten = () => forgotten;
 
 // Writes and wipes run in call order.
 let chain: Promise<unknown> = Promise.resolve();
@@ -85,6 +88,11 @@ export function rememberDeviceIdentity(owner: OfflineOwner, now = Date.now()): P
 }
 
 export function forgetDeviceIdentity(): Promise<void> {
+  forgotten++;
+  return wipe();
+}
+
+function wipe(): Promise<void> {
   epoch++; // synchronous: from this line on, older writes and answers are stale
   if (typeof indexedDB === "undefined") return Promise.resolve();
   return inOrder(() => storeOperation(SPEC, "readwrite", (s) => s.delete(KEY))).then(() => undefined, () => undefined);
@@ -103,7 +111,7 @@ export async function loadDeviceIdentity(now = Date.now()): Promise<DeviceIdenti
   // A wipe came while this was being read: the row it saw is no longer the truth.
   if (askedUnder !== epoch) return null;
   const usable = usableDeviceIdentity(stored, now);
-  if (!usable && stored !== undefined) await forgetDeviceIdentity();
+  if (!usable && stored !== undefined) await wipe();
   return usable;
 }
 

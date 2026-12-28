@@ -9,7 +9,7 @@
  * verified again (lib/offline/claim-capture-queue.ts).
  */
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { OFFLINE_CONTEXT_EVENT, resolveOfflineActor, type OfflineOwner } from "@/lib/offline/account-boundary";
+import { OFFLINE_CONTEXT_EVENT, draftStanding, openOfflineDraft, type OfflineDraft } from "@/lib/offline/account-boundary";
 import { sameOfflineOwner } from "@/lib/offline/ownership";
 import { confirmDeviceIdentityOnline } from "@/lib/offline/device-identity";
 import {
@@ -30,11 +30,12 @@ export function OfflineCapture() {
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formKey, setFormKey] = useState(0);
-  // The account this form is for. Typed entries belong to it and to nobody else.
-  const [formOwner, setFormOwner] = useState<OfflineOwner | null>(null);
   // While who the device is for is being re-checked, the form is not shown.
   const [rechecking, setRechecking] = useState(false);
-  const formOwnerRef = useRef<OfflineOwner | null>(null);
+  // The claim on this form. Once started it is that account's to finish, however
+  // long it takes. Saving uses it up, so the next one needs a new check.
+  const draftRef = useRef<OfflineDraft | null>(null);
+  const started = useRef(false);
   // A double tap fires twice before React re-renders; each save is a new claim.
   const saving = useRef(false);
   // Only the newest refresh may change what is shown: an older answer that
@@ -47,17 +48,27 @@ export function OfflineCapture() {
     setQueued([]);
     setRechecking(true);
     await confirmDeviceIdentityOnline();
-    const owner = await resolveOfflineActor(formOwnerRef.current);
     if (run !== latest.current) return;
-    const claims = owner ? await listOwnClaims(owner).catch(() => []) : [];
+    const begun = started.current ? draftRef.current : null;
+    const standing = begun ? draftStanding(begun) : null;
+    // Another tab began a sign-out that may be refused. Hidden, not thrown away.
+    if (standing === "unknown") {
+      setGate("closed");
+      return;
+    }
+    const draft = standing === "theirs" ? begun : await openOfflineDraft();
     if (run !== latest.current) return;
-    // A different account than the form was opened for: what was typed is gone.
-    if (!owner || !sameOfflineOwner(owner, formOwnerRef.current)) {
-      formOwnerRef.current = owner;
-      setFormOwner(owner);
+    const claims = draft
+      ? await listOwnClaims(standing === "theirs" ? draft : undefined).catch(() => [])
+      : [];
+    if (run !== latest.current) return;
+    // Started by somebody who has gone, or opened for another account: start clean.
+    if (standing !== "theirs" && (begun || !sameOfflineOwner(draft?.owner, draftRef.current?.owner))) {
+      started.current = false;
       setFormKey((k) => k + 1);
     }
-    setGate(owner ? "open" : "closed");
+    draftRef.current = draft;
+    setGate(draft ? "open" : "closed");
     setQueued(claims);
     setRechecking(false);
   }, []);
@@ -74,13 +85,28 @@ export function OfflineCapture() {
     };
   }, [refresh]);
 
+  /** The first entry starts the claim, so that is when the 12 hours are checked. */
+  function begin(): boolean {
+    if (started.current) return true;
+    if (!draftRef.current || Date.now() >= draftRef.current.startBy) {
+      draftRef.current = null;
+      setFormKey((k) => k + 1);
+      setGate("closed");
+      void refresh();
+      return false;
+    }
+    started.current = true;
+    setSaved(false);
+    return true;
+  }
+
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving.current) return;
     saving.current = true;
     const data = new FormData(event.currentTarget);
-    const openedFor = formOwnerRef.current;
-    if (!openedFor) {
+    const draft = begin() ? draftRef.current : null;
+    if (!draft) {
       saving.current = false;
       return;
     }
@@ -90,13 +116,16 @@ export function OfflineCapture() {
     try {
       const photo = data.get("photo");
       await captureOfflineClaim({
-        openedFor,
+        openedFor: draft.owner,
+        draft,
         propertyAddress: String(data.get("address") ?? ""),
         propertyPostcode: String(data.get("postcode") ?? ""),
         notes: String(data.get("notes") ?? ""),
         photo: photo instanceof File ? photo : null,
       });
       setSaved(true);
+      started.current = false;
+      draftRef.current = null;
       setFormKey((k) => k + 1);
       await refresh();
     } catch (err) {
@@ -114,20 +143,29 @@ export function OfflineCapture() {
     return <p className="mt-8 text-sm text-slate-400" role="status">Checking this device…</p>;
   }
 
-  if (gate === "closed") {
-    return (
-      <p className="mt-8 text-sm text-slate-400" data-testid="offline-capture-closed">
-        Offline capture opens for an account that signed in on this device in the
-        last 12 hours. Reconnect and sign in to enable it.
-      </p>
-    );
-  }
+  const savedNotice = saved && (
+    <p role="status" className="mt-3 text-sm text-emerald-300" data-testid="offline-capture-saved">
+      Saved on this device. It has not been sent yet.
+    </p>
+  );
 
+  // The form stays mounted while closed: it may hold a claim that is only hidden.
   return (
+    <>
+    {gate === "closed" && (
+      <div className="mt-8">
+        <p className="text-sm text-slate-400" data-testid="offline-capture-closed">
+          Offline capture opens for an account that signed in on this device in the
+          last 12 hours. Reconnect and sign in to enable it.
+        </p>
+        {savedNotice}
+      </div>
+    )}
     <section
+      hidden={gate === "closed"}
       className="mt-10 w-full max-w-md text-left"
       aria-labelledby="offline-capture-heading"
-      data-testid="offline-capture"
+      data-testid={gate === "closed" ? undefined : "offline-capture"}
     >
       <h2 id="offline-capture-heading" className="text-lg font-semibold text-white">
         Start a claim offline
@@ -137,9 +175,10 @@ export function OfflineCapture() {
       </p>
 
       <form
-        key={`${formKey}:${formOwner?.userId ?? ""}`}
+        key={formKey}
         method="post"
         onSubmit={onSubmit}
+        onChange={begin}
         hidden={rechecking}
         className="mt-4 space-y-3"
       >
@@ -173,16 +212,13 @@ export function OfflineCapture() {
           {error}
         </p>
       )}
-      {saved && (
-        <p role="status" className="mt-3 text-sm text-emerald-300" data-testid="offline-capture-saved">
-          Saved on this device. It has not been sent yet.
-        </p>
-      )}
+      {gate === "open" && savedNotice}
       <p className="mt-4 text-sm text-slate-400" data-testid="offline-capture-count">
         {queued.length === 0
           ? "No claims waiting to send."
           : `${queued.length} claim${queued.length === 1 ? "" : "s"} waiting to send.`}
       </p>
     </section>
+    </>
   );
 }

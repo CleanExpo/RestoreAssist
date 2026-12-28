@@ -1,7 +1,7 @@
 import { getServerSession } from "next-auth";
 import { headers } from "next/headers";
 
-import { AccountScope } from "@/components/addons/account-scope";
+import { AccountPageScope, AccountScope } from "@/components/addons/account-scope";
 import { AddonPreviewControl } from "@/components/addons/AddonPreviewControl";
 import { ShellPlatformProvider } from "@/components/capacitor/ShellPlatformProvider";
 import { authOptions } from "@/lib/auth";
@@ -54,6 +54,17 @@ export default async function DashboardLayout({
     typeof userId === "string" &&
     (await isAllowlistedPlatformSupportOperator(userId));
 
+  const fetchedFor =
+    typeof userId === "string"
+      ? {
+          userId,
+          organizationId:
+            session?.user?.organizationScopeVerified === false
+              ? undefined
+              : (session?.user?.organizationId ?? null),
+        }
+      : null;
+
   return (
     <ShellPlatformProvider isIosShell={isIosShell}>
       <DashboardShell
@@ -66,11 +77,11 @@ export default async function DashboardLayout({
           ) : null
         }
       >
-        <AccountScope>
+        <AccountPageScope fetchedFor={fetchedFor}>
           <PlatformOperatorProvider value={isPlatformOperator}>
             {children}
           </PlatformOperatorProvider>
-        </AccountScope>
+        </AccountPageScope>
       </DashboardShell>
     </ShellPlatformProvider>
   );

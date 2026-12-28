@@ -30,7 +30,9 @@ import {
   fetchOfflineReplay,
   getOfflineOwner,
   ownsOfflineEntry,
+  draftStanding,
   resolveOfflineActor,
+  type OfflineDraft,
   withOfflineDrainLock,
 } from "./account-boundary";
 import { storeOperation, type StoreSpec } from "./idb-store";
@@ -77,6 +79,8 @@ export interface CaptureInput {
    * to that account only, and is refused if the page now resolves another one.
    */
   openedFor: OfflineOwner;
+  /** The started claim, which may be finished after the 12 hours (RA-9325). */
+  draft?: OfflineDraft;
   propertyAddress: string;
   propertyPostcode: string;
   notes?: string;
@@ -111,13 +115,19 @@ export async function countUnsentClaims(): Promise<number> {
   }
 }
 
+/** Whoever a started claim is for while it is still theirs; otherwise whoever may start one. */
+async function actorFor(draft: OfflineDraft | undefined): Promise<OfflineOwner | null> {
+  if (!draft) return resolveOfflineActor();
+  return draftStanding(draft) === "theirs" ? draft.owner : null;
+}
+
 /** Claims this account may see. Another account's claims are never returned. */
-export async function listOwnClaims(openedFor: OfflineOwner | null = null): Promise<OfflineClaim[]> {
-  const owner = await resolveOfflineActor(openedFor);
+export async function listOwnClaims(draft?: OfflineDraft): Promise<OfflineClaim[]> {
+  const owner = await actorFor(draft);
   if (!owner) return [];
   const rows = await listQueuedClaims();
   // The account may have changed while the rows were being read.
-  if (!sameOfflineOwner(await resolveOfflineActor(openedFor), owner)) return [];
+  if (!sameOfflineOwner(await actorFor(draft), owner)) return [];
   return rows.filter((c) => sameOfflineOwner(parseOfflineOwner(c.owner), owner));
 }
 
@@ -131,7 +141,7 @@ function clean(value: string | undefined, max: number): string {
  * write has committed.
  */
 export async function captureOfflineClaim(input: CaptureInput): Promise<OfflineClaim> {
-  const owner = await resolveOfflineActor(input.openedFor);
+  const owner = await actorFor(input.draft);
   if (!owner) {
     throw new Error("Sign in while online first. Offline capture opens only for an account that signed in on this device recently.");
   }
@@ -155,12 +165,12 @@ export async function captureOfflineClaim(input: CaptureInput): Promise<OfflineC
     };
   }
 
-  if ((await listOwnClaims(input.openedFor)).length >= MAX_QUEUED_CLAIMS) {
+  if ((await listOwnClaims(input.draft)).length >= MAX_QUEUED_CLAIMS) {
     throw new Error("This device is holding 50 unsent claims. Reconnect to send them before starting another.");
   }
   // The account can change during the awaits above. Never save one account's
   // details under another: re-resolve just before the write.
-  if (!sameOfflineOwner(await resolveOfflineActor(input.openedFor), owner)) {
+  if (!sameOfflineOwner(await actorFor(input.draft), owner)) {
     throw new Error("The signed-in account changed. Your entries are still on the form; try again once your account is verified.");
   }
 

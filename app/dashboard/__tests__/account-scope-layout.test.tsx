@@ -14,7 +14,10 @@ import { describe, expect, it, vi } from "vitest";
 const { sessionRef } = vi.hoisted(() => ({
   sessionRef: { current: { data: { user: { id: "owner_a", role: "ADMIN" } } } as unknown },
 }));
-vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: "owner_a" } }) }));
+const { fetchedFor, reload } = vi.hoisted(() => ({ fetchedFor: { id: "owner_a" }, reload: vi.fn() }));
+vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: fetchedFor }) }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard" }));
+vi.mock("@/lib/auth/reload-for-account", () => ({ reloadForAccount: reload }));
 vi.mock("next-auth/react", () => ({ useSession: () => sessionRef.current }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
@@ -49,6 +52,12 @@ describe("dashboard layout", () => {
     expect(screen.getByTestId("page")).toHaveTextContent("owner_a:1");
 
     sessionRef.current = { data: { user: { id: "owner_b", role: "ADMIN" } } };
+    view.rerender(await tree());
+    // What the server fetched is still the last account's, so none of it shows.
+    expect(screen.queryByTestId("page")).toBeNull();
+    expect(reload).toHaveBeenCalledOnce();
+
+    fetchedFor.id = "owner_b";
     view.rerender(await tree());
     expect(screen.getByTestId("page")).toHaveTextContent("owner_b:2");
   });
