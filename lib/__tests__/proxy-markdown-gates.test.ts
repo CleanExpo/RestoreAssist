@@ -264,6 +264,23 @@ describe("proxy gates after the markdown catch-all", () => {
     expect(reply.status).toBe(307);
   });
 
+  it("redirects the iOS shell from the report check without forwarding campaign data", async () => {
+    const reply = await proxy(request("/report-check?utm_source=facebook", {
+      "user-agent": `Mozilla/5.0 (iPhone) ${IOS_SHELL_UA_TOKEN}`,
+    }));
+    expect(reply.status).toBe(307);
+    expect(reply.headers.get("location")).toBe("http://test/login");
+  });
+
+  it("keeps the public report check available to ordinary iPhone Safari", async () => {
+    const reply = await proxy(request("/report-check?utm_source=facebook", {
+      "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1",
+    }));
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get("location")).toBeNull();
+    expect(getToken).not.toHaveBeenCalled();
+  });
+
   it("sends the iOS shell from the trial entry points to /login", async () => {
     for (const path of ["/start", "/trial"]) {
       const reply = await proxy(request(path, { "user-agent": `Mozilla ${IOS_SHELL_UA_TOKEN}` }));

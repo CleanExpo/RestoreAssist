@@ -1,6 +1,7 @@
 "use client";
 
 import { outfit, jakarta } from "@/app/fonts/landing";
+import { MarketingChoicePanel } from "@/components/landing/home/MarketingChoicePanel";
 import {
   LandingNav,
   LandingHero,
@@ -34,6 +35,7 @@ export default function DawnSplitPage() {
         <FAQSection />
         <FinalCTA />
       </main>
+      <MarketingChoicePanel />
       <LandingFooter />
     </div>
   );
