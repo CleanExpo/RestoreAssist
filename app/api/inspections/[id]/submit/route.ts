@@ -49,6 +49,7 @@ import { resolveAreaSqm } from "@/lib/units";
 import { InspectionStatus } from "@prisma/client";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
 import { notifyOfficeOfSubmittedVisit } from "@/lib/office-notice/submit-notice";
+import { attendanceDateFromVisits } from "@/lib/site-visits/attendance-date";
 import { linkedReadingsAreaConflict, readingMatchesArea, unlinkedReadingsAreaAmbiguity } from "@/lib/moisture/reading-room-join";
 
 // POST - Submit inspection for processing
@@ -220,10 +221,16 @@ export async function POST(
       // This implements the field-reality spec requirement: a partial record in
       // emergency conditions is better than no record at all.
       // Source: lib/nir-field-reality-spec.ts → PHYSICAL_UX_REQUIREMENTS.tieredCompletion
+      // RA-9304: with no typed inspection date, the arrival recorded on a site
+      // visit is the attendance. Still refused when neither exists.
+      const visitAttendanceDate = inspection.inspectionDate
+        ? null
+        : await attendanceDateFromVisits(id, inspection.userId);
+
       const tieredResult = validateTieredCompletion({
         propertyAddress: inspection.propertyAddress,
         propertyPostcode: inspection.propertyPostcode,
-        inspectionDate: inspection.inspectionDate,
+        inspectionDate: inspection.inspectionDate ?? visitAttendanceDate,
         affectedAreas: inspection.affectedAreas,
         photos: inspection.photos,
         environmentalData: inspection.environmentalData,
@@ -405,7 +412,13 @@ export async function POST(
               status: "DRAFT",
               updatedAt: inspection.updatedAt,
             },
-            data: { status: "SUBMITTED", submittedAt },
+            data: {
+              status: "SUBMITTED",
+              submittedAt,
+              ...(visitAttendanceDate
+                ? { inspectionDate: visitAttendanceDate }
+                : {}),
+            },
           }),
       );
       if (submitGuard.fireBlock) {
