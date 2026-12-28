@@ -6,6 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import type { Prisma } from "@prisma/client";
 
 const ids = vi.hoisted(() => ({ user: "", integration: "" }));
 vi.mock("next-auth", () => ({
@@ -530,6 +531,102 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
         where: { integrationId: ids.integration, externalId: "c-ann" },
       }),
     ).toMatchObject({ email: null, phone: null, address: null });
+    await prisma.report.deleteMany({ where: { userId: ids.user } });
+  });
+
+  it("does not link a client whose name was corrected as the import reached it", async () => {
+    const other = await prisma.client.create({
+      data: { userId: ids.user, name: "Ann", email: "renamed@example.com" },
+    });
+    await add("ann", "renamed@example.com");
+    let sent!: ReturnType<typeof send>;
+    await prisma.$transaction(async (tx) => {
+      await tx.client.update({ where: { id: other.id }, data: { name: "Bob" } });
+      sent = send(["ann"]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect((await sent).errors[0].match).toEqual({ clientId: other.id, name: "Bob" });
+  });
+
+  it("finds a mailbox however many others look like it", async () => {
+    await prisma.client.createMany({
+      data: [
+        ...Array.from({ length: 50 }, (_, i) => ({
+          userId: ids.user,
+          name: `Desk ${i}`,
+          email: `front${String(i).padStart(2, "0")}desk@example.com`,
+          createdAt: new Date(2020, 0, 1),
+        })),
+        { userId: ids.user, name: "Underscore", email: "Front__desk@example.com" },
+      ],
+    });
+    await add("underscore", "front__desk@example.com");
+    expect(await send(["underscore"])).toMatchObject({ imported: 1, failed: 0 });
+    const link = await prisma.externalClient.findFirstOrThrow({
+      where: { externalId: "underscore", integrationId: ids.integration },
+      select: { contactId: true },
+    });
+    expect(
+      await prisma.client.findUnique({ where: { id: link.contactId! }, select: { name: true } }),
+    ).toEqual({ name: "Underscore" });
+  });
+
+  it("names a report after the right customer when a job moves as one is renamed", async () => {
+    const people = (first: string, second: string) => [
+      { externalId: "same-a", name: first },
+      { externalId: "same-b", name: second },
+    ];
+    const waitThen = async (
+      change: (tx: Prisma.TransactionClient) => Promise<unknown>,
+      sync: () => Promise<unknown>,
+    ) => {
+      let synced!: Promise<unknown>;
+      await prisma.$transaction(async (tx) => {
+        await change(tx);
+        synced = sync();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+      await synced;
+    };
+    await saveSyncedClients(ids.integration, people("Ann", "Ann"));
+    const report = await importedJob(ids.integration, "j-same", "same-a", "Ann");
+    // The job goes to the other Ann while the first is renamed.
+    await waitThen(
+      (tx) =>
+        tx.externalJob.updateMany({
+          where: { integrationId: ids.integration, externalId: "j-same" },
+          data: { clientExternalId: "same-b" },
+        }),
+      () => saveSyncedClients(ids.integration, people("Annabel", "Ann")),
+    );
+    expect((await report()).clientName).toBe("Ann");
+    // It comes back while the first is renamed again.
+    await waitThen(
+      (tx) =>
+        tx.externalClient.updateMany({
+          where: { integrationId: ids.integration, externalId: "same-a" },
+          data: { name: "Anna" },
+        }),
+      () =>
+        saveSyncedJobs(ids.integration, [
+          { externalId: "j-same", title: "Job", clientExternalId: "same-a" },
+        ]),
+    );
+    expect((await report()).clientName).toBe("Anna");
+    await prisma.report.deleteMany({ where: { userId: ids.user } });
+  });
+
+  it("renames reports for more customers at once than there are connections", async () => {
+    const all = Array.from({ length: 8 }, (_, i) => `busy-${i}`);
+    const sync = (name: string) =>
+      Promise.all(
+        all.map((externalId) => saveSyncedClients(ids.integration, [{ externalId, name }])),
+      );
+    await sync("Before");
+    const reports = [];
+    for (const id of all) reports.push(await importedJob(ids.integration, `j-${id}`, id, "Before"));
+    await sync("After");
+    for (const report of reports) expect((await report()).clientName).toBe("After");
     await prisma.report.deleteMany({ where: { userId: ids.user } });
   });
 

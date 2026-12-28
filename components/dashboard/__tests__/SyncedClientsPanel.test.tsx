@@ -10,7 +10,7 @@ vi.mock("react-hot-toast", () => ({ default: toast }));
 import { SyncedClientsPanel } from "../SyncedClientsPanel";
 
 const sent: unknown[] = [];
-let answers: Array<() => Response> = [];
+let answers: Array<() => Response | Promise<Response>> = [];
 beforeEach(() => {
   sent.length = 0;
   vi.clearAllMocks();
@@ -70,4 +70,29 @@ it("says the client is in only when the answer says so", async () => {
     expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/may be in already/)),
   );
   expect(toast.success).not.toHaveBeenCalled();
+});
+
+it("does not carry the question onto another list", async () => {
+  let answer!: (reply: Response) => void;
+  answers = [() => new Promise<Response>((resolve) => (answer = resolve))];
+  const { rerender } = render(<SyncedClientsPanel source="xero" searchTerm="" />);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Import/ }))[0]);
+  await waitFor(() => expect(answer).toBeTypeOf("function"));
+  rerender(<SyncedClientsPanel source="ascora" searchTerm="" />);
+  answer(
+    Response.json(
+      {
+        success: false,
+        imported: 0,
+        failed: 1,
+        errors: [{ id: "x-1", error: "Same email", match: { clientId: "ann", name: "Ann Mock" } }],
+      },
+      { status: 422 },
+    ),
+  );
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Same email"));
+  await screen.findAllByText("Bob Mock");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  rerender(<SyncedClientsPanel source="xero" searchTerm="" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Ann Mock");
 });

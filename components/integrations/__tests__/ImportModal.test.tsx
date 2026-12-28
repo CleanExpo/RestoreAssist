@@ -299,6 +299,48 @@ describe("ImportModal imports in an order that links", () => {
     fireEvent.click(screen.getByText("Import Selected"));
     await waitFor(() => expect(posted).toEqual([100, 1]));
   });
+
+  it("lets a reopened window load more while the last one's page is still out", async () => {
+    const waiting: Array<(reply: Response) => void> = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/integrations") {
+        return jsonResponse({ integrations: [
+          { id: "s", provider: "SERVICEM8", name: "ServiceM8", status: "CONNECTED", hasOAuthCredentials: true },
+        ] });
+      }
+      if (url.pathname.endsWith("/jobs")) return jsonResponse({ jobs: [] });
+      if (url.searchParams.get("after")) {
+        return new Promise<Response>((resolve) => waiting.push(resolve));
+      }
+      return jsonResponse({
+        clients: [{ id: "c0", externalId: "c-0", name: "Customer 0" }],
+        pagination: { total: 2, next: "1" },
+      });
+    }) as unknown as typeof fetch;
+    const last = () => jsonResponse({
+      clients: [{ id: "c1", externalId: "c-1", name: "Customer 1" }],
+      pagination: { total: 2, next: null },
+    }) as never;
+    const { rerender } = render(<ImportModal isOpen onClose={() => {}} />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(waiting).toHaveLength(1));
+    rerender(<ImportModal isOpen={false} onClose={() => {}} />);
+    rerender(<ImportModal isOpen onClose={() => {}} />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    const more = await screen.findByRole("button", { name: "Show more" });
+    expect(more).toBeEnabled();
+    fireEvent.click(more);
+    await waitFor(() => expect(waiting).toHaveLength(2));
+    // The old answer does not free the button the new request is holding.
+    waiting[0](last());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByText("Customer 1")).toBeNull();
+    expect(screen.getByRole("button", { name: /Loading/ })).toBeDisabled();
+    waiting[1](last());
+    expect(await screen.findByText("Customer 1")).toBeInTheDocument();
+  });
 });
 
 const genuineXero = { id: "synthetic_xero", provider: "XERO", name: "Xero", status: "CONNECTED", tenantId: "synthetic-org", hasOAuthCredentials: true };

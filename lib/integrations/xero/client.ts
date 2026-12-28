@@ -3,7 +3,7 @@
  * OAuth 2.0 with PKCE support
  */
 
-import { saveSyncedClient, saveSyncedJob } from "@/lib/integrations/save-synced";
+import { saveSyncedClient, saveSyncedJobsIn, syncOwner } from "@/lib/integrations/save-synced";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -555,6 +555,7 @@ export class XeroClient extends BaseIntegrationClient {
    */
   async syncClients(): Promise<number> {
     const clients = await this.fetchClients();
+    const owner = await syncOwner(this.integrationId);
     let synced = 0;
 
     for (let offset = 0; offset < clients.length; offset += 100) {
@@ -563,7 +564,7 @@ export class XeroClient extends BaseIntegrationClient {
         const claimed = await updateXeroBinding(original, {}, tx);
         if (!claimed.ok) throw new Error(claimed.detail);
         for (const client of clients.slice(offset, offset + 100)) {
-          await saveSyncedClient(tx, this.integrationId, client);
+          await saveSyncedClient(tx, this.integrationId, owner, client);
           synced++;
         }
         this.binding = claimed.data;
@@ -578,6 +579,7 @@ export class XeroClient extends BaseIntegrationClient {
    */
   async syncJobs(): Promise<number> {
     const jobs = await this.fetchJobs();
+    const owner = await syncOwner(this.integrationId);
     let synced = 0;
 
     for (let offset = 0; offset < jobs.length; offset += 100) {
@@ -585,10 +587,9 @@ export class XeroClient extends BaseIntegrationClient {
       await prisma.$transaction(async tx => {
         const claimed = await updateXeroBinding(original, {}, tx);
         if (!claimed.ok) throw new Error(claimed.detail);
-        for (const job of jobs.slice(offset, offset + 100)) {
-          await saveSyncedJob(tx, this.integrationId, job);
-          synced++;
-        }
+        const batch = jobs.slice(offset, offset + 100);
+        await saveSyncedJobsIn(tx, this.integrationId, owner, batch);
+        synced += batch.length;
         this.binding = claimed.data;
       }, { timeout: 15_000 });
     }

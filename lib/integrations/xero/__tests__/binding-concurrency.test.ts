@@ -7,10 +7,11 @@ vi.mock("@/lib/prisma", () => ({ prisma: {
   integration: {
     findMany: vi.fn(async () => [{ ...state.row }]),
     findFirst: vi.fn(async () => state.row.accessToken ? { id: state.row.id } : null),
+    findUniqueOrThrow: vi.fn(async () => ({ ...state.row })),
     findUnique: vi.fn(async () => { state.beforeRead?.(); return { ...state.row }; }),
     update: vi.fn(async ({ data }) => { Object.assign(state.row, data); state.writes.push(data); return { ...state.row }; }),
     updateMany: mocks.updateMany,
-  }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert }, report: { findUnique: vi.fn(async () => state.report) }, integrationSyncLog: { create: vi.fn() },
+  }, user: { findUnique: vi.fn(async () => null) }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert }, report: { findUnique: vi.fn(async () => state.report) }, integrationSyncLog: { create: vi.fn() },
 } }));
 vi.mock("@/lib/credential-vault", () => ({ encrypt: (v: string) => `cipher:${v}`, decrypt: mocks.decrypt }));
 vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => false, MOCK_CREDENTIALS: {} }));
@@ -38,7 +39,7 @@ beforeEach(() => {
     if (!same) return { count: 0 };
     Object.assign(state.row, data, { updatedAt: data.updatedAt ?? new Date(+state.row.updatedAt + 1) }); state.writes.push(data); return { count: 1 };
   });
-  mocks.transaction.mockImplementation(async callback => callback({ $queryRaw: async () => [], integration: { updateMany: mocks.updateMany }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert } }));
+  mocks.transaction.mockImplementation(async callback => callback({ $queryRaw: async () => [], integration: { updateMany: mocks.updateMany }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert, findMany: async () => [] } }));
   vi.stubEnv("XERO_CLIENT_ID", "synthetic-client"); vi.stubEnv("XERO_CLIENT_SECRET", "synthetic-secret");
   vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("Unexpected synthetic request denied"); }));
 });

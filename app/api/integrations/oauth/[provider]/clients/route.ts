@@ -351,7 +351,7 @@ export async function POST(
             // ask rather than fold them into one client.
             const other =
               hasEmail && sameAs.get(externalId) !== sameEmail.id
-                ? await otherPersonWithMailbox(tx, sameEmail, externalClient)
+                ? await otherPersonWithMailbox(tx, held, externalClient)
                 : null;
             if (other) {
               throw new SameMailboxError({ clientId: sameEmail.id, name: other });

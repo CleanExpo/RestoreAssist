@@ -5,6 +5,7 @@
  */
 import { Prisma } from "@prisma/client";
 import { ownRecords } from "@/lib/auth/own-records";
+import { holdClientsOfSyncedJobs } from "@/lib/clients/keep-client-details";
 import { TO_BE_COMPLETED } from "@/lib/clients/link-late-client";
 import { prisma } from "@/lib/prisma";
 import type { ExternalClientData, ExternalJobData } from "./base-client";
@@ -13,24 +14,35 @@ const TX = { timeout: 15_000 };
 
 const json = (raw: unknown) => (raw ?? {}) as Prisma.InputJsonValue;
 
+/** Whose reports a sync may correct. */
+export interface SyncOwner {
+  own: Awaited<ReturnType<typeof ownRecords>>;
+  workspaceId: string | null;
+}
+
+/** Read before the transaction opens: it asks on a connection of its own. */
+export async function syncOwner(integrationId: string): Promise<SyncOwner> {
+  const { userId, workspaceId } = await prisma.integration.findUniqueOrThrow({
+    where: { id: integrationId },
+    select: { userId: true, workspaceId: true },
+  });
+  return { own: await ownRecords(userId), workspaceId };
+}
+
 /** Reports of these jobs that nobody has given a client, or another name. */
 async function renameWaitingReports(
   tx: Prisma.TransactionClient,
-  integrationId: string,
+  { own, workspaceId }: SyncOwner,
   reportIds: string[],
   from: string,
   to: string,
 ) {
   if (reportIds.length === 0 || from === to) return;
-  const integration = await tx.integration.findUniqueOrThrow({
-    where: { id: integrationId },
-    select: { userId: true, workspaceId: true },
-  });
   await tx.report.updateMany({
     where: {
       id: { in: reportIds },
-      ...(await ownRecords(integration.userId)),
-      workspaceId: integration.workspaceId,
+      ...own,
+      workspaceId,
       clientId: null,
       clientName: from,
     },
@@ -42,6 +54,7 @@ async function renameWaitingReports(
 export async function saveSyncedClient(
   tx: Prisma.TransactionClient,
   integrationId: string,
+  owner: SyncOwner,
   client: ExternalClientData,
   contactId?: string,
 ): Promise<void> {
@@ -66,23 +79,35 @@ export async function saveSyncedClient(
     select: { id: true },
   });
   if (!before || before.name === client.name) return;
-  const jobs = await tx.externalJob.findMany({
-    where: { integrationId, clientExternalId: client.externalId, claimId: { not: null } },
-    select: { claimId: true },
-  });
+  // Held, so a job being moved to another customer is left out once it has moved.
+  const jobs = await tx.$queryRaw<Array<{ claimId: string }>>(
+    Prisma.sql`SELECT "claimId" FROM "ExternalJob" WHERE "integrationId" = ${integrationId} AND "clientExternalId" = ${client.externalId} AND "claimId" IS NOT NULL ORDER BY "id" FOR UPDATE`,
+  );
   await renameWaitingReports(
     tx,
-    integrationId,
-    jobs.flatMap((job) => job.claimId ?? []),
+    owner,
+    jobs.map((job) => job.claimId),
     before.name,
     client.name,
   );
 }
 
-/** One synced job. */
-export async function saveSyncedJob(
+/** Synced jobs, saved together. */
+export async function saveSyncedJobsIn(
   tx: Prisma.TransactionClient,
   integrationId: string,
+  owner: SyncOwner,
+  jobs: ExternalJobData[],
+): Promise<void> {
+  // First, so a customer's name read below is not one being changed.
+  await holdClientsOfSyncedJobs(tx, integrationId, jobs);
+  for (const job of jobs) await saveSyncedJob(tx, integrationId, owner, job);
+}
+
+async function saveSyncedJob(
+  tx: Prisma.TransactionClient,
+  integrationId: string,
+  owner: SyncOwner,
   job: ExternalJobData,
 ): Promise<void> {
   const [before] = await tx.$queryRaw<
@@ -124,7 +149,7 @@ export async function saveSyncedJob(
   if (last) {
     await renameWaitingReports(
       tx,
-      integrationId,
+      owner,
       [before.claimId],
       last,
       nameOf(clientExternalId) ?? TO_BE_COMPLETED,
@@ -137,8 +162,9 @@ export async function saveSyncedClients(
   integrationId: string,
   clients: ExternalClientData[],
 ): Promise<number> {
+  const owner = await syncOwner(integrationId);
   for (const client of clients) {
-    await prisma.$transaction((tx) => saveSyncedClient(tx, integrationId, client), TX);
+    await prisma.$transaction((tx) => saveSyncedClient(tx, integrationId, owner, client), TX);
   }
   return clients.length;
 }
@@ -147,8 +173,9 @@ export async function saveSyncedJobs(
   integrationId: string,
   jobs: ExternalJobData[],
 ): Promise<number> {
+  const owner = await syncOwner(integrationId);
   for (const job of jobs) {
-    await prisma.$transaction((tx) => saveSyncedJob(tx, integrationId, job), TX);
+    await prisma.$transaction((tx) => saveSyncedJobsIn(tx, integrationId, owner, [job]), TX);
   }
   return jobs.length;
 }

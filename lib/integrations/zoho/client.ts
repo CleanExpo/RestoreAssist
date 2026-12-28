@@ -9,7 +9,7 @@
  * a failed module rather than a silent zero.
  */
 
-import { saveSyncedClient, saveSyncedJob } from "@/lib/integrations/save-synced";
+import { saveSyncedClient, saveSyncedJobsIn } from "@/lib/integrations/save-synced";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -249,7 +249,13 @@ export class ZohoClient extends BaseIntegrationClient {
       await lockSyncedClient(tx, this.integrationId, client.externalId);
       const contactId = await this.mirrorCustomer(tx, binding, own, client);
       // No email now does not undo a link made before.
-      await saveSyncedClient(tx, this.integrationId, client, contactId ?? undefined);
+      await saveSyncedClient(
+        tx,
+        this.integrationId,
+        { own, workspaceId: binding.workspaceId },
+        client,
+        contactId ?? undefined,
+      );
       if (!contactId) return;
 
       // Their jobs that were imported first get them now.
@@ -284,7 +290,9 @@ export class ZohoClient extends BaseIntegrationClient {
     const own = await ownRecords(binding.userId);
     let processed = 0;
     for (const job of jobs) {
-      await prisma.$transaction((tx) => saveSyncedJob(tx, this.integrationId, job));
+      await prisma.$transaction((tx) =>
+        saveSyncedJobsIn(tx, this.integrationId, { own, workspaceId: binding.workspaceId }, [job]),
+      );
       await this.mirrorHistorical(binding.userId, job);
       if (job.externalId.startsWith("lead:")) {
         const text = (value: unknown) =>
@@ -377,7 +385,7 @@ export class ZohoClient extends BaseIntegrationClient {
     if (existing && held?.email === existing.email) {
       // Two people can share a mailbox, and the second is not the first. It
       // waits on the import list, where somebody can say they are the same.
-      const other = await otherPersonWithMailbox(tx, existing, {
+      const other = await otherPersonWithMailbox(tx, held, {
         integrationId: this.integrationId,
         externalId: client.externalId,
         name: client.name,

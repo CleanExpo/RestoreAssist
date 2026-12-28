@@ -212,9 +212,10 @@ export default function ImportModal({
       setTotals((now) => ({ ...now, [kind]: total }));
       setNext((now) => ({ ...now, [kind]: page.next }));
     } catch {
+      if (version !== requestVersion.current) return;
       toast.error("The next page could not be loaded. Try again.");
     } finally {
-      setLoadingMore(false);
+      if (version === requestVersion.current) setLoadingMore(false);
     }
   };
 
@@ -223,9 +224,11 @@ export default function ImportModal({
     requestVersion.current = version;
     const slug = provider.toLowerCase();
     setLoadingData(true);
+    setLoadingMore(false);
     setDataError(false);
     setClients([]);
     setJobs([]);
+    setNext({ clients: null, jobs: null });
     setSelectedClientIds(new Set());
     setSelectedJobIds(new Set());
     try {

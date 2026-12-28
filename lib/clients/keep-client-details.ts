@@ -7,15 +7,15 @@ import { Prisma } from "@prisma/client";
 /**
  * Holds the client until the transaction ends, so two synced records with one
  * mailbox cannot both be linked to it. Read who is linked after this. Gives the
- * email it has now, or null when the client was deleted in the meantime. A
- * report can still be saved for the client meanwhile.
+ * name and email it has now, or null when the client was deleted in the
+ * meantime. A report can still be saved for the client meanwhile.
  */
 export async function lockClient(
   tx: Prisma.TransactionClient,
   id: string,
-): Promise<{ email: string } | null> {
-  const rows = await tx.$queryRaw<Array<{ email: string }>>(
-    Prisma.sql`SELECT "email" FROM "Client" WHERE "id" = ${id} FOR NO KEY UPDATE`,
+): Promise<{ id: string; name: string; email: string } | null> {
+  const rows = await tx.$queryRaw<Array<{ id: string; name: string; email: string }>>(
+    Prisma.sql`SELECT "id", "name", "email" FROM "Client" WHERE "id" = ${id} FOR NO KEY UPDATE`,
   );
   return rows[0] ?? null;
 }
@@ -31,13 +31,14 @@ export async function findClientByEmail(
 ): Promise<{ id: string; workspaceId: string | null; email: string; name: string } | null> {
   const mailbox = email.toLowerCase();
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-email:${own.userId}:${mailbox}`}, 0))`;
+  // The database would read "_" and "%" in an email as standing for any letters.
+  const literal = email.replace(/[\\%_]/g, "\\$&");
   const alike = await tx.client.findMany({
-    where: { ...own, email: { equals: email, mode: "insensitive" } },
+    where: { ...own, email: { equals: literal, mode: "insensitive" } },
     select: { id: true, workspaceId: true, email: true, name: true },
     orderBy: { createdAt: "asc" },
     take: 50,
   });
-  // The database reads "_" in an email as any letter, so look again here.
   const same = alike.filter((client) => client.email.toLowerCase() === mailbox);
   return same.find((client) => client.email === email) ?? same[0] ?? null;
 }
@@ -87,6 +88,27 @@ export async function holdSyncedClient(
   await tx.$queryRaw(
     Prisma.sql`SELECT "id" FROM "ExternalClient" WHERE "integrationId" = ${integrationId} AND "externalId" = ${externalId} FOR SHARE`,
   );
+}
+
+/**
+ * The same for every client these jobs are for, or were for until now. Taken
+ * all at once, and before the jobs themselves, so that a sync and an import
+ * cannot each hold what the other is waiting for.
+ */
+export async function holdClientsOfSyncedJobs(
+  tx: Prisma.TransactionClient,
+  integrationId: string,
+  jobs: Array<{ externalId: string; clientExternalId?: string | null }>,
+): Promise<void> {
+  const before = await tx.externalJob.findMany({
+    where: { integrationId, externalId: { in: jobs.map((job) => job.externalId) } },
+    select: { clientExternalId: true },
+    take: jobs.length,
+  });
+  const clients = [
+    ...new Set([...jobs, ...before].flatMap((job) => job.clientExternalId || [])),
+  ].sort();
+  for (const externalId of clients) await holdSyncedClient(tx, integrationId, externalId);
 }
 
 /**

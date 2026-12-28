@@ -58,6 +58,8 @@ export function SyncedClientsPanel({
     row: SyncedClientRow;
     clientId: string;
     name: string;
+    /** The list it was asked about, so it does not follow onto another one. */
+    listKey: string;
   } | null>(null);
   const [detail, setDetail] = useState<SyncedClientRow | null>(null);
 
@@ -146,7 +148,7 @@ export function SyncedClientsPanel({
       const [problem] = result.problems;
       if (problem) {
         toast.error(problem.error);
-        if (problem.match) setMatch({ row, ...problem.match });
+        if (problem.match) setMatch({ row, ...problem.match, listKey });
         return;
       }
       toast.success("Client imported");
@@ -221,7 +223,7 @@ export function SyncedClientsPanel({
 
   return (
     <>
-      {match && (
+      {match && match.listKey === listKey && (
         <div
           role="alert"
           className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-neutral-900 dark:text-amber-100"

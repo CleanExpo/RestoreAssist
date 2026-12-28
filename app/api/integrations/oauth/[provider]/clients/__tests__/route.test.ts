@@ -35,7 +35,7 @@ vi.mock("@/lib/prisma", () => {
       if (query.sql.includes("ExternalJob")) return [];
       const found = await clientFindFirst.mock.results.at(-1)?.value;
       const asked = clientFindFirst.mock.calls.at(-1)?.[0] as { where: { email?: unknown } };
-      return found ? [{ email: asked.where.email }] : [];
+      return found ? [{ ...found, email: asked.where.email }] : [];
     }),
     integration: {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
@@ -62,7 +62,8 @@ vi.mock("@/lib/prisma", () => {
     client: {
       findFirst: (...args: unknown[]) => clientFindFirst(...args),
       findMany: async ({ where }: { where: { email: { equals: string } } }) => {
-        const email = where.email.equals;
+        // Escaped for the database, which would read "_" as any letter.
+        const email = where.email.equals.replace(/\\(.)/g, "$1");
         const found = await clientFindFirst({ where: { ...where, email } });
         return found ? [{ email, ...found }] : [];
       },
