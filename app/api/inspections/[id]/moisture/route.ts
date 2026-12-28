@@ -1,3 +1,4 @@
+import { capturedAt } from "@/lib/offline/captured-at";
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
@@ -152,6 +153,10 @@ export async function POST(
           isBaseline: parseMoistureFlag(body.isBaseline),
           isMonitoringPoint: parseMoistureFlag(body.isMonitoringPoint),
         };
+        // A reading that waited for signal keeps the time it was taken; createdAt
+        // is still when it arrived.
+        const takenAt = capturedAt(request.headers);
+        if (takenAt) createData.recordedAt = takenAt;
         // Meter identity and unit (RA-1141 columns). A meter-photo reading now
         // keeps what the photo showed instead of dropping it. Unit is an
         // allow-list; vendor and model are sanitised free text.

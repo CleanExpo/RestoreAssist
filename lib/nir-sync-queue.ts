@@ -16,6 +16,7 @@
  * Node.js server-side rendering. All public functions guard against SSR.
  */
 
+import { heldForHeader } from "@/lib/offline/captured-at";
 import { getOfflineOwner, requireOfflineOwner, ownerForCapture, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type CaptureOwner, type OfflineOwner } from "@/lib/offline/account-boundary";
 
 import { sameOfflineOwner } from "@/lib/offline/ownership";
@@ -661,6 +662,8 @@ export async function drainQueue(ownRun = false): Promise<number> {
 
 type ExportMoistureRow = {
   readingDate?: string;
+  /** When it reached the server; readingDate is when it was taken. */
+  savedAt?: string;
   location?: string;
   material?: string;
   moistureContent?: number;
@@ -706,7 +709,7 @@ function findReading(
   const sentAt = Date.parse(earliestUncertainSend(entry) ?? entry.queuedAt);
   // Every comparison allows for the device clock running ahead of the server's.
   const earliest = sentAt - LISTED_READING_CLOCK_SLACK_MS;
-  const savedAt = (row: ExportMoistureRow) => Date.parse(row.readingDate ?? "");
+  const savedAt = (row: ExportMoistureRow) => Date.parse(row.savedAt ?? row.readingDate ?? "");
   // A matching row with no usable date may be this one, so it is not ruled out.
   if (rows.some((row) => sameReading(entry, row) && !(savedAt(row) < earliest))) {
     return "ambiguous";
@@ -866,6 +869,7 @@ async function drainQueueImpl(): Promise<number> {
         // lost response + reconnect cannot double-insert (RA-1266 / RA-7568).
         "Idempotency-Key": entry.id,
         "X-RestoreAssist-Mutation-Id": entry.id,
+        ...(isInsertedReading(entry.type) ? heldForHeader(entry.queuedAt) : {}),
       };
       if (entry.type === "sketch-save") {
         const sketchPayload = entry.payload as SketchSavePayload | null;

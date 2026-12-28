@@ -66,6 +66,36 @@ const pending = async (app: App, job: string) =>
     (e) => e.status === "pending",
   );
 
+describe("a reading that waited for signal", () => {
+  it.each(["moisture-reading", "environmental-data"] as const)("%s says how long it waited", async (type) => {
+    const app = await boot(() => json({ moistureReading: { id: "r1" }, environmentalData: { id: "e1" } }, 201));
+    await addReading(app, "mutation-held", "open", type);
+    vi.setSystemTime(START + 2 * HOUR);
+    await app.readings.drainQueue();
+    const [sent] = app.posts("/open/");
+    expect(new Headers(sent[1]?.headers).get("x-restoreassist-held-ms")).toBe(String(2 * HOUR));
+  });
+
+  it("is still found on the job by when it arrived, not when it was taken", async () => {
+    // Sent once with no answer 25 hours ago; the job lists it as taken long before that.
+    let looks = 0;
+    const app = await boot((url) => {
+      if (!url.includes("export-data")) return json({ moistureReading: { id: "again" } }, 201);
+      looks += 1;
+      return json({
+        moistureReadings: [{ ...listed(START - 30 * HOUR), savedAt: new Date(START).toISOString() }],
+      });
+    });
+    await addReading(app, "mutation-sent", "open", "moisture-reading", { firstSentAt: new Date(START).toISOString() });
+    vi.setSystemTime(START + 25 * HOUR);
+    await app.readings.drainQueue();
+    expect(looks).toBe(1);
+    // It may be on the job already, so nobody sends a second one without asking.
+    expect(app.posts("/open/moisture")).toHaveLength(0);
+    expect(await app.readings.getFailedEntries("open")).toMatchObject([{ mayBeOnJob: true }]);
+  });
+});
+
 describe("RA-7968 reading queue on a finished job", () => {
   it.each(["moisture-reading", "environmental-data"] as const)(
     "[reading-queue] parks a refused %s at once and still syncs the next job",

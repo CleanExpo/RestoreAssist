@@ -147,6 +147,26 @@ describe("POST /api/inspections/[id]/moisture — keyed save (RA-8940)", () => {
   });
 });
 
+describe("POST /api/inspections/[id]/moisture — a reading that waited for signal", () => {
+  const savedTime = async (held?: string) => {
+    const request = postRequest(ocrBody());
+    if (held !== undefined) request.headers.set("x-restoreassist-held-ms", held);
+    expect((await POST(request, { params })).status).toBe(201);
+    return moistureCreate.mock.calls.at(-1)![0].data.recordedAt as Date | undefined;
+  };
+
+  it("keeps the time it was taken, so it can't pass for newer than a later reading", async () => {
+    const twoHours = 2 * 60 * 60 * 1000;
+    const takenAt = (await savedTime(String(twoHours)))!.getTime();
+    expect(Math.abs(Date.now() - twoHours - takenAt)).toBeLessThan(5_000);
+  });
+
+  it.each([undefined, "", "0", "-5", "soon", "1e9", String(91 * 24 * 60 * 60 * 1000)])(
+    "'%s' leaves the time it arrived",
+    async (held) => expect(await savedTime(held)).toBeUndefined(),
+  );
+});
+
 describe("POST /api/inspections/[id]/moisture — vision-extracted reading", () => {
   it("logs the reading with its OCR provenance intact", async () => {
     const response = await POST(postRequest(ocrBody()), { params });

@@ -1,3 +1,4 @@
+import { capturedAt } from "@/lib/offline/captured-at";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -119,6 +120,8 @@ export async function POST(
                 airCirculation: body.airCirculation ?? false,
                 weatherConditions: sanitizedWeather,
                 notes: sanitizedNotes,
+                // Undefined leaves the time it arrived.
+                recordedAt: capturedAt(request.headers),
               },
             }),
         );
