@@ -1,7 +1,8 @@
 {
   "slug": "iicrc-damage-classes",
-  "title": "IICRC Water Damage Classes Explained — Classes 1, 2, 3 & 4 for Australian Restorers",
-  "description": "Understand the four IICRC S500 water damage classes and how they determine equipment loads, drying strategies, and scope. Essential knowledge for Australian restoration technicians. RestoreAssist automates class-based equipment calculations for every inspection.",
+  "title": "IICRC Water Damage Classes and Categories Explained — A Guide for Australian Restorers",
+  "seoTitle": "IICRC Water Damage Classes and Categories Explained",
+  "description": "Water damage classes 1 to 4 and categories 1 to 3 explained, with the 5% and 40% thresholds, a worked room example and the 2026 advice on storm water.",
   "youtubeId": "",
   "thumbnailUrl": [
     "https://placehold.co/480x480/06b6d4/white?text=RestoreAssist",
@@ -9,18 +10,104 @@
     "https://placehold.co/1280x720/06b6d4/white?text=RestoreAssist"
   ],
   "uploadDate": "2026-03-30",
+  "updatedDate": "2026-12-29",
   "duration": "PT3M",
   "keywords": [
-    "IICRC damage classes",
+    "water damage classes",
+    "water damage categories",
+    "category 1 water damage",
+    "category 2 water damage",
+    "category 3 water damage",
     "water damage class 1",
     "water damage class 2",
     "water damage class 3",
     "water damage class 4",
-    "IICRC S500",
-    "structural drying",
-    "Australian restoration"
+    "IICRC damage classes"
   ],
   "author": "Phill McGurk | RestoreAssist",
-  "transcript": "## What Are IICRC Water Damage Classes?\n\nUnder IICRC S500:2021, water damage is assigned a class — separate from its category — that describes how much water has been absorbed into the building materials and how difficult that water will be to remove. The class directly determines your equipment load, your drying strategy, and how long the job will take.\n\nDamage class is often confused with damage category. Category describes contamination level (clean, grey, or black water). Class describes the volume of water absorption and the porosity of the affected materials. Both must be documented on every job.\n\n## Class 1 — Least Significant\n\nClass 1 involves minimal moisture absorption. The affected area is small, the materials involved have low porosity (concrete slab, vinyl flooring, part of a wall), and little or no wet carpet or cushion is present. Evaporation rates are low because there is limited exposed wet surface area.\n\nA typical Class 1 scenario is a small leak at a toilet supply line that has affected only the vinyl floor and the base of a single wall cabinet. Equipment requirements are minimal — often one or two air movers and a small dehumidifier will suffice.\n\n## Class 2 — Significant\n\nClass 2 involves the entire room, including carpet and cushion. Water has wicked up walls to a height of less than 60 cm. The moisture absorption is significant, but all affected materials are low-to-medium porosity.\n\nClass 2 is the most common presentation in residential water damage claims in Australia. A burst pipe that has soaked a bedroom — carpet, underlay, and wall bases — typically qualifies. Equipment requirements increase substantially: IICRC S500:2021 Appendix B tables guide you to approximately one air mover per 10–15 m² of affected floor area plus one dehumidifier per 40 m².\n\n## Class 3 — Greatest Evaporation\n\nClass 3 involves the greatest amount of water absorption and the highest evaporation potential. Water has wicked into walls above 60 cm, is present in ceilings, insulation, or structural framing, or the entire room has been saturated including upper wall materials. Ceiling-source losses (burst pipes above a ceiling) often present as Class 3.\n\nClass 3 jobs require aggressive equipment placement, including directed air movers aimed at wall cavities and, frequently, injection drying systems. Wall cavity temperatures and relative humidity must be monitored separately from the room air.\n\n## Class 4 — Specialty Drying\n\nClass 4 is reserved for materials with very low permeance that require long drying times and specialised techniques. This includes hardwood timber floors (dense wood), plaster (not plasterboard), concrete structural members, and brick masonry walls.\n\nClass 4 drying requires low-grain refrigerant (LGR) or desiccant dehumidification to reduce the ambient vapour pressure enough to draw moisture from the dense material. Standard refrigerant dehumidifiers are often insufficient. Extended drying periods of 10–21 days are not uncommon for Class 4 materials.\n\nUnder IICRC S500:2021 §9.3, the restorer must reassess the damage class during the job — a Class 2 loss that is not progressing may be reclassified as Class 4 if dense materials have absorbed significant moisture.\n\n## Documentation Requirements\n\nEach inspection report should record the initial damage class, the basis for that classification (affected area dimensions, wall wicking height, material types), any reclassification during the job, and the final drying confirmation data. This documentation chain is essential for insurance scope justification.",
+  "transcript": "Water damage is described in two ways. The **class** (1 to 4) says how much water has to evaporate. The **category** (1 to 3) says how contaminated the water is. Every job needs both.\n\nA clean burst pipe can be Class 3, and a small sewage spill can be Class 1. Class guides the first equipment estimate. Category guides protective equipment, containment and what can be kept.\n\n## Water damage classes 1 to 4\n\nClass 1 is the smallest evaporation load and Class 3 the largest. Class 4 is separate: it covers water held deep in materials that dry slowly.\n\n{{table:1}}\n\n### How to work out the class\n\n1. Measure the floor, wall and ceiling area of the affected space and add them together.\n2. Measure the area of wet porous material, such as carpet, underlay, plasterboard and insulation. Use meter readings, not just visible staining.\n3. Divide the wet area by the total area to get a percentage.\n4. Check for slow-drying materials that have taken up significant water. If they have, consider Class 4 whatever the percentage says.\n\n### Worked example: a 4 m by 3 m bedroom\n\nWith a 2.4 m ceiling, the floor is 12 m², the ceiling is 12 m² and the walls are 33.6 m². That makes 57.6 m² in total, before allowing for doors and windows.\n\n- **1 m² of wet carpet and 0.5 m² of wet plasterboard:** 1.5 ÷ 57.6 is about 3%, so Class 1.\n- **All the carpet, and plasterboard wet to 300 mm on every wall:** 16.2 ÷ 57.6 is about 28%, so Class 2.\n- **All the carpet, the whole ceiling and half the wall area:** 40.8 ÷ 57.6 is about 71%, so Class 3.\n\nIn this room, Class 2 starts at about 2.9 m² of wet porous material and Class 3 at about 23 m².\n\n### When a job is Class 4\n\nClass 4 depends on where the water is, not how far it has spread. Look for it when water has soaked into hardwood, solid plaster, brick, concrete or a layered assembly that traps moisture. These jobs often need lower humidity, heat or drying aimed at the material itself, and usually take longer.\n\n### Why older guides say 60 cm\n\nOlder training material described Class 2 by water wicking less than 24 inches, or about 60 cm, up the walls. Current definitions use the share of wet porous surface instead. If your report template still relies on wicking height, record the measured areas as well.\n\n## Water damage categories 1 to 3\n\nCategory 1 is clean, Category 2 is significantly contaminated and Category 3 is grossly contaminated.\n\n{{table:2}}\n\n### The source is only the starting point\n\nThe category depends on where the water came from and on its condition after it has touched materials on site. Clean water that runs through a dirty subfloor may no longer be clean. Time and temperature matter too, because both affect what grows in the water.\n\nThere is no fixed clock. Do not move a job from Category 1 to Category 2 only because a set number of hours has passed. Record what you found that supports the change.\n\n### Storm water is not automatically Category 3\n\nIn February 2026 the committee responsible for the international water damage standard published a position statement on this point. It says water coming in from above, wind-driven rain and other weather-related water are not automatically Category 3. They are Category 3 when the inspection finds the water is grossly contaminated.\n\nFor a storm job, record the path the water took, what it touched and what you saw or tested. Write down the reason for the category, not just the number.\n\n### What the category changes\n\n- **Category 1:** drying can proceed without contamination controls.\n- **Category 2 and Category 3:** use contamination controls, and remediate before restorative drying.\n- **Higher-risk situations:** where occupants are vulnerable or a particular contaminant is suspected, an indoor environmental professional may be needed.\n\nFor sewage work, see [Category 3 sewage clean-up](/resources/contamination-sewage-cleanup).\n\n## What to record\n\nFor the class:\n\n- The dimensions of the affected space, and the wet area for each material\n- The percentage you calculated\n- Any slow-drying materials, with their readings\n\nFor the category:\n\n- The source, and how you confirmed it\n- The time of loss, if known, and the time you arrived\n- What the water passed through or touched\n- Photos, odour, visible contamination and any test results\n\nFor both, note the date and reason if your decision changes during the job.\n\nClass gives you a starting point for equipment. Daily readings should decide what stays, moves or comes off site. See [equipment placement](/resources/equipment-placement-ratios) and [confirming a drying goal](/resources/drying-goal-achievement).\n\nThis is a plain-English summary. Check the current published standard before you rely on it in a dispute.",
+  "tables": [
+    {
+      "caption": "Water damage classes at a glance",
+      "columns": [
+        "Class",
+        "Wet porous material, as a share of floor, wall and ceiling area",
+        "Typical job"
+      ],
+      "rows": [
+        [
+          "Class 1",
+          "Less than about 5%",
+          "A small supply leak that wets a corner of carpet and a short run of skirting"
+        ],
+        [
+          "Class 2",
+          "About 5% to 40%",
+          "A burst pipe that soaks a bedroom carpet and the bottom of the plasterboard"
+        ],
+        [
+          "Class 3",
+          "More than about 40%",
+          "Water from above that wets the ceiling, walls and carpet"
+        ],
+        [
+          "Class 4",
+          "Not set by area: significant water is held in slow-drying materials or assemblies",
+          "Wet hardwood floors, solid plaster, brick or concrete"
+        ]
+      ]
+    },
+    {
+      "caption": "Water damage categories at a glance",
+      "columns": [
+        "Category",
+        "Contamination",
+        "Common sources"
+      ],
+      "rows": [
+        [
+          "Category 1",
+          "No substantial risk to people",
+          "Broken supply lines, or a clean sink or bath overflow"
+        ],
+        [
+          "Category 2",
+          "Significant contamination that can cause discomfort or sickness",
+          "Washing machine or dishwasher discharge, sump pump failure"
+        ],
+        [
+          "Category 3",
+          "Grossly contaminated",
+          "Sewage, seawater, rising river or creek water"
+        ]
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "label": "Restoration & Remediation: How to identify the classes of water damage, March 2024",
+      "url": "https://www.randrmagonline.com/articles/90774-how-to-identify-the-classes-of-water-damage"
+    },
+    {
+      "label": "Wikipedia: Water damage, classes and categories",
+      "url": "https://en.wikipedia.org/wiki/Water_damage"
+    },
+    {
+      "label": "Restoration & Remediation: the older class descriptions and equipment estimates, August 2007",
+      "url": "https://www.randrmagonline.com/articles/83779-the-iicrc-s500-approach-to-determining-initial-equipment-usage"
+    },
+    {
+      "label": "INCLEAN: Australian water damage restoration standard published, April 2025",
+      "url": "https://incleanmag.com.au/australia-standard-published-as-iicrc-s500-standard-for-professional-water-damage-restoration/"
+    },
+    {
+      "label": "Consensus body position statement on weather-related water, February 2026 (PDF)",
+      "url": "https://iicrc.org/wp-content/uploads/2026/04/Weather-Related-Position-Statement_2026.pdf"
+    },
+    {
+      "label": "Cleanfax: key terms, including why category definitions carry no time limits, April 2016",
+      "url": "https://cleanfax.com/practical-application-s500-2015-key-terms/"
+    }
+  ],
   "videoScript": "G'day, welcome back to RestoreAssist. Today we're covering one of the fundamentals — IICRC water damage classes. This is one of those things that trips up a lot of technicians, especially when they mix it up with water categories. They're two completely different things, so let's get clear on it.\n\nWater category tells you about contamination — how dirty the water is. Water class tells you about absorption — how much water has soaked into the building materials and how hard it's going to be to get it out. You need both on every single report.\n\nClass 1 is the least significant. Small area, low-porosity materials — think a small section of vinyl floor or the base of a wall unit. Not much wet surface area, so evaporation is limited. A couple of air movers and a small dehumidifier will usually get you there.\n\nClass 2 is what you'll see most often in residential work. The whole room is affected — carpet, underlay, walls up to about 60 centimetres high. This is your typical burst pipe in a bedroom. Equipment requirements jump significantly here. IICRC S500 Appendix B guides you to roughly one air mover per 10 to 15 square metres plus one dehumidifier per 40 square metres.\n\nClass 3 is where it gets more serious. Water has wicked above 60 centimetres, it's into the ceiling space, it's in the framing. A burst pipe above a plasterboard ceiling that's rained down into a room will often present as Class 3. You'll need directed air movers, possibly injection drying rigs, and you need to be monitoring wall cavity conditions separately from room air.\n\nClass 4 is specialty drying territory. Dense materials — hardwood timber floors, solid plaster, brick masonry, thick concrete. These materials have very low permeance, meaning moisture moves through them very slowly. You need LGR or desiccant dehumidification to pull the ambient vapour pressure low enough to draw moisture out. Don't expect a quick turnaround — Class 4 drying can run 10 to 21 days.\n\nOne thing that catches people out: you can reclassify during a job. If you start on a Class 2 and you're not seeing the drying progression you expect, check whether dense materials are involved — you might actually be looking at a Class 4. IICRC S500 section 9.3 specifically requires you to reassess as the job develops.\n\nIn RestoreAssist, when you log your damage class on the inspection, the equipment calculator automatically uses IICRC Appendix B ratios to generate your equipment placement recommendations. Change the class, and the quantities update instantly.\n\nIf you want to see that in action, head to restoreassist.app and have a look at the equipment calculator — it'll save you time on every job."
 }

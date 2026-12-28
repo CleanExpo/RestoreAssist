@@ -217,6 +217,8 @@ export interface ArticleSchemaInput {
   path: string;
   /** ISO 8601 publication date, as recorded in the article's data. */
   datePublished: string;
+  /** ISO 8601 date the text was last revised, when it has been. */
+  dateModified?: string;
   /** The author name exactly as the page shows it. */
   authorName: string;
   /** Path of the share image, e.g. OG_SHARE_PATH. */
@@ -230,6 +232,7 @@ export function articleSchema(input: ArticleSchemaInput): JsonLdObject {
     headline: input.title,
     description: input.description,
     datePublished: input.datePublished,
+    ...(input.dateModified ? { dateModified: input.dateModified } : {}),
     mainEntityOfPage: absoluteUrl(input.path),
     image: absoluteUrl(input.imagePath),
     author: { "@type": "Organization", name: input.authorName },
