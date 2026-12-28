@@ -14,7 +14,6 @@ import { authOptions } from "@/lib/auth";
 import { InterviewAnalyticsService } from "@/lib/forms/analytics";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
-import { isPlatformSupportOperator } from "@/lib/auth/assert-tenancy";
 
 type Caller = { id: string; role: string; organizationId: string | null };
 
@@ -106,16 +105,13 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ users });
     }
 
-    const platform =
-      user.role === "ADMIN" && (await isPlatformSupportOperator(user.id));
-
     // Get user-specific analytics
     if (userId) {
       // Security: users see their own analytics; a firm ADMIN also sees their
-      // own firm's people, never another firm's (RA-8043b).
+      // own firm's people, never another firm's (RA-8043b). RestoreAssist
+      // staff are held to the same rule (RA-9330).
       const allowed =
         userId === user.id ||
-        platform ||
         (user.role === "ADMIN" && (await teamMemberIds(user)).includes(userId));
       if (!allowed) {
         return apiError(request, {
@@ -153,14 +149,13 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      const memberIds = platform ? null : await teamMemberIds(user);
+      const memberIds = await teamMemberIds(user);
       const canView =
-        platform ||
         template.isSystemTemplate ||
         template.userId === user.id ||
         (user.role === "ADMIN" &&
           template.userId !== null &&
-          (memberIds ?? []).includes(template.userId));
+          memberIds.includes(template.userId));
 
       if (!canView) {
         return apiError(request, {
@@ -173,7 +168,7 @@ export async function GET(request: NextRequest) {
       const analytics =
         await InterviewAnalyticsService.getTemplatePerformanceAnalytics(
           templateId,
-          memberIds ?? undefined,
+          memberIds,
         );
       return NextResponse.json(analytics);
     }
