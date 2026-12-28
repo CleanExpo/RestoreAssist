@@ -66,7 +66,9 @@ export async function DELETE(request: NextRequest) {
     // The rows are held first, so a report can't be linked to one meanwhile.
     const mine = await ownRecords(session.user.id);
     const deletedCount = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "Client" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`;
+      await tx.$queryRaw(
+        Prisma.sql`SELECT id FROM "Client" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`,
+      );
       if (await tx.report.count({ where: { clientId: { in: ids } } })) return null;
       return (await tx.client.deleteMany({ where: { id: { in: ids }, ...mine } })).count;
     });
