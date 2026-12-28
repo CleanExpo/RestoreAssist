@@ -13,6 +13,7 @@
 import { Integration } from "@prisma/client";
 import { getValidQuickBooksAccessToken } from "@/lib/services/quickbooks/credentials";
 import { type Country, getGstTreatment } from "../gst-rules";
+import { invoiceAdjustmentLines } from "../invoices/adjustment-lines";
 import { isOAuthIntegration } from "./identity";
 
 async function withQuickBooksCredentials(integration: Integration): Promise<Integration> {
@@ -199,8 +200,13 @@ export async function syncInvoiceToQuickBooks(
     integration,
   );
 
-  // Prepare line items
-  const lineItems: QuickBooksInvoice["Line"] = invoice.lineItems.map(
+  // Prepare line items, with the discount and shipping as lines of their own
+  const adjustments = invoiceAdjustmentLines(invoice, gst.ratePercent);
+  const lineItems: QuickBooksInvoice["Line"] = [
+    ...invoice.lineItems,
+    ...adjustments.discount,
+    ...(adjustments.shipping ? [adjustments.shipping] : []),
+  ].map(
     (item: any) => {
       const amount = item.total / 100; // Convert cents to dollars with GST included
       const unitPrice = item.unitPrice / 100; // Unit price excluding GST
@@ -220,33 +226,6 @@ export async function syncInvoiceToQuickBooks(
       };
     },
   );
-
-  // Add discount as negative line item if present
-  if (invoice.discountAmount && invoice.discountAmount > 0) {
-    lineItems.push({
-      DetailType: "SalesItemLineDetail",
-      Amount: -(invoice.discountAmount / 100),
-      Description: "Discount",
-      SalesItemLineDetail: {
-        Qty: 1,
-        UnitPrice: -(invoice.discountAmount / 100),
-      },
-    });
-  }
-
-  // Add shipping as line item if present
-  if (invoice.shippingAmount && invoice.shippingAmount > 0) {
-    lineItems.push({
-      DetailType: "SalesItemLineDetail",
-      Amount: invoice.shippingAmount / 100,
-      Description: "Shipping & Delivery",
-      SalesItemLineDetail: {
-        Qty: 1,
-        UnitPrice: invoice.shippingAmount / 100,
-        TaxCodeRef: { value: gst.qboTaxRateName }, // AU: "GST", NZ: "GST NZ"
-      },
-    });
-  }
 
   // Prepare QuickBooks invoice payload
   const qbInvoice: QuickBooksInvoice = {

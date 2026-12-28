@@ -16,6 +16,7 @@
 import { Integration } from "@prisma/client";
 import { getValidMYOBAccessToken } from "@/lib/services/myob/credentials";
 import { type Country, getGstTreatment } from "../gst-rules";
+import { invoiceAdjustmentLines } from "../invoices/adjustment-lines";
 import { isOAuthIntegration } from "./identity";
 
 async function withMYOBCredentials(integration: Integration): Promise<Integration> {
@@ -208,8 +209,12 @@ export async function syncInvoiceToMYOB(
     (dueDate.getTime() - invoiceDate.getTime()) / (1000 * 60 * 60 * 24),
   );
 
-  // Prepare line items
-  const lines: MYOBInvoice["Lines"] = invoice.lineItems.map((item: any) => ({
+  // Prepare line items, with the discount as lines of its own
+  const adjustments = invoiceAdjustmentLines(invoice, gst.ratePercent);
+  const lines: MYOBInvoice["Lines"] = [
+    ...invoice.lineItems,
+    ...adjustments.discount,
+  ].map((item: any) => ({
     Type: "Transaction",
     Description:
       item.description + (item.category ? ` (${item.category})` : ""),
@@ -220,17 +225,6 @@ export async function syncInvoiceToMYOB(
       TaxCode: { UID: gst.myobTaxCode }, // Resolved by MYOB — AU: "GST", NZ: "GST15"
     }),
   }));
-
-  // Add discount as negative line item if present
-  if (invoice.discountAmount && invoice.discountAmount > 0) {
-    lines.push({
-      Type: "Transaction",
-      Description: "Discount",
-      Total: -(invoice.discountAmount / 100),
-      Quantity: 1,
-      UnitPrice: -(invoice.discountAmount / 100),
-    });
-  }
 
   // Prepare MYOB invoice payload
   const myobInvoice: MYOBInvoice = {
@@ -247,9 +241,9 @@ export async function syncInvoiceToMYOB(
     Lines: lines,
     Status: mapInvoiceStatusToMYOB(invoice.status),
     ...(invoice.notes && { Comment: invoice.notes }),
-    ...(invoice.shippingAmount &&
-      invoice.shippingAmount > 0 && {
-        Freight: invoice.shippingAmount / 100,
+    ...(adjustments.shipping && {
+        // Tax inclusive, like every other amount on this invoice.
+        Freight: adjustments.shipping.total / 100,
         FreightTaxCode: { UID: gst.myobTaxCode },
       }),
   };
