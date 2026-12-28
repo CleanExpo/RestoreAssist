@@ -257,14 +257,23 @@ describe("readings on two meter scales", () => {
     expect(judgeDrying(rows as never, null).met).toBe(false);
   });
 
-  it("a manual revisit is judged and counted on the point's own scale", async () => {
+  it("a manual revisit is not put on a scale once the job has used both", async () => {
     const r = await report([
       mc("ref", 18, { isBaseline: true, location: "Study" }),
       wme("a", 23),
       reading({ id: "b", moistureLevel: 15, ...next }),
     ]);
     expect(r.overallDryingStatus).toBe("UNRESOLVED");
-    expect(r.dailyLogs[1]).toMatchObject({ readings: [{ unit: "WME", notCompared: "Needs a matching reference" }], moisture: [{ scale: "WME" }] });
+    expect(r.dailyLogs[1]).toMatchObject({ readings: [{ unit: null, notCompared: "Needs a matching reference" }], moisture: [{ scale: null }] });
+  });
+
+  it("a manual revisit is judged and counted on the point's own scale when the job has used one", async () => {
+    const r = await report([
+      wme("ref", 18, { isBaseline: true, location: "Study" }),
+      wme("a", 23),
+      reading({ id: "b", moistureLevel: 15, ...next }),
+    ]);
+    expect(r.dailyLogs[1]).toMatchObject({ readings: [{ unit: "WME", target: 18 }], moisture: [{ scale: "WME" }] });
   });
 });
 

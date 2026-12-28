@@ -63,15 +63,37 @@ describe("judgeReadings", () => {
     const pin = { mapX: 0.1, mapY: 0.5, unit: "WME" };
     const { readings } = judgeReadings([
       reference(18, "WME"),
-      reference(10, "PERCENT_MC"),
       reading({ ...pin, moistureLevel: 30 }),
       reading({ ...pin, unit: null, moistureLevel: 15, recordedAt: "2026-12-22T00:00:00Z" }),
       reading({ mapX: 0.8, mapY: 0.5, moistureLevel: 15 }),
     ]);
-    expect(printedReading(readings[3])).toMatchObject({ readingText: "15% WME (scale assumed)", status: "WITHIN GOAL" });
-    // The far pin takes the stricter of the two goals it could have.
-    expect(readings[4].goal?.target).toBe(10);
-    expect(readings[4].status).toBe("drying");
+    expect(printedReading(readings[2])).toMatchObject({ readingText: "15% WME (scale assumed)", status: "WITHIN GOAL" });
+    // Nothing says which scale the far pin was read on.
+    expect(readings[3].status).toBe("unresolved");
+  });
+
+  it("no scale is worked out once a reference shows the job used both", () => {
+    const pin = { mapX: 0.1, mapY: 0.5, unit: "WME" };
+    const { readings, points } = judgeReadings([
+      reference(18, "WME"),
+      reference(10, "PERCENT_MC"),
+      reading({ ...pin, moistureLevel: 30 }),
+      reading({ ...pin, unit: null, moistureLevel: 15, recordedAt: "2026-12-22T00:00:00Z" }),
+    ]);
+    // Held to the stricter goal, and the wet reading still stands on its own scale.
+    expect(readings[3]).toMatchObject({ status: "drying", goal: { target: 10 } });
+    expect(points.map(([newest]) => newest.row.moistureLevel).sort()).toEqual([15, 30]);
+  });
+
+  it("two unplaced visits to a spot with two pins never clear each other", () => {
+    const { points } = judgeReadings([
+      reference(12, "WME"),
+      reading({ mapX: 0.2, mapY: 0.2, moistureLevel: 11 }),
+      reading({ mapX: 0.8, mapY: 0.8, moistureLevel: 10 }),
+      reading({ moistureLevel: 35, recordedAt: "2026-12-22T00:00:00Z" }),
+      reading({ moistureLevel: 8, recordedAt: "2026-12-23T00:00:00Z" }),
+    ]);
+    expect(points.map(([newest]) => newest.row.moistureLevel).sort((a, b) => a - b)).toEqual([8, 10, 11, 35]);
   });
 
   it("is not compared, never dry, when the reference is on the other scale", () => {

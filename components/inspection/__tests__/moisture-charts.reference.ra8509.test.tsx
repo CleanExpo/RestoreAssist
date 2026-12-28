@@ -26,6 +26,7 @@ vi.mock("recharts", async (importOriginal) => {
 import MoistureTrendChart from "@/components/inspection/MoistureTrendChart";
 import DryingProgressChart from "@/components/inspection/DryingProgressChart";
 import MoistureMappingCanvas from "@/components/inspection/MoistureMappingCanvas";
+import { dryingDayNumber } from "@/lib/drying/day-number";
 import { DRYING_GOAL_BASIS_SHORT, STATUS_COLORS } from "@/lib/iicrc-dry-standards";
 
 afterEach(cleanup);
@@ -72,6 +73,27 @@ it("the trend chart judges mixed materials each by its own guide, with no shared
   expect(screen.getByText(/1 location above/)).toBeInTheDocument();
   expect(container.textContent).toContain("Lounge wall (guide ≤1.5%)");
   expect(container.textContent).not.toContain("Guide ≤19%");
+});
+
+it("the trend chart dates a visit where the business works", () => {
+  // 08:00 on 2 November in Brisbane; still 1 November in Los Angeles.
+  const readings = [{ ...trendReadings[0], recordedAt: "2026-11-01T22:00:00Z" }];
+  for (const [timeZone, day] of [["Australia/Brisbane", "2 Nov"], ["America/Los_Angeles", "1 Nov"]]) {
+    const { container, unmount } = render(<MoistureTrendChart readings={readings} timeZone={timeZone} />);
+    expect(container.textContent).toMatch(new RegExp(`(^|\\D)${day}`));
+    unmount();
+  }
+});
+
+it("days without a visit still count, across a month and a year end", () => {
+  expect(dryingDayNumber("2026-11-01", "2026-11-01")).toBe(1);
+  expect(dryingDayNumber("2026-11-03", "2026-11-01")).toBe(3);
+  expect(dryingDayNumber("2027-01-01", "2026-12-31")).toBe(2);
+});
+
+it("the progress chart's table names the material that was recorded", () => {
+  render(<DryingProgressChart readings={progressReadings.map((r) => ({ ...r, surfaceType: "Plywood" }))} />);
+  expect(screen.getByRole("cell", { name: "Plywood" })).toBeInTheDocument();
 });
 
 it("the progress chart draws no shared line across materials with different guides", () => {

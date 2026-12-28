@@ -58,6 +58,8 @@ export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
   "The readings have changed since drying was signed off. Sign off again.";
+export const SIGN_OFF_UNPROVEN =
+  "Drying was signed off before we kept a record of the readings behind it, so we can't show what it covered. Check the readings, then sign off again.";
 export const READINGS_CHANGED_SINCE_MET =
   "The readings have changed since the drying goal was met. Check the latest ones, then sign off.";
 export const READINGS_CHANGED_WHILE_SIGNING =
@@ -198,10 +200,15 @@ export function attestedReadings({ evidence }: DryingJudgement): AttestedReading
   }));
 }
 
-/** What is stored with a sign-off: the readings judged, and their version. */
+/**
+ * What is stored with a sign-off: the readings judged, their version, and
+ * everything the signer was shown. A reading or a reference can be edited or
+ * removed later, so the record has to hold its own copy of both.
+ */
 export function signOffRecord(judged: DryingJudgement): Prisma.InputJsonObject {
   return {
     version: evidenceVersion(judged),
+    evidence: attestedReadings(judged) as unknown as Prisma.InputJsonValue,
     readings: judged.evaluation.snapshot as unknown as Prisma.InputJsonValue,
   };
 }
@@ -212,9 +219,18 @@ export function signOffRecord(judged: DryingJudgement): Prisma.InputJsonObject {
  * needs a new sign-off.
  */
 export function signOffCovers(finalReadingsSnapshot: unknown, now: DryingJudgement): boolean {
-  const signed = finalReadingsSnapshot as { version?: unknown } | null | undefined;
-  return now.met && signed?.version === evidenceVersion(now);
+  return now.met && signedVersion(finalReadingsSnapshot) === evidenceVersion(now);
 }
+
+const signedVersion = (finalReadingsSnapshot: unknown) =>
+  (finalReadingsSnapshot as { version?: unknown } | null | undefined)?.version;
+
+/**
+ * Why a sign-off no longer counts. One from before versions were kept proves
+ * nothing about a change, so it must never be reported as one.
+ */
+export const signOffLapsedBecause = (finalReadingsSnapshot: unknown): string =>
+  signedVersion(finalReadingsSnapshot) ? SIGN_OFF_OUT_OF_DATE : SIGN_OFF_UNPROVEN;
 
 /**
  * Holds the job's readings still until the transaction ends. Every new reading

@@ -1173,19 +1173,27 @@ export default function InspectionDetailPage({
   };
 
   const handleDeleteMoisture = async (readingId: string) => {
+    const position = moistureReadings.findIndex((r) => r.id === readingId);
+    const removed = moistureReadings[position];
+    if (!removed) return;
     setMoistureReadings((prev) => prev.filter((r) => r.id !== readingId));
+    // Only this one goes back: readings added since the page loaded stay.
+    const putBack = () => {
+      setMoistureReadings((prev) =>
+        prev.some((r) => r.id === readingId)
+          ? prev
+          : [...prev.slice(0, position), removed, ...prev.slice(position)],
+      );
+      toast.error("Failed to delete reading");
+    };
     try {
       const res = await fetch(
         `/api/inspections/${inspection!.id}/moisture/${readingId}`,
         { method: "DELETE" },
       );
-      if (!res.ok) {
-        setMoistureReadings(inspection!.moistureReadings);
-        toast.error("Failed to delete reading");
-      }
+      if (!res.ok) putBack();
     } catch {
-      setMoistureReadings(inspection!.moistureReadings);
-      toast.error("Failed to delete reading");
+      putBack();
     }
   };
 
@@ -1952,9 +1960,9 @@ export default function InspectionDetailPage({
                 Moisture Readings
               </div>
               <div className="text-2xl font-bold text-brand-harbour-700 dark:text-brand-harbour-400">
-                {inspection.moistureReadings.length}
+                {moistureReadings.length}
               </div>
-              {inspection.moistureReadings.length > 0 && (
+              {moistureReadings.length > 0 && (
                 <div className="text-xs text-neutral-500 mt-1">
                   {pointsSummary(judgedReadings)}
                 </div>
@@ -2011,7 +2019,7 @@ export default function InspectionDetailPage({
               reportId={inspection.reportId}
               sketchRoomCount={sketchRooms.length}
               photoCount={inspection.photos.length}
-              moistureCount={inspection.moistureReadings.length}
+              moistureCount={moistureReadings.length}
               hasClassification={inspection.classifications.length > 0}
               showCompletenessInbox={isManagerOps}
             />

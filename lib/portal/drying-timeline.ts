@@ -15,7 +15,7 @@ import { forecastPoint } from "@/lib/drying/forecast";
 import { DEFAULT_TIME_ZONE } from "@/lib/calendar/zoned-time";
 import { judgeReadings } from "@/lib/moisture/judged-readings";
 import type { MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
-import { areaOfReading } from "@/lib/moisture/reading-room-join";
+import { areaOfReading, areasHintedAt } from "@/lib/moisture/reading-room-join";
 
 const DEFAULT_CATEGORY = "Category 2";
 const DEFAULT_CLASS = "Class 2";
@@ -106,34 +106,43 @@ export function buildDryingTimeline(
   };
   const { points } = judgeReadings(input.readings, input.materialTargets);
 
-  // Each point counts in one area. One that could be in several finishes none
-  // of them: nobody can tell which area it speaks for.
+  // Each point counts in one area. One that could be in several, or whose place
+  // only hints at an area ("Kitchen — floor"), finishes none of them: nobody
+  // can tell which area it speaks for.
   const pointsOf = new Map<string, typeof points>();
-  const unplaced = new Set<string>();
+  const unplacedIn = new Map<string, typeof points>();
   for (const point of points) {
     const found = areaOfReading(point[0].row, input.areas);
-    if (!found) continue;
-    if ("area" in found) {
+    if (found && "area" in found) {
       pointsOf.set(found.area.id, [...(pointsOf.get(found.area.id) ?? []), point]);
-    } else {
-      for (const area of found.couldBe) unplaced.add(area.id);
+      continue;
+    }
+    const couldBe = found?.couldBe ?? areasHintedAt(point[0].row, input.areas);
+    for (const area of couldBe) {
+      unplacedIn.set(area.id, [...(unplacedIn.get(area.id) ?? []), point]);
     }
   }
 
   const states: AreaDryingState[] = [];
   for (const area of input.areas) {
     const areaPoints = pointsOf.get(area.id) ?? [];
-    const uncertain = unplaced.has(area.id);
-    if (areaPoints.length === 0 && !uncertain) continue;
+    const unplaced = unplacedIn.get(area.id) ?? [];
+    if (areaPoints.length === 0 && unplaced.length === 0) continue;
 
     const place = { areaId: area.id, areaLabel: area.roomZoneId };
-    const notDry = areaPoints.filter(([newest]) => newest.status !== "dry");
-    if (notDry.length === 0) {
+    const notDry = [...areaPoints, ...unplaced].filter(([newest]) => newest.status !== "dry");
+    if (unplaced.length > 0) {
+      // No progress is claimed and no date given until the point is placed. A
+      // wet one could be this area's, so it can't be called on track either.
       states.push({
         ...place,
-        status: "on-track",
-        estimateLabel: uncertain ? BEING_CHECKED_LABEL : DRY_COMPLETE_ESTIMATE_LABEL,
+        status: notDry.length > 0 ? "needs-attention" : "on-track",
+        estimateLabel: BEING_CHECKED_LABEL,
       });
+      continue;
+    }
+    if (notDry.length === 0) {
+      states.push({ ...place, status: "on-track", estimateLabel: DRY_COMPLETE_ESTIMATE_LABEL });
       continue;
     }
 
@@ -146,7 +155,7 @@ export function buildDryingTimeline(
     // The area is dry when its slowest point is. One point without a date
     // leaves the whole area without one.
     const dates = forecasts.map((f) => f?.dryOn ?? null);
-    const dryOn = !uncertain && dates.every((d) => d !== null)
+    const dryOn = dates.every((d) => d !== null)
       ? new Date(Math.max(...dates.map((d) => d.getTime())))
       : null;
     states.push({
@@ -159,7 +168,7 @@ export function buildDryingTimeline(
   return states;
 }
 
-const BEING_CHECKED_LABEL = "Estimate: on track. We're still checking this area's readings.";
+const BEING_CHECKED_LABEL = "Estimate: we're still checking this area's readings.";
 
 function estimateFor(status: AreaDryingStatus, dryOn: Date | null, timeZone: string): string {
   if (!dryOn) {

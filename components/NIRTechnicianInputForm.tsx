@@ -490,6 +490,8 @@ export default function NIRTechnicianInputForm({
     "Enter both temperature and humidity, or clear both before saving.";
 
   // Moisture Readings
+  /** The drying goals stored for the job, so its maps agree with the job page. */
+  const [materialTargets, setMaterialTargets] = useState<unknown>(undefined);
   const [moistureReadings, setMoistureReadings] = useState<
     Array<{
       id: string;
@@ -1025,6 +1027,7 @@ export default function NIRTechnicianInputForm({
                 latestReading.weatherConditions ?? prev.weatherConditions,
             }));
           }
+          setMaterialTargets(data.inspection.dryingGoalRecord?.materialTargets);
           if (data.inspection.moistureReadings) {
             setMoistureReadings(data.inspection.moistureReadings);
 
@@ -2845,6 +2848,7 @@ export default function NIRTechnicianInputForm({
             </h3>
             <MoistureMappingCanvas
               readings={moistureReadings.map((r) => ({ ...r, notes: null }))}
+              materialTargets={materialTargets}
               initialPoints={moistureMapPoints}
               initialBackgroundImage={floorPlanImageUrl}
               readonly={true}
@@ -3666,6 +3670,7 @@ export default function NIRTechnicianInputForm({
 
           <MoistureMappingCanvas
             readings={moistureReadings.map((r) => ({ ...r, notes: null }))}
+            materialTargets={materialTargets}
             initialPoints={moistureMapPoints}
             initialBackgroundImage={floorPlanImageUrl}
             onPointsChange={(points) => {

@@ -108,6 +108,15 @@ describe("points and their names (RA-8804)", () => {
     });
   });
 
+  it("a later visit never renumbers same-named points", () => {
+    const down = row("1", { sketchRoomId: "down", moistureLevel: 35 });
+    const up = row("2", { sketchRoomId: "up", moistureLevel: 5 });
+    const before = pointNames([up, down]);
+    const after = pointNames([row("3", { sketchRoomId: "down", moistureLevel: 29 }), up, down]);
+    for (const id of ["1", "2"]) expect(after.get(id)).toBe(before.get(id));
+    expect([after.get("1"), after.get("3")]).toEqual(["Hall, timber, Surface, point 1", "Hall, timber, Surface, point 1"]);
+  });
+
   it("a reading never replaces one on another meter scale, and each has its own name", () => {
     const rows = [
       row("1", { unit: "WME", moistureLevel: 30 }),

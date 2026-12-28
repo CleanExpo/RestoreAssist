@@ -17,6 +17,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { dryingDayNumber } from "@/lib/drying/day-number";
 import { moistureText, readingText, type MeterScale } from "@/lib/moisture/units";
 import { MeterPhotoCapture } from "@/components/inspection/MeterPhotoCapture";
 import MoistureTrendChart from "@/components/inspection/MoistureTrendChart";
@@ -83,6 +84,7 @@ interface MonitoringReport {
   inspectionDate: string | null;
   /** YYYY-MM-DD where the business works: Day 1 of the drying record. */
   startDate?: string | null;
+  timeZone?: string;
   iicrcReference: string;
   affectedAreas: Array<{
     roomZoneId: string;
@@ -461,6 +463,7 @@ export default function MonitoringPage({
               <MoistureTrendChart
                 readings={chartReadings}
                 references={references}
+                timeZone={report.timeZone}
               />
             </CardContent>
           </Card>
@@ -487,8 +490,8 @@ export default function MonitoringPage({
           <h2 className="text-base font-semibold text-neutral-900 dark:text-white">
             Daily Log Timeline
           </h2>
-          {[...report.dailyLogs].reverse().map((log, revIdx) => {
-            const dayNumber = report.dailyLogs.length - revIdx;
+          {[...report.dailyLogs].reverse().map((log) => {
+            const dayNumber = dryingDayNumber(log.date, report.startDate ?? report.dailyLogs[0].date);
             return (
               <Card key={log.date} className="overflow-hidden">
                 {/* Day header */}

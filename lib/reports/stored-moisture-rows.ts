@@ -1,0 +1,127 @@
+/**
+ * RA-8804: moisture readings kept in a report's own JSON, for a report whose
+ * job has no readings of its own, ready to be judged.
+ *
+ * `readSavedReadings` finds the figures, whichever form saved them. The office
+ * PDF, the client PDF and the client page all come through here, so they show
+ * the same rows, set the same goals and give the same verdicts.
+ */
+import {
+  dryingGoalTableRows,
+  getDryStandard,
+  hasGuideValue,
+  moistureRowGoal,
+  pickReferenceReadings,
+  storedTargetFor,
+  storedTargetsByMaterial,
+  surfaceKey,
+  type DryingGoalTableRow,
+  type MoistureRowStatus,
+} from "@/lib/iicrc-dry-standards";
+import { isMoistureContentUnit, readingText } from "@/lib/moisture/units";
+import { readSavedReadings } from "./saved-readings";
+
+export interface StoredMoistureRow {
+  location: string | null;
+  /** The material as recorded. Null when none was: that is never "Other". */
+  material: string | null;
+  surfaceType: string | null;
+  /** Null when what was saved isn't one plain figure, such as "12-18". */
+  moistureLevel: number | null;
+  /** The figure as printed; what isn't one plain figure is shown as saved. */
+  readingText: string;
+  unit: string | null;
+  isBaseline: boolean;
+  /** The target typed beside the reading on the monitoring form. */
+  savedTarget: number | null;
+  /** ISO time, or null when none was recorded. */
+  date: string | null;
+}
+
+export type JudgedStoredRow = StoredMoistureRow & { goalText: string; status: MoistureRowStatus };
+
+type Rec = Record<string, unknown>;
+
+const isRec = (v: unknown): v is Rec => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** A number, or text that is nothing but one, with or without a percent sign. */
+const figure = (value: string | null): number | null =>
+  value !== null && /^\d+(\.\d+)?\s*%?$/.test(value) ? Number.parseFloat(value) : null;
+
+const time = (value: string | null): string | null => {
+  const at = new Date(value ?? NaN);
+  return Number.isNaN(at.getTime()) ? null : at.toISOString();
+};
+
+/** Old reports also kept rows under keys of their own, and named a figure "moisture". */
+function rowsIn(stored: unknown): Rec[] {
+  const list = isRec(stored)
+    ? Array.isArray(stored.moistureReadings) ? stored.moistureReadings : Object.values(stored)
+    : stored;
+  if (!Array.isArray(list)) return [];
+  return list.filter(isRec).map((r) => ({ ...r, value: r.value ?? r.moisture }));
+}
+
+/** `stored` is the parsed column. A row without a figure is not a reading. */
+export function storedMoistureRows(stored: unknown): StoredMoistureRow[] {
+  return readSavedReadings({ moistureReadings: rowsIn(stored) }).moisture.map((r) => {
+    const moistureLevel = figure(r.value);
+    return {
+      location: r.location,
+      material: r.material,
+      surfaceType: r.material,
+      moistureLevel,
+      readingText: moistureLevel === null ? r.value : readingText(moistureLevel, r.unit),
+      unit: r.unit,
+      isBaseline: r.isBaseline === true,
+      savedTarget: figure(r.savedTarget),
+      date: time(r.recordedAt),
+    };
+  });
+}
+
+/**
+ * The job's goals, with the targets typed beside these readings. A typed target
+ * can make its material's goal stricter, never looser.
+ */
+function targetsFor(rows: ReadonlyArray<StoredMoistureRow>, materialTargets: unknown) {
+  const targets = storedTargetsByMaterial(materialTargets);
+  for (const { surfaceType, savedTarget, unit } of rows) {
+    if (savedTarget === null || !surfaceType || !isMoistureContentUnit(unit)) continue;
+    const goal =
+      storedTargetFor(targets, surfaceType) ??
+      (hasGuideValue(surfaceType) ? getDryStandard(surfaceType).dryThreshold : Infinity);
+    targets[surfaceKey(surfaceType)] = Math.min(goal, savedTarget);
+  }
+  return targets;
+}
+
+/**
+ * Each row with its goal and verdict, and the goal table that goes with them.
+ * `materialTargets`: the goals stored for the job.
+ */
+export function judgeStoredRows(
+  rows: ReadonlyArray<StoredMoistureRow>,
+  materialTargets?: unknown,
+): { readings: JudgedStoredRow[]; goalRows: DryingGoalTableRow[] } {
+  const candidates = rows.flatMap((r) =>
+    r.moistureLevel === null
+      ? []
+      : { ...r, moistureLevel: r.moistureLevel, invalidatedAt: null, recordedAt: r.date },
+  );
+  const references = pickReferenceReadings(candidates);
+  const targets = targetsFor(rows, materialTargets);
+  return {
+    readings: rows.map((r) => {
+      const { goalText, status } = moistureRowGoal(r, references, targets);
+      return { ...r, goalText, status };
+    }),
+    goalRows: dryingGoalTableRows(candidates, targets),
+  };
+}
+
+/** What a shortened list of readings has to say. Null when nothing was left out. */
+export const moistureOmittedNotice = (omitted: number | null | undefined): string | null =>
+  omitted && omitted > 0
+    ? `${omitted.toLocaleString("en-AU")} earlier reading${omitted === 1 ? " is" : "s are"} not shown here. The latest reading of every point is.`
+    : null;

@@ -4,6 +4,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 type Entry = { type: string; status: string };
 const queue = vi.hoisted(() => ({ read: async (): Promise<unknown> => [] }));
+const account = vi.hoisted(() => ({ owner: { userId: "u1" } as object | null }));
+vi.mock("@/lib/offline/account-boundary", () => ({
+  OFFLINE_CONTEXT_EVENT: "restoreassist-offline-context",
+  getOfflineOwner: () => account.owner,
+}));
 vi.mock("@/lib/nir-sync-queue", () => ({ getPendingEntries: () => queue.read() }));
 
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
@@ -13,7 +18,10 @@ const holds = (...entries: Entry[]) => (queue.read = async () => entries);
 const waiting: Entry = { type: "moisture-reading", status: "pending" };
 const show = () => renderHook(() => useQueuedReadings("job-1")).result;
 
-beforeEach(() => vi.stubGlobal("indexedDB", {}));
+beforeEach(() => {
+  account.owner = { userId: "u1" };
+  vi.stubGlobal("indexedDB", {});
+});
 afterEach(() => vi.unstubAllGlobals());
 
 it("counts this job's waiting and failed readings, and looks again when the queue changes", async () => {
@@ -67,4 +75,42 @@ it("looks again when another tab changes the queue", async () => {
   otherTab.postMessage(null);
   await waitFor(() => expect(result.current.count).toBe(1));
   otherTab.close();
+});
+
+it("an empty list says nothing until the account is confirmed, then it is read again", async () => {
+  account.owner = null;
+  holds();
+  const result = show();
+  await waitFor(() => expect(result.current).toMatchObject({ count: null, failed: true }));
+  await act(async () => expect(await result.current.look()).toBeNull());
+  account.owner = { userId: "u1" };
+  holds(waiting);
+  act(() => void window.dispatchEvent(new Event("restoreassist-offline-context")));
+  await waitFor(() => expect(result.current.count).toBe(1));
+});
+
+it("an account that changes during the look leaves the answer unknown", async () => {
+  queue.read = async () => {
+    account.owner = { userId: "u2" };
+    return [];
+  };
+  const result = show();
+  await act(async () => expect(await result.current.look()).toBeNull());
+});
+
+it("a look overtaken by a newer one answers nobody, so it can't allow a sign-off", async () => {
+  holds();
+  const result = show();
+  await waitFor(() => expect(result.current.count).toBe(0));
+  let answer = (_: Entry[]) => {};
+  queue.read = () => new Promise((resolve) => (answer = resolve));
+  let old: Promise<number | null>;
+  act(() => void (old = result.current.look()));
+  await act(async () => {
+    holds(waiting);
+    window.dispatchEvent(new Event(SYNC_QUEUE_CHANGED_EVENT));
+  });
+  await act(async () => answer([]));
+  expect(await old!).toBeNull();
+  expect(result.current.count).toBe(1);
 });

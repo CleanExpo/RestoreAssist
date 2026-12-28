@@ -31,13 +31,14 @@ const open = {
   signedOffBy: null,
   signedOffAt: null,
   signOffCurrent: false,
+  signOffUnproven: false,
+  timeZone: "Australia/Brisbane",
   evidenceVersion: "v1",
   evidence: [],
 };
 const met = { ...open, goalAchieved: true, goalAchievedAt: "2026-12-24T00:00:00.000Z", totalDryingDays: 4 };
 const signed = { ...met, signedOffBy: "u1", signedOffAt: "2026-12-24T00:00:00.000Z", signOffCurrent: true };
-// The screen shows the viewer's own date, so the expected text is worked out the same way.
-const signedDay = new Date(signed.signedOffAt).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" });
+const signedDay = new Date(signed.signedOffAt).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone: "Australia/Brisbane" });
 
 type PanelProps = ComponentProps<typeof DryingGoalPanel>;
 
@@ -282,6 +283,7 @@ describe("DryingGoalPanel", () => {
 
   it.each([
     ["was met with no sign-off", met, /without a sign-off/],
+    ["was signed before readings were kept", { ...signed, signOffCurrent: false, signOffUnproven: true }, /before we kept a record of the readings/],
     ["was signed on older readings", { ...signed, signOffCurrent: false }, /readings have changed since drying was signed off/],
   ])("offers the sign-off when a goal %s", async (_what, goal, says) => {
     api.load.mockResolvedValue(goal);
@@ -412,4 +414,23 @@ describe("DryingGoalPanel", () => {
     await certifyButton();
     expect(screen.queryByRole("alert")).toBeNull();
   });
+});
+
+it("dates the evidence where the business works, not on this device", async () => {
+  // 00:30 on 2 November in Brisbane; still 1 November in Perth and UTC.
+  const recordedAt = "2026-11-01T14:30:00.000Z";
+  const point = { id: "r1", kind: "point", location: "Hall", surfaceType: "timber", depth: "Surface", floor: null, mapX: null, mapY: null, moistureLevel: 10, unit: "WME", recordedAt, goal: 12, status: "dry" };
+  api.load.mockResolvedValue({ ...open, evidence: [point] });
+  show();
+  expect((await screen.findByText(/Hall \(timber/)).textContent).toMatch(/Read 2 Nov 2026/);
+});
+
+it("asks for the page's readings again on return, even with no goal started", async () => {
+  api.load.mockResolvedValue(null);
+  const onOutOfDate = vi.fn();
+  render(<DryingGoalPanel inspectionId="job-1" areas={[]} shownVersion="v1" onOutOfDate={onOutOfDate} />);
+  await screen.findByRole("button", { name: "Start drying goal" });
+  expect(onOutOfDate).not.toHaveBeenCalled();
+  act(() => void window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(onOutOfDate).toHaveBeenCalled());
 });

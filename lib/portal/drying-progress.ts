@@ -157,7 +157,7 @@ export function buildPortalDryingProgress(
           date,
           atGoal,
           total: standing.length,
-          pct: Math.floor((atGoal / standing.length) * 100),
+          pct: Math.floor((atGoal * 100) / standing.length),
         };
       });
 

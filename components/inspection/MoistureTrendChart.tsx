@@ -54,6 +54,8 @@ interface MoistureTrendChartProps {
   readings: MoistureReading[];
   /** The job's reference readings: `pickReferenceReadings(...)` (RA-8509). */
   references?: Record<string, number>;
+  /** Where the business works, so a visit has the same date here as in the log. */
+  timeZone?: string;
   className?: string;
 }
 
@@ -83,17 +85,18 @@ type SeriesData = Record<
 >;
 
 
-function formatTime(ts: string) {
+function formatTime(ts: string, timeZone?: string) {
   const d = new Date(ts);
   return d.toLocaleDateString("en-AU", {
     day: "numeric",
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone,
   });
 }
 
-function buildChartData(readings: MoistureReading[]) {
+function buildChartData(readings: MoistureReading[], timeZone?: string) {
   // Group by timestamp bucket (per recordedAt), series = location
   const byTime: SeriesData = {};
   const locations = new Set<string>();
@@ -103,7 +106,7 @@ function buildChartData(readings: MoistureReading[]) {
 
   for (const r of sorted) {
     const time = new Date(r.recordedAt).getTime();
-    const label = formatTime(r.recordedAt);
+    const label = formatTime(r.recordedAt, timeZone);
     if (!byTime[time]) byTime[time] = { time, label, drawn: {} };
     byTime[time][r.location] = r.moistureLevel;
     byTime[time].drawn[r.location] = r;
@@ -205,6 +208,7 @@ const NO_REFERENCES: Record<string, number> = {};
 export default function MoistureTrendChart({
   readings,
   references = NO_REFERENCES,
+  timeZone,
   className,
 }: MoistureTrendChartProps) {
   if (!readings || readings.length === 0) {
@@ -222,7 +226,7 @@ export default function MoistureTrendChart({
     );
   }
 
-  const { data, locations } = buildChartData(readings);
+  const { data, locations } = buildChartData(readings, timeZone);
   const alerts = getAlerts(readings, references);
   const referenceLines = chartReferenceLines(readings, references);
   const usesReference = referenceLines.length > 0;

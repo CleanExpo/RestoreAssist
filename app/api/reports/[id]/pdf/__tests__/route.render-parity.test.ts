@@ -473,6 +473,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                 "userId": "u9",
                 "workspaceId": "w9",
               },
+              "materialTargets": undefined,
               "moistureReadings": [
                 {
                   "location": "Hall",
