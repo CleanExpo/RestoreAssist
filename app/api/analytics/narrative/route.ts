@@ -28,6 +28,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
+  cents,
   changePercent,
   clientNamer,
   hazardName,
@@ -35,7 +36,7 @@ import {
   reportPeriod,
   reportRevenue,
 } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, statusFilter } from "@/lib/analytics/report-query";
+import { analyticsTarget, everyRow, askedFilters } from "@/lib/analytics/report-query";
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
@@ -49,6 +50,27 @@ interface CacheEntry {
 // Module-level in-memory cache. Per-serverless-instance; acceptable for a
 // 1-hour narrative that users re-render on filter change.
 const narrativeCache = new Map<string, CacheEntry>();
+
+// Summaries being written now. Each is paid for by the business, so a second
+// tab asking for the same one waits for it instead of asking for another.
+const beingWritten = new Map<string, ReturnType<typeof writeNarrative>>();
+
+/** Writes one summary and keeps it. */
+async function writeNarrative(
+  cacheKey: string,
+  request: Parameters<typeof generateAnalyticsNarrative>[0],
+) {
+  const result = await generateAnalyticsNarrative(request);
+  const generatedAt = new Date().toISOString();
+  if (result.ok) {
+    narrativeCache.set(cacheKey, {
+      narrative: result.data.narrative,
+      generatedAt,
+      expiresAt: Date.now() + CACHE_TTL_MS,
+    });
+  }
+  return { result, generatedAt };
+}
 
 interface PeriodAggregates {
   reportCount: number;
@@ -120,7 +142,7 @@ function topDeltas(
     .map((key) => {
       const c = current.get(key) || 0;
       const p = previous.get(key) || 0;
-      return { key, current: c, previous: p, delta: c - p };
+      return { key, current: cents(c), previous: cents(p), delta: cents(c - p) };
     })
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
     .slice(0, limit);
@@ -167,19 +189,17 @@ export async function GET(request: NextRequest) {
       "30days";
     const from = searchParams.get("from");
     const to = searchParams.get("to");
-    const hazardType = searchParams.get("hazardType");
-    const status = searchParams.get("status");
     const compareTo = searchParams.get("compareTo") || "previous";
 
     const timeZone = searchParams.get("timeZone");
     const period = reportPeriod({ dateRange, from, to, timeZone });
-    const filters = statusFilter(status);
+    const filters = askedFilters(searchParams);
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
         message: filters
           ? "Choose a listed date range, or a start date on or before the end date"
-          : "Choose a listed status",
+          : "Choose a listed status, and give each filter once",
         status: 400,
       });
     }
@@ -193,6 +213,27 @@ export async function GET(request: NextRequest) {
 
     const target = await analyticsTarget(userId, searchParams.get("userId"));
     if (!target.ok) return apiError(request, target);
+
+    // CLAUDE.md rule 8: subscription gate before AI call,
+    // and before one written earlier is handed back
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { subscriptionStatus: true },
+    });
+    if (!user) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "User not found",
+        status: 404,
+      });
+    }
+    if (!(await hasActiveSubscription(userId))) {
+      return apiError(request, {
+        code: "PAYMENT_REQUIRED",
+        message: "Active subscription required",
+        status: 402,
+      });
+    }
 
     const reportSelect = {
       id: true,
@@ -212,12 +253,12 @@ export async function GET(request: NextRequest) {
 
     const own = await ownRecords(target.userId);
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
-      everyRow(hazardType, (page, db) =>
+      everyRow(filters.hazardType, (page, db) =>
         db.report.findMany({
           where: {
             ...own,
             createdAt,
-            ...filters,
+            ...filters.status,
           },
           ...page,
           select: reportSelect,
@@ -271,26 +312,6 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // CLAUDE.md rule 8: subscription gate before AI call
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { subscriptionStatus: true },
-    });
-    if (!user) {
-      return apiError(request, {
-        code: "NOT_FOUND",
-        message: "User not found",
-        status: 404,
-      });
-    }
-    if (!(await hasActiveSubscription(userId))) {
-      return apiError(request, {
-        code: "PAYMENT_REQUIRED",
-        message: "Active subscription required",
-        status: 402,
-      });
-    }
-
     // RA-6963 (BYOK, P1) — resolve the workspace's own Anthropic key; never the
     // platform ANTHROPIC_API_KEY. On no key, return 402 (chatbot sibling
     // pattern). The flat `{ error }` envelope is retained here (not apiError's
@@ -318,10 +339,15 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const result = await generateAnalyticsNarrative({
-      apiKey: anthropicApiKey,
-      input: { period: label, deltas },
-    });
+    let writing = beingWritten.get(cacheKey);
+    if (!writing) {
+      writing = writeNarrative(cacheKey, {
+        apiKey: anthropicApiKey,
+        input: { period: label, deltas },
+      }).finally(() => beingWritten.delete(cacheKey));
+      beingWritten.set(cacheKey, writing);
+    }
+    const { result, generatedAt } = await writing;
 
     if (!result.ok) {
       // RA-1548 — this upstream-AI translation block is intentionally left on
@@ -370,13 +396,6 @@ export async function GET(request: NextRequest) {
         { status: 500 },
       );
     }
-
-    const generatedAt = new Date().toISOString();
-    narrativeCache.set(cacheKey, {
-      narrative: result.data.narrative,
-      generatedAt,
-      expiresAt: Date.now() + CACHE_TTL_MS,
-    });
 
     return NextResponse.json({
       narrative: result.data.narrative,

@@ -24,8 +24,8 @@ export async function ownRecords(userId: string): Promise<{
   return { userId, NOT: { createdAt: { gte: left.from, lt: left.until } } };
 }
 
-/** Bounds the people one filter can carry. */
-const MAX_JOINED = 500;
+/** How many people are read at a time. */
+const JOINED_PAGE = 500;
 
 /**
  * What the people in a business made for another business before joining it.
@@ -35,24 +35,28 @@ const MAX_JOINED = 500;
 export async function madeElsewhere(
   organizationId: string,
 ): Promise<Array<{ userId: string; createdAt: { gte: Date; lt: Date } }>> {
-  const joined = await prisma.user.findMany({
-    where: {
-      organizationId,
-      organizationLeftAt: { not: null },
-      NOT: { organizationLeftId: organizationId },
-    },
-    select: { id: true, email: true, organizationLeftAt: true, organizationLeftId: true },
-    take: MAX_JOINED,
-  });
-  // Part of the list would let the rest through.
-  if (joined.length === MAX_JOINED) throw new Error("Too many people to check");
-  const windows = await Promise.all(
-    joined.map(async (user) => {
-      const left = await ownLeftWindow(user.id, user);
-      return left ? [{ userId: user.id, createdAt: { gte: left.from, lt: left.until } }] : [];
-    }),
-  );
-  return windows.flat();
+  const windows: Array<{ userId: string; createdAt: { gte: Date; lt: Date } }> = [];
+  for (let after: string | undefined; ; ) {
+    const joined = await prisma.user.findMany({
+      where: {
+        organizationId,
+        organizationLeftAt: { not: null },
+        NOT: { organizationLeftId: organizationId },
+      },
+      select: { id: true, email: true, organizationLeftAt: true, organizationLeftId: true },
+      orderBy: { id: "asc" },
+      take: JOINED_PAGE,
+      ...(after ? { cursor: { id: after }, skip: 1 } : {}),
+    });
+    await Promise.all(
+      joined.map(async (user) => {
+        const left = await ownLeftWindow(user.id, user);
+        if (left) windows.push({ userId: user.id, createdAt: { gte: left.from, lt: left.until } });
+      }),
+    );
+    if (joined.length < JOINED_PAGE) return windows;
+    after = joined.at(-1)?.id;
+  }
 }
 
 /** `ownRecords` for a record already loaded: is it still the caller's own? */

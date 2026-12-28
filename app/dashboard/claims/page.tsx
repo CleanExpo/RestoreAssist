@@ -10,7 +10,7 @@ import { madeElsewhere, ownRecords } from "@/lib/auth/own-records";
 import { redirect } from "next/navigation";
 import { getServerSession, type Session } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { MAX_REMOVED_MEMBERS, resolveTotalsReach } from "@/lib/auth/assert-tenancy";
+import { leaversLeftOut, resolveTotalsReach } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
 import { ClaimState, type Prisma } from "@prisma/client";
 import Link from "next/link";
@@ -139,28 +139,27 @@ async function readClaims(
 
 /**
  * An admin's whole business: its people's reports, less what they made for
- * another business before joining. Null when they are in no business. Not whole
- * when more people have left than the reach carries, so the page can say so.
+ * another business before joining. Null when they are in no business. Comes with
+ * how many people have left whose claims it can't include, so the page can say so.
  */
 async function businessReports(
   session: Session,
-): Promise<{ reports: Prisma.ReportWhereInput; whole: boolean } | null> {
+): Promise<{ reports: Prisma.ReportWhereInput; leftOut: number } | null> {
   const admin = await prisma.user.findUnique({
     where: { id: session.user.id },
     select: { organizationId: true, role: true },
   });
   if (admin?.role !== "ADMIN" || !admin.organizationId) return null;
-  const [reach, elsewhere, left] = await Promise.all([
+  // First: the reach then goes by the same list of people who have left.
+  const leftOut = await leaversLeftOut(admin.organizationId);
+  const [reach, elsewhere] = await Promise.all([
     resolveTotalsReach<Prisma.ReportWhereInput>(session, "read"),
     madeElsewhere(admin.organizationId),
-    prisma.user.count({
-      where: { organizationLeftId: admin.organizationId, organizationLeftAt: { not: null } },
-    }),
   ]);
   if (!reach.ok) throw new Error(reach.reason);
   return {
     reports: { AND: [reach.data, { NOT: elsewhere }] },
-    whole: left <= MAX_REMOVED_MEMBERS,
+    leftOut,
   };
 }
 
@@ -207,9 +206,9 @@ export default async function ClaimsIndexPage({
             ? "Only your own claims. The rest of the workspace couldn't be loaded; refresh to try again."
             : !business
               ? "Claims from your own reports."
-              : business.whole
+              : business.leftOut === 0
                 ? "All claims across the workspace — intake through closeout."
-                : `Claims across the workspace. Of the people who have left, only the ${MAX_REMOVED_MEMBERS} most recent are included, so the figures leave some claims out.`
+                : `Claims across the workspace, except those made by ${business.leftOut === 1 ? "1 person who has" : `${business.leftOut} people who have`} left. The figures leave those claims out.`
         }
         icon={<FolderKanban className="h-7 w-7 text-brand-harbour-700 dark:text-brand-harbour-400" aria-hidden />}
         secondaryLinks={workspaceHubLinks({ omitHref: "/dashboard/claims" })}

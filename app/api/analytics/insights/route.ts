@@ -6,14 +6,18 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
 import {
+  cents,
   changePercent,
   clientNamer,
   hazardName,
+  leaders,
+  listed,
   reportPeriod,
   reportRevenue,
+  totalRevenue,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
-import { everyRow, statusFilter } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters } from "@/lib/analytics/report-query";
 
 export async function GET(request: NextRequest) {
   try {
@@ -97,14 +101,13 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    const hazardType = searchParams.get("hazardType");
-    const filters = statusFilter(searchParams.get("status"));
+    const filters = askedFilters(searchParams);
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
         message: filters
           ? "Choose a listed date range, or a start date on or before the end date"
-          : "Choose a listed status",
+          : "Choose a listed status, and give each filter once",
         status: 400,
       });
     }
@@ -131,9 +134,9 @@ export async function GET(request: NextRequest) {
 
     const own = await ownRecords(targetUserId);
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
-      everyRow(hazardType, (page, db) =>
+      everyRow(filters.hazardType, (page, db) =>
         db.report.findMany({
-          where: { ...own, createdAt, ...filters },
+          where: { ...own, createdAt, ...filters.status },
           ...page,
           select: baseSelect,
         }),
@@ -152,14 +155,8 @@ export async function GET(request: NextRequest) {
       revenue: reportRevenue(r),
     }));
 
-    const totalCurrentRevenue = currentWithCost.reduce(
-      (s, r) => s + r.revenue,
-      0,
-    );
-    const totalPrevRevenue = previousWithCost.reduce(
-      (s, r) => s + r.revenue,
-      0,
-    );
+    const totalCurrentRevenue = totalRevenue(currentReports);
+    const totalPrevRevenue = totalRevenue(previousReports);
     const revenueChangePct = changePercent(totalCurrentRevenue, totalPrevRevenue);
     const reportChange = changePercent(currentReports.length, previousReports.length);
 
@@ -169,11 +166,9 @@ export async function GET(request: NextRequest) {
       const h = hazardName(r.hazardType);
       hazardCounts.set(h, (hazardCounts.get(h) || 0) + 1);
     });
-    const topHazardEntry = Array.from(hazardCounts.entries()).sort(
-      (a, b) => b[1] - a[1],
-    )[0];
-    const topHazard = topHazardEntry ? topHazardEntry[0] : "N/A";
-    const topHazardCount = topHazardEntry ? topHazardEntry[1] : 0;
+    const { names: topHazards, count: topHazardCount } = leaders(
+      Array.from(hazardCounts, ([name, value]) => ({ name, value })),
+    );
 
     // Completion times (current period, completed only)
     const completionHoursByHazard = new Map<string, number[]>();
@@ -192,12 +187,12 @@ export async function GET(request: NextRequest) {
         count: hours.length,
       }),
     );
-    // One job says little about its hazard, at either end of the list.
-    const compared = hazardAvgHours.filter((h) => h.count >= 2);
-    const slowestHazards = [...compared]
+    // Each says how many jobs it is from: one job says little about its hazard,
+    // but leaving it out could call a faster one the slowest.
+    const slowestHazards = [...hazardAvgHours]
       .sort((a, b) => b.avgHours - a.avgHours)
       .slice(0, 5);
-    const fastestHazards = [...compared]
+    const fastestHazards = [...hazardAvgHours]
       .sort((a, b) => a.avgHours - b.avgHours)
       .slice(0, 5);
 
@@ -228,21 +223,26 @@ export async function GET(request: NextRequest) {
         reports: cur.reports + 1,
       });
     });
-    const topGrowingClients = Array.from(currentByClient.entries())
-      .map(([name, cur]) => {
+    // Every client of either period: one whose credit is over has grown too. Who
+    // is listed gives away whose revenue rose, so a reader who may not see
+    // prices gets growth in reports. The card does the rounding.
+    const mayPrice = await canSeeMoney(session);
+    const growth = (c: { revenueChangePct: number; reportChangePct: number }) =>
+      mayPrice ? c.revenueChangePct : c.reportChangePct;
+    const topGrowingClients = [...new Set([...currentByClient.keys(), ...previousByClient.keys()])]
+      .map((name) => {
+        const cur = currentByClient.get(name) || { revenue: 0, reports: 0 };
         const prev = previousByClient.get(name) || { revenue: 0, reports: 0 };
-        const revenueChange = changePercent(cur.revenue, prev.revenue);
-        const reportChangePct = changePercent(cur.reports, prev.reports);
         return {
           name,
-          currentRevenue: cur.revenue,
+          currentRevenue: cents(cur.revenue),
           currentReports: cur.reports,
-          revenueChangePct: Math.round(revenueChange),
-          reportChangePct: Math.round(reportChangePct),
+          revenueChangePct: changePercent(cur.revenue, prev.revenue),
+          reportChangePct: changePercent(cur.reports, prev.reports),
         };
       })
-      .filter((c) => c.revenueChangePct > 0)
-      .sort((a, b) => b.revenueChangePct - a.revenueChangePct)
+      .filter((c) => growth(c) > 0)
+      .sort((a, b) => growth(b) - growth(a) || (a.name < b.name ? -1 : 1))
       .slice(0, 5);
 
     // Executive summary (2-3 sentences)
@@ -254,17 +254,19 @@ export async function GET(request: NextRequest) {
         : revenueTrend === "down"
           ? `Revenue is down ${Math.abs(revenueChangePct).toFixed(0)}% with ${currentReports.length} reports.`
           : `Revenue is stable at $${(totalCurrentRevenue / 1000).toFixed(1)}K across ${currentReports.length} reports.`;
+    const hazardReports = `${topHazardCount} report${topHazardCount !== 1 ? "s" : ""}`;
     const hazardSentence =
-      topHazard !== "N/A"
-        ? `${topHazard} leads with ${topHazardCount} report${topHazardCount !== 1 ? "s" : ""}.`
-        : "";
+      topHazards.length > 1
+        ? `${listed(topHazards)} lead with ${hazardReports} each.`
+        : topHazards.length === 1
+          ? `${topHazards[0]} leads with ${hazardReports}.`
+          : "";
     const turnaroundSentence =
       slowestHazards.length > 0
         ? `Slowest turnaround: ${slowestHazards[0].hazard} (avg ${slowestHazards[0].avgHours.toFixed(1)}h).`
         : "";
 
     // RA-8494: the revenue sentence is money; a technician's summary leaves it out.
-    const mayPrice = await canSeeMoney(session);
     const summary = [mayPrice ? revenueSentence : "", hazardSentence, turnaroundSentence]
       .filter(Boolean)
       .join(" ");
@@ -279,7 +281,7 @@ export async function GET(request: NextRequest) {
         revenueChangePct: Math.round(revenueChangePct * 10) / 10,
         reportChangePct: Math.round(reportChange * 10) / 10,
       },
-      topHazard: { name: topHazard, count: topHazardCount },
+      topHazard: { name: listed(topHazards) || "N/A", count: topHazardCount },
       topGrowingClients,
       slowestHazards: slowestHazards.map((h) => ({
         hazard: h.hazard,

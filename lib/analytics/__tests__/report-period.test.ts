@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   analyticsQuery,
   calendarDay,
+  changePercent,
+  clientNamer,
   dayKey,
   periodLabel,
   reportCompletedAt,
@@ -100,6 +102,9 @@ describe("reportPeriod", () => {
     { dateRange: "fortnight" },
     { dateRange: "fortnight", from: "2026-12-01", to: "2026-12-05" },
     { dateRange: "constructor" },
+    { dateRange: "7days", from: "2026-01-01", to: "2026-01-31" },
+    { dateRange: "30days", from: "2026-12-20", to: "2026-12-27" },
+    { dateRange: "ytd", from: "2024-01-01", to: "2026-12-27" },
   ])("refuses %o instead of quietly using another range", (filters) => {
     expect(reportPeriod(filters, now)).toBeNull();
   });
@@ -177,6 +182,36 @@ describe("reportState", () => {
   ])("puts %s (%s, %s) in %s", (propertyAddress, propertyPostcode, country, state) => {
     expect(reportState({ propertyAddress, propertyPostcode, country })).toBe(state);
   });
+});
+
+describe("clientNamer", () => {
+  const typed = (clientName: string) => ({ clientId: null, clientName, client: null });
+  const chosen = (clientId: string, name: string, company: string | null = null) => ({
+    clientId, clientName: name, client: { name, company },
+  });
+  it.each([
+    ["a name that looks like a made-up label", [chosen("a1", "Pat", "East"), chosen("b2", "Pat", "West"), typed("Pat (East)")]],
+    ["ids that end alike", [chosen("x-123456", "Pat"), chosen("y-123456", "Pat"), typed("Pat (client 123456)")]],
+    ["one company twice", [chosen("a1", "Pat", "East"), chosen("b2", "Pat", "East"), typed("Pat"), typed("Pat (no client chosen)")]],
+  ])("never gives two clients one name: %s", (_what, reports) => {
+    const nameOf = clientNamer(reports);
+    const names = reports.map(nameOf);
+    expect(new Set(names).size).toBe(reports.length);
+    // A name nobody shares stays as it is, and the order read in changes nothing.
+    for (const r of reports.filter((r) => r.clientName !== "Pat")) expect(nameOf(r)).toBe(r.clientName);
+    expect(reports.map(clientNamer([...reports].reverse()))).toEqual(names);
+  });
+  it("keeps one client one, whatever was typed on each report", () => {
+    const reports = [chosen("a1", "Pat"), { ...chosen("a1", "Pat"), clientName: "Patrick" }];
+    expect(reports.map(clientNamer(reports))).toEqual(["Pat", "Pat"]);
+  });
+});
+
+describe("changePercent", () => {
+  it.each([[0.1 + 0.2 - 0.3, 0, 0], [0, 0.1 + 0.2 - 0.3, 0], [5, 0, 100], [-5, 0, -100], [10_040, 10_000, 0.4]])(
+    "from %d to %d",
+    (now, before, change) => expect(changePercent(now, before)).toBeCloseTo(change, 9),
+  );
 });
 
 describe("reportRevenue", () => {

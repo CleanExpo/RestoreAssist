@@ -29,8 +29,8 @@ import {
   CHART_TOOLTIP_STYLE,
 } from "@/lib/charts/palette";
 
-// Slots assigned in order: total reports, pending, completed. Pending and
-// completed stack against each other, and slots 2 and 3 are a validated pair.
+// Slots assigned in order: total reports, unfinished, finished. Those two
+// stack against each other, and slots 2 and 3 are a validated pair.
 // Revenue is a single series, so it takes slot 1 as it does across analytics.
 const TOTAL_COLOUR = CHART_SERIES[0];
 const PENDING_COLOUR = CHART_SERIES[1];
@@ -445,8 +445,8 @@ export default function MonthlyVolumeChart({
                   if (name === "reports") return [value, "Reports"];
                   if (name === "revenue")
                     return [value == null ? "" : `$${value.toLocaleString()}`, "Revenue"];
-                  if (name === "completed") return [value, "Completed"];
-                  if (name === "pending") return [value, "Pending"];
+                  if (name === "completed") return [value, "Finished"];
+                  if (name === "pending") return [value, "Unfinished"];
                   return [value, name];
                 }) as any
               }
@@ -458,14 +458,14 @@ export default function MonthlyVolumeChart({
                   dataKey="completed"
                   stackId="reports"
                   fill={COMPLETED_COLOUR}
-                  name="Completed"
+                  name="Finished"
                   radius={[0, 0, 0, 0]}
                 />
                 <Bar
                   dataKey="pending"
                   stackId="reports"
                   fill={PENDING_COLOUR}
-                  name="Pending"
+                  name="Unfinished"
                   radius={[4, 4, 0, 0]}
                 />
                 <Line
@@ -487,6 +487,11 @@ export default function MonthlyVolumeChart({
             )}
           </ComposedChart>
         </ResponsiveContainer>
+        {viewMode === "reports" && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Finished means approved, completed, or given a completion date.
+          </p>
+        )}
       </div>
 
       {/* YTD Summary */}

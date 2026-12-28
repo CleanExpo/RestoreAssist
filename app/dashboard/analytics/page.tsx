@@ -69,7 +69,7 @@ import ActivityByDay from "./components/ActivityByDay";
 import PeriodComparison from "./components/PeriodComparison";
 import InsightsMovers from "./components/InsightsMovers";
 import AINarrativeCard from "./components/AINarrativeCard";
-import { analyticsQuery, periodLabel, reportPeriod } from "@/lib/analytics/report-period";
+import { analyticsQuery, leaders, listed, periodLabel, reportPeriod } from "@/lib/analytics/report-period";
 import { useIsPlatformOperator } from "@/app/dashboard/PlatformOperatorContext";
 import {
   CHART_ACCENT,
@@ -177,7 +177,24 @@ interface ActivityFeedData {
   total: number;
 }
 
+/**
+ * Starts afresh whenever the person signed in, their role or their business
+ * changes. Nothing loaded for one reader stays on the page for the next.
+ */
 export default function AnalyticsPage() {
+  const { data: session, status } = useSession();
+  if (status === "loading") {
+    return (
+      <DashboardPageFrame className="w-full space-y-6 pb-10 pt-2">
+        <Skeleton className="h-48 w-full" aria-label="Loading analytics" />
+      </DashboardPageFrame>
+    );
+  }
+  const { id, role, organizationId } = session?.user ?? {};
+  return <AnalyticsForReader key={JSON.stringify([id, role, organizationId])} />;
+}
+
+function AnalyticsForReader() {
   const { data: session } = useSession();
   const [filters, setFilters] = useState<AnalyticsFiltersType>({
     dateRange: "30days",
@@ -206,7 +223,6 @@ export default function AnalyticsPage() {
     email: string;
     role: string;
   } | null>(null);
-  const isAdmin = session?.user?.role === "ADMIN";
   // Billing totals cover every business, so only RestoreAssist staff ask.
   const isPlatformOperator = useIsPlatformOperator();
 
@@ -286,8 +302,9 @@ export default function AnalyticsPage() {
       reportCount: totalReports,
       // The arrow agrees with the figure beside it.
       growth: revenueChange ?? reportsChange,
-      topHazard: data.hazardDistribution[0]?.name || "N/A",
-      topHazardCount: data.hazardDistribution[0]?.value || 0,
+      topHazard: listed(leaders(data.hazardDistribution).names) || "N/A",
+      topHazardCount: leaders(data.hazardDistribution).count,
+      topHazardShared: leaders(data.hazardDistribution).names.length > 1,
     };
   }, [data]);
 
@@ -400,7 +417,7 @@ export default function AnalyticsPage() {
     return () => {
       current = false;
     };
-  }, [query, isAdmin]);
+  }, [query]);
 
   const reload = () => setFilters((f) => ({ ...f }));
 
@@ -409,7 +426,7 @@ export default function AnalyticsPage() {
       // The period the figures on the page answer for, not a later "now".
       const dateRange = data?.period;
       if (!dateRange) throw new Error("No figures to export");
-      const { userId, hazardType, status, timeZone } = answered;
+      const { userId, hazardType, status, timeZone, dateRange: range } = answered;
 
       const response = await fetch("/api/analytics/export", {
         method: "POST",
@@ -417,6 +434,7 @@ export default function AnalyticsPage() {
         body: JSON.stringify({
           format,
           dateRange,
+          range,
           userId,
           hazardType,
           status,
@@ -468,7 +486,7 @@ export default function AnalyticsPage() {
         <AnalyticsFilters
           onFiltersChange={setFilters}
           isLoading={loading}
-          onExport={moneyWithheld ? undefined : handleExport}
+          onExport={data?.period && data.version && !moneyWithheld ? handleExport : undefined}
         />
       </DashboardPanel>
 
@@ -632,7 +650,7 @@ export default function AnalyticsPage() {
                       {insights.topHazard}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      {insights.topHazardCount} reports
+                      {insights.topHazardCount} reports{insights.topHazardShared ? " each" : ""}
                     </p>
                   </div>
                   <Activity className="h-7 w-7 text-muted-foreground shrink-0" />
@@ -871,9 +889,12 @@ export default function AnalyticsPage() {
                   Revenue forecast unavailable
                 </p>
                 <p className="text-sm text-muted-foreground">
-                  Couldn&apos;t load the projection for this period. Try
-                  refreshing or changing the date range.
+                  It is worked out from the last 90 days, whatever the date
+                  range above.
                 </p>
+                <Button type="button" variant="outline" size="sm" onClick={reload}>
+                  Retry
+                </Button>
               </div>
             ) : (
               <div className="p-10 sm:p-12 text-center space-y-3">

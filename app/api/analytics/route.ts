@@ -8,6 +8,7 @@ import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
 import {
   calendarDay,
   calendarDaysIn,
+  cents,
   changePercent,
   clientNamer,
   dayKey,
@@ -17,12 +18,10 @@ import {
   reportRevenue,
   reportState,
   turnaroundHours,
+  totalRevenue as revenueOf,
   type ReportPeriod,
 } from "@/lib/analytics/report-period";
-import { everyRow, figuresVersion, statusFilter } from "@/lib/analytics/report-query";
-
-/** To the cent. Parts rounded to the dollar would not add up to the total shown. */
-const cents = (amount: number) => Math.round(amount * 100) / 100;
+import { askedFilters, figuresFor } from "@/lib/analytics/report-query";
 
 // Helper function to format date for grouping
 // By day for up to a month, then by week. The year is named once a period
@@ -144,59 +143,19 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    const hazardType = searchParams.get("hazardType");
-    const filters = statusFilter(searchParams.get("status"));
+    const filters = askedFilters(searchParams);
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
         message: filters
           ? "Choose a listed date range, or a start date on or before the end date"
-          : "Choose a listed status",
+          : "Choose a listed status, and give each filter once",
         status: 400,
       });
     }
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const own = await ownRecords(targetUserId);
-    const where = {
-      ...own,
-      createdAt: { gte: period.start, lte: period.end },
-      ...filters,
-    };
-
-    // RA-1322 — switch to an explicit select so we transfer ~500 bytes
-    // per row instead of ~20 KB. The default `include` path pulled every
-    // column including @db.Text bodies (technicianFieldReport, moisture
-    // readings JSON, etc.) — 5000 rows × 20 KB = 100 MB resident per
-    // request, and this runs twice (current + previous period) for a
-    // 200 MB footprint. Vercel fn default is 1 GB.
-    // Only the fields actually consumed downstream are selected.
-    const reports = await everyRow(hazardType, (page, db) => db.report.findMany({
-      where,
-      ...page,
-      select: {
-        id: true,
-        createdAt: true,
-        updatedAt: true,
-        completionDate: true,
-        totalCost: true,
-        propertyAddress: true,
-        propertyPostcode: true,
-        user: { select: { organization: { select: { country: true } } } },
-        hazardType: true,
-        insuranceType: true,
-        clientId: true,
-        clientName: true,
-        status: true,
-        estimates: {
-          take: 1,
-          orderBy: { createdAt: "desc" },
-          select: { totalIncGST: true },
-        },
-        client: {
-          select: { name: true, company: true },
-        },
-      },
-    }));
+    const { reports, previous: previousReports, version } = await figuresFor(own, filters, period);
     reports.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
     // Process reports data
@@ -208,10 +167,7 @@ export async function GET(request: NextRequest) {
 
     // Calculate KPIs
     const totalReports = reports.length;
-    const totalRevenue = reportsWithCost.reduce(
-      (sum, r) => sum + (r.cost || 0),
-      0,
-    );
+    const totalRevenue = revenueOf(reports);
     const avgReportValue = totalReports > 0 ? totalRevenue / totalReports : 0;
 
     // Average turnaround (creation to completion) of the finished reports
@@ -350,12 +306,14 @@ export async function GET(request: NextRequest) {
       }))
       .sort((a, b) => b.hours - a.hours);
 
-    // Top clients by revenue
+    // Top clients by revenue. Who is listed, and in what order, gives away who
+    // brings in more, so a reader who may not see prices gets them by reports.
+    const mayPrice = await canSeeMoney(session);
     const clientRevenue = new Map<
       string,
       { name: string; revenue: number; reports: number }
     >();
-    const clientOf = clientNamer(reports);
+    const clientOf = clientNamer([...reports, ...previousReports]);
     reportsWithCost.forEach((report) => {
       const clientName = clientOf(report);
       const existing = clientRevenue.get(clientName) || {
@@ -371,7 +329,10 @@ export async function GET(request: NextRequest) {
     });
 
     const topClients = Array.from(clientRevenue.values())
-      .sort((a, b) => b.revenue - a.revenue)
+      .sort(
+        (a, b) =>
+          (mayPrice ? b.revenue - a.revenue : 0) || b.reports - a.reports || (a.name < b.name ? -1 : 1),
+      )
       .slice(0, 5)
       .map((client) => ({
         name: client.name,
@@ -427,38 +388,8 @@ export async function GET(request: NextRequest) {
     });
 
     // Calculate change percentages (compared to previous period)
-    // Previous period is the same duration but before the current period.
-    const previousPeriodFilter = {
-      ...where,
-      createdAt: { gte: period.previousStart, lt: period.start },
-    };
-
-    // RA-1322 — same explicit-select treatment as the primary query.
-    // Previous-period aggregation only uses dates + first-estimate value.
-    const previousReports = await everyRow(hazardType, (page, db) => db.report.findMany({
-      where: previousPeriodFilter,
-      ...page,
-      select: {
-        id: true,
-        status: true,
-        hazardType: true,
-        createdAt: true,
-        updatedAt: true,
-        completionDate: true,
-        totalCost: true,
-        estimates: {
-          take: 1,
-          orderBy: { createdAt: "desc" },
-          select: { totalIncGST: true },
-        },
-      },
-    }));
-
     const prevTotalReports = previousReports.length;
-    const prevTotalRevenue = previousReports.reduce(
-      (sum, r) => sum + reportRevenue(r),
-      0,
-    );
+    const prevTotalRevenue = revenueOf(previousReports);
     const prevAvgReportValue =
       prevTotalReports > 0 ? prevTotalRevenue / prevTotalReports : 0;
 
@@ -489,7 +420,6 @@ export async function GET(request: NextRequest) {
       },
     };
 
-    const mayPrice = await canSeeMoney(session);
     return NextResponse.json(await moneySafe(session, {
       kpis: {
         totalReports: {
@@ -514,7 +444,7 @@ export async function GET(request: NextRequest) {
       },
       // The export asks for exactly this period, and for these same figures.
       period: { from: period.start.toISOString(), to: period.end.toISOString() },
-      ...(mayPrice && { version: figuresVersion(reports) }),
+      ...(mayPrice && { version }),
       daily,
       reportTrendData,
       hazardDistribution,

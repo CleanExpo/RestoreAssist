@@ -28,7 +28,10 @@ export default function TopClientsTable({
   data,
   loading = false,
 }: TopClientsTableProps) {
-  const [sortField, setSortField] = useState<SortField>("revenue");
+  // A reader who may not see prices gets the clients with the most reports.
+  const pricesHidden = (data ?? []).length > 0 && data.every((client) => client.revenue === null);
+  const [chosenSort, setSortField] = useState<SortField>("revenue");
+  const sortField = pricesHidden && chosenSort === "revenue" ? "reports" : chosenSort;
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
 
   if (loading) {
@@ -69,7 +72,7 @@ export default function TopClientsTable({
             "text-foreground",
           )}
         >
-          Top Clients by Revenue
+          Top Clients
         </h3>
         <div
           className={cn(
@@ -132,8 +135,6 @@ export default function TopClientsTable({
     );
   };
 
-  const pricesHidden = data.every((client) => client.revenue === null);
-
   return (
     <div
       className={cn(
@@ -149,7 +150,7 @@ export default function TopClientsTable({
             "text-foreground",
           )}
         >
-          Top Clients by Revenue
+          {pricesHidden ? "Top Clients by Reports" : "Top Clients by Revenue"}
         </h3>
         <span className={cn("text-xs", "text-muted-foreground")}>
           {data.length} clients
@@ -191,6 +192,8 @@ export default function TopClientsTable({
                   <SortIcon field="reports" />
                 </div>
               </th>
+              {!pricesHidden && (
+              <>
               <th
                 className={cn(
                   "px-4 py-3 text-right text-xs font-semibold cursor-pointer",
@@ -212,6 +215,8 @@ export default function TopClientsTable({
               >
                 Avg Value
               </th>
+              </>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -249,6 +254,8 @@ export default function TopClientsTable({
                     {client.reports}
                   </span>
                 </td>
+                {!pricesHidden && (
+                <>
                 <td className="px-4 py-3 text-right">
                   <p className="font-semibold text-success">
                     {money(client.revenue)}
@@ -262,6 +269,8 @@ export default function TopClientsTable({
                 >
                   {money(client.revenue === null ? null : client.revenue / client.reports)}
                 </td>
+                </>
+                )}
               </tr>
             ))}
           </tbody>

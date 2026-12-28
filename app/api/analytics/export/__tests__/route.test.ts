@@ -104,7 +104,7 @@ describe("POST /api/analytics/export", () => {
     const second = await send(format);
     expect(second.response.status).toBe(200);
     expect(second.response.headers.get("Idempotent-Replayed")).toBeNull();
-    expect(db.findMany).toHaveBeenCalledTimes(2);
+    expect(db.findMany).toHaveBeenCalledTimes(4); // this period and the one before, each time
     if (format === "excel") {
       const book = new ExcelJS.Workbook();
       await book.xlsx.load(second.bytes as never);
@@ -158,6 +158,20 @@ describe("the PDF", () => {
     for (const { text } of inColumn) {
       expect(heading("Title").x + ruler.getTextWidth(text)).toBeLessThan(heading("Client").x);
     }
+  });
+
+  it("marks a name it can't draw in full, and says where to find it", async () => {
+    db.findMany.mockResolvedValue([
+      report(1, { title: "Māori hall", clientName: "房屋" }), report(2, { title: "Café “Olé” – front" }),
+    ]);
+    const text = drawn((await send("pdf")).bytes).flat().map((t) => t.text);
+    expect(text).toContain("Maori hall *");
+    expect(text.join(" ")).toContain("can't be shown\\) *");
+    expect(text.some((t) => /^Caf/.test(t) && t.includes("*"))).toBe(false);
+    expect(text.at(-1)).toMatch(/^\* Some letters can't be shown in this PDF/);
+    expect(text.join("")).not.toMatch(/[\x00-\x1f]/);
+    db.findMany.mockResolvedValue([report(3)]);
+    expect((await send("pdf")).bytes.toString("latin1")).not.toContain("Some letters");
   });
 
   it("says so when there are no reports", async () => {

@@ -2,7 +2,12 @@
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { hazardName, NAMED_HAZARDS, reportRevenue } from "@/lib/analytics/report-period";
+import {
+  hazardName,
+  NAMED_HAZARDS,
+  reportCompletedAt,
+  type ReportPeriod,
+} from "@/lib/analytics/report-period";
 
 const PAGE = 1000;
 
@@ -73,28 +78,68 @@ export function statusFilter(asked: string | null | undefined): Prisma.ReportWhe
 }
 
 /**
- * Stands for the reports behind a set of figures as they were read. The page
- * hands it back with an export, so a file never quietly differs from the
- * figures it was asked for beside.
+ * The hazard and status a request asks for. Null for a status there isn't, or
+ * for any filter given twice: only the first would be read, and the answer
+ * would be for reports nobody asked about.
  */
-export function figuresVersion(
-  reports: Array<{
-    id: string;
-    status: string;
-    hazardType: string | null;
-    insuranceType: string | null;
-    clientName: string | null;
-    client: { name: string | null } | null;
-    totalCost: number | null;
-    estimates: Array<{ totalIncGST: number | null }>;
-  }>,
-): string {
-  const rows = reports
-    .map((r) => [
-      r.id, r.status, r.hazardType, r.insuranceType, r.client?.name || r.clientName, reportRevenue(r),
-    ])
-    .sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : 1));
-  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+export function askedFilters(
+  params: URLSearchParams,
+): { hazardType: string | null; status: Prisma.ReportWhereInput } | null {
+  const names = [...params.keys()];
+  const status = statusFilter(params.get("status"));
+  if (!status || new Set(names).size < names.length) return null;
+  return { hazardType: params.get("hazardType"), status };
+}
+
+/** Everything the page's figures and the export are made from. */
+const FIGURES = {
+  id: true,
+  title: true,
+  createdAt: true,
+  updatedAt: true,
+  completionDate: true,
+  totalCost: true,
+  propertyAddress: true,
+  propertyPostcode: true,
+  user: { select: { organization: { select: { country: true } } } },
+  hazardType: true,
+  insuranceType: true,
+  clientId: true,
+  clientName: true,
+  status: true,
+  estimates: {
+    take: 1,
+    orderBy: { createdAt: "desc" },
+    select: { totalIncGST: true },
+  },
+  client: { select: { name: true, company: true } },
+} satisfies Prisma.ReportSelect;
+
+/**
+ * The reports of a period and of the one before it, and a version that stands
+ * for all of them as they were read. The page hands it back with an export, so
+ * a file never quietly differs from the figures it was asked for beside.
+ */
+export async function figuresFor(
+  own: Prisma.ReportWhereInput,
+  { hazardType, status }: { hazardType?: string | null; status: Prisma.ReportWhereInput },
+  period: ReportPeriod,
+) {
+  const between = (createdAt: Prisma.DateTimeFilter) =>
+    everyRow(hazardType, (page, db) =>
+      db.report.findMany({ where: { ...own, createdAt, ...status }, ...page, select: FIGURES }),
+    );
+  const [reports, previous] = await Promise.all([
+    between({ gte: period.start, lte: period.end }),
+    between({ gte: period.previousStart, lt: period.start }),
+  ]);
+  const version = createHash("sha256");
+  for (const report of [...reports, null, ...previous]) {
+    // A save that changes nothing shown isn't a change to the figures.
+    const shown = report && { ...report, updatedAt: reportCompletedAt(report) };
+    version.update(`${JSON.stringify(shown)}\n`);
+  }
+  return { reports, previous, version: version.digest("hex") };
 }
 
 type Target =

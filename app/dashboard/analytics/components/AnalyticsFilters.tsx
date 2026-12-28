@@ -40,9 +40,10 @@ const statuses = [
 
 /**
  * Both dates are there, and in order. A year still being typed reads as one
- * long ago (0002, 0020, 0202), so it isn't a date yet.
+ * long ago (0002, 0020, 0202), so it isn't a date yet. The boxes say the same.
  */
-const isRange = (from: string, to: string) => from >= "2000" && to !== "" && from <= to;
+const EARLIEST = "1900-01-01";
+const isRange = (from: string, to: string) => from >= EARLIEST && to !== "" && from <= to;
 
 type TeamMember = {
   id: string;
@@ -206,6 +207,7 @@ export default function AnalyticsFilters({
             <input
               type="date"
               value={customFrom}
+              min={EARLIEST}
               max={customTo || undefined}
               aria-label="From"
               onChange={(e) => {
@@ -218,7 +220,7 @@ export default function AnalyticsFilters({
             <input
               type="date"
               value={customTo}
-              min={customFrom || undefined}
+              min={customFrom || EARLIEST}
               aria-label="To"
               onChange={(e) => {
                 setCustomTo(e.target.value);

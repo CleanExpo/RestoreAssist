@@ -19,7 +19,7 @@ vi.mock("next-auth", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
-  MAX_REMOVED_MEMBERS: 50,
+  leaversLeftOut: async () => viewer.left,
   resolveTotalsReach: (...a: unknown[]) => reportReach(...a),
 }));
 const madeElsewhere = vi.hoisted(() => vi.fn());
@@ -34,7 +34,7 @@ vi.mock("@/lib/prisma", () => {
       transaction(options);
       return run(prisma);
     },
-    user: { findUnique: async () => viewer, count: async () => viewer.left },
+    user: { findUnique: async () => viewer },
     claimProgress: {
       findMany: (...a: unknown[]) => progressFindMany(...a),
       count: (...a: unknown[]) => progressCount(...a),
@@ -196,13 +196,14 @@ describe("claims board figures", () => {
   });
 });
 
-it("says so when more people have left than the board can include", async () => {
-  viewer.left = 50;
+it("says so when it leaves out the claims of people who have left", async () => {
   expect(await boardAs("ADMIN")).toContain("All claims across the workspace");
-  viewer.left = 51;
-  const html = await boardAs("ADMIN");
-  expect(html).not.toContain("All claims across the workspace");
-  expect(html).toContain("leave some claims out");
+  for (const [left, who] of [[1, "1 person who has left"], [2, "2 people who have left"]] as const) {
+    viewer.left = left;
+    const html = await boardAs("ADMIN");
+    expect(html).not.toContain("All claims across the workspace");
+    expect(html).toContain(who);
+  }
 });
 
 it("doesn't pass off the UTC day of a change as the reader's", async () => {
@@ -298,8 +299,10 @@ describe("claims board past one page", () => {
     expect(seen.map((n) => `cp-${n}`)).toEqual(newestFirst.map((c) => c.id));
   });
 
-  it.each(["0", "-3", "99", "abc"])("shows a real page when asked for page %s", async (page) => {
+  it.each<[string | string[], number]>([
+    ["0", 0], ["-3", 0], ["abc", 0], ["1.5", 0], [["2", "2"], 0], ["2", 100], ["3", 100], ["99", 100],
+  ])("shows the nearest page there is when asked for page %s", async (page, skip) => {
     await ClaimsIndexPage({ searchParams: Promise.resolve({ page }) });
-    expect([0, 100]).toContain((progressFindMany.mock.calls[0][0] as Args).skip);
+    expect((progressFindMany.mock.calls[0][0] as Args).skip).toBe(skip);
   });
 });

@@ -18,6 +18,15 @@ interface HazardTurnaround {
   count: number;
 }
 
+/** One decimal, and never "0%" for something that moved. */
+const change = (pct: number) => {
+  const size = Math.abs(pct);
+  const shown = size > 0 && size < 0.1 ? "<0.1" : (Math.round(size * 10) / 10).toLocaleString("en-AU");
+  return `${pct > 0 ? "+" : pct < 0 ? "-" : ""}${shown}%`;
+};
+
+const jobs = (count: number) => `${count} job${count === 1 ? "" : "s"}`;
+
 interface InsightsMoversProps {
   topGrowingClients: TopGrowingClient[];
   slowestHazards: HazardTurnaround[];
@@ -131,19 +140,18 @@ export default function InsightsMovers({
                 >
                   {c.name}
                 </span>
-                {c.revenueChangePct != null && (
-                  <span
-                    className={cn(
-                      "font-semibold shrink-0",
-                      c.revenueChangePct >= 0
-                        ? "text-success"
-                        : "text-destructive",
-                    )}
-                  >
-                    {c.revenueChangePct >= 0 ? "+" : ""}
-                    {c.revenueChangePct}%
-                  </span>
-                )}
+                <span
+                  className={cn(
+                    "font-semibold shrink-0",
+                    (c.revenueChangePct ?? c.reportChangePct) >= 0
+                      ? "text-success"
+                      : "text-destructive",
+                  )}
+                >
+                  {c.revenueChangePct != null
+                    ? change(c.revenueChangePct)
+                    : `${change(c.reportChangePct)} reports`}
+                </span>
               </li>
             ))}
           </ul>
@@ -184,6 +192,9 @@ export default function InsightsMovers({
                   )}
                 >
                   {h.hazard}
+                  <span className="ml-1 text-xs text-muted-foreground">
+                    ({jobs(h.count)})
+                  </span>
                 </span>
                 <span className="text-amber-500 font-semibold">
                   {h.avgHours.toFixed(1)}h
@@ -195,7 +206,7 @@ export default function InsightsMovers({
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              Needs two finished jobs of the same type
+              No finished jobs in this period
             </p>
           )}
         </div>
@@ -228,6 +239,9 @@ export default function InsightsMovers({
                   )}
                 >
                   {h.hazard}
+                  <span className="ml-1 text-xs text-muted-foreground">
+                    ({jobs(h.count)})
+                  </span>
                 </span>
                 <span className="text-brand-harbour-500 font-semibold">
                   {h.avgHours.toFixed(1)}h
@@ -239,7 +253,7 @@ export default function InsightsMovers({
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              Needs two finished jobs of the same type
+              No finished jobs in this period
             </p>
           )}
         </div>

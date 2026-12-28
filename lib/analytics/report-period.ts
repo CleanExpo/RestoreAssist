@@ -83,6 +83,11 @@ export function reportPeriod(
   if (from && (to || dateRange === "ytd")) {
     start = moment(from, "start", timeZone);
     if (to) end = moment(to, "end", timeZone);
+    // Two moments that aren't the length the range names would be labelled with
+    // a period they don't cover.
+    const named = PRESET_DAYS[dateRange];
+    const asked = end.getTime() - start.getTime();
+    if (named ? asked !== named * DAY : dateRange === "ytd" && asked > 367 * DAY) return null;
   } else if (dateRange === "ytd") {
     // Midnight on 1 January where the reader is, not where the server is.
     const year = new Date(now.getTime() + clockAhead(now, timeZone)).getUTCFullYear();
@@ -185,15 +190,23 @@ export function analyticsQuery(filters: {
   );
 }
 
+/** To the cent. Adding amounts leaves a residue, and a credit of nothing is $0. */
+export const cents = (amount: number) => Math.round(amount * 100) / 100 + 0;
+
 /**
- * What a report is worth: its latest estimate, or the cost recorded on it when
- * the estimate has no total. An estimate revised to $0 is worth $0.
+ * What a report is worth, to the cent: its latest estimate, or the cost recorded
+ * on it when the estimate has no total. An estimate revised to $0 is worth $0.
  */
 export function reportRevenue(report: {
   estimates?: Array<{ totalIncGST: number | null }> | null;
   totalCost?: number | null;
 }): number {
-  return report.estimates?.[0]?.totalIncGST ?? report.totalCost ?? 0;
+  return cents(report.estimates?.[0]?.totalIncGST ?? report.totalCost ?? 0);
+}
+
+/** What a set of reports is worth together, to the cent. */
+export function totalRevenue(reports: Array<Parameters<typeof reportRevenue>[0]>): number {
+  return cents(reports.reduce((sum, report) => sum + reportRevenue(report), 0));
 }
 
 /**
@@ -215,14 +228,18 @@ export function reportCompletedAt(report: {
 /**
  * The one event a report shows in recent activity, and when it happened: its
  * completion, else its last change, else its creation. Saving a new report
- * touches it more than once, so a change within a minute isn't one.
+ * touches it more than once, so a change within a minute counts as part of
+ * making it, unless the report was made before the period: then the change is
+ * what happened in it.
  */
 export function reportEvent(
   report: Parameters<typeof reportCompletedAt>[0] & { createdAt: Date },
+  { start }: Pick<ReportPeriod, "start">,
 ): { type: "completed" | "updated" | "created"; at: Date } {
   const completed = reportCompletedAt(report);
   if (completed) return { type: "completed", at: completed };
-  return report.updatedAt.getTime() - report.createdAt.getTime() > 60_000
+  const sinceMade = report.updatedAt.getTime() - report.createdAt.getTime();
+  return sinceMade > 60_000 || (sinceMade > 0 && report.createdAt < start)
     ? { type: "updated", at: report.updatedAt }
     : { type: "created", at: report.createdAt };
 }
@@ -230,9 +247,11 @@ export function reportEvent(
 /**
  * Percentage change, up or down in the direction the figure moved. A period of
  * credits is below zero, so the change is measured against its size. From
- * nothing there is no percentage: 100 either way stands for it.
+ * nothing there is no percentage: 100 either way stands for it. What is left
+ * over from adding decimals is nothing.
  */
-export function changePercent(current: number, previous: number): number {
+export function changePercent(now: number, before: number): number {
+  const [current, previous] = [now, before].map((n) => Math.round(n * 1e6) / 1e6);
   if (previous === 0) return Math.sign(current) * 100;
   return ((current - previous) / Math.abs(previous)) * 100;
 }
@@ -244,29 +263,71 @@ interface ClientOnReport {
 }
 
 /**
- * Names each report's client so that two clients with the same name stay two.
- * The company tells them apart, or else the end of the client's id. A name
- * typed on a report without choosing a client isn't assumed to be either.
+ * Names each report's client so that no two clients share a name, and figures
+ * can be grouped by it. The company tells two clients of one name apart, or else
+ * the client's id. A name typed on a report without choosing a client isn't
+ * assumed to be either. Give it every report being compared, so that a client
+ * has one name throughout.
  */
 export function clientNamer(reports: ClientOnReport[]): (report: ClientOnReport) => string {
   const nameOf = (r: ClientOnReport) => r.client?.name || r.clientName || "Unknown";
-  const companyOf = (r: ClientOnReport) => r.client?.company?.trim() || null;
-  const sameName = new Map<string, Map<string | null, string | null>>();
+  const keyOf = (r: ClientOnReport) => (r.clientId ? `client ${r.clientId}` : `typed ${nameOf(r)}`);
+  const clients = new Map<string, { name: string; company: string | null; id: string | null }>();
   for (const r of reports) {
-    const clients = sameName.get(nameOf(r)) ?? new Map<string | null, string | null>();
-    clients.set(r.clientId, companyOf(r));
-    sameName.set(nameOf(r), clients);
+    clients.set(keyOf(r), {
+      name: nameOf(r),
+      company: r.client?.company?.trim() || null,
+      id: r.clientId,
+    });
   }
-  return (r) => {
-    const name = nameOf(r);
-    const clients = sameName.get(name);
-    if (!clients || clients.size < 2) return name;
-    if (!r.clientId) return `${name} (no client chosen)`;
-    const company = companyOf(r);
-    const shared = [...clients.values()].filter((other) => other === company).length > 1;
-    return `${name} (${company && !shared ? company : `client ${r.clientId.slice(-6)}`})`;
-  };
+  const everyone = [...clients.entries()].sort(([a], [b]) => (a < b ? -1 : 1));
+  const sameName = new Map<string, number>();
+  const sameCompany = new Map<string, number>();
+  const withCompany = (c: { name: string; company: string | null }) => `${c.name} (${c.company})`;
+  for (const [, c] of everyone) {
+    sameName.set(c.name, (sameName.get(c.name) ?? 0) + 1);
+    if (c.company) sameCompany.set(withCompany(c), (sameCompany.get(withCompany(c)) ?? 0) + 1);
+  }
+  // A plain name belongs to whoever has it alone. Nobody else is given one, so
+  // a client really called "Pat (East)" isn't joined by a Pat of East.
+  const labels = new Map<string, string>();
+  const taken = new Set(sameName.keys());
+  for (const [key, c] of everyone) {
+    if (sameName.get(c.name) === 1) {
+      labels.set(key, c.name);
+      continue;
+    }
+    const choices = c.id
+      ? [
+          ...(c.company && sameCompany.get(withCompany(c)) === 1 ? [withCompany(c)] : []),
+          `${c.name} (client ${c.id.slice(-6)})`,
+          `${c.name} (client ${c.id})`,
+        ]
+      : [`${c.name} (no client chosen)`];
+    let label = choices.find((choice) => !taken.has(choice));
+    for (let n = 2; !label; n++) {
+      const numbered = `${choices.at(-1)} ${n}`;
+      if (!taken.has(numbered)) label = numbered;
+    }
+    taken.add(label);
+    labels.set(key, label);
+  }
+  return (r) => labels.get(keyOf(r)) ?? nameOf(r);
 }
+
+/**
+ * The most common of some counted things. When several are level they are all
+ * named, so that two cards never name different ones.
+ */
+export function leaders(counts: Array<{ name: string; value: number }>): { names: string[]; count: number } {
+  const count = Math.max(0, ...counts.map((c) => c.value));
+  const names = counts.filter((c) => count > 0 && c.value === count).map((c) => c.name).sort();
+  return { names, count };
+}
+
+/** "Fire", "Fire and Water", "Fire, Mould and Water". */
+export const listed = (names: string[]) =>
+  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
 /** Hours from creation to completion, or null if unfinished or dated before it began. */
 export function turnaroundHours(

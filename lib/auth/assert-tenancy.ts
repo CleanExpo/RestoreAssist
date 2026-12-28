@@ -74,7 +74,7 @@ export interface RemovedMember extends MembershipWindow {
 }
 
 /** Bounds the removed-member clauses a single filter can carry. */
-export const MAX_REMOVED_MEMBERS = 50;
+const MAX_REMOVED_MEMBERS = 50;
 
 /**
  * Cross-tenant support access, allowlisted by stable `User.id` in server
@@ -276,6 +276,26 @@ function removedMembersOf(organizationId: string): Promise<RemovedMember[]> {
   });
   removedMembersCache.set(organizationId, { at: Date.now(), value });
   return value;
+}
+
+/**
+ * How many people have left the organisation whose work its reach leaves out:
+ * those whose start isn't known, and any past the most recent few. Reads the
+ * list afresh, and a reach resolved next uses the same one, so a page that
+ * shows both agrees with itself.
+ */
+export async function leaversLeftOut(organizationId: string): Promise<number> {
+  removedMembersCache.delete(organizationId);
+  const included = await removedMembersOf(organizationId);
+  return prisma.user.count({
+    where: {
+      organizationLeftId: organizationId,
+      organizationLeftAt: { not: null },
+      id: { notIn: included.map((m) => m.userId) },
+      // Someone who came back is in the organisation, and so is their work.
+      OR: [{ organizationId: null }, { organizationId: { not: organizationId } }],
+    },
+  });
 }
 
 async function loadRemovedMembers(organizationId: string): Promise<RemovedMember[]> {

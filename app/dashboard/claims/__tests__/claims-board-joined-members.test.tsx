@@ -92,3 +92,16 @@ it("leaves out everything from before the move when its start isn't known", asyn
   expect(html).not.toContain("Made before either");
   expect(html).toContain("Made here");
 });
+
+it("says whose claims it can't include, going by who has left now", async () => {
+  expect(await board()).toContain("All claims across the workspace");
+  // Left a moment ago, with no record of when they joined.
+  db.users.push(person("leaver", "", { organizationId: null, organizationLeftAt: day(22), organizationLeftId: "second" }));
+  expect(await board()).toContain("except those made by 1 person who has left");
+  db.invites.push({ userId: "leaver", organizationId: "second", usedAt: day(2) });
+  expect(await board()).toContain("All claims across the workspace");
+  // Someone who came back is one of its people again.
+  db.invites.pop();
+  Object.assign(db.users.at(-1)!, { organizationId: "second" });
+  expect(await board()).toContain("All claims across the workspace");
+});

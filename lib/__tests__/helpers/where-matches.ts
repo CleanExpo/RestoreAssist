@@ -19,6 +19,7 @@ export function matches(row: Record<string, unknown>, where: Record<string, unkn
     }
     return Object.entries(test).every(([op, wanted]) => {
       if (op === "in") return (wanted as unknown[]).includes(value);
+      if (op === "notIn") return !(wanted as unknown[]).includes(value);
       if (op === "not") return value !== wanted;
       if (op === "mode") return true;
       if (value === null || value === undefined) return false;

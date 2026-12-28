@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 import { calendarDay, changePercent, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, statusFilter } from "@/lib/analytics/report-query";
+import { analyticsTarget, everyRow, askedFilters } from "@/lib/analytics/report-query";
 
 interface MonthlyData {
   month: string;
@@ -38,12 +38,11 @@ export async function GET(request: NextRequest) {
     );
     const target = await analyticsTarget(session.user.id, searchParams.get("userId"));
     if (!target.ok) return apiError(request, target);
-    const hazardType = searchParams.get("hazardType");
-    const filters = statusFilter(searchParams.get("status"));
+    const filters = askedFilters(searchParams);
     if (!filters) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "Choose a listed status",
+        message: "Choose a listed status, and give each filter once",
         status: 400,
       });
     }
@@ -63,13 +62,13 @@ export async function GET(request: NextRequest) {
 
     // Fetch reports grouped by month
     const own = await ownRecords(target.userId);
-    const reports = await everyRow(hazardType, (page, db) => db.report.findMany({
+    const reports = await everyRow(filters.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
-        // A day early, for time zones ahead of the server. A report from the
+        // Two days early: time zones can be 26 hours apart. A report from the
         // month before has no month below to land in.
-        createdAt: { gte: new Date(startDate.getTime() - 24 * 60 * 60 * 1000) },
-        ...filters,
+        createdAt: { gte: new Date(startDate.getTime() - 48 * 60 * 60 * 1000) },
+        ...filters.status,
       },
       ...page,
       select: {

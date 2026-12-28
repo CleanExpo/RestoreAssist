@@ -7,7 +7,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { linearRegression } from "@/lib/analytics-utils";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { calendarDay, dayKey, reportRevenue } from "@/lib/analytics/report-period";
-import { everyRow, statusFilter } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters } from "@/lib/analytics/report-query";
 
 /** The calendar day a number of days after `day`. */
 const daysAfter = (day: Date, days: number) =>
@@ -126,21 +126,20 @@ export async function GET(request: NextRequest) {
     const dayOf = calendarDay(searchParams.get("timeZone"));
     const today = dayOf(new Date());
     const firstDay = dayKey(daysAfter(today, -89));
-    const hazardType = searchParams.get("hazardType");
-    const filters = statusFilter(searchParams.get("status"));
+    const filters = askedFilters(searchParams);
     if (!filters) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "Choose a listed status",
+        message: "Choose a listed status, and give each filter once",
         status: 400,
       });
     }
     const own = await ownRecords(targetUserId);
-    const read = await everyRow(hazardType, (page, db) => db.report.findMany({
+    const read = await everyRow(filters.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
         createdAt: { gte: daysAfter(today, -91) },
-        ...filters,
+        ...filters.status,
       },
       ...page,
       select: {

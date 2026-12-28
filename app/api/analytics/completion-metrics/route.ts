@@ -12,7 +12,7 @@ import {
   reportPeriod,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
-import { everyRow, statusFilter } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters } from "@/lib/analytics/report-query";
 import { average, median, calculatePercentiles } from "@/lib/analytics-utils";
 
 export async function GET(request: NextRequest) {
@@ -117,14 +117,13 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    const hazardType = searchParams.get("hazardType");
-    const filters = statusFilter(searchParams.get("status"));
+    const filters = askedFilters(searchParams);
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
         message: filters
           ? "Choose a listed date range, or a start date on or before the end date"
-          : "Choose a listed status",
+          : "Choose a listed status, and give each filter once",
         status: 400,
       });
     }
@@ -133,11 +132,11 @@ export async function GET(request: NextRequest) {
 
     // Fetch all reports (for completion rate calculation)
     const own = await ownRecords(targetUserId);
-    const allReports = await everyRow(hazardType, (page, db) => db.report.findMany({
+    const allReports = await everyRow(filters.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
         createdAt: { gte: period.start, lte: period.end },
-        ...filters,
+        ...filters.status,
       },
       ...page,
       select: {

@@ -61,3 +61,24 @@ it("says there isn't enough history instead of forecasting a stable $0", () => {
   expect(screen.getByText("Not enough historical data for projection")).toBeInTheDocument();
   expect(screen.queryByText("Stable")).not.toBeInTheDocument();
 });
+
+it("calls the clients with the most reports that, when prices are hidden", () => {
+  render(<TopClientsTable data={[{ name: "A", reports: 1, revenue: null }, { name: "B", reports: 4, revenue: null }]} />);
+  expect(screen.getByText("Top Clients by Reports")).toBeInTheDocument();
+  expect(screen.queryByText(/revenue|avg value/i)).not.toBeInTheDocument();
+  expect(screen.getAllByRole("row")[1]).toHaveTextContent("B");
+});
+
+it("shows small growth as small, not as none, and how many jobs a time is from", () => {
+  const client = (name: string, revenueChangePct: number | null) => ({
+    name, currentRevenue: 1, currentReports: 1, revenueChangePct, reportChangePct: 50,
+  });
+  render(<InsightsMovers
+    topGrowingClients={[client("A", 0.4), client("B", 0.02), client("C", null)]}
+    slowestHazards={[{ hazard: "Fire", avgHours: 90, count: 1 }]}
+    fastestHazards={[{ hazard: "Water", avgHours: 5, count: 2 }]}
+  />);
+  for (const shown of ["+0.4%", "+<0.1%", "+50% reports", "(1 job)", "(2 jobs)"]) {
+    expect(screen.getByText(shown)).toBeInTheDocument();
+  }
+});

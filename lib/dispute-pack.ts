@@ -9,6 +9,7 @@
  */
 
 import { ownsRecord } from "@/lib/auth/own-records";
+import { pdfText } from "@/lib/pdf-text";
 import {
   PDFDocument,
   rgb,
@@ -1205,10 +1206,16 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
   }
 }
 
-/** An item's name in running text: never blank, never one word wider than the page. */
-function evidenceName(title: string | null | undefined): string {
-  const name = sanitize(title) || "an item with no name";
-  return name.length > 60 ? `${name.slice(0, 57)}...` : name;
+/**
+ * An item's name in running text: never blank, never one word wider than the
+ * page. A name these fonts can't draw in full comes with the time the evidence
+ * was captured, which finds it in the timeline.
+ */
+function evidenceName({ title, capturedAt }: DisputePackData["evidenceItems"][number]): string {
+  const { text, whole } = pdfText(title ?? "");
+  const name = text || (whole ? "an item with no name" : "an item whose name can't be shown here");
+  const short = name.length > 60 ? `${name.slice(0, 57)}...` : name;
+  return whole ? short : `${short} (captured ${fmtDateTime(capturedAt)})`;
 }
 
 /** Says how many evidence items carry a hash, and names those that do not. */
@@ -1222,7 +1229,7 @@ function custodyHashStatement(data: DisputePackData): string {
   return (
     `${items.length - without.length} of ${items.length} evidence items are cryptographically hashed ` +
     "(SHA-256) for chain-of-custody integrity. No hash is recorded for: " +
-    `${without.map((item) => evidenceName(item.title)).join("; ")}.`
+    `${without.map(evidenceName).join("; ")}.`
   );
 }
 

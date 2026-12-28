@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 // One period, one person and one set of filters for every card and the export:
 // a card that keeps its own answers for different reports than the one beside it.
 
 vi.mock("next-auth/react", () => ({
-  useSession: () => ({ data: { user: { id: "boss", role: "ADMIN" } } }),
+  useSession: () => signedIn,
+}));
+const signedIn = vi.hoisted(() => ({
+  status: "authenticated",
+  data: { user: { id: "boss", role: "ADMIN" } } as { user: Record<string, unknown> } | null,
 }));
 vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
 const stub = vi.hoisted(() => () => ({ default: () => null }));
@@ -50,6 +54,7 @@ beforeEach(() => {
   exported = null;
   exportStatus = 500;
   analytics = ANALYTICS;
+  Object.assign(signedIn, { status: "authenticated", data: { user: { id: "boss", role: "ADMIN" } } });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
@@ -106,7 +111,7 @@ it("sends the same filters to every card and the export", async () => {
   expect(exported).toMatchObject({ status: "APPROVED", hazardType: "Water", userId: "tech" });
   // The period the figures on the page answered for.
   expect(exported!.dateRange).toEqual(PERIOD);
-  expect(exported!.version).toBe("as-shown");
+  expect(exported).toMatchObject({ version: "as-shown", range: "14days" });
 });
 
 it("asks for a custom range only once it has two dates in order", async () => {
@@ -198,7 +203,8 @@ it("says when the summary couldn't be loaded, and tries again", async () => {
   await ready();
   const before = asked.filter((u) => u.pathname === "/api/analytics/insights").length;
   expect(screen.getByText(/top movers and turnaround couldn't be loaded/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  const card = screen.getByText(/top movers and turnaround couldn't be loaded/).parentElement!;
+  fireEvent.click(within(card).getByRole("button", { name: "Retry" }));
   await waitFor(() =>
     expect(asked.filter((u) => u.pathname === "/api/analytics/insights")).toHaveLength(before + 1));
 });
@@ -225,4 +231,52 @@ it("keeps the newer figures when an older request answers late", async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.getByText("7 reports")).toBeInTheDocument();
   expect(screen.queryByText("30 reports")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["another person signs in", { id: "tech", role: "USER" }],
+  ["the person's role changes", { id: "boss", role: "MANAGER" }],
+  ["the person moves to another business", { id: "boss", role: "ADMIN", organizationId: "other" }],
+  ["the person signs out", null],
+])("starts afresh when %s", async (_what, user) => {
+  analytics = { ...ANALYTICS, hazardDistribution: [{ name: "Water", value: 41, color: "" }] };
+  const { rerender } = render(<AnalyticsPage />);
+  await ready();
+  await screen.findByText(/Tess/);
+  fireEvent.change(field("Team member"), { target: { value: "tech" } });
+  await screen.findByText(/Viewing analytics for/);
+  await ready();
+  expect(screen.getByText("41 reports")).toBeInTheDocument();
+
+  // The next answers never come: what is on the page is what was left there.
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+  signedIn.data = user && { user };
+  rerender(<AnalyticsPage />);
+  expect(screen.queryByText("41 reports")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Tess/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /export/i })).not.toBeInTheDocument();
+});
+
+it("asks for nothing until it knows who is reading", async () => {
+  Object.assign(signedIn, { status: "loading", data: null });
+  render(<AnalyticsPage />);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(asked).toEqual([]);
+});
+
+it("offers no export when the figures couldn't be loaded", async () => {
+  analytics = { ...ANALYTICS, version: undefined };
+  render(<AnalyticsPage />);
+  await ready();
+  expect(screen.queryByRole("button", { name: /export/i })).not.toBeInTheDocument();
+});
+
+it("names both hazards when they are level", async () => {
+  analytics = {
+    ...ANALYTICS,
+    hazardDistribution: [{ name: "Water", value: 3, color: "" }, { name: "Fire", value: 3, color: "" }],
+  };
+  render(<AnalyticsPage />);
+  expect(await screen.findByText("Fire and Water")).toBeInTheDocument();
+  expect(screen.getByText("3 reports each")).toBeInTheDocument();
 });

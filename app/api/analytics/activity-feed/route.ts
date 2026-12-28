@@ -6,7 +6,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { reportEvent, reportPeriod } from "@/lib/analytics/report-period";
-import { everyRow, statusFilter } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters } from "@/lib/analytics/report-query";
 
 /**
  * GET /api/analytics/activity-feed
@@ -121,14 +121,13 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    const hazardType = searchParams.get("hazardType");
-    const filters = statusFilter(searchParams.get("status"));
+    const filters = askedFilters(searchParams);
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
         message: filters
           ? "Choose a listed date range, or a start date on or before the end date"
-          : "Choose a listed status",
+          : "Choose a listed status, and give each filter once",
         status: 400,
       });
     }
@@ -155,12 +154,12 @@ export async function GET(request: NextRequest) {
         },
       },
     };
-    const reports = await everyRow(hazardType, (page, db) =>
+    const reports = await everyRow(filters.hazardType, (page, db) =>
       db.report.findMany({
         where: {
           AND: [
             where,
-            filters,
+            filters.status,
             { OR: [{ completionDate: during }, { updatedAt: during }, { createdAt: during }] },
           ],
         },
@@ -170,7 +169,7 @@ export async function GET(request: NextRequest) {
     );
     const verbs = { completed: "Completed", updated: "Updated", created: "Created" };
     const activities = reports
-      .map((report) => ({ report, ...reportEvent(report) }))
+      .map((report) => ({ report, ...reportEvent(report, period) }))
       .filter(({ at }) => at >= period.start && at <= period.end)
       .sort((a, b) => b.at.getTime() - a.at.getTime())
       .slice(0, Math.min(limit, 100))

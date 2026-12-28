@@ -9,20 +9,23 @@ import jsPDF from "jspdf";
 import { z } from "zod";
 import { notStored, withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { pdfText } from "@/lib/pdf-text";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
-import { calendarDay, clientNamer, hazardName, reportPeriod, reportRevenue } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, figuresVersion, statusFilter } from "@/lib/analytics/report-query";
+import { calendarDay, clientNamer, hazardName, reportPeriod, reportRevenue, totalRevenue as revenueOf } from "@/lib/analytics/report-period";
+import { analyticsTarget, figuresFor, statusFilter } from "@/lib/analytics/report-query";
 
 const exportRequest = z.object({
   format: z.enum(["csv", "excel", "pdf"]),
   dateRange: z.object({ from: z.string(), to: z.string() }),
+  /** The range the page chose, such as "30days", which decides the one before it. */
+  range: z.string().min(1).nullish(),
   userId: z.string().nullish(),
   hazardType: z.string().nullish(),
   status: z.string().nullish(),
   timeZone: z.string().nullish(),
   /** What the page's figures were read from. Without it the file stands alone. */
-  version: z.string().nullish(),
+  version: z.string().min(1).nullish(),
 });
 
 const COLUMNS = [
@@ -108,9 +111,9 @@ async function exportReports(
     }
     const parsed = exportRequest.safeParse(json);
     const body = parsed.data;
-    const period = body && reportPeriod({ dateRange: "custom", ...body.dateRange, timeZone: body.timeZone });
-    const filters = body && statusFilter(body.status);
-    if (!body || !period || !filters) {
+    const period = body && reportPeriod({ dateRange: body.range ?? "custom", ...body.dateRange, timeZone: body.timeZone });
+    const status = body && statusFilter(body.status);
+    if (!body || !period || !status) {
       return apiError(request, {
         code: "VALIDATION",
         message:
@@ -128,41 +131,12 @@ async function exportReports(
 
     // Fetch reports for the date range
     const own = await ownRecords(target.userId);
-    const reports = await everyRow(body.hazardType, (page, db) => db.report.findMany({
-      where: {
-        ...own,
-        createdAt: { gte: start, lte: end },
-        ...filters,
-      },
-      ...page,
-      // Explicit select (not include) so we don't pull the ~40 @db.Text Report
-      // columns; only the 8 scalars used by the export rows + 2 relations.
-      select: {
-        id: true,
-        createdAt: true,
-        title: true,
-        clientId: true,
-        clientName: true,
-        hazardType: true,
-        insuranceType: true,
-        status: true,
-        totalCost: true,
-        estimates: {
-          take: 1,
-          orderBy: { createdAt: "desc" },
-          select: {
-            totalIncGST: true,
-          },
-        },
-        client: {
-          select: {
-            name: true,
-            company: true,
-          },
-        },
-      },
-    }));
-    if (body.version && body.version !== figuresVersion(reports)) {
+    const { reports, previous, version } = await figuresFor(
+      own,
+      { hazardType: body.hazardType, status },
+      period,
+    );
+    if (body.version && body.version !== version) {
       return apiError(request, {
         code: "CONFLICT",
         message: "These figures have changed since the page loaded",
@@ -172,7 +146,7 @@ async function exportReports(
     reports.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
     // Transform data for export
-    const clientOf = clientNamer(reports);
+    const clientOf = clientNamer([...reports, ...previous]);
     const exportData: ExportRow[] = reports.map((report) => ({
       "Report ID": report.id,
       "Created Date": formatDate(dayOf(report.createdAt)),
@@ -221,10 +195,7 @@ async function handleExcelExport(
     { header: "Value", key: "value", width: 20 },
   ];
 
-  const totalRevenue = reports.reduce(
-    (sum, r) => sum + reportRevenue(r),
-    0,
-  );
+  const totalRevenue = revenueOf(reports);
 
   summarySheet.addRows([
     {
@@ -303,6 +274,9 @@ const MARGIN = 14;
 /** Share of the page each PDF column takes, in the order of COLUMNS. */
 const COLUMN_SHARES = [16, 10, 22, 16, 10, 10, 8, 8];
 
+const UNSHOWN_NOTE =
+  "* Some letters can't be shown in this PDF. Look the report up by its Report ID, or export as Excel or CSV to see them.";
+
 /**
  * Every report, one row each. Long text wraps inside its own column, and a new
  * page repeats the headings.
@@ -318,8 +292,14 @@ function drawReportTable(doc: jsPDF, data: ExportRow[], top: number): void {
   doc.setFontSize(8);
   let y = top;
 
+  let unshown = false;
   const wrap = (cells: readonly string[]): string[][] =>
-    cells.map((cell, i) => doc.splitTextToSize(cell || "-", widths[i] - gap));
+    cells.map((cell, i) => {
+      const { text, whole } = pdfText(cell);
+      if (!whole) unshown = true;
+      const shown = whole ? text : `${text || "(can't be shown)"} *`;
+      return doc.splitTextToSize(shown || "-", widths[i] - gap);
+    });
   const headings = wrap(COLUMNS);
   const drawHeadings = () => {
     doc.setFont("helvetica", "bold");
@@ -346,6 +326,10 @@ function drawReportTable(doc: jsPDF, data: ExportRow[], top: number): void {
       y += lineHeight;
     }
     y += gap;
+  }
+  if (unshown) {
+    if (y > bottom) newPage();
+    doc.text(UNSHOWN_NOTE, MARGIN, y);
   }
 }
 
@@ -379,10 +363,7 @@ function handlePDFExport(
   doc.text("Summary Metrics", 20, yPosition);
   yPosition += 8;
 
-  const totalRevenue = reports.reduce(
-    (sum, r) => sum + reportRevenue(r),
-    0,
-  );
+  const totalRevenue = revenueOf(reports);
 
   const summaryText = [
     `Total Reports: ${reports.length}`,

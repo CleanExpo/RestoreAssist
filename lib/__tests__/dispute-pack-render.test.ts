@@ -203,6 +203,16 @@ describe("dispute pack rendering: reasons beside each cost", () => {
       .toEqual(["Laundry reason", "Kitchen reason"]);
   });
 
+  it("goes by the item a cost names, not by its words", async () => {
+    // Renamed since it was priced.
+    expect(await reasons([kitchen, laundry], [cost("Take out plasterboard", "s2")])).toEqual(["Laundry reason"]);
+    // Two items with the same words, and a cost whose words are the other item's.
+    const twin = { ...kitchen, id: "s3", justification: "Hallway reason" };
+    expect(await reasons([kitchen, twin], [cost(kitchen.description, "s3"), cost(kitchen.description, "s1")]))
+      .toEqual(["Hallway reason", "Kitchen reason"]);
+    expect(await reasons([kitchen, laundry], [cost(laundry.description, "s1")])).toEqual(["Kitchen reason"]);
+  });
+
   it("gives a cost that names no item a reason only when one item is plainly its own", async () => {
     expect(await reasons([kitchen, laundry], [cost("Remove wet plasterboard", null)])).toEqual([]);
     expect(await reasons([kitchen, laundry], [cost(laundry.description, null)])).toEqual(["Laundry reason"]);
@@ -232,6 +242,14 @@ describe("dispute pack rendering: what it says about custody hashes", () => {
     expect(joined).toContain("1 of 2 evidence items are cryptographically hashed");
     expect(joined).toContain("No hash is recorded for: older-photo.jpg.");
     expect(joined).not.toContain("Every evidence item is cryptographically hashed");
+  });
+
+  it("doesn't call an item nameless because its name can't be drawn", async () => {
+    const joined = (
+      await drawnTextFor(withItems({ title: "房屋", hashSha256: null }, { title: "Māori hall", hashSha256: null }))
+    ).join(" ");
+    expect(joined).toMatch(/an item whose name can't be shown here \(captured [^)]+\); Maori hall \(captured/);
+    expect(joined).not.toContain("an item with no name");
   });
 
   it("names an item with a blank or very long title so that it fits", async () => {
