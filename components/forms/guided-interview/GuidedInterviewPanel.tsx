@@ -533,7 +533,11 @@ export function GuidedInterviewPanel({
           ? (Object.values(startData.tieredQuestions).flat() as Question[])
           : startData.questions;
         for (const q of everyQuestion) {
-          if (!restoredAnswers.has(q.id)) {
+          // The same questions as someone who never left would be asked.
+          const shown = (q.conditionalShows ?? []).every((cond) =>
+            evaluateCondition(restoredAnswers.get(cond.field), cond),
+          );
+          if (shown && !restoredAnswers.has(q.id)) {
             nextQuestion = q;
             break;
           }
@@ -559,7 +563,7 @@ export function GuidedInterviewPanel({
           currentTier,
           currentQuestion:
             nextQuestion || startData.questions[startData.questions.length - 1],
-          allQuestions: startData.questions,
+          allQuestions: everyQuestion,
           tieredQuestions: startData.tieredQuestions,
           answers: restoredAnswers,
           totalQuestions: totalQ,

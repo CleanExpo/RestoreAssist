@@ -9,7 +9,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import type { ReportStatus } from "@prisma/client";
+import type { Prisma, ReportStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
@@ -324,11 +324,34 @@ export async function POST(
       imported.push(externalId);
     };
 
+    const own = await ownRecords(session.user.id);
     const importJob = async (
       externalJob: (typeof externalJobs)[number],
     ): Promise<void> => {
       let clientId: string | undefined;
       let clientName: string | undefined;
+      /** The client this job is for, if they have been imported. */
+      const findClient = async (db: Prisma.TransactionClient) => {
+        if (!externalJob.clientExternalId) return;
+        const synced = await db.externalClient.findFirst({
+          where: {
+            integrationId: integration.id,
+            externalId: externalJob.clientExternalId,
+          },
+        });
+        clientName = synced?.name;
+        if (!synced?.contactId) return;
+        const kept = await db.client.findFirst({
+          where: { id: synced.contactId, ...own, workspaceId },
+          select: { id: true, name: true },
+        });
+        if (!kept) {
+          throw new Error("External client link is outside the integration workspace");
+        }
+        clientId = kept.id;
+        // The name kept here, which may have been corrected since.
+        clientName = kept.name;
+      };
       try {
         // Idempotent re-import: if this external job is already linked to a
         // Report that still exists, don't create a duplicate (RA-6968 — a
@@ -346,41 +369,20 @@ export async function POST(
           return;
         }
 
-        // Find linked client if exists
-        if (externalJob.clientExternalId) {
-          const linkedClient = await prisma.externalClient.findFirst({
-            where: {
-              integrationId: integration.id,
-              externalId: externalJob.clientExternalId,
-            },
-          });
-          clientName = linkedClient?.name;
-          if (linkedClient?.contactId) {
-            const scopedClient = await prisma.client.findFirst({
-              where: {
-                id: linkedClient.contactId,
-                ...(await ownRecords(session.user.id)),
-                workspaceId,
-              },
-              select: { id: true, name: true },
-            });
-            if (!scopedClient)
-              throw new Error(
-                "External client link is outside the integration workspace",
-              );
-            clientId = scopedClient.id;
-            // The name kept here, which may have been corrected since.
-            clientName = scopedClient.name;
-          }
-        }
-
         if (existingReport) {
+          await findClient(prisma);
           await alreadyImported(externalJob.externalId, existingReport, clientId, clientName);
           return;
         }
 
         // Create a report for this job
         const { report, firstReport } = await prisma.$transaction(async (tx) => {
+          // Held until this is saved. An import of the client either finishes
+          // first and is seen here, or finds this job when it looks for theirs.
+          if (externalJob.clientExternalId) {
+            await tx.$queryRaw`SELECT "id" FROM "ExternalClient" WHERE "integrationId" = ${integration.id} AND "externalId" = ${externalJob.clientExternalId} FOR SHARE`;
+          }
+          await findClient(tx);
           const created = await tx.report.create({
             data: {
               userId: session.user.id,
@@ -433,16 +435,21 @@ export async function POST(
         imported.push(externalJob.externalId);
       } catch (err) {
         if (err instanceof ImportedByAnotherRequestError) {
-          // It is in RestoreAssist, which is what was asked for.
-          const now = await prisma.externalJob.findUnique({
-            where: { id: externalJob.id },
-            select: { claimId: true },
-          });
-          const theirs = now?.claimId ? await importedReport(now.claimId) : null;
-          if (theirs) {
-            // It may have been made before this job's client was here.
-            await alreadyImported(externalJob.externalId, theirs, clientId, clientName);
-            return;
+          try {
+            // It is in RestoreAssist, which is what was asked for.
+            const now = await prisma.externalJob.findUnique({
+              where: { id: externalJob.id },
+              select: { claimId: true },
+            });
+            const theirs = now?.claimId ? await importedReport(now.claimId) : null;
+            if (theirs) {
+              // It may have been made before this job's client was here.
+              await alreadyImported(externalJob.externalId, theirs, clientId, clientName);
+              return;
+            }
+          } catch (error) {
+            // This job's failure alone: the rest are still to be imported.
+            console.error("External job import check failed:", error);
           }
         }
         console.error("External job import error:", err);

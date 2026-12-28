@@ -153,6 +153,38 @@ describe.skipIf(!HAS_DB)(
       expect(events.map((e) => e.properties)).toEqual([{ reportId: reports[0].id }]);
     });
 
+    it("gives a job its client when both are imported at the same moment", async () => {
+      const client = await prisma.client.create({
+        data: { userId: ids.user, name: "Same Moment", email: `${S}-moment@test.local` },
+      });
+      const synced = await prisma.externalClient.create({
+        data: { integrationId: ids.integration, externalId: `${S}-moment`, name: "Synced Name", rawData: {} },
+      });
+      const job = await prisma.externalJob.create({
+        data: {
+          integrationId: ids.integration,
+          externalId: `${S}-moment-job`,
+          clientExternalId: `${S}-moment`,
+          title: "Same moment",
+          rawData: {},
+        },
+      });
+      // The client's import has linked them, and looked for their jobs, but is
+      // not saved yet.
+      let sent!: ReturnType<typeof importJob>;
+      await prisma.$transaction(async (tx) => {
+        await tx.externalClient.update({ where: { id: synced.id }, data: { contactId: client.id } });
+        sent = importJob(`${S}-moment-job`);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      });
+      expect((await sent).body).toMatchObject({ imported: 1, failed: 0 });
+      const { claimId } = await prisma.externalJob.findUniqueOrThrow({ where: { id: job.id } });
+      expect(await prisma.report.findUniqueOrThrow({ where: { id: claimId! } })).toMatchObject({
+        clientId: client.id,
+        clientName: "Same Moment",
+      });
+    });
+
     it("lists what is not imported past the first page, and a job whose report was deleted", async () => {
       const report = await prisma.report.create({
         data: {

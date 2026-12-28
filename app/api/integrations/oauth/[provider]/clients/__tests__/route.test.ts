@@ -29,7 +29,12 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
 vi.mock("@/lib/prisma", () => {
   const db = {
     $transaction: (save: (tx: unknown) => unknown) => save(db),
-    $queryRaw: vi.fn(async () => [{ id: "locked" }]),
+    // The client held is the one the last look found, with the email it has.
+    $queryRaw: vi.fn(async () => {
+      const found = await clientFindFirst.mock.results.at(-1)?.value;
+      const asked = clientFindFirst.mock.calls.at(-1)?.[0] as { where: { email?: unknown } };
+      return found ? [{ email: asked.where.email }] : [];
+    }),
     integration: {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },

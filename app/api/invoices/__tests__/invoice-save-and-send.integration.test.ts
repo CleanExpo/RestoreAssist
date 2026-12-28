@@ -236,6 +236,24 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
   });
 
+  it("sends nothing when saving was too slow to finish after the email", async () => {
+    const invoice = await draft();
+    let sent!: ReturnType<typeof send>;
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${invoice.id} FOR UPDATE`;
+        sent = send(invoice.id);
+        await new Promise((resolve) => setTimeout(resolve, 5_600));
+      },
+      { timeout: 15_000 },
+    );
+    expect((await sent).status).toBe(503);
+    expect(sendTransactionalEmail).not.toHaveBeenCalled();
+    expect(await saved(invoice.id)).toMatchObject({ status: "DRAFT", publicToken: null, emails: [] });
+    // Nothing is left in the way of sending it again.
+    expect((await send(invoice.id)).status).toBe(200);
+  }, 30_000);
+
   it("answers sent, with its history, when the email's reference could not be saved", async () => {
     const invoice = await draft();
     const spy = vi.spyOn(prisma.invoiceEmail, "update").mockRejectedValue(new Error("db"));

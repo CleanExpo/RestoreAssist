@@ -32,6 +32,9 @@ function isEmailConfigError(message: string): boolean {
   );
 }
 
+/** Time for the database around the email: half before it goes, half after. */
+const SAVE_ALLOWANCE_MS = 10_000;
+
 /** Undoes the send: the invoice is not the version that was read. */
 class ChangedWhileSendingError extends Error {}
 
@@ -175,6 +178,7 @@ export async function POST(
       try {
         sent = await prisma.$transaction(
           async (tx) => {
+            const began = Date.now();
             // closeStaleCheckouts is not needed: the balance does not change,
             // and no payment page can be opened for a draft.
             const reserved = await tx.invoice.updateMany({
@@ -217,6 +221,11 @@ export async function POST(
               },
             });
 
+            // Too slow so far to hear back from the provider and still save:
+            // stop now, while nothing has gone.
+            if (Date.now() - began > SAVE_ALLOWANCE_MS / 2) {
+              throw new EmailNotSentError("The invoice took too long to save");
+            }
             const sent = await withEmailTimeout(
               sendTransactionalEmail({
                 from: fromAddress,
@@ -231,7 +240,7 @@ export async function POST(
             if (sent.error) throw new EmailNotSentError(sent.error);
             return { historyId: history.id, emailId: sent.data?.id };
           },
-          { timeout: EMAIL_SEND_TIMEOUT_MS + 10_000 },
+          { timeout: EMAIL_SEND_TIMEOUT_MS + SAVE_ALLOWANCE_MS },
         );
       } catch (error: unknown) {
         if (error instanceof ChangedWhileSendingError) {

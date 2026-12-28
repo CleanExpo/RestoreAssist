@@ -451,6 +451,14 @@ export async function POST(
 
   // The balance has changed, so a payment page for the old one must go. A
   // replayed answer comes here too: the first try may have stopped before this.
-  if (response.ok) await closeStaleCheckouts(id);
+  // That one is only for someone who could still open the invoice.
+  const replayed = response.headers.get("Idempotent-Replayed") === "true";
+  if (
+    response.ok &&
+    (!replayed ||
+      (await prisma.invoice.count({ where: { id, ...(await ownRecords(userId)) } })) > 0)
+  ) {
+    await closeStaleCheckouts(id);
+  }
   return response;
 }

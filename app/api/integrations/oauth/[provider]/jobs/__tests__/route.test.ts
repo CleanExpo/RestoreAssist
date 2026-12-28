@@ -28,10 +28,21 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
     result,
   }),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const clients = {
+    externalClient: {
+      findFirst: (...args: unknown[]) => externalClientFindFirst(...args),
+    },
+    client: {
+      findFirst: (...args: unknown[]) => clientFindFirst(...args),
+    },
+  };
+  return { prisma: {
+    ...clients,
     $transaction: (save: (tx: unknown) => unknown) =>
       save({
+        ...clients,
+        $queryRaw: async () => [],
         report: {
           create: (...args: unknown[]) => reportCreate(...args),
           updateMany: (...args: unknown[]) => reportUpdateMany(...args),
@@ -48,19 +59,13 @@ vi.mock("@/lib/prisma", () => ({
       findMany: (...args: unknown[]) => externalJobFindMany(...args),
       findUnique: (...args: unknown[]) => externalJobFindUnique(...args),
     },
-    externalClient: {
-      findFirst: (...args: unknown[]) => externalClientFindFirst(...args),
-    },
-    client: {
-      findFirst: (...args: unknown[]) => clientFindFirst(...args),
-    },
     report: {
       create: (...args: unknown[]) => reportCreate(...args),
       findFirst: (...args: unknown[]) => reportFindFirst(...args),
       updateMany: (...args: unknown[]) => reportUpdateMany(...args),
     },
-  },
-}));
+  } };
+});
 
 import { POST } from "../route";
 
@@ -99,6 +104,19 @@ beforeEach(() => {
 });
 
 describe("POST /api/integrations/oauth/[provider]/jobs", () => {
+  it("counts one job as failed, and imports the rest, when who imported it can't be read", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    externalJobFindMany.mockResolvedValue([
+      { id: "job_1", externalId: "one", title: "One", claimId: null },
+      { id: "job_2", externalId: "two", title: "Two", claimId: null },
+    ]);
+    externalJobUpdate.mockResolvedValueOnce({ count: 0 }).mockResolvedValue({ count: 1 });
+    externalJobFindUnique.mockRejectedValue(Object.assign(new Error("gone"), { code: "P2003" }));
+    const res = await POST(postRequest({ jobIds: ["one", "two"] }), routeContext());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ imported: 1, failed: 1, errors: [{ id: "one" }] });
+  });
+
   it("resolves the linked Client's contactId directly (no `as any` masking a dropped column)", async () => {
     externalJobFindMany.mockResolvedValue([
       {

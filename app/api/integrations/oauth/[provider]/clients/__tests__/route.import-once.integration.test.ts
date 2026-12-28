@@ -253,6 +253,50 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     ).toMatchObject({ contactId: made.id });
   });
 
+  it("does not link a client whose email was corrected as the import reached it", async () => {
+    const other = await prisma.client.create({
+      data: { userId: ids.user, name: "Mistyped", email: "mistyped@example.com" },
+    });
+    await add("mistyped", "mistyped@example.com");
+    let sent!: ReturnType<typeof send>;
+    await prisma.$transaction(async (tx) => {
+      await tx.client.update({ where: { id: other.id }, data: { email: "corrected@example.com" } });
+      sent = send(["mistyped"]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(await sent).toMatchObject({ imported: 1, failed: 0 });
+    const link = await prisma.externalClient.findFirstOrThrow({
+      where: { externalId: "mistyped", integrationId: ids.integration },
+    });
+    expect(link.contactId).toBeTruthy();
+    expect(link.contactId).not.toBe(other.id);
+  });
+
+  it("makes a synced client again when it was deleted as the sync reached it", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const zoho = await connectZoho();
+    const client = new ZohoClient(zoho.id);
+    vi.spyOn(client, "fetchClients").mockResolvedValue([
+      { externalId: "contact:gone", name: "Gone", email: "gone@example.com", phone: "1", rawData: {} },
+    ]);
+    await client.syncClients();
+    const linkedTo = async () =>
+      (await prisma.externalClient.findFirstOrThrow({
+        where: { integrationId: zoho.id, externalId: "contact:gone" },
+      })).contactId;
+    const old = (await linkedTo())!;
+    let synced!: Promise<number>;
+    await prisma.$transaction(async (tx) => {
+      await tx.client.delete({ where: { id: old } });
+      synced = client.syncClients();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await synced;
+    const now = (await linkedTo())!;
+    expect(now).not.toBe(old);
+    expect(await prisma.client.count({ where: { id: now } })).toBe(1);
+  });
+
   it("names a client made from a lead after the person, not the job", async () => {
     const zoho = await connectZoho();
     const client = new ZohoClient(zoho.id);

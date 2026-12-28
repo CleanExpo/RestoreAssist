@@ -6,17 +6,18 @@ import { Prisma } from "@prisma/client";
 
 /**
  * Holds the client until the transaction ends, so two synced records with one
- * mailbox cannot both be linked to it. Read who is linked after this. False when
- * the client was deleted in the meantime.
+ * mailbox cannot both be linked to it. Read who is linked after this. Gives the
+ * email it has now, or null when the client was deleted in the meantime. A
+ * report can still be saved for the client meanwhile.
  */
 export async function lockClient(
   tx: Prisma.TransactionClient,
   id: string,
-): Promise<boolean> {
-  const rows = await tx.$queryRaw<unknown[]>(
-    Prisma.sql`SELECT "id" FROM "Client" WHERE "id" = ${id} FOR UPDATE`,
+): Promise<{ email: string } | null> {
+  const rows = await tx.$queryRaw<Array<{ email: string }>>(
+    Prisma.sql`SELECT "email" FROM "Client" WHERE "id" = ${id} FOR NO KEY UPDATE`,
   );
-  return rows.length > 0;
+  return rows[0] ?? null;
 }
 
 /** Each detail is checked as it is written, so one typed a moment ago stays. */

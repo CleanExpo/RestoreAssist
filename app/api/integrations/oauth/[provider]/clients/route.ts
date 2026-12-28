@@ -268,6 +268,21 @@ export async function POST(
         select: { id: true },
       });
 
+    /** Whether another request has linked it. Not knowing counts as no. */
+    const linkedByNow = async (id: string): Promise<boolean> => {
+      try {
+        const now = await prisma.externalClient.findUnique({
+          where: { id },
+          select: { contactId: true },
+        });
+        return Boolean(now?.contactId && (await linkedClient(now.contactId)));
+      } catch (err) {
+        // The other records still have to be imported, and counted.
+        console.error("External client import check failed:", err);
+        return false;
+      }
+    };
+
     const importRecord = async (
       externalClient: (typeof externalClients)[number],
       lastTry: boolean,
@@ -313,7 +328,9 @@ export async function POST(
           }
 
           let contactId: string;
-          if (sameEmail && (await lockClient(tx, sameEmail.id))) {
+          // Still there, and nobody has corrected its email since.
+          const held = sameEmail && (await lockClient(tx, sameEmail.id));
+          if (sameEmail && held?.email === email) {
             // Two people can share a mailbox. The second is not the first, so
             // say so rather than fold them into one client.
             const other = await tx.externalClient.findFirst({
@@ -394,11 +411,7 @@ export async function POST(
           err instanceof ImportedByAnotherRequestError ||
           (err as { code?: string }).code === "P2002"
         ) {
-          const now = await prisma.externalClient.findUnique({
-            where: { id: externalClient.id },
-            select: { contactId: true },
-          });
-          if (now?.contactId && (await linkedClient(now.contactId))) {
+          if (await linkedByNow(externalClient.id)) {
             imported.push(externalClient.externalId);
             return;
           }

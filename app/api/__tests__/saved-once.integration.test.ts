@@ -111,6 +111,40 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
     expect(after.amountDue).toBe(8_000);
   });
 
+  it("leaves the invoice's payment pages alone when it no longer belongs to whoever sends a payment again", async () => {
+    const invoice = await prisma.invoice.create({
+      data: {
+        userId: ids.user,
+        invoiceNumber: `${S}-moved`,
+        status: "SENT",
+        customerName: "Mock",
+        customerEmail: "mock@example.test",
+        dueDate: new Date("2026-12-31"),
+        subtotalExGST: 10_000,
+        gstAmount: 1_000,
+        totalIncGST: 11_000,
+        amountDue: 11_000,
+      },
+    });
+    const send = () =>
+      recordPayment(
+        post(`/api/invoices/${invoice.id}/payments`, { amount: 3_000, paymentMethod: "CASH" }, `${S}-moved-pay`),
+        { params: Promise.resolve({ id: invoice.id }) },
+      );
+    closeStaleCheckouts.mockClear();
+    expect((await send()).status).toBe(201);
+    expect(closeStaleCheckouts).toHaveBeenCalledTimes(1);
+    const other = await prisma.user.create({ data: { email: `${S}-other@test.local` } });
+    try {
+      await prisma.invoice.update({ where: { id: invoice.id }, data: { userId: other.id } });
+      expect((await send()).status).toBe(201);
+      expect(closeStaleCheckouts).toHaveBeenCalledTimes(1);
+    } finally {
+      await prisma.invoice.update({ where: { id: invoice.id }, data: { userId: ids.user } });
+      await prisma.user.delete({ where: { id: other.id } });
+    }
+  });
+
   it("records a payment once when its answer is too long to keep whole", async () => {
     const invoice = await prisma.invoice.create({
       data: {

@@ -368,7 +368,7 @@ export class ZohoClient extends BaseIntegrationClient {
           select: { id: true },
         })
       : null;
-    if (linked) {
+    if (linked && (await lockClient(tx, linked.id))) {
       await fillBlankClientDetails(tx, linked.id, details);
       return linked.id;
     }
@@ -378,7 +378,9 @@ export class ZohoClient extends BaseIntegrationClient {
     });
     // An email belongs to one client. One in another workspace is not this one.
     if (existing && existing.workspaceId !== workspaceId) return null;
-    if (existing && (await lockClient(tx, existing.id))) {
+    // Still there, and nobody has corrected its email since.
+    const held = existing && (await lockClient(tx, existing.id));
+    if (existing && held?.email === email) {
       // Two people can share a mailbox, and the second is not the first.
       const other = await tx.externalClient.findFirst({
         where: {
