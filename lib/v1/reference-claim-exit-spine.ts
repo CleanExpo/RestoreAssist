@@ -98,27 +98,6 @@ export async function seedReferenceClaimExitSpine(
     data: { status: "COMPLETED" },
   });
 
-  await tx.reportApproval.upsert({
-    where: {
-      reportId_approvalType: {
-        reportId: args.reportId,
-        approvalType: "COST_ESTIMATE",
-      },
-    },
-    create: {
-      reportId: args.reportId,
-      approvalType: "COST_ESTIMATE",
-      status: "APPROVED",
-      respondedAt: new Date("2026-06-10T12:00:00.000Z"),
-      amount: totalIncGST,
-    },
-    update: {
-      status: "APPROVED",
-      respondedAt: new Date("2026-06-10T12:00:00.000Z"),
-      amount: totalIncGST,
-    },
-  });
-
   await tx.estimate.upsert({
     where: { id: estimateId },
     create: {
@@ -138,6 +117,29 @@ export async function seedReferenceClaimExitSpine(
       subtotalExGST,
       gst,
       totalIncGST,
+    },
+  });
+
+  // The client's yes is to this quote, so it comes after the quote was saved.
+  const clientSaidYesAt = new Date();
+  await tx.reportApproval.upsert({
+    where: {
+      reportId_approvalType: {
+        reportId: args.reportId,
+        approvalType: "COST_ESTIMATE",
+      },
+    },
+    create: {
+      reportId: args.reportId,
+      approvalType: "COST_ESTIMATE",
+      status: "APPROVED",
+      respondedAt: clientSaidYesAt,
+      amount: totalIncGST,
+    },
+    update: {
+      status: "APPROVED",
+      respondedAt: clientSaidYesAt,
+      amount: totalIncGST,
     },
   });
 
