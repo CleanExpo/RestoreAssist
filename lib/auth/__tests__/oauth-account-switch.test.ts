@@ -9,6 +9,8 @@ const { signInMock, signOutMock, clearOfflineMock, sessionEndedMock } = vi.hoist
 vi.mock("@/lib/offline/account-boundary", () => ({
   endOfflineSession: clearOfflineMock,
   announceSessionEnded: sessionEndedMock,
+  setOfflineSession: vi.fn(),
+  refreshOfflineOwner: vi.fn(async () => null),
 }));
 
 vi.mock("next-auth/react", () => ({

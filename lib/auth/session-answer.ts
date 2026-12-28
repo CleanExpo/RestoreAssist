@@ -9,14 +9,16 @@ import type { Session } from "next-auth";
  * apart, and it hands back the session it was given, so nobody has to ask twice.
  *
  *   "named"      the server named a user
- *   "nobody"     the server answered and named nobody
+ *   "nobody"     the server answered and named nobody. `ended` is true when it
+ *                still sent a session, one that has expired in the app: nobody may
+ *                be shown, but the browser has not been signed out
  *   "no-answer"  no signal, a server error, the service worker's offline reply,
  *                a page from something in between (a hotel Wi-Fi login), or JSON
  *                this route never sends
  */
 export type SessionAnswer =
   | { kind: "named"; session: Session }
-  | { kind: "nobody" }
+  | { kind: "nobody"; ended: boolean }
   | { kind: "no-answer" };
 
 const NO_ANSWER: SessionAnswer = { kind: "no-answer" };
@@ -26,7 +28,7 @@ const ANSWER_TIMEOUT_MS = 15_000;
 
 /** Reads a session body. A user without an id is not somebody (lib/auth.ts). */
 export function readSessionBody(body: unknown): SessionAnswer {
-  if (body === null) return { kind: "nobody" };
+  if (body === null) return { kind: "nobody", ended: false };
   if (typeof body !== "object" || Array.isArray(body)) return NO_ANSWER;
   const { user, expires } = body as { user?: { id?: unknown }; expires?: unknown };
   if (user && typeof user.id === "string" && user.id && typeof expires === "string") {
@@ -37,7 +39,7 @@ export function readSessionBody(body: unknown): SessionAnswer {
   return Object.entries(body).every(
     ([key, value]) => key === "expires" && typeof value === "string",
   )
-    ? { kind: "nobody" }
+    ? { kind: "nobody", ended: typeof expires === "string" }
     : NO_ANSWER;
 }
 

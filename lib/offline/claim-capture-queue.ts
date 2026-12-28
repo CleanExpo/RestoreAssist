@@ -112,12 +112,12 @@ export async function countUnsentClaims(): Promise<number> {
 }
 
 /** Claims this account may see. Another account's claims are never returned. */
-export async function listOwnClaims(): Promise<OfflineClaim[]> {
-  const owner = await resolveOfflineActor();
+export async function listOwnClaims(openedFor: OfflineOwner | null = null): Promise<OfflineClaim[]> {
+  const owner = await resolveOfflineActor(openedFor);
   if (!owner) return [];
   const rows = await listQueuedClaims();
   // The account may have changed while the rows were being read.
-  if (!sameOfflineOwner(await resolveOfflineActor(), owner)) return [];
+  if (!sameOfflineOwner(await resolveOfflineActor(openedFor), owner)) return [];
   return rows.filter((c) => sameOfflineOwner(parseOfflineOwner(c.owner), owner));
 }
 
@@ -131,7 +131,7 @@ function clean(value: string | undefined, max: number): string {
  * write has committed.
  */
 export async function captureOfflineClaim(input: CaptureInput): Promise<OfflineClaim> {
-  const owner = await resolveOfflineActor();
+  const owner = await resolveOfflineActor(input.openedFor);
   if (!owner) {
     throw new Error("Sign in while online first. Offline capture opens only for an account that signed in on this device recently.");
   }
@@ -155,12 +155,12 @@ export async function captureOfflineClaim(input: CaptureInput): Promise<OfflineC
     };
   }
 
-  if ((await listOwnClaims()).length >= MAX_QUEUED_CLAIMS) {
+  if ((await listOwnClaims(input.openedFor)).length >= MAX_QUEUED_CLAIMS) {
     throw new Error("This device is holding 50 unsent claims. Reconnect to send them before starting another.");
   }
   // The account can change during the awaits above. Never save one account's
   // details under another: re-resolve just before the write.
-  if (!sameOfflineOwner(await resolveOfflineActor(), owner)) {
+  if (!sameOfflineOwner(await resolveOfflineActor(input.openedFor), owner)) {
     throw new Error("The signed-in account changed. Your entries are still on the form; try again once your account is verified.");
   }
 

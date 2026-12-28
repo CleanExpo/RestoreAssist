@@ -109,6 +109,11 @@ export function getOfflineOwner(): OfflineOwner | null {
   return context && context.userId === sessionUserId ? context : null;
 }
 
+/** Verified recently enough to open this account's work on the device. */
+export function offlineOwnerIsRecent(): boolean {
+  return getOfflineOwner() !== null && Date.now() - verifiedAt < DEVICE_IDENTITY_TTL_MS;
+}
+
 /**
  * Who may START or LIST offline capture on this page right now. The one owner of
  * that rule (RA-7877):
@@ -117,12 +122,16 @@ export function getOfflineOwner(): OfflineOwner | null {
  *     someone else. A different account that is signed in but not yet verified
  *     (a failed or slow check) gets nothing, not the previous account's data.
  * A read that was overtaken by a wipe returns null (see loadDeviceIdentity).
+ *
+ * `openedFor` is the account a form on this page was already opened for. The time
+ * limit is on opening work, so it never takes away what they have typed: while
+ * they are still the verified account, the form stays theirs to save (RA-9325).
  */
-export async function resolveOfflineActor(): Promise<OfflineOwner | null> {
+export async function resolveOfflineActor(
+  openedFor: OfflineOwner | null = null,
+): Promise<OfflineOwner | null> {
   const verified = getOfflineOwner();
-  // A page left open keeps its owner, but may not start work for longer than the
-  // device copy could (RA-9325).
-  if (verified && Date.now() - verifiedAt < DEVICE_IDENTITY_TTL_MS) return verified;
+  if (verified && (offlineOwnerIsRecent() || sameOfflineOwner(openedFor, verified))) return verified;
   if (identityUncertain) return null;
   const known = declaredUserId;
   const stored = (await loadDeviceIdentity())?.owner ?? null;
@@ -243,13 +252,14 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
       const owner = response.ok ? parseOfflineOwner((await response.json()).owner) : null;
       if (generation !== started) return null;
       if (!owner || owner.userId !== userId) {
-        // Only a definite answer ends the device copy: the server says this is
-        // not a signed-in session (401), or it names someone else. A 5xx or a
-        // malformed reply proves nothing about who is signed in.
-        const refused = response.status === 401 || (owner !== null && owner.userId !== userId);
-        if (refused) void forgetDeviceIdentity();
+        // Only a definite answer ends anything: the server says this is not a
+        // signed-in session (401), or it names someone else. "Too many requests"
+        // or a malformed reply proves nothing about who is signed in, so the
+        // verified account may go on saving here (RA-9325).
+        if (response.status !== 401 && owner === null) return null;
+        void forgetDeviceIdentity();
         clearOfflineContext();
-        if (refused) announceAccountRefused(owner !== null);
+        announceAccountRefused(owner !== null);
         return null;
       }
       if (context && !sameOfflineOwner(context, owner)) {
@@ -311,7 +321,14 @@ export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: s
     invoked = true;
     const response = await fetch(url, { ...init, credentials: "same-origin", headers, signal: options.signal });
     if (!ownsOfflineEntry({ owner })) return null;
-    if (response.status === 401 || response.status === 403 || response.headers?.get("x-restoreassist-offline-paused") === "1") {
+    const paused = response.headers?.get("x-restoreassist-offline-paused") === "1";
+    // The gate couldn't look the account up. Nothing was sent, and nothing was
+    // said against the account, so it may go on saving here (RA-9325).
+    if (paused && response.status >= 500) {
+      await notSent();
+      return null;
+    }
+    if (response.status === 401 || response.status === 403 || paused) {
       // A 401 is definite: no signed-in session. The device copy that opens
       // offline capture goes with it, even if the device drops offline before
       // any page can ask again (RA-7877).

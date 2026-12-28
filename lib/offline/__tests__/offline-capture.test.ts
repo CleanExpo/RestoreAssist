@@ -107,6 +107,28 @@ async function rewriteClaim(clientUuid: string, patch: Record<string, unknown>) 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const photo = () => new File([new Uint8Array([1, 2, 3])], "wall.jpg", { type: "image/jpeg" });
 
+describe("a page left open past the 12-hour limit (RA-9325)", () => {
+  const later = () => vi.spyOn(Date, "now").mockReturnValue(Date.now() + 13 * HOUR);
+
+  it("saves the claim that was already being typed", async () => {
+    await signInOnline();
+    const openedFor = (await boundary.resolveOfflineActor())!;
+    later();
+    // Nobody may open a new one, but this one is theirs.
+    expect(await boundary.resolveOfflineActor()).toBeNull();
+    const claim = await capture({ propertyAddress: "1 Test St", propertyPostcode: "4000" }, openedFor);
+    expect(claim.owner).toEqual(A);
+    expect(await queue.listOwnClaims(openedFor)).toHaveLength(1);
+  });
+
+  it("still refuses a form that was opened for somebody else", async () => {
+    await signInOnline(B);
+    later();
+    await expect(capture({ propertyAddress: "1 Test St", propertyPostcode: "4000" }, A)).rejects.toThrow();
+    expect(await queue.listQueuedClaims()).toEqual([]);
+  });
+});
+
 describe("device identity", () => {
   it("is written after the server verifies the owner and read back on a cold start", async () => {
     await signInOnline();

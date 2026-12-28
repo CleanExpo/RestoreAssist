@@ -13,6 +13,7 @@ import {
   SESSION_ENDED_EVENT,
   clearOfflineContext,
   endOfflineSession,
+  getOfflineOwner,
   refreshOfflineOwner,
   setOfflineSession,
 } from "@/lib/offline/account-boundary";
@@ -36,8 +37,13 @@ type Held = {
 
 const LOADING: Held = { status: "loading", data: null, confirmed: false };
 
-const scopeOf = ({ user }: Session) =>
-  JSON.stringify([user.organizationId ?? null, user.organizationScopeVerified === true]);
+/**
+ * Whether the server now puts this person in another business. While it can't look
+ * the business up (`organizationScopeVerified` false) it hasn't said so.
+ */
+const movedBusiness = (before: Session, now: Session) =>
+  now.user.organizationScopeVerified !== false &&
+  (before.user.organizationId ?? null) !== (now.user.organizationId ?? null);
 
 function tellOtherTabs() {
   try {
@@ -88,20 +94,29 @@ function createSessionKeeper(publish: (held: Held) => void) {
       return;
     }
     doubted = false;
+    // Newer than any other question still out, which must not undo it.
+    generation++;
     if (answer.kind === "nobody") {
-      // Signed out for certain: this device may no longer start work as them.
-      if (!held.data) void forgetDeviceIdentity();
+      // Signed out for certain: this device may no longer start work as them, and
+      // the offline page, if it is open, has to look again.
+      if (!held.data) {
+        void forgetDeviceIdentity();
+        clearOfflineContext(false);
+      }
       hide(true);
       return;
     }
     const { session } = answer;
     const before = held.data;
     if (before && before.user.id !== session.user.id) endOfflineSession();
-    else if (before && scopeOf(before) !== scopeOf(session)) {
+    else if (before && movedBusiness(before, session)) {
       // Same person, another business: what the device holds is for the old one
       // until the server verifies the new one.
       void forgetDeviceIdentity();
       clearOfflineContext(false);
+    }
+    if (before && !getOfflineOwner()) {
+      // Whatever took it away, the server has just named this account again.
       setOfflineSession(session.user.id);
       void refreshOfflineOwner();
     }
@@ -120,6 +135,8 @@ function createSessionKeeper(publish: (held: Held) => void) {
         const asked = generation;
         const answer = await askWhoIsSignedIn();
         if (asked === generation) apply(answer);
+        // Too old to use, and perhaps the only word on it.
+        else askAgain = true;
       } while (askAgain);
     })().finally(() => {
       running = null;
@@ -131,10 +148,21 @@ function createSessionKeeper(publish: (held: Held) => void) {
     ask,
     hasAccount: () => held.data !== null,
     needsAnswer: () => !held.confirmed,
-    /** A sign-out, here or in another tab. */
+    /** A sign-out on this page that reached the server. */
     ended() {
       generation++;
       hide(false);
+      void ask();
+    },
+    /**
+     * Another tab says it signed out. next-auth says so even when the server
+     * refused, so with a form open the server is asked before it is taken away.
+     * With no answer it goes: they did ask to leave.
+     */
+    endedElsewhere() {
+      generation++;
+      if (held.data) doubted = true;
+      else endOfflineSession();
       void ask();
     },
     /** The server refused this account to another part of the app. */
@@ -151,8 +179,13 @@ function createSessionKeeper(publish: (held: Held) => void) {
      * ours, so it is a reason to ask and never the answer itself. Meanwhile the
      * page is "loading", so the dashboard doesn't send them back to sign in.
      */
-    signedInHere() {
-      if (!held.data) set(LOADING);
+    signedInHere(userId: string) {
+      if (held.data && held.data.user.id !== userId) {
+        // Somebody else signed in. The last person's page isn't theirs to see.
+        generation++;
+        endOfflineSession();
+        set(LOADING);
+      } else if (!held.data) set(LOADING);
       void ask();
     },
     async update(data?: unknown): Promise<Session | null> {
@@ -165,12 +198,13 @@ function createSessionKeeper(publish: (held: Held) => void) {
         csrfToken: await getCsrfToken(),
         data,
       });
-      if (asked === generation) {
-        // A check that began before this update is older than its result.
-        generation++;
+      const current = asked === generation;
+      if (current) {
         apply(answer);
         if (answer.kind === "named") tellOtherTabs();
       }
+      // Something newer was heard meanwhile, or nothing was heard at all.
+      if (!current || answer.kind === "no-answer") void ask();
       return answer.kind === "named" ? answer.session : null;
     },
   };
@@ -189,7 +223,7 @@ function createSessionKeeper(publish: (held: Held) => void) {
  * nothing else by itself.
  */
 function KeepSessionUntilAnswered({ children }: SessionProviderProps) {
-  const fromNextAuth = useContext(SessionContext)?.data ?? null;
+  const fromNextAuth = useContext(SessionContext)?.data?.user?.id ?? null;
   const [held, setHeld] = useState<Held>(LOADING);
   const keeperRef = useRef<ReturnType<typeof createSessionKeeper> | null>(null);
 
@@ -219,7 +253,7 @@ function KeepSessionUntilAnswered({ children }: SessionProviderProps) {
       } catch {
         return;
       }
-      if (trigger === "signout") keeper.ended();
+      if (trigger === "signout") keeper.endedElsewhere();
       else void keeper.ask();
     };
     const onEnded = () => keeper.ended();
@@ -244,7 +278,7 @@ function KeepSessionUntilAnswered({ children }: SessionProviderProps) {
   }, []);
 
   useEffect(() => {
-    if (fromNextAuth) keeperRef.current?.signedInHere();
+    if (fromNextAuth) keeperRef.current?.signedInHere(fromNextAuth);
   }, [fromNextAuth]);
 
   const value = useMemo(() => {

@@ -47,9 +47,9 @@ export function OfflineCapture() {
     setQueued([]);
     setRechecking(true);
     await confirmDeviceIdentityOnline();
-    const owner = await resolveOfflineActor();
+    const owner = await resolveOfflineActor(formOwnerRef.current);
     if (run !== latest.current) return;
-    const claims = owner ? await listOwnClaims().catch(() => []) : [];
+    const claims = owner ? await listOwnClaims(owner).catch(() => []) : [];
     if (run !== latest.current) return;
     // A different account than the form was opened for: what was typed is gone.
     if (!owner || !sameOfflineOwner(owner, formOwnerRef.current)) {

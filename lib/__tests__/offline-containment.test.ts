@@ -778,6 +778,29 @@ describe("offline ownership containment", () => {
     expect(await queue.drainVoiceNoteQueue()).toBe(0);
   });
 
+  it("keeps the account able to save when the replay gate has a fault (RA-9325)", async () => {
+    await login();
+    const queue = await import("../voice-note-queue");
+    await queue.queueVoiceNote(audio(), { inspectionId: "i", fieldLabel: "notes" });
+    fetchMock.mockImplementation(async (url: string) => url === "/api/auth/offline-context"
+      ? new Response(JSON.stringify({ owner: A }))
+      : new Response("{}", { status: 503, headers: { "x-restoreassist-offline-paused": "1" } }));
+    expect(await queue.drainVoiceNoteQueue()).toBe(0);
+    await queue.queueVoiceNote(audio(), { inspectionId: "i", fieldLabel: "second" });
+    expect(await rows("ra-voice-note-queue", "notes")).toHaveLength(2);
+  });
+
+  it("stops showing saved jobs on a page left open past the 12-hour limit (RA-9325)", async () => {
+    await login();
+    const cache = await import("../offline/job-cache");
+    const jobs = [{ id: "i", inspectionNumber: "SYNTHETIC", propertyAddress: "Synthetic Street", status: "DRAFT", inspectionDate: "2026-10-01", moistureReadingCount: 0, criticalMissing: 0, readyToLeave: false }];
+    await cache.cacheJobs(jobs, A);
+    expect((await cache.getCachedJobs()).jobs).toEqual(jobs);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 13 * 60 * 60 * 1000);
+    expect((await cache.getCachedJobs()).jobs).toEqual([]);
+    clock.mockRestore();
+  });
+
   it("ignores the old unscoped job cache and never writes A's response into B's cache", async () => {
     await login();
     const cache = await import("../offline/job-cache");
