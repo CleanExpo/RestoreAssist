@@ -56,8 +56,23 @@ it("shows no change as neither good nor bad", () => {
   for (const change of screen.getAllByText("0%")) expect(change).toHaveClass("text-muted-foreground");
 });
 
+it("shows the forecast totals it was given, not the rounded days added up", () => {
+  const day = (date: string) => ({ date, revenue: 10, isProjected: true });
+  render(<RevenueProjection historical={[day("2026-12-26"), day("2026-12-27")]} projected={[day("2026-12-28")]}
+    totals={{ days30: 312, days60: 624, days90: 1936 }} />);
+  for (const shown of ["$312", "$624", "$1,936"]) expect(screen.getByText(shown)).toBeInTheDocument();
+});
+
+it("calls a client with nothing before new, and gives no percentage", () => {
+  render(<InsightsMovers slowestHazards={[]} fastestHazards={[]} topGrowingClients={[
+    { name: "A", currentRevenue: 1, currentReports: 1, revenueChangePct: 100, reportChangePct: 100, isNew: true },
+  ]} />);
+  expect(screen.getByText("New")).toBeInTheDocument();
+  expect(screen.queryByText("+100%")).not.toBeInTheDocument();
+});
+
 it("says there isn't enough history instead of forecasting a stable $0", () => {
-  render(<RevenueProjection historical={[]} projected={[{ date: "2026-12-28", revenue: 0, isProjected: true }]} />);
+  render(<RevenueProjection historical={[]} projected={[{ date: "2026-12-28", revenue: 0, isProjected: true }]} totals={{ days30: 0, days60: 0, days90: 0 }} />);
   expect(screen.getByText("Not enough historical data for projection")).toBeInTheDocument();
   expect(screen.queryByText("Stable")).not.toBeInTheDocument();
 });

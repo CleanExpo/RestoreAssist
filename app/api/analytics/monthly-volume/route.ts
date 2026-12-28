@@ -5,7 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
-import { calendarDay, changePercent, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
+import { calendarDay, shownPercent, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
 import { analyticsTarget, everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
 
 interface MonthlyData {
@@ -60,7 +60,8 @@ export async function GET(request: NextRequest) {
     );
 
     // Fetch reports grouped by month
-    const own = await ownRecords(target.userId);
+    // The demo job every new account is given is not work.
+    const own = { ...(await ownRecords(target.userId)), isSample: false };
     const { read: reports, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
@@ -152,7 +153,7 @@ export async function GET(request: NextRequest) {
     const avgMonthlyRevenue = totalRevenue / months;
 
     // Calculate growth (compare last 3 months to previous 3 months)
-    const growthRate = changePercent(recentTotal, previousTotal);
+    const growthRate = shownPercent(recentTotal, previousTotal);
 
     // Find best and worst months
     const sortedByReports = [...monthlyData].sort(
@@ -169,7 +170,7 @@ export async function GET(request: NextRequest) {
         totalRevenue,
         avgMonthlyReports: Math.round(avgMonthlyReports * 10) / 10,
         avgMonthlyRevenue: Math.round(avgMonthlyRevenue),
-        growthRate: Math.round(growthRate * 10) / 10,
+        growthRate,
         bestMonth: bestMonth
           ? {
               label: bestMonth.monthLabel,

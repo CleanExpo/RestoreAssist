@@ -42,6 +42,9 @@ const PRICED = [325, 175, 225, 484, 1050];
 const costEstimates = [
   ...PRICED.map((amount, i) => ({
     scopeItemId: `scope-${i}`,
+    description: `Priced line ${i}`,
+    quantity: 1,
+    unit: "each",
     rate: amount,
     subtotal: amount,
     contingency: 0,
@@ -49,6 +52,9 @@ const costEstimates = [
   })),
   {
     scopeItemId: null,
+    description: "Contingency (12%)",
+    quantity: 1,
+    unit: "job",
     rate: 271.08,
     subtotal: 0,
     contingency: 271.08,
@@ -75,7 +81,14 @@ function report(inspectionDate: Date | null = new Date("2026-09-22")) {
     technicianAttendanceDate: null,
     createdAt: new Date("2026-09-23"),
     inspection: {
-      scopeItems: [],
+      scopeItems: PRICED.map((_, i) => ({
+        id: `scope-${i}`,
+        itemType: "LABOUR",
+        description: `Priced line ${i}`,
+        quantity: 1,
+        unit: "each",
+        justification: null,
+      })),
       costEstimates,
       classifications: [],
       inspectionDate,

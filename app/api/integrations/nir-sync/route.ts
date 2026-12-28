@@ -30,6 +30,7 @@ import {
 } from "@/lib/integrations/nir-sync-orchestrator";
 import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 import { computeGstCents } from "@/lib/gst-rules";
+import { matchEstimate } from "@/lib/estimate-scope-match";
 
 export async function POST(request: NextRequest) {
   try {
@@ -55,8 +56,8 @@ export async function POST(request: NextRequest) {
         client: true,
         inspection: {
           include: {
-            scopeItems: true,
-            costEstimates: true,
+            scopeItems: { where: { isSelected: true } },
+            costEstimates: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
             classifications: {
               where: { isFinal: true },
               take: 1,
@@ -97,21 +98,35 @@ export async function POST(request: NextRequest) {
     }
     const classification = inspection?.classifications?.[0];
     const costEstimates = inspection?.costEstimates ?? [];
+    // The prices are a copy made when the estimate was generated. Another system
+    // keeps what it is sent, so it is only sent an estimate of the work as it is
+    // selected now: nothing taken off, changed, added or counted twice since.
+    const estimate = matchEstimate(costEstimates, inspection?.scopeItems ?? []);
+    if (costEstimates.length > 0 && !estimate.current) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "The scope of works has changed since the cost estimate was saved. Generate the cost estimate again, then sync this job.",
+        status: 409,
+      });
+    }
+    const contingencyExGST = costEstimates.reduce(
+      (sum, line) => sum + Math.round((line.contingency ?? 0) * 100),
+      0,
+    );
 
     // Sum cost estimates. All CostEstimate money columns are Float (dollars),
     // ex-GST. RA-7725: since RA-7708 the contingency is its own row (subtotal
     // 0, amount in contingency and total), so it belongs in the ex-GST base.
     // Treating the total as inc-GST booked the contingency as tax.
-    const totalExGSTDollars = costEstimates.reduce(
-      (s, ce) => s + (ce.subtotal ?? 0) + (ce.contingency ?? 0),
-      0,
+    const estimatedExGST = costEstimates.reduce(
+      (sum, line) => sum + Math.round((line.subtotal ?? 0) * 100),
+      contingencyExGST,
     );
-    const fallback = report.totalCost ?? 0;
     const gstTreatment = await resolveUserGstTreatment(session.user.id);
 
-    const totalExGST = Math.round(
-      (totalExGSTDollars > 0 ? totalExGSTDollars : fallback) * 100,
-    );
+    const totalExGST =
+      estimatedExGST > 0 ? estimatedExGST : Math.round((report.totalCost ?? 0) * 100);
     const gstAmount = computeGstCents(totalExGST, gstTreatment.country);
     const totalIncGST = totalExGST + gstAmount;
 
@@ -135,26 +150,38 @@ export async function POST(request: NextRequest) {
         | "3"
         | "4"
         | undefined,
-      scopeItems: (inspection?.scopeItems ?? []).map((item: any) => {
-        // The quantity that was priced: an item with none of its own was given
-        // one by the estimate, and quantity times price has to be the subtotal.
-        const cost = costEstimates.find((ce) => ce.scopeItemId === item.id);
-        return {
-          description: item.description,
-          category: item.itemType,
-          quantity: cost?.quantity ?? item.quantity ?? 1,
-          unit: cost?.unit ?? item.unit ?? "each",
-          unitPriceExGST: Math.round((cost?.rate ?? 0) * 100),
-          gstRate: gstTreatment.ratePercent,
-          subtotalExGST: Math.round((cost?.subtotal ?? 0) * 100),
-          iicrcRef: item.justification ?? undefined,
-        };
-      }),
-      // RA-7736: the contingency row has no scope item (RA-7708), so the
-      // scope mapping above never carries it. Hand it over separately.
-      contingencyExGST: Math.round(
-        costEstimates.reduce((s, ce) => s + (ce.contingency ?? 0), 0) * 100,
-      ),
+      // One line for each priced line, so that the lines add up to the total.
+      // Before there is an estimate, the selected work goes without prices.
+      scopeItems:
+        costEstimates.length > 0
+          ? estimate.lines
+              .filter(({ line }) => !((line.contingency ?? 0) > 0 && line.subtotal === 0))
+              .map(({ line, match }) => {
+                const item = "item" in match ? match.item : undefined;
+                return {
+                  description: line.description,
+                  category: item?.itemType ?? line.category,
+                  quantity: line.quantity,
+                  unit: line.unit,
+                  unitPriceExGST: Math.round(line.rate * 100),
+                  gstRate: gstTreatment.ratePercent,
+                  subtotalExGST: Math.round(line.subtotal * 100),
+                  iicrcRef: item?.justification ?? undefined,
+                };
+              })
+          : (inspection?.scopeItems ?? []).map((item) => ({
+              description: item.description,
+              category: item.itemType,
+              quantity: item.quantity ?? 1,
+              unit: item.unit ?? "each",
+              unitPriceExGST: 0,
+              gstRate: gstTreatment.ratePercent,
+              subtotalExGST: 0,
+              iicrcRef: item.justification ?? undefined,
+            })),
+      // RA-7736: the contingency row has no scope item (RA-7708), so it is
+      // handed over separately.
+      contingencyExGST,
       totalExGST,
       gstAmount,
       totalIncGST,

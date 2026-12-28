@@ -9,7 +9,7 @@ import {
   calendarDay,
   calendarDaysIn,
   cents,
-  changePercent,
+  changeText,
   clientNamer,
   dayKey,
   daysInPeriod,
@@ -154,7 +154,8 @@ export async function GET(request: NextRequest) {
       });
     }
     const dayOf = calendarDay(searchParams.get("timeZone"));
-    const own = await ownRecords(targetUserId);
+    // The demo job every new account is given is not work.
+    const own = { ...(await ownRecords(targetUserId)), isSample: false };
     const {
       read: { reports, previous: previousReports, version },
       asOf,
@@ -288,7 +289,7 @@ export async function GET(request: NextRequest) {
 
     const statePerformance = Array.from(byState.entries())
       .map(([state, { reports, revenue }]) => ({ state, reports, value: cents(revenue) }))
-      .sort((a, b) => b.value - a.value);
+      .sort((a, b) => b.value - a.value || (a.state < b.state ? -1 : 1));
 
     // Turnaround time by hazard type
     const hazardTurnaround = new Map<string, number[]>();
@@ -406,11 +407,6 @@ export async function GET(request: NextRequest) {
           prevTurnaroundTimes.length
         : 0;
 
-    const calculateChange = (current: number, previous: number) => {
-      const rounded = Math.round(changePercent(current, previous));
-      return `${rounded > 0 ? "+" : ""}${rounded || 0}%`;
-    };
-
     const periodComparison = {
       current: { reports: totalReports, revenue: Math.round(totalRevenue) },
       previous: {
@@ -418,8 +414,8 @@ export async function GET(request: NextRequest) {
         revenue: Math.round(prevTotalRevenue),
       },
       changes: {
-        reports: calculateChange(totalReports, prevTotalReports),
-        revenue: calculateChange(totalRevenue, prevTotalRevenue),
+        reports: changeText(totalReports, prevTotalReports),
+        revenue: changeText(totalRevenue, prevTotalRevenue),
       },
     };
 
@@ -427,22 +423,22 @@ export async function GET(request: NextRequest) {
       kpis: {
         totalReports: {
           value: totalReports,
-          change: calculateChange(totalReports, prevTotalReports),
+          change: changeText(totalReports, prevTotalReports),
         },
         totalRevenue: {
           value: Math.round(totalRevenue),
           formatted: `$${(totalRevenue / 1000).toFixed(2)}K`,
-          change: calculateChange(totalRevenue, prevTotalRevenue),
+          change: changeText(totalRevenue, prevTotalRevenue),
         },
         avgReportValue: {
           value: Math.round(avgReportValue),
           formatted: `$${Math.round(avgReportValue).toLocaleString()}`,
-          change: calculateChange(avgReportValue, prevAvgReportValue),
+          change: changeText(avgReportValue, prevAvgReportValue),
         },
         avgCompletion: {
           value: avgCompletionTime.toFixed(1),
           formatted: `${avgCompletionTime.toFixed(1)} hrs`,
-          change: calculateChange(avgCompletionTime, prevAvgCompletion),
+          change: changeText(avgCompletionTime, prevAvgCompletion),
         },
       },
       // The export asks for exactly this period, and for these same figures.
@@ -458,7 +454,8 @@ export async function GET(request: NextRequest) {
         ? statePerformance
         : statePerformance
             .map(({ state, reports }) => ({ state, reports }))
-            .sort((a, b) => b.reports - a.reports),
+            // States level on reports go by name: their order would say which brought in more.
+            .sort((a, b) => b.reports - a.reports || (a.state < b.state ? -1 : 1)),
       turnaroundTime,
       topClients,
       statusDistribution,

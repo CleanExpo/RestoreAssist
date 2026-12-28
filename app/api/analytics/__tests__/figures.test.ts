@@ -121,6 +121,7 @@ function report(createdAt: Date, over: Record<string, unknown> = {}) {
     id: `r${String(made++).padStart(6, "0")}`,
     userId: "boss",
     title: "Job",
+    isSample: false,
     status: "DRAFT",
     createdAt,
     updatedAt: createdAt,
@@ -411,7 +412,7 @@ describe("what the figures say", () => {
   it("counts a client whose credit is over as growing", async () => {
     db.reports = pairs([["Credit over", -100, null], ["Gone", 100, null]]);
     expect((await get(insights)).body.topGrowingClients).toEqual([
-      { name: "Credit over", currentRevenue: 0, currentReports: 0, revenueChangePct: 100, reportChangePct: -100 },
+      { name: "Credit over", currentRevenue: 0, currentReports: 0, revenueChangePct: 100, reportChangePct: -100, isNew: false },
     ]);
   });
 
@@ -458,7 +459,7 @@ describe("what the figures say", () => {
     const pair = (before: number, now: number) => [
       report(daysAgo(40), { totalCost: before }), report(daysAgo(1), { totalCost: now }),
     ];
-    for (const [before, now, change] of [[-100, -50, 50], [-100, -200, -100], [0, -100, -100], [-100, 100, 200]]) {
+    for (const [before, now, change] of [[-100, -50, 50], [-100, -200, -100], [-100, 100, 200]]) {
       db.reports = pair(before, now);
       expect((await get(main)).body.kpis.totalRevenue.change).toBe(`${change > 0 ? "+" : ""}${change}%`);
       const { periodComparison, topGrowingClients } = (await get(insights)).body;
@@ -526,7 +527,7 @@ describe("what the figures say", () => {
   });
 
   it("shows no change as no change", async () => {
-    db.reports = [report(daysAgo(40), { totalCost: 1000 }), report(daysAgo(1), { totalCost: 1001 })];
+    db.reports = [report(daysAgo(40), { totalCost: 1000 }), report(daysAgo(1), { totalCost: 1000 })];
     const { body } = await get(main);
     expect(body.kpis.totalReports.change).toBe("0%");
     expect(body.kpis.totalRevenue.change).toBe("0%");
@@ -562,9 +563,62 @@ describe("what the figures say", () => {
     }
   });
 
-  it("shows growth from nothing as a rise", async () => {
+  it("gives no percentage for a rise from nothing, on any card", async () => {
     db.reports = [report(daysAgo(1))];
-    expect((await get(monthly)).body.summary.growthRate).toBe(100);
+    expect((await get(monthly)).body.summary.growthRate).toBeNull();
+    const { kpis, periodComparison } = (await get(main)).body;
+    expect([kpis.totalReports.change, kpis.totalRevenue.change, periodComparison.changes.revenue]).toEqual(["New", "New", "New"]);
+    const { body } = await get(insights);
+    expect(body.periodComparison).toMatchObject({ revenueChangePct: null, reportChangePct: null });
+    expect(body.topGrowingClients).toMatchObject([{ name: "Client", isNew: true }]);
+    expect(body.summary).toContain("Revenue is $0.1K across 1 reports, with none in the period before.");
+    await get(narrative, "refresh=1");
+    expect(writeNarrative.mock.calls[0][0].input.deltas.revenue.changePct).toBeNull();
+  });
+
+  it("rounds a change the same way on every card", async () => {
+    db.reports = [report(daysAgo(40), { totalCost: 1000 }), report(daysAgo(1), { totalCost: 1126 })];
+    expect((await get(main)).body.kpis.totalRevenue.change).toBe("+12.6%");
+    const { body } = await get(insights);
+    expect(body.periodComparison.revenueChangePct).toBe(12.6);
+    expect(body.summary).toContain("Revenue is up 12.6% with");
+    await get(narrative, "refresh=1");
+    expect(writeNarrative.mock.calls[0][0].input.deltas.revenue.changePct).toBe(12.6);
+  });
+
+  it("doesn't call a report finished before the day it is due", async () => {
+    db.reports = [
+      report(daysAgo(5), { completionDate: daysAgo(-9) }),
+      report(daysAgo(5), { status: "COMPLETED", completionDate: daysAgo(-9), updatedAt: daysAgo(4) }),
+    ];
+    expect((await get(completion)).body.overall).toMatchObject({ totalReports: 2, completedReports: 1 });
+    expect((await get(main)).body.kpis.avgCompletion.value).toBe("24.0");
+  });
+
+  it("leaves the demo job every new account is given out of every figure", async () => {
+    db.reports = [report(daysAgo(1), { isSample: true, totalCost: 9000 }), report(daysAgo(1))];
+    expect((await get(main)).body.kpis.totalRevenue.value).toBe(100);
+    expect((await get(insights)).body.periodComparison.currentRevenue).toBe(100);
+    expect((await get(monthly)).body.summary.totalReports).toBe(1);
+    expect((await get(completion)).body.overall.totalReports).toBe(1);
+    expect((await get(activity, "userId=boss")).body.activities).toHaveLength(1);
+    expect((await get(activity)).body.activities).toHaveLength(1);
+    await get(narrative, "refresh=1");
+    expect(writeNarrative.mock.calls[0][0].input.deltas.reports.current).toBe(1);
+  });
+
+  it("puts states level on reports in the order of their names when prices are hidden", async () => {
+    const at = (state: string, totalCost: number) =>
+      report(daysAgo(1), { propertyAddress: `1 High St, Town ${state}`, propertyPostcode: null, totalCost });
+    const states = async () => (await get(main)).body.statePerformance.map((row: { state: string }) => row.state);
+    vi.mocked(canSeeMoney).mockResolvedValue(false);
+    for (const [vic, qld, nsw] of [[900, 100, 5], [5, 900, 100], [1, 2, 900]]) {
+      db.reports = [at("VIC", vic), at("QLD", qld), at("NSW", nsw)];
+      expect(await states()).toEqual(["NSW", "QLD", "VIC"]);
+    }
+    vi.mocked(canSeeMoney).mockResolvedValue(true);
+    db.reports = [at("VIC", 900), at("QLD", 100), at("NSW", 5)];
+    expect(await states()).toEqual(["VIC", "QLD", "NSW"]);
   });
 
   it("names the period it answered for, for the export to ask for", async () => {
@@ -744,6 +798,18 @@ describe("the revenue forecast", () => {
     db.reports = Array.from({ length: 91 }, (_, i) => report(daysAgo(i)));
     const { body } = await get(projections, "days=30&timeZone=UTC");
     expect(body.projectedTotals).toEqual({ days30: 3000, days60: 6000, days90: 9000 });
+  });
+
+  it.each([100.1, 33.33, 0.07])("calls $%d a day, every day, stable", async (totalCost) => {
+    db.reports = Array.from({ length: 91 }, (_, i) => report(daysAgo(i), { totalCost }));
+    expect((await get(projections, "days=30&timeZone=UTC")).body).toMatchObject({ trend: "stable", slope: 0 });
+  });
+
+  it("adds a forecast up before it rounds it", async () => {
+    db.reports = Array.from({ length: 91 }, (_, i) => report(daysAgo(i), { totalCost: 10.4 }));
+    const { body } = await get(projections, "days=90&timeZone=UTC");
+    expect(body.projectedTotals).toEqual({ days30: 312, days60: 624, days90: 936 });
+    expect(body.projected[0].revenue).toBe(10.4);
   });
 });
 

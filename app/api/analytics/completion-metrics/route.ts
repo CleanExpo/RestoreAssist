@@ -131,7 +131,8 @@ export async function GET(request: NextRequest) {
     const dayOf = calendarDay(searchParams.get("timeZone"));
 
     // Fetch all reports (for completion rate calculation)
-    const own = await ownRecords(targetUserId);
+    // The demo job every new account is given is not work.
+    const own = { ...(await ownRecords(targetUserId)), isSample: false };
     const { read: allReports, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,

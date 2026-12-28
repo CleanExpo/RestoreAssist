@@ -29,7 +29,7 @@ import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   cents,
-  changePercent,
+  shownPercent,
   clientNamer,
   hazardName,
   periodLabel,
@@ -128,9 +128,6 @@ function aggregate(
   }
   return agg;
 }
-
-const pct = (current: number, previous: number) =>
-  Math.round(changePercent(current, previous) * 10) / 10;
 
 function topDeltas(
   current: Map<string, number>,
@@ -251,7 +248,8 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true, company: true } },
     } as const;
 
-    const own = await ownRecords(target.userId);
+    // The demo job every new account is given is not work.
+    const own = { ...(await ownRecords(target.userId)), isSample: false };
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
       everyRow(filters.hazardType, (page, db) =>
         db.report.findMany({
@@ -284,12 +282,12 @@ export async function GET(request: NextRequest) {
       reports: {
         current: current.reportCount,
         previous: previous.reportCount,
-        changePct: pct(current.reportCount, previous.reportCount),
+        changePct: shownPercent(current.reportCount, previous.reportCount),
       },
       revenue: {
         current: Math.round(current.revenue),
         previous: Math.round(previous.revenue),
-        changePct: pct(current.revenue, previous.revenue),
+        changePct: shownPercent(current.revenue, previous.revenue),
       },
       topHazardMovers: topDeltas(current.hazardCounts, previous.hazardCounts),
       topClientMovers: topDeltas(current.clientRevenue, previous.clientRevenue),
@@ -343,6 +341,17 @@ export async function GET(request: NextRequest) {
           "No reports in the selected period yet. Generate your first report to see trends.",
         generatedAt: new Date().toISOString(),
         cacheHit: false,
+      });
+    }
+
+    // One may have been written while the key was being looked up.
+    const since = narrativeCache.get(cacheKey);
+    if (since && since !== cached) {
+      return NextResponse.json({
+        asOf,
+        narrative: since.narrative,
+        generatedAt: since.generatedAt,
+        cacheHit: true,
       });
     }
 

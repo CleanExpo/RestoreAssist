@@ -170,7 +170,7 @@ export default function KPICards({ data, loading = false }: KPICardsProps) {
                   ? "Trending up"
                   : card.change.startsWith("-")
                     ? "Trending down"
-                    : "No change"}
+                    : "Nothing before to compare with"}
               </p>
             )}
           </div>

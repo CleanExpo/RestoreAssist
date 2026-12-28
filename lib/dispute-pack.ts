@@ -21,7 +21,7 @@ import {
 } from "pdf-lib";
 import { PrismaClient } from "@prisma/client";
 import { resolveAreaSqm } from "@/lib/units";
-import { getGstTreatment, type GstTreatment } from "@/lib/gst-rules";
+import { computeGstCents, getGstTreatment, type GstTreatment } from "@/lib/gst-rules";
 
 // ── Brand colours ──────────────────────────────────────────────────────────────
 const NAVY = rgb(0.11, 0.18, 0.28); // #1C2E47
@@ -93,6 +93,7 @@ interface DisputePackData {
     unit: string | null;
     justification: string | null;
     isSelected: boolean;
+    updatedAt: Date;
   }[];
   costEstimates: {
     scopeItemId: string | null;
@@ -104,6 +105,8 @@ interface DisputePackData {
     subtotal: number;
     contingency: number | null;
     total: number;
+    lineKind?: string | null;
+    createdAt: Date;
   }[];
   evidenceItems: {
     evidenceClass: string;
@@ -125,22 +128,13 @@ interface DisputePackData {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-/** Sanitize text for WinAnsi encoding (matches existing pattern) */
-function sanitize(text: string | null | undefined): string {
-  if (!text) return "";
-  return text
-    .replace(/\r\n/g, " ")
-    .replace(/\n/g, " ")
-    .replace(/\r/g, " ")
-    .replace(/\t/g, " ")
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/\u2014/g, "--")
-    .replace(/\u2013/g, "-")
-    .replace(/[^\x20-\x7E\xA0-\xFF]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+/** Text as the pack's fonts can draw it. */
+const sanitize = (text: string | null | undefined): string => pdfText(text ?? "").text;
+
+/** Said beside text that these fonts can't draw in full, so nobody takes it for the whole. */
+const NOT_WHOLE = "Some characters here can't be shown in this file";
+const allWhole = (...texts: Array<string | null | undefined>) =>
+  texts.every((text) => pdfText(text ?? "").whole);
 
 /** Format date to Australian locale */
 function fmtDate(d: Date | string | null | undefined): string {
@@ -719,6 +713,7 @@ export async function generateDisputePack(
           unit: true,
           justification: true,
           isSelected: true,
+          updatedAt: true,
         },
         where: { isSelected: true },
       },
@@ -733,6 +728,8 @@ export async function generateDisputePack(
           subtotal: true,
           contingency: true,
           total: true,
+          lineKind: true,
+          createdAt: true,
         },
         orderBy: { category: "asc" as const },
       },
@@ -1000,13 +997,12 @@ function drawExecutiveSummary(w: PDFWriter, data: DisputePackData): void {
 
   // Cost summary
   if (data.prices && data.costEstimates.length > 0) {
-    const totalValue = data.costEstimates.reduce((s, c) => s + c.total, 0);
-    const gst = totalValue * data.gstTreatment.rate;
+    const { subtotal, gst, total } = estimateTotals(data);
     const { current } = matchEstimate(data.costEstimates, data.scopeItems);
     w.subHeading(current ? "Estimated Value" : "Estimated Value (saved before the scope changed)");
-    w.kvPair("Subtotal (ex GST)", fmtCurrency(totalValue));
+    w.kvPair("Subtotal (ex GST)", fmtCurrency(subtotal));
     w.kvPair(`GST (${data.gstTreatment.percentLabel})`, fmtCurrency(gst));
-    w.kvPair("Total (inc GST)", fmtCurrency(totalValue + gst));
+    w.kvPair("Total (inc GST)", fmtCurrency(total));
   }
 
   // Evidence count summary
@@ -1171,6 +1167,9 @@ function drawScopeItems(w: PDFWriter, items: DisputePackData["scopeItems"]): voi
         color: SECONDARY,
       });
     }
+    if (!allWhole(item.description, item.justification)) {
+      w.drawText(`  ${NOT_WHOLE}`, { size: 7, color: RED });
+    }
   }
 }
 
@@ -1195,8 +1194,8 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
   } else {
     w.drawText(
       data.prices
-        ? "All selected scope items with quantities, rates, and IICRC S500:2021 references. Rates sourced from cost library or manual entry."
-        : "All selected scope items with quantities and IICRC S500:2021 references.",
+        ? "All selected scope items with quantities, rates, and the reason recorded for each. Rates sourced from cost library or manual entry."
+        : "All selected scope items with quantities and the reason recorded for each.",
       { size: 8, color: SECONDARY },
     );
   }
@@ -1213,7 +1212,7 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
     { label: "Unit", x: MARGIN + 189, width: 40 },
     { label: "Rate", x: MARGIN + 231, width: 55 },
     { label: "Total", x: MARGIN + 288, width: 60 },
-    { label: "S500 Reference", x: MARGIN + 350, width: 145 },
+    { label: "Reason", x: MARGIN + 350, width: 145 },
   ];
   w.tableHeaderRow(cols);
   for (const { line, match } of estimate.lines) {
@@ -1224,8 +1223,9 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
       line.unit,
       data.prices ? fmtCurrency(line.rate) : "-",
       data.prices ? fmtCurrency(line.total) : "-",
-      item?.justification ?? "IICRC S500:2021",
-    ], LINE_NOTES[match.kind]);
+      match.kind === "job" ? "-" : item?.justification?.trim() || "Not recorded",
+    ], [LINE_NOTES[match.kind], allWhole(line.description, item?.justification) ? null : NOT_WHOLE]
+      .filter(Boolean).join(". ") || null);
   }
 
   if (data.prices) drawEstimateTotals(w, data);
@@ -1237,18 +1237,24 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
   }
 }
 
+/** The estimate's totals, added in whole cents so that the three printed agree. */
+function estimateTotals(data: DisputePackData) {
+  const subtotal = data.costEstimates.reduce((sum, line) => sum + Math.round(line.total * 100), 0);
+  const gst = computeGstCents(subtotal, data.gstTreatment.country);
+  return { subtotal: subtotal / 100, gst: gst / 100, total: (subtotal + gst) / 100 };
+}
+
 function drawEstimateTotals(w: PDFWriter, data: DisputePackData): void {
   w.skip(4);
   w.hr();
-  const total = data.costEstimates.reduce((s, c) => s + c.total, 0);
-  const gst = total * data.gstTreatment.rate;
+  const { subtotal, gst, total } = estimateTotals(data);
   w.tableRow(
     [
       { text: "Subtotal (ex GST)", x: MARGIN, width: 280 },
       { text: "", x: MARGIN + 152, width: 35 },
       { text: "", x: MARGIN + 189, width: 40 },
       { text: "", x: MARGIN + 231, width: 55 },
-      { text: fmtCurrency(total), x: MARGIN + 288, width: 60 },
+      { text: fmtCurrency(subtotal), x: MARGIN + 288, width: 60 },
       { text: "", x: MARGIN + 350, width: 145 },
     ],
     { bold: true },
@@ -1274,7 +1280,7 @@ function drawEstimateTotals(w: PDFWriter, data: DisputePackData): void {
       { text: "", x: MARGIN + 152, width: 35 },
       { text: "", x: MARGIN + 189, width: 40 },
       { text: "", x: MARGIN + 231, width: 55 },
-      { text: fmtCurrency(total + gst), x: MARGIN + 288, width: 60 },
+      { text: fmtCurrency(total), x: MARGIN + 288, width: 60 },
       { text: "", x: MARGIN + 350, width: 145 },
     ],
     { bold: true },

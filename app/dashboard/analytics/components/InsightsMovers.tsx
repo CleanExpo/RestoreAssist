@@ -10,6 +10,8 @@ interface TopGrowingClient {
   currentReports: number;
   revenueChangePct: number | null;
   reportChangePct: number;
+  /** Nothing in the period before, so there is no percentage. */
+  isNew?: boolean;
 }
 
 interface HazardTurnaround {
@@ -148,7 +150,9 @@ export default function InsightsMovers({
                       : "text-destructive",
                   )}
                 >
-                  {c.revenueChangePct != null
+                  {c.isNew
+                    ? "New"
+                    : c.revenueChangePct != null
                     ? change(c.revenueChangePct)
                     : `${change(c.reportChangePct)} reports`}
                 </span>

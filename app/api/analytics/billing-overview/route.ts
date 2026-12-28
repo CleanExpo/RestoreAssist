@@ -7,7 +7,15 @@ import {
   verifyPlatformSupportOperator,
 } from "@/lib/admin-auth";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
-import { convertedTrial, endedTrial, recurringRevenue } from "@/lib/analytics/billing-figures";
+import {
+  churn,
+  convertedTrial,
+  endedTrial,
+  everSubscribed,
+  recurringRevenue,
+  SUBSCRIPTION_HISTORY,
+} from "@/lib/analytics/billing-figures";
+import { changeText } from "@/lib/analytics/report-period";
 import { fromException } from "@/lib/api-errors";
 
 // RA-1320 — module-scope response cache. billing-overview fires 11
@@ -51,22 +59,48 @@ export async function GET(request: NextRequest) {
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     const sixtyDaysAgo = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
 
-    // Fetch all data in parallel
+    // Monthly revenue trend (add-on purchases by month, last 6 months). Read by
+    // itself, because the panel does without it when it can't be read.
+    const monthlyRevenueTrend = await prisma.$queryRaw<
+      Array<{ month: string; addon_revenue: number; purchase_count: bigint }>
+    >`
+      SELECT
+        to_char("purchasedAt", 'YYYY-MM') as month,
+        SUM(amount) as addon_revenue,
+        COUNT(*) as purchase_count
+      FROM "AddonPurchase"
+      WHERE status = 'COMPLETED'
+        AND "purchasedAt" >= NOW() - INTERVAL '6 months'
+      GROUP BY to_char("purchasedAt", 'YYYY-MM')
+      ORDER BY month ASC
+    `.catch(
+      () =>
+        [] as Array<{
+          month: string;
+          addon_revenue: number;
+          purchase_count: bigint;
+        }>,
+    );
+
+    // Every count is read from the database as it stood at one moment. Read one
+    // by one, a person who subscribed in between is in one group and not the other.
     const [
       subscriptionCounts,
       activePlans,
       trialsExpiringSoon,
-      canceledLast30,
+      subscriptionHistories,
+      endedTrials,
+      convertedTrials,
       addonRevenue,
       addonRevenuePrev,
       recentAddons,
       totalUsers,
       creditStats,
-      monthlyRevenueTrend,
-    ] = await Promise.all([
+    ] = await prisma.$transaction([
       // Subscription distribution
       prisma.user.groupBy({
         by: ["subscriptionStatus"],
+        orderBy: { subscriptionStatus: "asc" },
         _count: { id: true },
         where: { subscriptionStatus: { not: null } },
       }),
@@ -74,6 +108,7 @@ export async function GET(request: NextRequest) {
       // Active subscribers by the plan name Stripe gave them
       prisma.user.groupBy({
         by: ["subscriptionPlan"],
+        orderBy: { subscriptionPlan: "asc" },
         _count: { id: true },
         where: { subscriptionStatus: "ACTIVE" },
       }),
@@ -92,14 +127,13 @@ export async function GET(request: NextRequest) {
         },
       }),
 
-      // Subscriptions that ended in the last 30 days. The end is stamped when
-      // it happens; the user's own last edit says nothing about it.
-      prisma.user.count({
-        where: {
-          subscriptionStatus: "CANCELED",
-          subscriptionEndsAt: { gte: thirtyDaysAgo, lte: now },
-        },
-      }),
+      // When each account's subscription began and ended
+      prisma.user.findMany({ where: everSubscribed, select: SUBSCRIPTION_HISTORY }),
+
+      // Trial conversion: of the trials that are over, how many subscribed. One
+      // group for both counts; a trial still running has not decided yet.
+      prisma.user.count({ where: endedTrial(now) }),
+      prisma.user.count({ where: convertedTrial(now) }),
 
       // Add-on revenue (completed purchases, last 30 days)
       prisma.addonPurchase.aggregate({
@@ -147,29 +181,7 @@ export async function GET(request: NextRequest) {
           subscriptionStatus: { in: ["ACTIVE", "TRIAL"] },
         },
       }),
-
-      // Monthly revenue trend (add-on purchases by month, last 6 months)
-      prisma.$queryRaw<
-        Array<{ month: string; addon_revenue: number; purchase_count: bigint }>
-      >`
-        SELECT
-          to_char("purchasedAt", 'YYYY-MM') as month,
-          SUM(amount) as addon_revenue,
-          COUNT(*) as purchase_count
-        FROM "AddonPurchase"
-        WHERE status = 'COMPLETED'
-          AND "purchasedAt" >= NOW() - INTERVAL '6 months'
-        GROUP BY to_char("purchasedAt", 'YYYY-MM')
-        ORDER BY month ASC
-      `.catch(
-        () =>
-          [] as Array<{
-            month: string;
-            addon_revenue: number;
-            purchase_count: bigint;
-          }>,
-      ),
-    ]);
+    ], { isolationLevel: "RepeatableRead" });
 
     const recurring = recurringRevenue(
       activePlans.map((plan) => ({ name: plan.subscriptionPlan, count: plan._count.id })),
@@ -193,35 +205,21 @@ export async function GET(request: NextRequest) {
     const expiredCount = statusMap["EXPIRED"] || 0;
     const pastDueCount = statusMap["PAST_DUE"] || 0;
 
-    // Trial conversion: of the trials that are over, how many subscribed. One
-    // group for both counts; a trial still running has not decided yet.
-    const [endedTrials, convertedTrials] = await Promise.all([
-      prisma.user.count({ where: endedTrial(now) }),
-      prisma.user.count({ where: convertedTrial(now) }),
-    ]);
     const conversionRate =
       endedTrials > 0 ? Math.round((convertedTrials / endedTrials) * 100) : 0;
 
-    // Churn rate (canceled last 30 days / active at start of period)
-    const activeAtPeriodStart = activeCount + canceledLast30;
-    const churnRate =
-      activeAtPeriodStart > 0
-        ? Math.round((canceledLast30 / activeAtPeriodStart) * 100 * 10) / 10
-        : 0;
+    // Cancellations in the last 30 days, and the share of those subscribed at
+    // the start of them who left.
+    const { count: canceledLast30, rate: churnRate } = churn(
+      subscriptionHistories,
+      thirtyDaysAgo,
+      now,
+    );
 
     // Add-on revenue change
     const addonRevenueThisMonth = addonRevenue._sum.amount || 0;
     const addonRevenuePrevMonth = addonRevenuePrev._sum.amount || 0;
-    const addonRevenueChange =
-      addonRevenuePrevMonth > 0
-        ? Math.round(
-            ((addonRevenueThisMonth - addonRevenuePrevMonth) /
-              addonRevenuePrevMonth) *
-              100,
-          )
-        : addonRevenueThisMonth > 0
-          ? 100
-          : 0;
+    const addonRevenueChange = changeText(addonRevenueThisMonth, addonRevenuePrevMonth);
 
     // Trials expiring soon (within 7 days) — resolved at fetch time by the
     // count query above (RA-1330). Kept as a named local for readability.

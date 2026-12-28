@@ -104,7 +104,7 @@ export async function GET(request: NextRequest) {
     }
 
     // Build where clause
-    const where: Prisma.ReportWhereInput = {};
+    const where: Prisma.ReportWhereInput = { isSample: false };
     if (targetUserId) {
       Object.assign(where, await ownRecords(targetUserId));
     } else {
@@ -155,7 +155,8 @@ export async function GET(request: NextRequest) {
       },
     };
     // Stamped by the reports the figures beside it are made from.
-    const own = await ownRecords(targetUserId ?? session.user.id);
+    // The demo job every new account is given is not work.
+    const own = { ...(await ownRecords(targetUserId ?? session.user.id)), isSample: false };
     const { read: reports, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) =>
       db.report.findMany({
         where: {

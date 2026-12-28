@@ -61,7 +61,8 @@ interface BillingData {
   addonRevenue: {
     thisMonth: number;
     previousMonth: number;
-    change: number;
+    /** In words, such as "+12.5%", or "New" when there was none before. */
+    change: string;
     purchaseCount: number;
     formatted: string;
   };
@@ -185,6 +186,7 @@ export default function BillingOverview() {
   }
 
   if (!data) return null;
+  const addonsGrew = !/^(-|Below)/.test(data.addonRevenue.change);
 
   const subscriptionPieData = [
     {
@@ -310,9 +312,9 @@ export default function BillingOverview() {
             {data.addonRevenue.formatted}
           </p>
           <div className="flex items-center gap-1 mt-1">
-            {data.addonRevenue.change !== 0 ? (
+            {data.addonRevenue.change !== "0%" ? (
               <>
-                {data.addonRevenue.change > 0 ? (
+                {addonsGrew ? (
                   <TrendingUp className="w-3 h-3 text-success" />
                 ) : (
                   <TrendingDown className="w-3 h-3 text-destructive" />
@@ -320,13 +322,12 @@ export default function BillingOverview() {
                 <span
                   className={cn(
                     "text-xs",
-                    data.addonRevenue.change > 0
+                    addonsGrew
                       ? "text-success"
                       : "text-destructive",
                   )}
                 >
-                  {data.addonRevenue.change > 0 ? "+" : ""}
-                  {data.addonRevenue.change}% vs prev
+                  {data.addonRevenue.change} vs prev
                 </span>
               </>
             ) : (

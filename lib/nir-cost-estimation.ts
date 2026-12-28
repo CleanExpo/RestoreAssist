@@ -548,10 +548,7 @@ function buildEstimateItem(
       scopeItemId: scopeItem.id,
       category: "Other",
       description: `${NO_RATE_PREFIX}: ${description}`,
-      quantity:
-        scopeItem.quantity != null && scopeItem.quantity > 0
-          ? scopeItem.quantity
-          : 1,
+      quantity: quantityPriced(scopeItem),
       unit: scopeItem.unit || "item",
       rate: 0,
       subtotal: 0,
@@ -630,8 +627,15 @@ function buildEstimateItem(
   };
 }
 
+/** The quantity an item is priced at: its own, or the usual one for its type. */
+export function quantityPriced(item: Pick<ScopeItemInput, "itemType" | "quantity">): number {
+  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
+  if (config) return resolveQuantity(item, config);
+  return item.quantity != null && item.quantity > 0 ? item.quantity : 1;
+}
+
 function resolveQuantity(
-  scopeItem: ScopeItemInput,
+  scopeItem: Pick<ScopeItemInput, "quantity">,
   config: ScopeItemNRPGConfig,
 ): number {
   // If a quantity is already set on the scope item, honour it

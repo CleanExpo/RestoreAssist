@@ -48,19 +48,21 @@ let asked: URL[] = [];
 let exported: Record<string, unknown> | null = null;
 let exportStatus = 500;
 let analytics: unknown = ANALYTICS;
+let analyticsStatus = 200;
 beforeEach(() => {
   vi.clearAllMocks();
   asked = [];
   exported = null;
   exportStatus = 500;
   analytics = ANALYTICS;
+  analyticsStatus = 200;
   Object.assign(signedIn, { status: "authenticated", data: { user: { id: "boss", role: "ADMIN" } } });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
     asked.push(url);
     const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-    if (url.pathname === "/api/analytics") return reply(analytics);
+    if (url.pathname === "/api/analytics") return reply(analytics, analyticsStatus);
     if (url.pathname === "/api/team/members") {
       return reply({ members: [{ id: "tech", name: "Tess", email: "tess@example.com", role: "USER" }] });
     }
@@ -264,9 +266,51 @@ it("asks for nothing until it knows who is reading", async () => {
   expect(asked).toEqual([]);
 });
 
-it("offers no export when the figures couldn't be loaded", async () => {
+it("offers no export for figures that came without a version", async () => {
   analytics = { ...ANALYTICS, version: undefined };
   render(<AnalyticsPage />);
+  await ready();
+  expect(screen.queryByRole("button", { name: /export/i })).not.toBeInTheDocument();
+});
+
+it.each([
+  ["while the request is out", false],
+  ["while the file is arriving", true],
+])("hands no file to the next reader when they change %s", async (_when, answered) => {
+  const others = globalThis.fetch;
+  const made = vi.fn(() => "blob:x");
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: made, revokeObjectURL: vi.fn() }));
+  let arrive: (value: unknown) => void = () => {};
+  let signal: AbortSignal | null | undefined;
+  const waiting = new Promise((resolve) => { arrive = resolve; });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).includes("/api/analytics/export")) return others(input, init);
+    signal = init?.signal;
+    if (!answered) await waiting;
+    return { ok: true, status: 200, blob: () => waiting.then(() => new Blob(["figures"])) };
+  }));
+  const { rerender } = render(<AnalyticsPage />);
+  await ready();
+  fireEvent.click(await screen.findByRole("button", { name: /export/i }));
+  fireEvent.click(await screen.findByText(/csv/i));
+  await waitFor(() => expect(signal).toBeDefined());
+  signedIn.data = { user: { id: "tech", role: "USER" } };
+  rerender(<AnalyticsPage />);
+  expect(signal!.aborted).toBe(true);
+  arrive(undefined);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(made).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.error).not.toHaveBeenCalledWith(expect.stringMatching(/export/i));
+});
+
+it("offers no export when the figures couldn't be loaded", async () => {
+  render(<AnalyticsPage />);
+  await ready();
+  expect(screen.getByRole("button", { name: /export/i })).toBeInTheDocument();
+  analyticsStatus = 500;
+  fireEvent.change(field("Status"), { target: { value: "APPROVED" } });
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Error loading analytics"));
   await ready();
   expect(screen.queryByRole("button", { name: /export/i })).not.toBeInTheDocument();
 });

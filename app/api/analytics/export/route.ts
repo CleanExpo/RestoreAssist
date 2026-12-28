@@ -130,7 +130,8 @@ async function exportReports(
     if (!target.ok) return apiError(request, target);
 
     // Fetch reports for the date range
-    const own = await ownRecords(target.userId);
+    // The demo job every new account is given is not work.
+    const own = { ...(await ownRecords(target.userId)), isSample: false };
     const { reports, previous, version } = await figuresFor(
       own,
       { hazardType: body.hazardType, status },

@@ -219,7 +219,8 @@ export function reportCompletedAt(report: {
   completionDate: Date | null;
   updatedAt: Date;
 }): Date | null {
-  if (report.completionDate) return report.completionDate;
+  // A date still to come is when it is due, not when it was finished.
+  if (report.completionDate && report.completionDate <= new Date()) return report.completionDate;
   return report.status === "COMPLETED" || report.status === "APPROVED"
     ? report.updatedAt
     : null;
@@ -254,6 +255,24 @@ export function changePercent(now: number, before: number): number {
   const [current, previous] = [now, before].map((n) => Math.round(n * 1e6) / 1e6);
   if (previous === 0) return Math.sign(current) * 100;
   return ((current - previous) / Math.abs(previous)) * 100;
+}
+
+/**
+ * The change as every card gives it: to one decimal, or null when there was
+ * nothing before to measure it against.
+ */
+export function shownPercent(now: number, before: number): number | null {
+  if (cents(before) === 0 && cents(now) !== 0) return null;
+  return Math.round(changePercent(now, before) * 10) / 10 + 0;
+}
+
+/** The change in words: "+12.3%", "New" from nothing, and never "0%" for something that moved. */
+export function changeText(now: number, before: number): string {
+  const shown = shownPercent(now, before);
+  if (shown === null) return now > 0 ? "New" : "Below zero";
+  const moved = changePercent(now, before);
+  const size = shown === 0 && moved !== 0 ? "<0.1" : Math.abs(shown).toLocaleString("en-AU");
+  return `${moved > 0 ? "+" : moved < 0 ? "-" : ""}${size}%`;
 }
 
 interface ClientOnReport {

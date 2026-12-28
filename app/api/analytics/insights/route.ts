@@ -8,6 +8,8 @@ import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
 import {
   cents,
   changePercent,
+  changeText,
+  shownPercent,
   clientNamer,
   hazardName,
   leaders,
@@ -132,7 +134,8 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true, company: true } },
     };
 
-    const own = await ownRecords(targetUserId);
+    // The demo job every new account is given is not work.
+    const own = { ...(await ownRecords(targetUserId)), isSample: false };
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
       everyRow(filters.hazardType, (page, db) =>
         db.report.findMany({
@@ -244,6 +247,8 @@ export async function GET(request: NextRequest) {
           currentReports: cur.reports,
           revenueChangePct: changePercent(cur.revenue, prev.revenue),
           reportChangePct: changePercent(cur.reports, prev.reports),
+          // From nothing there is no percentage to give.
+          isNew: (mayPrice ? cents(prev.revenue) : prev.reports) === 0,
         };
       })
       .filter((c) => growth(c) > 0)
@@ -253,11 +258,14 @@ export async function GET(request: NextRequest) {
     // Executive summary (2-3 sentences)
     const revenueTrend =
       revenueChangePct > 5 ? "up" : revenueChangePct < -5 ? "down" : "stable";
+    const revenueMoved = changeText(totalCurrentRevenue, totalPrevRevenue).replace(/^[+-]/, "");
     const revenueSentence =
-      revenueTrend === "up"
-        ? `Revenue is up ${revenueChangePct.toFixed(0)}% with ${currentReports.length} reports this period.`
+      cents(totalPrevRevenue) === 0 && cents(totalCurrentRevenue) !== 0
+        ? `Revenue is $${(totalCurrentRevenue / 1000).toFixed(1)}K across ${currentReports.length} reports, with none in the period before.`
+        : revenueTrend === "up"
+        ? `Revenue is up ${revenueMoved} with ${currentReports.length} reports this period.`
         : revenueTrend === "down"
-          ? `Revenue is down ${Math.abs(revenueChangePct).toFixed(0)}% with ${currentReports.length} reports.`
+          ? `Revenue is down ${revenueMoved} with ${currentReports.length} reports.`
           : `Revenue is stable at $${(totalCurrentRevenue / 1000).toFixed(1)}K across ${currentReports.length} reports.`;
     const hazardReports = `${topHazardCount} report${topHazardCount !== 1 ? "s" : ""}`;
     const hazardSentence =
@@ -284,8 +292,8 @@ export async function GET(request: NextRequest) {
         previousReports: previousReports.length,
         currentRevenue: Math.round(totalCurrentRevenue),
         previousRevenue: Math.round(totalPrevRevenue),
-        revenueChangePct: Math.round(revenueChangePct * 10) / 10,
-        reportChangePct: Math.round(reportChange * 10) / 10,
+        revenueChangePct: shownPercent(totalCurrentRevenue, totalPrevRevenue),
+        reportChangePct: shownPercent(currentReports.length, previousReports.length),
       },
       topHazard: { name: listed(topHazards) || "N/A", count: topHazardCount },
       topGrowingClients,

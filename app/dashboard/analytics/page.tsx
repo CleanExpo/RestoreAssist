@@ -133,8 +133,8 @@ interface InsightsData {
     previousReports: number;
     currentRevenue: number;
     previousRevenue: number;
-    revenueChangePct: number;
-    reportChangePct: number;
+    revenueChangePct: number | null;
+    reportChangePct: number | null;
   };
   topHazard?: { name: string; count: number };
   topGrowingClients?: Array<{
@@ -143,6 +143,7 @@ interface InsightsData {
     currentReports: number;
     revenueChangePct: number | null;
     reportChangePct: number;
+    isNew?: boolean;
   }>;
   slowestHazards?: Array<{ hazard: string; avgHours: number; count: number }>;
   fastestHazards?: Array<{ hazard: string; avgHours: number; count: number }>;
@@ -156,6 +157,7 @@ interface ProjectionData {
     isProjected: boolean;
     confidence: number;
   }>;
+  projectedTotals: { days30: number; days60: number; days90: number };
   trend: "improving" | "stable" | "declining";
 }
 
@@ -304,14 +306,8 @@ function AnalyticsForReader() {
     const totalRevenue = data.kpis.totalRevenue?.value ?? null;
     const avgValue = data.kpis.avgReportValue?.value ?? null;
 
-    // Calculate growth rate
-    const revenueChange =
-      data.kpis.totalRevenue == null
-        ? null
-        : parseFloat(data.kpis.totalRevenue.change.replace("%", "").replace("+", ""));
-    const reportsChange = parseFloat(
-      data.kpis.totalReports.change.replace("%", "").replace("+", ""),
-    );
+    // The same words as the cards below, so the two always agree.
+    const growth = data.kpis.totalRevenue?.change ?? data.kpis.totalReports.change;
 
     // Calculate efficiency metrics
     const avgCompletionHours = parseFloat(data.kpis.avgCompletion.value);
@@ -321,14 +317,13 @@ function AnalyticsForReader() {
         : 0; // 168 hours = 1 week
 
     return {
-      revenueGrowth: revenueChange,
-      reportsGrowth: reportsChange,
       efficiencyScore: Math.round(efficiencyScore),
       avgValuePerReport: avgValue,
       totalValue: totalRevenue,
       reportCount: totalReports,
-      // The arrow agrees with the figure beside it.
-      growth: revenueChange ?? reportsChange,
+      growth,
+      growing: growth.startsWith("+") || growth === "New",
+      shrinking: growth.startsWith("-") || growth === "Below zero",
       topHazard: listed(leaders(data.hazardDistribution).names) || "N/A",
       topHazardCount: leaders(data.hazardDistribution).count,
       topHazardShared: leaders(data.hazardDistribution).names.length > 1,
@@ -437,7 +432,17 @@ function AnalyticsForReader() {
     setFilters(chosen);
   };
 
+  // This page is taken down when the reader changes. An export they started goes
+  // with it: the file is never handed to whoever is there next.
+  const reading = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const here = new AbortController();
+    reading.current = here;
+    return () => here.abort();
+  }, []);
+
   const handleExport = async (format: "csv" | "excel" | "pdf") => {
+    const signal = reading.current?.signal;
     try {
       // The period the figures on the page answer for, not a later "now".
       const dateRange = data?.period;
@@ -447,6 +452,7 @@ function AnalyticsForReader() {
       const response = await fetch("/api/analytics/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal,
         body: JSON.stringify({
           format,
           dateRange,
@@ -459,6 +465,7 @@ function AnalyticsForReader() {
         }),
       });
 
+      if (signal?.aborted) return;
       if (response.status === 409) {
         // Someone changed a report: a file made now wouldn't match the page.
         toast.error("The figures have changed. They're being refreshed, then export again.");
@@ -468,6 +475,7 @@ function AnalyticsForReader() {
       if (!response.ok) throw new Error("Export failed");
 
       const blob = await response.blob();
+      if (signal?.aborted) return;
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -479,6 +487,7 @@ function AnalyticsForReader() {
 
       toast.success(`Successfully exported as ${format.toUpperCase()}`);
     } catch (err) {
+      if (signal?.aborted) return;
       console.error("Export error:", err);
       toast.error(`Failed to export as ${format}`);
       throw err;
@@ -635,20 +644,19 @@ function AnalyticsForReader() {
                     <p
                       className={cn(
                         "text-2xl font-semibold tabular-nums mt-1",
-                        insights.growth > 0
+                        insights.growing
                           ? "text-success"
-                          : insights.growth < 0
+                          : insights.shrinking
                             ? "text-destructive"
                             : "text-foreground",
                       )}
                     >
-                      {insights.growth > 0 ? "+" : ""}
-                      {insights.growth.toFixed(1)}%
+                      {insights.growth}
                     </p>
                   </div>
-                  {insights.growth > 0 ? (
+                  {insights.growing ? (
                     <TrendingUp className="h-7 w-7 text-success shrink-0" />
-                  ) : insights.growth < 0 ? (
+                  ) : insights.shrinking ? (
                     <TrendingDown className="h-7 w-7 text-destructive shrink-0" />
                   ) : (
                     <Minus className="h-7 w-7 text-muted-foreground shrink-0" />
@@ -911,6 +919,7 @@ function AnalyticsForReader() {
               <RevenueProjection
                 historical={projectionData.historical}
                 projected={projectionData.projected}
+                totals={projectionData.projectedTotals}
                 trend={projectionData.trend}
               />
             ) : projectionUnavailable ? (

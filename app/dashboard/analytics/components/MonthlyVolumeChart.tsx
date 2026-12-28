@@ -51,7 +51,8 @@ interface Summary {
   totalRevenue: number | null;
   avgMonthlyReports: number;
   avgMonthlyRevenue: number;
-  growthRate: number;
+  /** Null when there were none before to measure against. */
+  growthRate: number | null;
   bestMonth: { label: string; reports: number } | null;
   worstMonth: { label: string; reports: number } | null;
   ytd: { reports: number; revenue: number | null };
@@ -165,7 +166,7 @@ export default function MonthlyVolumeChart({
     );
   }
 
-  const growth = summary?.growthRate ?? 0;
+  const growth = summary?.growthRate === null ? 1 : (summary?.growthRate ?? 0);
   const GrowthIcon = growth > 0 ? TrendingUp : growth < 0 ? TrendingDown : Minus;
   const growthColour =
     growth > 0 ? "text-success" : growth < 0 ? "text-destructive" : "text-muted-foreground";
@@ -349,8 +350,9 @@ export default function MonthlyVolumeChart({
                   growthColour,
                 )}
               >
-                {growth > 0 ? "+" : ""}
-                {summary.growthRate}%
+                {summary.growthRate === null
+                  ? "New"
+                  : `${growth > 0 ? "+" : ""}${summary.growthRate}%`}
               </p>
               <p
                 className={cn(

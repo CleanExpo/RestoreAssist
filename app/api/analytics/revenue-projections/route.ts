@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { linearRegression } from "@/lib/analytics-utils";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
-import { calendarDay, dayKey, reportRevenue } from "@/lib/analytics/report-period";
+import { calendarDay, cents, dayKey, reportRevenue } from "@/lib/analytics/report-period";
 import { everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
 
 /** The calendar day a number of days after `day`. */
@@ -138,7 +138,8 @@ export async function GET(request: NextRequest) {
         status: 400,
       });
     }
-    const own = await ownRecords(targetUserId);
+    // The demo job every new account is given is not work.
+    const own = { ...(await ownRecords(targetUserId)), isSample: false };
     const { read, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) => db.report.findMany({
       where: {
         ...own,
@@ -182,15 +183,18 @@ export async function GET(request: NextRequest) {
     );
     // The forecast starts tomorrow, whenever the last report was.
     const forecast = (daysAhead: number) =>
-      Math.round(
-        Math.max(0, regression.slope * (historical.length - 1 + daysAhead) + regression.intercept),
-      );
+      Math.max(0, regression.slope * (historical.length - 1 + daysAhead) + regression.intercept);
+    // Added up before rounding: ninety days rounded one by one can be $45 out.
     const forecastTotal = (length: number) =>
-      Array.from({ length }, (_, i) => forecast(i + 1)).reduce((sum, value) => sum + value, 0);
+      Math.round(Array.from({ length }, (_, i) => forecast(i + 1)).reduce((sum, value) => sum + value, 0));
+    // Adding decimals leaves a slope of almost nothing on revenue that never
+    // moved. Less than half a cent over the whole time is no trend.
+    const moved = regression.slope * Math.max(0, historical.length - 1);
+    const slope = Math.abs(moved) < 0.005 ? 0 : regression.slope;
 
     const projected = Array.from({ length: days }, (_, i) => ({
       date: dayKey(daysAfter(today, i + 1)),
-      revenue: forecast(i + 1),
+      revenue: cents(forecast(i + 1)),
       isProjected: true,
       // Decays from about 1 to about 0.73 over the days asked for
       confidence:
@@ -201,7 +205,7 @@ export async function GET(request: NextRequest) {
       asOf,
       historical,
       projected,
-      slope: regression.slope,
+      slope,
       intercept: regression.intercept,
       r_squared: regression.rSquared,
       projectedTotals: {
@@ -210,9 +214,9 @@ export async function GET(request: NextRequest) {
         days90: forecastTotal(90),
       },
       trend:
-        regression.slope > 0
+        slope > 0
           ? "improving"
-          : regression.slope < 0
+          : slope < 0
             ? "declining"
             : "stable",
     });

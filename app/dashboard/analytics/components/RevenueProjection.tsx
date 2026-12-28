@@ -37,6 +37,8 @@ interface ProjectionData {
 interface RevenueProjectionProps {
   historical: Array<{ date: string; revenue: number }>;
   projected: ProjectionData[];
+  /** Each worked out whole, not added from the rounded days on the chart. */
+  totals: { days30: number; days60: number; days90: number };
   trend?: "improving" | "stable" | "declining";
   loading?: boolean;
 }
@@ -44,6 +46,7 @@ interface RevenueProjectionProps {
 export default function RevenueProjection({
   historical,
   projected,
+  totals,
   trend = "stable",
   loading = false,
 }: RevenueProjectionProps) {
@@ -241,9 +244,7 @@ export default function RevenueProjection({
           </p>
           <p className="text-lg font-semibold text-brand-harbour-600 dark:text-brand-harbour-400">
             $
-            {(
-              projected.slice(0, 30).reduce((sum, p) => sum + p.revenue, 0) || 0
-            ).toLocaleString()}
+            {totals.days30.toLocaleString("en-AU")}
           </p>
         </div>
         <div>
@@ -257,9 +258,7 @@ export default function RevenueProjection({
           </p>
           <p className="text-lg font-semibold text-brand-harbour-600 dark:text-brand-harbour-400">
             $
-            {(
-              projected.slice(0, 60).reduce((sum, p) => sum + p.revenue, 0) || 0
-            ).toLocaleString()}
+            {totals.days60.toLocaleString("en-AU")}
           </p>
         </div>
         <div>
@@ -273,9 +272,7 @@ export default function RevenueProjection({
           </p>
           <p className="text-lg font-semibold text-brand-harbour-600 dark:text-brand-harbour-400">
             $
-            {(
-              projected.slice(0, 90).reduce((sum, p) => sum + p.revenue, 0) || 0
-            ).toLocaleString()}
+            {totals.days90.toLocaleString("en-AU")}
           </p>
         </div>
       </div>

@@ -6,13 +6,18 @@
  * together has to compare them first.
  */
 import { defaultDescription, NO_RATE_PREFIX } from "@/lib/estimate-lines";
+import { quantityPriced } from "@/lib/nir-cost-estimation";
 
 export interface PricedLine {
   scopeItemId: string | null;
   description: string;
   quantity: number;
+  unit: string;
   subtotal: number;
   contingency: number | null;
+  /** "SPM" marks the project manager's charge, which is for the whole job. */
+  lineKind?: string | null;
+  createdAt: Date;
 }
 
 export interface SelectedItem {
@@ -20,6 +25,8 @@ export interface SelectedItem {
   itemType: string;
   description: string;
   quantity: number | null;
+  unit: string | null;
+  updatedAt: Date;
 }
 
 export type LineMatch<Item> =
@@ -45,12 +52,27 @@ function lineWords(line: PricedLine): string {
   return plain(line.description.startsWith(note) ? line.description.slice(note.length) : line.description);
 }
 
-/** An item with no quantity was priced at a usual one, which can't be compared. */
-const sameQuantity = (line: PricedLine, item: SelectedItem) =>
-  !item.quantity || item.quantity === line.quantity;
+/** One name for a unit however it was typed: "Hours", "hrs" and "hr" are the same. */
+function plainUnit(unit: string): string {
+  const name = plain(unit).replace(/\.$/, "");
+  if (/^(m2|m²|sq ?m|sqm|square met(re|er)s?)$/.test(name)) return "m²";
+  if (/^(h|hrs?|hours?)$/.test(name)) return "hr";
+  return name.replace(/s$/, "");
+}
+
+/**
+ * Whether the estimate would still give this item the line's amount. An item
+ * with no quantity is priced at its type's usual one. Its unit is not used for
+ * the price, so a unit that differs only counts when the item was changed after
+ * the line was made: before that, the estimate had seen it.
+ */
+const sameAmount = (line: PricedLine, item: SelectedItem) =>
+  quantityPriced(item) === line.quantity &&
+  (!item.unit || plainUnit(item.unit) === plainUnit(line.unit) || item.updatedAt <= line.createdAt);
 
 const isJobCharge = (line: PricedLine) =>
-  !line.scopeItemId && (line.contingency ?? 0) > 0 && line.subtotal === 0;
+  !line.scopeItemId &&
+  (line.lineKind === "SPM" || ((line.contingency ?? 0) > 0 && line.subtotal === 0));
 
 /**
  * Matches each line to the selected item it prices, one line to an item, and
@@ -71,7 +93,7 @@ export function matchEstimate<Line extends PricedLine, Item extends SelectedItem
     const item = items.find((i) => i.id === line.scopeItemId);
     if (!item || !left.delete(item)) matches.set(line, { kind: "gone" });
     else {
-      const same = wordsOf(item) === lineWords(line) && sameQuantity(line, item);
+      const same = wordsOf(item) === lineWords(line) && sameAmount(line, item);
       matches.set(line, { kind: same ? "current" : "changed", item });
     }
   }
@@ -84,14 +106,14 @@ export function matchEstimate<Line extends PricedLine, Item extends SelectedItem
     const candidates = [...left].filter((item) => wordsOf(item) === words);
     const sure = candidates.length === 1 && same.length === 1;
     for (const line of same) {
-      const item = candidates.find((i) => left.has(i) && sameQuantity(line, i)) ??
+      const item = candidates.find((i) => left.has(i) && sameAmount(line, i)) ??
         candidates.find((i) => left.has(i));
       if (!item) {
         matches.set(line, { kind: "gone" });
         continue;
       }
       left.delete(item);
-      if (!sameQuantity(line, item)) matches.set(line, { kind: "changed", ...(sure && { item }) });
+      if (!sameAmount(line, item)) matches.set(line, { kind: "changed", ...(sure && { item }) });
       else matches.set(line, sure ? { kind: "current", item } : { kind: "unclear" });
     }
   }

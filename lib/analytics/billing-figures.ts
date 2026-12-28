@@ -50,17 +50,83 @@ export function endedTrial(now: Date): Prisma.UserWhereInput {
   };
 }
 
-/** Those of them who subscribed, whether or not they have stayed. */
+/**
+ * Those of them who subscribed, whether or not they have stayed. A checkout
+ * that was begun and never paid leaves a subscription's id behind, so an id
+ * alone says nothing: the account has to have been turned on by one.
+ */
 export function convertedTrial(now: Date): Prisma.UserWhereInput {
   return {
     AND: [
       endedTrial(now),
       {
         OR: [
-          { subscriptionId: { not: null } },
           { subscriptionStatus: { in: ["ACTIVE", "PAST_DUE"] } },
+          // Only the end of a subscription the account held marks it cancelled.
+          { subscriptionStatus: "CANCELED", subscriptionId: { not: null } },
+          { subscriptionEvents: { some: { eventType: { in: [...STARTED] } } } },
         ],
       },
     ],
   };
+}
+
+const STARTED = ["SUBSCRIPTION_ACTIVATED", "SUBSCRIPTION_REACTIVATED"] as const;
+const ENDED = "CANCELED";
+/** What an account's history says about when it was subscribed. */
+export const SUBSCRIPTION_HISTORY = {
+  subscriptionStatus: true,
+  subscriptionEndsAt: true,
+  createdAt: true,
+  subscriptionEvents: {
+    where: { eventType: { in: [...STARTED, ENDED] } },
+    orderBy: { createdAt: "asc" },
+    select: { eventType: true, createdAt: true },
+  },
+} satisfies Prisma.UserSelect;
+export type SubscriptionHistory = Prisma.UserGetPayload<{ select: typeof SUBSCRIPTION_HISTORY }>;
+
+/** Everyone who is subscribed or ever was. */
+export const everSubscribed: Prisma.UserWhereInput = {
+  OR: [
+    { subscriptionStatus: { in: ["ACTIVE", "PAST_DUE", "CANCELED"] } },
+    { subscriptionEvents: { some: { eventType: { in: [...STARTED, ENDED] } } } },
+  ],
+};
+
+/**
+ * Who left between two moments. `rate` is over those subscribed at the start,
+ * and counts only them, so it can't pass 100%. `count` is everyone who left,
+ * those who joined and left in between included. Somebody who left and came
+ * back still left.
+ */
+export function churn(accounts: SubscriptionHistory[], since: Date, now: Date) {
+  let count = 0;
+  let atStart = 0;
+  let lost = 0;
+  for (const account of accounts) {
+    const events = account.subscriptionEvents.filter((event) => event.createdAt <= now);
+    const before = events.filter((event) => event.createdAt < since).at(-1);
+    const after = events.find((event) => event.createdAt >= since);
+    // An end that was stamped on the account but has no entry in its history,
+    // which older ones don't.
+    const stamped =
+      account.subscriptionStatus === "CANCELED" &&
+      account.subscriptionEndsAt !== null &&
+      account.subscriptionEndsAt >= since &&
+      account.subscriptionEndsAt <= now;
+    const left = stamped || events.some((event) => event.createdAt >= since && event.eventType === ENDED);
+    // Subscribed at the start if the last thing before it was a beginning, or
+    // the first thing after it an end. With no history, it goes by the account.
+    const subscribed = before
+      ? before.eventType !== ENDED
+      : after
+        ? after.eventType === ENDED
+        : account.createdAt < since &&
+          (stamped || account.subscriptionStatus === "ACTIVE" || account.subscriptionStatus === "PAST_DUE");
+    if (left) count += 1;
+    if (subscribed) atStart += 1;
+    if (subscribed && left) lost += 1;
+  }
+  return { count, rate: atStart > 0 ? Math.round((lost / atStart) * 1000) / 10 : 0 };
 }

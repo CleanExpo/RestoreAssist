@@ -268,11 +268,14 @@ describe("dispute pack rendering: what it says about custody hashes", () => {
 describe("dispute pack rendering: an estimate and the scope it was made for", () => {
   const item = (id: string, over: Record<string, unknown> = {}) => ({
     id, itemType: "remove_carpet", description: `Remove carpet ${id}`, quantity: 4, unit: "m²",
-    justification: `${id} reason`, isSelected: true, ...over,
+    justification: `${id} reason`, isSelected: true, updatedAt: RECEIVED, ...over,
   });
+  const PRICED = new Date(RECEIVED.getTime() + 60_000);
+  const LATER = new Date(RECEIVED.getTime() + 120_000);
   /** The rows a real estimate of these items is saved as. */
   const estimateOf = async (items: ReturnType<typeof item>[]) =>
-    buildEstimateLines((await estimateCosts(items)) as CostEstimateResult);
+    buildEstimateLines((await estimateCosts(items)) as CostEstimateResult)
+      .map((line) => ({ ...line, createdAt: PRICED }));
   const pack = async (scopeItems: unknown[], costEstimates: unknown[], prices = true) =>
     (await drawnTextFor({ ...inspectionFixture(), scopeItems, costEstimates }, prices)).join(" ");
   const STALE = "The scope of works has changed since this estimate was saved";
@@ -305,10 +308,52 @@ describe("dispute pack rendering: an estimate and the scope it was made for", ()
   it.each([
     ["its quantity", { quantity: 9 }],
     ["its description", { description: "Lift carpet" }],
+    ["its unit", { unit: "hours", updatedAt: LATER }],
+    ["its quantity cleared", { quantity: null }],
+    ["its quantity set to zero", { quantity: 0 }],
   ])("marks a line whose item has had %s changed", async (_what, change) => {
     const text = await pack([item("hall", change)], await estimateOf([item("hall")]));
     expect(text).toContain(STALE);
     expect(text).toContain("Item changed since this estimate");
+  });
+
+  it.each([
+    ["a quantity the estimate filled in", { quantity: null }],
+    ["a unit the estimate had already seen", { unit: "rolls" }],
+    ["the same unit typed another way", { unit: "square metres", updatedAt: LATER }],
+  ])("doesn't call an item changed over %s", async (_what, given) => {
+    const items = [item("hall", given)];
+    expect(await pack(items, await estimateOf(items))).not.toContain(STALE);
+  });
+
+  it("prints a total that is its subtotal and GST added together", async () => {
+    // GST on $0.75 is 7.5 cents: rounded on its own it is $0.08, and $0.825 was $0.82.
+    const [line] = await estimateOf([item("hall")]);
+    const text = await pack([item("hall")], [
+      { ...line, rate: 0.25, subtotal: 0.75, total: 0.75 },
+    ]);
+    expect(text).toContain("$0.75");
+    expect(text).toContain("$0.08");
+    expect(text).toContain("$0.83");
+    expect(text).not.toContain("$0.82");
+  });
+
+  it("invents no reason for an item that has none", async () => {
+    for (const justification of [null, "  "]) {
+      const items = [item("hall", { justification })];
+      const drawn = await drawnTextFor({ ...inspectionFixture(), scopeItems: items, costEstimates: await estimateOf(items) });
+      expect(drawn).toContain("Not recorded");
+      expect(drawn).not.toContain("IICRC S500:2021");
+    }
+  });
+
+  it("keeps the signs in a reason, and says when it can't show every letter", async () => {
+    const signs = await pack([item("hall", { justification: "Moisture ≥ 16%" })], await estimateOf([item("hall")]));
+    expect(signs).toContain("Moisture >= 16%");
+    expect(signs).not.toContain("can't be shown");
+    const letters = [item("hall", { justification: "Wall 房 wet" })];
+    expect((await pack(letters, await estimateOf(letters))).replace(/\s+/g, " ")).toContain("Some characters here can't be shown");
+    expect(await pack(letters, [])).toContain("Some characters here can't be shown");
   });
 
   it("leaves a charge for the whole job unmarked", async () => {
@@ -340,6 +385,6 @@ describe("dispute pack rendering: an estimate and the scope it was made for", ()
     const drawn = await drawnTextFor({ ...inspectionFixture(), scopeItems: items, costEstimates: await estimateOf(items) });
     const all = drawn.join(" ").split(" ");
     expect(words.filter((word) => !all.includes(word))).toEqual([]);
-    expect(drawn.filter((text) => text === "S500 Reference").length).toBeGreaterThan(1);
+    expect(drawn.filter((text) => text === "Reason").length).toBeGreaterThan(1);
   });
 });
