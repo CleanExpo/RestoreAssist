@@ -117,6 +117,8 @@ interface MonitoringReport {
   inspectionDate: string | null;
   /** YYYY-MM-DD where the business works: Day 1 of the drying record. */
   startDate: string | null;
+  /** Where the business works; every date here is a date there. */
+  timeZone: string;
   iicrcReference: string;
   affectedAreas: Array<{
     roomZoneId: string;
@@ -395,6 +397,7 @@ async function buildReport(
         ...(inspection.inspectionDate ? [toDateKey(inspection.inspectionDate, timeZone)] : []),
         ...dailyLogs.slice(0, 1).map((log) => log.date),
       ].sort()[0] ?? null,
+    timeZone,
     // Field name kept for the page that reads it; the value names no standard.
     iicrcReference: DRYING_GOAL_BASIS_SHORT,
     affectedAreas: inspection.affectedAreas,

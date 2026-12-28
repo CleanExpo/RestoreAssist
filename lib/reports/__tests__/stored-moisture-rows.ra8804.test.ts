@@ -1,0 +1,119 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+
+import { evaluateDryingGoal, hasGuideValue, moistureRowGoal } from "@/lib/iicrc-dry-standards";
+import { toClientReportView } from "@/lib/portal/client-report-view";
+import { moistureOmittedNotice, storedMoistureRows } from "../stored-moisture-rows";
+
+const hall = { location: "Hall", surfaceType: "timber", moistureLevel: 30, unit: "WME" };
+const view = (moistureReadings: unknown, inspection: unknown = null) =>
+  toClientReportView({ id: "r1", moistureReadings: JSON.stringify(moistureReadings), inspection } as never);
+
+describe("readings kept in a report's own JSON", () => {
+  it.each([
+    ["a plain list", [hall]],
+    ["the technician form's envelope", { moistureReadings: [hall], affectedAreas: [], scopeItems: [], photos: [] }],
+    ["rows under their own keys", { a: hall }],
+  ])("are found in %s, by the client copy too", (_what, stored) => {
+    expect(storedMoistureRows(stored)).toMatchObject([{ location: "Hall", moistureLevel: 30, unit: "WME" }]);
+    expect(view(stored).moistureReadings).toMatchObject([{ location: "Hall", readingText: "30% WME" }]);
+  });
+
+  it("an envelope without readings has none", () => {
+    expect(storedMoistureRows({ moistureReadings: [], affectedAreas: [{ value: 3 }] })).toEqual([]);
+  });
+
+  it.each(["value", "reading", "moisture"])("a reference kept as '%s' sets the goal", (key) => {
+    const rows = view([
+      { surfaceType: "timber", [key]: 10, isBaseline: true },
+      { surfaceType: "timber", [key]: 15 },
+    ]).moistureReadings;
+    expect(rows.map((r) => [r.goalText, r.status])).toEqual([["≤10%", "REFERENCE"], ["≤10%", "MONITORING"]]);
+  });
+
+  it("the newest reference counts, whichever name its date has", () => {
+    const [, , reading] = view([
+      { surfaceType: "timber", value: 9, isBaseline: true, readingDate: "2026-12-02" },
+      { surfaceType: "timber", value: 14, isBaseline: true, date: "2026-12-01" },
+      { surfaceType: "timber", value: 12 },
+    ]).moistureReadings;
+    expect(reading.goalText).toBe("≤9%");
+  });
+
+  it("the monitoring form's figures are shown, held to the target typed beside them", () => {
+    // MonitoringVerificationProcedures saves these names, every value as text.
+    const typed = { location: "Hall", material: "timber", moistureContent: "15", targetLevel: "12", timestamp: "2026-12-01T00:00:00Z" };
+    const copy = view([typed]);
+    expect(copy.moistureReadings).toMatchObject([{ readingText: "15%", goalText: "≤12%", status: "MONITORING" }]);
+    expect(copy.dryingGoalRows).toEqual([expect.objectContaining({ material: "timber", target: 12 })]);
+    // A loose target can't make a wet reading pass: timber's guide value stands.
+    expect(view([{ ...typed, moistureContent: "24", targetLevel: "30" }]).moistureReadings[0]).toMatchObject({ goalText: "≤19%", status: "MONITORING" });
+  });
+
+  it("the goal stored for the job is used, as it is for the job's own readings", () => {
+    const [row] = view([{ location: "Hall", surfaceType: "timber", value: 15 }], {
+      id: "i1",
+      moistureReadings: [],
+      dryingGoalRecord: { materialTargets: { timber: 12 } },
+    }).moistureReadings;
+    expect(row).toMatchObject({ goalText: "≤12%", status: "MONITORING" });
+  });
+
+  it.each(["12-18", "15% RH"])("'%s' is shown as it was saved, with no verdict", (value) => {
+    expect(view([{ location: "Hall", surfaceType: "timber", value }]).moistureReadings[0]).toMatchObject({ readingText: value, status: "—" });
+  });
+
+  it("a withdrawn reading is left out", () => {
+    expect(view([{ ...hall, invalidatedAt: "2026-12-01T00:00:00Z" }]).moistureReadings).toEqual([]);
+  });
+
+  it("a reading with no material is never within goal, unlike one marked Other", () => {
+    expect(moistureRowGoal({ moistureLevel: 8 }, {})).toMatchObject({ goalText: "Needs a material", status: "NOT COMPARED" });
+    expect(view([{ location: "Hall", value: 8 }]).moistureReadings[0].status).toBe("NOT COMPARED");
+    expect(moistureRowGoal({ material: "Other", moistureLevel: 8 }, {}).status).toBe("WITHIN GOAL");
+  });
+});
+
+describe("what the guide can't judge", () => {
+  it("a finish that looks like timber isn't timber, and tile has no guide value", () => {
+    for (const name of ["Wood-look ceramic tile", "Wood effect tile", "Faux wood tile", "Porcelain on timber"]) {
+      expect(hasGuideValue(name), name).toBe(false);
+    }
+    for (const name of ["Wood-look vinyl", "Timber floor", "Wooden skirting", "Carpet tile"]) {
+      expect(hasGuideValue(name), name).toBe(true);
+    }
+  });
+
+  it.each([NaN, -1])("a level of %s never passes", (moistureLevel) => {
+    const { failing } = evaluateDryingGoal([
+      { id: "a", location: "Hall", surfaceType: "timber", unit: "WME", moistureLevel } as never,
+    ]);
+    expect(failing).toHaveLength(1);
+  });
+});
+
+describe("a long job's client copy", () => {
+  const row = (id: number, over: object = {}) => ({
+    id: `r${id}`, location: "Hall", surfaceType: "timber", depth: "Surface", sketchRoomId: null, mapX: null, mapY: null,
+    moistureLevel: 9, unit: "WME", isBaseline: false, createdAt: null,
+    recordedAt: new Date(Date.UTC(2026, 0, 1) + id * 60_000), ...over,
+  });
+
+  it("keeps an old wet point and the reference, and says how many it left out", () => {
+    const moistureReadings = [
+      row(0, { location: "Study", moistureLevel: 12, isBaseline: true }),
+      row(1, { location: "Laundry", moistureLevel: 30 }),
+      ...Array.from({ length: 520 }, (_, i) => row(i + 2)),
+    ];
+    const copy = view(null, { id: "i1", moistureReadings });
+    expect(copy.moistureReadings).toHaveLength(500);
+    expect(copy.moistureReadings.slice(0, 2)).toMatchObject([
+      { location: "Study", status: "REFERENCE" },
+      { location: "Laundry", status: "ABOVE GOAL" },
+    ]);
+    expect(copy.moistureReadingsOmitted).toBe(22);
+    expect(moistureOmittedNotice(22)).toMatch(/^22 earlier readings are not shown here/);
+    expect(moistureOmittedNotice(0)).toBeNull();
+  });
+});

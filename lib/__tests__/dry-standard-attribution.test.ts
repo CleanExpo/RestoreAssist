@@ -169,7 +169,7 @@ describe("built output carries no standard label on the moisture goal", () => {
       affectedAreaM2: 12,
       estimatedDays: 4,
       moistureSummary: { wet: 1, drying: 1, dry: 1, total: 3 },
-      referenceMaterials: 1,
+      referenceSurfaces: 1,
     } as never);
     const moisture = report.sections.filter((s) => /moisture|drying goal|dry-standard/i.test(s.heading));
     expect(moisture.length).toBeGreaterThanOrEqual(2);

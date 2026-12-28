@@ -13,6 +13,7 @@ export const dryingRow = (over: Record<string, unknown>) => ({
   isBaseline: false,
   isMonitoringPoint: false,
   invalidatedAt: null,
+  recordedAt: new Date("2026-12-01T00:00:00Z"),
   ...over,
 });
 

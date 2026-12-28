@@ -151,8 +151,18 @@ const GUIDE_WORDS: ReadonlyArray<readonly [material: string, words: RegExp]> = [
 /** The guide's catch-all row, picked by name: "Other" or "Other / Unknown". */
 const CHOSEN_OTHER = /^other( unknown)?$/;
 
-const guideRowsNamed = (text: string) =>
-  GUIDE_WORDS.filter(([, pattern]) => pattern.test(text)).map(([material]) => material);
+/** A finish that only looks like a material: "wood-look tile" is not timber. */
+const LOOKS_LIKE =
+  /\b(timber|wood(en|grain)?|concrete|brick|plaster) (look|like|effect|style|grain|print|pattern)\b|\b(faux|imitation) \w+/g;
+
+/** Materials the guide has no value for, whatever else the name mentions. */
+const NOT_IN_GUIDE = /\b(ceramic|porcelain|terrazzo|marble|granite)\b/;
+
+const guideRowsNamed = (text: string) => {
+  if (NOT_IN_GUIDE.test(text)) return [];
+  const named = text.replace(LOOKS_LIKE, " ");
+  return GUIDE_WORDS.filter(([, pattern]) => pattern.test(named)).map(([material]) => material);
+};
 
 /**
  * Whether the guide says anything about a material. The catch-all row counts
@@ -529,7 +539,8 @@ export function evaluateDryingGoal(
       targetBasis: comparable ? goal.basis : null,
       timestamp: r.recordedAt ?? r.createdAt,
     });
-    if (comparable && r.moistureLevel > goal.target) {
+    // Written so that a level that isn't a real figure never passes.
+    if (comparable && !(r.moistureLevel >= 0 && r.moistureLevel <= goal.target)) {
       failing.push({
         id: r.id,
         location: r.location,
@@ -602,10 +613,20 @@ export function goalLabel(goal: DryingGoal, unit: string | null | undefined): st
 export function moistureRowGoal(
   row: MoistureRowInput,
   references: Record<string, number>,
+  materialTargets?: unknown,
 ): { goalText: string; status: MoistureRowStatus; basis: DryingGoalBasis } {
   if (!isMoistureContentUnit(row.unit)) return { goalText: "—", status: "—", basis: "guide" };
-  const material = row.surfaceType ?? row.material ?? "other";
-  const goal = resolveDryingGoal(material, references, undefined, row.unit);
+  const material = row.surfaceType || row.material;
+  // Only a material someone recorded has a goal, and "Other" is one they chose.
+  if (!material?.trim()) {
+    return {
+      goalText: "Needs a material",
+      status: row.isBaseline ? "REFERENCE" : "NOT COMPARED",
+      basis: "guide",
+    };
+  }
+  const target = storedTargetFor(storedTargetsByMaterial(materialTargets), material);
+  const goal = resolveDryingGoal(material, references, target, row.unit);
   const base = { goalText: goalText(goal, row.unit), basis: goal.basis };
   if (row.isBaseline) return { ...base, status: "REFERENCE" };
   const level = typeof row.moistureLevel === "number" ? row.moistureLevel : parseFloat(String(row.moistureLevel ?? ""));
@@ -613,6 +634,7 @@ export function moistureRowGoal(
   const { status } = readingGoalStatus(
     { surfaceType: material, moistureLevel: level, unit: row.unit },
     references,
+    target,
   );
   return { ...base, status: ROW_STATUS[status] };
 }

@@ -42,6 +42,22 @@ const baseInput = {
 };
 
 describe("waterDomain — happy path", () => {
+  it("says only reference readings exist, rather than none", async () => {
+    inspectionFindUnique.mockResolvedValueOnce({
+      id: "i_1",
+      propertyAddress: "12 Smith St, Brisbane QLD 4000",
+      classifications: [{ category: "2", class: "2" }],
+      affectedAreas: [{ affectedAreaSqm: 18 }],
+      moistureReadings: [{ location: "Study", surfaceType: "timber", moistureLevel: 12, isBaseline: true }],
+    });
+    const r = await waterDomain.generate(baseInput);
+    if (!r.ok) throw new Error("the report was refused");
+    const text = r.data.report.sections.map((s) => s.body).join(" ");
+    expect(text).toContain("only reference readings are recorded");
+    expect(text).toContain("(1 surface)");
+    expect(text).not.toContain("No moisture readings have been logged");
+  });
+
   it("generates report + scope + estimate from a Cat-2 / Class-2 inspection", async () => {
     inspectionFindUnique.mockResolvedValueOnce({
       id: "i_1",

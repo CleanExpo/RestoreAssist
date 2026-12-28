@@ -27,6 +27,10 @@ export interface DryingGoal {
   signedOffAt: string | null;
   /** False when the readings have changed since the sign-off, or it has none. */
   signOffCurrent: boolean;
+  /** Signed before the readings behind a sign-off were kept: no change is known of. */
+  signOffUnproven: boolean;
+  /** Where the business works: the dates below are its dates, not this device's. */
+  timeZone: string;
   /** Names the readings this answer was judged on; sent back when signing. */
   evidenceVersion: string;
   /** The references and latest point readings the sign-off is made on. */

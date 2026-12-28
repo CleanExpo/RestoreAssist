@@ -283,6 +283,7 @@ export async function renderReportPdf(
           jobReadings ??
           (report.moistureReadings ? JSON.parse(report.moistureReadings as string) : null),
         readingsJudged: jobReadings !== null,
+        materialTargets: report.inspection?.dryingGoalRecord?.materialTargets,
         dryingGoalRows: jobReadings
           ? relationalDryingGoalRows(
               report.inspection!.moistureReadings,

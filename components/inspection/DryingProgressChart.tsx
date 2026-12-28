@@ -37,6 +37,7 @@ import {
   TrendingDown,
   Droplets,
 } from "lucide-react";
+import { dryingDayNumber } from "@/lib/drying/day-number";
 import { cn } from "@/lib/utils";
 import {
   CHART_CHROME,
@@ -132,7 +133,7 @@ function buildChartData(readings: DryingMoistureReading[], startDate: string) {
   const sorted = [...readings].sort(newestFirst).reverse();
 
   for (const r of sorted) {
-    const dayNum = (Date.parse(dateOf(r)) - Date.parse(startDate)) / 86_400_000 + 1;
+    const dayNum = dryingDayNumber(dateOf(r), startDate);
     const day = `Day ${dayNum}`;
     const key = seriesKey(r);
 
@@ -469,7 +470,6 @@ export default function DryingProgressChart({
               {series.map((s) => {
                 const r = latestMap[s];
                 if (!r) return null;
-                const std = getDryStandard(r.surfaceType);
                 const goal = goalFor(r, references);
                 const status = goal.status;
                 const colors = STATUS_COLORS[status];
@@ -483,7 +483,7 @@ export default function DryingProgressChart({
                       {r.location}
                     </td>
                     <td className="px-4 py-2.5 text-neutral-600 dark:text-slate-400">
-                      {std.label}
+                      {r.surfaceType}
                     </td>
                     <td
                       className={cn(

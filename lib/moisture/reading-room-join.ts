@@ -124,6 +124,23 @@ export function areaOfReading<A extends AreaRoomJoinInput>(
 }
 
 /**
+ * For a reading that belongs to no area: the ones its place still names, such
+ * as "Kitchen" for "Kitchen — floor". It may well be there, so nothing may be
+ * claimed about those areas without it.
+ */
+export function areasHintedAt<A extends AreaRoomJoinInput>(
+  reading: ReadingRoomJoinInput,
+  areas: readonly A[],
+): A[] {
+  const place = (reading.sketchRoomId && reading.sketchRoom?.name) || reading.location;
+  return areas.filter(
+    (area) =>
+      roomPhraseIndex(place, area.roomZoneId) >= 0 ||
+      unlinkedReadingsAreaAmbiguity([{ location: place }], [area]),
+  );
+}
+
+/**
  * A linked reading must resolve to exactly one affected area. Zero matches
  * omits it from scope; multiple legacy rows with the same name count it more
  * than once. Unlinked readings remain inspection-wide, and a draft without

@@ -1,3 +1,4 @@
+import { moistureOmittedNotice } from "@/lib/reports/stored-moisture-rows";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
@@ -44,6 +45,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
 
   const areasArr = report.rooms;
   const moistureArr = report.moistureReadings;
+  const moreReadings = moistureOmittedNotice(report.moistureReadingsOmitted);
   const eqArr = report.equipment;
   const { photos, notShown } = await clientReportPagePhotos(report);
   const price = (n: number | null) =>
@@ -293,6 +295,9 @@ export default async function InsurerPortalPage({ params }: PageProps) {
                 </tbody>
               </table>
             </div>
+            {moreReadings && (
+              <p className="mt-3 text-xs text-slate-600">{moreReadings}</p>
+            )}
           </div>
         )}
 

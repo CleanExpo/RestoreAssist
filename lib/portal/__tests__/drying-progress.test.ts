@@ -25,6 +25,13 @@ const r = (over: Partial<PortalDryingReadingInput>): PortalDryingReadingInput =>
 });
 
 describe("homeowner day-by-day drying", () => {
+  it("29 of 100 points is 29%, not 28%", () => {
+    const points = Array.from({ length: 100 }, (_, i) =>
+      r({ mapX: (i % 10) / 10, mapY: Math.floor(i / 10) / 10, moistureLevel: i < 29 ? dry : dry + 5 }),
+    );
+    expect(buildPortalDryingProgress(points)[0].days[0]).toMatchObject({ atGoal: 29, total: 100, pct: 29 });
+  });
+
   it("tracks each day's share of readings at the dry standard, per room", () => {
     const rooms = buildPortalDryingProgress([
       r({ recordedAt: "2026-11-01T01:00:00Z" }),

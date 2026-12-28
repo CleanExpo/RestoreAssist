@@ -33,7 +33,10 @@ const goalTable = {
 };
 const db = {
   dryingGoalRecord: goalTable,
-  inspection: { findFirst: async () => ({ id: "i1", moistureReadings: h.readings }) },
+  inspection: {
+    findFirst: async () => ({ id: "i1", moistureReadings: h.readings }),
+    findUnique: async () => ({ user: { organization: { timezone: "Australia/Perth" } } }),
+  },
   auditLog: { create: async ({ data }: { data: Row }) => void h.history.push(data) },
   moistureReading: {
     findMany: async () => {
@@ -412,12 +415,22 @@ describe("readings on two meter scales", () => {
   });
 
   it("a manual revisit is recorded as judged on the point's scale", async () => {
+    for (const row of h.readings) row.unit = "WME";
     await certify(wme, { moistureLevel: 30, unit: "WME", ...early }, { moistureLevel: 11, unit: null });
     expect(h.goal!.finalReadingsSnapshot).toMatchObject({
       readings: expect.arrayContaining([
         expect.objectContaining({ moistureLevel: 11, unit: "WME", unitAssumed: true, target: 12 }),
       ]),
     });
+  });
+
+  it("a manual revisit never clears a wet point once both scales are in use", async () => {
+    // 11 is dry on the point's own scale and wet on the other, and nobody said which.
+    const res = await certify(mc, wme, { moistureLevel: 30, unit: "WME", ...early }, { moistureLevel: 11, unit: null });
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.failingReadings).toEqual(
+      expect.arrayContaining([expect.objectContaining({ moistureLevel: 30, target: 12 })]),
+    );
   });
 
   it("a wet reading read again on its own scale can be signed off", async () => {
@@ -549,6 +562,8 @@ describe("readings with the same time", () => {
 });
 
 it("the drying curve ignores humidity, references and withdrawn readings", async () => {
+  // The curve is only forecast while something is still wet.
+  h.readings.push(reading({ location: "Bath", moistureLevel: 25, unit: "%MC" }));
   await startDryingGoal("i1", START);
   const start = async () => {
     const res = await fetch("/api/inspections/i1/drying-goal");
@@ -670,5 +685,46 @@ describe("one owner for the drying-goal address", () => {
       .flatMap((dir) => files(path.join(root, dir)))
       .filter((file) => /\/drying-goal[`"'?]/.test(readFileSync(file, "utf8")));
     expect(callers).toEqual([]);
+  });
+});
+
+describe("the forecast and the record of a sign-off", () => {
+  const goalAnswer = async () => (await fetch("/api/inspections/i1/drying-goal")).json();
+
+  it("a dry job has no finish day still to come, before or after signing", async () => {
+    h.readings.unshift(reading({ moistureLevel: 30, unit: "%MC", recordedAt: new Date(0) }));
+    await startDryingGoal("i1", START);
+    expect(await goalAnswer()).toMatchObject({ targetCurve: null, projectedCompletion: null });
+    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
+    expect(await goalAnswer()).toMatchObject({ targetCurve: null, projectedCompletion: null });
+  });
+
+  it("a wet point gives one finish day, still to come", async () => {
+    h.readings.push(reading({ location: "Bath", moistureLevel: 25, unit: "%MC" }));
+    await startDryingGoal("i1", START);
+    const { targetCurve, projectedCompletion } = await goalAnswer();
+    expect(new Date(projectedCompletion.date).getTime()).toBeGreaterThan(Date.now());
+    expect(targetCurve).not.toHaveProperty("projectedCompletionDay");
+    expect(targetCurve).not.toHaveProperty("completionDay");
+  });
+
+  it("keeps its own copy of the references it was signed on", async () => {
+    await startDryingGoal("i1", START);
+    await certifyDryingGoal("i1");
+    const reference = h.readings.find((r) => r.isBaseline)!;
+    expect((h.goal!.finalReadingsSnapshot as Row).evidence).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: reference.id, kind: "reference", location: reference.location, moistureLevel: reference.moistureLevel }),
+      ]),
+    );
+  });
+
+  it("a sign-off from before versions were kept is never called a change", async () => {
+    await startDryingGoal("i1", START);
+    await certifyDryingGoal("i1");
+    h.goal!.finalReadingsSnapshot = [];
+    expect(await loadDryingGoal("i1")).toMatchObject({ signOffCurrent: false, signOffUnproven: true, timeZone: "Australia/Perth" });
+    expect((await guard()).reason).toMatch(/before we kept a record/);
+    expect((await guard()).reason).not.toMatch(/have changed/);
   });
 });

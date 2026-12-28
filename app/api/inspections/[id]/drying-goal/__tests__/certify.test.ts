@@ -96,7 +96,7 @@ beforeEach(() => {
         recordedAt: new Date("2026-10-10T00:00:00Z"),
         createdAt: new Date("2026-10-10T00:00:00Z"),
       },
-      { id: "r0", location: "Study", surfaceType: "Drywall", moistureLevel: 6, isBaseline: true },
+      { id: "r0", location: "Study", surfaceType: "Drywall", moistureLevel: 6, isBaseline: true, recordedAt: new Date("2026-10-10T00:00:00Z") },
     ],
   });
   m.recordFindUnique.mockResolvedValue({

@@ -27,7 +27,7 @@ export function relationalMoistureToPdfRows(
   // Judged as the sign-off judges them, so the two never disagree.
   const live = readings.map((r) => ({ ...r, invalidatedAt: null }));
   return judgeReadings(live, materialTargets).readings.map((judged) => {
-    const { row } = judged;
+    const { row, current } = judged;
     const taken = row.recordedAt ?? row.createdAt;
     return {
       location: row.location,
@@ -36,6 +36,7 @@ export function relationalMoistureToPdfRows(
       surfaceType: row.surfaceType,
       unit: row.unit,
       isBaseline: row.isBaseline,
+      current,
       isMonitoringPoint: row.isMonitoringPoint,
       date: taken ? new Date(taken).toISOString() : null,
       role: row.isBaseline ? "Baseline" : row.isMonitoringPoint ? "Monitoring" : "Affected",

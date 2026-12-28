@@ -18,7 +18,7 @@ import type { PrismaClient } from "@prisma/client";
 import {
   DRYING_READING_ORDER,
   DRYING_READING_SELECT,
-  SIGN_OFF_OUT_OF_DATE,
+  signOffLapsedBecause,
   judgeDrying,
   signOffCovers,
 } from "@/lib/drying-goal/evidence";
@@ -121,7 +121,7 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
   if (!signOffCovers(goalRecord.finalReadingsSnapshot, judged)) {
     return {
       passed: false,
-      reason: SIGN_OFF_OUT_OF_DATE,
+      reason: signOffLapsedBecause(goalRecord.finalReadingsSnapshot),
       snapshot: { goalRecordId: goalRecord.id },
     };
   }

@@ -40,12 +40,14 @@ const selectClass =
   "w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white";
 const mutedClass = "text-sm text-neutral-600 dark:text-slate-300";
 
-const day = (iso: string | null) =>
+/** The business's date, so it agrees with the drying log on any device. */
+const dayIn = (timeZone: string | undefined) => (iso: string | null) =>
   iso
     ? new Date(iso).toLocaleDateString("en-AU", {
         day: "numeric",
         month: "short",
         year: "numeric",
+        timeZone,
       })
     : "date not recorded";
 
@@ -78,7 +80,15 @@ const STATUS_WORDS = {
 } as const;
 
 /** One group of the readings being signed for. */
-function EvidenceList({ title, readings }: { title: string; readings: AttestedReading[] }) {
+function EvidenceList({
+  title,
+  readings,
+  day,
+}: {
+  title: string;
+  readings: AttestedReading[];
+  day: (iso: string | null) => string;
+}) {
   return (
     <div>
       <p className="font-medium">
@@ -195,6 +205,7 @@ function JobDryingGoal({
 
   const signed = goal !== null && isSigned(goal);
   const version = goal?.evidenceVersion;
+  const day = dayIn(goal?.timeZone);
 
   // A "still wet" list is only true of the readings it was judged on.
   const resultCurrent = result?.evidenceVersion === version;
@@ -244,7 +255,10 @@ function JobDryingGoal({
     const lookAgain = async () => {
       if (document.visibilityState === "hidden" || busy || state !== "ready") return;
       if (signed) setState("loading");
-      await load();
+      const latest = await load();
+      // With no goal there is no version to compare the page's readings with,
+      // so ask for them again: another tab may have added a wet one.
+      if (!latest) onOutOfDate?.();
     };
     const onReturn = () => void lookAgain();
     window.addEventListener("focus", onReturn);
@@ -253,7 +267,7 @@ function JobDryingGoal({
       window.removeEventListener("focus", onReturn);
       document.removeEventListener("visibilitychange", onReturn);
     };
-  }, [busy, load, signed, state]);
+  }, [busy, load, onOutOfDate, signed, state]);
 
   return (
     <Card>
@@ -378,7 +392,9 @@ function JobDryingGoal({
             </p>
             {goal.goalAchieved && (
               <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
-                {goal.signedOffBy
+                {goal.signOffUnproven
+                  ? `Drying was signed off on ${day(goal.signedOffAt)}, before we kept a record of the readings behind it. Check the readings and sign off again before the claim can move past drying.`
+                  : goal.signedOffBy
                   ? `The readings have changed since drying was signed off on ${day(goal.signedOffAt)}. It needs signing off again before the claim can move past drying.`
                   : `This goal was marked met on ${day(goal.goalAchievedAt)} without a sign-off. It needs one before the claim can move past drying.`}
               </p>
@@ -388,10 +404,12 @@ function JobDryingGoal({
               <EvidenceList
                 title="Reference readings"
                 readings={goal.evidence.filter((r) => r.kind === "reference")}
+                day={day}
               />
               <EvidenceList
                 title="Latest reading of each point"
                 readings={goal.evidence.filter((r) => r.kind === "point")}
+                day={day}
               />
             </div>
             <div className="flex items-start gap-2">

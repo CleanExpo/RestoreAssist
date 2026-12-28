@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getPendingEntries } from "@/lib/nir-sync-queue";
+import { OFFLINE_CONTEXT_EVENT, getOfflineOwner } from "@/lib/offline/account-boundary";
 import { onSyncQueueChanged } from "@/lib/offline/sync-status-event";
 
 export interface QueuedReadings {
@@ -13,7 +14,10 @@ export interface QueuedReadings {
   count: number | null;
   /** The last look failed, so the person has to be told and can look again. */
   failed: boolean;
-  /** Looks again now and gives the answer, null when it can't be read. */
+  /**
+   * Looks again now and gives the answer: null when it can't be read, or when
+   * something changed during the look, so the answer may already be old.
+   */
   look: () => Promise<number | null>;
 }
 
@@ -30,14 +34,21 @@ export function useQueuedReadings(inspectionId: string): QueuedReadings {
     setState({ count: null, failed: false });
     let count: number | null = null;
     try {
+      // Entries belong to an account, and only the confirmed one's come back.
+      // Until it is confirmed, or if it changes meanwhile, an empty list says
+      // nothing about what is waiting here.
+      const owner = getOfflineOwner();
       // Asked for one job, this returns every entry, whatever its state.
       const entries = await getPendingEntries(inspectionId);
-      count = entries.filter((entry) => entry.type === "moisture-reading").length;
+      if (owner && getOfflineOwner() === owner) {
+        count = entries.filter((entry) => entry.type === "moisture-reading").length;
+      }
     } catch {
       // A browser with no store at all can't be holding a reading.
       if (typeof indexedDB === "undefined") count = 0;
     }
-    if (request === newest.current) setState({ count, failed: count === null });
+    if (request !== newest.current) return null;
+    setState({ count, failed: count === null });
     return count;
   }, [inspectionId]);
 
@@ -46,10 +57,12 @@ export function useQueuedReadings(inspectionId: string): QueuedReadings {
     onChange();
     const stop = onSyncQueueChanged(onChange);
     window.addEventListener("focus", onChange);
+    window.addEventListener(OFFLINE_CONTEXT_EVENT, onChange);
     return () => {
       newest.current += 1;
       stop();
       window.removeEventListener("focus", onChange);
+      window.removeEventListener(OFFLINE_CONTEXT_EVENT, onChange);
     };
   }, [look]);
 

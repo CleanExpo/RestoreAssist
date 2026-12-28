@@ -132,7 +132,7 @@ export function buildWaterReport(args: {
   estimatedDays: number;
   moistureSummary: MoistureSummary;
   /** Materials with a reference reading from unaffected like material. */
-  referenceMaterials: number;
+  referenceSurfaces: number;
 }): { report: AssessmentReport; citations: StandardCitation[] } {
   const cite = (section: string, note?: string): StandardCitation => ({
     standard: "IICRC S500:2021",
@@ -157,7 +157,9 @@ export function buildWaterReport(args: {
     heading: "Evidence — moisture mapping",
     body:
       args.moistureSummary.total === 0
-        ? `No moisture readings have been logged for this inspection. ` +
+        ? (args.referenceSurfaces > 0
+            ? `No affected material has been read yet; only reference readings are recorded. `
+            : `No moisture readings have been logged for this inspection. `) +
           `Take a reference reading on unaffected like material in the ` +
           `same building on entry, then read affected materials at least ` +
           `daily until each is at or below its drying goal.`
@@ -207,10 +209,10 @@ export function buildWaterReport(args: {
     body:
       `Equipment is removed only when every monitored material has reached ` +
       `its drying goal. ` +
-      (args.referenceMaterials > 0
+      (args.referenceSurfaces > 0
         ? `Drying goals are set from reference readings taken on unaffected ` +
-          `like material in the same building (${args.referenceMaterials} ` +
-          `material${args.referenceMaterials === 1 ? "" : "s"}). Materials ` +
+          `like material in the same building (${args.referenceSurfaces} ` +
+          `surface${args.referenceSurfaces === 1 ? "" : "s"}). Materials ` +
           `without a reference reading are compared with a starting guide ` +
           `value, which is not a published standard.`
         : `No reference reading from unaffected like material was recorded, ` +
@@ -351,7 +353,7 @@ export const waterDomain: DomainPlugin = {
         affectedAreaM2,
         estimatedDays: days,
         moistureSummary,
-        referenceMaterials: referencedSurfaceCount(judged.references),
+        referenceSurfaces: referencedSurfaceCount(judged.references),
       });
 
       return {

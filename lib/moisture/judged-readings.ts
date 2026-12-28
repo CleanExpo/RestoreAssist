@@ -81,7 +81,7 @@ export function judgeReadings<T extends MoistureReadingRow>(
     judgedById.set(row.id, judged);
     return judged;
   });
-  const points = dryingPoints(rows.filter((r) => roleOf(r) === "moisture")).map((point) =>
+  const points = dryingPoints(rows.filter((r) => isMoistureContentUnit(r.unit))).map((point) =>
     point.map((r) => judgedById.get(r.id)!),
   );
   for (const [newest] of points) newest.current = true;

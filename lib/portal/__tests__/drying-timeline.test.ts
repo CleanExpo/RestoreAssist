@@ -438,6 +438,7 @@ it("the wet point is what holds the area, not only the one that can't be compare
 });
 
 describe("an honest estimate (RA-8804)", () => {
+  const CHECKING = "Estimate: we're still checking this area's readings.";
   const areas = [{ id: "a", roomZoneId: "Hall" }];
   const at = (moistureLevel: number, recordedAt: Date, over = {}) => ({ location: "Hall", surfaceType: "timber", moistureLevel, recordedAt, ...over });
 
@@ -458,7 +459,17 @@ describe("an honest estimate (RA-8804)", () => {
     expect(new Date(date!).getTime()).toBeGreaterThan(NOW.getTime());
   });
 
-  it("is not complete while another floor or depth is wet", () => {
+  it("is not complete while a same-named room on another floor is wet", () => {
+    const hall = (sketchRoomId: string, level: number, when: Date) =>
+      at(level, when, { sketchRoomId, sketchRoom: { name: "Hall" }, depth: "Surface" });
+    const readings = [hall("ground", 30, FIVE_DAYS_AGO), hall("first", 10, NOW)];
+    expect(buildDryingTimeline({ areas, readings, now: NOW }).some(isAreaAtDryingGoal)).toBe(false);
+    // The wet floor read dry as well is what finishes it.
+    const both = [...readings, hall("ground", 10, NOW)];
+    expect(buildDryingTimeline({ areas, readings: both, now: NOW }).some(isAreaAtDryingGoal)).toBe(true);
+  });
+
+  it("is not complete while another depth is wet", () => {
     const [area] = buildDryingTimeline({
       areas,
       readings: [at(30, FIVE_DAYS_AGO, { depth: "Deep" }), at(10, NOW, { depth: "Surface" })],
@@ -482,7 +493,25 @@ describe("an honest estimate (RA-8804)", () => {
     for (const readings of [[between], [between, at(10, NOW, { location: "Kitchen" })]]) {
       const states = buildDryingTimeline({ areas: rooms, readings, now: NOW });
       expect(states).toHaveLength(2);
-      expect(states.some(isAreaAtDryingGoal)).toBe(false);
+      for (const { estimateLabel } of states) expect(estimateLabel).toBe(CHECKING);
     }
+  });
+
+  it("claims no progress in either room while the unplaced point is wet, even with a date to give", () => {
+    const rooms = [{ id: "k", roomZoneId: "Kitchen" }, { id: "p", roomZoneId: "Pantry" }];
+    const readings = [at(10, NOW, { location: "Kitchen" }), at(16, NOW, { location: "Kitchen / Pantry" }), at(12, NOW, { location: "Study", isBaseline: true })];
+    expect(buildDryingTimeline({ areas: rooms, readings, now: NOW })).toMatchObject([
+      { areaId: "k", status: "needs-attention", estimateLabel: CHECKING },
+      { areaId: "p", status: "needs-attention", estimateLabel: CHECKING },
+    ]);
+  });
+
+  it.each(["Kitchen — floor", "Kitchen — skirting"])("a wet point at %s keeps the Kitchen from being complete", (location) => {
+    const [area] = buildDryingTimeline({
+      areas: [{ id: "k", roomZoneId: "Kitchen" }],
+      readings: [at(10, NOW, { location: "Kitchen" }), at(30, NOW, { location })],
+      now: NOW,
+    });
+    expect(area).toMatchObject({ status: "needs-attention", estimateLabel: CHECKING });
   });
 });

@@ -27,6 +27,8 @@ import {
   dryingGoalAchievedMessage,
   dryingGoalCertificate,
 } from "@/lib/iicrc-dry-standards";
+import { resolveTimeZone } from "@/lib/calendar/zoned-time";
+import { forecastPoint } from "@/lib/drying/forecast";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { judgeReadings } from "@/lib/moisture/judged-readings";
 import {
@@ -41,12 +43,13 @@ import {
   DRYING_READING_SELECT,
   READINGS_CHANGED_SINCE_MET,
   READINGS_CHANGED_WHILE_SIGNING,
-  SIGN_OFF_OUT_OF_DATE,
+  SIGN_OFF_UNPROVEN,
   attestedReadings,
   evidenceVersion,
   holdDryingReadings,
   judgeDrying,
   signOffCovers,
+  signOffLapsedBecause,
   signOffRecord,
   type AttestedReading,
   type DryingJudgement,
@@ -161,15 +164,21 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     let projectedCompletion = null;
     let current: {
       signOffCurrent: boolean;
+      signOffUnproven: boolean;
+      timeZone: string;
       evidenceVersion: string;
       evidence: AttestedReading[];
-    } = { signOffCurrent: false, evidenceVersion: "", evidence: [] };
+    } | null = null;
 
     if (record) {
       const rows = await prisma.moistureReading.findMany({
         where: { inspectionId },
         select: DRYING_READING_SELECT,
         orderBy: DRYING_READING_ORDER,
+      });
+      const job = await prisma.inspection.findUnique({
+        where: { id: inspectionId },
+        select: { user: { select: { organization: { select: { timezone: true } } } } },
       });
       const judged = judgeDrying(rows, record.materialTargets);
       current = {
@@ -178,6 +187,11 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         signOffCurrent: Boolean(
           record.signedOffBy && signOffCovers(record.finalReadingsSnapshot, judged),
         ),
+        signOffUnproven: Boolean(
+          record.signedOffBy &&
+            signOffLapsedBecause(record.finalReadingsSnapshot) === SIGN_OFF_UNPROVEN,
+        ),
+        timeZone: resolveTimeZone(job?.user?.organization?.timezone),
         evidenceVersion: evidenceVersion(judged),
         evidence: attestedReadings(judged),
       };
@@ -195,32 +209,42 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         roomVolumeM3: positive("roomVolumeM3", 25),
         dehumidifierCapacityLpd: positive("dehumidifierCapacityLpd", 50),
       };
-      // One curve per point, against that point's own goal: never a reference,
-      // a withdrawn reading, or a humidity or temperature one. A point that
-      // can't be compared yet leaves the job without a finish date.
-      const { points } = judgeReadings(rows, record.materialTargets);
-      const comparable = points.filter(([newest]) => newest.status !== "unresolved");
-      const curves = comparable.map(([newest, ...earlier]) =>
-        computeTargetCurve({
-          ...conditions,
-          initialMC: Math.max(...[newest, ...earlier].map((r) => r.row.moistureLevel)),
-          materialType: newest.row.surfaceType,
-          goalMC: newest.goal!.target,
-        }),
+      // Only what is still drying is forecast, each point against its own goal:
+      // never a reference, a withdrawn reading, or a humidity or temperature
+      // one. A finished job has its real date (goalAchievedAt) and no forecast.
+      const outstanding = judgeReadings(rows, record.materialTargets).points.filter(
+        ([newest]) => newest.status !== "dry",
       );
-      // The job is dry when its slowest point is.
-      const slowest = curves.sort(
-        (a, b) => (b.completionDay ?? Infinity) - (a.completionDay ?? Infinity) || 0,
-      )[0];
-      // One finish day or none: no curve either while a point can't be compared.
-      if (slowest && comparable.length === points.length) {
-        targetCurve = slowest;
-        if (slowest.completionDay !== null) {
-          projectedCompletion = {
-            day: slowest.completionDay,
-            standardsRef: slowest.standardsRef,
-          };
-        }
+      const plans = outstanding.map((point) => {
+        const forecast = forecastPoint(point, conditions, new Date());
+        const [newest] = point;
+        return (
+          forecast?.dryOn && {
+            dryOn: forecast.dryOn,
+            curve: computeTargetCurve({
+              ...conditions,
+              initialMC: newest.row.moistureLevel,
+              materialType: newest.row.surfaceType,
+              goalMC: newest.goal!.target,
+            }),
+          }
+        );
+      });
+      // The job is dry when its slowest point is. One point without an honest
+      // date leaves the job without one, and without a curve that implies one.
+      const dated = plans.filter((plan) => !!plan);
+      if (dated.length > 0 && dated.length === outstanding.length) {
+        const slowest = dated.reduce((a, b) => (b.dryOn > a.dryOn ? b : a));
+        const { daily, effectiveK, finalMC, standardsRef } = slowest.curve;
+        // From that point's latest reading. The day the model ran to is left
+        // out: it reads as a second finish date.
+        targetCurve = { daily, effectiveK, finalMC, standardsRef };
+        projectedCompletion = {
+          date: slowest.dryOn.toISOString(),
+          // Counted from the start of drying, as totalDryingDays is.
+          day: Math.max(0, Math.ceil((slowest.dryOn.getTime() - record.startedAt.getTime()) / 86_400_000)),
+          standardsRef,
+        };
       }
     }
 
@@ -477,7 +501,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     if (record.goalAchieved && !signOffRequested) {
       return notMetResponse({
         ...firstLook,
-        outstanding: [record.signedOffBy ? SIGN_OFF_OUT_OF_DATE : READINGS_CHANGED_SINCE_MET],
+        outstanding: [record.signedOffBy ? signOffLapsedBecause(record.finalReadingsSnapshot) : READINGS_CHANGED_SINCE_MET],
       });
     }
 
