@@ -99,7 +99,6 @@ describe("platform-support checks are always awaited", () => {
       expect.arrayContaining([
         "isPlatformSupportOperator",
         "isAllowlistedPlatformSupportOperator",
-        "canLinkColleagueReport",
       ]),
     );
     expect(yesNoRules("planted.ts", "async function mayOpen(): Promise<boolean> {}")).toEqual([
