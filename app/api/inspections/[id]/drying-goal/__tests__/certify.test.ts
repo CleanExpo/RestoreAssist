@@ -170,7 +170,11 @@ describe("drying-goal PUT certification (D-028)", () => {
       goalAchieved: false,
       signedOffAt: null,
     });
-    expect(m.claim).toHaveBeenCalledWith(SCOPE, expect.anything());
+    // The write itself leaves a job that ended a moment ago alone.
+    expect(m.claim).toHaveBeenCalledWith(
+      { AND: [SCOPE, { status: { notIn: ["COMPLETED", "REJECTED", "CLOSED", "ARCHIVED"] } }] },
+      expect.anything(),
+    );
   });
 
   it("without a sign-off request the goal is certified with no signatory", async () => {

@@ -49,6 +49,9 @@ import {
   chartReferenceLines,
   chartSharedGuide,
   getDryStandard,
+  canCompare,
+  chartGuideText,
+  goalLabel,
   goalText,
   STATUS_COLORS,
   MOISTURE_GUIDE_LABEL,
@@ -82,7 +85,11 @@ interface DryingProgressChartProps {
   readings: DryingMoistureReading[];
   /** The job's reference readings: `pickReferenceReadings(...)` (RA-8509). */
   references?: Record<string, number>;
-  inspectionStartDate?: string;
+  /**
+   * YYYY-MM-DD where the business works, from the same report as the readings'
+   * `date`: Day 1. Never worked out on this device, whose calendar may differ.
+   */
+  startDate?: string;
   className?: string;
 }
 
@@ -105,7 +112,9 @@ function goalFor(
 interface SeriesPoint {
   day: string;
   dayNum: number;
-  [key: string]: number | string;
+  /** The reading behind each value, for the tooltip. */
+  drawn: Record<string, DryingMoistureReading>;
+  [key: string]: number | string | Record<string, DryingMoistureReading>;
 }
 
 /** YYYY-MM-DD on this device's calendar. */
@@ -128,11 +137,12 @@ function buildChartData(readings: DryingMoistureReading[], startDate: string) {
     const key = seriesKey(r);
 
     if (!dayMap[day]) {
-      dayMap[day] = { day, dayNum };
+      dayMap[day] = { day, dayNum, drawn: {} };
     }
 
     // If multiple readings in same day for same series, take the latest
     dayMap[day][key] = r.moistureLevel;
+    dayMap[day].drawn[key] = r;
 
     seriesSet.add(key);
   }
@@ -181,9 +191,8 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
         {label}
       </p>
       {payload.map((entry: any) => {
-        const source = (
-          latestMap as Record<string, DryingMoistureReading> | undefined
-        )?.[entry.dataKey];
+        const source: DryingMoistureReading | undefined =
+          entry.payload?.drawn?.[entry.dataKey] ?? latestMap?.[entry.dataKey];
         const goal = goalFor(
           { surfaceType: source?.surfaceType ?? "", moistureLevel: entry.value, unit: source?.unit, target: source?.target },
           references ?? {},
@@ -202,11 +211,10 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
               </p>
               <div className="flex items-center gap-1.5">
                 <span className={cn("font-bold", colors.text)}>
-                  {moistureText(entry.value, source?.unit)}
+                  {moistureText(entry.value, source?.unit, source?.unitAssumed)}
                 </span>
                 <span className="text-neutral-600 dark:text-slate-500">
-                  / {!goal.otherScale && `${goal.basis} `}
-                  {goalText(goal, source?.unit)}
+                  / {goalLabel(goal, source?.unit)}
                 </span>
               </div>
             </div>
@@ -224,7 +232,7 @@ const NO_REFERENCES: Record<string, number> = {};
 export default function DryingProgressChart({
   readings,
   references = NO_REFERENCES,
-  inspectionStartDate,
+  startDate: reportStart,
   className,
 }: DryingProgressChartProps) {
   // ── Empty state ──
@@ -250,10 +258,10 @@ export default function DryingProgressChart({
     );
   }
 
-  // Day 1 is the inspection's day, or the first reading's when that is earlier.
+  // Day 1 is the job's first day, or the first reading's when that is earlier.
   const startDate = [
     ...readings.map(dateOf),
-    ...(inspectionStartDate ? [localDate(inspectionStartDate)] : []),
+    ...(reportStart ? [reportStart] : []),
   ].sort()[0];
 
   const { data, series } = buildChartData(readings, startDate);
@@ -270,14 +278,14 @@ export default function DryingProgressChart({
     if (!r) return false;
     return goalFor(r, references).status === "drying";
   }).length;
-  // Under the guide, but the reference to judge it by is on another meter scale.
-  const otherScaleCount = series.filter((s) => {
+  // Nothing to hold these to yet, however high or low they read.
+  const notComparedCount = series.filter((s) => {
     const r = latestMap[s];
     return r ? goalFor(r, references).status === "unresolved" : false;
   }).length;
-  const wetCount = series.length - dryCount - dryingCount - otherScaleCount;
+  const wetCount = series.length - dryCount - dryingCount - notComparedCount;
 
-  const guide = chartSharedGuide(readings);
+  const guide = chartSharedGuide(readings, references);
   const materials = [...new Set(readings.map((r) => getDryStandard(r.surfaceType).label))];
   // Reference readings win; the guide line is drawn only when there is none.
   const referenceLines = chartReferenceLines(readings, references);
@@ -299,10 +307,10 @@ export default function DryingProgressChart({
             {dryingCount} drying
           </span>
         )}
-        {otherScaleCount > 0 && (
+        {notComparedCount > 0 && (
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-warning-subtle text-warning-subtle-foreground border border-warning-subtle-foreground/30">
             <AlertTriangle size={12} />
-            {otherScaleCount} can&apos;t be compared: reference is on another meter scale
+            {notComparedCount} can&apos;t be compared yet: a matching reference is needed
           </span>
         )}
         {wetCount > 0 && (
@@ -337,7 +345,7 @@ export default function DryingProgressChart({
           ) : (
             <div className="text-right text-xs text-neutral-600 dark:text-slate-500 flex-shrink-0">
               <p className="font-medium">{materials.join(", ")}</p>
-              <p>{guide === null ? "Guide: each material's own" : `Guide ≤${guide}%`}</p>
+              <p>{chartGuideText(readings, references)}</p>
               <p>{MOISTURE_GUIDE_LABEL}</p>
             </div>
           )}
@@ -487,7 +495,7 @@ export default function DryingProgressChart({
                     </td>
                     <td className="px-4 py-2.5 text-right text-neutral-600 dark:text-slate-500 tabular-nums">
                       {goalText(goal, r.unit)}
-                      {!goal.otherScale && <span className="text-[10px]"> ({goal.basis})</span>}
+                      {canCompare(goal) && <span className="text-[10px]"> ({goal.basis})</span>}
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       <span

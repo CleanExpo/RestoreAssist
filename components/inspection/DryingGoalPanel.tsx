@@ -216,13 +216,24 @@ function JobDryingGoal({
   const queued = useQueuedReadings(inspectionId);
   const queuedBefore = useRef<number | null>(null);
   useEffect(() => {
+    // Unknown while it is being looked up: compare with the last known count.
+    if (queued.count === null) return;
     const before = queuedBefore.current;
-    queuedBefore.current = queued;
-    if (queued === null || before === null || queued >= before) return;
+    queuedBefore.current = queued.count;
+    if (before === null || queued.count >= before) return;
     if (onOutOfDate) onOutOfDate();
     else void load();
-  }, [load, onOutOfDate, queued]);
-  const canSign = pageCurrent && queued === 0;
+  }, [load, onOutOfDate, queued.count]);
+  const canSign = pageCurrent && queued.count === 0;
+  const certify = async (evidenceVersion: string) => {
+    // One may have been saved on this device since the last look.
+    const waiting = await queued.look();
+    if (waiting !== 0) {
+      setConfirmed(false);
+      return;
+    }
+    return certifyDryingGoal(inspectionId, evidenceVersion);
+  };
 
   // A tick was given for the readings shown at the time.
   useEffect(() => setConfirmed(false), [version]);
@@ -324,6 +335,31 @@ function JobDryingGoal({
           </form>
         )}
 
+        {/* Said beside a signed goal too: one of these could change it. */}
+        {goal && queued.count !== null && queued.count > 0 && (
+          <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
+            {queued.count === 1
+              ? "1 moisture reading is"
+              : `${queued.count} moisture readings are`}{" "}
+            saved on this device but not on the job yet.{" "}
+            {signed
+              ? "The sign-off below doesn't cover what is still on this device."
+              : "Sign-off opens once they have synced."}{" "}
+            If one failed, fix it under Sync failed first.
+          </p>
+        )}
+        {goal && queued.failed && (
+          <div role="status" className="space-y-2 text-sm text-amber-800 dark:text-amber-200">
+            <p>
+              This device couldn&apos;t check whether it is still holding moisture readings
+              for this job, so {signed ? "the sign-off below may not cover them." : "nobody can sign off here yet."}
+            </p>
+            <Button type="button" variant="outline" onClick={() => void queued.look()}>
+              Check again
+            </Button>
+          </div>
+        )}
+
         {state === "ready" && goal && !signed && (
           <div className="space-y-3">
             <p className={mutedClass}>
@@ -358,13 +394,6 @@ function JobDryingGoal({
                 readings={goal.evidence.filter((r) => r.kind === "point")}
               />
             </div>
-            {queued !== null && queued > 0 && (
-              <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
-                {queued === 1 ? "1 moisture reading is" : `${queued} moisture readings are`} saved on
-                this device but not on the job yet. Sign-off opens once they have synced. If one
-                failed, fix it under Sync failed first.
-              </p>
-            )}
             <div className="flex items-start gap-2">
               <Checkbox
                 id={`${fieldId}-confirm`}
@@ -381,7 +410,7 @@ function JobDryingGoal({
               type="button"
               disabled={busy || !confirmed || !canSign}
               onClick={() =>
-                void run(() => certifyDryingGoal(inspectionId, goal.evidenceVersion), isSigned)
+                void run(() => certify(goal.evidenceVersion), isSigned)
               }
             >
               {busy ? "Checking…" : "Certify drying"}
@@ -427,7 +456,15 @@ function JobDryingGoal({
         )}
 
         {state === "ready" && goal && signed && pageCurrent && (
-          <p role="status" className="text-sm font-medium text-success">
+          <p
+            role="status"
+            className={
+              queued.count === 0
+                ? "text-sm font-medium text-success"
+                : "text-sm font-medium text-neutral-700 dark:text-slate-200"
+            }
+          >
+            {(queued.failed || (queued.count ?? 0) > 0) && "Earlier sign-off, for the readings already on the job. "}
             Drying goal met on {day(goal.goalAchievedAt)}
             {goal.totalDryingDays != null && ` after ${goal.totalDryingDays} day(s)`}.
             Certified and signed off on {day(goal.signedOffAt)}.

@@ -50,7 +50,7 @@ import { InspectionStatus } from "@prisma/client";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
 import { notifyOfficeOfSubmittedVisit } from "@/lib/office-notice/submit-notice";
 import { attendanceDateFromVisits } from "@/lib/site-visits/attendance-date";
-import { currentReadings, judgeReadings, wettestNow } from "@/lib/moisture/judged-readings";
+import { currentReadings, judgeReadings, wettestNow, wettestPerSurface } from "@/lib/moisture/judged-readings";
 import type { MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
 import { linkedReadingsAreaConflict, readingMatchesArea, unlinkedReadingsAreaAmbiguity } from "@/lib/moisture/reading-room-join";
 
@@ -772,13 +772,15 @@ async function processInspectionComplete(
     class: primaryClass,
     waterSource: inspection.affectedAreas[0]?.waterSource || "Clean Water",
     affectedAreas: inspection.affectedAreas.map((area: any) => {
-      const matchedReading = wettestNow(judged, (r) => readingMatchesArea(r, area));
       return {
         roomZoneId: area.roomZoneId,
         // determineScopeItems treats this field as m² (Australian metric).
         affectedSquareFootage: resolveAreaSqm(area),
-        surfaceType: matchedReading?.surfaceType,
-        moistureLevel: matchedReading?.moistureLevel,
+        // Every wet material in the room, or the wettest one's work is all
+        // that gets scoped.
+        materials: wettestPerSurface(judged, (r) => readingMatchesArea(r, area)).map(
+          ({ surfaceType, moistureLevel }) => ({ surfaceType, moistureLevel }),
+        ),
       };
     }),
     buildingCodeRequirements: buildingCodeRequirements || undefined,

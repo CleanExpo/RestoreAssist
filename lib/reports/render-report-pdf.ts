@@ -15,7 +15,10 @@ import {
   WORKSPACE_OWNER_SELECT,
   workspaceBusiness,
 } from "@/lib/reports/workspace-business";
-import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
+import {
+  relationalDryingGoalRows,
+  relationalMoistureToPdfRows,
+} from "@/lib/reports/pdf-moisture-readings";
 import {
   clientReportPdfData,
   toClientReportView,
@@ -280,6 +283,12 @@ export async function renderReportPdf(
           jobReadings ??
           (report.moistureReadings ? JSON.parse(report.moistureReadings as string) : null),
         readingsJudged: jobReadings !== null,
+        dryingGoalRows: jobReadings
+          ? relationalDryingGoalRows(
+              report.inspection!.moistureReadings,
+              report.inspection!.dryingGoalRecord?.materialTargets,
+            )
+          : null,
         psychrometricReadings: report.psychrometricReadings
           ? JSON.parse(report.psychrometricReadings as string)
           : null,

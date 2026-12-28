@@ -53,10 +53,11 @@ interface ReadingSnapshot {
   depth: string;
   unit?: string | null;
   unitAssumed?: true;
-  target: number;
+  /** Null when there is nothing to hold the reading to yet. */
+  target: number | null;
   aboveTarget: boolean;
-  /** Its reference is on another meter scale, so it can't be compared yet. */
-  otherScale?: boolean;
+  /** Why it can't be compared yet; null when it can. */
+  notCompared?: string | null;
   notes: string | null;
   recordedAt: string;
 }
@@ -80,6 +81,8 @@ interface MonitoringReport {
   propertyAddress: string;
   technicianName: string | null;
   inspectionDate: string | null;
+  /** YYYY-MM-DD where the business works: Day 1 of the drying record. */
+  startDate?: string | null;
   iicrcReference: string;
   affectedAreas: Array<{
     roomZoneId: string;
@@ -134,7 +137,7 @@ function statusLabel(status: DryingStatus, atGoal: string): string {
     case "ABOVE_GOAL":
       return "Still above goal";
     case "UNRESOLVED":
-      return "Needs a matching reference";
+      return "Can't compare yet";
     default:
       return "No Data";
   }
@@ -471,7 +474,7 @@ export default function MonitoringPage({
               <DryingProgressChart
                 readings={chartReadings}
                 references={references}
-                inspectionStartDate={report.inspectionDate ?? undefined}
+                startDate={report.startDate ?? undefined}
               />
             </CardContent>
           </Card>
@@ -597,21 +600,21 @@ export default function MonitoringPage({
                               {r.surfaceType}
                             </td>
                             <td
-                              className={`px-3 py-2 text-right font-mono font-semibold ${r.otherScale ? "text-amber-700 dark:text-amber-400" : moistureColor(r.moistureLevel, r.target)}`}
+                              className={`px-3 py-2 text-right font-mono font-semibold ${r.target === null ? "text-amber-700 dark:text-amber-400" : moistureColor(r.moistureLevel, r.target)}`}
                             >
                               {moistureText(r.moistureLevel, r.unit, r.unitAssumed)}
                             </td>
                             <td className="px-3 py-2 text-right font-mono text-brand-slate dark:text-slate-500">
-                              {r.otherScale ? "Needs a matching reference" : moistureText(r.target, r.unit)}
+                              {r.target === null ? "—" : moistureText(r.target, r.unit)}
                             </td>
                             <td className="px-3 py-2">
                               {r.aboveTarget ? (
                                 <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 text-xs">
                                   <AlertTriangle size={11} /> Above target
                                 </span>
-                              ) : r.otherScale ? (
+                              ) : r.target === null ? (
                                 <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 text-xs">
-                                  <AlertTriangle size={11} /> Reference is on another meter scale
+                                  <AlertTriangle size={11} /> {r.notCompared ?? "Needs a reference"}
                                 </span>
                               ) : (
                                 <span className="flex items-center gap-1 text-success text-xs">

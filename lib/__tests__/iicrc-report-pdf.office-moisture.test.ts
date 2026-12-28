@@ -61,11 +61,20 @@ async function officeText(): Promise<string[]> {
   );
 }
 
-/** Reading, threshold and status as drawn after a row's location and material. */
+/**
+ * Everything drawn on one row after its location and material. A cell holding
+ * only a dash draws nothing, because the PDF font has no dash: a row that isn't
+ * judged must therefore hold its reading and nothing else.
+ */
 function row(text: string[], location: string): string[] {
   const at = text.indexOf(location);
   expect(at, location).toBeGreaterThan(-1);
-  return text.slice(at + 2, at + 5);
+  const rest = text.slice(at + 2);
+  const end = rest.findIndex(
+    (cell) => READINGS.some((r) => r.location === cell) || cell.startsWith("Drying goal:"),
+  );
+  expect(end, `end of ${location}`).toBeGreaterThan(-1);
+  return rest.slice(0, end).filter((cell) => cell !== "");
 }
 
 describe("the office report prints each stored moisture figure in its own unit", () => {
@@ -77,16 +86,13 @@ describe("the office report prints each stored moisture figure in its own unit",
     expect(rows).toEqual({
       "Wall none": ["41%", "1.5%", "ABOVE GOAL"],
       "Wall mc": ["42% MC", "1.5% MC", "ABOVE GOAL"],
-      "Wall sign": ["43%", expect.anything(), expect.anything()],
-      "Wall rh": ["44% RH", expect.anything(), expect.anything()],
-      "Wall temp": [expect.stringMatching(/^45 .*C$/), expect.anything(), expect.anything()],
-      "Wall base": ["9%", expect.anything(), expect.anything()],
+      "Wall sign": ["43%"],
+      "Wall rh": ["44% RH"],
+      "Wall temp": [expect.stringMatching(/^45 .*C$/)],
+      "Wall base": ["9%"],
       // A real zero is a figure, not a missing one.
       "Wall ref": ["0% WME", "0% WME", "REFERENCE"],
     });
-    for (const name of ["Wall sign", "Wall base", "Wall rh", "Wall temp"]) {
-      expect(rows[name].join(" ")).not.toMatch(/ABOVE|WITHIN|MONITORING|1\.5/);
-    }
     expect(text.join("\n")).not.toContain("ZQX");
   });
 });

@@ -432,6 +432,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
               },
               "clientName": "Acme Pty Ltd",
               "detailedReport": null,
+              "dryingGoalRows": null,
               "equipmentSelection": "[{"id":"dehu-1"}]",
               "id": "r1",
               "inspection": {

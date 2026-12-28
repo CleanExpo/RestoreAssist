@@ -22,7 +22,7 @@ vi.mock("@/lib/pulse/notify-client-change", () => ({
 import { prisma } from "@/lib/prisma";
 import { waitsBehind } from "@/lib/__tests__/helpers/waits-behind";
 import { transition } from "@/lib/progress/service";
-import { GET, PUT } from "../route";
+import { GET, POST, PUT } from "../route";
 import { PATCH as groupReadings } from "../../group-readings/route";
 
 const S = `ra8804-${Date.now().toString(36)}`;
@@ -259,5 +259,106 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
       signedOffBy: [ownerId, colleagueId][won],
     });
     expect(await prisma.auditLog.count({ where: { inspectionId: job.id } })).toBe(earlier);
+    // The one who lost changed nothing, so the job still carries the winner's time.
+    expect((await jobOf(job.id)).updatedAt.toISOString()).toBe(answers[won].json.goalAchievedAt);
+  });
+
+  const jobOf = (id: string) =>
+    prisma.inspection.findUniqueOrThrow({ where: { id }, select: { status: true, updatedAt: true } });
+  const start = async (id: string) => {
+    const res = await POST(
+      new NextRequest(`http://localhost/api/inspections/${id}/drying-goal`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ targetCategory: "Category 1", targetClass: "Class 2" }),
+      }),
+      { params: Promise.resolve({ id }) },
+    );
+    return { status: res.status, json: await res.json() };
+  };
+
+  describe("a job that has ended (RA-7968)", () => {
+    it.each(["COMPLETED", "CLOSED", "ARCHIVED", "REJECTED"] as const)(
+      "%s: drying can't be started or signed off",
+      async (status) => {
+        const job = await seedDryJob(`ended ${status}`);
+        const shown = await shownNow(job.id);
+        await prisma.inspection.update({ where: { id: job.id }, data: { status } });
+        const before = await jobOf(job.id);
+        expect(await certify(job.id, shown)).toMatchObject({
+          status: 423,
+          json: { error: { code: "JOB_FINISHED" } },
+        });
+        expect(await goalOf(job.id)).toEqual({ goalAchieved: false, signedOffBy: null });
+        await prisma.dryingGoalRecord.delete({ where: { inspectionId: job.id } });
+        expect((await start(job.id)).status).toBe(423);
+        expect(await prisma.dryingGoalRecord.count({ where: { inspectionId: job.id } })).toBe(0);
+        expect(await jobOf(job.id)).toEqual(before);
+      },
+    );
+
+    it.each([
+      ["signed off", (id: string, shown: string) => certify(id, shown)],
+      ["started", (id: string) => start(id)],
+    ])("closed while drying was being %s, it is left alone", async (what, send) => {
+      const job = await seedDryJob(`closing ${what}`);
+      const shown = await shownNow(job.id);
+      if (what === "started") await prisma.dryingGoalRecord.delete({ where: { inspectionId: job.id } });
+      let sending: ReturnType<typeof certify> | undefined;
+      await prisma.$transaction(async (tx) => {
+        await tx.inspection.update({ where: { id: job.id }, data: { status: "CLOSED" } });
+        sending = send(job.id, shown);
+        expect(await waitsBehind(tx, sending)).toBe("waiting");
+      }, TX);
+      expect(await sending!).toMatchObject({ status: 423, json: { error: { code: "JOB_FINISHED" } } });
+      expect(await prisma.dryingGoalRecord.count({ where: { inspectionId: job.id, goalAchieved: true } })).toBe(0);
+      if (what === "started") {
+        expect(await prisma.dryingGoalRecord.count({ where: { inspectionId: job.id } })).toBe(0);
+      }
+    });
+  });
+
+  describe("grouping readings (RA-8804)", () => {
+    const group = async (id: string, assignments: unknown) =>
+      (
+        await groupReadings(
+          new NextRequest(`http://localhost/api/inspections/${id}/group-readings`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ assignments, clearUnlisted: true }),
+          }),
+          { params: Promise.resolve({ id }) },
+        )
+      ).status;
+
+    it("one bad group refuses the lot and leaves every label", async () => {
+      const job = await seedDryJob("bad groups");
+      const hall = { name: "Ground floor", readingIds: [job.hall] };
+      const labels = () =>
+        prisma.moistureReading.findMany({
+          where: { inspectionId: job.id },
+          select: { id: true, affectedArea: true },
+          orderBy: { id: "asc" },
+        });
+      await prisma.moistureReading.updateMany({
+        where: { inspectionId: job.id },
+        data: { affectedArea: "As it was" },
+      });
+      const before = await labels();
+      for (const bad of [
+        [null],
+        [hall, null],
+        [hall, { name: " ", readingIds: ["x"] }],
+        [hall, { name: "Upstairs", readingIds: [] }],
+        [hall, { name: "Upstairs", readingIds: ["x", 7] }],
+        [hall, { name: "Upstairs", readingIds: [job.hall] }],
+      ]) {
+        expect(await group(job.id, bad), JSON.stringify(bad)).toBe(400);
+      }
+      expect(await labels()).toEqual(before);
+      // The same reading listed twice in one group is only one reading.
+      expect(await group(job.id, [{ ...hall, readingIds: [job.hall, job.hall] }])).toBe(200);
+      expect((await labels()).find((r) => r.id === job.hall)!.affectedArea).toBe("Ground floor");
+    });
   });
 });

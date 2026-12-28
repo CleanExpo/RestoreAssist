@@ -15,7 +15,7 @@ import { forecastPoint } from "@/lib/drying/forecast";
 import { DEFAULT_TIME_ZONE } from "@/lib/calendar/zoned-time";
 import { judgeReadings } from "@/lib/moisture/judged-readings";
 import type { MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
-import { readingMatchesArea } from "@/lib/moisture/reading-room-join";
+import { areaOfReading } from "@/lib/moisture/reading-room-join";
 
 const DEFAULT_CATEGORY = "Category 2";
 const DEFAULT_CLASS = "Class 2";
@@ -72,6 +72,10 @@ export interface DryingTimelineAreaInput {
 
 export interface BuildDryingTimelineInput {
   areas: DryingTimelineAreaInput[];
+  /**
+   * Every valid reading of the job. A list cut short could be missing a wet
+   * point or the reference a goal comes from, so it must never be passed here.
+   */
   readings: DryingTimelineReadingInput[];
   /** From DryingGoalRecord.targetCategory — defaults to "Category 2" when not yet set. */
   targetCategory?: string | null;
@@ -79,8 +83,6 @@ export interface BuildDryingTimelineInput {
   targetClass?: string | null;
   /** From DryingGoalRecord.materialTargets: the goals stored for the job. */
   materialTargets?: unknown;
-  /** Older readings were left out, so a wet point may be missing. */
-  truncated?: boolean;
   /** The business's time zone, for the date the client reads. */
   timeZone?: string;
   /** Injectable for deterministic tests; defaults to the current time. */
@@ -104,13 +106,25 @@ export function buildDryingTimeline(
   };
   const { points } = judgeReadings(input.readings, input.materialTargets);
 
+  // Each point counts in one area. One that could be in several finishes none
+  // of them: nobody can tell which area it speaks for.
+  const pointsOf = new Map<string, typeof points>();
+  const unplaced = new Set<string>();
+  for (const point of points) {
+    const found = areaOfReading(point[0].row, input.areas);
+    if (!found) continue;
+    if ("area" in found) {
+      pointsOf.set(found.area.id, [...(pointsOf.get(found.area.id) ?? []), point]);
+    } else {
+      for (const area of found.couldBe) unplaced.add(area.id);
+    }
+  }
+
   const states: AreaDryingState[] = [];
   for (const area of input.areas) {
-    // Any reading of the point can place it: a later one may lack the room link.
-    const areaPoints = points.filter((point) =>
-      point.some(({ row }) => readingMatchesArea(row, area)),
-    );
-    if (areaPoints.length === 0) continue;
+    const areaPoints = pointsOf.get(area.id) ?? [];
+    const uncertain = unplaced.has(area.id);
+    if (areaPoints.length === 0 && !uncertain) continue;
 
     const place = { areaId: area.id, areaLabel: area.roomZoneId };
     const notDry = areaPoints.filter(([newest]) => newest.status !== "dry");
@@ -118,7 +132,7 @@ export function buildDryingTimeline(
       states.push({
         ...place,
         status: "on-track",
-        estimateLabel: input.truncated ? BEING_CHECKED_LABEL : DRY_COMPLETE_ESTIMATE_LABEL,
+        estimateLabel: uncertain ? BEING_CHECKED_LABEL : DRY_COMPLETE_ESTIMATE_LABEL,
       });
       continue;
     }
@@ -132,7 +146,7 @@ export function buildDryingTimeline(
     // The area is dry when its slowest point is. One point without a date
     // leaves the whole area without one.
     const dates = forecasts.map((f) => f?.dryOn ?? null);
-    const dryOn = dates.every((d) => d !== null)
+    const dryOn = !uncertain && dates.every((d) => d !== null)
       ? new Date(Math.max(...dates.map((d) => d.getTime())))
       : null;
     states.push({

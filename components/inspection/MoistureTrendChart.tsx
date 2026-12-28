@@ -20,7 +20,9 @@ import {
   chartReadingGoal,
   chartReferenceLines,
   chartSharedGuide,
-  goalText,
+  canCompare,
+  chartGuideText,
+  goalLabel,
   MOISTURE_GUIDE_LABEL,
   type ChartReadingGoal,
 } from "@/lib/iicrc-dry-standards";
@@ -62,11 +64,6 @@ function goalFor(
   return chartReadingGoal(r, references);
 }
 
-/** The goal as shown beside a reading: "reference ≤12% WME". */
-function goalLabel(goal: ChartReadingGoal, unit: string | null | undefined): string {
-  return goal.otherScale ? "needs a matching reference" : `${goal.basis} ${goalText(goal, unit)}`;
-}
-
 const STATUS_TEXT = {
   dry: "text-success",
   drying: "text-amber-700 dark:text-amber-400",
@@ -76,7 +73,13 @@ const STATUS_TEXT = {
 
 type SeriesData = Record<
   string,
-  { time: number; label: string; [location: string]: number | string }
+  {
+    time: number;
+    label: string;
+    /** The reading behind each value, for the tooltip. */
+    drawn: Record<string, MoistureReading>;
+    [location: string]: number | string | Record<string, MoistureReading>;
+  }
 >;
 
 
@@ -101,8 +104,9 @@ function buildChartData(readings: MoistureReading[]) {
   for (const r of sorted) {
     const time = new Date(r.recordedAt).getTime();
     const label = formatTime(r.recordedAt);
-    if (!byTime[time]) byTime[time] = { time, label };
+    if (!byTime[time]) byTime[time] = { time, label, drawn: {} };
     byTime[time][r.location] = r.moistureLevel;
+    byTime[time].drawn[r.location] = r;
     locations.add(r.location);
   }
 
@@ -138,9 +142,9 @@ function CustomTooltip({ active, payload, label, readings, references }: any) {
         {label}
       </p>
       {payload.map((entry: any) => {
-        const source = (readings as MoistureReading[] | undefined)?.find(
-          (r) => r.location === entry.dataKey,
-        );
+        const source: MoistureReading | undefined =
+          entry.payload?.drawn?.[entry.dataKey] ??
+          (readings as MoistureReading[] | undefined)?.find((r) => r.location === entry.dataKey);
         const goal = goalFor(
           {
             surfaceType: source?.surfaceType ?? "other",
@@ -160,7 +164,7 @@ function CustomTooltip({ active, payload, label, readings, references }: any) {
             {entry.dataKey}:
           </span>
           <span className={cn("font-semibold", STATUS_TEXT[goal.status])}>
-            {moistureText(entry.value, source?.unit)}
+            {moistureText(entry.value, source?.unit, source?.unitAssumed)}
           </span>
           <span className="text-slate-500 dark:text-slate-500">
             ({goalLabel(goal, source?.unit)})
@@ -185,13 +189,12 @@ function goalBasisNote(
   readings: MoistureReading[],
 ) {
   const lines = chartReferenceLines(readings, references);
-  const guide = chartSharedGuide(readings);
   return (
     <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-700 flex items-center gap-1 text-slate-600 dark:text-slate-500">
       <span>
         {lines.length > 0
           ? "Goal: the job's reference reading for each material"
-          : `Guide: ${guide === null ? "each material's own value" : `≤${guide}%`} (${NOT_A_STANDARD})`}
+          : `${chartGuideText(readings, references)} (${NOT_A_STANDARD})`}
       </span>
     </div>
   );
@@ -223,7 +226,7 @@ export default function MoistureTrendChart({
   const alerts = getAlerts(readings, references);
   const referenceLines = chartReferenceLines(readings, references);
   const usesReference = referenceLines.length > 0;
-  const guide = chartSharedGuide(readings);
+  const guide = chartSharedGuide(readings, references);
 
   // Aggregate summary: the latest reading per location, judged against its goal
   const latestGoals = Object.entries(latestPerLocation(readings)).map(
@@ -244,7 +247,7 @@ export default function MoistureTrendChart({
           <div className="text-sm">
             <p className="font-medium text-amber-700 dark:text-amber-400">
               {alerts.length} location{alerts.length > 1 ? "s" : ""}{" "}
-              {alerts.some((a) => goalFor(a, references).otherScale)
+              {alerts.some((a) => !canCompare(goalFor(a, references)))
                 ? "above, or not yet comparable with, their drying goal"
                 : `above ${usesReference ? "their drying goal" : "the guide value"}`}
             </p>
@@ -279,7 +282,7 @@ export default function MoistureTrendChart({
             <p className="text-xs text-slate-500 dark:text-slate-500">
               {usesReference
                 ? "Readings over time · Goal: the job's reference readings"
-                : `Readings over time · Guide ${guide === null ? "for each material" : `≤${guide}%`} (${NOT_A_STANDARD})`}
+                : `Readings over time · ${chartGuideText(readings, references)} (${NOT_A_STANDARD})`}
             </p>
           </div>
           <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-500">

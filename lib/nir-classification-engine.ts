@@ -23,6 +23,7 @@ import {
   STANDARDS_VERSIONS,
 } from "@/lib/nir-standards-mapping";
 import { sqmToSqft } from "@/lib/units";
+import { averagesByScale, averagesText } from "@/lib/moisture/scale-averages";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { readingMatchesArea } from "@/lib/moisture/reading-room-join";
 
@@ -47,6 +48,8 @@ export interface ClassificationInput {
     surfaceType: string;
     moistureLevel: number;
     depth: string;
+    /** The meter scale; each is averaged on its own. */
+    unit?: string | null;
   }>;
   environmentalData: {
     ambientTemperature: number;
@@ -214,11 +217,9 @@ export function classifyWaterDamage(
 
   // ── Moisture Assessments — S500 §12.3 ───────────────────────────────────────
   const moistureAssessments = input.moistureReadings.map(assessMoistureReading);
-  const avgMoisture =
-    moistureAssessments.length > 0
-      ? moistureAssessments.reduce((sum, a) => sum + a.moistureLevel, 0) /
-        moistureAssessments.length
-      : 0;
+  // Each meter scale is averaged on its own, and the wettest one decides.
+  const averages = averagesByScale(input.moistureReadings);
+  const avgMoisture = averages[0]?.average ?? 0;
 
   const hasCriticalReading = moistureAssessments.some(
     (a) => a.assessment === "CRITICAL",
@@ -241,25 +242,25 @@ export function classifyWaterDamage(
     classJustification =
       `${classDefs.class4.label} (${waterClass.clauseRef}): ` +
       `${classDefs.class4.materials} detected. ` +
-      `Avg moisture ${avgMoisture.toFixed(1)}%. Extended drying protocol required.`;
+      `Avg moisture ${averagesText(averages)}. Extended drying protocol required.`;
   } else if (input.affectedSquareFootage > 500 && avgMoisture > 20) {
     classValue = "3";
     classJustification =
       `${classDefs.class3.label} (${waterClass.clauseRef}): ` +
       `${classDefs.class3.affectedArea} of floor space affected. ` +
-      `${classDefs.class3.materials}. Avg moisture ${avgMoisture.toFixed(1)}%.`;
+      `${classDefs.class3.materials}. Avg moisture ${averagesText(averages)}.`;
   } else if (input.affectedSquareFootage > 100 || avgMoisture > 15) {
     classValue = "2";
     classJustification =
       `${classDefs.class2.label} (${waterClass.clauseRef}): ` +
       `${classDefs.class2.affectedArea} of floor space affected. ` +
-      `${classDefs.class2.materials}. Avg moisture ${avgMoisture.toFixed(1)}%.`;
+      `${classDefs.class2.materials}. Avg moisture ${averagesText(averages)}.`;
   } else {
     classValue = "1";
     classJustification =
       `${classDefs.class1.label} (${waterClass.clauseRef}): ` +
       `${classDefs.class1.affectedArea} of floor space affected. ` +
-      `${classDefs.class1.materials}. Avg moisture ${avgMoisture.toFixed(1)}%.`;
+      `${classDefs.class1.materials}. Avg moisture ${averagesText(averages)}.`;
   }
 
   clauseRefs.push(waterClass.clauseRef);
@@ -378,6 +379,7 @@ export function classifyInspection(
           surfaceType: r.surfaceType,
           moistureLevel: r.moistureLevel,
           depth: r.depth,
+          unit: r.unit,
         })),
       environmentalData: input.environmentalData,
       timeSinceLoss: area.timeSinceLoss,

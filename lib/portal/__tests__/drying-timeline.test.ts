@@ -417,6 +417,26 @@ it.each([
   expect(isAreaAtDryingGoal(area)).toBe(false);
 });
 
+it("the wet point is what holds the area, not only the one that can't be compared", () => {
+  const row = { location: "Hall", surfaceType: "timber", isBaseline: false, invalidatedAt: null };
+  const states = (...readings: object[]) =>
+    buildDryingTimeline({
+      areas: [{ id: "a", roomZoneId: "Hall" }],
+      readings: [
+        { ...row, location: "Study", moistureLevel: 10, unit: "WME", isBaseline: true, recordedAt: FIVE_DAYS_AGO },
+        ...readings,
+      ] as never,
+      now: NOW,
+    });
+  const wet = { ...row, moistureLevel: 25, unit: "WME", recordedAt: FIVE_DAYS_AGO };
+  const dry = { ...row, moistureLevel: 9, unit: "WME", recordedAt: NOW };
+  expect(states(wet).some(isAreaAtDryingGoal)).toBe(false);
+  expect(states(wet, dry).some(isAreaAtDryingGoal)).toBe(true);
+  // High, but on the scale without a reference: no date can be promised.
+  const [uncomparable] = states({ ...row, moistureLevel: 60, unit: "PERCENT_MC", recordedAt: NOW });
+  expect(uncomparable.estimateLabel).toMatch(/need another reading/);
+});
+
 describe("an honest estimate (RA-8804)", () => {
   const areas = [{ id: "a", roomZoneId: "Hall" }];
   const at = (moistureLevel: number, recordedAt: Date, over = {}) => ({ location: "Hall", surfaceType: "timber", moistureLevel, recordedAt, ...over });
@@ -447,9 +467,22 @@ describe("an honest estimate (RA-8804)", () => {
     expect(isAreaAtDryingGoal(area)).toBe(false);
   });
 
-  it("never says complete when older readings were left out", () => {
-    const input = { areas, readings: [at(10, NOW)], now: NOW };
-    expect(isAreaAtDryingGoal(buildDryingTimeline(input)[0])).toBe(true);
-    expect(isAreaAtDryingGoal(buildDryingTimeline({ ...input, truncated: true })[0])).toBe(false);
+  it("counts a point in one area only: a dry Master Bedroom doesn't finish the Bedroom", () => {
+    const rooms = [{ id: "b", roomZoneId: "Bedroom" }, { id: "m", roomZoneId: "Master Bedroom" }];
+    for (const location of ["Master Bedroom", "Master Bedroom north wall"]) {
+      const states = buildDryingTimeline({ areas: rooms, readings: [at(10, NOW, { location })], now: NOW });
+      expect(states.map((s) => s.areaId)).toEqual(["m"]);
+      expect(isAreaAtDryingGoal(states[0])).toBe(true);
+    }
+  });
+
+  it("finishes no area, and gives no date, when a point could be in two", () => {
+    const rooms = [{ id: "k", roomZoneId: "Kitchen" }, { id: "p", roomZoneId: "Pantry" }];
+    const between = at(10, NOW, { location: "Kitchen / Pantry wall" });
+    for (const readings of [[between], [between, at(10, NOW, { location: "Kitchen" })]]) {
+      const states = buildDryingTimeline({ areas: rooms, readings, now: NOW });
+      expect(states).toHaveLength(2);
+      expect(states.some(isAreaAtDryingGoal)).toBe(false);
+    }
   });
 });

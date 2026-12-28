@@ -142,9 +142,9 @@ it("a first load that fails can be tried again without leaving the page", async 
 });
 
 it("shows each meter scale's figures, and a reading its reference can't judge", async () => {
-  const row = (id: string, moistureLevel: number, unit: string, otherScale: boolean) => ({
-    id, location: id, surfaceType: "timber", moistureLevel, unit, otherScale, depth: "Surface",
-    target: 19, aboveTarget: false, notes: null, recordedAt: "2026-12-20T00:00:00.000Z",
+  const row = (id: string, moistureLevel: number, unit: string, notCompared: string | null) => ({
+    id, location: id, surfaceType: "timber", moistureLevel, unit, notCompared, depth: "Surface",
+    target: notCompared ? null : 19, aboveTarget: false, notes: null, recordedAt: "2026-12-20T00:00:00.000Z",
   });
   const moisture = [
     { scale: "WME", average: 23, highest: 25 },
@@ -152,7 +152,7 @@ it("shows each meter scale's figures, and a reading its reference can't judge", 
     { scale: null, average: 9, highest: 9.5 },
   ];
   const dailyLogs = [{
-    date: "2026-12-20", readings: [row("Hall", 10, "WME", false), row("Den", 14, "PERCENT_MC", true)],
+    date: "2026-12-20", readings: [row("Hall", 10, "WME", null), row("Den", 14, "PERCENT_MC", "Needs a matching reference")],
     readingCount: 2, moisture, aboveTargetCount: 0, dryingStatus: "UNRESOLVED", statusReason: "",
   }];
   vi.stubGlobal("fetch", async (url: string) =>
@@ -167,7 +167,7 @@ it("shows each meter scale's figures, and a reading its reference can't judge", 
   expect(screen.getByText("25% WME")).toBeTruthy();
   expect(screen.getByText("15.5% MC")).toBeTruthy();
   expect(screen.getAllByText("meter scale not recorded")).toHaveLength(3);
-  expect(screen.getAllByText("Needs a matching reference")).toHaveLength(3);
-  expect(screen.getByText("Reference is on another meter scale")).toBeTruthy();
+  expect(screen.getAllByText("Can't compare yet")).toHaveLength(2);
+  expect(screen.getByText("Needs a matching reference")).toBeTruthy();
   expect(screen.queryByText(/at goal/)).toBeNull();
 });

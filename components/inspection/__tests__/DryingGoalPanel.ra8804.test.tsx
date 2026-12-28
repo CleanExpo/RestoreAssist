@@ -10,8 +10,12 @@ vi.mock("@/lib/drying-goal/client", async (original) => ({
   certifyDryingGoal: api.certify,
 }));
 
-const queued = vi.hoisted(() => ({ count: 0 as number | null }));
-vi.mock("@/lib/offline/use-queued-readings", () => ({ useQueuedReadings: () => queued.count }));
+const queued = vi.hoisted(() => ({
+  count: 0 as number | null,
+  failed: false,
+  look: vi.fn<() => Promise<number | null>>(),
+}));
+vi.mock("@/lib/offline/use-queued-readings", () => ({ useQueuedReadings: () => ({ ...queued }) }));
 
 import { useState, type ComponentProps } from "react";
 import DryingGoalPanel from "../DryingGoalPanel";
@@ -50,6 +54,8 @@ const certifyButton = () => screen.findByRole("button", { name: "Certify drying"
 beforeEach(() => {
   vi.resetAllMocks();
   queued.count = 0;
+  queued.failed = false;
+  queued.look.mockImplementation(async () => queued.count);
 });
 afterEach(cleanup);
 
@@ -189,6 +195,37 @@ describe("DryingGoalPanel", () => {
       if (says) expect(screen.getByText(says)).toBeTruthy();
     },
   );
+
+  it("holds the sign-off, says why and offers another look when this device can't be checked", async () => {
+    queued.count = null;
+    queued.failed = true;
+    api.load.mockResolvedValue(open);
+    show();
+    expect(await certifyButton()).toHaveProperty("disabled", true);
+    expect(screen.getByText(/couldn't check whether it is still holding/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(queued.look).toHaveBeenCalled();
+  });
+
+  it("looks at this device once more before it signs", async () => {
+    api.load.mockResolvedValue(open);
+    queued.look.mockResolvedValue(1);
+    show();
+    const button = await certifyButton();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("false"));
+    expect(queued.look).toHaveBeenCalled();
+    expect(api.certify).not.toHaveBeenCalled();
+  });
+
+  it("says beside a signed goal that readings are still waiting, and calls it an earlier sign-off", async () => {
+    queued.count = 2;
+    api.load.mockResolvedValue(signed);
+    show();
+    expect(await screen.findByText(/2 moisture readings are saved on this device/)).toBeTruthy();
+    expect(screen.getByText(/^Earlier sign-off.*Certified and signed off/)).toBeTruthy();
+  });
 
   it("holds the sign-off when the page can't say which readings it shows", async () => {
     api.load.mockResolvedValue(open);

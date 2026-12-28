@@ -97,6 +97,33 @@ export function readingMatchesArea(
 }
 
 /**
+ * The one area a reading belongs to. "Master Bedroom" also holds the word
+ * "Bedroom", so an area named exactly wins, then the one whose name says more
+ * than every other match. `null`: it belongs to none of them. When two areas
+ * could each be the one, all of them come back and nobody may guess.
+ */
+export function areaOfReading<A extends AreaRoomJoinInput>(
+  reading: ReadingRoomJoinInput,
+  areas: readonly A[],
+): { area: A } | { couldBe: A[] } | null {
+  const matches = areas.filter((area) => readingMatchesArea(reading, area));
+  if (matches.length === 0) return null;
+  const tidy = (text: string) => text.trim().toLowerCase();
+  const exact = reading.sketchRoomId
+    ? matches.filter((area) => area.roomZoneId === reading.sketchRoomId)
+    : matches.filter((area) => tidy(area.roomZoneId) === tidy(reading.location));
+  const best =
+    exact.length > 0
+      ? exact
+      : matches.filter((area) =>
+          matches.every(
+            (other) => other === area || roomPhraseIndex(area.roomZoneId, other.roomZoneId) >= 0,
+          ),
+        );
+  return best.length === 1 ? { area: best[0] } : { couldBe: matches };
+}
+
+/**
  * A linked reading must resolve to exactly one affected area. Zero matches
  * omits it from scope; multiple legacy rows with the same name count it more
  * than once. Unlinked readings remain inspection-wide, and a draft without

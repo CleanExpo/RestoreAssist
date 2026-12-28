@@ -42,30 +42,34 @@ function readingTimestamp(r: TimedReading): number {
 
 const tidy = (text: string) => text.trim().toLowerCase();
 
-type SpotFields = Pick<
-  MoistureReadingRow,
-  "location" | "surfaceType" | "depth" | "sketchRoomId" | "unit" | "isBaseline" | "invalidatedAt"
->;
-
 /**
  * Names a spot: the plan room it is linked to, then place, material and depth.
- * A reading with no room link belongs to the one linked room using its place
- * name. When there are two, nobody can tell which it was, so it stands on its own.
+ * A reading with no room link never joins a linked one: the building can hold a
+ * second Hall that isn't on the plan, and a dry reading there must not clear
+ * this one.
  */
-function spotNames(readings: ReadonlyArray<SpotFields>) {
-  const rooms = new Map<string, Set<string>>();
-  for (const r of readings) {
-    if (!r.sketchRoomId) continue;
-    const place = tidy(r.location);
-    rooms.set(place, (rooms.get(place) ?? new Set()).add(r.sketchRoomId));
+const spotName = (r: MoistureReadingRow): string =>
+  // As JSON, so typed text can never run from one part of the name into the next.
+  JSON.stringify([
+    r.sketchRoomId || "",
+    tidy(r.location),
+    surfaceKey(r.surfaceType),
+    tidy(r.depth || "Surface"),
+  ]);
+
+/**
+ * The physical points read, each with its readings newest first. The meter
+ * scale is not looked at here: which pin a visit belongs to has to be settled
+ * from every reading of the spot, or splitting by scale would hide that a visit
+ * could have been to either of two pins.
+ */
+function physicalPoints<T extends MoistureReadingRow>(readings: ReadonlyArray<T>): T[][] {
+  const spots = new Map<string, T[]>();
+  for (const r of [...readings].sort(newestFirst)) {
+    const name = spotName(r);
+    spots.set(name, [...(spots.get(name) ?? []), r]);
   }
-  return (r: SpotFields): string => {
-    const place = tidy(r.location);
-    const named = rooms.get(place);
-    const room = r.sketchRoomId || (named?.size === 1 ? [...named][0] : "");
-    // As JSON, so typed text can never run from one part of the name into the next.
-    return JSON.stringify([room, place, surfaceKey(r.surfaceType), tidy(r.depth || "Surface")]);
-  };
+  return [...spots.values()].flatMap(pointsOfSpot);
 }
 
 /**
@@ -79,13 +83,8 @@ export function withPointScales<T extends MoistureReadingRow>(
   readings: ReadonlyArray<T>,
 ): Array<T & { unitAssumed?: true }> {
   const monitored = readings.filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit));
-  const spotName = spotNames(monitored);
-  const spots = new Map<string, T[]>();
-  for (const r of [...monitored].sort(newestFirst)) {
-    spots.set(spotName(r), [...(spots.get(spotName(r)) ?? []), r]);
-  }
   const assumed = new Map<T, string>();
-  for (const point of [...spots.values()].flatMap(pointsOfSpot)) {
+  for (const point of physicalPoints(monitored)) {
     const scales = new Set(point.map((r) => meterScale(r.unit)).filter((scale) => scale !== null));
     if (scales.size !== 1) continue;
     const unit = scales.has("WME") ? "WME" : "PERCENT_MC";
@@ -159,15 +158,15 @@ export const newestFirst = (a: TimedReading, b: TimedReading) =>
 export function dryingPoints<T extends MoistureReadingRow>(
   readings: T[],
 ): Array<Array<T & { unitAssumed?: true }>> {
-  const candidates = withPointScales(readings.filter(isProgressReading)).sort(newestFirst);
-  const spotName = spotNames(candidates);
-  const spots = new Map<string, typeof candidates>();
-  for (const reading of candidates) {
+  return physicalPoints(withPointScales(readings.filter(isProgressReading))).flatMap((point) => {
     // A reading on one meter scale never replaces one on another.
-    const key = `${spotName(reading)} ${meterScale(reading.unit) ?? ""}`;
-    spots.set(key, [...(spots.get(key) ?? []), reading]);
-  }
-  return [...spots.values()].flatMap(pointsOfSpot);
+    const byScale = new Map<string, typeof point>();
+    for (const reading of point) {
+      const scale = meterScale(reading.unit) ?? "";
+      byScale.set(scale, [...(byScale.get(scale) ?? []), reading]);
+    }
+    return [...byScale.values()];
+  });
 }
 
 /** The newest reading of every point: what the drying goal is judged on. */

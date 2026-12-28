@@ -106,9 +106,11 @@ describe("homeowner day-by-day drying", () => {
     expect(room.days[0].date).toBe("2026-11-02");
   });
 
-  it("is never dry when older readings were left out", () => {
+  it("gives no count, percentage or verdict when readings were left out", () => {
     const [room] = buildPortalDryingProgress([r({ moistureLevel: dry })], { truncated: true });
-    expect(room).toMatchObject({ status: "drying", summary: "Kitchen: still being checked, 1 of 1 reading at the dry standard" });
+    expect(room).toEqual({
+      room: "Kitchen", days: [], atGoal: null, total: null, status: "drying", summary: "Kitchen: still being checked",
+    });
   });
 
   it("uses the goal stored for the job", () => {

@@ -20,6 +20,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   moistureRowGoal,
+  type DryingGoalTableRow,
   pickReferenceReadings,
 } from "@/lib/iicrc-dry-standards";
 import { lineTotal } from "@/lib/estimate-lines";
@@ -31,6 +32,7 @@ import {
 } from "@/lib/reports/inspection-photos-to-images";
 import type { MouldLabAssessment } from "@/lib/reports/mould-lab-results";
 import {
+  relationalDryingGoalRows,
   relationalMoistureToPdfRows,
   type RelationalMoistureReading,
 } from "@/lib/reports/pdf-moisture-readings";
@@ -264,6 +266,11 @@ export interface ClientReportView {
   affectedArea: number | null;
   rooms: ClientRoom[];
   moistureReadings: ClientMoistureReading[];
+  /**
+   * The goals the job's readings are held to, worked out from all of them
+   * before the list above is cut. Null for a report with only its own older rows.
+   */
+  dryingGoalRows: DryingGoalTableRow[] | null;
   psychrometricReadings: ClientPsychrometricReading[];
   equipment: EquipmentDeploymentRow[];
   mouldAssessment: MouldLabAssessment | null;
@@ -576,6 +583,11 @@ export function toClientReportView(source: unknown): ClientReportView {
   const counts = rec(inspection?._count);
   const roomObservations = observations(inspection?.roomObservations);
   const inspectionId = str(inspection?.id);
+  const materialTargets = rec(inspection?.dryingGoalRecord).materialTargets;
+  const liveReadings =
+    Array.isArray(inspection?.moistureReadings) && inspection.moistureReadings.length > 0
+      ? (inspection.moistureReadings as RelationalMoistureReading[])
+      : null;
 
   return {
     id: str(r.id) ?? "",
@@ -618,10 +630,13 @@ export function toClientReportView(source: unknown): ClientReportView {
     rooms: rooms(r.scopeAreas, structured),
     moistureReadings: moisture(
       inspection?.moistureReadings,
-      rec(inspection?.dryingGoalRecord).materialTargets,
+      materialTargets,
       r.moistureReadings,
       structured,
     ),
+    dryingGoalRows: liveReadings
+      ? relationalDryingGoalRows(liveReadings, materialTargets)
+      : null,
     psychrometricReadings: psychrometric(
       r.psychrometricReadings,
       r.psychrometricAssessment,
@@ -679,6 +694,7 @@ export function clientReportPdfData(view: ClientReportView): IICRCReportData {
     client: view.client,
     clientCopy: true,
     moistureReadings: view.moistureReadings,
+    dryingGoalRows: view.dryingGoalRows,
     psychrometricReadings: view.psychrometricReadings,
     // Rows already read by the equipment reader, in the keys it reads back.
     equipmentSelection: view.equipment.map((e) => ({

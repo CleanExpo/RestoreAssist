@@ -38,6 +38,7 @@ import {
   MOISTURE_GUIDE_HINT,
   MOISTURE_GUIDE_LABEL,
   dryingGoalTableRows,
+  type DryingGoalTableRow,
   moistureRowGoal,
   pickReferenceReadings,
   type ReferenceCandidate,
@@ -131,6 +132,8 @@ export interface IICRCReportData {
   };
   insurerClaimNumber?: string | null;
   moistureReadings?: any;
+  /** Section 9, when the job's own readings gave it; else from the rows above. */
+  dryingGoalRows?: DryingGoalTableRow[] | null;
   psychrometricReadings?: any;
   psychrometricAssessment?: any;
   /** Opaque: only stored-equipment-pricing.ts reads inside it. */
@@ -1132,7 +1135,8 @@ export async function generateIICRCReportPDF(
     w.gap(4);
     // One row per material with a reference reading, plus a guide row for each
     // monitored material without one (owner: dryingGoalTableRows).
-    const goalRows = dryingGoalTableRows(pdfReferenceCandidates(moistureArr));
+    const goalRows: DryingGoalTableRow[] =
+      data.dryingGoalRows ?? dryingGoalTableRows(pdfReferenceCandidates(moistureArr));
     const anyReference = goalRows.some((g) => g.basis === "reference");
     w.tableRow(["Material", "Drying goal", "Basis"], [170, 120, 160], true);
     goalRows.forEach((g, i) => {
@@ -1140,8 +1144,12 @@ export async function generateIICRCReportPDF(
         [
           // RA-8517: capitalised as in Section 4 (the owner returns lower-case keys).
           sanitise(g.material.charAt(0).toUpperCase() + g.material.slice(1)),
-          `≤${moistureText(g.target, g.scale)}`,
-          g.basis === "reference" ? "Reference reading" : MOISTURE_GUIDE_LABEL,
+          g.target === null ? "Needs a reference" : `≤${moistureText(g.target, g.scale)}`,
+          g.basis === "reference"
+            ? "Reference reading"
+            : g.target === null
+              ? "No guide value for this material"
+              : MOISTURE_GUIDE_LABEL,
         ],
         [170, 120, 160],
         false,

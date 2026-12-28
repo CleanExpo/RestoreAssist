@@ -25,7 +25,7 @@ export function meterScale(unit: string | null | undefined): MeterScale | null {
  * nobody takes it for something the technician recorded.
  */
 export function moistureText(
-  level: number,
+  level: number | string,
   unit: string | null | undefined,
   assumed?: boolean,
 ): string {

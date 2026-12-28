@@ -12,6 +12,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
+import type { Prisma } from "@prisma/client";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -28,6 +29,11 @@ import {
 } from "@/lib/iicrc-dry-standards";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { judgeReadings } from "@/lib/moisture/judged-readings";
+import {
+  INACTIVE_INSPECTION_STATUSES,
+  isActiveInspectionStatus,
+} from "@/lib/inspections/active-status";
+import { FINISHED_JOB_CODE, FINISHED_JOB_STATUS } from "@/lib/inspections/finished-job";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
@@ -83,9 +89,37 @@ const notAnObject = (request: NextRequest) =>
 
 /** Refuses a sign-off from inside its transaction, so the job is left untouched. */
 class SignOffRefused extends Error {
-  constructor(readonly judged: DryingJudgement) {
+  /** Null when another sign-off got there first. */
+  constructor(readonly judged: DryingJudgement | null) {
     super("Drying sign-off refused");
   }
+}
+
+const jobFinished = (request: NextRequest) =>
+  apiError(request, {
+    code: FINISHED_JOB_CODE,
+    message: "This job has ended, so its drying record can't be changed.",
+    status: FINISHED_JOB_STATUS,
+  });
+
+/** The write's own scope, narrowed so a job closed a moment ago is left alone too. */
+const whileActive = (scope: Prisma.InspectionWhereInput): Prisma.InspectionWhereInput => ({
+  AND: [scope, { status: { notIn: [...INACTIVE_INSPECTION_STATUSES] } }],
+});
+
+/**
+ * The scoped write changed nothing: the job ended while this was being sent, or
+ * the caller no longer reaches it. Only someone who still does is told which.
+ */
+async function writeRefused(
+  request: NextRequest,
+  scope: Prisma.InspectionWhereInput,
+  message: string,
+) {
+  const job = await prisma.inspection.findFirst({ where: scope, select: { status: true } });
+  return job && !isActiveInspectionStatus(job.status)
+    ? jobFinished(request)
+    : apiError(request, { code: "NOT_FOUND", message, status: 404 });
 }
 
 interface RouteParams {
@@ -151,8 +185,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       // Optional query params for more precise curve
       const url = new URL(request.url);
       const positive = (name: string, fallback: number) => {
-        const value = parseFloat(url.searchParams.get(name) ?? "");
-        return value > 0 ? value : fallback;
+        // Number, not parseFloat: "25 litres" is not a figure someone meant.
+        const value = Number(url.searchParams.get(name) ?? "");
+        return Number.isFinite(value) && value > 0 ? value : fallback;
       };
       const conditions = {
         category: record.targetCategory ?? "Category 2",
@@ -177,9 +212,10 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       const slowest = curves.sort(
         (a, b) => (b.completionDay ?? Infinity) - (a.completionDay ?? Infinity) || 0,
       )[0];
-      if (slowest) {
+      // One finish day or none: no curve either while a point can't be compared.
+      if (slowest && comparable.length === points.length) {
         targetCurve = slowest;
-        if (slowest.completionDay !== null && comparable.length === points.length) {
+        if (slowest.completionDay !== null) {
           projectedCompletion = {
             day: slowest.completionDay,
             standardsRef: slowest.standardsRef,
@@ -276,7 +312,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       }
       const inspection = await prisma.inspection.findFirst({
         where: tenancy.data.inspectionManyWhere,
-        select: { id: true },
+        select: { id: true, status: true },
       });
       if (!inspection) {
         return apiError(request, {
@@ -285,6 +321,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           status: 404,
         });
       }
+      if (!isActiveInspectionStatus(inspection.status)) return jobFinished(request);
 
       // Use create-and-catch instead of findUnique+create to eliminate the TOCTOU
       // race where two simultaneous POST requests both read null and both attempt create.
@@ -293,7 +330,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // D-028: re-check the caller's reach inside the write, so a
         // reassignment between the check and the write changes 0 rows.
         record = await writeWithinInspectionScope(
-          tenancy.data.inspectionManyWhere,
+          whileActive(tenancy.data.inspectionManyWhere),
           { updatedAt: new Date() },
           (tx) =>
             tx.dryingGoalRecord.create({
@@ -319,11 +356,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         throw err;
       }
       if (!record) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "Inspection not found",
-          status: 404,
-        });
+        return writeRefused(request, tenancy.data.inspectionManyWhere, "Inspection not found");
       }
 
       void notifyClientDryingChange(inspectionId);
@@ -412,6 +445,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       });
     }
 
+    if (!isActiveInspectionStatus(inspection.status)) return jobFinished(request);
+
     const record = await (prisma as any).dryingGoalRecord.findUnique({
       where: { inspectionId },
     });
@@ -470,7 +505,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     // judged again here, so a wet reading saved since the first look still
     // stops the certification.
     const outcome = await writeWithinInspectionScope(
-      tenancy.data.inspectionManyWhere,
+      whileActive(tenancy.data.inspectionManyWhere),
       { updatedAt: now },
       async (tx) => {
         const judged = judgeDrying(
@@ -504,7 +539,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             signedOffAt: signOffRequested ? now : null,
           },
         });
-        if (claimed.count === 0) return null;
+        // Someone else's sign-off won, so undo the touch on the job as well.
+        if (claimed.count === 0) throw new SignOffRefused(null);
         if (record.goalAchieved) {
           // The earlier certification stays on the job's history.
           await tx.auditLog.create({
@@ -532,14 +568,12 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       if (error instanceof SignOffRefused) return error;
       throw error;
     });
-    if (outcome instanceof SignOffRefused) return notMetResponse(outcome.judged);
-    if (!outcome?.record) {
-      return apiError(request, {
-        code: "NOT_FOUND",
-        message: "Drying goal not found or already certified",
-        status: 404,
-      });
+    const gone = "Drying goal not found or already certified";
+    if (outcome instanceof SignOffRefused && outcome.judged) return notMetResponse(outcome.judged);
+    if (outcome instanceof SignOffRefused) {
+      return apiError(request, { code: "NOT_FOUND", message: gone, status: 404 });
     }
+    if (!outcome?.record) return writeRefused(request, tenancy.data.inspectionManyWhere, gone);
 
     const { record: updated } = outcome;
     const { readings, evaluation } = outcome.judged;

@@ -2,11 +2,22 @@
  * Build PDF Section 4 rows from relational MoistureReading rows (P2 / V1 P1-4).
  */
 
+import { dryingGoalTableRows, type DryingGoalTableRow } from "@/lib/iicrc-dry-standards";
 import { judgeReadings, printedReading } from "@/lib/moisture/judged-readings";
 import type { MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
 
 /** Rows the query already limited to valid readings (invalidatedAt: null). */
 export type RelationalMoistureReading = Omit<MoistureReadingRow, "invalidatedAt">;
+
+/** Section 9's goals, from every reading rather than the rows that are printed. */
+export const relationalDryingGoalRows = (
+  readings: RelationalMoistureReading[],
+  materialTargets?: unknown,
+): DryingGoalTableRow[] =>
+  dryingGoalTableRows(
+    readings.map((r) => ({ ...r, invalidatedAt: null })),
+    materialTargets,
+  );
 
 /** `materialTargets`: the goals stored for the job (DryingGoalRecord). */
 export function relationalMoistureToPdfRows(

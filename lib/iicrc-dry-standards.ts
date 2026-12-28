@@ -137,16 +137,32 @@ const words = (text: string | null | undefined) =>
  * guide value through here, so a chart and a sign-off can't disagree.
  */
 const GUIDE_WORDS: ReadonlyArray<readonly [material: string, words: RegExp]> = [
-  ["softwood", /softwood|\bpine\b/],
+  ["softwood", /softwood|\bpine\b|weather ?boards?/],
   ["particleboard", /particle ?board|\bmdf\b|chip ?board|^sub ?floor(ing)?$/],
-  ["plasterboard", /plaster|dry ?wall|gypsum|gyprock|\bgib(board)?\b/],
+  ["plasterboard", /plaster|dry ?wall|sheet ?rock|gypsum|gyprock|\bgib(board)?\b/],
   ["timber", /timber|(?<!soft)wood/],
   ["concrete", /concrete|masonry|slab/],
   ["carpet", /carpet/],
-  ["vinyl", /vinyl|lvt|lvp/],
+  ["vinyl", /vinyl|lvt|lvp|\blino(leum)?\b/],
   ["insulation", /insulation|batts|fibreglass/],
   ["brick", /brick|render/],
 ];
+
+/** The guide's catch-all row, picked by name: "Other" or "Other / Unknown". */
+const CHOSEN_OTHER = /^other( unknown)?$/;
+
+const guideRowsNamed = (text: string) =>
+  GUIDE_WORDS.filter(([, pattern]) => pattern.test(text)).map(([material]) => material);
+
+/**
+ * Whether the guide says anything about a material. The catch-all row counts
+ * only when someone picked it: the guide has no value for a ceramic tile, so
+ * nothing but a reference reading can say when one is dry.
+ */
+export function hasGuideValue(surfaceType: string | null | undefined): boolean {
+  const text = words(surfaceType);
+  return CHOSEN_OTHER.test(text) || guideRowsNamed(text).length > 0;
+}
 
 /**
  * A name can hold two materials' words: "wood-look vinyl", "wood fibre
@@ -154,11 +170,9 @@ const GUIDE_WORDS: ReadonlyArray<readonly [material: string, words: RegExp]> = [
  * never makes a wet reading pass.
  */
 export function guideMaterial(surfaceType: string | null | undefined): string {
-  const text = words(surfaceType);
   const dry = (material: string) =>
     MOISTURE_GUIDE_VALUES.find((s) => s.material === material)!.dryThreshold;
-  const named = GUIDE_WORDS.filter(([, pattern]) => pattern.test(text)).map(([material]) => material);
-  return named.sort((a, b) => dry(a) - dry(b))[0] ?? "other";
+  return guideRowsNamed(words(surfaceType)).sort((a, b) => dry(a) - dry(b))[0] ?? "other";
 }
 
 /** The guide row for a material or surface type (falls back to "other"). */
@@ -174,7 +188,8 @@ export type MoistureStatus = "dry" | "drying" | "wet";
 
 /**
  * A reading's status against the job's goal. "unresolved": its reference is on
- * another meter scale, or doesn't say which, so nobody can tell yet.
+ * another meter scale, or its material has neither a reference nor a guide
+ * value, so nobody can tell yet, however high or low it reads.
  */
 export type GoalStatus = MoistureStatus | "unresolved";
 
@@ -210,7 +225,12 @@ export interface DryingGoal {
    * target is then only the guide, and the reading can't be called at goal.
    */
   otherScale?: true;
+  /** The material has no reference and no guide value: there is no goal yet. */
+  noGuide?: true;
 }
+
+/** Whether a reading can be held to this goal at all. */
+export const canCompare = (goal: DryingGoal): boolean => !goal.otherScale && !goal.noGuide;
 
 /**
  * `unit` is a required key (RA-8508 review): a reader that does not select the
@@ -232,11 +252,11 @@ export interface ReferenceCandidate {
  * sets the goal for like material, so "plywood" never stands in for "timber".
  */
 const SAME_MATERIAL: ReadonlyArray<readonly [names: RegExp, material: string]> = [
-  [/\b(plaster( board)?|dry ?wall|gyprock|gibboard|(gypsum|gib)( board)?)\b/g, "plasterboard"],
+  [/\b(plaster( board)?|dry ?wall|gyprock|gibboard|sheet ?rock|(gypsum|gib)( board)?)\b/g, "plasterboard"],
   [/\b(hardwood|wood|wooden)\b/g, "timber"],
   [/\bpine\b/g, "softwood"],
   [/\b(particle board|chip ?board)\b|^sub ?floor(ing)?$/g, "particleboard"],
-  [/\b(lvt|lvp)\b/g, "vinyl"],
+  [/\b(lvt|lvp|lino|linoleum)\b/g, "vinyl"],
 ];
 
 /**
@@ -396,12 +416,14 @@ export function resolveDryingGoal(
   if (ref !== undefined) {
     return { target: ref, basis: "reference" };
   }
-  const target =
-    typeof storedTarget === "number" && Number.isFinite(storedTarget)
-      ? storedTarget
-      : getDryStandard(material).dryThreshold;
-  const otherScale = isMoisture && referenceOnOtherScale(references, { surfaceType: material, unit });
-  return { target, basis: "guide", ...(otherScale && { otherScale }) };
+  const stored = typeof storedTarget === "number" && Number.isFinite(storedTarget);
+  const target = stored ? storedTarget : getDryStandard(material).dryThreshold;
+  const goal: DryingGoal = { target, basis: "guide" };
+  if (!isMoisture) return goal;
+  if (referenceOnOtherScale(references, { surfaceType: material, unit })) {
+    return { ...goal, otherScale: true };
+  }
+  return stored || hasGuideValue(material) ? goal : { ...goal, noGuide: true };
 }
 
 export interface MonitoredReading {
@@ -439,6 +461,8 @@ export interface DryingGoalGap {
 
 export interface DryingGoalEvaluation {
   failing: DryingGoalGap[];
+  /** Readings with nothing to hold them to: neither failing nor at goal. */
+  notCompared: Array<{ reading: MonitoredReading; goal: DryingGoal }>;
   snapshot: Array<Record<string, unknown>>;
   /** Distinct bases used across all readings, reference first. */
   bases: DryingGoalBasis[];
@@ -464,7 +488,8 @@ export function storedTargetFor(
   return (
     stored[surfaceKey(surfaceType)] ??
     stored[materialKey(surfaceType)] ??
-    stored[guideMaterial(surfaceType)]
+    // The stored catch-all goal is only for a material someone called "Other".
+    (hasGuideValue(surfaceType) ? stored[guideMaterial(surfaceType)] : undefined)
   );
 }
 
@@ -475,6 +500,7 @@ export function evaluateDryingGoal(
   references: Record<string, number> = {},
 ): DryingGoalEvaluation {
   const failing: DryingGoalGap[] = [];
+  const notCompared: DryingGoalEvaluation["notCompared"] = [];
   const snapshot: Array<Record<string, unknown>> = [];
   const used = new Set<DryingGoalBasis>();
   const stored = storedTargetsByMaterial(storedTargets);
@@ -485,7 +511,9 @@ export function evaluateDryingGoal(
       storedTargetFor(stored, r.surfaceType),
       r.unit,
     );
-    used.add(goal.basis);
+    const comparable = canCompare(goal);
+    if (comparable) used.add(goal.basis);
+    else notCompared.push({ reading: r, goal });
     snapshot.push({
       id: r.id,
       location: r.location,
@@ -497,11 +525,11 @@ export function evaluateDryingGoal(
       unit: r.unit,
       unitAssumed: r.unitAssumed,
       moistureLevel: r.moistureLevel,
-      target: goal.target,
-      targetBasis: goal.basis,
+      target: comparable ? goal.target : null,
+      targetBasis: comparable ? goal.basis : null,
       timestamp: r.recordedAt ?? r.createdAt,
     });
-    if (r.moistureLevel > goal.target) {
+    if (comparable && r.moistureLevel > goal.target) {
       failing.push({
         id: r.id,
         location: r.location,
@@ -519,7 +547,7 @@ export function evaluateDryingGoal(
     }
   }
   const bases = (["reference", "guide"] as const).filter((b) => used.has(b));
-  return { failing, snapshot, bases };
+  return { failing, notCompared, snapshot, bases };
 }
 
 // ── Report rows (PDF Sections 4 and 9) ───────────────────────────────────────
@@ -538,8 +566,8 @@ export interface MoistureRowInput {
 /**
  * Status of one progress reading against its drying goal (reference first,
  * then the stored snapshot, then the guide). Every reader that colours or
- * counts a reading calls this; none compares numbers itself. A reading whose
- * reference is on another meter scale is "unresolved", never "dry".
+ * counts a reading calls this; none compares numbers itself. A reading with
+ * nothing to compare it with is "unresolved", never dry and never wet.
  */
 export function readingGoalStatus(
   reading: { surfaceType: string; moistureLevel: number; unit: string | null | undefined },
@@ -547,14 +575,22 @@ export function readingGoalStatus(
   storedTarget?: number | null,
 ): { goal: DryingGoal; status: GoalStatus } {
   const goal = resolveDryingGoal(reading.surfaceType, references, storedTarget, reading.unit);
-  const status = getMoistureStatus(reading.moistureLevel, reading.surfaceType, goal.target);
-  return { goal, status: goal.otherScale && status === "dry" ? "unresolved" : status };
+  if (!canCompare(goal)) return { goal, status: "unresolved" };
+  return {
+    goal,
+    status: getMoistureStatus(reading.moistureLevel, reading.surfaceType, goal.target),
+  };
 }
 
 /** A drying goal as people read it, on the scale it is measured on. */
 export function goalText(goal: DryingGoal, unit: string | null | undefined): string {
-  // The guide says nothing about a reading that needs a matching reference.
-  return goal.otherScale ? "Needs a matching reference" : `≤${moistureText(goal.target, unit)}`;
+  if (goal.otherScale) return "Needs a matching reference";
+  return goal.noGuide ? "Needs a reference" : `≤${moistureText(goal.target, unit)}`;
+}
+
+/** The goal as shown beside a reading: "reference ≤12% WME". */
+export function goalLabel(goal: DryingGoal, unit: string | null | undefined): string {
+  return canCompare(goal) ? `${goal.basis} ${goalText(goal, unit)}` : goalText(goal, unit).toLowerCase();
 }
 
 /**
@@ -590,7 +626,8 @@ export const ROW_STATUS: Record<GoalStatus, MoistureRowStatus> = {
 
 export interface DryingGoalTableRow {
   material: string;
-  target: number;
+  /** Null when the material has no reference and the guide has no value for it. */
+  target: number | null;
   /** The meter scale the goal is on; null when nobody recorded it. */
   scale: MeterScale | null;
   basis: DryingGoalBasis;
@@ -601,10 +638,15 @@ export interface DryingGoalTableRow {
  * reading, plus a guide row for every monitored material without one. A
  * material whose reference can't be compared has no guide row: the guide isn't
  * its goal. With no readings at all, the full guide table.
+ *
+ * `materialTargets` are the goals stored for the job, which the readings are
+ * judged by where there is no reference.
  */
 export function dryingGoalTableRows(
   readings: ReadonlyArray<ReferenceCandidate>,
+  materialTargets?: unknown,
 ): DryingGoalTableRow[] {
+  const stored = storedTargetsByMaterial(materialTargets);
   const references = pickReferenceReadings(readings);
   const rows: DryingGoalTableRow[] = Object.entries(references).map(([name, target]) => {
     const { surface, scale } = parseReferenceName(name);
@@ -616,7 +658,13 @@ export function dryingGoalTableRows(
     const key = surfaceKey(r.surfaceType);
     if (!key || seen.has(key) || likeReferences(references, key).length > 0) continue;
     seen.add(key);
-    rows.push({ material: key, target: getDryStandard(key).dryThreshold, scale: null, basis: "guide" });
+    const goal = resolveDryingGoal(key, references, storedTargetFor(stored, key));
+    rows.push({
+      material: key,
+      target: canCompare(goal) ? goal.target : null,
+      scale: null,
+      basis: "guide",
+    });
   }
   if (rows.length === 0) {
     return MOISTURE_GUIDE_VALUES.map((g) => ({
@@ -690,13 +738,29 @@ export function chartReferenceLines(
 
 /**
  * The one guide value every reading on a chart shares, or null when they
- * differ: a line for timber drawn across plasterboard would call it dry.
+ * differ: a line for timber drawn across plasterboard would call it dry. Also
+ * null when a reading on the chart can't be held to a guide at all.
  */
 export function chartSharedGuide(
   readings: ReadonlyArray<Parameters<typeof chartReadingGoal>[0]>,
+  references: Record<string, number>,
 ): number | null {
-  const values = new Set(readings.map((r) => chartReadingGoal(r).target));
+  const goals = readings.map((r) => chartReadingGoal(r, references));
+  if (!goals.every(canCompare)) return null;
+  const values = new Set(goals.map((goal) => goal.target));
   return values.size === 1 ? [...values][0] : null;
+}
+
+/** What a chart without a reference line says about its guide. */
+export function chartGuideText(
+  readings: ReadonlyArray<Parameters<typeof chartReadingGoal>[0]>,
+  references: Record<string, number>,
+): string {
+  const guide = chartSharedGuide(readings, references);
+  if (guide !== null) return `Guide ≤${guide}%`;
+  return readings.every((r) => canCompare(chartReadingGoal(r, references)))
+    ? "Guide: each material's own"
+    : "Some readings need a reference reading first";
 }
 
 // ── Plain-English wording for messages, certificates and reports ─────────────

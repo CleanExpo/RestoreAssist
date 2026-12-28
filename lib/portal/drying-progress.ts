@@ -55,9 +55,12 @@ export interface PortalDryingPoint {
 export interface PortalDryingRoom {
   room: string;
   days: PortalDryingPoint[];
-  /** Points whose latest reading is at or below its drying goal. */
-  atGoal: number;
-  total: number;
+  /**
+   * Points whose latest reading is at or below its drying goal, and all points.
+   * Null when part of the readings was left out: the count would be wrong.
+   */
+  atGoal: number | null;
+  total: number | null;
   status: "dry" | "drying";
   /** e.g. "Bedroom 1: drying, 2 of 3 readings at the dry standard" */
   summary: string;
@@ -127,11 +130,23 @@ export function buildPortalDryingProgress(
   const day = new Intl.DateTimeFormat("en-CA", { timeZone });
   const dayOf = ({ row }: Judged) => day.format(new Date(row.recordedAt ?? row.createdAt ?? 0));
 
+  const { truncated = false } = options;
   const rooms = pointsByRoom(judgeReadings(readings, options.materialTargets).points);
   const labels = roomLabels(rooms);
 
   return rooms
     .map((room, i): PortalDryingRoom => {
+      // A missing reading could be the reference the others are judged by.
+      if (truncated) {
+        return {
+          room: labels[i],
+          days: [],
+          atGoal: null,
+          total: null,
+          status: "drying",
+          summary: `${labels[i]}: still being checked`,
+        };
+      }
       const dates = [...new Set(room.points.flat().map(dayOf))].sort();
       const days = dates.map((date) => {
         // Each point as it stood that night. A point not read again still counts
@@ -150,7 +165,7 @@ export function buildPortalDryingProgress(
       const total = newest.length;
       const atGoal = newest.filter((r) => r.status === "dry").length;
       const stillWet = newest.some((r) => r.status === "wet" || r.status === "drying");
-      const status = atGoal === total && !options.truncated ? "dry" : "drying";
+      const status = atGoal === total ? "dry" : "drying";
       const phrase =
         status === "dry" ? "at the dry standard" : stillWet ? "drying" : "still being checked";
       return {

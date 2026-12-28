@@ -7,10 +7,10 @@
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import {
+  canCompare,
   dryingGoalProgressMessage,
   evaluateDryingGoal,
   pickReferenceReadings,
-  referenceOnOtherScale,
   type GoalStatus,
 } from "@/lib/iicrc-dry-standards";
 import {
@@ -52,6 +52,8 @@ export const REFERENCE_MISSING =
   "Add a moisture reference reading from an unaffected area.";
 export const REFERENCE_ON_OTHER_SCALE =
   "Some readings and their reference were taken on different meter scales, so they can't be compared. Take a reference reading on the same scale.";
+export const REFERENCE_NEEDED_FOR_MATERIAL =
+  "Some materials have no guide value, so they can't be compared yet. Take a reference reading of the same material in an unaffected area.";
 export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
@@ -87,8 +89,9 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
     outstanding.push(dryingGoalProgressMessage(evaluation.failing.length));
   }
   if (referenceCount === 0) outstanding.push(REFERENCE_MISSING);
-  const otherScaleCount = readings.filter((r) => referenceOnOtherScale(references, r)).length;
-  if (otherScaleCount > 0) outstanding.push(REFERENCE_ON_OTHER_SCALE);
+  const { notCompared } = evaluation;
+  if (notCompared.some(({ goal }) => goal.otherScale)) outstanding.push(REFERENCE_ON_OTHER_SCALE);
+  if (notCompared.some(({ goal }) => goal.noGuide)) outstanding.push(REFERENCE_NEEDED_FOR_MATERIAL);
   if (monitoringPointCount === 0) outstanding.push(MONITORING_POINT_MISSING);
 
   // The floor tells two rooms of the same name apart.
@@ -101,8 +104,8 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
     evaluation,
     failing: evaluation.failing.map((gap) => ({ ...gap, floor: floors.get(gap.id ?? "") ?? null })),
     referenceCount,
-    /** Points that can't be compared: their reference is on another meter scale. */
-    otherScaleCount,
+    /** Points with nothing to hold them to yet. */
+    notComparedCount: notCompared.length,
     monitoringPointCount,
     /** Everything still to do, in plain words. Empty when the goal is met. */
     outstanding,
@@ -190,7 +193,7 @@ export function attestedReadings({ evidence }: DryingJudgement): AttestedReading
     unit: row.unit,
     ...(row.unitAssumed && { unitAssumed: true as const }),
     recordedAt: row.recordedAt.toISOString(),
-    goal: goal?.target ?? null,
+    goal: goal && canCompare(goal) ? goal.target : null,
     status,
   }));
 }

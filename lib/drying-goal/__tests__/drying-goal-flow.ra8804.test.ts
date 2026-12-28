@@ -583,8 +583,17 @@ describe("two rooms with the same name", () => {
     expect(res.failingReadings).toMatchObject([{ location: "Landing", moistureLevel: 30, floor: 1 }]);
   });
 
-  it("with one room of that name, a later reading replaces the earlier one, linked or not", async () => {
-    h.readings.push(hall({ moistureLevel: 30, ...old }), hall({ sketchRoomId: "up" }));
+  it("a dry reading with no room link never clears the one linked room of its name", async () => {
+    // The building can hold a second Landing that isn't on the plan.
+    h.readings.push(hall({ ...up, moistureLevel: 30, ...old }), hall({}));
+    await startDryingGoal("i1", START);
+    const res = await certifyDryingGoal("i1");
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.failingReadings).toMatchObject([{ moistureLevel: 30, floor: 1 }]);
+  });
+
+  it("a later reading linked to the same room replaces the earlier one", async () => {
+    h.readings.push(hall({ ...up, moistureLevel: 30, ...old }), hall({ ...up }));
     await startDryingGoal("i1", START);
     expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
   });

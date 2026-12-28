@@ -60,7 +60,9 @@ export async function GET(
       /** The same answer the sign-off gives. */
       ready: judged.met,
       /** Points whose latest reading could be compared with a goal. */
-      totalAssessed: judged.readings.length - judged.otherScaleCount,
+      totalAssessed: judged.readings.length - judged.notComparedCount,
+      /** Points with nothing to hold them to yet: neither wet nor dry. */
+      notComparedCount: judged.notComparedCount,
       wetCount: judged.failing.length,
       hasBaseline: judged.referenceCount > 0,
       wet: judged.failing.map((gap) => ({

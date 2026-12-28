@@ -32,7 +32,6 @@ import {
   type WaterClass,
 } from "@/lib/scope-dispatcher";
 import {
-  getDryStandard,
   referencedSurfaceCount,
 } from "@/lib/iicrc-dry-standards";
 import type {
@@ -339,11 +338,9 @@ export const waterDomain: DomainPlugin = {
       const moistureSummary: MoistureSummary = {
         wet: 0, drying: 0, dry: 0, unresolved: 0, notAssessed: 0, total: 0,
       };
-      for (const { row, goal, status } of currentReadings(judged)) {
-        const surface = row.surfaceType.trim().toLowerCase();
-        const known = surface === "other" || getDryStandard(surface).material !== "other";
+      for (const { goal, status } of currentReadings(judged)) {
         moistureSummary.total += 1;
-        if (goal!.basis === "guide" && !goal!.otherScale && !known) moistureSummary.notAssessed += 1;
+        if (goal!.noGuide) moistureSummary.notAssessed += 1;
         else moistureSummary[status!] += 1;
       }
 

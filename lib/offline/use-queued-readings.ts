@@ -1,35 +1,57 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getPendingEntries } from "@/lib/nir-sync-queue";
-import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
+import { onSyncQueueChanged } from "@/lib/offline/sync-status-event";
 
-/**
- * How many of a job's moisture readings are saved on this device but not yet on
- * the job, failed ones included. Null until the first look. A device whose
- * store can't be opened holds none.
- */
-export function useQueuedReadings(inspectionId: string): number | null {
-  const [count, setCount] = useState<number | null>(null);
-  useEffect(() => {
-    let current = true;
-    let newest = 0;
-    const look = async () => {
-      const request = ++newest;
+export interface QueuedReadings {
+  /**
+   * How many of the job's moisture readings are saved on this device but not
+   * yet on the job, failed ones included. Null while nobody knows: during a
+   * look, and after one that failed. Never taken for none.
+   */
+  count: number | null;
+  /** The last look failed, so the person has to be told and can look again. */
+  failed: boolean;
+  /** Looks again now and gives the answer, null when it can't be read. */
+  look: () => Promise<number | null>;
+}
+
+export function useQueuedReadings(inspectionId: string): QueuedReadings {
+  const [state, setState] = useState<{ count: number | null; failed: boolean }>({
+    count: null,
+    failed: false,
+  });
+  // Only the newest look may answer; leaving the page ends them all.
+  const newest = useRef(0);
+  const look = useCallback(async (): Promise<number | null> => {
+    const request = ++newest.current;
+    // The old answer stops counting the moment something may have changed.
+    setState({ count: null, failed: false });
+    let count: number | null = null;
+    try {
       // Asked for one job, this returns every entry, whatever its state.
-      const entries = await getPendingEntries(inspectionId).catch(() => []);
-      if (!current || request !== newest) return;
-      setCount(entries.filter((entry) => entry.type === "moisture-reading").length);
-    };
+      const entries = await getPendingEntries(inspectionId);
+      count = entries.filter((entry) => entry.type === "moisture-reading").length;
+    } catch {
+      // A browser with no store at all can't be holding a reading.
+      if (typeof indexedDB === "undefined") count = 0;
+    }
+    if (request === newest.current) setState({ count, failed: count === null });
+    return count;
+  }, [inspectionId]);
+
+  useEffect(() => {
     const onChange = () => void look();
-    void look();
-    window.addEventListener(SYNC_QUEUE_CHANGED_EVENT, onChange);
+    onChange();
+    const stop = onSyncQueueChanged(onChange);
     window.addEventListener("focus", onChange);
     return () => {
-      current = false;
-      window.removeEventListener(SYNC_QUEUE_CHANGED_EVENT, onChange);
+      newest.current += 1;
+      stop();
       window.removeEventListener("focus", onChange);
     };
-  }, [inspectionId]);
-  return count;
+  }, [look]);
+
+  return { ...state, look };
 }

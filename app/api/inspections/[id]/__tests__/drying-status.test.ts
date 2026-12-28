@@ -75,4 +75,47 @@ describe("GET /api/inspections/[id]/drying-status", () => {
     expect(body.data.ready).toBe(true);
     expect(body.data.blockers).toEqual([]);
   });
+
+  describe("what can't be told yet (RA-8804)", () => {
+    const row = (over: Record<string, unknown>) => ({
+      id: "p", location: "Hall", surfaceType: "drywall", moistureLevel: 0.3,
+      unit: "PERCENT_MC", isBaseline: false, isMonitoringPoint: true, ...over,
+    });
+    const reference = row({ id: "ref", location: "Ref", isBaseline: true, moistureLevel: 0.4 });
+    const status = async (rows: unknown[]) => {
+      mockSession.mockResolvedValue({ user: { id: "u1" } } as any);
+      mockAssertTenancy.mockResolvedValue({ ok: true });
+      mockMoistureFindMany.mockResolvedValue(rows);
+      const { GET } = await import("../drying-status/route");
+      return (await (await GET(req(), ctx)).json()).data;
+    };
+
+    it("a job with no readings is not ready", async () => {
+      const data = await status([]);
+      expect(data).toMatchObject({ ready: false, totalAssessed: 0, wetCount: 0, hasBaseline: false });
+      expect(data.blockers.length).toBeGreaterThan(0);
+    });
+
+    it("dry readings without a reference reading are not ready", async () => {
+      const data = await status([row({})]);
+      expect(data).toMatchObject({ ready: false, hasBaseline: false, wetCount: 0, totalAssessed: 1 });
+      expect(data.blockers.join(" ")).toMatch(/reference reading/);
+    });
+
+    it.each([2, 99])("a material with no guide value reading %i is neither wet nor dry", async (moistureLevel) => {
+      const data = await status([reference, row({}), row({ id: "tile", surfaceType: "Ceramic tile", moistureLevel })]);
+      expect(data).toMatchObject({ ready: false, totalAssessed: 1, notComparedCount: 1, wetCount: 0 });
+      expect(data.blockers.length).toBeGreaterThan(0);
+    });
+
+    it("humidity and temperature are not counted as readings of the material", async () => {
+      const data = await status([
+        reference,
+        row({}),
+        row({ id: "rh", unit: "RH", moistureLevel: 60 }),
+        row({ id: "c", unit: "CELSIUS", moistureLevel: 60 }),
+      ]);
+      expect(data).toMatchObject({ ready: true, totalAssessed: 1, wetCount: 0 });
+    });
+  });
 });

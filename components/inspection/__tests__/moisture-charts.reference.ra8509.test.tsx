@@ -240,7 +240,21 @@ describe("two meter scales (RA-8804)", () => {
   ])("the %s chart never calls a reading dry when its reference is on the other scale", (_name, Chart) => {
     const { container } = render(<Chart readings={both} references={{ "timber (WME)": 30 }} />);
     expect(screen.getByText("Can't compare")).toBeInTheDocument();
-    expect(container.textContent).toMatch(/another meter scale|not yet comparable/);
+    expect(container.textContent).toMatch(/a matching reference is needed|not yet comparable/);
     expect(container.textContent).not.toMatch(/2 locations dry|All 2\/2/);
+  });
+});
+
+describe("a material with nothing to hold it to (RA-8804)", () => {
+  const at = (id: string, surfaceType: string, moistureLevel: number) =>
+    ({ id, location: id, point: id, surfaceType, depth: "Surface", unit: null, moistureLevel, recordedAt: "2026-11-20T09:00:00Z" });
+
+  it.each([
+    ["trend", MoistureTrendChart],
+    ["progress", DryingProgressChart],
+  ])("the %s chart draws no guide line and never calls it dry", (_name, Chart) => {
+    const { container } = render(<Chart readings={[at("Hall", "Timber", 10), at("Bath", "Ceramic tile", 2)]} references={{}} />);
+    expect(container.textContent).toContain("Some readings need a reference reading first");
+    expect(container.textContent).not.toMatch(/Guide ≤|2 locations dry|All 2\/2/);
   });
 });

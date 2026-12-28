@@ -8,12 +8,14 @@
  */
 import {
   ROW_STATUS,
+  goalLabel,
   goalText,
   isProgressReading,
   pickReferenceReadings,
   readingGoalStatus,
   storedTargetFor,
   storedTargetsByMaterial,
+  surfaceKey,
   type DryingGoal,
   type GoalStatus,
   type MoistureRowStatus,
@@ -52,6 +54,11 @@ function roleOf(r: Pick<MoistureReadingRow, "unit" | "isBaseline" | "invalidated
   if (!isMoistureContentUnit(r.unit)) return "environment";
   return isProgressReading(r) ? "moisture" : "reference";
 }
+
+/** A valid reading of how wet the job's own material is. */
+export const isMoistureProgress = (
+  r: Pick<MoistureReadingRow, "unit" | "isBaseline" | "invalidatedAt">,
+): boolean => roleOf(r) === "moisture";
 
 export function judgeReadings<T extends MoistureReadingRow>(
   rows: ReadonlyArray<T>,
@@ -142,6 +149,21 @@ export function wettestNow<T extends MoistureReadingRow>(
     .sort((a, b) => b.moistureLevel - a.moistureLevel)[0];
 }
 
+/** The same for each surface: a wet carpet never hides the wet wall beside it. */
+export function wettestPerSurface<T extends MoistureReadingRow>(
+  judged: JudgedReadings<T>,
+  match: (row: T) => boolean,
+): T[] {
+  const bySurface = new Map<string, T>();
+  for (const { row } of currentReadings(judged)) {
+    if (!match(row as T)) continue;
+    const key = surfaceKey(row.surfaceType);
+    const wettest = bySurface.get(key);
+    if (!wettest || row.moistureLevel > wettest.moistureLevel) bySurface.set(key, row as T);
+  }
+  return [...bySurface.values()];
+}
+
 const VERDICT: Record<GoalStatus, string> = {
   dry: "At goal",
   drying: "Above goal",
@@ -154,5 +176,5 @@ export function verdictText({ row, role, goal, status }: JudgedReading<MoistureR
   if (role === "reference") return "Reference reading";
   if (role === "withdrawn") return "Withdrawn";
   if (!goal || !status) return "Not a moisture reading";
-  return `${VERDICT[status]} (${goal.otherScale ? "needs a matching reference" : `${goal.basis} ${goalText(goal, row.unit)}`})`;
+  return `${VERDICT[status]} (${goalLabel(goal, row.unit)})`;
 }

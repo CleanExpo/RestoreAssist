@@ -395,6 +395,22 @@ describe("notifyClientDryingChange", () => {
     expect(sends()).toBe(1);
   });
 
+  it.each([
+    [5000, 1],
+    [5001, 0],
+  ])("a job with %i readings sends %i: part of them can't say how it stands", async (count, sent) => {
+    vi.useFakeTimers({ now: DAY_ONE, toFake: ["Date"] });
+    const kitchen = job().moistureReadings[0];
+    h.inspectionFindUnique.mockResolvedValue(
+      job({ moistureReadings: Array.from({ length: count }, (_, i) => ({ ...kitchen, id: `r${i}` })) }),
+    );
+    await notifyClientDryingChange("insp_1");
+    expect(sends()).toBe(sent);
+    // The query asks for one more than the limit, or the limit can't be seen.
+    const takes = h.inspectionFindUnique.mock.calls.map(([args]) => args.select.moistureReadings?.take);
+    expect(takes).toContain(5001);
+  });
+
   it("does not send for a new area alone", async () => {
     vi.useFakeTimers({ now: DAY_ONE, toFake: ["Date"] });
     await notifyClientDryingChange("insp_1");

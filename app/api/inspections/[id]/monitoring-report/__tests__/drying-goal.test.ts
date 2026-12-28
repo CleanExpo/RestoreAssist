@@ -252,7 +252,7 @@ describe("readings on two meter scales", () => {
     expect(r.dailyLogs[0]).toMatchObject({
       dryingStatus: "UNRESOLVED",
       aboveTargetCount: 0,
-      readings: [{ otherScale: true, aboveTarget: false }],
+      readings: [{ target: null, notCompared: "Needs a matching reference", aboveTarget: false }],
     });
     expect(judgeDrying(rows as never, null).met).toBe(false);
   });
@@ -264,6 +264,29 @@ describe("readings on two meter scales", () => {
       reading({ id: "b", moistureLevel: 15, ...next }),
     ]);
     expect(r.overallDryingStatus).toBe("UNRESOLVED");
-    expect(r.dailyLogs[1]).toMatchObject({ readings: [{ unit: "WME", otherScale: true }], moisture: [{ scale: "WME" }] });
+    expect(r.dailyLogs[1]).toMatchObject({ readings: [{ unit: "WME", notCompared: "Needs a matching reference" }], moisture: [{ scale: "WME" }] });
+  });
+});
+
+describe("the drying record's first day (RA-8804)", () => {
+  it.each([
+    ["Australia/Perth", "2026-11-02"],
+    ["Australia/Brisbane", "2026-11-03"],
+  ])("is the date where the business works: %s", async (timezone, startDate) => {
+    const late = new Date("2026-11-02T15:00:00Z");
+    const r = await report([reading({ recordedAt: late, createdAt: late })], undefined, timezone);
+    expect(r.startDate).toBe(startDate);
+    expect(r.dailyLogs[0].date).toBe(startDate);
+  });
+
+  it("a note of nothing but spaces is refused", async () => {
+    const res = await POST(
+      new NextRequest("http://localhost/api/inspections/insp_1/monitoring-report", {
+        method: "POST",
+        body: JSON.stringify({ date: "2026-11-02", notes: "   " }),
+      }),
+      { params: Promise.resolve({ id: "insp_1" }) },
+    );
+    expect(res.status).toBe(400);
   });
 });

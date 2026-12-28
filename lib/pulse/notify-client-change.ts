@@ -213,12 +213,19 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
         select: PORTAL_READING_SELECT,
         // Newest first, so the bound can only ever drop the oldest readings.
         orderBy: { recordedAt: "desc" },
-        take: MAX_READINGS,
+        // One more than the limit, so a job holding exactly that many is whole.
+        take: MAX_READINGS + 1,
       },
     },
   });
   if (!job) {
     logOutcome(inspectionId, "drying", "skipped:not_found");
+    return;
+  }
+
+  if (job.moistureReadings.length > MAX_READINGS) {
+    // Part of the readings can't say how the job stands, so nothing is claimed.
+    logOutcome(inspectionId, "drying", "skipped:too_many_readings");
     return;
   }
 
@@ -233,7 +240,6 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     targetClass: goal?.targetClass,
     materialTargets: goal?.materialTargets,
     timeZone: resolveTimeZone(job.user?.organization?.timezone),
-    truncated: job.moistureReadings.length === MAX_READINGS,
     now,
   });
   if (areas.length === 0) {

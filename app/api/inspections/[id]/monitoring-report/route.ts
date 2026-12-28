@@ -22,10 +22,11 @@ import {
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 
-import { DRYING_GOAL_BASIS_SHORT } from "@/lib/iicrc-dry-standards";
+import { DRYING_GOAL_BASIS_SHORT, canCompare, goalText } from "@/lib/iicrc-dry-standards";
 import {
   DRYING_READING_ORDER,
   DRYING_READING_SELECT,
+  REFERENCE_NEEDED_FOR_MATERIAL,
   REFERENCE_ON_OTHER_SCALE,
   evidenceVersion,
   judgeDrying,
@@ -60,10 +61,11 @@ interface ReadingSnapshot {
   unit: string | null;
   /** The scale was worked out from the point's other readings. */
   unitAssumed?: true;
-  target: number;
+  /** Null when there is nothing to hold the reading to yet. */
+  target: number | null;
   aboveTarget: boolean;
-  /** Its reference is on another meter scale, so it can't be compared yet. */
-  otherScale: boolean;
+  /** Why it can't be compared yet, in plain words; null when it can. */
+  notCompared: string | null;
   notes: string | null;
   recordedAt: string;
 }
@@ -113,6 +115,8 @@ interface MonitoringReport {
   propertyAddress: string;
   technicianName: string | null;
   inspectionDate: string | null;
+  /** YYYY-MM-DD where the business works: Day 1 of the drying record. */
+  startDate: string | null;
   iicrcReference: string;
   affectedAreas: Array<{
     roomZoneId: string;
@@ -268,7 +272,9 @@ async function buildReport(
   );
   const names = pointNames(judged.evidence.rows);
   const timeZone = resolveTimeZone(inspection.user?.organization?.timezone);
-  const dayOf = ({ row }: Judged) => toDateKey(row.recordedAt, timeZone);
+  // Each reading's day is asked for once per day of the log, so work it out once.
+  const days = new Map(allReadings.map((r) => [r.id, toDateKey(r.recordedAt, timeZone)]));
+  const dayOf = ({ row }: Judged) => days.get(row.id)!;
 
   const snapshotOf = ({ row, goal, status }: Judged): ReadingSnapshot => ({
     id: row.id,
@@ -279,9 +285,9 @@ async function buildReport(
     depth: row.depth,
     unit: row.unit,
     ...(row.unitAssumed && { unitAssumed: true as const }),
-    target: goal!.target,
+    target: canCompare(goal!) ? goal!.target : null,
     aboveTarget: status === "wet" || status === "drying",
-    otherScale: goal!.otherScale ?? false,
+    notCompared: canCompare(goal!) ? null : goalText(goal!, row.unit),
     notes: row.notes,
     recordedAt: row.recordedAt.toISOString(),
   });
@@ -306,9 +312,20 @@ async function buildReport(
       });
       return { aboveTargetCount: wet.length, ...progressSince(wetPoints) };
     }
-    return standing.some(([last]) => last.status === "unresolved")
-      ? { aboveTargetCount: 0, dryingStatus: "UNRESOLVED", statusReason: REFERENCE_ON_OTHER_SCALE }
-      : { aboveTargetCount: 0, dryingStatus: "ACHIEVED", statusReason: allAtGoal };
+    const unresolved = standing.flatMap(([last]) => (last.status === "unresolved" ? last.goal! : []));
+    if (unresolved.length === 0) {
+      return { aboveTargetCount: 0, dryingStatus: "ACHIEVED", statusReason: allAtGoal };
+    }
+    return {
+      aboveTargetCount: 0,
+      dryingStatus: "UNRESOLVED",
+      statusReason: [
+        unresolved.some((goal) => goal.otherScale) && REFERENCE_ON_OTHER_SCALE,
+        unresolved.some((goal) => goal.noGuide) && REFERENCE_NEEDED_FOR_MATERIAL,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    };
   };
 
   // RA-8508: reference readings set the goal and invalidated readings are
@@ -373,6 +390,11 @@ async function buildReport(
     propertyAddress: inspection.propertyAddress,
     technicianName: inspection.technicianName,
     inspectionDate: inspection.inspectionDate?.toISOString() ?? null,
+    startDate:
+      [
+        ...(inspection.inspectionDate ? [toDateKey(inspection.inspectionDate, timeZone)] : []),
+        ...dailyLogs.slice(0, 1).map((log) => log.date),
+      ].sort()[0] ?? null,
     // Field name kept for the page that reads it; the value names no standard.
     iicrcReference: DRYING_GOAL_BASIS_SHORT,
     affectedAreas: inspection.affectedAreas,
@@ -462,7 +484,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const body: unknown = await request.json().catch(() => null);
     const { date, notes } = (body ?? {}) as { date?: unknown; notes?: unknown };
 
-    if (typeof date !== "string" || typeof notes !== "string" || !date || !notes) {
+    if (typeof date !== "string" || typeof notes !== "string" || !date || !notes.trim()) {
       return apiError(request, {
         code: "VALIDATION",
         message: "Both 'date' (YYYY-MM-DD) and 'notes' are required",

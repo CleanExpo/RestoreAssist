@@ -19,6 +19,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { averagesText, type ScaleAverage } from "@/lib/moisture/scale-averages";
 
 export type MoistureReadingLite = {
   id: string;
@@ -30,7 +31,7 @@ type PreviewGroup = {
   name: string;
   locations: string[];
   readingIds: string[];
-  averageMoisture: number;
+  averages: ScaleAverage[];
   elevatedCount: number;
   // Client-only edit state
   checked: Record<string, boolean>;
@@ -40,7 +41,7 @@ type ApiGroup = {
   name: string;
   locations: string[];
   readingIds: string[];
-  averageMoisture: number;
+  averages: ScaleAverage[];
   elevatedCount: number;
 };
 
@@ -235,13 +236,13 @@ export function GroupReadingsPanel({
                       className="h-8 text-sm font-medium"
                     />
                     <Badge variant="secondary" className="shrink-0">
-                      avg {g.averageMoisture}%
+                      avg {averagesText(g.averages)}
                     </Badge>
                     {g.elevatedCount > 0 && (
                       <Badge
                         variant="destructive"
                         className="shrink-0"
-                        title="Readings at or above 16%MC"
+                        title="Readings at or above 16%, a starting guide only"
                       >
                         {g.elevatedCount} elevated
                       </Badge>
