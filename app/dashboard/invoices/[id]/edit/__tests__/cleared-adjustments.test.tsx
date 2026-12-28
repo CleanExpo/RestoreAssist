@@ -119,7 +119,34 @@ it("takes the client off when the customer is typed in by hand", async () => {
   const { sent, save } = await open();
   fireEvent.click(screen.getByRole("button", { name: /manual/i }));
   await save();
-  expect(sent[0]).toMatchObject({ clientId: null, customerName: "Mock Customer" });
+  // Another person: nothing of the client's is carried over to them.
+  expect(sent).toHaveLength(0);
+  const [name, email] = ["Customer Name *", "Email *"].map(
+    (label) => screen.getByText(label, { selector: "label" }).nextElementSibling!,
+  );
+  fireEvent.change(name, { target: { value: "Someone Else" } });
+  fireEvent.change(email, { target: { value: "else@example.com" } });
+  await save();
+  expect(sent[0]).toMatchObject({
+    clientId: null,
+    customerName: "Someone Else",
+    customerEmail: "else@example.com",
+    customerPhone: null,
+    customerAddress: null,
+    customerABN: null,
+  });
+});
+
+it("puts back what this invoice says about a listed client, not what the list says", async () => {
+  const { sent, save } = await open({ customerEmail: "billing@example.com", customerPhone: "07 1111" });
+  choose("Mock Customer", "client_b");
+  choose("Other Customer", "client_a");
+  await save();
+  expect(sent[0]).toMatchObject({
+    clientId: "client_a",
+    customerEmail: "billing@example.com",
+    customerPhone: "07 1111",
+  });
 });
 
 it("keeps a client that is not in the list of clients", async () => {

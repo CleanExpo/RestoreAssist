@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Droplets,
   Flame,
@@ -19,6 +19,11 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { quoteToInvoiceLineItems } from "@/lib/quotes/quote-calc";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  CHECK_LAST_INVOICE,
+  postInvoiceOnce,
+  type UnansweredInvoice,
+} from "@/lib/invoices/post-invoice-once";
 import {
   readBlockedPricing,
   type BlockedPricing,
@@ -169,6 +174,7 @@ export default function QuotePage() {
   const [savingEstimate, setSavingEstimate] = useState(false);
   const [savingInvoice, setSavingInvoice] = useState(false);
   const [savedEstimateId, setSavedEstimateId] = useState<string | null>(null);
+  const lastTry = useRef<UnansweredInvoice | null>(null);
   const [savedInvoiceId, setSavedInvoiceId] = useState<string | null>(null);
   // RA-7710: a toast disappears after four seconds, so a failed invoice draft
   // also leaves its reason on the page until the next attempt.
@@ -292,25 +298,27 @@ export default function QuotePage() {
     try {
       const due = new Date();
       due.setDate(due.getDate() + 14);
+      // Midday, so trying again sends the very same invoice.
+      due.setHours(12, 0, 0, 0);
       const lineItems = quoteToInvoiceLineItems(
         quoteResult,
         gstTreatment.ratePercent,
       );
 
-      const res = await fetch("/api/invoices", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerName: quoteResult.client.name || "Quote client",
-          customerEmail: email,
-          customerPhone: quoteResult.client.phone || undefined,
-          customerAddress: quoteResult.client.address || undefined,
-          dueDate: due.toISOString(),
-          notes: `Created from Quote Generator ${quoteResult.quoteNumber}`,
-          source: "quote_generator",
-          lineItems,
-        }),
+      const res = await postInvoiceOnce(lastTry, {
+        customerName: quoteResult.client.name || "Quote client",
+        customerEmail: email,
+        customerPhone: quoteResult.client.phone || undefined,
+        customerAddress: quoteResult.client.address || undefined,
+        dueDate: due.toISOString(),
+        notes: `Created from Quote Generator ${quoteResult.quoteNumber}`,
+        source: "quote_generator",
+        lineItems,
       });
+      if (!res) {
+        fail(CHECK_LAST_INVOICE);
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         fail(apiErrorMessage(data) ?? `Failed to create invoice draft (${res.status})`);

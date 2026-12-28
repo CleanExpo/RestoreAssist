@@ -24,6 +24,7 @@ vi.mock("@/lib/invoices/checkout-session", () => ({ closeStaleCheckouts }));
 import { prisma } from "@/lib/prisma";
 import { InterviewAnalyticsService } from "@/lib/forms/analytics";
 import { INTERVIEW_QUESTION_LIBRARY } from "@/lib/interview/question-templates";
+import { POST as createInvoice } from "../invoices/route";
 import { POST as recordPayment } from "../invoices/[id]/payments/route";
 import { POST as startInterview } from "../forms/interview/start/route";
 import { PATCH as changeInterview } from "@/app/api/interviews/[id]/route";
@@ -63,6 +64,32 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
     await prisma.user.delete({ where: { id: ids.user } });
     await prisma.formTemplate.deleteMany({ where: { name: S } });
     await prisma.interviewQuestion.deleteMany({ where: { id: { startsWith: S } } });
+  });
+
+  it("makes one invoice when the same one is sent again after a lost answer", async () => {
+    const send = (over: object = {}) =>
+      createInvoice(
+        post(
+          "/api/invoices",
+          {
+            customerName: "Mock",
+            customerEmail: "mock@example.test",
+            dueDate: "2026-12-31",
+            lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10_000, gstRate: 10 }],
+            ...over,
+          },
+          `${S}-new-invoice`,
+        ),
+      );
+    const first = await send();
+    expect(first.status).toBe(201);
+    // Saved with the invoice, not afterwards, so nothing is left to be lost.
+    expect(first.headers.get("X-RestoreAssist-Idempotency-Completed-In-Transaction")).toBe("true");
+    const again = await send();
+    expect(again.status).toBe(201);
+    expect((await again.json()).invoice.id).toBe((await first.json()).invoice.id);
+    expect((await send({ customerName: "Other" })).status).toBe(409);
+    expect(await prisma.invoice.count({ where: { userId: ids.user, customerName: "Mock" } })).toBe(1);
   });
 
   it("records a part payment once when the same one is sent again", async () => {

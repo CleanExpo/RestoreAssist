@@ -1,0 +1,124 @@
+// @vitest-environment jsdom
+/** Pressing Create again after a lost answer makes one invoice, for one customer. */
+import "@testing-library/jest-dom/vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
+
+const push = vi.hoisted(() => vi.fn());
+vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push, refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+import toast from "react-hot-toast";
+import { CHECK_LAST_INVOICE } from "@/lib/invoices/post-invoice-once";
+import NewInvoicePage from "../page";
+
+let sent: Array<{ key: string | null; body: Record<string, unknown> }>;
+let answers: Array<() => Response>;
+const made = () => Response.json({ invoice: { id: "inv_1" } }, { status: 201 });
+const lost = () => {
+  throw new TypeError("Failed to fetch");
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  sent = [];
+  answers = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url === "/api/gst-treatment") return Response.json({ data: { country: "AU" } });
+    if (init?.method !== "POST") {
+      return Response.json({
+        clients: [
+          { id: "client_a", name: "Mock Client", email: "a@example.com", phone: "07 1", address: "1 Example St" },
+        ],
+      });
+    }
+    sent.push({
+      key: new Headers(init.headers).get("Idempotency-Key"),
+      body: JSON.parse(String(init.body)),
+    });
+    return (answers.shift() ?? made)();
+  });
+});
+
+const field = (label: string) =>
+  screen.getByText(label, { selector: "label" }).nextElementSibling as HTMLInputElement;
+const type = (label: string, value: string) =>
+  fireEvent.change(field(label), { target: { value } });
+
+async function open() {
+  let container!: HTMLElement;
+  await act(async () => {
+    ({ container } = render(<NewInvoicePage />));
+  });
+  type("Description *", "Drying");
+  type("Unit Price ($) *", "200");
+  return () =>
+    act(async () => {
+      fireEvent.submit(container.querySelector("form")!);
+    });
+}
+
+it("sends the same request under the same key until it is answered", async () => {
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  answers = [lost, () => Response.json({ error: "stopped" }, { status: 500 })];
+  await create();
+  await create();
+  await create();
+  expect(sent).toHaveLength(3);
+  expect(sent[0].key).toBeTruthy();
+  expect(sent[1]).toEqual(sent[0]);
+  expect(sent[2]).toEqual(sent[0]);
+  expect(push).toHaveBeenCalledWith("/dashboard/invoices/inv_1");
+});
+
+it("asks the person to look first when the details changed after a lost answer", async () => {
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  answers = [lost];
+  await create();
+  type("Email *", "jo.mock@example.com");
+  await create();
+  expect(sent).toHaveLength(1);
+  expect(toast.error).toHaveBeenLastCalledWith(CHECK_LAST_INVOICE);
+  await create();
+  expect(sent).toHaveLength(2);
+  expect(sent[1].key).not.toBe(sent[0].key);
+});
+
+it("uses a new key after the server refused what was typed", async () => {
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  answers = [() => Response.json({ error: { message: "No" } }, { status: 400 })];
+  await create();
+  type("Email *", "jo.mock@example.com");
+  await create();
+  expect(sent).toHaveLength(2);
+  expect(sent[1].key).not.toBe(sent[0].key);
+});
+
+it("carries nothing of a client over to someone typed in by hand", async () => {
+  const create = await open();
+  fireEvent.click(screen.getByRole("button", { name: /existing client/i }));
+  type("Select Client *", "client_a");
+  expect(field("Address").value).toBe("1 Example St");
+  type("ABN", "11 111 111 111");
+  fireEvent.click(screen.getByRole("button", { name: /manual entry/i }));
+  type("Customer Name *", "Someone Else");
+  type("Email *", "else@example.com");
+  await create();
+  expect(sent[0].body).toMatchObject({
+    customerName: "Someone Else",
+    customerPhone: null,
+    customerAddress: null,
+    customerABN: null,
+  });
+  expect(sent[0].body).not.toHaveProperty("clientId");
+});

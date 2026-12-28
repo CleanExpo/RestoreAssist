@@ -18,6 +18,11 @@ import {
   addDaysLocalDateInputValue,
 } from "@/lib/invoices/calc";
 import { lineItemsError } from "@/lib/invoices/line-items-error";
+import {
+  CHECK_LAST_INVOICE,
+  postInvoiceOnce,
+  type UnansweredInvoice,
+} from "@/lib/invoices/post-invoice-once";
 import { LineExIncPrices } from "@/components/invoices/LineExIncPrices";
 import { DEFAULT_GST_TREATMENT } from "@/lib/gst-rules";
 import { useOrganizationGst } from "@/hooks/use-organization-gst";
@@ -68,6 +73,7 @@ export default function NewInvoicePage() {
   );
   const [clients, setClients] = useState<Client[]>([]);
   const [selectedClientId, setSelectedClientId] = useState("");
+  const lastTry = useRef<UnansweredInvoice | null>(null);
   // Whose details are in the form, so choosing a client fills them in once.
   const shownClientId = useRef("");
 
@@ -358,11 +364,11 @@ export default function NewInvoicePage() {
         payload.shippingAmount = dollarsToCents(parseFloat(shippingAmount));
       }
 
-      const response = await fetch("/api/invoices", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const response = await postInvoiceOnce(lastTry, payload);
+      if (!response) {
+        toast.error(CHECK_LAST_INVOICE);
+        return;
+      }
 
       if (response.ok) {
         const data = await response.json();
@@ -443,6 +449,14 @@ export default function NewInvoicePage() {
                   onClick={() => {
                     setCustomerType("manual");
                     setSelectedClientId("");
+                    // The form still shows the client, and this is someone else.
+                    if (shownClientId.current) {
+                      setCustomerName("");
+                      setCustomerEmail("");
+                      setCustomerPhone("");
+                      setCustomerAddress("");
+                      setCustomerABN("");
+                    }
                     shownClientId.current = "";
                   }}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg border-2 transition-colors ${

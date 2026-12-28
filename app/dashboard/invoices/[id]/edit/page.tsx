@@ -260,12 +260,12 @@ export default function EditInvoicePage({
 
   useEffect(() => {
     if (selectedClientId === shownClientId.current) return;
-    // The saved client can be further down than the list of clients goes.
+    // The invoice's own client comes back as the invoice has them: what was
+    // typed for this invoice can differ from what is kept for the client.
     const client =
-      clients.find((c) => c.id === selectedClientId) ??
-      (selectedClientId && selectedClientId === savedCustomer.clientId
+      selectedClientId && selectedClientId === savedCustomer.clientId
         ? { ...savedCustomer, id: savedCustomer.clientId }
-        : undefined);
+        : clients.find((c) => c.id === selectedClientId);
     if (!client) return;
     shownClientId.current = client.id;
     setCustomerName(client.name);
@@ -499,6 +499,14 @@ export default function EditInvoicePage({
                   onClick={() => {
                     setCustomerType("manual");
                     setSelectedClientId("");
+                    // The form still shows the client, and this is someone else.
+                    if (shownClientId.current) {
+                      setCustomerName("");
+                      setCustomerEmail("");
+                      setCustomerPhone("");
+                      setCustomerAddress("");
+                      setCustomerABN("");
+                    }
                     shownClientId.current = "";
                   }}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg border-2 transition-colors ${

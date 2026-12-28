@@ -3,7 +3,12 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
-import { withIdempotency } from "@/lib/idempotency";
+import {
+  MAX_BODY_CACHE_BYTES,
+  completeIdempotentSuccessInTransaction,
+  getIdempotencyKey,
+  withIdempotency,
+} from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   MAX_CENTS,
@@ -414,6 +419,10 @@ export async function POST(request: NextRequest) {
       // One number sequence per business, not per staff member.
       const sequenceScope = await invoiceSequenceScope(userId);
 
+      // The wrapper has already checked this header.
+      const keyResult = getIdempotencyKey(request);
+      const key = keyResult.ok ? keyResult.key : null;
+
       const runCreate = async () => {
         return prisma.$transaction(async (tx) => {
           const { invoiceNumber } = await issueInvoiceNumber(
@@ -492,6 +501,26 @@ export async function POST(request: NextRequest) {
             },
           });
 
+          // Saved with the invoice, so a retry after a lost answer gets this
+          // one back, even if the server stopped before it could answer.
+          if (key) {
+            const answer = JSON.stringify({ invoice: newInvoice });
+            const kept = await completeIdempotentSuccessInTransaction({
+              tx,
+              scope: userId,
+              key,
+              method: "POST",
+              path: request.nextUrl.pathname,
+              rawBody,
+              responseBody:
+                answer.length > MAX_BODY_CACHE_BYTES
+                  ? JSON.stringify({ invoice: { id: newInvoice.id, invoiceNumber } })
+                  : answer,
+              responseStatus: 201,
+            });
+            if (!kept) throw new Error("Another request holds this invoice's key");
+          }
+
           return newInvoice;
         });
       };
@@ -515,9 +544,17 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      return NextResponse.json({ invoice }, { status: 201 });
+      return NextResponse.json(
+        { invoice },
+        {
+          status: 201,
+          headers: key
+            ? { "X-RestoreAssist-Idempotency-Completed-In-Transaction": "true" }
+            : {},
+        },
+      );
     } catch (error) {
       return fromException(request, error, { stage: "create" });
     }
-  });
+  }, { successCompletedInHandler: "when-marked" });
 }

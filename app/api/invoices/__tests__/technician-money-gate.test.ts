@@ -47,6 +47,7 @@ vi.mock("@/lib/gst/resolve-user-gst", () => ({
 }));
 // No Idempotency-Key header is sent; run the handler on the raw body.
 vi.mock("@/lib/idempotency", () => ({
+  getIdempotencyKey: () => ({ ok: true, key: null }),
   withIdempotency: async (
     req: NextRequest,
     _userId: string,

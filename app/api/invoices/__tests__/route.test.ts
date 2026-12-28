@@ -20,6 +20,7 @@ vi.mock("@/lib/gst/resolve-user-gst", () => ({
 // Idempotency-Key header is present. Stub it to that behaviour so the test
 // exercises the financial-calculation path directly.
 vi.mock("@/lib/idempotency", () => ({
+  getIdempotencyKey: () => ({ ok: true, key: null }),
   withIdempotency: (
     request: NextRequest,
     _userId: string,
