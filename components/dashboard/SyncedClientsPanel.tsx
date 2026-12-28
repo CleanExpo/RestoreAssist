@@ -30,6 +30,7 @@ import type {
   SyncedListResponse,
 } from "@/lib/synced-data/types";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { readImportResult } from "@/lib/integrations/import-result";
 
 interface SyncedClientsPanelProps {
   source: ExternalDataSource;
@@ -53,6 +54,11 @@ export function SyncedClientsPanel({
     totalPages: 0,
   });
   const [importingId, setImportingId] = useState<string | null>(null);
+  const [match, setMatch] = useState<{
+    row: SyncedClientRow;
+    clientId: string;
+    name: string;
+  } | null>(null);
   const [detail, setDetail] = useState<SyncedClientRow | null>(null);
 
   // When source/search change, always fetch page 1 (avoid racing page=N
@@ -117,24 +123,39 @@ export function SyncedClientsPanel({
     void fetchItems();
   }, [fetchItems]);
 
-  const importClient = async (row: SyncedClientRow) => {
+  /** `sameAs` is the client here that somebody has said this one is. */
+  const importClient = async (row: SyncedClientRow, sameAs?: string) => {
     if (!row.canImport || row.source !== "xero") return;
+    setMatch(null);
     try {
       setImportingId(row.id);
       const res = await fetch("/api/integrations/oauth/xero/clients", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clientIds: [row.externalId] }),
+        body: JSON.stringify({
+          clientIds: [row.externalId],
+          ...(sameAs ? { sameAs: { [row.externalId]: sameAs } } : {}),
+        }),
       });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast.error(body.error || body.message || "Import failed");
+      const result = readImportResult(
+        res.status,
+        await res.json().catch(() => null),
+        [row.externalId],
+      );
+      if (result.unknown) throw new Error("No clear answer");
+      const [problem] = result.problems;
+      if (problem) {
+        toast.error(problem.error);
+        if (problem.match) setMatch({ row, ...problem.match });
         return;
       }
-      toast.success(body.message || "Client imported");
+      toast.success("Client imported");
       void fetchItems();
     } catch {
-      toast.error("Import failed");
+      toast.error(
+        "No clear answer came back, so the client may be in already. Check the list below once it has loaded again.",
+      );
+      void fetchItems();
     } finally {
       setImportingId(null);
     }
@@ -200,6 +221,23 @@ export function SyncedClientsPanel({
 
   return (
     <>
+      {match && (
+        <div
+          role="alert"
+          className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-neutral-900 dark:text-amber-100"
+        >
+          {match.row.name} has the same email as {match.name}, who is already in
+          RestoreAssist. If they are different people, change one of the emails,
+          sync, then retry.
+          <button
+            type="button"
+            className="ml-3 underline"
+            onClick={() => void importClient(match.row, match.clientId)}
+          >
+            Same customer, link to {match.name}
+          </button>
+        </div>
+      )}
       <div
         className={cn(
           "rounded-lg border overflow-hidden",

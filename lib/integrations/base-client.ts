@@ -3,6 +3,7 @@
  * Abstract class that all provider clients extend
  */
 
+import { saveSyncedClients, saveSyncedJobs } from "@/lib/integrations/save-synced";
 import {
   getTokens,
   assertOAuthIntegration,
@@ -188,36 +189,7 @@ export abstract class BaseIntegrationClient {
     }
 
     const clients = await this.fetchClients();
-    let processed = 0;
-
-    for (const client of clients) {
-      await prisma.externalClient.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: client.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: client.externalId,
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: (client.rawData || {}) as any,
-        },
-        update: {
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: (client.rawData || {}) as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      processed++;
-    }
+    const processed = await saveSyncedClients(this.integrationId, clients);
 
     await this.logSyncResult("CLIENTS", processed);
     return processed;
@@ -233,38 +205,7 @@ export abstract class BaseIntegrationClient {
     }
 
     const jobs = await this.fetchJobs();
-    let processed = 0;
-
-    for (const job of jobs) {
-      await prisma.externalJob.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: job.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: job.externalId,
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: (job.rawData || {}) as any,
-        },
-        update: {
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: (job.rawData || {}) as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      processed++;
-    }
+    const processed = await saveSyncedJobs(this.integrationId, jobs);
 
     await this.logSyncResult("JOBS", processed);
     return processed;
@@ -274,36 +215,13 @@ export abstract class BaseIntegrationClient {
    * Sync mock clients for development mode
    */
   private async syncMockClients(): Promise<number> {
-    let processed = 0;
-
-    for (const client of MOCK_CLIENTS) {
-      await prisma.externalClient.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: client.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: client.externalId,
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: { mock: true, provider: this.provider },
-        },
-        update: {
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: { mock: true, provider: this.provider },
-          lastSyncedAt: new Date(),
-        },
-      });
-      processed++;
-    }
+    const processed = await saveSyncedClients(
+      this.integrationId,
+      MOCK_CLIENTS.map((client) => ({
+        ...client,
+        rawData: { mock: true, provider: this.provider },
+      })),
+    );
 
     await this.logSyncResult("CLIENTS", processed);
     return processed;
@@ -313,38 +231,13 @@ export abstract class BaseIntegrationClient {
    * Sync mock jobs for development mode
    */
   private async syncMockJobs(): Promise<number> {
-    let processed = 0;
-
-    for (const job of MOCK_JOBS) {
-      await prisma.externalJob.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: job.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: job.externalId,
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: { mock: true, provider: this.provider },
-        },
-        update: {
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: { mock: true, provider: this.provider },
-          lastSyncedAt: new Date(),
-        },
-      });
-      processed++;
-    }
+    const processed = await saveSyncedJobs(
+      this.integrationId,
+      MOCK_JOBS.map((job) => ({
+        ...job,
+        rawData: { mock: true, provider: this.provider },
+      })),
+    );
 
     await this.logSyncResult("JOBS", processed);
     return processed;

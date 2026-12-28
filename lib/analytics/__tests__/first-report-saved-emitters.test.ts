@@ -11,11 +11,9 @@
  * read as activated.
  *
  * How this is tested: each real route handler is imported and run against a
- * mocked database. `track` (the analytics writer) is mocked at its module
- * boundary; `isFirstTime` stays REAL, and reads an in-memory ActivationEvent
- * table that the mocked `track` writes to. The write lands on the next tick,
- * not synchronously, because in production `track` is fire-and-forget and its
- * database write can land after the rest of the request has run.
+ * mocked database, whose ActivationEvent table is kept in memory. The one
+ * writer (lib/analytics/first-event.ts) is REAL. `track`, which other events
+ * use, writes to the same table on the next tick, as in production.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
@@ -42,7 +40,10 @@ const h = vi.hoisted(() => {
             (r) => r.userId === where.userId && r.eventName === where.eventName,
           ).length,
       ),
+      create: vi.fn(),
     },
+    $executeRaw: vi.fn(),
+    $queryRaw: vi.fn(async () => []),
     user: { findUnique: fn() },
     report: {
       create: fn(),
@@ -69,8 +70,8 @@ const h = vi.hoisted(() => {
     // RA-8220: seed-demo records two sent update emails for the client timeline.
     clientCommsLog: { create: fn() },
     integration: { findFirst: fn(), findMany: fn() },
-    externalJob: { findMany: fn(), update: fn() },
-    externalClient: { findFirst: fn() },
+    externalJob: { findMany: fn(), findUniqueOrThrow: fn(), update: fn() },
+    externalClient: { findUnique: fn() },
     organization: { findFirst: fn(), update: fn() },
     invoiceTemplate: { updateMany: fn() },
     idempotencyRecord: { findUnique: fn(), updateMany: fn() },
@@ -88,7 +89,7 @@ const h = vi.hoisted(() => {
   return { table, track, db, getServerSession: vi.fn(), getEffectiveSubscription };
 });
 
-// ── Analytics: `track` mocked, `isFirstTime` real ────────────────────────────
+// ── Analytics: `track` mocked, the first-time writer real ────────────────────
 vi.mock("@/lib/analytics/track", async () => {
   const actual = await vi.importActual<typeof import("@/lib/analytics/track")>(
     "@/lib/analytics/track",
@@ -286,11 +287,9 @@ const EVENT = "first_report_saved";
 /** Let fire-and-forget analytics writes land. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-/** Every first_report_saved emission for this user, in call order. */
+/** Every first_report_saved event recorded for this user, in order. */
 function emitted(userId: string) {
-  return h.track.mock.calls.filter(
-    ([uid, name]) => uid === userId && name === EVENT,
-  );
+  return h.table.filter((r) => r.userId === userId && r.eventName === EVENT);
 }
 
 function signIn(userId: string, role = "USER") {
@@ -342,6 +341,9 @@ beforeEach(() => {
     typeof arg === "function"
       ? (arg as (tx: typeof h.db) => unknown)(h.db)
       : Promise.all(arg as Promise<unknown>[]),
+  );
+  h.db.activationEvent.create.mockImplementation(
+    async ({ data }: { data: (typeof h.table)[number] }) => h.table.push(data),
   );
   // The faked withIdempotency above always grants the reservation, so the
   // route's in-transaction completion of that reservation succeeds.
@@ -404,7 +406,7 @@ describe("counted: POST /api/reports (full report form)", () => {
 
     expect(h.db.report.create).toHaveBeenCalledTimes(2);
     expect(emitted(user)).toHaveLength(1);
-    expect(emitted(user)[0][2]).toEqual({ reportId: firstId });
+    expect(emitted(user)[0].properties).toEqual({ reportId: firstId });
   });
 });
 
@@ -439,7 +441,7 @@ describe("counted: POST /api/reports/initial-entry (Reports → New form)", () =
 
     expect(h.db.report.create).toHaveBeenCalledTimes(2);
     expect(emitted(user)).toHaveLength(1);
-    expect(emitted(user)[0][2]).toEqual({ reportId: firstReport.id });
+    expect(emitted(user)[0].properties).toEqual({ reportId: firstReport.id });
   });
 });
 
@@ -488,7 +490,7 @@ describe("counted: POST /api/reports/generate-enhanced (AI report writer)", () =
 
     expect(h.db.report.create).toHaveBeenCalledTimes(2);
     expect(emitted(user)).toHaveLength(1);
-    expect(emitted(user)[0][2]).toEqual({ reportId: firstId });
+    expect(emitted(user)[0].properties).toEqual({ reportId: firstId });
   });
 
   it("does not record it when regenerating an EXISTING report (not a new report)", async () => {
@@ -518,6 +520,7 @@ describe("counted: POST /api/reports/generate-enhanced (AI report writer)", () =
 
 describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a connected job system)", () => {
   const params = () => ({ params: Promise.resolve({ provider: "xero" }) });
+  const saved = emitted;
   const job = (externalId: string, claimId: string | null = null) => ({
     id: `ej-${externalId}`,
     externalId,
@@ -534,7 +537,16 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     h.db.integration.findMany.mockResolvedValue([{ id: "integration-1", userId: "u-import", workspaceId: null,
       provider: "XERO", name: "Xero", icon: null, config: null, status: "CONNECTED", tenantId: "org",
       realmId: null, companyId: null, tokenExpiresAt: null }]);
-    h.db.externalJob.update.mockResolvedValue({});
+    h.db.externalJob.findUniqueOrThrow.mockImplementation(
+      async ({ where }: { where: { integrationId_externalId: { externalId: string } } }) => {
+        const lists = await Promise.all(
+          h.db.externalJob.findMany.mock.results.map((result) => result.value),
+        );
+        return lists
+          .flat()
+          .find((row) => row.externalId === where.integrationId_externalId.externalId);
+      },
+    );
   });
 
   it("records first_report_saved ONCE for a first import of several jobs, and not on a later import", async () => {
@@ -543,7 +555,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
 
     h.db.externalJob.findMany.mockResolvedValueOnce([job("A"), job("B")]);
     const first = await postImportJobs(
-      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A", "B"] }),
+      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A", "B"], jobType: "WATER" }),
       params(),
     );
     expect(first.status).toBe(200);
@@ -552,24 +564,24 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
 
     h.db.externalJob.findMany.mockResolvedValueOnce([job("C")]);
     const second = await postImportJobs(
-      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["C"] }),
+      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["C"], jobType: "WATER" }),
       params(),
     );
     expect(second.status).toBe(200);
     await settle();
 
     expect(h.db.report.create).toHaveBeenCalledTimes(3);
-    expect(emitted(user)).toHaveLength(1);
+    expect(saved(user)).toHaveLength(1);
   });
 
   it("does not record it when every job was already imported (no report created)", async () => {
     const user = "u-import-relink";
     signIn(user);
     h.db.externalJob.findMany.mockResolvedValueOnce([job("A", "report-existing")]);
-    h.db.report.findFirst.mockResolvedValue({ id: "report-existing" });
+    h.db.report.findFirst.mockResolvedValue({ id: "report-existing", hazardType: "Water" });
 
     const res = await postImportJobs(
-      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A"] }),
+      jsonRequest("/api/integrations/oauth/xero/jobs", { jobIds: ["A"], jobType: "WATER" }),
       params(),
     );
     expect(res.status).toBe(200);
@@ -577,7 +589,7 @@ describe("counted: POST /api/integrations/oauth/[provider]/jobs (import from a c
     await settle();
 
     expect(h.db.report.create).not.toHaveBeenCalled();
-    expect(emitted(user)).toHaveLength(0);
+    expect(saved(user)).toHaveLength(0);
   });
 });
 
@@ -622,7 +634,7 @@ describe("counted: POST /api/inspections/[id]/submit (inspection submitted as a 
 
     expect(h.db.inspection.updateMany).toHaveBeenCalledTimes(2);
     expect(emitted(user)).toHaveLength(1);
-    expect(emitted(user)[0][2]).toEqual({
+    expect(emitted(user)[0].properties).toEqual({
       inspectionId: "insp-1",
       reportId: null,
     });

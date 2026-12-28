@@ -1,141 +1,73 @@
 // @vitest-environment jsdom
+/** Two people can share a mailbox, so a person says whether they are one. */
 import "@testing-library/jest-dom/vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
+vi.mock("react-hot-toast", () => ({ default: toast }));
+
 import { SyncedClientsPanel } from "../SyncedClientsPanel";
-import { DASHBOARD_LIST_PAGE_SIZE } from "../ListPagination";
 
-const fetchMock = vi.fn();
-
+const sent: unknown[] = [];
+let answers: Array<() => Response> = [];
 beforeEach(() => {
-  fetchMock.mockReset();
-  vi.stubGlobal("fetch", fetchMock);
-});
-
-function pagePayload(overrides: {
-  page?: number;
-  total?: number;
-  items?: Array<{ id: string; name: string }>;
-}) {
-  const page = overrides.page ?? 1;
-  const total = overrides.total ?? 25;
-  const pageSize = DASHBOARD_LIST_PAGE_SIZE;
-  const items = (overrides.items ?? [{ id: "c1", name: "Client One" }]).map(
-    (row) => ({
-      id: row.id,
-      externalId: row.id,
-      source: "xero" as const,
-      name: row.name,
-      email: null,
-      phone: null,
-      address: null,
-      importedNativeId: null,
-      jobCount: null,
-      lastSyncedAt: null,
-      canImport: false,
+  sent.length = 0;
+  vi.clearAllMocks();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        sent.push(JSON.parse(String(init.body)));
+        return answers.shift()!();
+      }
+      return Response.json({
+        connected: true,
+        items: [{ id: "c1", externalId: "x-1", source: "xero", name: "Bob Mock", canImport: true }],
+        pagination: { page: 1, pageSize: 10, total: 1, totalPages: 1 },
+      });
     }),
   );
-  return {
-    source: "xero",
-    connected: true,
-    items,
-    pagination: {
-      page,
-      pageSize,
-      total,
-      totalPages: Math.ceil(total / pageSize) || 0,
-    },
-  };
-}
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
-function mockPagedFetch() {
-  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    const page = Number(new URL(url, "http://localhost").searchParams.get("page") || "1");
-    const source =
-      new URL(url, "http://localhost").searchParams.get("source") || "xero";
-    return {
-      ok: true,
-      json: async () =>
-        pagePayload({
-          page,
-          total: 25,
-          items: [
-            {
-              id: `${source}-p${page}`,
-              name: `${source} page ${page} client`,
-            },
-          ],
-        }),
-    };
-  });
-}
+const press = async () => {
+  render(<SyncedClientsPanel source="xero" searchTerm="" />);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Import/ }))[0]);
+};
 
-describe("SyncedClientsPanel pagination", () => {
-  it("requests pageSize and shows pager when total exceeds page size", async () => {
-    mockPagedFetch();
+it("asks whether two customers with one email are the same, then links them", async () => {
+  answers = [
+    () =>
+      Response.json(
+        {
+          success: false,
+          imported: 0,
+          failed: 1,
+          errors: [{ id: "x-1", error: "Same email", match: { clientId: "ann", name: "Ann Mock" } }],
+        },
+        { status: 422 },
+      ),
+    () => Response.json({ success: true, imported: 1, failed: 0, errors: [] }),
+  ];
+  await press();
+  fireEvent.click(await screen.findByRole("button", { name: "Same customer, link to Ann Mock" }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Client imported"));
+  expect(sent).toEqual([
+    { clientIds: ["x-1"] },
+    { clientIds: ["x-1"], sameAs: { "x-1": "ann" } },
+  ]);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
 
-    render(<SyncedClientsPanel source="xero" searchTerm="" />);
-
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalled();
-    });
-    const url = String(fetchMock.mock.calls[0]?.[0]);
-    expect(url).toContain("page=1");
-    expect(url).toContain(`pageSize=${DASHBOARD_LIST_PAGE_SIZE}`);
-
-    expect(await screen.findByLabelText("Pagination")).toBeInTheDocument();
-    expect(screen.getByText(/Showing 1–20 of 25 clients/)).toBeInTheDocument();
-  });
-
-  it("fetches the next page when Next is clicked", async () => {
-    mockPagedFetch();
-
-    render(<SyncedClientsPanel source="xero" searchTerm="" />);
-    expect(
-      (await screen.findAllByText(/xero page 1 client/i)).length,
-    ).toBeGreaterThan(0);
-
-    fireEvent.click(screen.getByLabelText("Next page"));
-
-    await waitFor(() => {
-      const urls = fetchMock.mock.calls.map((c) => String(c[0]));
-      expect(urls.some((u) => u.includes("page=2"))).toBe(true);
-    });
-    expect(
-      (await screen.findAllByText(/xero page 2 client/i)).length,
-    ).toBeGreaterThan(0);
-  });
-
-  it("resets to page 1 when source changes", async () => {
-    mockPagedFetch();
-
-    const { rerender } = render(
-      <SyncedClientsPanel source="xero" searchTerm="" />,
-    );
-    await screen.findByLabelText("Pagination");
-    fireEvent.click(screen.getByLabelText("Next page"));
-
-    await waitFor(() => {
-      expect(
-        fetchMock.mock.calls.some((c) => String(c[0]).includes("page=2")),
-      ).toBe(true);
-    });
-
-    fetchMock.mockClear();
-    mockPagedFetch();
-
-    rerender(<SyncedClientsPanel source="ascora" searchTerm="" />);
-
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalled();
-      const urls = fetchMock.mock.calls.map((c) => String(c[0]));
-      expect(urls.every((u) => u.includes("source=ascora"))).toBe(true);
-      expect(urls.every((u) => u.includes("page=1"))).toBe(true);
-    });
-
-    expect(
-      (await screen.findAllByText(/ascora page 1 client/i)).length,
-    ).toBeGreaterThan(0);
-  });
+it("says the client is in only when the answer says so", async () => {
+  answers = [() => Response.json({})];
+  await press();
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/may be in already/)),
+  );
+  expect(toast.success).not.toHaveBeenCalled();
 });

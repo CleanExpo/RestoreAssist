@@ -3,6 +3,7 @@
  * OAuth 2.0 with PKCE support
  */
 
+import { saveSyncedClient, saveSyncedJob } from "@/lib/integrations/save-synced";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -562,32 +563,7 @@ export class XeroClient extends BaseIntegrationClient {
         const claimed = await updateXeroBinding(original, {}, tx);
         if (!claimed.ok) throw new Error(claimed.detail);
         for (const client of clients.slice(offset, offset + 100)) {
-          await tx.externalClient.upsert({
-            select: { id: true },
-            where: {
-              integrationId_externalId: {
-                integrationId: this.integrationId,
-                externalId: client.externalId,
-              },
-            },
-            create: {
-              integrationId: this.integrationId,
-              externalId: client.externalId,
-              name: client.name,
-              email: client.email,
-              phone: client.phone,
-              address: client.address,
-              rawData: client.rawData as any,
-            },
-            update: {
-              name: client.name,
-              email: client.email,
-              phone: client.phone,
-              address: client.address,
-              rawData: client.rawData as any,
-              lastSyncedAt: new Date(),
-            },
-          });
+          await saveSyncedClient(tx, this.integrationId, client);
           synced++;
         }
         this.binding = claimed.data;
@@ -610,32 +586,7 @@ export class XeroClient extends BaseIntegrationClient {
         const claimed = await updateXeroBinding(original, {}, tx);
         if (!claimed.ok) throw new Error(claimed.detail);
         for (const job of jobs.slice(offset, offset + 100)) {
-          await tx.externalJob.upsert({
-            select: { id: true },
-            where: {
-              integrationId_externalId: {
-                integrationId: this.integrationId,
-                externalId: job.externalId,
-              },
-            },
-            create: {
-              integrationId: this.integrationId,
-              externalId: job.externalId,
-              title: job.title,
-              status: job.status,
-              clientExternalId: job.clientExternalId,
-              description: job.description,
-              rawData: job.rawData as any,
-            },
-            update: {
-              title: job.title,
-              status: job.status,
-              clientExternalId: job.clientExternalId,
-              description: job.description,
-              rawData: job.rawData as any,
-              lastSyncedAt: new Date(),
-            },
-          });
+          await saveSyncedJob(tx, this.integrationId, job);
           synced++;
         }
         this.binding = claimed.data;

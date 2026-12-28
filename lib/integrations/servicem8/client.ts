@@ -3,6 +3,7 @@
  * Reference implementation for OAuth + API integration
  */
 
+import { saveSyncedClients, saveSyncedJobs } from "@/lib/integrations/save-synced";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -235,38 +236,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
    */
   async syncClients(): Promise<number> {
     const clients = await this.fetchClients();
-    let synced = 0;
-
-    for (const client of clients) {
-      await prisma.externalClient.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: client.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: client.externalId,
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: (client.rawData ?? null) as any,
-        },
-        update: {
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: (client.rawData ?? null) as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      synced++;
-    }
-
-    return synced;
+    return saveSyncedClients(this.integrationId, clients);
   }
 
   /**
@@ -274,40 +244,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
    */
   async syncJobs(): Promise<number> {
     const jobs = await this.fetchJobs();
-    let synced = 0;
-
-    for (const job of jobs) {
-      await prisma.externalJob.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: job.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: job.externalId,
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: (job.rawData ?? null) as any,
-        },
-        update: {
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: (job.rawData ?? null) as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      synced++;
-    }
-
-    return synced;
+    return saveSyncedJobs(this.integrationId, jobs);
   }
 
   /**

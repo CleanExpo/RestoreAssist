@@ -38,7 +38,7 @@ beforeEach(() => {
     if (!same) return { count: 0 };
     Object.assign(state.row, data, { updatedAt: data.updatedAt ?? new Date(+state.row.updatedAt + 1) }); state.writes.push(data); return { count: 1 };
   });
-  mocks.transaction.mockImplementation(async callback => callback({ integration: { updateMany: mocks.updateMany }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert } }));
+  mocks.transaction.mockImplementation(async callback => callback({ $queryRaw: async () => [], integration: { updateMany: mocks.updateMany }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert } }));
   vi.stubEnv("XERO_CLIENT_ID", "synthetic-client"); vi.stubEnv("XERO_CLIENT_SECRET", "synthetic-secret");
   vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("Unexpected synthetic request denied"); }));
 });
