@@ -133,11 +133,13 @@ export async function seedReferenceClaimExitSpine(
       reportId: args.reportId,
       approvalType: "COST_ESTIMATE",
       status: "APPROVED",
+      requestedAt: clientSaidYesAt,
       respondedAt: clientSaidYesAt,
       amount: totalIncGST,
     },
     update: {
       status: "APPROVED",
+      requestedAt: clientSaidYesAt,
       respondedAt: clientSaidYesAt,
       amount: totalIncGST,
     },

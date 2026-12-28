@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
-import { ASKED_ABOUT } from "@/lib/estimate/client-approval";
+import { openClientRequests } from "@/lib/estimate/client-approval";
 import { toClientPortalReportListItem } from "@/lib/portal/client-safe-report";
 
 // GET /api/portal/reports - Get reports for logged-in client (bearer JWT)
@@ -27,17 +27,6 @@ export async function GET(request: NextRequest) {
         createdAt: true,
         updatedAt: true,
         completionDate: true,
-        ...ASKED_ABOUT,
-        approvals: {
-          orderBy: {
-            createdAt: "desc",
-          },
-          select: {
-            approvalType: true,
-            status: true,
-            amount: true,
-          },
-        },
       },
       orderBy: {
         createdAt: "desc",
@@ -45,8 +34,12 @@ export async function GET(request: NextRequest) {
       take: 100,
     });
 
+    const open = await openClientRequests(prisma, reports.map((report) => report.id));
     const reportsWithApprovalStatus = reports.map((report) =>
-      toClientPortalReportListItem(report),
+      toClientPortalReportListItem(
+        report,
+        open.filter((request) => request.reportId === report.id).length,
+      ),
     );
 
     return NextResponse.json({ reports: reportsWithApprovalStatus });

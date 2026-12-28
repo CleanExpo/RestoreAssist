@@ -9,9 +9,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
-vi.mock("react-hot-toast", () => ({
-  default: { success: vi.fn(), error: vi.fn() },
-}));
+const toast = vi.hoisted(() => Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }));
+vi.mock("react-hot-toast", () => ({ default: toast }));
 vi.mock("@/components/EstimateStatusWorkflow", () => ({
   EstimateStatusWorkflow: () => null,
   estimateForParent: () => null,
@@ -20,7 +19,11 @@ vi.mock("@/components/estimation/LineItemLibraryPicker", () => ({
   LineItemLibraryPicker: () => null,
 }));
 vi.mock("@/components/estimation/ImportRoomsFromFloorPlanButton", () => ({
-  ImportRoomsFromFloorPlanButton: () => null,
+  ImportRoomsFromFloorPlanButton: ({ onImported }: { onImported: (e: object) => void }) => (
+    <button onClick={() => onImported({ lineItems: [], clientAnswerRetired: true })}>
+      Import rooms
+    </button>
+  ),
 }));
 
 import EstimationEngine from "@/components/EstimationEngine";
@@ -59,6 +62,20 @@ afterEach(() => {
 });
 
 describe("EstimationEngine with a saved estimate", () => {
+  it("says the client has to be asked again after rooms are imported", () => {
+    const view = render(
+      <EstimationEngine
+        reportId="report-1"
+        initialEstimateData={saved}
+        onEstimateComplete={() => {}}
+        onCancel={() => {}}
+      />,
+    );
+    fireEvent.mouseDown(view.getByRole("tab", { name: /Line Items/ }));
+    fireEvent.click(view.getByText("Import rooms"));
+    expect(toast).toHaveBeenCalledWith(expect.stringMatching(/asked to approve it again/));
+  });
+
   it("saves back the lines it was opened with", async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,

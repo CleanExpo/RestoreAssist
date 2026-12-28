@@ -98,6 +98,7 @@ export function scopeBody(job: Job) {
     reportId: job.report,
     scopeType: "WATER",
     siteVariables: { affectedAreaM2: 30 },
+    labourParameters: { roles: [{ role: "Lead Tech", rate: 75, hours: 12 }] },
     summary: { labourCostTotal: PRICE.subtotal, totalDuration: 3 },
   };
 }

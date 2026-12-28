@@ -33,8 +33,6 @@ interface Report {
   updatedAt: string;
   completionDate: string | null;
   pendingApprovals: number;
-  approvedCount: number;
-  rejectedCount: number;
 }
 
 export default function PortalDashboard() {

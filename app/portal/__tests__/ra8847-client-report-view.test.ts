@@ -61,6 +61,7 @@ vi.mock("@/lib/prisma", () => ({
       update: async () => ({}),
     },
     user: { findUnique: async () => h.user },
+    reportApproval: { findMany: async () => [] },
   },
 }));
 vi.mock("@/lib/portal/require-client-auth", () => ({

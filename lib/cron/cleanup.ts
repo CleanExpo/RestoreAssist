@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { FOUNDING_TRIAL_DECISION_EVENT } from "@/lib/security-audit";
+import { LASTING_EVENTS } from "@/lib/security-audit";
 import type { CronJobResult } from "./runner";
 
 /**
@@ -77,10 +77,10 @@ export async function cleanupOldData(): Promise<CronJobResult> {
   totalCleaned += deletedEmails.count;
   details.scheduledEmails = deletedEmails.count;
 
-  // 6. Old security events, but not the lasting record of Founding Trial decisions
+  // 6. Old security events, but not the lasting records
   const secCutoff = new Date(now - 90 * 24 * 60 * 60 * 1000);
   const deletedSecEvents = await prisma.securityEvent.deleteMany({
-    where: { createdAt: { lt: secCutoff }, eventType: { not: FOUNDING_TRIAL_DECISION_EVENT } },
+    where: { createdAt: { lt: secCutoff }, eventType: { notIn: LASTING_EVENTS } },
   });
   totalCleaned += deletedSecEvents.count;
   details.securityEvents = deletedSecEvents.count;

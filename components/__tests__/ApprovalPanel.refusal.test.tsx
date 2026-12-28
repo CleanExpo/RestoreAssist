@@ -53,9 +53,10 @@ const pending = {
   respondedAt: null,
   clientComments: null,
   amount: 100,
+  open: true,
 };
 
-function serverRefuses(message: string) {
+function serverRefuses(message: string, approvals = [pending], earlier: object[] = []) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_url: string, init?: RequestInit) =>
@@ -63,12 +64,13 @@ function serverRefuses(message: string) {
         ? {
             ok: false,
             status: 409,
+            headers: new Headers(),
             json: async () => ({ error: { code: "CONFLICT", message } }),
           }
         : {
             ok: true,
             status: 200,
-            json: async () => ({ approvals: [pending] }),
+            json: async () => ({ approvals, earlier }),
           },
     ),
   );
@@ -112,5 +114,50 @@ describe("ApprovalPanel refusals", () => {
       ),
     );
     expect(screen.getByRole("button", { name: "Submit" })).toBeInTheDocument();
+  });
+
+  it("a refused request is a new request the next time, not a replay of the refusal", async () => {
+    serverRefuses("Save the estimate first.");
+    render(<ApprovalPanel reportId="rep_1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Request Approval/ }));
+    fireEvent.change(await screen.findByLabelText("Approval type"), {
+      target: { value: "COST_ESTIMATE" },
+    });
+    for (const times of [1, 2]) {
+      fireEvent.click(await screen.findByRole("button", { name: "Submit" }));
+      await waitFor(() => expect(toastError).toHaveBeenCalledTimes(times));
+    }
+    const keys = vi
+      .mocked(fetch)
+      .mock.calls.filter(([, init]) => init?.method === "POST")
+      .map(([, init]) => (init!.headers as Record<string, string>)["Idempotency-Key"]);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it("offers no answer on a request that has to be asked again", async () => {
+    serverRefuses("", [{ ...pending, open: false }]);
+    render(<ApprovalPanel reportId="rep_1" />);
+    expect(await screen.findByText(/Request it again/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it("keeps an earlier answer and the client's note where the office can read them", async () => {
+    serverRefuses("", [], [
+      {
+        id: "client-retired:ap_0",
+        approvalType: "COST_ESTIMATE",
+        status: "REJECTED",
+        amount: 2677.14,
+        respondedAt: "2026-12-02T00:00:00.000Z",
+        retiredAt: "2026-12-03T00:00:00.000Z",
+        clientComments: "Too dear",
+      },
+    ]);
+    render(<ApprovalPanel reportId="rep_1" />);
+    expect(await screen.findByText("Earlier answers (1)")).toBeInTheDocument();
+    expect(screen.getByText(/Too dear/)).toBeInTheDocument();
+    expect(screen.getByText(/2,677.14/)).toBeInTheDocument();
+    expect(screen.getByText(/No longer counts/)).toBeInTheDocument();
   });
 });

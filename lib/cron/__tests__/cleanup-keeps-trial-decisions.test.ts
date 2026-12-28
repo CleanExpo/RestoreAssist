@@ -26,9 +26,11 @@ import { cleanupOldData } from "../cleanup";
 describe("the clean-up of old security events", () => {
   beforeEach(() => securityEvents.mockClear());
 
-  it("keeps the record of what staff did to a Founding Trial", async () => {
+  it("keeps Founding Trial decisions and what clients were asked to approve", async () => {
     await cleanupOldData();
     expect(securityEvents).toHaveBeenCalledTimes(1);
-    expect(securityEvents.mock.calls[0][0].where).toMatchObject({ eventType: { not: "FOUNDING_TRIAL_DECISION" } });
+    expect(securityEvents.mock.calls[0][0].where).toMatchObject({
+      eventType: { notIn: ["FOUNDING_TRIAL_DECISION", "CLIENT_APPROVAL"] },
+    });
   });
 });

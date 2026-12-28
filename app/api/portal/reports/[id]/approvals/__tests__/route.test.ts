@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { asked as askedClient, job } from "@/lib/estimate/__tests__/helpers/asked";
 
 // STORM T10 — insurer/client report approvals (Linda, portal). Locks the
 // client-only auth, input validation, tenant-scoped report ownership, and that
@@ -39,11 +40,12 @@ type Row = {
   clientComments: string | null;
   respondedAt: Date | null;
 };
-/** The report's one row for the question, and its estimate. */
-const db: { row: Row | null; estimate: { status: string; totalIncGST: number } } = {
-  row: null,
-  estimate: { status: "CLIENT_REVIEW", totalIncGST: 2677.14 },
-};
+/** The report's one row for the question, what was kept of it, and the job now. */
+const db: {
+  row: Row | null;
+  record: { id: string; details: string } | null;
+  job: ReturnType<typeof job>;
+} = { row: null, record: null, job: job() };
 vi.mock("@/lib/prisma", () => {
   const prisma = {
     $queryRaw: async () => [],
@@ -53,7 +55,11 @@ vi.mock("@/lib/prisma", () => {
     },
     report: {
       findFirst: (...a: unknown[]) => reportFindFirst(...a),
-      findUniqueOrThrow: async () => ({ estimates: [db.estimate], scope: { id: "s_1" } }),
+      findUniqueOrThrow: async () => db.job,
+    },
+    securityEvent: {
+      findMany: async (args: { where: { id: { in: string[] } } }) =>
+        db.record && args.where.id.in.includes(db.record.id) ? [db.record] : [],
     },
     reportApproval: {
       findUnique: async (args: {
@@ -105,15 +111,17 @@ const approve = {
   approvalId: "ap_1",
   status: "APPROVED",
 };
-const asked = (over: Partial<Row> = {}): Row => ({
-  id: "ap_1",
-  approvalType: "COST_ESTIMATE",
-  status: "PENDING",
-  amount: 2677.14,
-  clientComments: null,
-  respondedAt: null,
-  ...over,
-});
+/** The office asks, then `over` changes the row behind the client's back. */
+async function asked(over: Partial<Row> = {}, type: "COST_ESTIMATE" | "SCOPE_OF_WORK" = "COST_ESTIMATE") {
+  const { row, record } = await askedClient(type);
+  db.row = { ...row, ...over };
+  db.record = record;
+}
+/** Sends an answer, and says what became of the row. */
+async function reply(req: NextRequest) {
+  const res = await POST(req, ctx);
+  return { status: res.status, saved: db.row?.status, at: db.row?.respondedAt };
+}
 const cost = (over: object = {}) =>
   postReq({ ...approve, approvalType: "COST_ESTIMATE", ...over });
 
@@ -123,7 +131,8 @@ beforeEach(() => {
   reportFindFirst.mockResolvedValue({ id: "r_1" });
   clientUserFindUnique.mockReset();
   db.row = null;
-  db.estimate = { status: "CLIENT_REVIEW", totalIncGST: 2677.14 };
+  db.record = null;
+  db.job = job();
   authenticateClientRequest.mockResolvedValue(clientClaims);
   clientUserFindUnique.mockResolvedValue({
     id: "u_c",
@@ -163,7 +172,7 @@ describe("POST /api/portal/reports/[id]/approvals", () => {
   });
 
   it("records the decision, the note and the time, and leaves the price alone", async () => {
-    db.row = asked();
+    await asked();
     const res = await POST(
       cost({ status: "CHANGES_REQUESTED", clientComments: "Split the drying", amount: 5 }),
       ctx,
@@ -178,59 +187,57 @@ describe("POST /api/portal/reports/[id]/approvals", () => {
   });
 
   it("answers a scope request, which has no price", async () => {
-    db.row = asked({ approvalType: "SCOPE_OF_WORK", amount: null });
-    expect((await POST(postReq(approve), ctx)).status).toBe(201);
-    expect(db.row.status).toBe("APPROVED");
+    await asked({}, "SCOPE_OF_WORK");
+    expect(await reply(postReq(approve))).toMatchObject({ status: 201, saved: "APPROVED" });
   });
 
-  it.each<[string, () => Promise<Response>]>([
-    ["nothing was asked", () => POST(cost(), ctx)],
-    [
-      "the page shows an older request",
-      () => ((db.row = asked({ id: "ap_2" })), POST(cost(), ctx)),
-    ],
-    [
-      "the page doesn't say which request it shows",
-      () => ((db.row = asked()), POST(cost({ approvalId: undefined }), ctx)),
-    ],
-    [
-      "the estimate now has another price",
-      () => (
-        (db.row = asked()), (db.estimate.totalIncGST = 2677.15), POST(cost(), ctx)
-      ),
-    ],
-    [
-      "the quote was withdrawn",
-      () => (
-        (db.row = asked()), (db.estimate.status = "WITHDRAWN"), POST(cost(), ctx)
-      ),
-    ],
-    [
-      "there is no price to say yes to",
-      () => ((db.row = asked({ amount: null })), POST(cost(), ctx)),
-    ],
-    [
-      "it was already answered another way",
-      () => ((db.row = asked({ status: "REJECTED" })), POST(cost(), ctx)),
-    ],
-  ])("refuses when %s, and writes nothing", async (_name, send) => {
-    const sent = send();
+  it.each<[string, () => unknown]>([
+    ["nothing was asked", () => undefined],
+    ["the page shows an older request", () => asked({ id: "ap_2" })],
+    ["the estimate now has another price", async () => {
+      await asked();
+      db.job.estimates[0].totalIncGST = 2677.15;
+    }],
+    ["the quote was withdrawn", async () => {
+      await asked();
+      db.job.estimates[0].status = "WITHDRAWN";
+    }],
+    ["the quote now follows another scope", async () => {
+      await asked();
+      db.job.estimates[0].scopeId = "s_2";
+    }],
+    ["the job now belongs to another client", async () => {
+      await asked();
+      db.job.clientId = "c_2";
+    }],
+    ["it is from before anyone recorded what was asked", async () => {
+      await asked();
+      db.record = null;
+    }],
+    ["there is no price to say yes to", () => asked({ amount: null })],
+    ["it was already answered another way", () => asked({ status: "REJECTED" })],
+  ])("refuses when %s, and writes nothing", async (_name, given) => {
+    await given();
     const before = db.row && { ...db.row };
-    expect((await sent).status).toBe(409);
+    expect((await POST(cost(), ctx)).status).toBe(409);
     expect(db.row).toEqual(before);
   });
 
-  it("lets a client turn down a request that has no price", async () => {
-    db.row = asked({ amount: null });
-    expect((await POST(cost({ status: "REJECTED" }), ctx)).status).toBe(201);
+  it("refuses when the page doesn't say which request it shows", async () => {
+    await asked();
+    expect(await reply(cost({ approvalId: undefined }))).toMatchObject({
+      status: 409,
+      saved: "PENDING",
+    });
   });
 
   it("confirms the same answer again, when its first reply was lost", async () => {
-    db.row = asked();
-    await POST(cost(), ctx);
-    const first = db.row.respondedAt;
-    expect((await POST(cost(), ctx)).status).toBe(201);
-    expect(db.row.respondedAt).toBe(first);
+    await asked();
+    const first = await reply(cost());
+    expect(first).toEqual({ status: 201, saved: "APPROVED", at: expect.any(Date) });
+    const again = await reply(cost());
+    expect(again).toEqual(first);
+    expect(again.at).toBe(first.at);
   });
 
   it("answers 400 to a body that isn't an object, and to a note that isn't text", async () => {

@@ -100,8 +100,15 @@ export function mergeSketchRoomLines<T extends { code?: string | null }>(
   ];
 }
 
+export type SavedFromSketch = {
+  id?: string;
+  lineItems?: EstimatePostLineItem[];
+  /** The client has to be asked again about the changed quote. */
+  clientAnswerRetired?: boolean;
+};
+
 export type CreateEstimateFromSketchResult =
-  | { ok: true; estimate: { id?: string; lineItems?: EstimatePostLineItem[] } }
+  | { ok: true; estimate: SavedFromSketch }
   | { ok: false; error: string };
 
 /**
@@ -197,6 +204,6 @@ export async function createEstimateFromSketch(input: {
 
   return {
     ok: true,
-    estimate: postBody as { id?: string; lineItems?: EstimatePostLineItem[] },
+    estimate: postBody as SavedFromSketch,
   };
 }

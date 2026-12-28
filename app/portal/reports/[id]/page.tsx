@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { PortalApprovalAction } from "@/components/portal/PortalApprovalAction";
+import { ScopeWork } from "@/components/portal/ScopeWork";
 import { ClientPriceSummary } from "@/components/portal/ClientPriceSummary";
 import type { ClientPrice } from "@/lib/portal/client-price";
 import { portalApprovalState } from "@/lib/portal/approval-state";
@@ -47,7 +48,6 @@ interface Report {
   createdAt: string;
   updatedAt: string;
   completionDate: string | null;
-  scopeOfWorksDocument: string | null;
   client: {
     name: string;
     email: string;
@@ -67,6 +67,8 @@ interface Report {
     respondedAt: string | null;
     clientComments: string | null;
     price?: ClientPrice | null;
+    /** The work a scope request is about. */
+    work?: string[] | null;
     open: boolean;
   }>;
 }
@@ -503,24 +505,14 @@ export default function PortalReportDetail({
                 Review and approve the proposed scope of work for this
                 restoration project.
               </p>
-              <p className="mt-2 text-xs text-slate-500">
-                This client copy excludes reviewer-only classifications and raw readings.
-              </p>
-              {report.scopeOfWorksDocument ? (
-                <details className="mt-3 border border-brand-slate/20 rounded-lg">
-                  <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-brand-navy bg-brand-cloud rounded-lg">
-                    View Scope of Works document
-                  </summary>
-                  <pre className="p-3 max-h-96 overflow-y-auto whitespace-pre-wrap text-xs text-brand-slate font-sans">
-                    {report.scopeOfWorksDocument}
-                  </pre>
-                </details>
-              ) : (
-                <p className="mt-3 text-xs text-brand-slate italic">
-                  The scope of works document has not been provided yet — ask
-                  your contractor before approving.
-                </p>
-              )}
+              <ScopeWork
+                work={
+                  scopeState.kind === "requested" || scopeState.kind === "answered"
+                    ? scopeState.approval.work
+                    : undefined
+                }
+                className="text-slate-300"
+              />
               {scopeApproval?.clientComments && (
                 <div className="mt-3 p-3 bg-brand-cloud rounded">
                   <p className="text-sm font-medium text-brand-navy mb-1">
@@ -619,6 +611,9 @@ export default function PortalReportDetail({
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            {draft?.request.approvalType === "SCOPE_OF_WORK" && (
+              <ScopeWork work={draft.request.work} className="text-foreground" />
+            )}
             {draft?.request.approvalType === "COST_ESTIMATE" && (
               <ClientPriceSummary
                 price={draft.request.price}
@@ -641,8 +636,9 @@ export default function PortalReportDetail({
                 <option value="" disabled>
                   Choose your answer
                 </option>
-                {(draft?.request.approvalType !== "COST_ESTIMATE" ||
-                  draft.request.price) && (
+                {(draft?.request.approvalType === "COST_ESTIMATE"
+                  ? draft.request.price
+                  : draft?.request.work?.length) && (
                   <option value="APPROVED">Approve</option>
                 )}
                 <option value="REJECTED">Reject</option>

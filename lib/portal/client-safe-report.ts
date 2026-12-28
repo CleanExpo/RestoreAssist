@@ -1,5 +1,5 @@
-import { canBeAnswered } from "@/lib/estimate/client-approval";
-import { clientPriceForApproval } from "@/lib/portal/client-price";
+import type { reportQuestions } from "@/lib/estimate/client-approval";
+import { clientPriceForApproval, type ClientPrice } from "@/lib/portal/client-price";
 import { workspaceBusiness, type WorkspaceAuthor } from "@/lib/reports/workspace-business";
 
 export type ClientPortalApprovalDto = {
@@ -9,7 +9,38 @@ export type ClientPortalApprovalDto = {
   requestedAt: Date | string;
   respondedAt: Date | string | null;
   clientComments: string | null;
+  price: ClientPrice | null;
+  /** The work they were asked to approve, for a scope. */
+  work: string[] | null;
+  /** False while there is nothing to answer. */
+  open: boolean;
 };
+
+type Question = Awaited<ReturnType<typeof reportQuestions>>[number];
+
+/**
+ * The questions a client may see on their own report. One put to a different
+ * client is left out. One from before RA-8455 has no record of who was asked or
+ * what the figure was, so only its answer and dates are shown.
+ */
+export function toClientApprovals(
+  questions: Question[],
+  country: unknown,
+): ClientPortalApprovalDto[] {
+  return questions
+    .filter((q) => q.mine !== false)
+    .map(({ approval, mine, work, open }) => ({
+      id: approval.id,
+      approvalType: approval.approvalType,
+      status: approval.status,
+      requestedAt: approval.requestedAt,
+      respondedAt: approval.respondedAt,
+      clientComments: mine ? approval.clientComments : null,
+      price: mine ? clientPriceForApproval(approval, country) : null,
+      work,
+      open,
+    }));
+}
 
 export type ClientPortalReportListItem = {
   id: string;
@@ -22,8 +53,6 @@ export type ClientPortalReportListItem = {
   updatedAt: Date | string;
   completionDate: Date | string | null;
   pendingApprovals: number;
-  approvedCount: number;
-  rejectedCount: number;
 };
 
 export function toClientPortalReportListItem(
@@ -36,19 +65,9 @@ export function toClientPortalReportListItem(
     createdAt: Date;
     updatedAt: Date;
     completionDate: Date | null;
-    approvals: { approvalType: string; status: string; amount: number | null }[];
-    estimates: { status: string; totalIncGST: number | null }[];
-    scope: { id: string } | null;
   },
+  pendingApprovals: number,
 ): ClientPortalReportListItem {
-  const pendingApprovals = report.approvals.filter((a) => canBeAnswered(a, report)).length;
-  const approvedCount = report.approvals.filter(
-    (a) => a.status === "APPROVED",
-  ).length;
-  const rejectedCount = report.approvals.filter(
-    (a) => a.status === "REJECTED",
-  ).length;
-
   return {
     id: report.id,
     title: report.title,
@@ -61,8 +80,6 @@ export function toClientPortalReportListItem(
     updatedAt: report.updatedAt,
     completionDate: report.completionDate,
     pendingApprovals,
-    approvedCount,
-    rejectedCount,
   };
 }
 
@@ -81,19 +98,7 @@ export function toClientPortalReportDetail(report: {
     name: string | null;
     organization: { country: string | null } | null;
   } & WorkspaceAuthor;
-  /** The newest one, which is the one a client is asked about. */
-  estimates: Array<{ status: string; totalIncGST: number | null }>;
-  scope: { id: string } | null;
-  approvals: Array<{
-    id: string;
-    approvalType: string;
-    amount: number | null;
-    status: string;
-    requestedAt: Date;
-    respondedAt: Date | null;
-    clientComments: string | null;
-  }>;
-}) {
+}, questions: Question[]) {
   const { businessName, businessPhone, businessEmail } = workspaceBusiness(report.user);
   return {
     id: report.id,
@@ -109,16 +114,6 @@ export function toClientPortalReportDetail(report: {
     costEstimationDocument: null,
     client: report.client,
     user: { name: report.user.name, businessName, businessPhone, businessEmail },
-    approvals: report.approvals.map((a) => ({
-      id: a.id,
-      approvalType: a.approvalType,
-      status: a.status,
-      requestedAt: a.requestedAt,
-      respondedAt: a.respondedAt,
-      clientComments: a.clientComments,
-      price: clientPriceForApproval(a, report.user.organization?.country),
-      // False while what was asked is being changed: there is nothing to answer yet.
-      open: canBeAnswered(a, report),
-    })),
+    approvals: toClientApprovals(questions, report.user.organization?.country),
   };
 }

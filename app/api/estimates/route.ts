@@ -237,7 +237,10 @@ export async function POST(request: NextRequest) {
           ? sanitizeString(complianceStatement, 5000)
           : null,
         disclaimer: disclaimer ? sanitizeString(disclaimer, 5000) : null,
-        estimatedDuration: body.estimatedDuration || null,
+        // Left as saved when the page doesn't send it, so a save that changes
+        // nothing changes nothing.
+        estimatedDuration:
+          "estimatedDuration" in body ? body.estimatedDuration || null : undefined,
         updatedBy: userId,
       };
 
@@ -286,6 +289,7 @@ export async function POST(request: NextRequest) {
               id: true,
               status: true,
               version: true,
+              scopeId: true,
               rateTables: true,
               commercialParams: true,
               totalIncGST: true,
@@ -558,6 +562,7 @@ export async function POST(request: NextRequest) {
         allowances: estimate.allowances,
         complianceStatement: estimate.complianceStatement,
         disclaimer: estimate.disclaimer,
+        estimatedDuration: estimate.estimatedDuration,
       });
     } catch (error) {
       // fromException maps P2002 → 409 CONFLICT and P2003 → 409 CONFLICT

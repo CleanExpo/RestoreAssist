@@ -177,7 +177,6 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/billing/connect/return/route.ts#GET": "refuseNonOwner: business owner only; redirects, no body",
   "api/chatbot/route.ts#POST": "static system prompt and the user's message; no job data reaches the model",
   "api/clients/[id]/route.ts#DELETE": "answers { success } or an error",
-  "api/clients/bulk-delete/route.ts#DELETE": "answers a count or an error",
   "api/clients/route.ts#POST": "a new client has no revenue yet (literal 0); answers the client row",
   "api/contractors/reviews/route.ts#POST": "always 503 FEATURE_UNAVAILABLE",
   "api/cron/backfill-progress/route.ts": "CRON_SECRET only",
@@ -237,6 +236,15 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
 };
 
 /**
+ * Handlers that count job rows but read none, so they need no money check. This
+ * excuses the counting alone: what they answer is still held to the reply rule.
+ */
+const COUNTS_JOBS_ONLY: Record<string, string> = {
+  "api/clients/bulk-delete/route.ts#DELETE":
+    "RA-8455: counts the clients' reports, to refuse deleting a client who has one",
+};
+
+/**
  * Handlers that DO still send a price to a technician, each with the open
  * ticket that owns the fix. Kept apart from the list above so that list stays
  * true. An entry must be removed when its handler gains the owner call (a
@@ -282,6 +290,7 @@ export function unclassified(files: Record<string, string>): string[] {
     for (const h of handlersOf(rel, src)) {
       if (h.id in NO_MONEY_TO_TECHNICIAN) continue;
       if (h.id in KNOWN_OPEN_LEAKS) continue;
+      if (h.id in COUNTS_JOBS_ONLY) continue;
       if (!MONEY_SOURCE.test(h.body)) continue;
       if (!OWNER_CALL.test(h.body)) out.splice(out.length, 0, h.id);
     }
@@ -369,6 +378,23 @@ describe("RA-8683 static guard: no reply carries a money row around the owner", 
     // The old rule passes this file: it has an owner call.
     expect(unclassified(planted)).toEqual([]);
     expect(leakingReplies(planted)).toEqual(["api/planted/route.ts#GET:12"]);
+  });
+
+  it("planted: a handler excused for counting is still caught answering with the rows", () => {
+    const [counting] = Object.keys(COUNTS_JOBS_ONLY);
+    const rel = counting.split("#")[0];
+    const real = readFileSync(path.join(APP_ROOT, rel), "utf8");
+    const counts = "if (await tx.report.count({ where: { clientId: { in: ids } } })) return null;";
+    expect(real).toContain(counts);
+    expect(leakingReplies({ [rel]: real })).toEqual([]);
+    const leaks = real.replace(
+      counts,
+      `const reports = await tx.report.findMany({ where: { clientId: { in: ids } } });
+      if (reports.length) return NextResponse.json({ reports });`,
+    );
+    expect(leakingReplies({ [rel]: leaks })).toContain(`${counting}:${
+      leaks.slice(0, leaks.indexOf("NextResponse.json({ reports })")).split("\n").length
+    }`);
   });
 
   it("planted: the same two replies, both through the owner, pass", () => {

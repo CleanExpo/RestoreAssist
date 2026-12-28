@@ -815,11 +815,27 @@ describe("RA-8494 report reads: the report without its money", () => {
     },
     {
       name: "GET /api/reports/[id]/approvals",
-      run: async () =>
-        (await import("../../reports/[id]/approvals/route")).GET(
+      // The price asked now, and the price in an answer since replaced.
+      run: async () => {
+        const { asked, job } = await import("@/lib/estimate/__tests__/helpers/asked");
+        const about = job();
+        const { row, record } = await asked("COST_ESTIMATE", about, M);
+        const said = { reportId: "rep_1", approvalType: "COST_ESTIMATE", status: "REJECTED", amount: M };
+        const earlier = {
+          id: "client-retired:ap_0",
+          details: JSON.stringify({ metadata: said }),
+          createdAt: new Date("2026-12-01T00:00:00Z"),
+        };
+        h.fns.set("reportApproval.findMany", vi.fn(async () => [{ ...row, report: about }]));
+        h.fns.set(
+          "securityEvent.findMany",
+          vi.fn(async (args: any) => (args.where.id ? [record] : [earlier])),
+        );
+        return (await import("../../reports/[id]/approvals/route")).GET(
           req("/api/reports/rep_1/approvals"),
           ctx({ id: "rep_1" }) as any,
-        ),
+        );
+      },
     },
     {
       name: "GET /api/inspections/[id]/contents-pack-out",
@@ -865,8 +881,12 @@ describe("RA-8494 report reads: the report without its money", () => {
     {
       name: "POST /api/reports/[id]/approvals/[approvalId]/respond (response)",
       run: async () => {
-        const waiting = { ...moneyRow(), approvalType: "SCOPE_OF_WORK", status: "PENDING" };
-        h.fns.set("reportApproval.findUnique", vi.fn(async () => waiting));
+        const { asked, job } = await import("@/lib/estimate/__tests__/helpers/asked");
+        const about = job();
+        const { row, record } = await asked("SCOPE_OF_WORK", about, null, "row_1");
+        h.fns.set("reportApproval.findUnique", vi.fn(async () => ({ ...moneyRow(), ...row, amount: M })));
+        h.fns.set("report.findUniqueOrThrow", vi.fn(async () => about));
+        h.fns.set("securityEvent.findMany", vi.fn(async () => [record]));
         return (await import("../../reports/[id]/approvals/[approvalId]/respond/route")).POST(
           req("/api/reports/rep_1/approvals/row_1/respond", "POST", { status: "APPROVED" }),
           ctx({ id: "rep_1", approvalId: "row_1" }) as any,

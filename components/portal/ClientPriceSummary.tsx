@@ -15,7 +15,7 @@ export function ClientPriceSummary({
     return (
       <p className={`text-sm ${className}`}>
         {answered
-          ? "No price was recorded with this answer."
+          ? "The price for this answer isn't shown here. Ask your restorer if you need it."
           : "No price is shown here yet, so it can't be approved. Ask your restorer for it."}
       </p>
     );

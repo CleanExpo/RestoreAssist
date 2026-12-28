@@ -38,6 +38,7 @@ type Approval = {
   respondedAt: string | null;
   clientComments: string | null;
   price?: { totalCents: number; totalText: string } | null;
+  work?: string[] | null;
   open: boolean;
 };
 
@@ -52,7 +53,6 @@ function report(approvals: Approval[]) {
     createdAt: "2026-11-01T00:00:00.000Z",
     updatedAt: "2026-11-01T00:00:00.000Z",
     completionDate: null,
-    scopeOfWorksDocument: null,
     costEstimationDocument: null,
     client: { name: "Home Owner", email: "h@example.com", phone: null },
     user: {
@@ -288,6 +288,30 @@ describe("/portal/reports/[id] approvals", () => {
     await screen.findByLabelText("Your Decision");
     expect(screen.queryByRole("option", { name: "Approve" })).toBeNull();
     expect(screen.getByRole("option", { name: "Reject" })).toBeInTheDocument();
+  });
+
+  const pendingScope: Approval = {
+    ...pendingCost,
+    id: "ap_scope",
+    approvalType: "SCOPE_OF_WORK",
+    price: null,
+    work: ["Lead technician: 12 hours", "Air Mover: 6 for 3 days"],
+  };
+
+  it("shows the work beside the button and again before the client approves it", async () => {
+    await renderWith([pendingScope]);
+    expect(screen.getByText("Air Mover: 6 for 3 days")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /review & approve/i }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText("Lead technician: 12 hours")).toBeInTheDocument();
+    expect(dialog.getByRole("option", { name: "Approve" })).toBeInTheDocument();
+  });
+
+  it("can't approve work that isn't on the page", async () => {
+    await renderWith([{ ...pendingScope, work: null }]);
+    fireEvent.click(screen.getByRole("button", { name: /review & approve/i }));
+    await screen.findByLabelText("Your Decision");
+    expect(screen.queryByRole("option", { name: "Approve" })).toBeNull();
   });
 
   it("shows the new price when the one on screen is out of date", async () => {

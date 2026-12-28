@@ -14,7 +14,12 @@ import {
 import { ownRecords } from "@/lib/auth/own-records";
 import { assertMoneyViewer, moneySafe } from "@/lib/auth/redact-money";
 import { recordMutationAudit } from "@/lib/audit-log";
-import { askClient, priceStillStands } from "@/lib/estimate/client-approval";
+import {
+  askClient,
+  priceStillStands,
+  reportQuestions,
+  retiredAnswers,
+} from "@/lib/estimate/client-approval";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
 
@@ -58,26 +63,18 @@ export async function GET(
       });
     }
 
-    const approvals = await prisma.reportApproval.findMany({
-      where: { reportId: id },
-      select: {
-        id: true,
-        reportId: true,
-        approvalType: true,
-        status: true,
-        amount: true,
-        requestedAt: true,
-        clientComments: true,
-        respondedAt: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-    });
+    const approvals = (await reportQuestions(prisma, id)).map(({ approval, open }) => ({
+      ...approval,
+      // False when it has to be asked again before anyone can answer it.
+      open,
+    }));
+    const earlier = await retiredAnswers(prisma, id);
 
     // RA-8494: an approval's amount is money.
-    return NextResponse.json({ approvals: await moneySafe(session, approvals) });
+    return NextResponse.json({
+      approvals: await moneySafe(session, approvals),
+      earlier: await moneySafe(session, earlier),
+    });
   } catch (error) {
     return fromException(request, error, { stage: "approvals-get" });
   }
@@ -207,6 +204,13 @@ async function askForApproval(
         refused: { code, message, status: code === "CONFLICT" ? 409 : 404 },
       }) as const;
 
+    const ask = async (amount: number | null) => {
+      const asked = await askClient(tx, reportId, approvalType, amount, userId);
+      return asked.nothingToAsk === undefined
+        ? asked
+        : refuse("CONFLICT", asked.nothingToAsk);
+    };
+
     await lockReportForPricing(tx, reportId);
     const held = priceable
       ? await invoiceableJobStillHeld(tx, priceable)
@@ -234,7 +238,7 @@ async function askForApproval(
           "Save the scope before asking the client to approve it",
         );
       }
-      return askClient(tx, reportId, approvalType, null, userId);
+      return ask(null);
     }
 
     // Read from the report, so it holds with or without a cost approval row.
@@ -271,6 +275,6 @@ async function askForApproval(
         "The amount does not match the saved estimate. The client is asked about its total including GST",
       );
     }
-    return askClient(tx, reportId, approvalType, total, userId);
+    return ask(total);
   });
 }
