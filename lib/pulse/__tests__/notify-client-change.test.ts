@@ -131,6 +131,14 @@ function job(over: Record<string, unknown> = {}) {
     affectedAreas: [{ id: "a1", roomZoneId: "Kitchen" }],
     moistureReadings: [
       {
+        id: "r1",
+        depth: null,
+        sketchRoomId: null,
+        mapX: null,
+        mapY: null,
+        unit: null,
+        isBaseline: false,
+        invalidatedAt: null,
         location: "Kitchen",
         surfaceType: "Drywall",
         moistureLevel: 30,
@@ -342,6 +350,7 @@ describe("notifyClientDryingChange", () => {
 
   // A reading high enough, on day one of a run, to be flagged against the curve.
   const wet = {
+    ...job().moistureReadings[0],
     location: "Kitchen",
     surfaceType: "Drywall",
     moistureLevel: 90,
@@ -386,6 +395,22 @@ describe("notifyClientDryingChange", () => {
     expect(sends()).toBe(1);
   });
 
+  it.each([
+    [5000, 1],
+    [5001, 0],
+  ])("a job with %i readings sends %i: part of them can't say how it stands", async (count, sent) => {
+    vi.useFakeTimers({ now: DAY_ONE, toFake: ["Date"] });
+    const kitchen = job().moistureReadings[0];
+    h.inspectionFindUnique.mockResolvedValue(
+      job({ moistureReadings: Array.from({ length: count }, (_, i) => ({ ...kitchen, id: `r${i}` })) }),
+    );
+    await notifyClientDryingChange("insp_1");
+    expect(sends()).toBe(sent);
+    // The query asks for one more than the limit, or the limit can't be seen.
+    const takes = h.inspectionFindUnique.mock.calls.map(([args]) => args.select.moistureReadings?.take);
+    expect(takes).toContain(5001);
+  });
+
   it("does not send for a new area alone", async () => {
     vi.useFakeTimers({ now: DAY_ONE, toFake: ["Date"] });
     await notifyClientDryingChange("insp_1");
@@ -420,7 +445,7 @@ describe("notifyClientDryingChange", () => {
     h.inspectionFindUnique.mockResolvedValue(
       job({
         ...twoAreas,
-        moistureReadings: [kitchen, { ...kitchen, location: "Lounge" }],
+        moistureReadings: [kitchen, { ...kitchen, id: "r2", location: "Lounge" }],
       }),
     );
     await notifyClientDryingChange("insp_1");

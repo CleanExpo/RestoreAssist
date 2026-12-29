@@ -19,6 +19,8 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { DRYING_READING_SELECT } from "@/lib/drying-goal/evidence";
+import { currentReadings, judgeReadings } from "@/lib/moisture/judged-readings";
 import { gstForInspection } from "@/lib/assessments/gst";
 import { resolveInspectionPriceList } from "@/lib/assessments/inspection-price-list";
 import type { CompanyPricingRates } from "@/lib/nir-cost-estimation";
@@ -30,11 +32,7 @@ import {
   type WaterClass,
 } from "@/lib/scope-dispatcher";
 import {
-  MOISTURE_GUIDE_VALUES,
-  isProgressReading,
-  materialKey,
-  pickReferenceReadings,
-  readingGoalStatus,
+  referencedSurfaceCount,
 } from "@/lib/iicrc-dry-standards";
 import type {
   AssessmentReport,
@@ -115,15 +113,26 @@ function categoryToScopeCategory(itemType: string): ScopeCategory {
   return "MATERIALS";
 }
 
+interface MoistureSummary {
+  wet: number;
+  drying: number;
+  dry: number;
+  /** Its reference is on another meter scale. */
+  unresolved: number;
+  /** A material with no reference and no guide value. */
+  notAssessed: number;
+  total: number;
+}
+
 export function buildWaterReport(args: {
   propertyAddress: string;
   category: WaterCategory;
   damageClass: WaterClass;
   affectedAreaM2: number;
   estimatedDays: number;
-  moistureSummary: { wet: number; drying: number; dry: number; total: number };
+  moistureSummary: MoistureSummary;
   /** Materials with a reference reading from unaffected like material. */
-  referenceMaterials: number;
+  referenceSurfaces: number;
 }): { report: AssessmentReport; citations: StandardCitation[] } {
   const cite = (section: string, note?: string): StandardCitation => ({
     standard: "IICRC S500:2021",
@@ -148,14 +157,23 @@ export function buildWaterReport(args: {
     heading: "Evidence — moisture mapping",
     body:
       args.moistureSummary.total === 0
-        ? `No moisture readings have been logged for this inspection. ` +
+        ? (args.referenceSurfaces > 0
+            ? `No affected material has been read yet; only reference readings are recorded. `
+            : `No moisture readings have been logged for this inspection. `) +
           `Take a reference reading on unaffected like material in the ` +
           `same building on entry, then read affected materials at least ` +
           `daily until each is at or below its drying goal.`
-        : `${args.moistureSummary.total} moisture readings logged: ` +
+        : `${args.moistureSummary.total} moisture points monitored. At their latest reading: ` +
           `${args.moistureSummary.wet} wet, ` +
           `${args.moistureSummary.drying} drying, ` +
           `${args.moistureSummary.dry} at or below their drying goal. ` +
+          (args.moistureSummary.unresolved > 0
+            ? `${args.moistureSummary.unresolved} can't be compared with a drying goal yet. `
+            : "") +
+          (args.moistureSummary.notAssessed > 0
+            ? `${args.moistureSummary.notAssessed} not assessed: the material ` +
+              `has no reference reading and no guide value. `
+            : "") +
           `Drying continues until every monitored material is at or below ` +
           `its drying goal.`,
     citations: [],
@@ -190,10 +208,10 @@ export function buildWaterReport(args: {
     body:
       `Equipment is removed only when every monitored material has reached ` +
       `its drying goal. ` +
-      (args.referenceMaterials > 0
+      (args.referenceSurfaces > 0
         ? `Drying goals are set from reference readings taken on unaffected ` +
-          `like material in the same building (${args.referenceMaterials} ` +
-          `material${args.referenceMaterials === 1 ? "" : "s"}). Materials ` +
+          `like material in the same building (${args.referenceSurfaces} ` +
+          `surface${args.referenceSurfaces === 1 ? "" : "s"}). Materials ` +
           `without a reference reading are compared with a starting guide ` +
           `value, which is not a published standard.`
         : `No reference reading from unaffected like material was recorded, ` +
@@ -241,16 +259,9 @@ export const waterDomain: DomainPlugin = {
             select: { affectedAreaSqm: true, affectedSquareFootage: true },
           },
           moistureReadings: {
-            select: {
-              surfaceType: true,
-              moistureLevel: true,
-              isBaseline: true,
-              unit: true,
-              invalidatedAt: true,
-              recordedAt: true,
-              createdAt: true,
-            },
+            select: DRYING_READING_SELECT,
           },
+          dryingGoalRecord: { select: { materialTargets: true } },
         },
       });
 
@@ -318,27 +329,21 @@ export const waterDomain: DomainPlugin = {
         gst,
       );
 
-      // Moisture summary — classify each monitored reading against its drying
-      // goal: the reference reading for the material where recorded, else the
-      // guide value. Unknown materials without a reference count toward total only.
-      const references = pickReferenceReadings(inspection.moistureReadings);
-      const moistureSummary = inspection.moistureReadings
-        .filter(isProgressReading)
-        .reduce(
-          (acc, r) => {
-            acc.total += 1;
-            const key = materialKey(r.surfaceType);
-            const known = MOISTURE_GUIDE_VALUES.some((g) => g.material === key);
-            const { goal, status } = readingGoalStatus(
-              { surfaceType: key, moistureLevel: r.moistureLevel ?? 0, unit: r.unit },
-              references,
-            );
-            if (goal.basis === "guide" && !known) return acc;
-            acc[status] += 1;
-            return acc;
-          },
-          { wet: 0, drying: 0, dry: 0, total: 0 },
-        );
+      // Moisture summary: every point's latest reading against its drying goal
+      // (reference first, else the guide). A material the guide doesn't know,
+      // with no reference, has no goal to judge by, so it is counted apart.
+      const judged = judgeReadings(
+        inspection.moistureReadings,
+        inspection.dryingGoalRecord?.materialTargets,
+      );
+      const moistureSummary: MoistureSummary = {
+        wet: 0, drying: 0, dry: 0, unresolved: 0, notAssessed: 0, total: 0,
+      };
+      for (const { goal, status } of currentReadings(judged)) {
+        moistureSummary.total += 1;
+        if (goal!.noGuide) moistureSummary.notAssessed += 1;
+        else moistureSummary[status!] += 1;
+      }
 
       const { report, citations } = buildWaterReport({
         propertyAddress: inspection.propertyAddress,
@@ -347,7 +352,7 @@ export const waterDomain: DomainPlugin = {
         affectedAreaM2,
         estimatedDays: days,
         moistureSummary,
-        referenceMaterials: Object.keys(references).length,
+        referenceSurfaces: referencedSurfaceCount(judged.references),
       });
 
       return {

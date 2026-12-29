@@ -6,7 +6,7 @@
  * Uses a custom number pad — no tiny keyboard popups in the field.
  */
 
-import { captureMoment } from "@/lib/offline/device-clock";
+import { captureMoment, takenAtHeader } from "@/lib/offline/device-clock";
 import { useState, useCallback, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { CheckCircle2, AlertTriangle, XCircle, Delete } from "lucide-react";
@@ -200,6 +200,7 @@ export function QuickMoistureEntry({
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });

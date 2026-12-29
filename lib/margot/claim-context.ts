@@ -3,8 +3,9 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
-import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
-import { pickReferenceReadings, readingGoalStatus } from "@/lib/iicrc-dry-standards";
+import { currentReadings, judgeReadings } from "@/lib/moisture/judged-readings";
+import { countMonitoringPoints } from "@/lib/moisture/latest-monitoring-readings";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 
 export type ClaimContext = {
   inspectionId: string;
@@ -12,31 +13,41 @@ export type ClaimContext = {
   claimType: string | null;
   missingFields: string[];
   /**
-   * Latest monitoring readings still above their drying goal (the job's
-   * reference reading, else the guide value), judged by readingGoalStatus.
+   * Points whose latest reading is still above its drying goal (the job's
+   * reference reading, else the goal set for the job, else the guide value).
    */
   wetReadingCount: number;
+  /** Points that can't be compared yet: the only reference is on another scale. */
+  unresolvedReadingCount: number;
   baselineCaptured: boolean;
   monitoringPointCount: number;
   completenessHint: string | null;
 };
 
-/** The readings a claim is judged on: not struck out, and at most 200 a job. */
+/**
+ * The readings a claim is judged on: every one not struck out. A limit here
+ * could hide the only wet point or the only reference behind newer readings.
+ */
 export const CLAIM_READINGS = {
   where: { invalidatedAt: null },
-  take: 200,
 } as const;
 
 /**
- * Whether a job has a baseline, and how many monitoring points. The one rule
+ * Whether a job has a baseline, and how many readings are monitoring points. The one rule
  * for both: one job read here, or many at once in the completeness inbox.
+ * Humidity and temperature readings are neither: they don't measure the material.
  */
 export function moistureFacts(
-  readings: readonly { isBaseline: boolean; isMonitoringPoint: boolean }[],
+  readings: readonly {
+    isBaseline: boolean;
+    isMonitoringPoint: boolean;
+    unit: string | null;
+  }[],
 ): Pick<ClaimContext, "baselineCaptured" | "monitoringPointCount"> {
+  const moisture = readings.filter((r) => isMoistureContentUnit(r.unit));
   return {
-    baselineCaptured: readings.some((r) => r.isBaseline),
-    monitoringPointCount: readings.filter((r) => r.isMonitoringPoint).length,
+    baselineCaptured: moisture.some((r) => r.isBaseline),
+    monitoringPointCount: moisture.filter((r) => r.isMonitoringPoint && !r.isBaseline).length,
   };
 }
 
@@ -56,16 +67,21 @@ export async function loadClaimContext(
       claimNumber: true,
       clientId: true,
       report: { select: { incidentDate: true, waterCategory: true } },
+      dryingGoalRecord: { select: { materialTargets: true } },
     },
   });
   if (!inspection) return null;
 
-  const readings = await prisma.moistureReading.findMany({
+  const recorded = await prisma.moistureReading.findMany({
     where: { inspectionId: args.inspectionId, ...CLAIM_READINGS.where },
     select: {
       id: true,
       location: true,
       surfaceType: true,
+      depth: true,
+      sketchRoomId: true,
+      mapX: true,
+      mapY: true,
       moistureLevel: true,
       unit: true,
       isBaseline: true,
@@ -74,21 +90,17 @@ export async function loadClaimContext(
       recordedAt: true,
       createdAt: true,
     },
-    take: CLAIM_READINGS.take,
   });
-
-  const latest = latestMonitoringReadingsForDryingGoal(readings);
-  // RA-8517: no fixed number here. The drying goal owner decides, using the
-  // job's reference readings first and the guide only without one.
-  const references = pickReferenceReadings(readings);
-  const wetReadingCount = latest.filter(
-    (r) =>
-      readingGoalStatus(
-        { surfaceType: r.surfaceType, moistureLevel: r.moistureLevel, unit: r.unit },
-        references,
-      ).status !== "dry",
-  ).length;
-  const { baselineCaptured, monitoringPointCount } = moistureFacts(readings);
+  // The sign-off's own judge, so this never calls a point dry that would hold the sign-off.
+  const current = currentReadings(
+    judgeReadings(recorded, inspection.dryingGoalRecord?.materialTargets),
+  );
+  const wetReadingCount = current.filter((r) => r.status === "wet" || r.status === "drying").length;
+  const unresolvedReadingCount = current.filter((r) => r.status === "unresolved").length;
+  const { baselineCaptured } = moistureFacts(recorded);
+  const monitoringPointCount = countMonitoringPoints(
+    recorded.filter((r) => isMoistureContentUnit(r.unit)),
+  );
 
   const wdc = await prisma.waterDamageClassification.findUnique({
     where: { inspectionId: args.inspectionId },
@@ -110,6 +122,7 @@ export async function loadClaimContext(
     claimType: inspection.claimType,
     missingFields,
     wetReadingCount,
+    unresolvedReadingCount,
     baselineCaptured,
     monitoringPointCount,
     completenessHint:

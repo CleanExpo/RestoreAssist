@@ -14,7 +14,7 @@ export interface ReadingRoomJoinInput {
   location: string;
   sketchRoomId?: string | null;
   sketchRoom?: { id?: string; name: string } | null;
-  isBaseline?: boolean;
+  isBaseline?: boolean | null;
 }
 
 export interface AreaRoomJoinInput {
@@ -94,6 +94,50 @@ export function readingMatchesArea(
     );
   }
   return locationMatchesRoomName(reading.location, area.roomZoneId);
+}
+
+/**
+ * The one area a reading belongs to. "Master Bedroom" also holds the word
+ * "Bedroom", so an area named exactly wins, then the one whose name says more
+ * than every other match. `null`: it belongs to none of them. When two areas
+ * could each be the one, all of them come back and nobody may guess.
+ */
+export function areaOfReading<A extends AreaRoomJoinInput>(
+  reading: ReadingRoomJoinInput,
+  areas: readonly A[],
+): { area: A } | { couldBe: A[] } | null {
+  const matches = areas.filter((area) => readingMatchesArea(reading, area));
+  if (matches.length === 0) return null;
+  const tidy = (text: string) => text.trim().toLowerCase();
+  const exact = reading.sketchRoomId
+    ? matches.filter((area) => area.roomZoneId === reading.sketchRoomId)
+    : matches.filter((area) => tidy(area.roomZoneId) === tidy(reading.location));
+  const best =
+    exact.length > 0
+      ? exact
+      : matches.filter((area) =>
+          matches.every(
+            (other) => other === area || roomPhraseIndex(area.roomZoneId, other.roomZoneId) >= 0,
+          ),
+        );
+  return best.length === 1 ? { area: best[0] } : { couldBe: matches };
+}
+
+/**
+ * For a reading that belongs to no area: the ones its place still names, such
+ * as "Kitchen" for "Kitchen — floor". It may well be there, so nothing may be
+ * claimed about those areas without it.
+ */
+export function areasHintedAt<A extends AreaRoomJoinInput>(
+  reading: ReadingRoomJoinInput,
+  areas: readonly A[],
+): A[] {
+  const place = (reading.sketchRoomId && reading.sketchRoom?.name) || reading.location;
+  return areas.filter(
+    (area) =>
+      roomPhraseIndex(place, area.roomZoneId) >= 0 ||
+      unlinkedReadingsAreaAmbiguity([{ location: place }], [area]),
+  );
 }
 
 /**

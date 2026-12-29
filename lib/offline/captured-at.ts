@@ -2,19 +2,19 @@
  * When a reading taken without signal was really taken (RA-9362).
  *
  * The server stamps a reading as it arrives, so an old dry reading that waited
- * for signal could stand in front of a newer wet one. A queued reading instead
- * carries the time it was taken, already corrected to the server's clock by
+ * for signal could stand in front of a newer wet one. A reading instead carries
+ * the time it was taken, already corrected to the server's clock by
  * lib/offline/device-clock.ts.
  */
 export const TAKEN_AT_HEADER = "x-restoreassist-taken-at";
 
 /** Two clocks closer than this are treated as agreeing. */
-export const CLOCK_TOLERANCE_MS = 2 * 60 * 1000;
+export const CLOCK_TOLERANCE_MS = 20 * 1000;
 
 export type CapturedAt = { ok: true; at: Date | undefined } | { ok: false };
 
 /**
- * `at` is undefined for a reading sent at once, which keeps the time it
+ * `at` is undefined for a reading sent without a time, which keeps the time it
  * arrived. A time that can't be right is refused, never swapped for the arrival
  * time: that would make an old reading look like the newest one.
  */

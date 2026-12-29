@@ -40,6 +40,7 @@ vi.mock("@/lib/margot/claim-context", () => ({
     claimType: null,
     missingFields: [],
     wetReadingCount: 0,
+    unresolvedReadingCount: 0,
     baselineCaptured: false,
     monitoringPointCount: 0,
     completenessHint: null,

@@ -1182,16 +1182,23 @@ export async function writeWithinInspectionScope<T>(
   scopeWhere: Prisma.InspectionWhereInput,
   parentData: Prisma.InspectionUpdateManyMutationInput,
   work: (tx: Prisma.TransactionClient) => Promise<T>,
-  options?: { maxWait?: number; timeout?: number },
+  options: {
+    maxWait?: number;
+    timeout?: number;
+    /** Row locks to take before the parent row is touched. */
+    lockFirst?: (tx: Prisma.TransactionClient) => Promise<void>;
+  } = {},
 ): Promise<T | null> {
+  const { lockFirst, ...limits } = options;
   return prisma.$transaction(async (tx) => {
+    await lockFirst?.(tx);
     const claimed = await tx.inspection.updateMany({
       where: scopeWhere,
       data: parentData,
     });
     if (claimed.count === 0) return null;
     return work(tx);
-  }, options);
+  }, limits);
 }
 
 /**

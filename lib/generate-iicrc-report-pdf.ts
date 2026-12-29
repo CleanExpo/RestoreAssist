@@ -38,9 +38,7 @@ import {
   MOISTURE_GUIDE_HINT,
   MOISTURE_GUIDE_LABEL,
   dryingGoalTableRows,
-  moistureRowGoal,
-  pickReferenceReadings,
-  type ReferenceCandidate,
+  type DryingGoalTableRow,
 } from "@/lib/iicrc-dry-standards";
 import {
   buildVerificationHandoff,
@@ -63,30 +61,14 @@ import {
   standardDesignation,
   type StandardKey,
 } from "@/lib/nir-standards-mapping";
+import { moistureText } from "@/lib/moisture/units";
+import { judgeStoredRows, moistureOmittedNotice, storedMoistureRows } from "@/lib/reports/stored-moisture-rows";
 import { readEquipmentDeploymentLog } from "@/lib/reports/stored-equipment-pricing";
 import {
   type StormReportAssessment,
   stormFindingRows,
   stormSafetyRows,
 } from "@/lib/reports/storm-assessment-rows";
-
-/**
- * RA-8508: PDF moisture rows as owner inputs. Rows come from the relational
- * adapter (lib/reports/pdf-moisture-readings.ts, which carries `unit`) or from
- * legacy JSON (no unit, no baseline flag, so never a reference).
- */
-function pdfReferenceCandidates(rows: any[]): ReferenceCandidate[] {
-  return rows.map((r) => ({
-    surfaceType: r.surfaceType ?? r.material ?? r.materialType ?? null,
-    moistureLevel:
-      typeof r.moistureLevel === "number" ? r.moistureLevel : Number.parseFloat(String(r.moistureLevel ?? "")),
-    isBaseline: r.isBaseline === true,
-    unit: typeof r.unit === "string" ? r.unit : null,
-    // Relational rows are queried with invalidatedAt: null; JSON rows carry none.
-    invalidatedAt: null,
-    recordedAt: r.date ?? null,
-  }));
-}
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -115,6 +97,11 @@ export interface IICRCReportData {
    */
   clientCopy?: boolean;
   /**
+   * The moisture rows come from the job's own readings, already judged, so their
+   * printed text is used. Never set for figures kept in the report's own JSON.
+   */
+  readingsJudged?: boolean;
+  /**
    * RA-8847: the work and price of a client copy, already picked field by field
    * by lib/portal/client-report-view.ts. A client copy sends this instead of
    * the written scope of works document.
@@ -125,6 +112,10 @@ export interface IICRCReportData {
   };
   insurerClaimNumber?: string | null;
   moistureReadings?: any;
+  /** Section 9, when the job's own readings gave it; else from the rows above. */
+  dryingGoalRows?: DryingGoalTableRow[] | null;
+  /** The goals stored for the job, for readings kept only in the report. */
+  materialTargets?: unknown;
   psychrometricReadings?: any;
   psychrometricAssessment?: any;
   /** Opaque: only stored-equipment-pricing.ts reads inside it. */
@@ -139,6 +130,8 @@ export interface IICRCReportData {
   roomObservations?: ReportRoomObservation[] | null;
   /** Recorded observations beyond the bounded read, so the report can say so. */
   roomObservationsOmitted?: number | null;
+  /** Earlier readings of points whose latest one is printed. */
+  moistureReadingsOmitted?: number | null;
   user?: {
     name?: string | null;
     email?: string | null;
@@ -752,11 +745,14 @@ export async function generateIICRCReportPDF(
   }
 
   // ── SECTION 4: Moisture Readings (S500:2021 §10) ──────────────────────────────
-  const moistureArr = Array.isArray(data.moistureReadings)
-    ? data.moistureReadings
-    : data.moistureReadings && typeof data.moistureReadings === "object"
-      ? Object.values(data.moistureReadings as Record<string, any>)
-      : [];
+  // Rows from the job's own readings, and a client copy's, arrive already
+  // judged. Only figures kept in the report's own JSON are read and judged here.
+  const moistureJudged = Boolean(data.clientCopy || data.readingsJudged);
+  const stored = moistureJudged
+    ? null
+    : judgeStoredRows(storedMoistureRows(data.moistureReadings), data.materialTargets);
+  const moistureArr: any[] =
+    stored?.readings ?? (Array.isArray(data.moistureReadings) ? data.moistureReadings : []);
 
   // RA-8899: Sections 4 to 6 are S500 water sections; a non-water claim
   // profile does not print them, whatever is stored.
@@ -775,7 +771,7 @@ export async function generateIICRCReportPDF(
     const mCols = [
       "Location / Room",
       "Material",
-      data.clientCopy ? "Reading" : "Reading (%)",
+      "Reading",
       "Threshold",
       "Status",
       "Date",
@@ -784,41 +780,27 @@ export async function generateIICRCReportPDF(
     w.tableRow(mCols, mWidths, true);
     // RA-8508: each row's goal and status come from the owner (the job's
     // reference reading first, then the guide), the same goal Section 9 prints.
-    const rowReferences = pickReferenceReadings(pdfReferenceCandidates(moistureArr));
     moistureArr.forEach((r: any, i: number) => {
-      const val = r.moistureLevel ?? r.value ?? r.reading ?? r.moisture ?? "";
-      const rowGoal = moistureRowGoal(
-        {
-          material: r.material ?? r.materialType,
-          surfaceType: r.surfaceType,
-          moistureLevel: val,
-          isBaseline: r.isBaseline,
-          unit: r.unit,
-        },
-        rowReferences,
-      );
-      const status = rowGoal.status;
-      const [reading, threshold, verdict] = data.clientCopy
-        ? [r.readingText, r.goalText, r.status]
-        : [val ? `${val}%` : "—", rowGoal.goalText, status];
+      const { readingText: reading, goalText: threshold, status: verdict } = r;
       w.tableRow(
         [
-          r.location ?? r.room ?? r.roomZoneId ?? "—",
-          r.material ?? r.materialType ?? "—",
+          r.location ?? "—",
+          r.material ?? "—",
           reading,
           threshold,
           verdict,
-          r.date
-            ? fmtDate(r.date)
-            : r.readingDate
-              ? fmtDate(r.readingDate)
-              : "—",
+          r.date ? fmtDate(r.date) : "—",
         ],
         mWidths,
         false,
         i % 2 === 1,
       );
     });
+    const moreReadings = moistureOmittedNotice(data.moistureReadingsOmitted);
+    if (moreReadings) {
+      w.gap(4);
+      w.text(moreReadings, { size: 8, color: C_MUTED, maxWidth: COL_W });
+    }
     w.gap(4);
     w.text(
       "Drying goal: the reference reading from unaffected like material in the same building where one was recorded, otherwise a guide value (see Section 9).",
@@ -1118,7 +1100,8 @@ export async function generateIICRCReportPDF(
     w.gap(4);
     // One row per material with a reference reading, plus a guide row for each
     // monitored material without one (owner: dryingGoalTableRows).
-    const goalRows = dryingGoalTableRows(pdfReferenceCandidates(moistureArr));
+    const goalRows: DryingGoalTableRow[] =
+      data.dryingGoalRows ?? stored?.goalRows ?? dryingGoalTableRows([]);
     const anyReference = goalRows.some((g) => g.basis === "reference");
     w.tableRow(["Material", "Drying goal", "Basis"], [170, 120, 160], true);
     goalRows.forEach((g, i) => {
@@ -1126,8 +1109,12 @@ export async function generateIICRCReportPDF(
         [
           // RA-8517: capitalised as in Section 4 (the owner returns lower-case keys).
           sanitise(g.material.charAt(0).toUpperCase() + g.material.slice(1)),
-          `≤${g.target}% MC`,
-          g.basis === "reference" ? "Reference reading" : MOISTURE_GUIDE_LABEL,
+          g.target === null ? "Needs a reference" : `≤${moistureText(g.target, g.scale)}`,
+          g.basis === "reference"
+            ? "Reference reading"
+            : g.target === null
+              ? "No guide value for this material"
+              : MOISTURE_GUIDE_LABEL,
         ],
         [170, 120, 160],
         false,

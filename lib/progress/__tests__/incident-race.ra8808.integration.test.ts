@@ -22,6 +22,7 @@ import { POST as logIncident } from "@/app/api/whs/route";
 import { PATCH as changeIncident } from "@/app/api/whs/[id]/route";
 import { flagWhsHazard } from "@/lib/live-teacher/tools/flag-whs-hazard";
 import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
+import { waitsBehind } from "@/lib/__tests__/helpers/waits-behind";
 import { transition } from "../service";
 import type { TransitionKey } from "../state-machine";
 
@@ -84,23 +85,6 @@ const claimOf = (reportId: string) =>
     select: { currentState: true, version: true, transitions: { select: { id: true } } },
   });
 
-/** Resolves "waiting" once a transaction queues on an incident lock, or "finished". */
-async function waitsOrFinishes(work: Promise<unknown>) {
-  let finished = false;
-  const done = () => {
-    finished = true;
-  };
-  work.then(done, done);
-  for (let i = 0; i < 200; i += 1) {
-    if (finished) return "finished";
-    const [{ n }] = await prisma.$queryRaw<Array<{ n: number }>>`
-      SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`;
-    if (n > 0) return "waiting";
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  throw new Error("neither waited nor finished");
-}
-
 const patch = (id: string, body: object) =>
   changeIncident(
     new NextRequest(`http://localhost/api/whs/${id}`, {
@@ -148,7 +132,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8808 incidents and claim steps ta
           { userId: ownerId, tx },
         );
         taken = step(claim.report, key);
-        await waitsOrFinishes(taken);
+        await waitsBehind(tx, taken);
       }, TX);
 
       expect(await taken).toMatchObject({ ok: false, code: "GUARD_FAILED" });
@@ -168,7 +152,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8808 incidents and claim steps ta
       await lockInspectionIncidents(tx, claim.inspection);
       await tx.wHSIncident.update({ where: { id }, data: { status: "CLOSED" } });
       taken = step(claim.report, "whs_incident_raised");
-      await waitsOrFinishes(taken);
+      await waitsBehind(tx, taken);
     }, TX);
     expect(await taken).toMatchObject({ ok: false, code: "GUARD_FAILED" });
     expect((await claimOf(claim.report)).currentState).toBe("STABILISATION_ACTIVE");
@@ -220,7 +204,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8808 incidents and claim steps ta
       await prisma.$transaction(async (tx) => {
         await lockInspectionIncidents(tx, claim.inspection);
         saved = write();
-        expect(`${how}: ${await waitsOrFinishes(saved)}`).toBe(`${how}: waiting`);
+        expect(`${how}: ${await waitsBehind(tx, saved)}`).toBe(`${how}: waiting`);
       }, TX);
       await saved;
     }

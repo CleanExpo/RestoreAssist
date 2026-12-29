@@ -687,7 +687,9 @@ export async function drainQueue(ownRun = false): Promise<number> {
 }
 
 type ExportMoistureRow = {
+  /** When it was taken, which can be long before it was sent. */
   readingDate?: string;
+  arrivedAt?: string;
   location?: string;
   material?: string;
   moistureContent?: number;
@@ -730,10 +732,11 @@ function findReading(
   entry: SyncQueueEntry,
   rows: ExportMoistureRow[],
 ): "ambiguous" | "missing" {
-  const sentAt = Date.parse(earliestUncertainSend(entry) ?? entry.queuedAt);
+  // By the server's clock, like the rows, as far as this device could tell.
+  const sentAt = Date.parse(earliestUncertainSend(entry) ?? entry.queuedAt) + (entry.clockOffsetMs ?? 0);
   // Every comparison allows for the device clock running ahead of the server's.
   const earliest = sentAt - LISTED_READING_CLOCK_SLACK_MS;
-  const savedAt = (row: ExportMoistureRow) => Date.parse(row.readingDate ?? "");
+  const savedAt = (row: ExportMoistureRow) => Date.parse(row.arrivedAt ?? row.readingDate ?? "");
   // A matching row with no usable date may be this one, so it is not ruled out.
   if (rows.some((row) => sameReading(entry, row) && !(savedAt(row) < earliest))) {
     return "ambiguous";

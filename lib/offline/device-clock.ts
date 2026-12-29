@@ -9,11 +9,11 @@
  * Not detected: a clock put forward AND back again between two checks, when the
  * reading is sent later than the false time.
  */
-import { CLOCK_TOLERANCE_MS } from "./captured-at";
+import { CLOCK_TOLERANCE_MS, TAKEN_AT_HEADER } from "./captured-at";
 
 const ANCHOR_KEY = "restoreassist-clock-anchor";
 /** A slower answer can't place the server's time closely enough. */
-const SLOWEST_CHECK_MS = 60 * 1000;
+const SLOWEST_CHECK_MS = 20 * 1000;
 
 interface Anchor {
   /** Server time minus device time. */
@@ -30,7 +30,7 @@ export interface CaptureMoment {
 }
 
 /** From the latest account check only: null when it gave no usable time. */
-let latest: Anchor | null = null;
+let latest: (Anchor & { elapsedAt: number }) | null = null;
 /** Kept in memory too, for a browser that refuses storage. */
 let anchor: Anchor | null = null;
 
@@ -39,10 +39,10 @@ export function noteServerTime(serverTime: unknown, sentAt: number, receivedAt =
   const took = receivedAt - sentAt;
   if (typeof serverTime !== "number" || !Number.isFinite(serverTime)) return;
   if (took < 0 || took > SLOWEST_CHECK_MS) return;
-  latest = { offsetMs: Math.round(serverTime - (sentAt + took / 2)), measuredAt: receivedAt };
-  anchor = latest;
+  anchor = { offsetMs: Math.round(serverTime - (sentAt + took / 2)), measuredAt: receivedAt };
+  latest = { ...anchor, elapsedAt: performance.now() };
   try {
-    localStorage.setItem(ANCHOR_KEY, JSON.stringify(latest));
+    localStorage.setItem(ANCHOR_KEY, JSON.stringify(anchor));
   } catch {
     /* storage can be disabled */
   }
@@ -93,4 +93,19 @@ export function takenAtOnServer(
     throw new ReadingTimeUncertainError("The time this reading was taken needs checking");
   }
   return Math.min(at, serverNow);
+}
+
+/**
+ * For a reading sent as soon as it is saved: weak signal can hold the request
+ * for minutes, and a newer reading may arrive first. Sends no time, so the
+ * server uses the arrival, unless this page measured the clock and it has kept
+ * step with the page's own timer since.
+ */
+export function takenAtHeader(moment: CaptureMoment): Record<string, string> {
+  if (!latest || moment.clockOffsetMs === undefined) return {};
+  if (Math.abs(moment.clockOffsetMs - latest.offsetMs) > CLOCK_TOLERANCE_MS) return {};
+  const byClock = Date.now() - latest.measuredAt;
+  const byTimer = performance.now() - latest.elapsedAt;
+  if (Math.abs(byClock - byTimer) > CLOCK_TOLERANCE_MS) return {};
+  return { [TAKEN_AT_HEADER]: String(Date.parse(moment.takenAt) + latest.offsetMs) };
 }

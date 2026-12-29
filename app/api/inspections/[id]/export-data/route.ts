@@ -130,10 +130,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
         areaM2: resolveAreaSqm(a),
       })),
       moistureReadings: inspection.moistureReadings.map((r) => ({
-        // When it reached the server. The offline queue, also in a tab opened
-        // before a release, looks for its own sends by this (RA-9362).
-        readingDate: r.createdAt.toISOString(),
-        takenAt: r.recordedAt.toISOString(),
+        readingDate: r.recordedAt.toISOString(),
+        // The offline queue looks for its own sends by this (RA-9362).
+        arrivedAt: r.createdAt.toISOString(),
         location: r.location,
         material: r.surfaceType,
         moistureContent: r.moistureLevel,

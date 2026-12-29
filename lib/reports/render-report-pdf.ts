@@ -15,7 +15,10 @@ import {
   WORKSPACE_OWNER_SELECT,
   workspaceBusiness,
 } from "@/lib/reports/workspace-business";
-import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
+import {
+  relationalDryingGoalRows,
+  relationalMoistureToPdfRows,
+} from "@/lib/reports/pdf-moisture-readings";
 import {
   clientReportPdfData,
   toClientReportView,
@@ -162,14 +165,19 @@ export async function renderReportPdf(
             take: 200,
             select: { description: true, quantity: true, unit: true },
           },
+          dryingGoalRecord: { select: { materialTargets: true } },
           moistureReadings: {
             where: { invalidatedAt: null },
             orderBy: { recordedAt: "asc" },
             select: {
+              id: true,
               location: true,
               surfaceType: true,
               moistureLevel: true,
               depth: true,
+              sketchRoomId: true,
+              mapX: true,
+              mapY: true,
               unit: true,
               isBaseline: true,
               isMonitoringPoint: true,
@@ -247,6 +255,13 @@ export async function renderReportPdf(
   // drawing carry the technician's captions.
   const client = options.clientCopy ? toClientReportView(report) : null;
 
+  const jobReadings = report.inspection?.moistureReadings?.length
+    ? relationalMoistureToPdfRows(
+        report.inspection.moistureReadings,
+        report.inspection.dryingGoalRecord?.materialTargets,
+      )
+    : null;
+
   // Parse JSON fields before passing to PDF generator
   const reportData = client
     ? clientReportPdfData(client)
@@ -264,15 +279,17 @@ export async function renderReportPdf(
         detailedReport: isStructuredReportDocument(report.detailedReport)
           ? null
           : report.detailedReport,
-        moistureReadings: (() => {
-          const relational = report.inspection?.moistureReadings?.length
-            ? relationalMoistureToPdfRows(report.inspection.moistureReadings)
-            : null;
-          if (relational && relational.length > 0) return relational;
-          return report.moistureReadings
-            ? JSON.parse(report.moistureReadings as string)
-            : null;
-        })(),
+        moistureReadings:
+          jobReadings ??
+          (report.moistureReadings ? JSON.parse(report.moistureReadings as string) : null),
+        readingsJudged: jobReadings !== null,
+        materialTargets: report.inspection?.dryingGoalRecord?.materialTargets,
+        dryingGoalRows: jobReadings
+          ? relationalDryingGoalRows(
+              report.inspection!.moistureReadings,
+              report.inspection!.dryingGoalRecord?.materialTargets,
+            )
+          : null,
         psychrometricReadings: report.psychrometricReadings
           ? JSON.parse(report.psychrometricReadings as string)
           : null,

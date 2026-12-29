@@ -274,6 +274,11 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                       },
                     },
                     "claimType": true,
+                    "dryingGoalRecord": {
+                      "select": {
+                        "materialTargets": true,
+                      },
+                    },
                     "id": true,
                     "moistureReadings": {
                       "orderBy": {
@@ -282,11 +287,15 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                       "select": {
                         "createdAt": true,
                         "depth": true,
+                        "id": true,
                         "isBaseline": true,
                         "isMonitoringPoint": true,
                         "location": true,
+                        "mapX": true,
+                        "mapY": true,
                         "moistureLevel": true,
                         "recordedAt": true,
+                        "sketchRoomId": true,
                         "surfaceType": true,
                         "unit": true,
                       },
@@ -423,6 +432,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
               },
               "clientName": "Acme Pty Ltd",
               "detailedReport": null,
+              "dryingGoalRows": null,
               "equipmentSelection": "[{"id":"dehu-1"}]",
               "id": "r1",
               "inspection": {
@@ -463,6 +473,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                 "userId": "u9",
                 "workspaceId": "w9",
               },
+              "materialTargets": undefined,
               "moistureReadings": [
                 {
                   "location": "Hall",
@@ -481,6 +492,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                   "rh": 55,
                 },
               ],
+              "readingsJudged": false,
               "reportNumber": "RPT 7/A",
               "roomObservations": [
                 {

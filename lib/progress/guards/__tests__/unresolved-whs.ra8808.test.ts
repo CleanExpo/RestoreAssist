@@ -17,6 +17,7 @@ import { initiateCloseoutGuard } from "../invoice";
 import { closeClaimGuard } from "../dispute";
 import type { GuardContext, GuardFn } from "../types";
 import { guardFor } from "..";
+import { signedDrying } from "./signed-drying";
 import { TRANSITION_KEYS } from "../../state-machine";
 import { INCIDENT_CHECKED_STEPS } from "../../service";
 
@@ -52,6 +53,7 @@ function db(incidents: Incident[]) {
           : row.status !== where.status.not),
     );
   return {
+    ...signedDrying(),
     wHSIncident: {
       findMany: async (args: { where: Where }) => select(args),
       count: async (args: { where: Where }) => select(args).length,

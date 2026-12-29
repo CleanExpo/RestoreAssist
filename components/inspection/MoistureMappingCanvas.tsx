@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import {
   Droplets,
@@ -16,12 +16,17 @@ import {
   Filter,
 } from "lucide-react";
 import {
-  chartReadingGoal,
   STATUS_COLORS,
-  getDryStandard,
   DRYING_GOAL_BASIS_SHORT,
   MOISTURE_GUIDE_LABEL,
 } from "@/lib/iicrc-dry-standards";
+import {
+  judgeScreenReadings,
+  verdictText,
+  type JudgedReading,
+} from "@/lib/moisture/judged-readings";
+import type { MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
+import { readingText } from "@/lib/moisture/units";
 import { dryingLocationForReading } from "@/lib/moisture/reading-room-join";
 
 interface MoistureReading {
@@ -35,6 +40,12 @@ interface MoistureReading {
   sketchRoom?: { id: string; name: string } | null;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit?: string | null;
+  isBaseline?: boolean | null;
+  invalidatedAt?: string | null;
+  mapX?: number | null;
+  mapY?: number | null;
+  recordedAt?: string | null;
+  createdAt?: string | null;
 }
 
 interface MoisturePoint {
@@ -58,12 +69,8 @@ const EMPTY_EQUIPMENT: EquipmentPoint[] = [];
 
 interface MoistureMappingCanvasProps {
   readings: MoistureReading[];
-  /**
-   * The job's reference readings: `pickReferenceReadings(...)` (RA-8509).
-   * A reading is coloured against its material's reference when one exists,
-   * and against the guide only when there is none.
-   */
-  references?: Record<string, number>;
+  /** The goals stored for the job (DryingGoalRecord.materialTargets). */
+  materialTargets?: unknown;
   className?: string;
   initialPoints?: MoisturePoint[];
   initialEquipmentPoints?: EquipmentPoint[];
@@ -121,38 +128,27 @@ function getEquipmentConfig(type: string) {
   return EQUIPMENT_TYPES.find((e) => e.type === type) ?? EQUIPMENT_TYPES[0];
 }
 
-const NO_REFERENCES: Record<string, number> = {};
+/** A reference, or a reading that isn't moisture or was withdrawn: no verdict. */
+const REFERENCE_DOT = "#1d4ed8";
+const NO_VERDICT_DOT = STATUS_COLORS.unresolved.dot;
 
-function getMoistureColor(
-  reading: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit">,
-  references: Record<string, number>,
-): string {
-  return STATUS_COLORS[chartReadingGoal(reading, references).status].dot;
+type Judged = JudgedReading<MoistureReadingRow>;
+
+function dotColour({ role, status }: Judged): string {
+  if (role === "reference") return REFERENCE_DOT;
+  return status ? STATUS_COLORS[status].dot : NO_VERDICT_DOT;
 }
+
+/** The reading in its own unit, on the scale it is judged on. */
+const valueText = ({ row }: Judged) => readingText(row.moistureLevel, row.unit, row.unitAssumed);
 
 function readingLabel(reading: MoistureReading): string {
   return dryingLocationForReading(reading) ?? reading.location;
 }
 
-function getMoistureLabel(
-  reading: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit">,
-  references: Record<string, number>,
-): string {
-  const goal = chartReadingGoal(reading, references);
-  if (goal.basis === "reference") {
-    if (goal.status === "dry") return `Dry (reference ≤${goal.target}%)`;
-    if (goal.status === "drying") return `Drying (above reference ${goal.target}%)`;
-    return `Wet (above reference ${goal.target}%)`;
-  }
-  const std = getDryStandard(reading.surfaceType);
-  if (goal.status === "dry") return `Dry (guide ≤${std.dryThreshold}%)`;
-  if (goal.status === "drying") return `Drying (guide ≤${std.wetThreshold}%)`;
-  return `Wet (guide >${std.wetThreshold}%)`;
-}
-
 export default function MoistureMappingCanvas({
   readings,
-  references = NO_REFERENCES,
+  materialTargets,
   className,
   initialPoints = EMPTY_POINTS,
   initialEquipmentPoints = EMPTY_EQUIPMENT,
@@ -165,6 +161,17 @@ export default function MoistureMappingCanvas({
   onPlaceReading,
 }: MoistureMappingCanvasProps) {
   const svgRef = useRef<SVGSVGElement>(null);
+  // Judged together, as the sign-off judges them: a goal and a scale come from
+  // the job's other readings.
+  const { judgedById, hasReference } = useMemo(() => {
+    const { readings: judged, references } = judgeScreenReadings(readings, materialTargets);
+    return {
+      judgedById: new Map(judged.map((r) => [r.row.id, r])),
+      hasReference: Object.keys(references).length > 0,
+    };
+  }, [materialTargets, readings]);
+  const judgedOf = (reading: MoistureReading): Judged =>
+    judgedById.get(reading.id) ?? judgeScreenReadings([reading], materialTargets).readings[0];
   const [sketchMode, setSketchMode] = useState<SketchMode>("moisture");
   const [points, setPoints] = useState<MoisturePoint[]>(initialPoints);
   const [equipmentPoints, setEquipmentPoints] = useState<EquipmentPoint[]>(
@@ -536,7 +543,7 @@ export default function MoistureMappingCanvas({
           <div className="flex items-center gap-1.5 text-neutral-600 dark:text-slate-400">
             <Info size={11} className="flex-shrink-0" />
             <span className="font-semibold">
-              {Object.keys(references).length > 0
+              {hasReference
                 ? DRYING_GOAL_BASIS_SHORT
                 : MOISTURE_GUIDE_LABEL}
             </span>
@@ -554,6 +561,18 @@ export default function MoistureMappingCanvas({
                     ? "Drying"
                     : "Wet"}
               </span>
+            </span>
+          ))}
+          {[
+            { label: "Reference reading", colour: REFERENCE_DOT },
+            { label: "Not compared", colour: NO_VERDICT_DOT },
+          ].map(({ label, colour }) => (
+            <span key={label} className="flex items-center gap-1.5">
+              <span
+                className="w-3 h-3 rounded-full flex-shrink-0"
+                style={{ backgroundColor: colour }}
+              />
+              <span>{label}</span>
             </span>
           ))}
           <span className="text-neutral-600 dark:text-slate-500 ml-auto italic">
@@ -660,7 +679,7 @@ export default function MoistureMappingCanvas({
             {/* ── MOISTURE LAYER (shown in moisture + equipment modes) ── */}
             {sketchMode !== "structural" &&
               points.map((point) => {
-                const color = getMoistureColor(point.reading, references);
+                const color = dotColour(judgedOf(point.reading));
                 const isSelected = selectedPoint?.id === point.id;
                 return (
                   <g
@@ -710,7 +729,7 @@ export default function MoistureMappingCanvas({
                       fontSize={isSelected ? 10 : 8}
                       fontWeight="bold"
                     >
-                      {point.reading.moistureLevel}%
+                      {valueText(judgedOf(point.reading))}
                     </text>
                     <text
                       x={point.x}
@@ -801,7 +820,7 @@ export default function MoistureMappingCanvas({
                 opacity="0.6"
               >
                 Click to place: {readingLabel(placingReading)} (
-                {placingReading.moistureLevel}%)
+                {valueText(judgedOf(placingReading))})
               </text>
             )}
             {placingEquipment && sketchMode === "equipment" && (
@@ -855,16 +874,13 @@ export default function MoistureMappingCanvas({
                     <span
                       className="px-2 py-0.5 rounded-full text-xs font-bold text-white"
                       style={{
-                        backgroundColor: getMoistureColor(
-                          selectedPoint.reading,
-                          references,
-                        ),
+                        backgroundColor: dotColour(judgedOf(selectedPoint.reading)),
                       }}
                     >
-                      {selectedPoint.reading.moistureLevel}%
+                      {valueText(judgedOf(selectedPoint.reading))}
                     </span>
                     <span className="text-xs text-neutral-500">
-                      {getMoistureLabel(selectedPoint.reading, references)}
+                      {verdictText(judgedOf(selectedPoint.reading))}
                     </span>
                   </div>
                   <div className="text-xs text-neutral-500">
@@ -925,13 +941,10 @@ export default function MoistureMappingCanvas({
                           <span
                             className="px-1.5 py-0.5 rounded text-xs font-bold text-white flex-shrink-0"
                             style={{
-                              backgroundColor: getMoistureColor(
-                                reading,
-                                references,
-                              ),
+                              backgroundColor: dotColour(judgedOf(reading)),
                             }}
                           >
-                            {reading.moistureLevel}%
+                            {valueText(judgedOf(reading))}
                           </span>
                         </div>
                         <div className="text-xs text-neutral-600 dark:text-neutral-400 mt-0.5">

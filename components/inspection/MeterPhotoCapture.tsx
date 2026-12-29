@@ -17,7 +17,7 @@
  * Falls back to <input capture="environment"> on web.
  */
 
-import { captureMoment } from "@/lib/offline/device-clock";
+import { captureMoment, takenAtHeader } from "@/lib/offline/device-clock";
 import { useRef, useState } from "react";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
@@ -474,6 +474,7 @@ function MoistureConfirm({
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });
@@ -823,6 +824,7 @@ function EnvironmentalConfirm({
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });

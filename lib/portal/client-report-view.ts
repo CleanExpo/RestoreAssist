@@ -18,12 +18,8 @@
  */
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import {
-  moistureRowGoal,
-  pickReferenceReadings,
-} from "@/lib/iicrc-dry-standards";
+import type { DryingGoalTableRow } from "@/lib/iicrc-dry-standards";
 import { lineTotal } from "@/lib/estimate-lines";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
 import {
   prepareReportPhotos,
@@ -31,9 +27,11 @@ import {
 } from "@/lib/reports/inspection-photos-to-images";
 import type { MouldLabAssessment } from "@/lib/reports/mould-lab-results";
 import {
+  relationalDryingGoalRows,
   relationalMoistureToPdfRows,
   type RelationalMoistureReading,
 } from "@/lib/reports/pdf-moisture-readings";
+import { judgeStoredRows, storedMoistureRows } from "@/lib/reports/stored-moisture-rows";
 import type { ReportRoomObservation } from "@/lib/reports/room-observations";
 import {
   readEquipmentDeploymentLog,
@@ -147,13 +145,20 @@ export const CLIENT_REPORT_SELECT = {
           observedAt: true,
         },
       },
+      dryingGoalRecord: { select: { materialTargets: true } },
       moistureReadings: {
         where: { invalidatedAt: null },
+        // Not limited here: a goal or a scale can come from any reading, so all
+        // are judged before the list is cut to MAX_ROWS.
         orderBy: { recordedAt: "asc" },
-        take: MAX_ROWS,
         select: {
+          id: true,
           location: true,
           surfaceType: true,
+          depth: true,
+          sketchRoomId: true,
+          mapX: true,
+          mapY: true,
           moistureLevel: true,
           unit: true,
           isBaseline: true,
@@ -257,6 +262,13 @@ export interface ClientReportView {
   affectedArea: number | null;
   rooms: ClientRoom[];
   moistureReadings: ClientMoistureReading[];
+  /** Earlier readings left out of the list; every point's latest one is in it. */
+  moistureReadingsOmitted: number;
+  /**
+   * The goals the job's readings are held to, worked out from all of them
+   * before the list above is cut. Null for a report with only its own older rows.
+   */
+  dryingGoalRows: DryingGoalTableRow[] | null;
   psychrometricReadings: ClientPsychrometricReading[];
   equipment: EquipmentDeploymentRow[];
   mouldAssessment: MouldLabAssessment | null;
@@ -376,76 +388,58 @@ function rooms(scopeAreas: unknown, structured: Rec): ClientRoom[] {
   }));
 }
 
-function moisture(
-  relational: unknown,
-  column: unknown,
-  structured: Rec,
-): ClientMoistureReading[] {
-  const live = Array.isArray(relational) ? relational : [];
-  let rows: Rec[] =
-    live.length > 0
-      ? relationalMoistureToPdfRows(live as RelationalMoistureReading[])
-      : [];
-  if (rows.length === 0) {
-    const parsed = parseJson(column);
-    rows = list(Array.isArray(parsed) ? parsed : Object.values(rec(parsed)));
-  }
-  if (rows.length === 0) rows = list(structured.moistureReadings);
-
-  const picked = rows
-    .map((r) => ({
-      location: str(r.location, r.room, r.roomZoneId),
-      material: str(r.material, r.materialType, r.surfaceType),
-      surfaceType: str(r.surfaceType),
-      moistureLevel: num(r.moistureLevel, r.value, r.reading, r.moisture),
-      unit: str(r.unit),
-      isBaseline: r.isBaseline === true,
-      date: dateText(r.date, r.readingDate),
-    }))
-    .filter((r) => r.moistureLevel !== null);
-
-  // RA-8508: the same goal and status the PDF prints, from their owner.
-  const references = pickReferenceReadings(
-    picked.map((r) => ({
-      surfaceType: r.surfaceType ?? r.material,
-      moistureLevel: r.moistureLevel as number,
-      isBaseline: r.isBaseline,
-      unit: r.unit,
-      invalidatedAt: null,
-      recordedAt: r.date,
-    })),
-  );
-  return picked.map((r) => {
-    // Only what the shared owner (lib/moisture/units.ts) counts as moisture
-    // content is a percentage of it and has a drying goal. Anything else is
-    // printed in its own unit and not judged, so a humidity figure never gets a
-    // moisture verdict on a client copy.
-    const content = isMoistureContentUnit(r.unit);
-    const goal = content
-      ? moistureRowGoal(
-          {
-            material: r.material,
-            surfaceType: r.surfaceType,
-            moistureLevel: r.moistureLevel as number,
-            isBaseline: r.isBaseline,
-            unit: r.unit,
-          },
-          references,
-        )
-      : { goalText: "—", status: "—" };
-    return {
-      ...r,
-      readingText: ownUnit(r.moistureLevel as number, content ? "%" : r.unit),
-      goalText: goal.goalText,
-      status: goal.status,
-    };
-  });
+/**
+ * Every point's latest reading and every reference stay, whatever their age: a
+ * point left out could be the one still wet. The newest earlier readings fill
+ * what is left of MAX_ROWS.
+ */
+function shortenReadings(rows: Rec[]): Rec[] {
+  if (rows.length <= MAX_ROWS) return rows;
+  const needed = (r: Rec) => r.current === true || r.isBaseline === true;
+  const room = Math.max(0, MAX_ROWS - rows.filter(needed).length);
+  const earlier = rows.filter((r) => !needed(r));
+  const kept = new Set(earlier.slice(earlier.length - Math.min(room, earlier.length)));
+  return rows.filter((r) => needed(r) || kept.has(r));
 }
 
-/** A figure followed by its unit; a percent sign sits against the number. */
-function ownUnit(level: number, unit: string | null): string {
-  const named = unit?.trim() ?? "";
-  return `${level}${named.startsWith("%") ? "" : " "}${named}`.trimEnd();
+function moisture(
+  relational: unknown,
+  materialTargets: unknown,
+  column: unknown,
+  structured: Rec,
+): { readings: ClientMoistureReading[]; omitted: number; goalRows: DryingGoalTableRow[] | null } {
+  const live = Array.isArray(relational) ? relational : [];
+  if (live.length > 0) {
+    // Judged on every reading of the job, before the list is shortened.
+    const rows = relationalMoistureToPdfRows(live as RelationalMoistureReading[], materialTargets);
+    const shown = shortenReadings(rows);
+    return {
+      omitted: rows.length - shown.length,
+      goalRows: relationalDryingGoalRows(live as RelationalMoistureReading[], materialTargets),
+      readings: shown.map((r) => ({
+        location: str(r.location),
+        material: str(r.material),
+        surfaceType: str(r.surfaceType),
+        moistureLevel: num(r.moistureLevel),
+        unit: str(r.unit),
+        isBaseline: r.isBaseline === true,
+        date: dateText(r.date),
+        readingText: str(r.readingText) ?? "—",
+        goalText: str(r.goalText) ?? "—",
+        status: str(r.status) ?? "—",
+      })),
+    };
+  }
+  // The report's own older JSON can't claim a verdict: only its figures are
+  // read, and judged as the office PDF judges them.
+  let rows = storedMoistureRows(parseJson(column));
+  if (rows.length === 0) rows = storedMoistureRows(structured.moistureReadings);
+  const { readings, goalRows } = judgeStoredRows(rows, materialTargets);
+  return {
+    omitted: 0,
+    goalRows: rows.length > 0 ? goalRows : null,
+    readings: readings.map(({ savedTarget: _target, ...r }) => r),
+  };
 }
 
 function psychrometric(
@@ -563,7 +557,14 @@ export function toClientReportView(source: unknown): ClientReportView {
   const counts = rec(inspection?._count);
   const roomObservations = observations(inspection?.roomObservations);
   const inspectionId = str(inspection?.id);
+  const materialTargets = rec(inspection?.dryingGoalRecord).materialTargets;
 
+  const moistureRows = moisture(
+    inspection?.moistureReadings,
+    materialTargets,
+    r.moistureReadings,
+    structured,
+  );
   return {
     id: str(r.id) ?? "",
     reportNumber: str(r.reportNumber),
@@ -603,11 +604,9 @@ export function toClientReportView(source: unknown): ClientReportView {
     sourceOfWater: str(r.sourceOfWater, incident.waterSource),
     affectedArea: num(r.affectedArea),
     rooms: rooms(r.scopeAreas, structured),
-    moistureReadings: moisture(
-      inspection?.moistureReadings,
-      r.moistureReadings,
-      structured,
-    ),
+    moistureReadings: moistureRows.readings,
+    moistureReadingsOmitted: moistureRows.omitted,
+    dryingGoalRows: moistureRows.goalRows,
     psychrometricReadings: psychrometric(
       r.psychrometricReadings,
       r.psychrometricAssessment,
@@ -665,6 +664,8 @@ export function clientReportPdfData(view: ClientReportView): IICRCReportData {
     client: view.client,
     clientCopy: true,
     moistureReadings: view.moistureReadings,
+    moistureReadingsOmitted: view.moistureReadingsOmitted,
+    dryingGoalRows: view.dryingGoalRows,
     psychrometricReadings: view.psychrometricReadings,
     // Rows already read by the equipment reader, in the keys it reads back.
     equipmentSelection: view.equipment.map((e) => ({

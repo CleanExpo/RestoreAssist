@@ -27,6 +27,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
+import { holdDryingReadings } from "@/lib/drying-goal/evidence";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { groupReadings } from "@/lib/services/ai/group-readings";
 import {
@@ -290,6 +291,9 @@ export async function PATCH(
 
     // updateMany with inspectionId guard prevents cross-inspection IDOR.
     const result = await prisma.$transaction(async (tx) => {
+      // The same lock, in the same order, as the drying sign-off. Taken in the
+      // order the groups arrive, the two could each wait on the other.
+      await holdDryingReadings(tx, inspectionId);
       let updated = 0;
       for (const op of ops) {
         const r = await (tx.moistureReading.updateMany as any)({

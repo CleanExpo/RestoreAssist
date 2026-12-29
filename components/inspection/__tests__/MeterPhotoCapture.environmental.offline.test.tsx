@@ -286,6 +286,9 @@ describe("MeterPhotoCapture EnvironmentalConfirm — offline queue (RA-7605)", (
     expect(pending[0].type).toBe("environmental-data");
     expect(Date.parse(pending[0].takenAt!) - pressed).toBeLessThan(60_000);
     expect(pending[0].clockOffsetMs).toBeDefined();
+    // The first try already said when Save was pressed.
+    const sent = new Headers(operationFetch.mock.calls.at(-1)![1]?.headers).get("x-restoreassist-taken-at");
+    expect(Math.abs(Number(sent) - pressed)).toBeLessThan(60_000);
   });
 
   it("posts directly when online and the route succeeds (regression guard)", async () => {

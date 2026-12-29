@@ -78,7 +78,9 @@ export async function listCompletenessInboxForOwner(
         },
         moistureReadings: {
           ...CLAIM_READINGS,
-          select: { isBaseline: true, isMonitoringPoint: true },
+          // Only whether each kind exists matters here, so one of each is enough.
+          distinct: ["isBaseline", "isMonitoringPoint", "unit"],
+          select: { isBaseline: true, isMonitoringPoint: true, unit: true },
         },
         _count: { select: { photos: true } },
       },

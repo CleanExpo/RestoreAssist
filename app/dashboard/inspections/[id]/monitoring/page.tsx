@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useEffect, useState } from "react";
+import { use, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -17,23 +17,49 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { dryingDayNumber } from "@/lib/drying/day-number";
+import { moistureText, readingText, type MeterScale } from "@/lib/moisture/units";
 import { MeterPhotoCapture } from "@/components/inspection/MeterPhotoCapture";
 import MoistureTrendChart from "@/components/inspection/MoistureTrendChart";
 import DryingProgressChart from "@/components/inspection/DryingProgressChart";
+import DryingGoalPanel from "@/components/inspection/DryingGoalPanel";
 
 // ── Types (mirrors API response) ─────────────────────────────────────────────
 
-type DryingStatus = "PROGRESSING" | "PLATEAU" | "ACHIEVED" | "NO_DATA";
+type DryingStatus =
+  | "ABOVE_GOAL"
+  | "RISING"
+  | "PROGRESSING"
+  | "PLATEAU"
+  | "ACHIEVED"
+  | "UNRESOLVED"
+  | "NO_DATA";
+
+/** Moisture on one meter scale; the scales are never averaged together. */
+interface ScaleFigures {
+  scale: MeterScale | null;
+  /** Some readings didn't name this scale; it was worked out. */
+  assumed?: true;
+  average: number;
+  highest: number;
+}
 
 interface ReadingSnapshot {
   id: string;
+  /** Names the monitored point; two points in one room have different names. */
+  point?: string;
   location: string;
   surfaceType: string;
   moistureLevel: number;
   depth: string;
   unit?: string | null;
-  target: number;
+  unitAssumed?: true;
+  unplaced?: true;
+  /** Null when there is nothing to hold the reading to yet. */
+  target: number | null;
   aboveTarget: boolean;
+  /** Why it can't be compared yet; null when it can. */
+  notCompared?: string | null;
   notes: string | null;
   recordedAt: string;
 }
@@ -41,9 +67,10 @@ interface ReadingSnapshot {
 interface DailyLog {
   date: string;
   readings: ReadingSnapshot[];
+  /** Humidity and temperature, kept apart from moisture (RA-8804). */
+  environmentReadings?: Array<{ id: string; location: string; value: number; unit: string | null }>;
   readingCount: number;
-  avgMoisture: number;
-  maxMoisture: number;
+  moisture?: ScaleFigures[];
   aboveTargetCount: number;
   dryingStatus: DryingStatus;
   statusReason: string;
@@ -56,6 +83,9 @@ interface MonitoringReport {
   propertyAddress: string;
   technicianName: string | null;
   inspectionDate: string | null;
+  /** YYYY-MM-DD where the business works: Day 1 of the drying record. */
+  startDate?: string | null;
+  timeZone?: string;
   iicrcReference: string;
   affectedAreas: Array<{
     roomZoneId: string;
@@ -64,9 +94,12 @@ interface MonitoringReport {
     affectedSquareFootage: number;
   }>;
   totalDaysMonitored: number;
-  currentAvgMoisture: number | null;
+  currentMoisture?: ScaleFigures[];
   overallDryingStatus: DryingStatus;
+  overallStatusReason?: string | null;
   dailyLogs: DailyLog[];
+  /** Names the readings shown; the sign-off is offered only for these. */
+  evidenceVersion?: string;
   /** The job's reference readings by material (RA-8509); feeds both charts. */
   references?: Record<string, number>;
 }
@@ -82,20 +115,32 @@ function statusBadgeVariant(
     case "PROGRESSING":
       return "secondary";
     case "PLATEAU":
+    case "RISING":
       return "destructive";
+    case "ABOVE_GOAL":
+      return "secondary";
+    case "UNRESOLVED":
+      return "outline";
     default:
       return "outline";
   }
 }
 
-function statusLabel(status: DryingStatus): string {
+/** "At goal" is not certified: only the sign-off says that. */
+function statusLabel(status: DryingStatus, atGoal: string): string {
   switch (status) {
     case "ACHIEVED":
-      return "Drying Achieved";
+      return atGoal;
     case "PROGRESSING":
       return "Progressing";
     case "PLATEAU":
       return "Plateau";
+    case "RISING":
+      return "Getting wetter";
+    case "ABOVE_GOAL":
+      return "Still above goal";
+    case "UNRESOLVED":
+      return "Can't compare yet";
     default:
       return "No Data";
   }
@@ -109,6 +154,11 @@ function StatusIcon({ status }: { status: DryingStatus }) {
       return <TrendingDown size={14} className="text-brand-harbour-600" />;
     case "PLATEAU":
       return <Minus size={14} className="text-amber-600" />;
+    case "RISING":
+      return <TrendingUp size={14} className="text-destructive" />;
+    case "ABOVE_GOAL":
+    case "UNRESOLVED":
+      return <AlertTriangle size={14} className="text-amber-600" />;
     default:
       return <TrendingUp size={14} className="text-brand-slate dark:text-neutral-400" />;
   }
@@ -118,6 +168,29 @@ function moistureColor(level: number, target: number): string {
   if (level <= target) return "text-success";
   if (level <= target * 1.5) return "text-amber-700 dark:text-amber-400";
   return "text-destructive";
+}
+
+/** One line per meter scale: "25% WME". Says so when no scale was recorded. */
+function ScaleLines({
+  figures = [],
+  figure,
+  className,
+}: {
+  figures?: ScaleFigures[];
+  figure: "average" | "highest";
+  className: string;
+}) {
+  if (figures.length === 0) return <p className={className}>—</p>;
+  return figures.map((f) => (
+    <p key={f.scale ?? "none"} className={className}>
+      {moistureText(f[figure], f.scale, f.assumed)}
+      {f.scale === null && (
+        <span className="block text-xs font-normal text-neutral-600 dark:text-slate-400">
+          meter scale not recorded
+        </span>
+      )}
+    </p>
+  ));
 }
 
 function formatDate(dateStr: string): string {
@@ -144,13 +217,21 @@ export default function MonitoringPage({
   const [error, setError] = useState<string | null>(null);
   // RA-8229: bumped when a meter photo is accepted, so the log reloads.
   const [reloadKey, setReloadKey] = useState(0);
+  const reload = useCallback(() => setReloadKey((key) => key + 1), []);
+  // Which reload the log on screen came from. An older one can't say how the
+  // job stands now (RA-8804).
+  const [loadedKey, setLoadedKey] = useState(-1);
 
   useEffect(() => {
+    // Only the newest request may change the log.
+    let superseded = false;
     async function load() {
       try {
         const res = await fetch(`/api/inspections/${id}/monitoring-report`);
+        if (superseded) return;
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
+          if (superseded) return;
           setError(
             apiErrorMessage(data) ??
               "Failed to load monitoring report",
@@ -158,14 +239,20 @@ export default function MonitoringPage({
           return;
         }
         const data = (await res.json()) as { report: MonitoringReport };
+        if (superseded) return;
         setReport(data.report);
+        setLoadedKey(reloadKey);
+        setError(null);
       } catch {
-        setError("Network error — could not load report");
+        if (!superseded) setError("Network error — could not load report");
       } finally {
-        setLoading(false);
+        if (!superseded) setLoading(false);
       }
     }
     void load();
+    return () => {
+      superseded = true;
+    };
   }, [id, reloadKey]);
 
   if (loading) {
@@ -176,7 +263,9 @@ export default function MonitoringPage({
     );
   }
 
-  if (error || !report) {
+  // A failed refresh keeps the daily log on screen, as history only. Nothing
+  // drawn from it says how the job stands now.
+  if (!report) {
     return (
       <div className="space-y-4 p-6">
         <button
@@ -186,17 +275,33 @@ export default function MonitoringPage({
           <ArrowLeft size={16} /> Back to Inspection
         </button>
         <div className="rounded-lg border border-destructive-subtle-foreground/30 bg-destructive-subtle p-6 text-destructive-subtle-foreground">
-          {error ?? "Report unavailable"}
+          <p role="alert">{error ?? "Report unavailable"}</p>
+          <button
+            type="button"
+            // The spinner takes this button's place, so it can't be pressed twice.
+            onClick={() => {
+              setLoading(true);
+              reload();
+            }}
+            className="mt-4 rounded-lg bg-brand-harbour-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-brand-harbour-700"
+          >
+            Try again
+          </button>
         </div>
       </div>
     );
   }
 
   const hasReadings = report.dailyLogs.length > 0;
+  const upToDate = loadedKey === reloadKey;
+  const notUpToDate = error ? "Not known until the latest readings load." : "Checking the latest readings…";
   // RA-8590: the drying charts plot the same progress readings as the daily
   // log (reference and invalidated readings are already excluded by the API)
   // and draw the goal from the job's reference readings.
-  const chartReadings = report.dailyLogs.flatMap((log) => log.readings);
+  // Each point is its own line, so a dry point can't stand in for a wet one.
+  const chartReadings = report.dailyLogs.flatMap((log) =>
+    log.readings.map((r) => ({ ...r, location: r.point ?? r.location, date: log.date })),
+  );
   const references = report.references ?? {};
 
   return (
@@ -251,7 +356,7 @@ export default function MonitoringPage({
           </CardHeader>
           <CardContent>
             <p className="text-3xl font-bold text-neutral-900 dark:text-white">
-              {report.totalDaysMonitored}
+              {upToDate ? report.totalDaysMonitored : "—"}
             </p>
           </CardContent>
         </Card>
@@ -263,27 +368,34 @@ export default function MonitoringPage({
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-3xl font-bold text-neutral-900 dark:text-white">
-              {report.currentAvgMoisture !== null
-                ? `${report.currentAvgMoisture}%`
-                : "—"}
-            </p>
+            <ScaleLines
+              figures={upToDate ? report.currentMoisture : []}
+              figure="average"
+              className="text-3xl font-bold text-neutral-900 dark:text-white"
+            />
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-neutral-500 dark:text-slate-400 flex items-center gap-2">
-              <StatusIcon status={report.overallDryingStatus} /> Drying Status
+              {upToDate && <StatusIcon status={report.overallDryingStatus} />} Drying Status
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <Badge
-              variant={statusBadgeVariant(report.overallDryingStatus)}
-              className="text-sm px-3 py-1"
-            >
-              {statusLabel(report.overallDryingStatus)}
-            </Badge>
+            {upToDate && (
+              <Badge
+                variant={statusBadgeVariant(report.overallDryingStatus)}
+                className="text-sm px-3 py-1"
+              >
+                {statusLabel(report.overallDryingStatus, "All points at goal")}
+              </Badge>
+            )}
+            {(!upToDate || report.overallStatusReason) && (
+              <p className="mt-2 text-xs text-neutral-600 dark:text-slate-400">
+                {upToDate ? report.overallStatusReason : notUpToDate}
+              </p>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -302,13 +414,29 @@ export default function MonitoringPage({
           <MeterPhotoCapture
             inspectionId={id}
             mode="moisture"
-            onReadingAccepted={() => setReloadKey((key) => key + 1)}
+            onReadingAccepted={reload}
           />
         </CardContent>
       </Card>
 
+      {/* ── Drying goal and sign-off (RA-8804) ── */}
+      <DryingGoalPanel
+        inspectionId={id}
+        areas={report.affectedAreas ?? []}
+        readingsVersion={reloadKey}
+        shownVersion={report.evidenceVersion}
+        onOutOfDate={reload}
+      />
+
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          The latest readings could not be loaded. {error} The daily log below is from before, and may be
+          missing readings.
+        </p>
+      )}
+
       {/* ── Empty state ── */}
-      {!hasReadings && (
+      {!hasReadings && !error && (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-16 gap-3">
             <Droplets
@@ -333,7 +461,7 @@ export default function MonitoringPage({
       )}
 
       {/* ── Drying charts (RA-8590) ── */}
-      {hasReadings && (
+      {hasReadings && !error && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <Card>
             <CardHeader className="pb-2">
@@ -345,6 +473,7 @@ export default function MonitoringPage({
               <MoistureTrendChart
                 readings={chartReadings}
                 references={references}
+                timeZone={report.timeZone}
               />
             </CardContent>
           </Card>
@@ -358,7 +487,7 @@ export default function MonitoringPage({
               <DryingProgressChart
                 readings={chartReadings}
                 references={references}
-                inspectionStartDate={report.inspectionDate ?? undefined}
+                startDate={report.startDate ?? undefined}
               />
             </CardContent>
           </Card>
@@ -371,8 +500,8 @@ export default function MonitoringPage({
           <h2 className="text-base font-semibold text-neutral-900 dark:text-white">
             Daily Log Timeline
           </h2>
-          {[...report.dailyLogs].reverse().map((log, revIdx) => {
-            const dayNumber = report.dailyLogs.length - revIdx;
+          {[...report.dailyLogs].reverse().map((log) => {
+            const dayNumber = dryingDayNumber(log.date, report.startDate ?? report.dailyLogs[0].date);
             return (
               <Card key={log.date} className="overflow-hidden">
                 {/* Day header */}
@@ -391,7 +520,7 @@ export default function MonitoringPage({
                         variant={statusBadgeVariant(log.dryingStatus)}
                         className="text-xs"
                       >
-                        {statusLabel(log.dryingStatus)}
+                        {statusLabel(log.dryingStatus, "Day's readings at goal")}
                       </Badge>
                       {log.aboveTargetCount > 0 && (
                         <span className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
@@ -412,19 +541,23 @@ export default function MonitoringPage({
                   <div className="grid grid-cols-3 gap-3 text-center">
                     <div>
                       <p className="text-xs text-brand-slate dark:text-slate-500 mb-1">
-                        Avg MC%
+                        Average
                       </p>
-                      <p className="text-lg font-bold text-neutral-900 dark:text-white">
-                        {log.avgMoisture}%
-                      </p>
+                      <ScaleLines
+                        figures={log.moisture}
+                        figure="average"
+                        className="text-lg font-bold text-neutral-900 dark:text-white"
+                      />
                     </div>
                     <div>
                       <p className="text-xs text-brand-slate dark:text-slate-500 mb-1">
-                        Max MC%
+                        Highest
                       </p>
-                      <p className="text-lg font-bold text-neutral-900 dark:text-white">
-                        {log.maxMoisture}%
-                      </p>
+                      <ScaleLines
+                        figures={log.moisture}
+                        figure="highest"
+                        className="text-lg font-bold text-neutral-900 dark:text-white"
+                      />
                     </div>
                     <div>
                       <p className="text-xs text-brand-slate dark:text-slate-500 mb-1">
@@ -448,7 +581,7 @@ export default function MonitoringPage({
                             Material
                           </th>
                           <th className="text-right px-3 py-2 text-xs font-medium text-neutral-500 dark:text-slate-400">
-                            MC%
+                            Reading
                           </th>
                           <th className="text-right px-3 py-2 text-xs font-medium text-neutral-500 dark:text-slate-400">
                             Target
@@ -480,17 +613,21 @@ export default function MonitoringPage({
                               {r.surfaceType}
                             </td>
                             <td
-                              className={`px-3 py-2 text-right font-mono font-semibold ${moistureColor(r.moistureLevel, r.target)}`}
+                              className={`px-3 py-2 text-right font-mono font-semibold ${r.target === null ? "text-amber-700 dark:text-amber-400" : moistureColor(r.moistureLevel, r.target)}`}
                             >
-                              {r.moistureLevel}%
+                              {moistureText(r.moistureLevel, r.unit, r.unitAssumed)}
                             </td>
                             <td className="px-3 py-2 text-right font-mono text-brand-slate dark:text-slate-500">
-                              {r.target}%
+                              {r.target === null ? "—" : moistureText(r.target, r.unit)}
                             </td>
                             <td className="px-3 py-2">
                               {r.aboveTarget ? (
                                 <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 text-xs">
                                   <AlertTriangle size={11} /> Above target
+                                </span>
+                              ) : r.target === null ? (
+                                <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 text-xs">
+                                  <AlertTriangle size={11} /> {r.notCompared ?? "Needs a reference"}
                                 </span>
                               ) : (
                                 <span className="flex items-center gap-1 text-success text-xs">
@@ -503,6 +640,15 @@ export default function MonitoringPage({
                       </tbody>
                     </table>
                   </div>
+
+                  {(log.environmentReadings ?? []).length > 0 && (
+                    <p className="text-xs text-neutral-600 dark:text-slate-300">
+                      Also recorded, not moisture:{" "}
+                      {log.environmentReadings!
+                        .map((r) => `${r.location} ${readingText(r.value, r.unit)}`)
+                        .join(", ")}
+                    </p>
+                  )}
 
                   {/* Technician notes */}
                   {log.technicianNotes && (

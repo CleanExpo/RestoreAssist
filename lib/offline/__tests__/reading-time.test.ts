@@ -93,7 +93,7 @@ describe("the time a queued reading is sent with", () => {
   it("allows for a clock that drifts by seconds", async () => {
     const app = await boot();
     await save(app, "a");
-    at(START + DAY, 40_000);
+    at(START + DAY, 10_000);
     await app.readings.drainQueue();
     expect(sentTimes(app)).toEqual([START]);
   });
@@ -210,6 +210,61 @@ describe("measuring the clock", () => {
   });
 });
 
+describe("a reading sent as soon as it is saved", () => {
+  const ticks = (ms: number) => vi.spyOn(performance, "now").mockReturnValue(ms);
+  const sent = (app: App) => Number(app.clock.takenAtHeader(app.clock.captureMoment())[TAKEN_AT_HEADER]);
+  afterEach(() => vi.restoreAllMocks());
+
+  it("says when Save was pressed, by the server's clock", async () => {
+    ticks(0);
+    at(START, 3 * HOUR);
+    const app = await boot();
+    at(START + HOUR);
+    ticks(HOUR);
+    expect(sent(app)).toBe(START + HOUR);
+  });
+
+  it("says nothing when the clock has jumped since it was measured, or never was", async () => {
+    ticks(0);
+    const app = await boot();
+    at(START + HOUR, 90_000);
+    ticks(HOUR);
+    expect(app.clock.takenAtHeader(app.clock.captureMoment())).toEqual({});
+    app.clock.noteServerTime(undefined, START);
+    expect(app.clock.takenAtHeader(app.clock.captureMoment())).toEqual({});
+  });
+});
+
+it("asks when the clock moved by a minute and a half while waiting", async () => {
+  const app = await boot();
+  await save(app, "a");
+  at(START + HOUR, 90_000);
+  await app.readings.drainQueue();
+  expect(app.posts("/job/")).toHaveLength(0);
+  expect(await failed(app)).toMatchObject([{ checkTime: true }]);
+});
+
+it("finds a reading whose answer was lost, on a phone whose clock runs hours fast", async () => {
+  const app = await boot();
+  at(START, 3 * HOUR);
+  await app.boundary.refreshOfflineOwner();
+  await save(app, "a", {
+    payload: { location: "Bedroom", surfaceType: "timber", moistureLevel: 9 },
+    firstSentAt: new Date(Date.now()).toISOString(),
+  });
+  const answered = app.fetchMock.getMockImplementation()!;
+  const arrivedAt = new Date(START).toISOString();
+  app.fetchMock.mockImplementation(async (url, init) =>
+    String(url).endsWith("/export-data")
+      ? json({ moistureReadings: [{ readingDate: arrivedAt, arrivedAt, location: "Bedroom", material: "timber", moistureContent: 9 }] })
+      : answered(url, init),
+  );
+  at(START + 25 * HOUR);
+  await app.readings.drainQueue();
+  expect(app.posts("/job/")).toHaveLength(0);
+  expect(await failed(app)).toMatchObject([{ id: "a", mayBeOnJob: true }]);
+});
+
 describe("what the server accepts", () => {
   const read = (value?: string) =>
     capturedAt(new Headers(value === undefined ? {} : { [TAKEN_AT_HEADER]: value }), START);
@@ -218,9 +273,9 @@ describe("what the server accepts", () => {
   });
   it("takes a past time, however old, and never a later one than now", () => {
     expect(read(String(START - 200 * DAY))).toEqual({ ok: true, at: new Date(START - 200 * DAY) });
-    expect(read(String(START + MIN))).toEqual({ ok: true, at: new Date(START) });
+    expect(read(String(START + 10_000))).toEqual({ ok: true, at: new Date(START) });
   });
-  it.each(["", "0", "-5", "soon", "1e9", String(START + 3 * MIN)])("refuses '%s'", (value) => {
+  it.each(["", "0", "-5", "soon", "1e9", String(START + MIN)])("refuses '%s'", (value) => {
     expect(read(value)).toEqual({ ok: false });
   });
 });
