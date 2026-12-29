@@ -24,6 +24,8 @@ const DEMO_INSPECTION = {
   inspectionNumber: "NIR-2026-04-DEMO",
   propertyAddress: "47 Rosella Street, Buderim QLD 4556",
   propertyPostcode: "4556",
+  /** Typical QLD fibro-era home — exercises WHS gate on the floor plan tab. */
+  propertyYearBuilt: 1987,
   technicianName: "Phill McGurk",
   status: "COMPLETED",
   createdAt: "2026-04-01T09:00:00.000Z",
