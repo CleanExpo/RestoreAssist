@@ -81,27 +81,35 @@ type AnswerDraft = {
   key: string;
 };
 
+const signedInAs = () => getStoredClientSession()?.clientId ?? "";
+
 /**
  * A note the client wrote that couldn't be sent, kept in this tab so signing in
- * again or a changed request doesn't lose it. Their decision is never kept.
+ * again or a changed request doesn't lose it. Their decision is never kept. It
+ * is kept under the client who wrote it, so the next one here never sees it.
  */
-const unsentNote = (reportId: string, approvalType: string) => {
-  const key = `ra_portal_note:${reportId}:${approvalType}`;
+const notesInMemory = new Map<string, string>();
+const unsentNote = (clientId: string, reportId: string, approvalType: string) => {
+  const key = `ra_portal_note:${clientId}:${reportId}:${approvalType}`;
   const attempt = <T,>(step: () => T) => {
     try {
       return step();
     } catch {
-      return null; // storage is blocked in this browser
+      return null; // storage is blocked or full in this browser
     }
   };
   return {
-    keep: (note: string) => attempt(() => note && sessionStorage.setItem(key, note)),
-    take: () =>
-      attempt(() => {
-        const note = sessionStorage.getItem(key);
-        sessionStorage.removeItem(key);
-        return note;
-      }) ?? "",
+    keep: (note: string) => {
+      if (!note) return;
+      notesInMemory.set(key, note);
+      attempt(() => sessionStorage.setItem(key, note));
+    },
+    take: () => {
+      const note = notesInMemory.get(key) ?? attempt(() => sessionStorage.getItem(key)) ?? "";
+      notesInMemory.delete(key);
+      attempt(() => sessionStorage.removeItem(key));
+      return note;
+    },
   };
 };
 
@@ -178,7 +186,7 @@ export default function PortalReportDetail({
     setDraft({
       request: state.approval,
       status: "",
-      comments: unsentNote(id, state.approval.approvalType).take(),
+      comments: unsentNote(signedInAs(), id, state.approval.approvalType).take(),
       key: crypto.randomUUID(),
     });
   };
@@ -189,6 +197,8 @@ export default function PortalReportDetail({
   const handleSubmitApproval = async () => {
     if (!draft?.status) return;
     const { request, status, comments, key } = draft;
+    // Read first: a refusal signs them out.
+    const note = unsentNote(signedInAs(), id, request.approvalType);
 
     setSubmitting(true);
 
@@ -211,7 +221,6 @@ export default function PortalReportDetail({
         },
       );
 
-      const note = unsentNote(id, request.approvalType);
       if (response.status === 401) {
         note.keep(comments);
         toast.error("Please sign in again to send your answer");

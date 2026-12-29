@@ -290,8 +290,10 @@ export function unclassified(files: Record<string, string>): string[] {
     for (const h of handlersOf(rel, src)) {
       if (h.id in NO_MONEY_TO_TECHNICIAN) continue;
       if (h.id in KNOWN_OPEN_LEAKS) continue;
-      if (h.id in COUNTS_JOBS_ONLY) continue;
-      if (!MONEY_SOURCE.test(h.body)) continue;
+      // Only the count itself is excused. Anything else it reads is not.
+      const body =
+        h.id in COUNTS_JOBS_ONLY ? h.body.replace(/\btx\.report\.count\(/g, "counted(") : h.body;
+      if (!MONEY_SOURCE.test(body)) continue;
       if (!OWNER_CALL.test(h.body)) out.splice(out.length, 0, h.id);
     }
   }
@@ -387,6 +389,9 @@ describe("RA-8683 static guard: no reply carries a money row around the owner", 
     const counts = "if (await tx.report.count({ where: { clientId: { in: ids } } })) return null;";
     expect(real).toContain(counts);
     expect(leakingReplies({ [rel]: real })).toEqual([]);
+    expect(unclassified({ [rel]: real })).toEqual([]);
+    const reads = real.replace(counts, `${counts}\n        const paid = await tx.invoice.findMany({ where: { clientId: { in: ids } } });`);
+    expect(unclassified({ [rel]: reads })).toEqual([counting]);
     const leaks = real.replace(
       counts,
       `const reports = await tx.report.findMany({ where: { clientId: { in: ids } } });

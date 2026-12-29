@@ -92,7 +92,6 @@ export async function PATCH(
         reportId: true,
         status: true,
         version: true,
-        updatedAt: true,
         subtotalExGST: true,
         totalIncGST: true,
         estimatedDuration: true,
@@ -235,7 +234,7 @@ export async function PATCH(
             status: "APPROVED",
             respondedAt: { not: null },
           },
-          select: { id: true, reportId: true, requestedAt: true, respondedAt: true, amount: true },
+          select: { id: true, reportId: true, respondedAt: true, amount: true },
         });
         const refuse = (message: string) =>
           ({ refused: { code: "CONFLICT", message, status: 409 } }) as const;
@@ -256,9 +255,9 @@ export async function PATCH(
           );
         }
         approval = { id: row.id, respondedAt: row.respondedAt };
-        if (!(await yesIsToThisQuote(tx, row, estimate.updatedAt))) {
+        if (!(await yesIsToThisQuote(tx, row))) {
           return refuse(
-            "This estimate or its client has changed since the client was asked. Ask the client to approve it again",
+            "We can't show that this client was asked about this estimate as it stands now. Ask the client to approve it again",
           );
         }
       }

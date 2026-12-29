@@ -63,8 +63,9 @@ vi.mock("@/lib/prisma", () => {
     },
     reportApproval: {
       findUnique: async (args: {
-        where: { reportId_approvalType: { approvalType: string } };
+        where: { reportId_approvalType: { reportId: string; approvalType: string } };
       }) =>
+        args.where.reportId_approvalType.reportId === "r_1" &&
         db.row?.approvalType === args.where.reportId_approvalType.approvalType
           ? { ...db.row }
           : null,
@@ -73,7 +74,9 @@ vi.mock("@/lib/prisma", () => {
         where: { id: string; status: string };
         data: Partial<Row>;
       }) => {
-        if (db.row?.id !== args.where.id || db.row.status !== args.where.status) {
+        // A row matches only on every field asked about, as in the database.
+        const held: Record<string, unknown> = { ...db.row, reportId: "r_1" };
+        if (!db.row || Object.entries(args.where).some(([field, value]) => held[field] !== value)) {
           return { count: 0 };
         }
         Object.assign(db.row, args.data);
@@ -113,7 +116,7 @@ const approve = {
 };
 /** The office asks, then `over` changes the row behind the client's back. */
 async function asked(over: Partial<Row> = {}, type: "COST_ESTIMATE" | "SCOPE_OF_WORK" = "COST_ESTIMATE") {
-  const { row, record } = await askedClient(type);
+  const { row, record } = await askedClient(type, undefined, undefined, over.id);
   db.row = { ...row, ...over };
   db.record = record;
 }
@@ -238,6 +241,36 @@ describe("POST /api/portal/reports/[id]/approvals", () => {
     const again = await reply(cost());
     expect(again).toEqual(first);
     expect(again.at).toBe(first.at);
+  });
+
+  it("an older page is refused, and the request it should show can be answered", async () => {
+    await asked({ id: "ap_2" });
+    expect((await reply(cost())).status).toBe(409);
+    expect(await reply(cost({ approvalId: "ap_2" }))).toMatchObject({ status: 201, saved: "APPROVED" });
+  });
+
+  it("the receipt says what was saved, and never the figure", async () => {
+    await asked();
+    for (const _try of ["first", "retry"]) {
+      const res = await POST(cost(), ctx);
+      expect((await res.json()).approval).toEqual({
+        id: "ap_1",
+        approvalType: "COST_ESTIMATE",
+        status: "APPROVED",
+        respondedAt: db.row!.respondedAt!.toISOString(),
+      });
+    }
+  });
+
+  it.each<[string, () => void]>([
+    ["nobody recorded who was asked", () => void (db.record = null)],
+    ["another client was asked", () => void (db.job.clientId = "c_2")],
+  ])("an answer already there is not confirmed when %s", async (_why, change) => {
+    await asked({ status: "APPROVED", respondedAt: new Date() });
+    change();
+    const res = await POST(cost(), ctx);
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).not.toContain("2677");
   });
 
   it("answers 400 to a body that isn't an object, and to a note that isn't text", async () => {

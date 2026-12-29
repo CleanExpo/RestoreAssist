@@ -68,7 +68,7 @@ export async function GET(
     }
 
     return NextResponse.json({
-      report: toClientPortalReportDetail(report, await reportQuestions(prisma, reportId)),
+      report: toClientPortalReportDetail(report, await reportQuestions(prisma, reportId, clientId)),
     });
   } catch (error) {
     console.error("Error fetching report:", error);

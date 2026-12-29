@@ -34,7 +34,7 @@ export async function GET(request: NextRequest) {
       take: 100,
     });
 
-    const open = await openClientRequests(prisma, reports.map((report) => report.id));
+    const open = await openClientRequests(prisma, reports.map((report) => report.id), clientId);
     const reportsWithApprovalStatus = reports.map((report) =>
       toClientPortalReportListItem(
         report,

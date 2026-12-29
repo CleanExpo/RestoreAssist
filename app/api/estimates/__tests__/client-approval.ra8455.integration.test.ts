@@ -414,26 +414,25 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8455 what a client's answer count
     expect((await requestApproval("owner", job, { approvalType: "COST_ESTIMATE" })).status).toBe(409);
   });
 
-  it("a yes from before this rule counts only if the quote wasn't saved after it was asked", async () => {
-    const old = async (tag: string, askedAt: Date) => {
-      const { job, estimateId } = await quoted(tag);
-      await prisma.reportApproval.create({
-        data: {
-          reportId: job.report,
-          approvalType: "COST_ESTIMATE",
-          status: "APPROVED",
-          amount: PRICE.total,
-          requestedAt: askedAt,
-          // Answered after the last save, whenever it was asked.
-          respondedAt: new Date(Date.now() + 120_000),
-        },
-      });
-      return approve(estimateId);
-    };
-    const refused = await old("old-yes", new Date("2026-12-01T00:00:00Z"));
+  it("a yes from before this rule approves nothing, and the office is told to ask again", async () => {
+    const { job, estimateId } = await quoted("old-yes");
+    await prisma.reportApproval.create({
+      data: {
+        reportId: job.report,
+        approvalType: "COST_ESTIMATE",
+        status: "APPROVED",
+        amount: PRICE.total,
+        requestedAt: new Date(Date.now() + 60_000),
+        respondedAt: new Date(Date.now() + 120_000),
+      },
+    });
+    const refused = await approve(estimateId);
     expect(refused.status).toBe(409);
     expect(refused.json.error.message).toMatch(/approve it again/);
-    expect((await old("old-yes-still", new Date(Date.now() + 60_000))).status).toBe(200);
+    expect((await listApprovals("owner", job)).json.approvals).toMatchObject([{ lapsed: true }]);
+    expect((await clientSays(job, await ask(job))).status).toBe(201);
+    expect((await listApprovals("owner", job)).json.approvals).toMatchObject([{ lapsed: false }]);
+    expect((await move("owner", estimateId, "APPROVED")).status).toBe(200);
   });
 
   it("if the record can't be kept, the answer isn't taken away", async () => {
