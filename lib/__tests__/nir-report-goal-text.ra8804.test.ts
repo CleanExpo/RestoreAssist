@@ -1,6 +1,6 @@
 /** RA-8804: the exported PDF prints each drying goal as it was set. */
 import { expect, it } from "vitest";
-import { pdfTokens } from "@/lib/documents/kit/testing/text-tokens";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { judgeReadings, printedReading } from "@/lib/moisture/judged-readings";
 import { generateNIRPDF, type NirReportInspectionData } from "../nir-report-generation";
 
@@ -26,7 +26,13 @@ it("keeps the limit's sign, which the PDF's own font has no letter for", async (
     environmentalData: null,
     moistureReadings: readings.map((r) => ({ ...r.row, ...printedReading(r) })),
   } as unknown as NirReportInspectionData);
-  const text = (await pdfTokens(new Uint8Array(pdf))).join(" ");
+  const doc = await getDocument({ data: new Uint8Array(pdf), useSystemFonts: true }).promise;
+  const words: string[] = [];
+  for (let n = 1; n <= doc.numPages; n++) {
+    const { items } = await (await doc.getPage(n)).getTextContent();
+    words.push(...items.flatMap((item) => ("str" in item ? item.str.split(/\s+/).filter(Boolean) : [])));
+  }
+  const text = words.join(" ");
   expect(text).toContain("16% WME (Surface), goal <=19% WME, WITHIN GOAL");
   expect(text).toContain("30% WME (Surface), goal <=19% WME, ABOVE GOAL");
 });
