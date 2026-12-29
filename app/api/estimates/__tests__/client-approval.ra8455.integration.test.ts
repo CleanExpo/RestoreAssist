@@ -32,6 +32,7 @@ import { GET as portalList } from "@/app/api/portal/reports/route";
 import { askClient, openClientRequests } from "@/lib/estimate/client-approval";
 import { POST as createInspection } from "@/app/api/inspections/route";
 import { cleanupOldData } from "@/lib/cron/cleanup";
+import { seedReferenceClaim } from "@/lib/v1/reference-claim-fixture";
 import { waitsBehind } from "@/lib/__tests__/helpers/waits-behind";
 import {
   PRICE,
@@ -527,5 +528,24 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8455 what a client's answer count
     );
     expect(res.status).toBe(409);
     expect(await prisma.client.count({ where: { id: mine.job.client } })).toBe(1);
+  });
+
+  it("the reference claim's price can be approved, however often it is seeded", async () => {
+    const seed = () =>
+      prisma.$transaction(
+        (tx) =>
+          seedReferenceClaim(tx, {
+            inspectionId: `v1-ref-${people.owner.id}`,
+            ownerUserId: people.owner.id,
+            ownerOrganizationId: null,
+            syncTestColleagues: false,
+          }),
+        { timeout: 30_000 },
+      );
+    for (const _ of [1, 2]) {
+      const { estimateId } = await seed();
+      const moved = await move("owner", estimateId!, "APPROVED");
+      expect(moved.status, JSON.stringify(moved.json)).toBe(200);
+    }
   });
 });

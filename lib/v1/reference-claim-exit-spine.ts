@@ -5,6 +5,7 @@
 
 import type { Prisma } from "@prisma/client";
 import { DISPOSAL_AUTHORITY_AUDIT_ACTION } from "../compliance/disposal-authority-gate";
+import { answerClientRequest, askClient } from "../estimate/client-approval";
 import { recordReportSent } from "../lifecycle/report-delivery";
 import { PAYMENTS_SKU } from "../billing/payments-addon";
 import { readSwmsRecord } from "../swms/sign-swms";
@@ -120,31 +121,6 @@ export async function seedReferenceClaimExitSpine(
     },
   });
 
-  // The client's yes is to this quote, so it comes after the quote was saved.
-  const clientSaidYesAt = new Date();
-  await tx.reportApproval.upsert({
-    where: {
-      reportId_approvalType: {
-        reportId: args.reportId,
-        approvalType: "COST_ESTIMATE",
-      },
-    },
-    create: {
-      reportId: args.reportId,
-      approvalType: "COST_ESTIMATE",
-      status: "APPROVED",
-      requestedAt: clientSaidYesAt,
-      respondedAt: clientSaidYesAt,
-      amount: totalIncGST,
-    },
-    update: {
-      status: "APPROVED",
-      requestedAt: clientSaidYesAt,
-      respondedAt: clientSaidYesAt,
-      amount: totalIncGST,
-    },
-  });
-
   const lineId = `${estimateId}-line-1`;
   await tx.estimateLineItem.upsert({
     where: { id: lineId },
@@ -162,6 +138,29 @@ export async function seedReferenceClaimExitSpine(
     },
     update: { estimateId },
   });
+
+  // The client is asked and says yes the way they do in the app, once the quote
+  // is whole: a yes with no record of what was asked approves nothing (RA-8455).
+  const asked = await askClient(
+    tx,
+    args.reportId,
+    "COST_ESTIMATE",
+    totalIncGST,
+    args.ownerUserId,
+  );
+  if (!asked.approval) {
+    throw new Error(`V1 reference price was not put to the client: ${asked.nothingToAsk}`);
+  }
+  const answered = await answerClientRequest(tx, {
+    reportId: args.reportId,
+    approvalType: "COST_ESTIMATE",
+    approvalId: asked.approval.id,
+    status: "APPROVED",
+    clientComments: null,
+  });
+  if ("refused" in answered) {
+    throw new Error(`V1 reference price was not approved: ${answered.refused}`);
+  }
 
   await seedReferenceSwms(tx, args.inspectionId, args.ownerUserId);
 
