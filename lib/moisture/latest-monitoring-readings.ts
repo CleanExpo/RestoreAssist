@@ -4,7 +4,7 @@
  * readings are excluded from the drying-goal pass/fail set.
  */
 
-import { isProgressReading, surfaceKey } from "@/lib/iicrc-dry-standards";
+import { isProgressReading, surfaceKey, type ReadingMarks } from "@/lib/iicrc-dry-standards";
 import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
 
 export type MoistureReadingRow = {
@@ -117,11 +117,9 @@ type Pin = { x: number; y: number };
 type Pinned<T> = { pin: Pin; reading: T };
 
 /** What working out the points adds to a reading. */
-export type PointMarks = {
+export type PointMarks = ReadingMarks & {
   /** The meter scale was worked out from the point's other readings. */
   unitAssumed?: true;
-  /** It could be a visit to any of several pinned points here, so it proves none dry. */
-  unplaced?: true;
 };
 
 /**
@@ -130,10 +128,10 @@ export type PointMarks = {
  *
  * A repeat visit is pinned separately, so a run of pins, each close to the next,
  * is one point. Only when it is plainly one: every pin close to every other, and
- * each much nearer its own than anyone else's. Otherwise nobody can say which
- * point each visit was to, so they all stand alone, marked `unplaced`, and none
- * proves anything dry. An unpinned reading is held the same way once the spot
- * has more than one pinned point.
+ * everyone else's pins more than twice as far off as its own ever drift.
+ * Otherwise nobody can say which point each visit was to, so they all stand
+ * alone, marked `unplaced`, and none proves anything dry. An unpinned reading is
+ * held the same way once the spot has more than one pinned point.
  */
 function pointsOfSpot<T extends MoistureReadingRow>(spot: T[]): Array<Array<T & PointMarks>> {
   const runs: Pinned<T>[][] = [];
@@ -161,13 +159,12 @@ const apart = (a: Pin, b: Pin) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b
 function isOnePoint<T>(run: Pinned<T>[], runs: Pinned<T>[][]): boolean {
   if (run.length === 1) return true;
   const others = runs.filter((other) => other !== run).flat();
-  return run.every((p) => {
-    const away = run.filter((q) => q !== p).map((q) => apart(p.pin, q.pin));
-    const nearest = Math.min(...away);
-    return (
-      away.every((d) => d <= SAME_PIN) && others.every((q) => apart(p.pin, q.pin) > nearest * 2)
-    );
-  });
+  // The widest gap within the run: another visit can only ever widen it, so one
+  // more pin never makes an unclear run look clear.
+  const drift = Math.max(...run.flatMap((p) => run.map((q) => apart(p.pin, q.pin))));
+  return (
+    drift <= SAME_PIN && run.every((p) => others.every((q) => apart(p.pin, q.pin) > drift * 2))
+  );
 }
 
 /**
@@ -196,8 +193,10 @@ export function dryingPoints<T extends MoistureReadingRow>(
     // each stands alone: a dry one never clears a wet one.
     const byScale = new Map<string, typeof point>();
     for (const reading of point) {
-      const scale = meterScale(reading.unit) ?? (mixed ? reading.id : "");
-      byScale.set(scale, [...(byScale.get(scale) ?? []), reading]);
+      const known = meterScale(reading.unit);
+      const scale = known ?? (mixed ? reading.id : "");
+      const marked = mixed && !known ? { ...reading, scaleUnclear: true as const } : reading;
+      byScale.set(scale, [...(byScale.get(scale) ?? []), marked]);
     }
     return [...byScale.values()];
   });

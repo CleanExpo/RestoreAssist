@@ -19,6 +19,7 @@ import {
   STATUS_COLORS,
   DRYING_GOAL_BASIS_SHORT,
   MOISTURE_GUIDE_LABEL,
+  referencedSurfaceCount,
 } from "@/lib/iicrc-dry-standards";
 import {
   judgeScreenReadings,
@@ -170,7 +171,7 @@ export default function MoistureMappingCanvas({
     const { readings: judged, references } = judgeScreenReadings(readings, materialTargets, settled);
     return {
       judgedById: new Map(judged.map((r) => [r.row.id, r])),
-      hasReference: Object.keys(references).length > 0,
+      hasReference: referencedSurfaceCount(references) > 0,
     };
   }, [materialTargets, readings, settled]);
   const judgedOf = (reading: MoistureReading): Judged =>

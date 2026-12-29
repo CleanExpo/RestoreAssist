@@ -132,6 +132,36 @@ describe("the report's table of drying goals", () => {
     ]);
   });
 
+  it("uses the scale worked out for a manual revisit, as its row does", () => {
+    const door = { surfaceType: "timber door", unit: "WME" };
+    const rows = relationalDryingGoalRows([
+      reading({ location: "Study", moistureLevel: 12, unit: "WME", isBaseline: true }),
+      reading({ ...door, moistureLevel: 23 }),
+      reading({ ...door, moistureLevel: 15, unit: null }),
+    ]);
+    expect(rows).toMatchObject([
+      { material: "timber", target: 12, scale: "WME" },
+      { material: "timber door", target: 12, scale: "WME" },
+    ]);
+    expect(rows).toHaveLength(2);
+  });
+
+  it("prints no figure for readings nobody can place, and says why", () => {
+    const rows = relationalDryingGoalRows(
+      [[0.2, 8], [0.24, 30], [0.28, 8]].map(([mapX, moistureLevel]) => reading({ mapX, mapY: 0.5, moistureLevel, unit: "WME" })),
+    );
+    expect(rows).toMatchObject([{ target: null, needs: "Needs a clear place on the plan" }]);
+  });
+
+  it("prints no figure for a reference on an unknown scale", () => {
+    const rows = relationalDryingGoalRows([
+      reading({ surfaceType: "Ceramic tile", moistureLevel: 9, isBaseline: true }),
+      reading({ unit: "WME" }),
+      reading({ location: "Den", unit: "PERCENT_MC" }),
+    ]);
+    expect(rows.find((r) => r.material === "ceramic tile")).toMatchObject({ target: null });
+  });
+
   it("keeps the reference reading, whichever rows are printed", () => {
     const rows = dryingGoalTableRows([reading({ isBaseline: true, moistureLevel: 11 }), reading({})]);
     expect(rows).toMatchObject([{ material: "timber", target: 11, basis: "reference" }]);

@@ -1109,12 +1109,16 @@ export async function generateIICRCReportPDF(
         [
           // RA-8517: capitalised as in Section 4 (the owner returns lower-case keys).
           sanitise(g.material.charAt(0).toUpperCase() + g.material.slice(1)),
-          g.target === null ? "Needs a reference" : `≤${moistureText(g.target, g.scale)}`,
+          g.target === null ? (g.needs ?? "Needs a reference") : `≤${moistureText(g.target, g.scale)}`,
           g.basis === "reference"
             ? "Reference reading"
-            : g.target === null
-              ? "No guide value for this material"
-              : MOISTURE_GUIDE_LABEL,
+            : g.basis === "typed"
+              ? "Limit entered with the reading"
+              : g.target !== null
+                ? MOISTURE_GUIDE_LABEL
+                : (g.needs ?? "Needs a reference") === "Needs a reference"
+                  ? "No guide value for this material"
+                  : "Not compared yet",
         ],
         [170, 120, 160],
         false,

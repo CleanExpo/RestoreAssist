@@ -34,6 +34,7 @@ import {
 } from "@/lib/inspections/format-attendance-date";
 import { resolveAreaSqm } from "@/lib/units";
 import { parseReadingInput } from "@/lib/forms/parse-reading-input";
+import { onSyncQueueChanged } from "@/lib/offline/sync-status-event";
 import { useQueuedReadings } from "@/lib/offline/use-queued-readings";
 import MoistureMappingCanvas from "@/components/inspection/MoistureMappingCanvas";
 import { STATUS_COLORS, type GoalStatus } from "@/lib/iicrc-dry-standards";
@@ -83,6 +84,12 @@ import {
   type IicrcClaimType,
 } from "@/lib/nir-standards-mapping";
 import dynamic from "next/dynamic";
+/** How long the server could still be saving a change it never answered. */
+const LATE_SAVE_MS = 60_000;
+
+/** False when a proxy gave up waiting: the server may still be saving it. */
+const gaveAnswer = (res: Response) => res.status !== 502 && res.status !== 504;
+
 const PortalInvitePanel = dynamic(
   () => import("@/components/inspection/PortalInvitePanel"),
   { ssr: false },
@@ -747,13 +754,23 @@ export default function InspectionDetailPage({
     () => judgeScreenReadings(moistureReadings, materialTargets, readingsSettled),
     [materialTargets, moistureReadings, readingsSettled],
   );
-  const recheckReadings = async () => {
+  // Changes nobody answered. The server may still be saving one when the list is
+  // read, so an old list proves nothing until the change shows in it, or it was
+  // read a good while after.
+  const unanswered = useRef<
+    Array<{ until: number; doneIn: (rows: typeof moistureReadings) => boolean }>
+  >([]);
+  const recheckLater = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const recheckReadings = async (doneIn?: (rows: typeof moistureReadings) => boolean) => {
+    if (doneIn) unanswered.current.push({ until: Date.now() + LATE_SAVE_MS, doneIn });
+    clearTimeout(recheckLater.current);
     // Only the newest check may answer: an older one can hold an older list.
     const run = ++readingsRun.current;
     setReadingsCheck("checking");
     try {
       for (;;) {
         const edits = readingEdits.current;
+        const asked = Date.now();
         const response = await fetch(`/api/inspections/${id}`);
         if (!response.ok) throw new Error("Readings did not load");
         const rows: typeof moistureReadings = (await response.json()).inspection.moistureReadings ?? [];
@@ -761,7 +778,10 @@ export default function InspectionDetailPage({
         // Something else was saved meanwhile, so this list may already be old.
         if (edits !== readingEdits.current) continue;
         setMoistureReadings(rows.filter((r) => !deletingReadings.current.has(r.id)));
-        setReadingsCheck(null);
+        unanswered.current = unanswered.current.filter((c) => asked < c.until && !c.doneIn(rows));
+        if (unanswered.current.length === 0) return setReadingsCheck(null);
+        const until = Math.max(...unanswered.current.map((c) => c.until));
+        recheckLater.current = setTimeout(() => void recheckReadings(), until - Date.now());
         return;
       }
     } catch {
@@ -769,7 +789,27 @@ export default function InspectionDetailPage({
     }
   };
 
+  // A reading saved from this device or another, or on another page, makes this
+  // list old: read it again when one is sent, and on coming back to the job.
+  const recheckNow = useRef(recheckReadings);
+  useEffect(() => {
+    recheckNow.current = recheckReadings;
+  });
+  useEffect(() => {
+    const again = () => void recheckNow.current();
+    const stop = onSyncQueueChanged(again);
+    window.addEventListener("focus", again);
+    window.addEventListener("online", again);
+    return () => {
+      stop();
+      window.removeEventListener("focus", again);
+      window.removeEventListener("online", again);
+      clearTimeout(recheckLater.current);
+    };
+  }, [id]);
+
   const fetchInspection = useCallback(async () => {
+    const run = ++readingsRun.current;
     try {
       setLoading(true);
       setLoadError(null);
@@ -779,9 +819,12 @@ export default function InspectionDetailPage({
         setInspection(data.inspection);
         setMoneyWithheld(data.moneyWithheld === true);
         setScopeItems(data.inspection.scopeItems ?? []);
-        setMoistureReadings(data.inspection.moistureReadings ?? []);
-        readingsRun.current += 1;
-        setReadingsCheck(null);
+        // A check begun since then has, or will have, the newer list.
+        if (run === readingsRun.current) {
+          setMoistureReadings(data.inspection.moistureReadings ?? []);
+          if (unanswered.current.length === 0) setReadingsCheck(null);
+          else void recheckNow.current();
+        }
         setAffectedAreas(data.inspection.affectedAreas ?? []);
         const ed = latestEnvironmentalReading(
           data.inspection.environmentalData,
@@ -1172,6 +1215,9 @@ export default function InspectionDetailPage({
     }
     setAddingMoisture(true);
     setChangesPending((n) => n + 1);
+    const known = new Set(moistureReadings.map((r) => r.id));
+    const sent = moistureForm;
+    let answered = false;
     try {
       const sketchRoomId =
         moistureForm.sketchRoomId &&
@@ -1187,6 +1233,7 @@ export default function InspectionDetailPage({
           sketchRoomId,
         }),
       });
+      answered = gaveAnswer(res);
       const data = await res.json();
       if (!res.ok) throw new Error(apiErrorMessage(data) ?? "Failed to save moisture reading");
       readingEdits.current += 1;
@@ -1210,7 +1257,17 @@ export default function InspectionDetailPage({
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to add reading");
       // It may have been saved all the same.
-      void recheckReadings();
+      void recheckReadings(
+        answered
+          ? undefined
+          : (rows) =>
+              rows.some(
+                (r) =>
+                  !known.has(r.id) &&
+                  r.location.trim() === sent.location.trim() &&
+                  r.moistureLevel === sent.moistureLevel,
+              ),
+      );
     } finally {
       setChangesPending((n) => n - 1);
       setAddingMoisture(false);
@@ -1226,7 +1283,7 @@ export default function InspectionDetailPage({
     setChangesPending((n) => n + 1);
     without();
     // Only this one goes back: readings added since the page loaded stay.
-    const putBack = () => {
+    const putBack = (answered: boolean) => {
       deletingReadings.current.delete(readingId);
       setMoistureReadings((prev) =>
         prev.some((r) => r.id === readingId)
@@ -1235,19 +1292,19 @@ export default function InspectionDetailPage({
       );
       toast.error("Failed to delete reading");
       // It may have been deleted all the same.
-      void recheckReadings();
+      void recheckReadings(answered ? undefined : (rows) => !rows.some((r) => r.id === readingId));
     };
     try {
       const res = await fetch(
         `/api/inspections/${inspection!.id}/moisture/${readingId}`,
         { method: "DELETE" },
       );
-      if (!res.ok) return putBack();
+      if (!res.ok) return putBack(gaveAnswer(res));
       deletingReadings.current.delete(readingId);
       readingEdits.current += 1;
       without();
     } catch {
-      putBack();
+      putBack(false);
     } finally {
       setChangesPending((n) => n - 1);
     }
@@ -2767,7 +2824,14 @@ export default function InspectionDetailPage({
                     );
                   } catch (error) {
                     // It may have been saved all the same.
-                    void recheckReadings();
+                    void recheckReadings((rows) =>
+                      rows.some(
+                        (r) =>
+                          r.id === readingId &&
+                          r.mapX === position.mapX &&
+                          r.mapY === position.mapY,
+                      ),
+                    );
                     throw error;
                   } finally {
                     setChangesPending((n) => n - 1);

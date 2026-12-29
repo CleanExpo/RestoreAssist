@@ -130,6 +130,22 @@ describe("homeowner day-by-day drying", () => {
     });
   });
 
+  it.each([
+    ["Kitchen north wall", ["Kitchen", "Pantry"], ["Kitchen"]],
+    ["Kitchen / Pantry", ["Kitchen", "Pantry"], ["Kitchen", "Pantry"]],
+    ["Bedroom", ["Bedroom 1", "Bedroom 2"], ["Bedroom 1", "Bedroom 2"]],
+  ])("a wet point typed as '%s' keeps every room it could be in from being called dry", (location, rooms, held) => {
+    const built = buildPortalDryingProgress([
+      ...rooms.map((room) => r({ location: room, moistureLevel: dry })),
+      r({ location }),
+    ]);
+    for (const room of rooms) {
+      expect(built.find((b) => b.room === room)).toMatchObject(
+        held.includes(room) ? { status: "drying", atGoal: null, days: [] } : { status: "dry", atGoal: 1 },
+      );
+    }
+  });
+
   it("uses the goal stored for the job", () => {
     const [room] = buildPortalDryingProgress([r({ surfaceType: "timber", moistureLevel: 15 })], { materialTargets: { timber: 12 } });
     expect(room.status).toBe("drying");

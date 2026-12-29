@@ -62,6 +62,7 @@ interface ReadingSnapshot {
   unitAssumed?: true;
   /** It could be of any of several pinned points. */
   unplaced?: true;
+  scaleUnclear?: true;
   /** Null when there is nothing to hold the reading to yet. */
   target: number | null;
   aboveTarget: boolean;
@@ -289,6 +290,7 @@ async function buildReport(
     unit: row.unit,
     ...(row.unitAssumed && { unitAssumed: true as const }),
     ...(row.unplaced && { unplaced: true as const }),
+    ...(row.scaleUnclear && { scaleUnclear: true as const }),
     target: canCompare(goal!) ? goal!.target : null,
     aboveTarget: status === "wet" || status === "drying",
     notCompared: canCompare(goal!) ? null : goalText(goal!, row.unit),

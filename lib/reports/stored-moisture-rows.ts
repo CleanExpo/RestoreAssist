@@ -9,18 +9,14 @@
 import {
   canCompare,
   dryingGoalTableRows,
-  getDryStandard,
-  hasGuideValue,
   moistureRowGoal,
   pickReferenceReadings,
-  referenceFor,
-  storedTargetFor,
   storedTargetsByMaterial,
   surfaceKey,
   type DryingGoalTableRow,
   type MoistureRowStatus,
 } from "@/lib/iicrc-dry-standards";
-import { isMoistureContentUnit, meterScale, readingText } from "@/lib/moisture/units";
+import { meterScale, readingText } from "@/lib/moisture/units";
 import { readSavedReadings } from "./saved-readings";
 
 export interface StoredMoistureRow {
@@ -91,23 +87,6 @@ export function storedMoistureRows(stored: unknown): StoredMoistureRow[] {
 }
 
 /**
- * The job's goals, with the target typed beside this one reading. It can make
- * this reading's goal stricter, never looser, and says nothing about any other
- * reading. A material with no goal of its own doesn't get one from it.
- */
-function targetsFor(
-  { surfaceType, savedTarget, unit }: StoredMoistureRow,
-  jobTargets: Record<string, number>,
-) {
-  if (savedTarget === null || !surfaceType || !isMoistureContentUnit(unit)) return jobTargets;
-  const goal =
-    storedTargetFor(jobTargets, surfaceType) ??
-    (hasGuideValue(surfaceType) ? getDryStandard(surfaceType).dryThreshold : null);
-  if (goal === null) return jobTargets;
-  return { ...jobTargets, [surfaceKey(surfaceType)]: Math.min(goal, savedTarget) };
-}
-
-/**
  * Each row with its goal and verdict, and the goal table that goes with them.
  * `materialTargets`: the goals stored for the job.
  *
@@ -125,26 +104,34 @@ export function judgeStoredRows(
   );
   const references = pickReferenceReadings(candidates);
   const jobTargets = storedTargetsByMaterial(materialTargets);
-  // The target typed beside a row also tightens the goal its reference sets.
-  const referencesFor = ({ surfaceType, savedTarget, unit }: StoredMoistureRow) => {
-    const reference = referenceFor(references, surfaceType, unit);
-    if (savedTarget === null || reference === undefined || savedTarget >= reference) return references;
-    const scale = meterScale(unit);
-    const names = (scale ? [scale] : ["WME", "% MC"]).map((s) => `${surfaceKey(surfaceType)} (${s})`);
-    return { ...references, ...Object.fromEntries(names.map((name) => [name, savedTarget])) };
+  // The target typed beside a row can make its goal stricter, never looser. It
+  // was typed, not measured, so it is never passed off as a reference reading.
+  const goalOf = (r: StoredMoistureRow) => {
+    const own = moistureRowGoal(r, references, jobTargets);
+    const typed = r.savedTarget;
+    if (typed === null || !own.goal || !canCompare(own.goal) || typed >= own.goal.target) return own;
+    return { ...moistureRowGoal(r, {}, { [surfaceKey(r.surfaceType)]: typed }), typed: true };
   };
   // One line per material and scale, with the strictest goal any of its rows has.
   const goals = new Map<string, DryingGoalTableRow>();
   const readings = rows.map((r) => {
-    const { goalText, status, goal } = moistureRowGoal(r, referencesFor(r), targetsFor(r, jobTargets));
+    const { goalText, status, goal, ...from } = goalOf(r);
     const material = surfaceKey(r.surfaceType);
     if (goal && material) {
       const scale = meterScale(r.unit);
       const target = canCompare(goal) ? goal.target : null;
-      const name = JSON.stringify([material, scale]);
+      const basis = "typed" in from ? ("typed" as const) : goal.basis;
+      // A typed limit has a line of its own, so it never hides the reference.
+      const name = JSON.stringify([material, scale, basis === "typed"]);
       const before = goals.get(name)?.target;
       if (before === undefined || (before !== null && (target === null || target < before))) {
-        goals.set(name, { material, target, scale, basis: goal.basis });
+        goals.set(name, {
+          material,
+          target,
+          scale,
+          basis,
+          ...(target === null && { needs: goalText }),
+        });
       }
     }
     return { ...r, goalText, status: status === "WITHIN GOAL" ? ("NOT COMPARED" as const) : status };

@@ -47,6 +47,7 @@ interface MoistureReading {
   /** The scale was worked out from the point's other readings. */
   unitAssumed?: true;
   unplaced?: true;
+  scaleUnclear?: true;
   /** The goal the report judged this reading against, when it says. */
   target?: number | null;
 }
@@ -61,7 +62,7 @@ interface MoistureTrendChartProps {
 }
 
 function goalFor(
-  r: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit" | "target" | "unplaced">,
+  r: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit" | "target" | "unplaced" | "scaleUnclear">,
   references: Record<string, number>,
 ): ChartReadingGoal {
   return chartReadingGoal(r, references);
@@ -156,6 +157,7 @@ function CustomTooltip({ active, payload, label, readings, references }: any) {
             unit: source?.unit,
             target: source?.target,
             unplaced: source?.unplaced,
+            scaleUnclear: source?.scaleUnclear,
           },
           references ?? {},
         );

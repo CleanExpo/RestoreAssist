@@ -76,6 +76,7 @@ export interface DryingMoistureReading {
   /** The scale was worked out from the point's other readings. */
   unitAssumed?: true;
   unplaced?: true;
+  scaleUnclear?: true;
   /** YYYY-MM-DD where the business works; two dates are always two days. */
   date?: string;
   /** The goal the report judged this reading against, when it says. */
@@ -104,7 +105,7 @@ function seriesKey(r: DryingMoistureReading) {
 
 /** Goal for a reading: its reference, else the goal set for the job, else its guide row. */
 function goalFor(
-  r: Pick<DryingMoistureReading, "surfaceType" | "moistureLevel" | "unit" | "target" | "unplaced">,
+  r: Pick<DryingMoistureReading, "surfaceType" | "moistureLevel" | "unit" | "target" | "unplaced" | "scaleUnclear">,
   references: Record<string, number>,
 ): ChartReadingGoal {
   return chartReadingGoal(r, references);
@@ -195,7 +196,7 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
         const source: DryingMoistureReading | undefined =
           entry.payload?.drawn?.[entry.dataKey] ?? latestMap?.[entry.dataKey];
         const goal = goalFor(
-          { surfaceType: source?.surfaceType ?? "", moistureLevel: entry.value, unit: source?.unit, target: source?.target, unplaced: source?.unplaced },
+          { surfaceType: source?.surfaceType ?? "", moistureLevel: entry.value, unit: source?.unit, target: source?.target, unplaced: source?.unplaced, scaleUnclear: source?.scaleUnclear },
           references ?? {},
         );
         const colors = STATUS_COLORS[goal.status];

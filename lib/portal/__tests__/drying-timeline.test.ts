@@ -524,6 +524,19 @@ describe("an honest estimate (RA-8804)", () => {
     ]);
   });
 
+  it.each([
+    ["Master–Bedroom wall", ["Master Bedroom", "Bedroom"], ["Master Bedroom"]],
+    ["Master - Bedroom wall", ["Master Bedroom", "Bedroom"], ["Master Bedroom", "Bedroom"]],
+    ["Kitchen — floor / Pantry", ["Kitchen", "Pantry"], ["Kitchen", "Pantry"]],
+  ])("a wet point at '%s' is never missed in a room it names", (location, names, wet) => {
+    const states = buildDryingTimeline({
+      areas: names.map((roomZoneId) => ({ id: roomZoneId, roomZoneId })),
+      readings: [...names.map((name) => at(10, NOW, { location: name })), at(30, NOW, { location })],
+      now: NOW,
+    });
+    expect(states.filter((s) => s.estimateLabel !== DRY_COMPLETE_ESTIMATE_LABEL).map((s) => s.areaId)).toEqual(wet);
+  });
+
   it.each(["Kitchen — floor", "Kitchen — skirting"])("a wet point at %s keeps the Kitchen from being complete", (location) => {
     const [area] = buildDryingTimeline({
       areas: [{ id: "k", roomZoneId: "Kitchen" }],

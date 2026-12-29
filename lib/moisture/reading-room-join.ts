@@ -28,10 +28,10 @@ export interface HeatmapRoom {
 
 /**
  * One spelling for a place: "Master-Bedroom" and "Master  Bedroom" are the
- * Master Bedroom. A dash with spaces round it still sets a spot apart.
+ * Master Bedroom. A long dash, or one with spaces round it, still sets a spot apart.
  */
 const plain = (text: string): string =>
-  text.trim().replace(/(?<=[\p{L}\p{N}])[-\u2010\u2011_](?=[\p{L}\p{N}])/gu, " ").replace(/\s+/g, " ");
+  text.trim().replace(/(?<=[\p{L}\p{N}])[-\u2010-\u2013\u2212_](?=[\p{L}\p{N}])/gu, " ").replace(/\s+/g, " ");
 
 /** Whole room phrase within a free-text location; avoids Bedroom 3/30 overlap. */
 function roomPhraseIndex(location: string, roomName: string): number {
@@ -47,6 +47,13 @@ function roomPhraseIndex(location: string, roomName: string): number {
     index = text.indexOf(phrase, index + 1);
   }
   return -1;
+}
+
+/** Whether a place names a room at all, however its words are joined. */
+export function namesRoom(location: string, roomName: string): boolean {
+  const flat = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const name = flat(roomName);
+  return name !== "" && ` ${flat(location)} `.includes(` ${name} `);
 }
 
 /** A number or named suffix makes the location a more specific room than the
@@ -148,7 +155,10 @@ function alsoNamed<A extends AreaRoomJoinInput>(location: string, area: A, areas
     (other) =>
       other !== area &&
       (plain(other.roomZoneId).toLowerCase() === numbered ||
-        locationMatchesRoomName(rest, other.roomZoneId)),
+        locationMatchesRoomName(rest, other.roomZoneId) ||
+        namesRoom(rest, other.roomZoneId) ||
+        // "Master - Bedroom wall" is the Master Bedroom, not only the Bedroom.
+        (namesRoom(location, other.roomZoneId) && !namesRoom(area.roomZoneId, other.roomZoneId))),
   );
 }
 

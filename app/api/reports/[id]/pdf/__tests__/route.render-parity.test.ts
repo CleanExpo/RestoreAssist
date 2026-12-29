@@ -575,6 +575,14 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
     `);
   });
 
+  it.each([null, "[]", "not json"])("prints readings kept only in the structured report (column: %s)", async (moistureReadings) => {
+    const hall = { location: "Hall", surfaceType: "timber", moistureLevel: 30, unit: "WME" };
+    const detailedReport = JSON.stringify({ type: "restoration_inspection_report", moistureReadings: [hall] });
+    reportFindUnique.mockResolvedValue({ ...FIXED_REPORT, moistureReadings, detailedReport });
+    expect((await GET(req(), ctx)).status).toBe(200);
+    expect(JSON.stringify(generateIICRCReportPDF.mock.calls[0][0])).toContain("Hall");
+  });
+
   it("a report that no longer exists: 404, nothing is rendered", async () => {
     reportFindUnique.mockResolvedValue(null);
     const res = await GET(req(), ctx);

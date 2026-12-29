@@ -132,6 +132,15 @@ describe("readingsAsPinned", () => {
   });
 });
 
+it("a reference stays a reference on a form's map", () => {
+  const rows = [
+    { ...reading({ id: "ref", location: "Study", moistureLevel: 12, unit: "WME", isBaseline: true }) },
+    { ...reading({ id: "wet", moistureLevel: 15, unit: "WME" }) },
+  ];
+  const pinned = readingsAsPinned(rows, [{ id: "wet", x: 100, y: 100 }]);
+  expect(judgeReadings(pinned).readings.map((r) => [r.role, r.status])).toEqual([["reference", null], ["moisture", "drying"]]);
+});
+
 describe("while the job's readings are being changed", () => {
   const rows = [reference(12), reading({ location: "Hall", moistureLevel: 30 }), reading({ location: "Den", moistureLevel: 9 })];
 

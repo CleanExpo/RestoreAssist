@@ -76,8 +76,10 @@ describe("references and meter scales (RA-8804)", () => {
   });
 
   it("counts surfaces, not scales", () => {
-    const refs = pickReferenceReadings([base(1, "PERCENT_MC"), base(12, "WME"), base(12, null, "timber")]);
-    expect(referencedSurfaceCount(refs)).toBe(2);
+    const both = [base(1, "PERCENT_MC"), base(12, "WME")];
+    expect(referencedSurfaceCount(pickReferenceReadings([...both, base(12, "WME", "timber")]))).toBe(2);
+    // One on an unknown scale sets no goal, so it isn't a reference to count.
+    expect(referencedSurfaceCount(pickReferenceReadings([...both, base(12, null, "timber")]))).toBe(1);
   });
 });
 

@@ -11,6 +11,7 @@ import {
   dryingGoalProgressMessage,
   evaluateDryingGoal,
   pickReferenceReadings,
+  referencedSurfaceCount,
   type DryingGoal,
   type GoalStatus,
 } from "@/lib/iicrc-dry-standards";
@@ -59,7 +60,7 @@ export const REFERENCE_NEEDED_FOR_MATERIAL =
 export const READING_UNPLACED =
   "Some readings can't be matched to one point on the plan, so we can't tell what they say about it. Pin any that aren't on the plan, and delete any pinned between two points.";
 export const SCALE_NOT_RECORDED =
-  "Both meter scales are in use on this job and some wet readings don't say which one they were taken on, so a later reading can't clear them. Read those points again with the scale recorded, then delete the readings without one.";
+  "Both meter scales are in use on this job and some readings don't say which one they were taken on, so we can't tell what they mean. Read those points again with the scale recorded, then delete the readings without one.";
 export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
@@ -96,7 +97,7 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
     (materialTargets ?? {}) as Record<string, number>,
     references,
   );
-  const referenceCount = Object.keys(references).length;
+  const referenceCount = referencedSurfaceCount(references);
   const monitoringPointCount = countMonitoringPoints(rows);
 
   const outstanding: string[] = [];
@@ -104,11 +105,12 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
   if (evaluation.failing.length > 0) {
     outstanding.push(dryingGoalProgressMessage(evaluation.failing.length));
   }
-  if (scalesUsed(rows) > 1 && evaluation.failing.some((gap) => !meterScale(gap.unit))) {
-    outstanding.push(SCALE_NOT_RECORDED);
-  }
   if (referenceCount === 0) outstanding.push(REFERENCE_MISSING);
   const { notCompared } = evaluation;
+  const held = [...evaluation.failing, ...notCompared.map(({ reading }) => reading)];
+  if (scalesUsed(rows) > 1 && held.some((r) => !meterScale(r.unit))) {
+    outstanding.push(SCALE_NOT_RECORDED);
+  }
   outstanding.push(...whyNotCompared(notCompared.map(({ goal }) => goal)));
   if (monitoringPointCount === 0) outstanding.push(MONITORING_POINT_MISSING);
 

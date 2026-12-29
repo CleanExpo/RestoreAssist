@@ -211,3 +211,18 @@ it.each([
   expect(screen.queryByText("All points at goal")).toBeNull();
   expect(screen.getByText(text)).toBeTruthy();
 });
+
+it("draws no chart while a reading waits on the device", async () => {
+  const reading = { id: "a", location: "Hall", surfaceType: "timber", moistureLevel: 10, unit: "WME", status: "dry" };
+  const log = { date: "2026-12-01", readings: [reading], dryingStatus: "ACHIEVED", statusReason: "", aboveTargetCount: 0, moisture: [], equipment: [] };
+  vi.stubGlobal("fetch", async (url: string) =>
+    Response.json(url.endsWith("/monitoring-report") ? { report: { ...report, dailyLogs: [log] } } : { dryingGoal: null }),
+  );
+  await show();
+  expect(screen.getAllByTestId("chart")).toHaveLength(2);
+  cleanup();
+  queued.count = 1;
+  await show();
+  expect(screen.queryByTestId("chart")).toBeNull();
+  expect(screen.getByText(/charts are hidden because/)).toBeTruthy();
+});

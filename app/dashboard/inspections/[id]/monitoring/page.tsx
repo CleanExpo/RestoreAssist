@@ -56,6 +56,7 @@ interface ReadingSnapshot {
   unit?: string | null;
   unitAssumed?: true;
   unplaced?: true;
+  scaleUnclear?: true;
   /** Null when there is nothing to hold the reading to yet. */
   target: number | null;
   aboveTarget: boolean;
@@ -472,7 +473,14 @@ export default function MonitoringPage({
       )}
 
       {/* ── Drying charts (RA-8590) ── */}
-      {hasReadings && upToDate && !error && (
+      {hasReadings && upToDate && !error && queued.count !== 0 && (
+        <p className="text-sm text-neutral-600 dark:text-slate-400">
+          {queued.count || queued.failed
+            ? "The charts are hidden because some readings may still be on this device."
+            : "Checking the latest readings…"}
+        </p>
+      )}
+      {hasReadings && upToDate && !error && queued.count === 0 && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <Card>
             <CardHeader className="pb-2">

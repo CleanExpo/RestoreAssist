@@ -71,6 +71,23 @@ describe("readings kept in a report's own JSON", () => {
     expect(rows.find((r) => r.location === "Hall")).toMatchObject({ goalText: "≤11%", status: "NOT COMPARED" });
   });
 
+  it("a typed target never loosens a like material's goal", () => {
+    const study = { location: "Study", surfaceType: "timber", moistureLevel: 30, unit: "WME", isBaseline: true };
+    const ply = { location: "Hall", surfaceType: "Plywood", moistureLevel: 22, unit: "WME" };
+    for (const row of [ply, { ...ply, targetLevel: "25" }]) {
+      expect(view([study, row]).moistureReadings[1]).toMatchObject({ goalText: "≤19% WME", status: "MONITORING" });
+    }
+  });
+
+  it("a typed target is never printed as a reference reading", () => {
+    const study = { location: "Study", surfaceType: "timber", moistureLevel: 18, unit: "WME", isBaseline: true };
+    const copy = view([study, { location: "Hall", surfaceType: "timber", moistureLevel: 15, unit: "WME", targetLevel: "12" }]);
+    expect(copy.dryingGoalRows).toMatchObject([
+      { target: 18, basis: "reference" },
+      { target: 12, basis: "typed" },
+    ]);
+  });
+
   it("a typed target gives no goal to a material that has none", () => {
     const tile = { location: "Hall", material: "Ceramic tile", moistureContent: "8", targetLevel: "12" };
     const copy = view([tile]);

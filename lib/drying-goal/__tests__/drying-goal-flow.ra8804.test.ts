@@ -70,7 +70,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => {
 
 import { GET, POST, PUT } from "@/app/api/inspections/[id]/drying-goal/route";
 import { getDryStandard } from "@/lib/iicrc-dry-standards";
-import { READING_UNPLACED, SCALE_NOT_RECORDED } from "@/lib/drying-goal/evidence";
+import { READING_UNPLACED, REFERENCE_MISSING, SCALE_NOT_RECORDED } from "@/lib/drying-goal/evidence";
 import { certifyDryingGuard } from "@/lib/progress/guards/drying";
 import {
   DRYING_CATEGORIES,
@@ -367,6 +367,8 @@ describe("one reading clears one point at most", () => {
   it.each([
     ["every point between them is dry", [at(0.2, 10, 1), at(0.28, 10, 2), at(0.24, 10, 3)]],
     ["two dry visits stand between two pins, one of them wet", [at(0.2, 30, 1), at(0.23, 10, 2), at(0.25, 10, 3), at(0.28, 10, 4)]],
+    ["it was read twice, beside a neighbour", [at(0.25, 30, 1), at(0.25, 30, 2), at(0.2, 8, 3), at(0.2, 8, 4), at(0.31, 8, 5)]],
+    ["it was read again a hair away", [at(0.25, 30, 1), at(0.249, 30, 2), at(0.2, 8, 3), at(0.31, 8, 4)]],
     ["it is nearest to another point", [at(0.1, 9, 1), at(0.14, 9, 2), at(0.2, 30, 3), at(0.151, 9, 4)]],
   ])("a pin nobody can match to one point is never certified, even when %s", async (_what, rows) => {
     const res = await certify(rows);
@@ -477,6 +479,28 @@ describe("readings on two meter scales", () => {
     expect(res.message).toMatch(/different meter scales/);
   });
 
+  it("a reading on an unknown scale isn't passed by the guide once both are in use", async () => {
+    h.readings[1].moistureLevel = 11;
+    const res = await certify(
+      { surfaceType: "concrete", moistureLevel: 2, unit: "WME", isBaseline: true },
+      { surfaceType: "pine", moistureLevel: 11, unit: null },
+    );
+    expect(res).toMatchObject({ status: "IN_PROGRESS", failingReadings: [] });
+    expect(res.message).toContain(SCALE_NOT_RECORDED);
+  });
+
+  it("a reference on an unknown scale isn't the one a sign-off needs", async () => {
+    h.readings = [];
+    const res = await certify(
+      { surfaceType: "Ceramic tile", moistureLevel: 2, unit: null, isBaseline: true },
+      { surfaceType: "timber", moistureLevel: 18, unit: "WME", isMonitoringPoint: true },
+      { surfaceType: "timber", moistureLevel: 11, unit: "PERCENT_MC", location: "Kitchen" },
+    );
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.message).toContain(REFERENCE_MISSING);
+    expect((await guard()).passed).toBe(false);
+  });
+
   it("a wet reading read again on its own scale can be signed off", async () => {
     const res = await certify(mc, wme, { moistureLevel: 30, unit: "WME", ...early }, { moistureLevel: 11, unit: "WME" });
     expect(res.status).toBe("ACHIEVED");
@@ -565,10 +589,10 @@ describe("the same material under another name", () => {
     ]);
   });
 
-  it.each(["Woodgrain tile", "Timber-look floor", "Timber oil", "Woodchip wallpaper"])(
-    "%s doesn't get timber's loose guide value",
+  it.each(["Woodgrain tile", "Timber-look floor", "Timber oil", "Woodchip wallpaper", "Vinyl-look tile", "Carpet-look tile"])(
+    "%s doesn't get the guide value of what it only looks like",
     async (surfaceType) => {
-      h.readings.push(reading({ location: "Lounge", surfaceType, moistureLevel: 8 }));
+      h.readings.push(reading({ location: "Lounge", surfaceType, moistureLevel: 2 }));
       await startDryingGoal("i1", START);
       const res = await certifyDryingGoal("i1");
       expect(res).toMatchObject({ status: "IN_PROGRESS", failingReadings: [] });
@@ -586,6 +610,15 @@ describe("the same material under another name", () => {
     );
     await startDryingGoal("i1", START);
     expect((await certifyDryingGoal("i1")).failingReadings).toMatchObject([{ surfaceType: wet, moistureLevel: 30 }]);
+  });
+
+  it("a reference on an Other floor says nothing about an Other wall", async () => {
+    h.readings = [
+      reading({ surfaceType: "Other floor", moistureLevel: 18, isBaseline: true }),
+      reading({ surfaceType: "Other wall", moistureLevel: 15, isMonitoringPoint: true }),
+    ];
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).message).toMatch(/no guide value/);
   });
 
   it("wood-look vinyl uses the vinyl reference", async () => {

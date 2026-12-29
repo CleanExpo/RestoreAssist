@@ -158,6 +158,8 @@ const CHOSEN_OTHER = /^other( unknown)?$/;
 const FINISH =
   /\b(look|like|effect|style|grain|woodgrain|print|pattern|faux|imitation|finish|veneer|wrap|laminate)\b/;
 const COPIED = new Set(["timber", "softwood", "concrete", "brick", "plasterboard"]);
+/** The word just before the finish is what is copied: "carpet-look tile". */
+const COPIED_WORD = /\b\p{L}+(?= (look|like|effect|style|grain|print|pattern|finish|wrap)\b)/gu;
 
 /** Materials the guide has no value for, whatever else the name mentions. */
 const NOT_IN_GUIDE = /\b(ceramic|porcelain|terrazzo|marble|granite|stone|slate)\b/;
@@ -173,7 +175,8 @@ const guideRowsNamed = (text: string) => {
   if (NOT_IN_GUIDE.test(text)) return [];
   // Brick veneer is a real wall of bricks.
   const finish = FINISH.test(text.replace(/\bbrick veneer\b/, "brick"));
-  const named = GUIDE_WORDS.filter(([, pattern]) => pattern.test(text))
+  const own = finish ? text.replace(COPIED_WORD, " ") : text;
+  const named = GUIDE_WORDS.filter(([, pattern]) => pattern.test(own))
     .map(([material]) => material)
     .filter((material) => !finish || !COPIED.has(material));
   const timberOnly = named.every((material) => material === "timber" || material === "softwood");
@@ -261,9 +264,23 @@ export interface DryingGoal {
 export const canCompare = (goal: DryingGoal): boolean =>
   !goal.otherScale && !goal.noGuide && !goal.unplaced;
 
-/** A reading nobody can place says nothing about any one point, high or low. */
-const heldUntilPlaced = (goal: DryingGoal, reading: { unplaced?: true }): DryingGoal =>
-  reading.unplaced ? { ...goal, unplaced: true } : goal;
+/** What `dryingPoints` found out about a reading that stops it being judged. */
+export interface ReadingMarks {
+  /** It could be of any of several pinned points. */
+  unplaced?: true;
+  /** Both meter scales are in use on the job and nobody can tell which this is on. */
+  scaleUnclear?: true;
+}
+
+/**
+ * A reading nobody can place says nothing about any one point, high or low. One
+ * on an unknown scale is only judged by a reference that covers both scales.
+ */
+const heldIfUnclear = (goal: DryingGoal, reading: ReadingMarks): DryingGoal => ({
+  ...goal,
+  ...(reading.scaleUnclear && goal.basis === "guide" && !goal.noGuide && { otherScale: true as const }),
+  ...(reading.unplaced && { unplaced: true as const }),
+});
 
 /**
  * `unit` is a required key (RA-8508 review): a reader that does not select the
@@ -312,7 +329,11 @@ const PLACE_WORDS =
 
 /** The material alone: a timber floor and a timber wall are both timber. */
 function materialKey(surface: string): string {
-  return words(surfaceKey(surface).replace(PLACE_WORDS, " ")) || surfaceKey(surface);
+  const material = words(surfaceKey(surface).replace(PLACE_WORDS, " "));
+  // "Other floor" and "Other wall" name no material, so neither speaks for the other.
+  return !material || /^(other|unknown|unsure|not sure|misc|mixed|various|n a)( unknown)?$/.test(material)
+    ? surfaceKey(surface)
+    : material;
 }
 
 /**
@@ -341,9 +362,13 @@ function parseReferenceName(name: string): {
     : { surface: surfaceKey(name), scale: null };
 }
 
-/** How many different surfaces the job has a reference reading for. */
+/**
+ * How many different surfaces the job has a usable reference reading for. One
+ * whose meter scale nobody can tell sets no goal, so it isn't one.
+ */
 export function referencedSurfaceCount(references: Record<string, number>): number {
-  return new Set(Object.keys(references).map((name) => parseReferenceName(name).surface)).size;
+  const usable = Object.keys(references).map(parseReferenceName).filter((r) => !r.scaleUnknown);
+  return new Set(usable.map((r) => r.surface)).size;
 }
 
 /**
@@ -496,8 +521,8 @@ export interface MonitoredReading {
   unit: string | null | undefined;
   /** The unit was worked out from the point's other readings (`withPointScales`). */
   unitAssumed?: true;
-  /** It could be of any of several pinned points (`dryingPoints`). */
   unplaced?: true;
+  scaleUnclear?: true;
   recordedAt?: Date | string | null;
   createdAt?: Date | string | null;
 }
@@ -564,7 +589,7 @@ export function evaluateDryingGoal(
   const used = new Set<DryingGoalBasis>();
   const stored = storedTargetsByMaterial(storedTargets);
   for (const r of readings) {
-    const goal = heldUntilPlaced(
+    const goal = heldIfUnclear(
       resolveDryingGoal(r.surfaceType, references, storedTargetFor(stored, r.surfaceType), r.unit),
       r,
     );
@@ -632,12 +657,11 @@ export function readingGoalStatus(
     surfaceType: string;
     moistureLevel: number;
     unit: string | null | undefined;
-    unplaced?: true;
-  },
+  } & ReadingMarks,
   references: Record<string, number>,
   storedTarget?: number | null,
 ): { goal: DryingGoal; status: GoalStatus } {
-  const goal = heldUntilPlaced(
+  const goal = heldIfUnclear(
     resolveDryingGoal(reading.surfaceType, references, storedTarget, reading.unit),
     reading,
   );
@@ -708,7 +732,10 @@ export interface DryingGoalTableRow {
   target: number | null;
   /** The meter scale the goal is on; null when nobody recorded it. */
   scale: MeterScale | null;
-  basis: DryingGoalBasis;
+  /** "typed": a limit someone entered beside a reading, not one anybody measured. */
+  basis: DryingGoalBasis | "typed";
+  /** Why there is no figure: "Needs a clear place on the plan". */
+  needs?: string;
 }
 
 /**
@@ -718,10 +745,11 @@ export interface DryingGoalTableRow {
  * all, the full guide table.
  *
  * `materialTargets` are the goals stored for the job, which the readings are
- * judged by where there is no reference.
+ * judged by where there is no reference. Give it the readings as they were
+ * judged (`judgeReadings`), so the table and the readings say the same.
  */
 export function dryingGoalTableRows(
-  readings: ReadonlyArray<ReferenceCandidate>,
+  readings: ReadonlyArray<ReferenceCandidate & ReadingMarks>,
   materialTargets?: unknown,
 ): DryingGoalTableRow[] {
   const stored = storedTargetsByMaterial(materialTargets);
@@ -740,14 +768,23 @@ export function dryingGoalTableRows(
     if (!isProgressReading(r) || !isMoistureContentUnit(r.unit)) continue;
     const key = surfaceKey(r.surfaceType);
     if (!key || hasOwnReference(references, key)) continue;
-    const goal = resolveDryingGoal(key, references, storedTargetFor(stored, key), r.unit);
+    const goal = heldIfUnclear(
+      resolveDryingGoal(key, references, storedTargetFor(stored, key), r.unit),
+      r,
+    );
     // A guide value is on no one scale; a goal from a like reference is on its own.
     const scale = goal.basis === "reference" ? meterScale(r.unit) : null;
     const target = canCompare(goal) ? goal.target : null;
     const name = JSON.stringify([key, target, scale]);
     if (seen.has(name)) continue;
     seen.add(name);
-    rows.push({ material: key, target, scale, basis: goal.basis });
+    rows.push({
+      material: key,
+      target,
+      scale,
+      basis: goal.basis,
+      ...(target === null && { needs: goalText(goal, r.unit) }),
+    });
   }
   if (rows.length === 0) {
     return MOISTURE_GUIDE_VALUES.map((g) => ({
@@ -778,8 +815,7 @@ export function chartReadingGoal(
     moistureLevel: number;
     unit?: string | null;
     target?: number | null;
-    unplaced?: true;
-  },
+  } & ReadingMarks,
   references: Record<string, number> = {},
 ): ChartReadingGoal {
   const { goal, status } = readingGoalStatus(
@@ -806,18 +842,15 @@ export interface ChartReferenceLine {
  * means the chart has no reference reading and draws its guide line instead.
  */
 export function chartReferenceLines(
-  readings: Iterable<{
-    surfaceType: string;
-    unit?: string | null;
-    target?: number | null;
-    unplaced?: true;
-  }>,
+  readings: Iterable<
+    { surfaceType: string; unit?: string | null; target?: number | null } & ReadingMarks
+  >,
   references: Record<string, number> = {},
 ): ChartReferenceLine[] {
   const lines: ChartReferenceLine[] = [];
   const seen = new Set<string>();
-  for (const { surfaceType, unit, target: ownTarget, unplaced } of readings) {
-    const goal = heldUntilPlaced(resolveDryingGoal(surfaceType, references, ownTarget, unit), { unplaced });
+  for (const { surfaceType, unit, target: ownTarget, ...marks } of readings) {
+    const goal = heldIfUnclear(resolveDryingGoal(surfaceType, references, ownTarget, unit), marks);
     const target = canCompare(goal) && goal.basis === "reference" ? goal.target : undefined;
     const scale = meterScale(unit);
     const key = JSON.stringify([materialKey(surfaceType), scale, target]);

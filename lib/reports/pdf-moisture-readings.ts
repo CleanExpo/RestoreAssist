@@ -15,7 +15,11 @@ export const relationalDryingGoalRows = (
   materialTargets?: unknown,
 ): DryingGoalTableRow[] =>
   dryingGoalTableRows(
-    readings.map((r) => ({ ...r, invalidatedAt: null })),
+    // As they were judged, so a scale worked out or a place in doubt counts here too.
+    judgeReadings(
+      readings.map((r) => ({ ...r, invalidatedAt: null })),
+      materialTargets,
+    ).readings.map(({ row }) => row),
     materialTargets,
   );
 

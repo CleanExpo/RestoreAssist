@@ -15,6 +15,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { DEFAULT_TIME_ZONE, resolveTimeZone } from "@/lib/calendar/zoned-time";
 import { judgeReadings, type JudgedReading } from "@/lib/moisture/judged-readings";
+import { namesRoom } from "@/lib/moisture/reading-room-join";
 import type { MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
 
 /** Bounded: a long job with daily readings stays far below this. */
@@ -94,19 +95,38 @@ function pointsByRoom(points: Judged[][]) {
       floor: linked?.row.sketchRoom?.floorNumber ?? null,
     };
   });
-  const rooms = new Map<string, { name: string; floor: number | null; points: Judged[][] }>();
+  const rooms = new Map<
+    string,
+    { name: string; floor: number | null; onPlan: boolean; points: Judged[][] }
+  >();
   for (const { point, id, name, floor } of placed) {
     const linkedIds = new Set(
       placed.filter((p) => p.id && tidy(p.name) === tidy(name)).map((p) => p.id),
     );
     const key = id ?? (linkedIds.size === 1 ? [...linkedIds][0]! : `place:${tidy(name)}`);
-    const room = rooms.get(key) ?? { name, floor, points: [] };
+    const room = rooms.get(key) ?? { name, floor, onPlan: linkedIds.size > 0, points: [] };
     room.floor ??= floor;
     room.points.push(point);
     rooms.set(key, room);
   }
   return [...rooms.values()];
 }
+
+type Room = ReturnType<typeof pointsByRoom>[number];
+
+/**
+ * Whether a wet or unjudged point filed under another typed place could be in
+ * this room: "Kitchen north wall" for the Kitchen, "Bedroom" for Bedroom 1.
+ */
+const mayHoldAnothersPoint = (room: Room, rooms: Room[]): boolean =>
+  rooms.some(
+    (other) =>
+      other !== room &&
+      !other.onPlan &&
+      other.points.some(([newest]) => newest.status !== "dry") &&
+      (namesRoom(other.name, room.name) ||
+        (namesRoom(room.name, other.name) && /\d/.test(room.name) && !/\d/.test(other.name))),
+  );
 
 /** Gives rooms that share a name a floor, then a number, so each reads apart. */
 function roomLabels(rooms: Array<{ name: string; floor: number | null }>): string[] {
@@ -137,7 +157,8 @@ export function buildPortalDryingProgress(
   return rooms
     .map((room, i): PortalDryingRoom => {
       // A missing reading could be the reference the others are judged by.
-      if (truncated) {
+      // So could a point typed under another name that is really in this room.
+      if (truncated || mayHoldAnothersPoint(room, rooms)) {
         return {
           room: labels[i],
           days: [],

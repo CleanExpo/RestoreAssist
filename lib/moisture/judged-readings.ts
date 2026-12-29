@@ -70,10 +70,11 @@ export function judgeReadings<T extends MoistureReadingRow>(
   const references = pickReferenceReadings(rows);
   const stored = storedTargetsByMaterial(materialTargets);
   const found = dryingPoints(rows.filter((r) => isMoistureContentUnit(r.unit)));
-  const unplaced = new Set(found.flat().flatMap((r) => (r.unplaced ? r.id : [])));
-  const scaled = withPointScales(rows).map((r) =>
-    unplaced.has(r.id) ? { ...r, unplaced: true as const } : r,
-  );
+  const marks = new Map(found.flat().map((r) => [r.id, r]));
+  const scaled = withPointScales(rows).map((r) => {
+    const { unplaced, scaleUnclear } = marks.get(r.id) ?? {};
+    return { ...r, ...(unplaced && { unplaced }), ...(scaleUnclear && { scaleUnclear }) };
+  });
   const judgedById = new Map<string, JudgedReading<T>>();
   const readings = scaled.map((row): JudgedReading<T> => {
     const role = roleOf(row);

@@ -74,6 +74,7 @@ vi.mock("@/components/live-teacher/InspectionSidekick", () => ({ InspectionSidek
 const queued = vi.hoisted(() => ({ count: 0 as number | null, failed: false }));
 vi.mock("@/lib/offline/use-queued-readings", () => ({ useQueuedReadings: () => ({ ...queued }) }));
 
+import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
 import InspectionDetailPage from "../page";
 
 const JOB_ID = "insp_1";
@@ -246,6 +247,31 @@ describe("a save or a delete whose answer is lost", () => {
     await openPage("moisture", undefined, { onAdd: lost });
     await addAttic();
     expect(await headline()).toBe("1 of 3 points at goal now");
+  });
+
+  it("says nothing about the job until a save that lands late shows up", async () => {
+    let land!: () => void;
+    await openPage("moisture", undefined, {
+      onAdd: (save) => {
+        land = save;
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    await addAttic();
+    // The list was read, but before the server had saved it.
+    expect(await headline()).toBe("Checking the latest readings…");
+    land();
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    await waitFor(async () => expect(await headline()).toBe("1 of 3 points at goal now"));
+  });
+
+  it("counts a wet reading this device has just sent", async () => {
+    const rows = [reading("ref", "Study", 12, true), reading("hall", "Hall", 10)];
+    await openPage("moisture", undefined, { rows });
+    expect(await headline()).toBe("1 of 1 point at goal now");
+    rows.push(reading("sent", "Kitchen", 30));
+    await act(async () => void window.dispatchEvent(new Event(SYNC_QUEUE_CHANGED_EVENT)));
+    await waitFor(async () => expect(await headline()).toBe("1 of 2 points at goal now"));
   });
 
   it("says nothing about the job while it can't check", async () => {
