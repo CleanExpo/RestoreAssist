@@ -22,6 +22,7 @@ import { moistureText, readingText, type MeterScale } from "@/lib/moisture/units
 import { MeterPhotoCapture } from "@/components/inspection/MeterPhotoCapture";
 import MoistureTrendChart from "@/components/inspection/MoistureTrendChart";
 import DryingProgressChart from "@/components/inspection/DryingProgressChart";
+import { useQueuedReadings } from "@/lib/offline/use-queued-readings";
 import DryingGoalPanel from "@/components/inspection/DryingGoalPanel";
 
 // ── Types (mirrors API response) ─────────────────────────────────────────────
@@ -221,6 +222,7 @@ export default function MonitoringPage({
   // Which reload the log on screen came from. An older one can't say how the
   // job stands now (RA-8804).
   const [loadedKey, setLoadedKey] = useState(-1);
+  const queued = useQueuedReadings(id);
 
   useEffect(() => {
     // Only the newest request may change the log.
@@ -294,6 +296,11 @@ export default function MonitoringPage({
 
   const hasReadings = report.dailyLogs.length > 0;
   const upToDate = loadedKey === reloadKey;
+  // A reading still on this device could be a wet one, so nothing is called at
+  // goal over the whole job until none is waiting.
+  const waitingHere =
+    upToDate && report.overallDryingStatus === "ACHIEVED" && queued.count !== 0;
+  const statusKnown = upToDate && !waitingHere;
   const notUpToDate = error ? "Not known until the latest readings load." : "Checking the latest readings…";
   // RA-8590: the drying charts plot the same progress readings as the daily
   // log (reference and invalidated readings are already excluded by the API)
@@ -379,11 +386,11 @@ export default function MonitoringPage({
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-neutral-500 dark:text-slate-400 flex items-center gap-2">
-              {upToDate && <StatusIcon status={report.overallDryingStatus} />} Drying Status
+              {statusKnown && <StatusIcon status={report.overallDryingStatus} />} Drying Status
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {upToDate && (
+            {statusKnown && (
               <Badge
                 variant={statusBadgeVariant(report.overallDryingStatus)}
                 className="text-sm px-3 py-1"
@@ -391,9 +398,13 @@ export default function MonitoringPage({
                 {statusLabel(report.overallDryingStatus, "All points at goal")}
               </Badge>
             )}
-            {(!upToDate || report.overallStatusReason) && (
+            {(!statusKnown || report.overallStatusReason) && (
               <p className="mt-2 text-xs text-neutral-600 dark:text-slate-400">
-                {upToDate ? report.overallStatusReason : notUpToDate}
+                {waitingHere
+                  ? queued.count || queued.failed
+                    ? "Not known. Some readings may still be on this device."
+                    : "Checking the latest readings…"
+                  : upToDate ? report.overallStatusReason : notUpToDate}
               </p>
             )}
           </CardContent>

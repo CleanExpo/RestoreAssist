@@ -7,6 +7,7 @@
  * the same rows, set the same goals and give the same verdicts.
  */
 import {
+  canCompare,
   dryingGoalTableRows,
   getDryStandard,
   hasGuideValue,
@@ -54,13 +55,21 @@ const time = (value: string | null): string | null => {
   return Number.isNaN(at.getTime()) ? null : at.toISOString();
 };
 
-/** Old reports also kept rows under keys of their own, and named a figure "moisture". */
+/**
+ * Old reports also kept rows under keys of their own, and named a figure
+ * "moisture", or "wme", which names its scale too.
+ */
 function rowsIn(stored: unknown): Rec[] {
   const list = isRec(stored)
     ? Array.isArray(stored.moistureReadings) ? stored.moistureReadings : Object.values(stored)
     : stored;
   if (!Array.isArray(list)) return [];
-  return list.filter(isRec).map((r) => ({ ...r, value: r.value ?? r.moisture }));
+  const named = ["reading", "moistureContent", "moistureLevel", "value", "moisture"];
+  return list.filter(isRec).map((r) => ({
+    ...r,
+    value: r.value ?? r.moisture,
+    unit: r.unit ?? (r.wme != null && named.every((key) => r[key] == null) ? "WME" : undefined),
+  }));
 }
 
 /** `stored` is the parsed column. A row without a figure is not a reading. */
@@ -101,6 +110,9 @@ function targetsFor(
 /**
  * Each row with its goal and verdict, and the goal table that goes with them.
  * `materialTargets`: the goals stored for the job.
+ *
+ * A saved copy doesn't say which point or visit each figure was, so it can show
+ * that something was above its goal but never that it was dry.
  */
 export function judgeStoredRows(
   rows: ReadonlyArray<StoredMoistureRow>,
@@ -121,13 +133,23 @@ export function judgeStoredRows(
     const names = (scale ? [scale] : ["WME", "% MC"]).map((s) => `${surfaceKey(surfaceType)} (${s})`);
     return { ...references, ...Object.fromEntries(names.map((name) => [name, savedTarget])) };
   };
-  return {
-    readings: rows.map((r) => {
-      const { goalText, status } = moistureRowGoal(r, referencesFor(r), targetsFor(r, jobTargets));
-      return { ...r, goalText, status };
-    }),
-    goalRows: dryingGoalTableRows(candidates, jobTargets),
-  };
+  // One line per material and scale, with the strictest goal any of its rows has.
+  const goals = new Map<string, DryingGoalTableRow>();
+  const readings = rows.map((r) => {
+    const { goalText, status, goal } = moistureRowGoal(r, referencesFor(r), targetsFor(r, jobTargets));
+    const material = surfaceKey(r.surfaceType);
+    if (goal && material) {
+      const scale = meterScale(r.unit);
+      const target = canCompare(goal) ? goal.target : null;
+      const name = JSON.stringify([material, scale]);
+      const before = goals.get(name)?.target;
+      if (before === undefined || (before !== null && (target === null || target < before))) {
+        goals.set(name, { material, target, scale, basis: goal.basis });
+      }
+    }
+    return { ...r, goalText, status: status === "WITHIN GOAL" ? ("NOT COMPARED" as const) : status };
+  });
+  return { readings, goalRows: goals.size > 0 ? [...goals.values()] : dryingGoalTableRows([]) };
 }
 
 /** What a shortened list of readings has to say. Null when nothing was left out. */

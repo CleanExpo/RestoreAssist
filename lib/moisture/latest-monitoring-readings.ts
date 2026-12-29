@@ -114,9 +114,7 @@ const pinOf = (r: MoistureReadingRow) =>
   typeof r.mapX === "number" && typeof r.mapY === "number" ? { x: r.mapX, y: r.mapY } : null;
 
 type Pin = { x: number; y: number };
-
-/** A point's pins and readings, both newest first: pin `i` is reading `i`'s. */
-type PinnedPoint<T> = { pins: Pin[]; readings: T[] };
+type Pinned<T> = { pin: Pin; reading: T };
 
 /** What working out the points adds to a reading. */
 export type PointMarks = {
@@ -130,69 +128,46 @@ export type PointMarks = {
  * The points of one spot, each with its readings newest first; the spot's
  * readings are given newest first too.
  *
- * A repeat visit is pinned separately, so pins close together are the same
- * point. A reading joins the point nearest to it, and only when it is close to
- * every pin already there and clearly closer than to the next one, however far
- * off that one is. Otherwise it
- * could be either, or neither, so it stands alone: a dry reading between two
- * wet pins clears neither. When the spot has more than one pinned point, every
- * unpinned reading stands alone the same way: two of them can be visits to
- * different points, so a dry one never clears a wet one. Nobody can say what
- * such a visit read, so it is marked `unplaced` until someone pins it.
+ * A repeat visit is pinned separately, so a run of pins, each close to the next,
+ * is one point. Only when it is plainly one: every pin close to every other, and
+ * each much nearer its own than anyone else's. Otherwise nobody can say which
+ * point each visit was to, so they all stand alone, marked `unplaced`, and none
+ * proves anything dry. An unpinned reading is held the same way once the spot
+ * has more than one pinned point.
  */
 function pointsOfSpot<T extends MoistureReadingRow>(spot: T[]): Array<Array<T & PointMarks>> {
-  const points: PinnedPoint<T>[] = [];
-  for (const reading of [...spot].reverse()) {
+  const runs: Pinned<T>[][] = [];
+  for (const reading of spot) {
     const pin = pinOf(reading);
     if (!pin) continue;
-    const [best, next] = points
-      .map((point) => {
-        const away = point.pins.map((p) => apart(p, pin));
-        return { point, nearest: Math.min(...away), furthest: Math.max(...away) };
-      })
-      .sort((a, b) => a.nearest - b.nearest);
-    if (best && best.furthest <= SAME_PIN && (!next || best.nearest * 2 < next.nearest)) {
-      best.point.pins.unshift(pin);
-      best.point.readings.unshift(reading);
-    } else {
-      points.push({ pins: [pin], readings: [reading] });
-    }
+    const near = runs.filter((run) => run.some((p) => apart(p.pin, pin) <= SAME_PIN));
+    for (const run of near) runs.splice(runs.indexOf(run), 1);
+    runs.push([...near.flat(), { pin, reading }]);
   }
-  settle(points);
-  if (points.length <= 1) return [spot];
-  const unpinned = spot.filter((reading) => !pinOf(reading));
+  const plain = (run: Pinned<T>[]) => isOnePoint(run, runs);
+  if (runs.length <= 1 && runs.every(plain)) return [spot];
+  const alone = (reading: T) => [{ ...reading, unplaced: true as const }];
   return [
-    ...points.map((point) => point.readings),
-    ...unpinned.map((reading) => [{ ...reading, unplaced: true as const }]),
+    ...runs.flatMap((run) => {
+      const readings = run.map((p) => p.reading).sort(newestFirst);
+      return plain(run) ? [readings] : readings.map(alone);
+    }),
+    ...spot.filter((reading) => !pinOf(reading)).map(alone),
   ];
 }
 
 const apart = (a: Pin, b: Pin) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
-/**
- * Checks every visit again once all the pins are known. A visit can look like a
- * repeat of the only pin so far, until a later one shows a second point just as
- * near: then nobody can say which it was, so it stands alone and clears neither.
- */
-function settle<T>(points: PinnedPoint<T>[]): void {
-  for (let moved = true; moved; ) {
-    moved = false;
-    for (const point of [...points]) {
-      if (point.pins.length < 2) continue;
-      const unsure = point.pins.findIndex((pin, i) => {
-        const own = Math.min(...point.pins.filter((_, j) => j !== i).map((p) => apart(p, pin)));
-        return points.some(
-          (other) => other !== point && other.pins.some((p) => own * 2 >= apart(p, pin)),
-        );
-      });
-      if (unsure < 0) continue;
-      points.push({
-        pins: point.pins.splice(unsure, 1),
-        readings: point.readings.splice(unsure, 1),
-      });
-      moved = true;
-    }
-  }
+function isOnePoint<T>(run: Pinned<T>[], runs: Pinned<T>[][]): boolean {
+  if (run.length === 1) return true;
+  const others = runs.filter((other) => other !== run).flat();
+  return run.every((p) => {
+    const away = run.filter((q) => q !== p).map((q) => apart(p.pin, q.pin));
+    const nearest = Math.min(...away);
+    return (
+      away.every((d) => d <= SAME_PIN) && others.every((q) => apart(p.pin, q.pin) > nearest * 2)
+    );
+  });
 }
 
 /**

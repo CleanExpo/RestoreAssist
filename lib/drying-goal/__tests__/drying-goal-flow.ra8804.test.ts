@@ -364,24 +364,28 @@ describe("one reading clears one point at most", () => {
     expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
   });
 
-  it("a dry pin back on the wet one still clears it, with another point close by", async () => {
-    const rows = [at(0.2, 30, 1), at(0.3, 10, 2), at(0.249, 10, 3), at(0.2, 10, 4)];
-    expect((await certify(rows)).status).toBe("ACHIEVED");
-  });
-
-  it("a dry pin nearest to another point never clears a wet one further away", async () => {
-    const res = await certify([at(0.1, 9, 1), at(0.14, 9, 2), at(0.2, 30, 3), at(0.151, 9, 4)]);
-    expect(res.failingReadings).toMatchObject([{ mapX: 0.2, moistureLevel: 30 }]);
+  it.each([
+    ["every point between them is dry", [at(0.2, 10, 1), at(0.28, 10, 2), at(0.24, 10, 3)]],
+    ["two dry visits stand between two pins, one of them wet", [at(0.2, 30, 1), at(0.23, 10, 2), at(0.25, 10, 3), at(0.28, 10, 4)]],
+    ["it is nearest to another point", [at(0.1, 9, 1), at(0.14, 9, 2), at(0.2, 30, 3), at(0.151, 9, 4)]],
+  ])("a pin nobody can match to one point is never certified, even when %s", async (_what, rows) => {
+    const res = await certify(rows);
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.message).toContain(READING_UNPLACED);
+    expect((await guard()).passed).toBe(false);
   });
 
   it.each([0.15, 0.25])("a pin exactly 5%% away counts as a repeat, on either side: %f", async (mapX) => {
     expect((await certify([at(0.2, 30, 1), at(mapX, 9, 2)])).status).toBe("ACHIEVED");
   });
 
-  it.each([[0.2, 0.28], [0.28, 0.2]])("each must be read again: %f first, then %f", async (first, second) => {
-    const rows = [at(0.2, 30, 1), at(0.28, 30, 2), at(0.24, 10, 3), at(first, 10, 4)];
-    expect((await certify(rows)).failingReadings).toMatchObject([{ mapX: second, mapY: 0.5 }]);
-    expect((await certify([...rows, at(second, 10, 5)])).status).toBe("ACHIEVED");
+  it.each([[0.2, 0.28], [0.28, 0.2]])("once the unclear one is withdrawn, each must be read again: %f first, then %f", async (first, second) => {
+    const between = at(0.24, 10, 3);
+    const rows = [at(0.2, 30, 1), at(0.28, 30, 2), between, at(first, 10, 4), at(second, 10, 5)];
+    expect((await certify(rows)).status).toBe("IN_PROGRESS");
+    between.invalidatedAt = new Date();
+    expect((await certify(rows.slice(0, 4))).failingReadings).toMatchObject([{ mapX: second, mapY: 0.5 }]);
+    expect((await certify(rows)).status).toBe("ACHIEVED");
   });
 });
 
@@ -541,13 +545,56 @@ describe("the same material under another name", () => {
     expect(res.message).toMatch(/no guide value/);
   });
 
-  it("a different timber product's reference is never borrowed", async () => {
-    h.readings.push(reading({ location: "Lounge", surfaceType: "Plywood", moistureLevel: 15 }));
+  it.each(["Plywood", "Timber floor boards", "Timber internal wall", "Timber door", "Timber window frame"])(
+    "%s is held to the job's timber reference when that is stricter than the guide",
+    async (surfaceType) => {
+      h.readings.push(reading({ location: "Lounge", surfaceType, moistureLevel: 15 }));
+      await startDryingGoal("i1", START);
+      expect((await certifyDryingGoal("i1")).failingReadings).toMatchObject([
+        { surfaceType, moistureLevel: 15, target: 12, basis: "reference" },
+      ]);
+    },
+  );
+
+  it("a like material's reference never makes a goal looser", async () => {
+    h.readings[0].moistureLevel = 24;
+    h.readings.push(reading({ location: "Lounge", surfaceType: "Plywood", moistureLevel: 21 }));
     await startDryingGoal("i1", START);
-    expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
-    expect(h.goal!.finalReadingsSnapshot).toMatchObject({
-      readings: expect.arrayContaining([expect.objectContaining({ surfaceType: "Plywood", targetBasis: "guide" })]),
-    });
+    expect((await certifyDryingGoal("i1")).failingReadings).toMatchObject([
+      { surfaceType: "Plywood", target: 19, basis: "guide" },
+    ]);
+  });
+
+  it.each(["Woodgrain tile", "Timber-look floor", "Timber oil", "Woodchip wallpaper"])(
+    "%s doesn't get timber's loose guide value",
+    async (surfaceType) => {
+      h.readings.push(reading({ location: "Lounge", surfaceType, moistureLevel: 8 }));
+      await startDryingGoal("i1", START);
+      const res = await certifyDryingGoal("i1");
+      expect(res).toMatchObject({ status: "IN_PROGRESS", failingReadings: [] });
+      expect(res.message).toMatch(/no guide value/);
+    },
+  );
+
+  it.each([
+    ["Carpet underlay", "Carpet"],
+    ["Subfloor", "Particleboard"],
+  ])("a wet %s is not cleared by dry %s at the same spot", async (wet, dry) => {
+    h.readings.push(
+      reading({ location: "Lounge", surfaceType: wet, moistureLevel: 30, recordedAt: new Date(0) }),
+      reading({ location: "Lounge", surfaceType: dry, moistureLevel: 1 }),
+    );
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).failingReadings).toMatchObject([{ surfaceType: wet, moistureLevel: 30 }]);
+  });
+
+  it("wood-look vinyl uses the vinyl reference", async () => {
+    h.readings.push(
+      reading({ surfaceType: "Vinyl", moistureLevel: 1, isBaseline: true }),
+      reading({ location: "Lounge", surfaceType: "Wood-look vinyl", moistureLevel: 3 }),
+    );
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).failingReadings).toMatchObject([{ target: 1 }]);
   });
 });
 

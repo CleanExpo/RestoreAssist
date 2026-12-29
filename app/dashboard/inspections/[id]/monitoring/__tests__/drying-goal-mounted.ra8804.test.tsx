@@ -7,6 +7,11 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/components/inspection/MeterPhotoCapture", () => ({ MeterPhotoCapture: () => null }));
 
+const queued = vi.hoisted(() => ({ count: 0 as number | null, failed: false }));
+vi.mock("@/lib/offline/use-queued-readings", () => ({
+  useQueuedReadings: () => ({ ...queued, look: async () => queued.count }),
+}));
+
 import MonitoringPage from "../page";
 
 // The charts need a real browser's layout and are tested on their own.
@@ -14,6 +19,7 @@ vi.mock("@/components/inspection/MoistureTrendChart", () => ({ default: () => <p
 vi.mock("@/components/inspection/DryingProgressChart", () => ({ default: () => <p data-testid="chart" /> }));
 
 afterEach(() => {
+  Object.assign(queued, { count: 0, failed: false });
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -186,4 +192,22 @@ it("shows each meter scale's figures, and a reading its reference can't judge", 
   expect(screen.getAllByText("Can't compare yet")).toHaveLength(2);
   expect(screen.getByText("Needs a matching reference")).toBeTruthy();
   expect(screen.queryByText(/at goal/)).toBeNull();
+});
+
+it.each([
+  [{ count: 1 }, "Not known. Some readings may still be on this device."],
+  [{ count: null, failed: true }, "Not known. Some readings may still be on this device."],
+  [{ count: null }, "Checking the latest readings…"],
+])("doesn't say every point is at goal with a reading waiting on the device: %j", async (waiting, text) => {
+  Object.assign(queued, waiting);
+  vi.stubGlobal("fetch", async (url: string) =>
+    Response.json(
+      url.endsWith("/monitoring-report")
+        ? { report: { ...report, overallDryingStatus: "ACHIEVED" } }
+        : { dryingGoal: null },
+    ),
+  );
+  await show();
+  expect(screen.queryByText("All points at goal")).toBeNull();
+  expect(screen.getByText(text)).toBeTruthy();
 });

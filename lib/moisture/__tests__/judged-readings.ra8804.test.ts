@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { forecastPoint } from "@/lib/drying/forecast";
+import { chartReferenceLines } from "@/lib/iicrc-dry-standards";
 import {
   currentReadings,
   judgeReadings,
@@ -128,4 +130,30 @@ describe("readingsAsPinned", () => {
     // Two pins now, so nobody can say which the third reading was for.
     expect(status(pins)).toEqual(["dry", "dry", "unresolved"]);
   });
+});
+
+describe("while the job's readings are being changed", () => {
+  const rows = [reference(12), reading({ location: "Hall", moistureLevel: 30 }), reading({ location: "Den", moistureLevel: 9 })];
+
+  it("nothing is called dry, and a wet reading still says so", () => {
+    const { readings, points } = judgeScreenReadings(rows, undefined, false);
+    expect(readings.map((r) => r.status)).toEqual([null, "wet", "unresolved"]);
+    expect(points.flat().map((r) => r.status).sort()).toEqual(["unresolved", "wet"]);
+    expect(verdictText(readings[2])).toBe("Not known until the latest readings are checked");
+  });
+});
+
+it.each([35, 8])("a visit nobody can match to a pin is held to nothing, whatever it reads: %i", (moistureLevel) => {
+  const loose = reading({ moistureLevel, unit: "WME", recordedAt: "2026-12-23T00:00:00Z" });
+  const judged = judgeReadings([
+    reference(12, "WME"),
+    reading({ mapX: 0.2, mapY: 0.2, unit: "WME" }),
+    reading({ mapX: 0.8, mapY: 0.8, unit: "WME" }),
+    loose,
+  ]);
+  const found = judged.readings.find((r) => r.row.id === loose.id)!;
+  expect(found).toMatchObject({ status: "unresolved", goal: { unplaced: true } });
+  expect(chartReferenceLines([{ ...loose, unplaced: true }], judged.references)).toEqual([]);
+  const conditions = { category: "Category 1", waterClass: "Class 2", roomVolumeM3: 50, dehumidifierCapacityLpd: 50 };
+  expect(forecastPoint([found], conditions, new Date("2026-12-24T00:00:00Z"))).toBeNull();
 });

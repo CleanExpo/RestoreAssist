@@ -350,6 +350,17 @@ function structuredReport(detailedReport: unknown): Rec {
   return parsed.type === "restoration_inspection_report" ? parsed : {};
 }
 
+/**
+ * The moisture readings a report holds itself: its own column, else the ones
+ * inside the structured report. The office PDF and the client copy both ask here.
+ */
+export function savedReportMoisture(column: unknown, detailedReport: unknown): unknown {
+  const own = parseJson(column);
+  return storedMoistureRows(own).length > 0
+    ? own
+    : structuredReport(detailedReport).moistureReadings;
+}
+
 function workItem(row: Rec): ClientWorkItem | null {
   const description = str(row.description);
   if (!description) return null;
@@ -405,8 +416,7 @@ function shortenReadings(rows: Rec[]): Rec[] {
 function moisture(
   relational: unknown,
   materialTargets: unknown,
-  column: unknown,
-  structured: Rec,
+  saved: unknown,
 ): { readings: ClientMoistureReading[]; omitted: number; goalRows: DryingGoalTableRow[] | null } {
   const live = Array.isArray(relational) ? relational : [];
   if (live.length > 0) {
@@ -432,8 +442,7 @@ function moisture(
   }
   // The report's own older JSON can't claim a verdict: only its figures are
   // read, and judged as the office PDF judges them.
-  let rows = storedMoistureRows(parseJson(column));
-  if (rows.length === 0) rows = storedMoistureRows(structured.moistureReadings);
+  const rows = storedMoistureRows(saved);
   const { readings, goalRows } = judgeStoredRows(rows, materialTargets);
   return {
     omitted: 0,
@@ -562,8 +571,7 @@ export function toClientReportView(source: unknown): ClientReportView {
   const moistureRows = moisture(
     inspection?.moistureReadings,
     materialTargets,
-    r.moistureReadings,
-    structured,
+    savedReportMoisture(r.moistureReadings, r.detailedReport),
   );
   return {
     id: str(r.id) ?? "",

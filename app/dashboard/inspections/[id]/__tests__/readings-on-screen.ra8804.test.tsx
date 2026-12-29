@@ -36,9 +36,9 @@ vi.mock("@/components/inspection/MoistureMappingCanvas", async () => {
   const { judgeScreenReadings, verdictText } = await import("@/lib/moisture/judged-readings");
   type Given = Parameters<typeof judgeScreenReadings>[0];
   return {
-    default: ({ readings, materialTargets }: { readings: Given; materialTargets?: unknown }) => (
+    default: ({ readings, materialTargets, settled }: { readings: Given; materialTargets?: unknown; settled?: boolean }) => (
       <ul aria-label="map">
-        {judgeScreenReadings(readings, materialTargets).readings.map((r) => (
+        {judgeScreenReadings(readings, materialTargets, settled).readings.map((r) => (
           <li key={r.row.id}>{`${r.row.location}: ${verdictText(r)}`}</li>
         ))}
       </ul>
@@ -70,6 +70,9 @@ vi.mock("@/components/inspection/MeterPhotoCapture", () => ({ MeterPhotoCapture:
 vi.mock("@/components/inspection/InsurerProfilePanel", () => ({ InsurerProfilePanel: stable.nothing }));
 vi.mock("@/components/live-teacher/VoiceAssistant", () => ({ VoiceAssistant: stable.nothing }));
 vi.mock("@/components/live-teacher/InspectionSidekick", () => ({ InspectionSidekick: stable.nothing }));
+
+const queued = vi.hoisted(() => ({ count: 0 as number | null, failed: false }));
+vi.mock("@/lib/offline/use-queued-readings", () => ({ useQueuedReadings: () => ({ ...queued }) }));
 
 import InspectionDetailPage from "../page";
 
@@ -122,20 +125,28 @@ const reading = (id: string, location: string, moistureLevel: number, isBaseline
   recordedAt: "2026-12-01T00:00:00.000Z", createdAt: "2026-12-01T00:00:00.000Z",
 });
 
-/** `onDelete` answers the DELETE of a reading. */
+/** `onDelete` answers the DELETE of a reading; `done` removes it on the server first. */
 async function openPage(
   tab: string,
-  onDelete: () => Promise<Response> = async () => json({}),
-  { onAdd, onLoad }: { onAdd?: (saved: () => void) => Response; onLoad?: (n: number) => void } = {},
+  onDelete: (done: () => void) => Promise<Response> = async () => json({}),
+  { onAdd, onLoad, rows }: {
+    onAdd?: (saved: () => void) => Response;
+    /** May hold the load; its answer is what the server had when it was asked. */
+    onLoad?: (n: number) => void | Promise<void>;
+    rows?: ReturnType<typeof reading>[];
+  } = {},
 ) {
   let loads = 0;
   window.history.replaceState({}, "", `/dashboard/inspections/${JOB_ID}?tab=${tab}`);
   // What the server holds.
-  let moistureReadings = [reading("ref", "Study", 12, true), reading("hall", "Hall", 15), reading("den", "Den", 11)];
+  let moistureReadings = rows ?? [reading("ref", "Study", 12, true), reading("hall", "Hall", 15), reading("den", "Den", 11)];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
     if (init.method === "DELETE") {
-      const answer = await onDelete();
-      if (answer.ok) moistureReadings = moistureReadings.filter((r) => !String(url).endsWith(`/${r.id}`));
+      const done = () => {
+        moistureReadings = moistureReadings.filter((r) => !String(url).endsWith(`/${r.id}`));
+      };
+      const answer = await onDelete(done);
+      if (answer.ok) done();
       return answer;
     }
     if (init.method === "POST" && String(url).endsWith("/moisture")) {
@@ -146,10 +157,10 @@ async function openPage(
       return json({ moistureReading: late });
     }
     const theJob = String(url).endsWith(`/api/inspections/${JOB_ID}`);
-    if (theJob) onLoad?.((loads += 1));
-    return theJob
-      ? json({ inspection: { ...inspection, claimType: "WATER", moistureReadings } })
-      : json({});
+    if (!theJob) return json({});
+    const answer = json({ inspection: { ...inspection, claimType: "WATER", moistureReadings } });
+    await onLoad?.((loads += 1));
+    return answer;
   }));
   await act(async () => {
     render(
@@ -162,6 +173,7 @@ async function openPage(
 }
 
 afterEach(() => {
+  Object.assign(queued, { count: 0, failed: false });
   cleanup();
   vi.unstubAllGlobals();
   window.history.replaceState({}, "", "/");
@@ -190,6 +202,11 @@ describe("a delete that fails", () => {
     await openPage("moisture", async () => {
       await held;
       return answer();
+    }, {
+      // The check that follows can't get through, so only the page can put it back.
+      onLoad: (n) => {
+        if (n > 1) throw new TypeError("Failed to fetch");
+      },
     });
     await waitFor(() => expect(listed()).toEqual(["Study", "Hall", "Den"]));
 
@@ -238,5 +255,81 @@ describe("a save or a delete whose answer is lost", () => {
     await openPage("moisture", undefined, { onAdd: lost, onLoad: offline });
     await addAttic();
     expect(await headline()).toMatch(/^Not known\./);
+  });
+
+  const hall = [
+    reading("ref", "Study", 12, true),
+    { ...reading("wet", "Hall", 30), recordedAt: "2026-12-01T00:00:00.000Z" },
+    { ...reading("dry", "Hall", 9), recordedAt: "2026-12-02T00:00:00.000Z" },
+  ];
+  const deleteAt = async (index: number) => {
+    const buttons = await screen.findAllByRole("button", { name: "Delete moisture reading for Hall" });
+    await act(async () => void fireEvent.click(buttons[index]));
+  };
+  const gone = async (done: () => void) => {
+    done();
+    throw new TypeError("Failed to fetch");
+  };
+
+  it("goes back to the wet visit when the dry one was deleted after all", async () => {
+    await openPage("moisture", gone, { rows: hall });
+    await deleteAt(1);
+    expect(await headline()).toBe("0 of 1 point at goal now");
+  });
+
+  it("calls nothing dry, on any tab, when it can't find out whether the dry visit is gone", async () => {
+    const offline = (n: number) => {
+      if (n > 1) throw new TypeError("Failed to fetch");
+    };
+    await openPage("moisture", gone, { rows: hall, onLoad: offline });
+    expect(screen.getAllByText(/^At goal/)).toHaveLength(1);
+    await deleteAt(1);
+    expect(screen.queryByText(/^At goal/)).toBeNull();
+    expect(screen.getByText("Not known until the latest readings are checked")).toBeInTheDocument();
+    expect(await headline()).toMatch(/^Not known\./);
+    fireEvent.click(screen.getByRole("tab", { name: "More sections" }));
+    fireEvent.click(screen.getByRole("tab", { name: /Moisture Map/ }));
+    expect(await screen.findByRole("list", { name: "map" })).not.toHaveTextContent("At goal");
+  });
+
+  it("calls nothing dry while a wet point's deletion is still on its way", async () => {
+    let settle!: () => void;
+    const held = new Promise<void>((resolve) => (settle = resolve));
+    const rows = [hall[0], reading("den", "Den", 9), hall[1]];
+    await openPage("moisture", async () => (await held, json({ error: "Down" }, 500)), { rows });
+    await deleteAt(0);
+    expect(await headline()).toBe("Checking the latest readings…");
+    await act(async () => settle());
+    await waitFor(async () => expect(await headline()).toBe("1 of 2 points at goal now"));
+  });
+
+  it("an older check that answers late never replaces a newer one", async () => {
+    let release!: () => void;
+    const first = new Promise<void>((resolve) => (release = resolve));
+    let loads = 0;
+    await openPage("moisture", gone, {
+      rows: [hall[0], reading("den", "Den", 9), ...hall.slice(1)],
+      onLoad: async (n) => {
+        loads = n;
+        if (n === 2) await first;
+      },
+    });
+    await deleteAt(1);
+    await waitFor(() => expect(loads).toBe(2));
+    await deleteAt(0);
+    await waitFor(() => expect(loads).toBe(3));
+    await act(async () => release());
+    expect(await headline()).toBe("1 of 1 point at goal now");
+  });
+
+  it.each([
+    [{ count: 1 }, /^Not known\. Some readings are still on this device/],
+    [{ count: null }, /^Checking the latest/],
+    [{ count: null, failed: true }, /^Not known\./],
+  ])("calls nothing dry with readings waiting on the device: %j", async (waiting, text) => {
+    Object.assign(queued, waiting);
+    await openPage("moisture");
+    expect(screen.queryByText(/^At goal/)).toBeNull();
+    expect(await headline()).toMatch(text);
   });
 });

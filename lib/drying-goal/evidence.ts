@@ -57,7 +57,7 @@ export const REFERENCE_ON_OTHER_SCALE =
 export const REFERENCE_NEEDED_FOR_MATERIAL =
   "Some materials have no guide value, so they can't be compared yet. Take a reference reading of the same material in an unaffected area.";
 export const READING_UNPLACED =
-  "Some readings aren't pinned on the plan, in a place with more than one point, so we can't tell which point they are for. Pin each one on the plan.";
+  "Some readings can't be matched to one point on the plan, so we can't tell what they say about it. Pin any that aren't on the plan, and delete any pinned between two points.";
 export const SCALE_NOT_RECORDED =
   "Both meter scales are in use on this job and some wet readings don't say which one they were taken on, so a later reading can't clear them. Read those points again with the scale recorded, then delete the readings without one.";
 export const MONITORING_POINT_MISSING =

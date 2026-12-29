@@ -4,7 +4,7 @@ vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 
 import { evaluateDryingGoal, hasGuideValue, moistureRowGoal } from "@/lib/iicrc-dry-standards";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
-import { toClientReportView } from "@/lib/portal/client-report-view";
+import { CLIENT_REPORT_SELECT, savedReportMoisture, toClientReportView } from "@/lib/portal/client-report-view";
 import { judgeStoredRows, moistureOmittedNotice, storedMoistureRows } from "../stored-moisture-rows";
 
 const hall = { location: "Hall", surfaceType: "timber", moistureLevel: 30, unit: "WME" };
@@ -47,8 +47,8 @@ describe("readings kept in a report's own JSON", () => {
     const typed = { location: "Hall", material: "timber", moistureContent: "15", targetLevel: "12", timestamp: "2026-12-01T00:00:00Z" };
     const copy = view([typed]);
     expect(copy.moistureReadings).toMatchObject([{ readingText: "15%", goalText: "≤12%", status: "MONITORING" }]);
-    // It is this reading's own limit. The table keeps the material's goal.
-    expect(copy.dryingGoalRows).toEqual([expect.objectContaining({ material: "timber", target: 19 })]);
+    // The goal table prints the same limit, never a looser one.
+    expect(copy.dryingGoalRows).toEqual([expect.objectContaining({ material: "timber", target: 12 })]);
     // A loose target can't make a wet reading pass: timber's guide value stands.
     expect(view([{ ...typed, moistureContent: "24", targetLevel: "30" }]).moistureReadings[0]).toMatchObject({ goalText: "≤19%", status: "MONITORING" });
   });
@@ -58,7 +58,7 @@ describe("readings kept in a report's own JSON", () => {
     const typed = (targetLevel: string) =>
       view([reference, { location: "Hall", surfaceType: "timber", moistureLevel: 15, unit, targetLevel }]).moistureReadings[1];
     expect(typed("12").status).toBe("MONITORING");
-    expect(typed("30").status).toBe("WITHIN GOAL");
+    expect(typed("30")).toMatchObject({ goalText: expect.stringContaining("18"), status: "NOT COMPARED" });
   });
 
   it.each([[false], [true]])("one room's typed target never changes another room's verdict (reversed: %s)", (reversed) => {
@@ -67,8 +67,8 @@ describe("readings kept in a report's own JSON", () => {
       { location: "Hall", material: "timber", moistureContent: "10", targetLevel: "11" },
     ];
     const rows = view(reversed ? typed.reverse() : typed).moistureReadings;
-    expect(rows.find((r) => r.location === "Kitchen")).toMatchObject({ goalText: "≤16%", status: "WITHIN GOAL" });
-    expect(rows.find((r) => r.location === "Hall")).toMatchObject({ goalText: "≤11%", status: "WITHIN GOAL" });
+    expect(rows.find((r) => r.location === "Kitchen")).toMatchObject({ goalText: "≤16%", status: "NOT COMPARED" });
+    expect(rows.find((r) => r.location === "Hall")).toMatchObject({ goalText: "≤11%", status: "NOT COMPARED" });
   });
 
   it("a typed target gives no goal to a material that has none", () => {
@@ -87,6 +87,31 @@ describe("readings kept in a report's own JSON", () => {
       dryingGoalRecord: { materialTargets: { timber: 12 } },
     }).moistureReadings;
     expect(row).toMatchObject({ goalText: "≤12%", status: "MONITORING" });
+  });
+
+  it("a saved copy never calls a reading dry: nobody can say which point or visit it was", () => {
+    const rows = view([{ ...hall, moistureLevel: 9 }, hall]).moistureReadings;
+    expect(rows.map((r) => r.status)).toEqual(["NOT COMPARED", "ABOVE GOAL"]);
+  });
+
+  it("a figure saved as 'wme' keeps its scale", () => {
+    expect(view([{ location: "Hall", surfaceType: "timber", wme: 30 }]).moistureReadings).toMatchObject([
+      { readingText: "30% WME", unit: "WME" },
+    ]);
+  });
+
+  it("a reference whose scale isn't known is never printed as a goal", () => {
+    const tile = { location: "Study", surfaceType: "Ceramic tile", isBaseline: true };
+    const copy = view([{ ...tile, moistureLevel: 9 }, hall, { ...hall, unit: "%MC" }]);
+    expect(copy.dryingGoalRows!.find((g) => g.material === "ceramic tile")).toMatchObject({ target: null });
+  });
+
+  it("readings kept only in the structured report reach the office PDF and the client copy alike", () => {
+    const detailedReport = JSON.stringify({ type: "restoration_inspection_report", moistureReadings: [hall] });
+    for (const column of [null, "[]", "not json"]) {
+      expect(storedMoistureRows(savedReportMoisture(column, detailedReport))).toMatchObject([{ location: "Hall", moistureLevel: 30 }]);
+    }
+    expect(toClientReportView({ id: "r1", detailedReport } as never).moistureReadings).toHaveLength(1);
   });
 
   it.each(["12-18", "15% RH"])("'%s' is shown as it was saved, with no verdict", (value) => {
@@ -141,7 +166,11 @@ describe("a long job's client copy", () => {
       ...Array.from({ length: 519 }, (_, i) => row(i + 2)),
       row(521, { location: "Attic", moistureLevel: 28 }),
     ];
-    const copy = view(null, { id: "i1", moistureReadings });
+    // The query hands over every row: a limit there would drop the newest ones.
+    const query = CLIENT_REPORT_SELECT.inspection.select.moistureReadings;
+    expect(query).toMatchObject({ where: { invalidatedAt: null }, orderBy: { recordedAt: "asc" } });
+    const { take = Infinity } = query as { take?: number };
+    const copy = view(null, { id: "i1", moistureReadings: moistureReadings.slice(0, take) });
     expect(copy.moistureReadings).toHaveLength(500);
     expect(copy.moistureReadings.slice(0, 2)).toMatchObject([
       { location: "Study", status: "REFERENCE" },

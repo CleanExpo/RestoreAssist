@@ -34,6 +34,7 @@ import {
 } from "@/lib/inspections/format-attendance-date";
 import { resolveAreaSqm } from "@/lib/units";
 import { parseReadingInput } from "@/lib/forms/parse-reading-input";
+import { useQueuedReadings } from "@/lib/offline/use-queued-readings";
 import MoistureMappingCanvas from "@/components/inspection/MoistureMappingCanvas";
 import { STATUS_COLORS, type GoalStatus } from "@/lib/iicrc-dry-standards";
 import {
@@ -729,17 +730,26 @@ export default function InspectionDetailPage({
   // Judged as the drying sign-off judges them, so no tab can call a reading
   // dry while the sign-off holds it (RA-8804).
   const materialTargets = inspection?.dryingGoalRecord?.materialTargets;
-  const judgedReadings = useMemo(
-    () => judgeScreenReadings(moistureReadings, materialTargets),
-    [materialTargets, moistureReadings],
-  );
 
   // Set while nobody can say which readings the server holds: a save or a
   // delete whose answer was lost may still have been done (RA-8804).
   const [readingsCheck, setReadingsCheck] = useState<"checking" | "failed" | null>(null);
   const readingEdits = useRef(0);
   const deletingReadings = useRef(new Set<string>());
+  const readingsRun = useRef(0);
+  // Changes sent and not yet answered, and readings still on this device. Until
+  // both are clear, nothing on the page is called dry.
+  const [changesPending, setChangesPending] = useState(0);
+  const queuedReadings = useQueuedReadings(id);
+  const readingsSettled =
+    readingsCheck === null && changesPending === 0 && queuedReadings.count === 0;
+  const judgedReadings = useMemo(
+    () => judgeScreenReadings(moistureReadings, materialTargets, readingsSettled),
+    [materialTargets, moistureReadings, readingsSettled],
+  );
   const recheckReadings = async () => {
+    // Only the newest check may answer: an older one can hold an older list.
+    const run = ++readingsRun.current;
     setReadingsCheck("checking");
     try {
       for (;;) {
@@ -747,6 +757,7 @@ export default function InspectionDetailPage({
         const response = await fetch(`/api/inspections/${id}`);
         if (!response.ok) throw new Error("Readings did not load");
         const rows: typeof moistureReadings = (await response.json()).inspection.moistureReadings ?? [];
+        if (run !== readingsRun.current) return;
         // Something else was saved meanwhile, so this list may already be old.
         if (edits !== readingEdits.current) continue;
         setMoistureReadings(rows.filter((r) => !deletingReadings.current.has(r.id)));
@@ -754,7 +765,7 @@ export default function InspectionDetailPage({
         return;
       }
     } catch {
-      setReadingsCheck("failed");
+      if (run === readingsRun.current) setReadingsCheck("failed");
     }
   };
 
@@ -769,6 +780,7 @@ export default function InspectionDetailPage({
         setMoneyWithheld(data.moneyWithheld === true);
         setScopeItems(data.inspection.scopeItems ?? []);
         setMoistureReadings(data.inspection.moistureReadings ?? []);
+        readingsRun.current += 1;
         setReadingsCheck(null);
         setAffectedAreas(data.inspection.affectedAreas ?? []);
         const ed = latestEnvironmentalReading(
@@ -1159,6 +1171,7 @@ export default function InspectionDetailPage({
       return;
     }
     setAddingMoisture(true);
+    setChangesPending((n) => n + 1);
     try {
       const sketchRoomId =
         moistureForm.sketchRoomId &&
@@ -1199,6 +1212,7 @@ export default function InspectionDetailPage({
       // It may have been saved all the same.
       void recheckReadings();
     } finally {
+      setChangesPending((n) => n - 1);
       setAddingMoisture(false);
     }
   };
@@ -1209,6 +1223,7 @@ export default function InspectionDetailPage({
     if (!removed) return;
     const without = () => setMoistureReadings((prev) => prev.filter((r) => r.id !== readingId));
     deletingReadings.current.add(readingId);
+    setChangesPending((n) => n + 1);
     without();
     // Only this one goes back: readings added since the page loaded stay.
     const putBack = () => {
@@ -1233,6 +1248,8 @@ export default function InspectionDetailPage({
       without();
     } catch {
       putBack();
+    } finally {
+      setChangesPending((n) => n - 1);
     }
   };
 
@@ -2003,10 +2020,12 @@ export default function InspectionDetailPage({
               </div>
               {moistureReadings.length > 0 && (
                 <div className="text-xs text-neutral-500 mt-1">
-                  {readingsCheck === "checking"
-                    ? "Checking the latest readings…"
-                    : readingsCheck === "failed"
-                      ? "Not known. Reload the page to see how the job stands."
+                  {readingsCheck === "failed" || queuedReadings.failed
+                    ? "Not known. Reload the page to see how the job stands."
+                    : queuedReadings.count
+                      ? "Not known. Some readings are still on this device."
+                      : !readingsSettled
+                        ? "Checking the latest readings…"
                       : pointsSummary(judgedReadings)}
                 </div>
               )}
@@ -2733,18 +2752,29 @@ export default function InspectionDetailPage({
                 readings={moistureReadings}
                 initialPoints={moistureMapPoints}
                 onPlaceReading={async (readingId, position) => {
-                  await saveReadingPlacement(
-                    inspection.id,
-                    readingId,
-                    position,
-                  );
-                  setMoistureReadings((prev) =>
-                    prev.map((r) =>
-                      r.id === readingId ? { ...r, ...position } : r,
-                    ),
-                  );
+                  setChangesPending((n) => n + 1);
+                  try {
+                    await saveReadingPlacement(
+                      inspection.id,
+                      readingId,
+                      position,
+                    );
+                    readingEdits.current += 1;
+                    setMoistureReadings((prev) =>
+                      prev.map((r) =>
+                        r.id === readingId ? { ...r, ...position } : r,
+                      ),
+                    );
+                  } catch (error) {
+                    // It may have been saved all the same.
+                    void recheckReadings();
+                    throw error;
+                  } finally {
+                    setChangesPending((n) => n - 1);
+                  }
                 }}
                 materialTargets={materialTargets}
+                settled={readingsSettled}
               />
             ) : (
               <div className="text-center py-12 text-neutral-600 dark:text-neutral-400">

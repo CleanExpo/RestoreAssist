@@ -487,6 +487,14 @@ describe("an honest estimate (RA-8804)", () => {
     }
   });
 
+  it.each(["Master-Bedroom", "Master  Bedroom", "master-bedroom north wall"])("a wet point at %s is the Master Bedroom's, not the Bedroom's", (location) => {
+    const rooms = [{ id: "b", roomZoneId: "Bedroom" }, { id: "m", roomZoneId: "Master Bedroom" }];
+    const readings = [at(10, NOW, { location: "Bedroom" }), at(10, NOW, { location: "Master Bedroom" }), at(30, NOW, { location })];
+    const [bedroom, master] = buildDryingTimeline({ areas: rooms, readings, now: NOW });
+    expect(isAreaAtDryingGoal(bedroom)).toBe(true);
+    expect(isAreaAtDryingGoal(master)).toBe(false);
+  });
+
   it("finishes no area, and gives no date, when a point could be in two", () => {
     const rooms = [{ id: "k", roomZoneId: "Kitchen" }, { id: "p", roomZoneId: "Pantry" }];
     const between = at(10, NOW, { location: "Kitchen / Pantry wall" });

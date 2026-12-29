@@ -160,11 +160,12 @@ describe("kind 1: every reader gets the goal from the owner", () => {
     expect(resolveDryingGoal(monitored, refs)).toEqual({ target: 1, basis: "reference" });
   });
 
-  it("the same surface's reference wins, then the lowest of the same material, never another product", () => {
+  it("the same surface's reference wins, then the lowest of the same material, another product only to be stricter", () => {
     const refs = { "timber floor": 12, "timber wall": 9, plywood: 5 };
     expect(resolveDryingGoal("Timber floor", refs).target).toBe(12);
     expect(resolveDryingGoal("Timber ceiling", refs).target).toBe(9);
-    expect(resolveDryingGoal("Plywood", { timber: 12 }).basis).toBe("guide");
+    expect(resolveDryingGoal("Plywood", { timber: 12 })).toEqual({ target: 12, basis: "reference" });
+    expect(resolveDryingGoal("Plywood", { timber: 24 })).toEqual({ target: 19, basis: "guide" });
   });
 
   it("PDF Section 4 rows judge a reading against the job's reference, not fixed bands", () => {

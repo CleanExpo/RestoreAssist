@@ -40,6 +40,8 @@ export interface JudgedReading<T> {
   status: GoalStatus | null;
   /** The newest reading of its point: the ones that say how the job is now. */
   current: boolean;
+  /** It would be dry, but a change to the job's readings isn't confirmed yet. */
+  waiting?: true;
 }
 
 export interface JudgedReadings<T> {
@@ -104,12 +106,16 @@ type ScreenReading = Pick<MoistureReadingRow, "id" | "location" | "surfaceType" 
  * A job page's own list, judged as it stands on screen, a reading just added
  * and not yet saved included. The job API selects every field; what a new
  * reading leaves out was not recorded.
+ *
+ * `settled` is false while a reading is being added, moved or deleted, or waits
+ * on the device: nothing is called dry until the list is known to be right.
  */
 export function judgeScreenReadings<T extends ScreenReading>(
   rows: ReadonlyArray<T>,
   materialTargets?: unknown,
+  settled = true,
 ) {
-  return judgeReadings(
+  const judged = judgeReadings(
     rows.map((r) => ({
       ...r,
       depth: r.depth ?? null,
@@ -122,6 +128,11 @@ export function judgeScreenReadings<T extends ScreenReading>(
     })),
     materialTargets,
   );
+  if (settled) return judged;
+  type Judged = (typeof judged.readings)[number];
+  const held = (r: Judged): Judged =>
+    r.status === "dry" ? { ...r, status: "unresolved", waiting: true } : r;
+  return { ...judged, readings: judged.readings.map(held), points: judged.points.map((p) => p.map(held)) };
 }
 
 /**
@@ -175,7 +186,8 @@ const VERDICT: Record<GoalStatus, string> = {
 };
 
 /** What a reading says, in words: "Above goal (reference ≤12% WME)". */
-export function verdictText({ row, role, goal, status }: JudgedReading<MoistureReadingRow>): string {
+export function verdictText({ row, role, goal, status, waiting }: JudgedReading<MoistureReadingRow>): string {
+  if (waiting) return "Not known until the latest readings are checked";
   if (role === "reference") return "Reference reading";
   if (role === "withdrawn") return "Withdrawn";
   if (!goal || !status) return "Not a moisture reading";

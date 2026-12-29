@@ -21,6 +21,7 @@ import {
 } from "@/lib/reports/pdf-moisture-readings";
 import {
   clientReportPdfData,
+  savedReportMoisture,
   toClientReportView,
 } from "@/lib/portal/client-report-view";
 
@@ -280,8 +281,7 @@ export async function renderReportPdf(
           ? null
           : report.detailedReport,
         moistureReadings:
-          jobReadings ??
-          (report.moistureReadings ? JSON.parse(report.moistureReadings as string) : null),
+          jobReadings ?? savedReportMoisture(report.moistureReadings, report.detailedReport),
         readingsJudged: jobReadings !== null,
         materialTargets: report.inspection?.dryingGoalRecord?.materialTargets,
         dryingGoalRows: jobReadings

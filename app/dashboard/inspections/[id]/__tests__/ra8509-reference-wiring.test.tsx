@@ -23,6 +23,8 @@ describe("RA-8509 reference readings reach the moisture map", () => {
     expect(form).toContain("const mapReadings = readingsAsPinned(moistureReadings, moistureMapPoints);");
     // All of them, references included.
     expect(form).toContain("setMoistureReadings(data.inspection.moistureReadings);");
+    // Nothing swaps or trims the loaded list on its way there.
+    expect(form).not.toMatch(/data\.inspection(\.moistureReadings)?\s*=[^=]/);
   });
 
   it("job API selects isBaseline, unit and invalidatedAt on moisture readings", () => {

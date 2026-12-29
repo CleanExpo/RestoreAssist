@@ -71,6 +71,8 @@ interface MoistureMappingCanvasProps {
   readings: MoistureReading[];
   /** The goals stored for the job (DryingGoalRecord.materialTargets). */
   materialTargets?: unknown;
+  /** False while the job's readings are being changed: nothing is shown as dry. */
+  settled?: boolean;
   className?: string;
   initialPoints?: MoisturePoint[];
   initialEquipmentPoints?: EquipmentPoint[];
@@ -149,6 +151,7 @@ function readingLabel(reading: MoistureReading): string {
 export default function MoistureMappingCanvas({
   readings,
   materialTargets,
+  settled = true,
   className,
   initialPoints = EMPTY_POINTS,
   initialEquipmentPoints = EMPTY_EQUIPMENT,
@@ -164,14 +167,14 @@ export default function MoistureMappingCanvas({
   // Judged together, as the sign-off judges them: a goal and a scale come from
   // the job's other readings.
   const { judgedById, hasReference } = useMemo(() => {
-    const { readings: judged, references } = judgeScreenReadings(readings, materialTargets);
+    const { readings: judged, references } = judgeScreenReadings(readings, materialTargets, settled);
     return {
       judgedById: new Map(judged.map((r) => [r.row.id, r])),
       hasReference: Object.keys(references).length > 0,
     };
-  }, [materialTargets, readings]);
+  }, [materialTargets, readings, settled]);
   const judgedOf = (reading: MoistureReading): Judged =>
-    judgedById.get(reading.id) ?? judgeScreenReadings([reading], materialTargets).readings[0];
+    judgedById.get(reading.id) ?? judgeScreenReadings([reading], materialTargets, settled).readings[0];
   const [sketchMode, setSketchMode] = useState<SketchMode>("moisture");
   const [points, setPoints] = useState<MoisturePoint[]>(initialPoints);
   const [equipmentPoints, setEquipmentPoints] = useState<EquipmentPoint[]>(

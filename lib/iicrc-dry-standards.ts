@@ -140,7 +140,7 @@ const GUIDE_WORDS: ReadonlyArray<readonly [material: string, words: RegExp]> = [
   ["softwood", /softwood|\bpine\b|weather ?boards?/],
   ["particleboard", /particle ?board|\bmdf\b|chip ?board|^sub ?floor(ing)?$/],
   ["plasterboard", /plaster|dry ?wall|sheet ?rock|gypsum|gyprock|\bgib(board)?\b/],
-  ["timber", /timber|(?<!soft)wood/],
+  ["timber", /timber|(?<!soft)wood|floor ?boards?/],
   ["concrete", /concrete|masonry|slab/],
   ["carpet", /carpet/],
   ["vinyl", /vinyl|lvt|lvp|\blino(leum)?\b/],
@@ -151,17 +151,33 @@ const GUIDE_WORDS: ReadonlyArray<readonly [material: string, words: RegExp]> = [
 /** The guide's catch-all row, picked by name: "Other" or "Other / Unknown". */
 const CHOSEN_OTHER = /^other( unknown)?$/;
 
-/** A finish that only looks like a material: "wood-look tile" is not timber. */
-const LOOKS_LIKE =
-  /\b(timber|((hard|soft) ?)?wood(en|grain)?|pine|concrete|brick|masonry|plaster) (look|like|effect|style|grain|print|pattern)\b|\b(faux|imitation) \w+/g;
+/**
+ * Words that say one material is made to look like another. The guide row for
+ * the material it copies is not its own: "wood-look tile" is not timber.
+ */
+const FINISH =
+  /\b(look|like|effect|style|grain|woodgrain|print|pattern|faux|imitation|finish|veneer|wrap|laminate)\b/;
+const COPIED = new Set(["timber", "softwood", "concrete", "brick", "plasterboard"]);
 
 /** Materials the guide has no value for, whatever else the name mentions. */
-const NOT_IN_GUIDE = /\b(ceramic|porcelain|terrazzo|marble|granite)\b/;
+const NOT_IN_GUIDE = /\b(ceramic|porcelain|terrazzo|marble|granite|stone|slate)\b/;
+
+/**
+ * The guide's timber values are by far its loosest, so they are only for a name
+ * made wholly of these words. Anything else needs a reference reading.
+ */
+const TIMBER_WORDS =
+  /\b(timbers?|(hard|soft)?wood(en)?|pine|ply ?wood|ply|oak|ash|spotted gum|blackbutt|jarrah|merbau|weather ?boards?|solid|engineered|floating|structural|floor ?boards?|floors?|flooring|sub ?floors?|boards?|walls?|ceilings?|skirtings?|frames?|framing|studs?|joists?|bearers?|beams?|posts?|plates?|battens?|noggins?|trims?|lining|linings|architraves?|planks?|doors?|windows?|jambs?|sills?|stairs?|treads?|cabinets?|cabinetry|bench(top)?|decks?|decking|cladding|deep|surface|top|bottom|lower|upper|left|right|north|south|east|west|internal|external|interior|exterior|\d+|[a-z])\b/g;
 
 const guideRowsNamed = (text: string) => {
   if (NOT_IN_GUIDE.test(text)) return [];
-  const named = text.replace(LOOKS_LIKE, " ");
-  return GUIDE_WORDS.filter(([, pattern]) => pattern.test(named)).map(([material]) => material);
+  // Brick veneer is a real wall of bricks.
+  const finish = FINISH.test(text.replace(/\bbrick veneer\b/, "brick"));
+  const named = GUIDE_WORDS.filter(([, pattern]) => pattern.test(text))
+    .map(([material]) => material)
+    .filter((material) => !finish || !COPIED.has(material));
+  const timberOnly = named.every((material) => material === "timber" || material === "softwood");
+  return timberOnly && text.replace(TIMBER_WORDS, "").trim() ? [] : named;
 };
 
 /**
@@ -237,7 +253,7 @@ export interface DryingGoal {
   otherScale?: true;
   /** The material has no reference and no guide value: there is no goal yet. */
   noGuide?: true;
-  /** The reading is low enough, but could be of any of several pinned points. */
+  /** Nobody can say which of several pinned points it is of, so it is held to nothing. */
   unplaced?: true;
 }
 
@@ -245,14 +261,9 @@ export interface DryingGoal {
 export const canCompare = (goal: DryingGoal): boolean =>
   !goal.otherScale && !goal.noGuide && !goal.unplaced;
 
-/** A low reading nobody can place proves no point dry; a high one still says wet. */
-const heldUntilPlaced = (
-  goal: DryingGoal,
-  reading: { moistureLevel: number; unplaced?: true },
-): DryingGoal =>
-  reading.unplaced && canCompare(goal) && reading.moistureLevel <= goal.target
-    ? { ...goal, unplaced: true }
-    : goal;
+/** A reading nobody can place says nothing about any one point, high or low. */
+const heldUntilPlaced = (goal: DryingGoal, reading: { unplaced?: true }): DryingGoal =>
+  reading.unplaced ? { ...goal, unplaced: true } : goal;
 
 /**
  * `unit` is a required key (RA-8508 review): a reader that does not select the
@@ -277,8 +288,7 @@ const SAME_MATERIAL: ReadonlyArray<readonly [names: RegExp, material: string]> =
   [/\b(plaster( board)?|dry ?wall|gyprock|gibboard|sheet ?rock|(gypsum|gib)( board)?)\b/g, "plasterboard"],
   [/\b(hardwood|wood|wooden)\b/g, "timber"],
   [/\bpine\b/g, "softwood"],
-  [/\bcarpet( and)? underlay\b/g, "carpet"],
-  [/\b(particle board|chip ?board)\b|^sub ?floor(ing)?$/g, "particleboard"],
+  [/\b(particle board|chip ?board)\b/g, "particleboard"],
   [/\b(lvt|lvp|lino|linoleum)\b/g, "vinyl"],
 ];
 
@@ -298,7 +308,7 @@ export function surfaceKey(surfaceType: string | null | undefined): string {
 
 /** Words for where a material is, which don't change what it is. */
 const PLACE_WORDS =
-  /\b(sub ?floor|floor|flooring|floorboards?|walls?|ceilings?|skirtings?( boards?)?|frames?|framing|studs?|joists?|sheets?|sheeting|lining|architraves?|slabs?|tiles?|planks?)\b/g;
+  /\b(sub ?floor|floor|flooring|floorboards?|walls?|ceilings?|skirtings?( boards?)?|frames?|framing|studs?|joists?|sheets?|sheeting|lining|architraves?|slabs?|planks?)\b/g;
 
 /** The material alone: a timber floor and a timber wall are both timber. */
 function materialKey(surface: string): string {
@@ -365,27 +375,31 @@ export function referenceFor(
   return possible.every((mc) => mc !== undefined) ? Math.min(...possible) : undefined;
 }
 
-/** The job's references for a reading's material, whatever scale they are on. */
+/**
+ * The job's references for a reading's material, whatever scale they are on:
+ * the material itself, else any that share its guide row, such as "timber floor"
+ * for "timber door". One of those is like material, but not surely the same, so
+ * it can only ever make the goal stricter (`resolveDryingGoal`).
+ */
 function likeReferences(
   references: Record<string, number>,
   surfaceType: string | null | undefined,
 ) {
   const material = materialKey(surfaceKey(surfaceType));
-  return Object.entries(references)
+  const all = Object.entries(references)
     .map(([name, mc]) => ({ ...parseReferenceName(name), mc }))
-    .filter((r) => Number.isFinite(r.mc) && materialKey(r.surface) === material);
+    .filter((r) => Number.isFinite(r.mc));
+  const same = all.filter((r) => materialKey(r.surface) === material);
+  if (same.length > 0) return same;
+  const rows = guideRowsNamed(words(surfaceType));
+  return all.filter((r) => guideRowsNamed(r.surface).some((row) => rows.includes(row)));
 }
 
-/** True when the job has references for this material, but none that can be compared. */
-export function referenceOnOtherScale(
-  references: Record<string, number>,
-  reading: { surfaceType: string | null | undefined; unit: string | null | undefined },
-): boolean {
-  return (
-    likeReferences(references, reading.surfaceType).length > 0 &&
-    referenceFor(references, reading.surfaceType, reading.unit) === undefined
+/** Whether the job has a reference for this very material, on any scale. */
+const hasOwnReference = (references: Record<string, number>, surfaceType: string) =>
+  likeReferences(references, surfaceType).some(
+    (r) => materialKey(r.surface) === materialKey(surfaceType),
   );
-}
 
 /**
  * The one rule for which readings count as drying progress: not a reference
@@ -455,14 +469,14 @@ export function resolveDryingGoal(
 ): DryingGoal {
   const isMoisture = isMoistureContentUnit(unit);
   const ref = isMoisture ? referenceFor(references, material, unit) : undefined;
-  if (ref !== undefined) {
-    return { target: ref, basis: "reference" };
-  }
   const stored = typeof storedTarget === "number" && Number.isFinite(storedTarget);
   const target = stored ? storedTarget : getDryStandard(material).dryThreshold;
+  if (ref !== undefined && (ref <= target || hasOwnReference(references, material))) {
+    return { target: ref, basis: "reference" };
+  }
   const goal: DryingGoal = { target, basis: "guide" };
   if (!isMoisture) return goal;
-  if (referenceOnOtherScale(references, { surfaceType: material, unit })) {
+  if (ref === undefined && likeReferences(references, material).length > 0) {
     return { ...goal, otherScale: true };
   }
   return stored || hasGuideValue(material) ? goal : { ...goal, noGuide: true };
@@ -637,7 +651,7 @@ export function readingGoalStatus(
 /** A drying goal as people read it, on the scale it is measured on. */
 export function goalText(goal: DryingGoal, unit: string | null | undefined): string {
   if (goal.otherScale) return "Needs a matching reference";
-  if (goal.unplaced) return "Needs its place on the plan";
+  if (goal.unplaced) return "Needs a clear place on the plan";
   return goal.noGuide ? "Needs a reference" : `≤${moistureText(goal.target, unit)}`;
 }
 
@@ -656,7 +670,7 @@ export function moistureRowGoal(
   row: MoistureRowInput,
   references: Record<string, number>,
   materialTargets?: unknown,
-): { goalText: string; status: MoistureRowStatus; basis: DryingGoalBasis } {
+): { goalText: string; status: MoistureRowStatus; basis: DryingGoalBasis; goal?: DryingGoal } {
   if (!isMoistureContentUnit(row.unit)) return { goalText: "—", status: "—", basis: "guide" };
   const material = row.surfaceType || row.material;
   // Only a material someone recorded has a goal, and "Other" is one they chose.
@@ -669,7 +683,7 @@ export function moistureRowGoal(
   }
   const target = storedTargetFor(storedTargetsByMaterial(materialTargets), material);
   const goal = resolveDryingGoal(material, references, target, row.unit);
-  const base = { goalText: goalText(goal, row.unit), basis: goal.basis };
+  const base = { goalText: goalText(goal, row.unit), basis: goal.basis, goal };
   if (row.isBaseline) return { ...base, status: "REFERENCE" };
   const level = typeof row.moistureLevel === "number" ? row.moistureLevel : parseFloat(String(row.moistureLevel ?? ""));
   if (!Number.isFinite(level)) return { ...base, status: "—" };
@@ -699,9 +713,9 @@ export interface DryingGoalTableRow {
 
 /**
  * The drying goal table: one row per material and meter scale with a reference
- * reading, plus a guide row for every monitored material without one. A
- * material whose reference can't be compared has no guide row: the guide isn't
- * its goal. With no readings at all, the full guide table.
+ * reading, plus a row for every monitored material without one of its own. A
+ * goal that can't be compared is never printed as a figure. With no readings at
+ * all, the full guide table.
  *
  * `materialTargets` are the goals stored for the job, which the readings are
  * judged by where there is no reference.
@@ -713,22 +727,27 @@ export function dryingGoalTableRows(
   const stored = storedTargetsByMaterial(materialTargets);
   const references = pickReferenceReadings(readings);
   const rows: DryingGoalTableRow[] = Object.entries(references).map(([name, target]) => {
-    const { surface, scale } = parseReferenceName(name);
-    return { material: surface, target, scale, basis: "reference" as const };
+    const { surface, scale, scaleUnknown } = parseReferenceName(name);
+    return {
+      material: surface,
+      target: scaleUnknown ? null : target,
+      scale,
+      basis: "reference" as const,
+    };
   });
   const seen = new Set<string>();
   for (const r of readings) {
     if (!isProgressReading(r) || !isMoistureContentUnit(r.unit)) continue;
     const key = surfaceKey(r.surfaceType);
-    if (!key || seen.has(key) || likeReferences(references, key).length > 0) continue;
-    seen.add(key);
-    const goal = resolveDryingGoal(key, references, storedTargetFor(stored, key));
-    rows.push({
-      material: key,
-      target: canCompare(goal) ? goal.target : null,
-      scale: null,
-      basis: "guide",
-    });
+    if (!key || hasOwnReference(references, key)) continue;
+    const goal = resolveDryingGoal(key, references, storedTargetFor(stored, key), r.unit);
+    // A guide value is on no one scale; a goal from a like reference is on its own.
+    const scale = goal.basis === "reference" ? meterScale(r.unit) : null;
+    const target = canCompare(goal) ? goal.target : null;
+    const name = JSON.stringify([key, target, scale]);
+    if (seen.has(name)) continue;
+    seen.add(name);
+    rows.push({ material: key, target, scale, basis: goal.basis });
   }
   if (rows.length === 0) {
     return MOISTURE_GUIDE_VALUES.map((g) => ({
@@ -787,15 +806,19 @@ export interface ChartReferenceLine {
  * means the chart has no reference reading and draws its guide line instead.
  */
 export function chartReferenceLines(
-  readings: Iterable<{ surfaceType: string; unit?: string | null }>,
+  readings: Iterable<{
+    surfaceType: string;
+    unit?: string | null;
+    target?: number | null;
+    unplaced?: true;
+  }>,
   references: Record<string, number> = {},
 ): ChartReferenceLine[] {
   const lines: ChartReferenceLine[] = [];
   const seen = new Set<string>();
-  for (const { surfaceType, unit } of readings) {
-    const target = isMoistureContentUnit(unit)
-      ? referenceFor(references, surfaceType, unit)
-      : undefined;
+  for (const { surfaceType, unit, target: ownTarget, unplaced } of readings) {
+    const goal = heldUntilPlaced(resolveDryingGoal(surfaceType, references, ownTarget, unit), { unplaced });
+    const target = canCompare(goal) && goal.basis === "reference" ? goal.target : undefined;
     const scale = meterScale(unit);
     const key = JSON.stringify([materialKey(surfaceType), scale, target]);
     if (target === undefined || seen.has(key)) continue;
