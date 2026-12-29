@@ -111,6 +111,30 @@ describe("SketchSelectionPanel — WHS asbestos gate", () => {
     );
     expect(screen.queryByText(/asbestos/i)).not.toBeInTheDocument();
   });
+
+  it("does not block strip-out on suspected ACM when the build year is post-ban (AU)", () => {
+    render(
+      <SketchSelectionPanel
+        selected={room({ materialSlug: "fibro" })}
+        materials={MATERIALS}
+        propertyYearBuilt={2015}
+        country="AU"
+      />,
+    );
+    expect(screen.queryByText(/asbestos/i)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/WHS pathway/i)).not.toBeInTheDocument();
+  });
+
+  it("stays conservative when the build year is unknown", () => {
+    render(
+      <SketchSelectionPanel
+        selected={room({ materialSlug: "fibro" })}
+        materials={MATERIALS}
+      />,
+    );
+    expect(screen.getByText(/asbestos/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/WHS pathway/i)).toBeInTheDocument();
+  });
 });
 
 describe("SketchSelectionPanel — NZ NHCover routing", () => {
