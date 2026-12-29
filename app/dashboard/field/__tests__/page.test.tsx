@@ -43,16 +43,9 @@ vi.mock("@/app/dashboard/components/DashboardPageFrame", () => ({
   ),
 }));
 vi.mock("@/lib/capacitor", () => ({ isCapacitor: () => false }));
-const pullToRefresh = vi.hoisted(() => ({ current: undefined as undefined | (() => Promise<unknown>) }));
-vi.mock("@/components/mobile/MobilePullToRefresh", async (original) => ({
-  ...(await original<object>()),
-  useMobilePullRefreshHandler: (handler: () => Promise<unknown>) => { pullToRefresh.current = handler; },
-}));
-const ownerIsRecent = vi.hoisted(() => ({ current: true }));
 vi.mock("@/lib/offline/account-boundary", () => ({
   getOfflineOwner: () => ({ userId: "synthetic", organizationId: null, workspaceId: null, workspaceOwnerId: null }),
   ownsOfflineEntry: () => true,
-  offlineOwnerIsRecent: () => ownerIsRecent.current,
   fetchOfflineReplay: async (owner: unknown, url: string, init: RequestInit) => {
     const headers = new Headers(init.headers);
     headers.set("x-restoreassist-offline-owner", encodeURIComponent(JSON.stringify(owner)));
@@ -233,22 +226,4 @@ describe("Field Mode active jobs (RA-7711)", () => {
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
-});
-
-it("takes the saved addresses off an open page once the 12 hours have passed (RA-9325)", async () => {
-  fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
-  getCachedJobs.mockResolvedValue({
-    jobs: [{ id: "j1", inspectionNumber: "NIR-1", propertyAddress: "9 Private Rd", status: "DRAFT", inspectionDate: null, moistureReadingCount: 0, criticalMissing: 0, readyToLeave: false }],
-    fetchedAt: new Date().toISOString(),
-  });
-  render(<FieldDashboardPage />);
-  expect((await screen.findAllByText(/9 Private Rd/)).length).toBeGreaterThan(0);
-  ownerIsRecent.current = false;
-  getCachedJobs.mockResolvedValue({ jobs: [], fetchedAt: null });
-  try {
-    await act(async () => void (await pullToRefresh.current?.()));
-    await waitFor(() => expect(screen.queryByText(/9 Private Rd/)).toBeNull());
-  } finally {
-    ownerIsRecent.current = true;
-  }
 });

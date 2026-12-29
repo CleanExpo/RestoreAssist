@@ -1,4 +1,4 @@
-import { getOfflineOwner, offlineOwnerIsRecent, ownsOfflineEntry, type OfflineOwner } from "./account-boundary";
+import { getOfflineOwner, ownsOfflineEntry, type OfflineOwner } from "./account-boundary";
 
 // IndexedDB cache for the field dashboard active job list.
 // Survives page reload and app backgrounding. Written on every successful
@@ -67,11 +67,7 @@ export async function getCachedJobs(owner = getOfflineOwner()): Promise<{
   jobs: CachedJob[];
   fetchedAt: string | null;
 }> {
-  // A page can now stay open with no signal for days, so it shows customers'
-  // addresses for no longer than a fresh start could (RA-9325).
-  if (!owner || !ownsOfflineEntry({ owner }) || !offlineOwnerIsRecent()) {
-    return { jobs: [], fetchedAt: null };
-  }
+  if (!owner || !ownsOfflineEntry({ owner })) return { jobs: [], fetchedAt: null };
   try {
     const db = await openDb();
     const entry = await new Promise<JobCacheEntry | null>((resolve, reject) => {

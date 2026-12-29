@@ -1,18 +1,10 @@
 "use client";
 
 import { OFFLINE_OWNER_HEADER, parseOfflineOwner, sameOfflineOwner, type OfflineOwner } from "./ownership";
-import { DEVICE_IDENTITY_TTL_MS, forgetDeviceIdentity, loadDeviceIdentity, rememberDeviceIdentity, timesDeviceIdentityForgotten } from "./device-identity";
+import { forgetDeviceIdentity, loadDeviceIdentity, rememberDeviceIdentity } from "./device-identity";
 export type { OfflineOwner } from "./ownership";
 
 export const OFFLINE_CONTEXT_EVENT = "restoreassist-offline-context";
-/**
- * RA-9325 - for the session provider, which decides who is on screen.
- * SESSION_ENDED_EVENT: a sign-out on this page reached the server.
- * ACCOUNT_REFUSED_EVENT: the server refused the account on screen. `named` is
- * true when it named somebody else, false when it answered 401.
- */
-export const SESSION_ENDED_EVENT = "restoreassist-session-ended";
-export const ACCOUNT_REFUSED_EVENT = "restoreassist-account-refused";
 const INVALIDATE_KEY = "restoreassist-offline-context-invalidated";
 let sessionUserId: string | null = null;
 // Who the page's session says is signed in, whether or not that has been verified.
@@ -26,8 +18,6 @@ let declaredUserId: string | null = null;
 // here (RA-7877). Cleared only by a verified owner or by endOfflineSession().
 let identityUncertain = false;
 let context: OfflineOwner | null = null;
-// When the server last verified `context`, for resolveOfflineActor().
-let verifiedAt = 0;
 // Counts the times this tab stopped knowing that the same person is signed in
 // (sign-out, another account or workspace, another tab's change). See beginCapture().
 let identityEpoch = 0;
@@ -41,16 +31,6 @@ let controller = new AbortController();
 
 function changed() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(OFFLINE_CONTEXT_EVENT));
-}
-
-export function announceSessionEnded() {
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
-}
-
-function announceAccountRefused(named: boolean) {
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(ACCOUNT_REFUSED_EVENT, { detail: { named } }));
-  }
 }
 
 /** Call before sign-out; invalidates other tabs without sharing identity/data. */
@@ -110,110 +90,30 @@ export function getOfflineOwner(): OfflineOwner | null {
 }
 
 /**
- * The session check named this account and business again, which is as good as
- * asking offline-context: the 12 hours start from here (RA-9325).
- */
-export function renewOfflineOwner(userId: string, organizationId: string | null): void {
-  const owner = getOfflineOwner();
-  if (!owner || owner.userId !== userId || (owner.organizationId ?? null) !== organizationId) return;
-  verifiedAt = Date.now();
-  void rememberDeviceIdentity(owner);
-}
-
-// The business this page's content was fetched for, and its verified owner. A
-// reading typed on that page is for that business's job, whatever business the
-// person has moved to since (RA-9325). Undefined on a page tied to none.
-let pageBusiness: string | null | undefined;
-let pageOwner: OfflineOwner | null = null;
-
-export function setPageBusiness(organizationId: string | null | undefined): void {
-  pageBusiness = organizationId;
-  pageOwner = null;
-  keepPageOwner(getOfflineOwner());
-}
-
-function keepPageOwner(owner: OfflineOwner | null) {
-  if (owner && pageBusiness !== undefined && (owner.organizationId ?? null) === pageBusiness) {
-    pageOwner = owner;
-  }
-}
-
-/** Verified recently enough to open this account's work on the device. */
-export function offlineOwnerIsRecent(): boolean {
-  return getOfflineOwner() !== null && Date.now() - verifiedAt < DEVICE_IDENTITY_TTL_MS;
-}
-
-/**
  * Who may START or LIST offline capture on this page right now. The one owner of
  * that rule (RA-7877):
- *   - an owner verified within DEVICE_IDENTITY_TTL_MS, else
+ *   - a verified owner, else
  *   - the device copy, but never against a session this page already knows is
  *     someone else. A different account that is signed in but not yet verified
  *     (a failed or slow check) gets nothing, not the previous account's data.
  * A read that was overtaken by a wipe returns null (see loadDeviceIdentity).
  */
 export async function resolveOfflineActor(): Promise<OfflineOwner | null> {
-  return (await openOfflineDraft())?.owner ?? null;
-}
-
-/** One claim on the offline page: whose it is, and until when it may be begun. */
-export interface OfflineDraft {
-  owner: OfflineOwner;
-  startBy: number;
-  epoch: number;
-  forgotten: number;
-}
-
-/** As resolveOfflineActor(), with what draftStanding() needs later. */
-export async function openOfflineDraft(): Promise<OfflineDraft | null> {
-  const draftFor = (owner: OfflineOwner, startBy: number): OfflineDraft => ({
-    owner,
-    startBy,
-    epoch: identityEpoch,
-    forgotten: timesDeviceIdentityForgotten(),
-  });
   const verified = getOfflineOwner();
-  if (verified && offlineOwnerIsRecent()) return draftFor(verified, verifiedAt + DEVICE_IDENTITY_TTL_MS);
+  if (verified) return verified;
   if (identityUncertain) return null;
   const known = declaredUserId;
-  const copy = await loadDeviceIdentity();
-  if (!copy) return null;
-  const stored = copy.owner;
+  const stored = (await loadDeviceIdentity())?.owner ?? null;
+  if (!stored) return null;
   if (known !== null && stored.userId !== known) return null;
   // The session may have changed while the copy was being read.
   if (declaredUserId !== known || identityUncertain) return null;
-  return draftFor(stored, Date.parse(copy.expiresAt));
-}
-
-/**
- * May a claim somebody has STARTED typing still be shown and saved as theirs? The
- * 12 hours are on starting, so its age never matters here (RA-9325).
- *   - "theirs"   the same person, or nothing has been heard against it
- *   - "unknown"  another tab began a sign-out: hide it, but don't throw it away
- *   - "gone"     they signed out, or somebody else is here
- */
-export function draftStanding(draft: OfflineDraft): "theirs" | "unknown" | "gone" {
-  const verified = getOfflineOwner();
-  if (verified) return sameOfflineOwner(verified, draft.owner) ? "theirs" : "gone";
-  if (identityUncertain) return "unknown";
-  if (declaredUserId !== null && declaredUserId !== draft.owner.userId) return "gone";
-  return draft.epoch === identityEpoch && draft.forgotten === timesDeviceIdentityForgotten()
-    ? "theirs"
-    : "gone";
-}
-
-const VERIFY_FIRST = "Reconnect and verify your account before saving offline work. Existing work is preserved.";
-
-/** As requireOfflineOwner(), for work that begins now: not after 12 hours unverified. */
-export function requireRecentOfflineOwner(): OfflineOwner {
-  const owner = requireOfflineOwner();
-  if (!offlineOwnerIsRecent()) throw new Error(VERIFY_FIRST);
-  return owner;
+  return stored;
 }
 
 export function requireOfflineOwner(): OfflineOwner {
   const owner = getOfflineOwner();
-  if (!owner) throw new Error(VERIFY_FIRST);
+  if (!owner) throw new Error("Reconnect and verify your account before saving offline work. Existing work is preserved.");
   return { ...owner };
 }
 
@@ -221,8 +121,6 @@ export function requireOfflineOwner(): OfflineOwner {
 export interface CaptureOwner {
   owner: OfflineOwner | null;
   epoch: number;
-  /** Begun more than 12 hours after the account was last verified (RA-9325). */
-  late?: boolean;
 }
 
 /**
@@ -232,15 +130,8 @@ export interface CaptureOwner {
  * work under the person who captured it, not whoever is signed in by then.
  */
 export function beginCapture(): CaptureOwner {
-  const current = getOfflineOwner();
-  const moved = current !== null && pageBusiness !== undefined && (current.organizationId ?? null) !== pageBusiness;
-  const owner = moved ? pageOwner : current;
-  return {
-    owner: owner ? { ...owner } : null,
-    epoch: identityEpoch,
-    // On a page of a business never verified here there is nobody to file it under.
-    ...((current && !offlineOwnerIsRecent()) || (moved && !owner) ? { late: true } : {}),
-  };
+  const owner = getOfflineOwner();
+  return { owner: owner ? { ...owner } : null, epoch: identityEpoch };
 }
 
 /**
@@ -267,13 +158,6 @@ export class CaptureAccountChangedError extends Error {
  * and only for that account.
  */
 export function ownerForCapture(capture: CaptureOwner): OfflineOwner {
-  // Verified again since, as the same account, makes it good.
-  if (
-    capture.late &&
-    !(offlineOwnerIsRecent() && sameOfflineOwner(capture.owner, getOfflineOwner()))
-  ) {
-    throw new Error(VERIFY_FIRST);
-  }
   if (capture.epoch === identityEpoch) {
     const current = requireOfflineOwner();
     return capture.owner ? { ...capture.owner } : current;
@@ -330,21 +214,17 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
     try {
       const response = await fetch("/api/auth/offline-context", { credentials: "same-origin", cache: "no-store", signal: controller.signal });
       if (generation !== started) return null;
-      // A server fault, or no signal answered by our own service worker
-      // (public/sw.js, a 503): nothing was said about who is signed in, so the
-      // verified account may go on saving here (RA-9325).
-      if (response.status >= 500) return null;
+      // A server fault, or the service worker answering for a dead network, says
+      // nothing about who is signed in, so what is saved here stays theirs (RA-9325).
+      if (!response.ok && response.status !== 401) return null;
       const owner = response.ok ? parseOfflineOwner((await response.json()).owner) : null;
       if (generation !== started) return null;
       if (!owner || owner.userId !== userId) {
-        // Only a definite answer ends anything: the server says this is not a
-        // signed-in session (401), or it names someone else. "Too many requests"
-        // or a malformed reply proves nothing about who is signed in, so the
-        // verified account may go on saving here (RA-9325).
-        if (response.status !== 401 && owner === null) return null;
-        void forgetDeviceIdentity();
+        // Only a definite answer ends the device copy: the server says this is
+        // not a signed-in session (401), or it names someone else. A 5xx or a
+        // malformed reply proves nothing about who is signed in.
+        if (response.status === 401 || (owner && owner.userId !== userId)) void forgetDeviceIdentity();
         clearOfflineContext();
-        announceAccountRefused(owner !== null);
         return null;
       }
       if (context && !sameOfflineOwner(context, owner)) {
@@ -357,8 +237,6 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
       lastVerified = owner;
       const identityChanged = !sameOfflineOwner(context, owner);
       context = Object.freeze(owner);
-      verifiedAt = Date.now();
-      keepPageOwner(context);
       identityUncertain = false;
       void rememberDeviceIdentity(owner);
       if (identityChanged) changed();
@@ -407,20 +285,12 @@ export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: s
     invoked = true;
     const response = await fetch(url, { ...init, credentials: "same-origin", headers, signal: options.signal });
     if (!ownsOfflineEntry({ owner })) return null;
-    const paused = response.headers?.get("x-restoreassist-offline-paused") === "1";
-    // The gate couldn't look the account up. Nothing was sent, and nothing was
-    // said against the account, so it may go on saving here (RA-9325).
-    if (paused && response.status >= 500) {
-      await notSent();
-      return null;
-    }
-    if (response.status === 401 || response.status === 403 || paused) {
+    if (response.status === 401 || response.status === 403 || response.headers?.get("x-restoreassist-offline-paused") === "1") {
       // A 401 is definite: no signed-in session. The device copy that opens
       // offline capture goes with it, even if the device drops offline before
       // any page can ask again (RA-7877).
       if (response.status === 401) void forgetDeviceIdentity();
       clearOfflineContext();
-      if (response.status === 401) announceAccountRefused(false);
       await notSent();
       return null;
     }

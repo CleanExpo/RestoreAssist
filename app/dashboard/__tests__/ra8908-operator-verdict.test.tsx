@@ -16,7 +16,6 @@ vi.mock("../DashboardShell", () => ({
 }));
 vi.mock("@/components/addons/account-scope", () => ({
   AccountScope: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  AccountPageScope: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 vi.mock("@/components/addons/AddonPreviewControl", () => ({
   AddonPreviewControl: () => null,

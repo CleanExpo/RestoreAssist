@@ -44,7 +44,6 @@ import {
 import {
   fetchOfflineReplay,
   getOfflineOwner,
-  offlineOwnerIsRecent,
   ownsOfflineEntry,
   OFFLINE_CONTEXT_EVENT,
   refreshOfflineOwner,
@@ -273,9 +272,6 @@ export default function FieldDashboardPage() {
         return { kind: "error", message: "Could not refresh jobs. Try again." };
       }
       const { jobs, fetchedAt } = await getCachedJobs(requestOwner);
-      // Past the 12 hours the saved list is refused, and so is the one on screen:
-      // it holds customers' addresses (RA-9325).
-      if (!offlineOwnerIsRecent()) setInspections([]);
       if (requestOwner && !ownsOfflineEntry({ owner: requestOwner })) {
         return {
           kind: "cancelled",

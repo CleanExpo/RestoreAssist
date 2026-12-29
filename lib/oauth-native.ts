@@ -40,13 +40,7 @@
 import { signIn, signOut, type SignInOptions } from "next-auth/react";
 import { isCapacitorAndroid, isCapacitorIOS } from "@/lib/capacitor";
 import { safeCallbackUrl } from "@/lib/auth/safe-callback-url";
-import { askWhoIsSignedIn } from "@/lib/auth/session-answer";
-import {
-  announceSessionEnded,
-  endOfflineSession,
-  refreshOfflineOwner,
-  setOfflineSession,
-} from "@/lib/offline/account-boundary";
+import { endOfflineSession } from "@/lib/offline/account-boundary";
 
 export type OAuthProvider = "google" | "apple";
 
@@ -148,17 +142,13 @@ export async function signOutAndConfirm(): Promise<void> {
   await signOut({ redirect: false });
   // NextAuth v4 signOut does not reject every HTTP failure. Confirm that
   // the session really cleared before allowing its account-linking callback.
-  const answer = await askWhoIsSignedIn();
-  if (answer.kind === "named") {
-    // Still signed in, so their open form must be able to save again (RA-9325).
-    setOfflineSession(answer.session.user.id);
-    void refreshOfflineOwner();
-    throw new Error("Sign-out did not complete. Please try again.");
-  }
-  // Also with no answer: they asked to leave, so the account goes off the screen
-  // until the server says it is still there (RA-9325).
-  announceSessionEnded();
-  if (answer.kind === "no-answer" || answer.ended) throw new Error("Could not confirm sign-out. Please try again.");
+  const response = await fetch("/api/auth/session", {
+    credentials: "same-origin",
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Could not confirm sign-out. Please try again.");
+  const session = await response.json();
+  if (session !== null && (typeof session !== "object" || Array.isArray(session) || Object.keys(session).length !== 0)) throw new Error("Sign-out did not complete. Please try again.");
 }
 
 let oauthInFlight: Promise<void> | null = null;

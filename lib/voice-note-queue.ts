@@ -19,7 +19,7 @@
  * context, no multipart location) and drain target differ.
  */
 
-import { getOfflineOwner, requireRecentOfflineOwner, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type OfflineOwner } from "@/lib/offline/account-boundary";
+import { getOfflineOwner, requireOfflineOwner, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type OfflineOwner } from "@/lib/offline/account-boundary";
 import { notifySyncQueueChanged } from "@/lib/offline/sync-status-event";
 import { statusErrorMessage } from "@/lib/client/customer-error-copy";
 
@@ -132,7 +132,7 @@ export async function queueVoiceNote(
   blob: Blob,
   context: { inspectionId: string; fieldLabel: string; roomId?: string },
 ): Promise<string> {
-  const owner = requireRecentOfflineOwner();
+  const owner = requireOfflineOwner();
   const db = await openDatabase();
 
   const count = await countQueue();

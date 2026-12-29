@@ -107,44 +107,6 @@ async function rewriteClaim(clientUuid: string, patch: Record<string, unknown>) 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const photo = () => new File([new Uint8Array([1, 2, 3])], "wall.jpg", { type: "image/jpeg" });
 
-describe("a page left open past the 12-hour limit (RA-9325)", () => {
-  const later = () => vi.spyOn(Date, "now").mockReturnValue(Date.now() + 13 * HOUR);
-
-  it("saves the claim that was already being typed", async () => {
-    await signInOnline();
-    const draft = (await boundary.openOfflineDraft())!;
-    later();
-    // Nobody may open a new one, but this one is theirs.
-    expect(await boundary.resolveOfflineActor()).toBeNull();
-    const claim = await queue.captureOfflineClaim({
-      openedFor: draft.owner, draft, propertyAddress: "1 Test St", propertyPostcode: "4000",
-    });
-    expect(claim.owner).toEqual(A);
-    expect(await queue.listOwnClaims(draft)).toHaveLength(1);
-  });
-
-  it.each([
-    ["they signed out", () => boundary.endOfflineSession(), "gone"],
-    ["the server said nobody is signed in", () => { boundary.clearOfflineContext(false); void identity.forgetDeviceIdentity(); }, "gone"],
-    ["another tab began a sign-out", () => void window.dispatchEvent(new StorageEvent("storage", { key: "restoreassist-offline-context-invalidated" })), "unknown"],
-    ["the session was only looked up again", () => boundary.clearOfflineContext(false), "theirs"],
-  ])("after %s, a started claim is %s", async (_name, happens, standing) => {
-    const stop = boundary.listenForOfflineInvalidation();
-    await signInOnline();
-    const draft = (await boundary.openOfflineDraft())!;
-    happens();
-    expect(boundary.draftStanding(draft)).toBe(standing);
-    stop();
-  });
-
-  it("still refuses a form that was opened for somebody else", async () => {
-    await signInOnline(B);
-    later();
-    await expect(capture({ propertyAddress: "1 Test St", propertyPostcode: "4000" }, A)).rejects.toThrow();
-    expect(await queue.listQueuedClaims()).toEqual([]);
-  });
-});
-
 describe("device identity", () => {
   it("is written after the server verifies the owner and read back on a cold start", async () => {
     await signInOnline();

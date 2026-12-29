@@ -50,15 +50,6 @@ it("believes a 401 even when it carries the worker's offline header", async () =
   expect(boundary.getOfflineOwner()).toBeNull();
 });
 
-it("a page left open can't start work for longer than the device copy could", async () => {
-  const now = Date.now();
-  expect(await boundary.resolveOfflineActor()).toEqual(A);
-  vi.spyOn(Date, "now").mockReturnValue(now + 12 * 60 * 60 * 1000 + 1_000);
-  expect(await boundary.resolveOfflineActor()).toBeNull();
-  // What is already on the screen can still be saved here for its owner.
-  expect(boundary.requireOfflineOwner()).toEqual(A);
-});
-
 it("sends nothing on that reply", async () => {
   reply = workerReply;
   expect(await boundary.offlineReplayOptions(A)).toBeNull();
