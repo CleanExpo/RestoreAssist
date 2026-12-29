@@ -123,15 +123,31 @@ const reading = (id: string, location: string, moistureLevel: number, isBaseline
 });
 
 /** `onDelete` answers the DELETE of a reading. */
-async function openPage(tab: string, onDelete: () => Promise<Response> = async () => json({})) {
+async function openPage(
+  tab: string,
+  onDelete: () => Promise<Response> = async () => json({}),
+  { onAdd, onLoad }: { onAdd?: (saved: () => void) => Response; onLoad?: (n: number) => void } = {},
+) {
+  let loads = 0;
   window.history.replaceState({}, "", `/dashboard/inspections/${JOB_ID}?tab=${tab}`);
-  const moistureReadings = [reading("ref", "Study", 12, true), reading("hall", "Hall", 15), reading("den", "Den", 11)];
+  // What the server holds.
+  let moistureReadings = [reading("ref", "Study", 12, true), reading("hall", "Hall", 15), reading("den", "Den", 11)];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
-    if (init.method === "DELETE") return onDelete();
-    if (init.method === "POST" && String(url).endsWith("/moisture")) {
-      return json({ moistureReading: reading("late", "Attic", 14) });
+    if (init.method === "DELETE") {
+      const answer = await onDelete();
+      if (answer.ok) moistureReadings = moistureReadings.filter((r) => !String(url).endsWith(`/${r.id}`));
+      return answer;
     }
-    return String(url).endsWith(`/api/inspections/${JOB_ID}`)
+    if (init.method === "POST" && String(url).endsWith("/moisture")) {
+      const late = reading("late", "Attic", 14);
+      const save = () => void moistureReadings.push(late);
+      if (onAdd) return onAdd(save);
+      save();
+      return json({ moistureReading: late });
+    }
+    const theJob = String(url).endsWith(`/api/inspections/${JOB_ID}`);
+    if (theJob) onLoad?.((loads += 1));
+    return theJob
       ? json({ inspection: { ...inspection, claimType: "WATER", moistureReadings } })
       : json({});
   }));
@@ -188,5 +204,39 @@ describe("a delete that fails", () => {
 
     await act(async () => settle());
     await waitFor(() => expect([...listed()].sort()).toEqual(["Attic", "Den", "Hall", "Study"]));
+  });
+});
+
+describe("a save or a delete whose answer is lost", () => {
+  const headline = async () => {
+    fireEvent.click(screen.getByRole("tab", { name: /Overview/ }));
+    return (await screen.findByText(/at goal now|Checking the latest|Not known\./)).textContent;
+  };
+  const addAttic = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Add Reading" }));
+    fireEvent.change(screen.getByPlaceholderText("e.g. Living Room Wall"), { target: { value: "Attic" } });
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "14" } });
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Add Reading" }).at(-1)!);
+    });
+  };
+  const lost = (save: () => void) => {
+    save();
+    throw new TypeError("Failed to fetch");
+  };
+
+  it("counts the wet reading the server did save", async () => {
+    await openPage("moisture", undefined, { onAdd: lost });
+    await addAttic();
+    expect(await headline()).toBe("1 of 3 points at goal now");
+  });
+
+  it("says nothing about the job while it can't check", async () => {
+    const offline = (n: number) => {
+      if (n > 1) throw new TypeError("Failed to fetch");
+    };
+    await openPage("moisture", undefined, { onAdd: lost, onLoad: offline });
+    await addAttic();
+    expect(await headline()).toMatch(/^Not known\./);
   });
 });

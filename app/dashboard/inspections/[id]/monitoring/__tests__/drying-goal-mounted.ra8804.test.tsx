@@ -62,6 +62,7 @@ it("loads the log again before offering a sign-off on readings added elsewhere",
   });
   let version = "v1";
   let logFails = false;
+  let held: Promise<void> | null = null;
   vi.stubGlobal("fetch", async (url: string) => {
     if (!url.endsWith("/monitoring-report")) {
       return Response.json({
@@ -75,6 +76,7 @@ it("loads the log again before offering a sign-off on readings added elsewhere",
         },
       });
     }
+    await held;
     if (logFails) return Response.json({ error: "Down" }, { status: 500 });
     const dailyLogs = [log(version === "v1" ? "Hall" : "Kitchen")];
     return Response.json({ report: { ...report, currentMoisture: [{ scale: "WME", average: 15, highest: 15 }], overallDryingStatus: "ACHIEVED", dailyLogs, evidenceVersion: version } });
@@ -86,7 +88,14 @@ it("loads the log again before offering a sign-off on readings added elsewhere",
 
   version = "v2";
   logFails = true;
+  let arrive!: () => void;
+  held = new Promise((resolve) => (arrive = resolve));
   fireEvent.focus(window);
+  // While the newer log is on its way, the old one is history already.
+  await screen.findAllByText("Checking the latest readings…");
+  expect(screen.queryByTestId("chart")).toBeNull();
+  expect(screen.queryByText("Day's readings at goal")).toBeNull();
+  arrive();
   await screen.findByText(/latest readings could not be loaded/);
   expect(screen.getByText("Hall")).toBeTruthy();
   // The old log stays as history. Nothing on the page says the job is dry now.

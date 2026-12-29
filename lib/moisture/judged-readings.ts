@@ -26,6 +26,7 @@ import {
   type PointMarks,
 } from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit, readingText } from "@/lib/moisture/units";
+import { toNormalizedMoistureMapPoint } from "@/lib/nir-moisture-map-coordinates";
 
 /** What a reading says about the job. Only "moisture" ones are judged. */
 export type ReadingRole = "moisture" | "reference" | "environment" | "withdrawn";
@@ -121,6 +122,21 @@ export function judgeScreenReadings<T extends ScreenReading>(
     })),
     materialTargets,
   );
+}
+
+/**
+ * Readings where a form's map has them now, saved or not. One that isn't on the
+ * map has no place, whatever was saved before.
+ */
+export function readingsAsPinned<T extends { id: string }>(
+  readings: ReadonlyArray<T>,
+  points: ReadonlyArray<{ id: string; x: number; y: number }>,
+) {
+  return readings.map((r) => {
+    const point = points.find((p) => p.id === r.id);
+    const { mapX, mapY } = point ? toNormalizedMoistureMapPoint(point) : { mapX: null, mapY: null };
+    return { ...r, mapX, mapY, notes: null };
+  });
 }
 
 /** A reading as a table or report prints it, so every one says the same. */

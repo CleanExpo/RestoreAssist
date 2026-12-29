@@ -497,6 +497,16 @@ describe("an honest estimate (RA-8804)", () => {
     }
   });
 
+  it.each([
+    ["Kitchen 2 m from door", "Kitchen", "Kitchen 2"],
+    ["Master Bedroom / Bedroom", "Bedroom", "Master Bedroom"],
+  ])("a wet point at %s finishes neither %s nor %s", (location, one, other) => {
+    const rooms = [one, other].map((roomZoneId) => ({ id: roomZoneId, roomZoneId }));
+    const readings = [at(10, NOW, { location: one }), at(10, NOW, { location: other }), at(28, NOW, { location })];
+    const states = buildDryingTimeline({ areas: rooms, readings, now: NOW });
+    expect(states.map((s) => s.estimateLabel)).toEqual([CHECKING, CHECKING]);
+  });
+
   it("claims no progress in either room while the unplaced point is wet, even with a date to give", () => {
     const rooms = [{ id: "k", roomZoneId: "Kitchen" }, { id: "p", roomZoneId: "Pantry" }];
     const readings = [at(10, NOW, { location: "Kitchen" }), at(16, NOW, { location: "Kitchen / Pantry" }), at(12, NOW, { location: "Study", isBaseline: true })];

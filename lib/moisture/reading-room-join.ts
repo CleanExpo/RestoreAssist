@@ -120,7 +120,37 @@ export function areaOfReading<A extends AreaRoomJoinInput>(
             (other) => other === area || roomPhraseIndex(area.roomZoneId, other.roomZoneId) >= 0,
           ),
         );
-  return best.length === 1 ? { area: best[0] } : { couldBe: matches };
+  if (best.length !== 1) return { couldBe: matches };
+  const others =
+    exact.length > 0 || reading.sketchRoomId ? [] : alsoNamed(reading.location, best[0], areas);
+  return others.length > 0 ? { couldBe: [best[0], ...others] } : { area: best[0] };
+}
+
+/**
+ * Other areas the same words could mean: "Kitchen 2 m from door" when there is a
+ * Kitchen 2, or "Master Bedroom / Bedroom", which names both.
+ */
+function alsoNamed<A extends AreaRoomJoinInput>(location: string, area: A, areas: readonly A[]): A[] {
+  const label = area.roomZoneId.trim();
+  const numbered = measuredAreaName(location, label);
+  let rest = location.trim();
+  for (let at = roomPhraseIndex(rest, label); at >= 0; at = roomPhraseIndex(rest, label)) {
+    rest = `${rest.slice(0, at)} / ${rest.slice(at + label.length)}`;
+  }
+  return areas.filter(
+    (other) =>
+      other !== area &&
+      (other.roomZoneId.trim().toLowerCase() === numbered ||
+        locationMatchesRoomName(rest, other.roomZoneId)),
+  );
+}
+
+/** "Kitchen 2 m from door" can also be read as the area "kitchen 2". */
+function measuredAreaName(location: string, label: string): string | null {
+  const index = roomPhraseIndex(location, label);
+  const suffix = index >= 0 ? location.trim().slice(index + label.length) : "";
+  const number = /^\s+(\d+)\s+(?:mm|cm|km|m|ft|feet|metres?|meters?)\b/iu.exec(suffix)?.[1];
+  return number ? `${label} ${number}`.toLowerCase() : null;
 }
 
 /**
@@ -187,15 +217,11 @@ export function unlinkedReadingsAreaAmbiguity(
     if (matches.length > 1) return true;
     if (matches.length === 1) {
       const label = matches[0].roomZoneId.trim();
-      const index = roomPhraseIndex(reading.location, label);
-      const suffix = index >= 0
-        ? reading.location.trim().slice(index + label.length)
-        : "";
-      const measuredNumber = /^\s+(\d+)\s+(?:mm|cm|km|m|ft|feet|metres?|meters?)\b/iu.exec(suffix)?.[1];
+      const numbered = measuredAreaName(reading.location, label);
       // "Kitchen 1 m" can mean a distance in Kitchen or a point in Kitchen 1.
       // If both labels exist, ask for a clear location instead of guessing.
-      return Boolean(measuredNumber && areas.some((area) =>
-        area.roomZoneId.trim().toLowerCase() === `${label} ${measuredNumber}`.toLowerCase(),
+      return Boolean(numbered && areas.some((area) =>
+        area.roomZoneId.trim().toLowerCase() === numbered,
       ));
     }
     return areas.some((area) => {

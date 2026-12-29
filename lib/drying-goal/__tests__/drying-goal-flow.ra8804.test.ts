@@ -347,6 +347,7 @@ describe("one reading clears one point at most", () => {
     ["between two wet pins", [at(0.2, 30, 1), at(0.28, 30, 2), at(0.24, 10, 3)]],
     ["between them, in the other order", [at(0.28, 30, 1), at(0.2, 30, 2), at(0.24, 10, 3)]],
     ["almost midway, just inside the nearer one's reach", [at(0.2, 30, 1), at(0.3, 10, 2), at(0.249, 10, 3)]],
+    ["that looked like a repeat, until a second pin was found as near", [at(0.2, 30, 1), at(0.24, 10, 2), at(0.28, 10, 3)]],
     ["near the first pin of a point but not its latest", [at(0.24, 30, 1), at(0.2, 30, 2), at(0.28, 10, 3)]],
   ])("a dry pin %s leaves them wet", async (_what, rows) => {
     expect((await certify(rows)).status).toBe("IN_PROGRESS");
@@ -454,6 +455,24 @@ describe("readings on two meter scales", () => {
     expect((await guard()).passed).toBe(false);
   });
 
+  it.each([
+    ["alone", []],
+    ["beside one that does", [{ surfaceType: "timber", moistureLevel: 17, unit: "WME", isBaseline: true }]],
+  ])("a reference that doesn't say its scale, %s, never stands in for a missing one", async (_what, others) => {
+    h.readings = [];
+    const timber = { surfaceType: "timber", unit: null };
+    const pine = { surfaceType: "pine", moistureLevel: 8 };
+    const res = await certify(
+      { ...timber, moistureLevel: 18, isBaseline: true },
+      { ...timber, moistureLevel: 16, isMonitoringPoint: true },
+      ...others,
+      { ...pine, location: "Den", unit: "WME" },
+      { ...pine, location: "Bath", unit: "PERCENT_MC" },
+    );
+    expect(res).toMatchObject({ status: "IN_PROGRESS", failingReadings: [] });
+    expect(res.message).toMatch(/different meter scales/);
+  });
+
   it("a wet reading read again on its own scale can be signed off", async () => {
     const res = await certify(mc, wme, { moistureLevel: 30, unit: "WME", ...early }, { moistureLevel: 11, unit: "WME" });
     expect(res.status).toBe("ACHIEVED");
@@ -493,6 +512,35 @@ describe("the same material under another name", () => {
     expect(await drywall()).toMatchObject([{ surfaceType: "Drywall", target: 0.9 }]);
   });
 
+  it.each([
+    ["Concrete", "Concrete slab", 1, 3],
+    ["Vinyl", "Vinyl tile", 1, 3],
+    ["Lino", "Vinyl / lino tiles", 1, 3],
+    ["Carpet", "Carpet & underlay", 1, 2],
+    ["Timber", "Timber skirting board", 9, 11],
+  ])("a %s reference sets the goal for %s", async (reference, surfaceType, target, moistureLevel) => {
+    h.readings.push(
+      reading({ surfaceType: reference, moistureLevel: target, isBaseline: true, recordedAt: new Date(Date.now() + 1000) }),
+      reading({ location: "Lounge", surfaceType, moistureLevel }),
+    );
+    await startDryingGoal("i1", START);
+    expect((await certifyDryingGoal("i1")).failingReadings).toEqual(
+      expect.arrayContaining([expect.objectContaining({ surfaceType, target })]),
+    );
+  });
+
+  it.each([
+    ["Hardwood-look tile", 14],
+    ["Other wall", 14],
+    ["Other floor", 14],
+  ])("%s has no goal of its own, before or after the goal is started", async (surfaceType, moistureLevel) => {
+    h.readings.push(reading({ location: "Lounge", surfaceType, moistureLevel }));
+    await startDryingGoal("i1", START);
+    const res = await certifyDryingGoal("i1");
+    expect(res).toMatchObject({ status: "IN_PROGRESS", failingReadings: [] });
+    expect(res.message).toMatch(/no guide value/);
+  });
+
   it("a different timber product's reference is never borrowed", async () => {
     h.readings.push(reading({ location: "Lounge", surfaceType: "Plywood", moistureLevel: 15 }));
     await startDryingGoal("i1", START);
@@ -506,6 +554,7 @@ describe("the same material under another name", () => {
 describe("what a sign-off covers", () => {
   it.each<[string, () => void]>([
     ["a point is moved on the plan", () => void (h.readings[1].mapX = 0.8)],
+    ["a point is moved up the plan", () => void (h.readings[1].mapY = 0.9)],
     [
       "the reference is replaced by another of the same value",
       () => {
@@ -515,6 +564,7 @@ describe("what a sign-off covers", () => {
     ],
     ["the reference turns out to be from another room", () => void (h.readings[0].location = "Hall")],
     ["the reference is moved on the plan", () => void (h.readings[0].mapX = 0.9)],
+    ["the reference is moved up the plan", () => void (h.readings[0].mapY = 0.9)],
     [
       "another point is marked for monitoring instead",
       () => {
