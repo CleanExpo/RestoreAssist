@@ -2640,6 +2640,7 @@ export default function InspectionDetailPage({
               inspectionId={inspection.id}
               propertyAddress={inspection.propertyAddress ?? undefined}
               propertyPostcode={inspection.propertyPostcode ?? undefined}
+              propertyYearBuilt={inspection.propertyYearBuilt ?? undefined}
               autoFetchFloorPlan={autoFetchFloorPlan}
               onSketchPersisted={() => void refetchSketchRooms()}
               sketchReloadToken={sketchReloadToken}
