@@ -234,6 +234,7 @@ interface Inspection {
   jobNumber?: string | null;
   propertyAddress: string;
   propertyPostcode: string;
+  propertyYearBuilt?: number | null;
   technicianName: string | null;
   technicianId: string | null;
   // The job owner (Inspection.userId). Absent on the demo inspection.
