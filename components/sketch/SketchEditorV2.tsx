@@ -139,6 +139,12 @@ import {
   withSketchFieldComplete,
 } from "@/lib/sketch/sketch-field-status";
 import {
+  buildingContextFromSketchReportPrefillApi,
+  initialSketchCountryFromPostcode,
+  normalizePropertyYearBuilt,
+  type SketchReportPrefillApiBody,
+} from "@/lib/sketch/sketch-building-context";
+import {
   resizeRectRoomFromDims,
   roomLengthWidthM,
   parseRoomEdgeHostWallId,
@@ -282,6 +288,11 @@ export interface SketchEditorV2Props {
   inspectionId?: string;
   propertyAddress?: string;
   propertyPostcode?: string;
+  /**
+   * Job build year — drives WHS asbestos gating in the selection panel
+   * (platform audit I-3 / Phil's whs-gate: unknown year stays conservative).
+   */
+  propertyYearBuilt?: number | null;
   readonly?: boolean;
   /**
    * Editor mode. `"guided"` (homeowner self-capture) restricts the toolbar to
@@ -379,6 +390,7 @@ export function SketchEditorV2({
   inspectionId,
   propertyAddress,
   propertyPostcode,
+  propertyYearBuilt,
   readonly = false,
   mode = "technician",
   captureToken,
@@ -601,7 +613,18 @@ export function SketchEditorV2({
   // with no connectivity (spec §4.1); the API replaces this when reachable.
   const [materials, setMaterials] =
     useState<MaterialOption[]>(ANZ_MATERIAL_OPTIONS);
-  const [country, setCountry] = useState<"AU" | "NZ">("AU");
+  const [country, setCountry] = useState<"AU" | "NZ">(() =>
+    initialSketchCountryFromPostcode(propertyPostcode),
+  );
+  const propertyYearFromProps = useMemo(
+    () => normalizePropertyYearBuilt(propertyYearBuilt),
+    [propertyYearBuilt],
+  );
+  const [prefilledPropertyYear, setPrefilledPropertyYear] = useState<
+    number | undefined
+  >();
+  const effectivePropertyYearBuilt =
+    propertyYearFromProps ?? prefilledPropertyYear;
   const [showScaleModal, setShowScaleModal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
@@ -634,6 +657,34 @@ export function SketchEditorV2({
   const [sketchesHydrated, setSketchesHydrated] = useState(
     () => (captureMode ? false : !inspectionId),
   );
+
+  useEffect(() => {
+    setPrefilledPropertyYear(undefined);
+  }, [inspectionId]);
+
+  useEffect(() => {
+    if (captureToken || !inspectionId || propertyYearFromProps != null) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/inspections/${encodeURIComponent(inspectionId)}/report-prefill`,
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as SketchReportPrefillApiBody;
+        const ctx = buildingContextFromSketchReportPrefillApi(data);
+        if (cancelled) return;
+        if (ctx.propertyYearBuilt != null) {
+          setPrefilledPropertyYear(ctx.propertyYearBuilt);
+        }
+      } catch {
+        // Prefill is best-effort; unknown year keeps the WHS gate conservative.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [captureToken, inspectionId, propertyYearFromProps]);
   const [loadedInspectionId, setLoadedInspectionId] = useState<string | null>(null);
   const [sketchLoadError, setSketchLoadError] = useState(false);
   const [sketchLoadAttempt, setSketchLoadAttempt] = useState(0);
@@ -4377,6 +4428,7 @@ export function SketchEditorV2({
           materials={materials}
           country={country}
           inspectionId={inspectionId}
+          propertyYearBuilt={effectivePropertyYearBuilt}
           aiRaisedAcm={jobHasAiRaisedAcm(existingEvidencePhotos)}
           onCountryChange={(c) => {
             setCountry(c);
