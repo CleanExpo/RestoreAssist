@@ -2,6 +2,7 @@
 // Flags inspections likely duplicating an existing one:
 //   same postcode + address prefix + inspection date ±4h → WARN on submit
 
+import { isOwnRecord, ownRecords } from "@/lib/auth/own-records";
 import { prisma } from "@/lib/prisma";
 
 export type DuplicateCandidate = {
@@ -38,6 +39,7 @@ export async function detectDuplicateJob(
       propertyPostcode: true,
       inspectionDate: true,
       userId: true,
+      createdAt: true,
       user: { select: { organizationId: true } },
     },
   });
@@ -52,10 +54,17 @@ export async function detectDuplicateJob(
   // as a non-empty string: `organizationId: null` would match every org-less
   // firm on the platform.
   const orgId = current.user?.organizationId;
+  // Someone who left a business has two sets of jobs: their own, and those that
+  // stayed with it. Compare this one only within the set it belongs to.
+  const own = await ownRecords(current.userId);
+  const sameSet =
+    own.NOT && !isOwnRecord(own, current)
+      ? { userId: current.userId, createdAt: own.NOT.createdAt }
+      : own;
   const firmScope =
     typeof orgId === "string" && orgId.length > 0
-      ? { OR: [{ userId: current.userId }, { user: { organizationId: orgId } }] }
-      : { userId: current.userId };
+      ? { OR: [sameSet, { user: { organizationId: orgId } }] }
+      : sameSet;
 
   const rangeStart = new Date(
     current.inspectionDate.getTime() - 4 * 60 * 60 * 1000,

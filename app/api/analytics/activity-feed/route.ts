@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -95,15 +96,21 @@ export async function GET(request: NextRequest) {
     // Build where clause
     const where: any = {};
     if (targetUserId) {
-      where.userId = targetUserId;
+      Object.assign(where, await ownRecords(targetUserId));
     } else {
       // Get all users in the organization
       const orgUsers = await prisma.user.findMany({
         where: { organizationId: currentUser.organizationId },
-        select: { id: true },
+        select: { id: true, organizationLeftAt: true },
         take: 500, // CLAUDE.md rule 4
       });
-      where.userId = { in: orgUsers.map((u) => u.id) };
+      // Someone who left another business before joining has records that stay
+      // with that business, so theirs are narrowed one by one.
+      const movedHere = orgUsers.filter((u) => u.organizationLeftAt);
+      where.OR = [
+        { userId: { in: orgUsers.filter((u) => !u.organizationLeftAt).map((u) => u.id) } },
+        ...(await Promise.all(movedHere.map((u) => ownRecords(u.id)))),
+      ];
     }
 
     // Fetch recent reports with user info

@@ -5,6 +5,9 @@ const getServerSession = vi.fn();
 const claimAnalysisFindFirst = vi.fn();
 const downloadDriveFile = vi.fn();
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));

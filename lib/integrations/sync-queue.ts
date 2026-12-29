@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { invoiceContactId } from "@/lib/invoices/invoice-business";
 import { prisma } from "@/lib/prisma";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
@@ -315,7 +316,7 @@ async function _findOwnedJob(jobId: string, userId: string) {
   const job = await prisma.invoiceSyncJob.findUnique({ where: { id: jobId } });
   if (!job) return null;
   const invoice = await prisma.invoice.findFirst({
-    where: { id: job.invoiceId, userId },
+    where: { id: job.invoiceId, ...(await ownRecords(userId)) },
     select: { id: true },
   });
   return invoice ? job : null;

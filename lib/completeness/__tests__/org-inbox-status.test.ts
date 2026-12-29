@@ -7,6 +7,10 @@ import {
   seed,
 } from "@/lib/auth/__tests__/helpers/fake-tenant-db";
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
+
 const STATUSES = [
   "DRAFT",
   "IN_BILLING",

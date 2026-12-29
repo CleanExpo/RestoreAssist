@@ -26,6 +26,9 @@ const getServerSession = vi.fn();
 const trackSessionCompletion = vi.fn();
 const findFirst = vi.fn();
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));
@@ -59,7 +62,7 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
   // Default: the session exists and belongs to the caller — individual
   // tests override this to exercise the not-found / cross-tenant paths.
-  findFirst.mockResolvedValue({ id: "sess_1" });
+  findFirst.mockResolvedValue({ id: "sess_1", userId: "user_1", startedAt: new Date() });
 });
 
 describe("POST /api/forms/interview/complete — auth", () => {
@@ -104,13 +107,13 @@ describe("POST /api/forms/interview/complete — cross-tenant IDOR (RA-909)", ()
     expect(json.error.code).toBe("NOT_FOUND");
     expect(findFirst).toHaveBeenCalledWith({
       where: { id: "sess_owned_by_user_2", userId: "user_1" },
-      select: { id: true },
+      select: { id: true, userId: true, startedAt: true },
     });
     expect(trackSessionCompletion).not.toHaveBeenCalled();
   });
 
   it("still succeeds for the genuine owner (findFirst resolves the session)", async () => {
-    findFirst.mockResolvedValue({ id: "sess_1" });
+    findFirst.mockResolvedValue({ id: "sess_1", userId: "user_1", startedAt: new Date() });
     const metrics = {
       sessionId: "sess_1",
       userId: "user_1",

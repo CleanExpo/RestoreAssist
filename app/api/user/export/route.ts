@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -90,10 +91,11 @@ export async function GET(request: NextRequest) {
     }
 
     // Fetch all user data in parallel
+    const own = await ownRecords(session.user.id);
     const [user, reports, clients, inspections, estimates] = await Promise.all([
       readProfile(session.user.id),
       prisma.report.findMany({
-        where: { userId: session.user.id },
+        where: own,
         // RA-1333: capped at 1000 to prevent OOM on large accounts.
         // Nested lineItems removed — a full join on 10k reports × estimates
         // × lineItems can produce 100MB+ JSON and OOM the Vercel function.
@@ -120,7 +122,7 @@ export async function GET(request: NextRequest) {
         orderBy: { createdAt: "desc" },
       }),
       prisma.client.findMany({
-        where: { userId: session.user.id },
+        where: own,
         take: 10000, // CLAUDE.md rule 4
         select: {
           id: true,
@@ -135,7 +137,7 @@ export async function GET(request: NextRequest) {
         },
       }),
       prisma.inspection.findMany({
-        where: { userId: session.user.id },
+        where: own,
         take: 10000, // CLAUDE.md rule 4
         include: {
           affectedAreas: true,
@@ -145,7 +147,7 @@ export async function GET(request: NextRequest) {
         },
       }),
       prisma.estimate.findMany({
-        where: { userId: session.user.id },
+        where: own,
         take: 10000, // CLAUDE.md rule 4
         include: {
           lineItems: true,

@@ -88,7 +88,7 @@ export async function DELETE(request: NextRequest) {
       const result = await tx.report.deleteMany({
         where: {
           id: { in: ids },
-          ...(await ownRecords(session.user.id)),
+          ...(await ownRecords(session.user.id, tx)),
           ...reportHoldsNoSignedFormWhere(),
         },
       });

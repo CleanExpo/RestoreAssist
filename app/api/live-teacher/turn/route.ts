@@ -1,3 +1,4 @@
+import { ownsRecord } from "@/lib/auth/own-records";
 import { NextRequest } from "next/server";
 import { getServerSession } from "next-auth";
 import { Prisma } from "@prisma/client";
@@ -190,10 +191,22 @@ export async function POST(request: NextRequest) {
   // Verify session ownership (Rule 4: explicit select)
   const liveSession = await prisma.liveTeacherSession.findFirst({
     where: { id: body.sessionId, userId: session.user.id },
-    select: { id: true, userId: true, inspectionId: true, jurisdiction: true },
+    select: {
+      id: true,
+      userId: true,
+      inspectionId: true,
+      jurisdiction: true,
+      startedAt: true,
+    },
   });
 
-  if (!liveSession) {
+  if (
+    !liveSession ||
+    !(await ownsRecord(session.user.id, {
+      userId: liveSession.userId,
+      createdAt: liveSession.startedAt,
+    }))
+  ) {
     return apiError(request, {
       code: "NOT_FOUND",
       message: "Session not found",

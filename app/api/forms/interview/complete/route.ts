@@ -4,6 +4,7 @@
  * Track interview completion metrics and auto-population statistics
  */
 
+import { ownsRecord } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -73,10 +74,16 @@ export async function POST(request: NextRequest) {
       // FormTemplate IDOR fix pattern (#1754/#1760).
       const interviewSession = await prisma.interviewSession.findFirst({
         where: { id: sessionId, userId },
-        select: { id: true },
+        select: { id: true, userId: true, startedAt: true },
       });
 
-      if (!interviewSession) {
+      if (
+        !interviewSession ||
+        !(await ownsRecord(userId, {
+          userId: interviewSession.userId,
+          createdAt: interviewSession.startedAt,
+        }))
+      ) {
         return apiError(request, {
           code: "NOT_FOUND",
           message: "Session not found",

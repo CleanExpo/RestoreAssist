@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -49,7 +50,7 @@ export async function POST(
 
     // Verify workflow belongs to user
     const owned = await prisma.agentWorkflow.findFirst({
-      where: { id: workflowId, userId: session.user.id },
+      where: { id: workflowId, ...(await ownRecords(session.user.id)) },
       select: {
         id: true,
         status: true,

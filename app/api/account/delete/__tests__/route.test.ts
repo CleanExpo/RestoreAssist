@@ -76,6 +76,7 @@ const prismaMock = vi.hoisted(() => {
       updateMany: ReturnType<typeof vi.fn>;
     };
     organization: { findMany: ReturnType<typeof vi.fn> };
+    workspace: { findMany: ReturnType<typeof vi.fn> };
     invoice: { updateMany: ReturnType<typeof vi.fn> };
     report: { updateMany: ReturnType<typeof vi.fn> };
     estimate: { updateMany: ReturnType<typeof vi.fn> };
@@ -92,6 +93,7 @@ const prismaMock = vi.hoisted(() => {
   } = {
     user: { findUnique: vi.fn(), delete: vi.fn(), updateMany: vi.fn() },
     organization: { findMany: vi.fn(async () => []) },
+    workspace: { findMany: vi.fn(async () => []) },
     invoice: { updateMany: vi.fn() },
     report: { updateMany: vi.fn() },
     estimate: { updateMany: vi.fn() },

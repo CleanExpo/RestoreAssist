@@ -1,3 +1,4 @@
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -101,7 +102,7 @@ export async function GET(request: NextRequest) {
     // Fetch reports grouped by month
     const reports = await prisma.report.findMany({
       where: {
-        userId: targetUserId,
+        ...(await ownRecords(targetUserId)),
         createdAt: {
           gte: startDate,
         },

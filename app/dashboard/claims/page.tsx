@@ -7,6 +7,7 @@
  * else sees their own.
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import { redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -36,7 +37,7 @@ export default async function ClaimsIndexPage() {
   // platform-wide only for the platform allowlist); anyone else gets their own
   // reports. If the reach cannot be resolved, an admin falls back to their own
   // reports, never to every tenant.
-  const ownOnly = { userId: session.user.id };
+  const ownOnly = await ownRecords(session.user.id);
   const reach = isAdmin ? await resolveReportReach(session).catch(() => null) : null;
   const reportScope = reach?.ok ? reach.data : ownOnly;
 

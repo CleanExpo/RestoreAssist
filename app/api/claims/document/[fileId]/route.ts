@@ -4,6 +4,7 @@
  * Serves the original PDF document from Google Drive
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -42,7 +43,7 @@ export async function GET(
     // else's batch is never loaded, and this stays correct once Slice 1a-ii
     // allows one row per batch for the same file.
     const doc = await prisma.claimAnalysis.findFirst({
-      where: { googleDriveFileId: fileId, batch: { userId: session.user.id } },
+      where: { googleDriveFileId: fileId, batch: await ownRecords(session.user.id) },
       select: { id: true },
     });
     if (!doc) {

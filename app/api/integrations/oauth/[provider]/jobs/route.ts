@@ -226,6 +226,7 @@ export async function POST(
     const errors: Array<{ id: string; error: string }> = [];
     let firstCreatedReportId: string | null = null;
 
+    const own = await ownRecords(session.user.id);
     for (const externalJob of externalJobs) {
       try {
         // Idempotent re-import: if this external job is already linked to a
@@ -234,7 +235,7 @@ export async function POST(
         // every time).
         if (externalJob.claimId) {
           const existingReport = await prisma.report.findFirst({
-            where: { id: externalJob.claimId, ...(await ownRecords(session.user.id)), workspaceId },
+            where: { id: externalJob.claimId, ...own, workspaceId },
             select: { id: true },
           });
           if (existingReport) {
@@ -254,7 +255,7 @@ export async function POST(
           });
           if (linkedClient?.contactId) {
             const scopedClient = await prisma.client.findFirst({
-              where: { id: linkedClient.contactId, ...(await ownRecords(session.user.id)), workspaceId },
+              where: { id: linkedClient.contactId, ...own, workspaceId },
               select: { id: true },
             });
             if (!scopedClient) throw new Error("External client link is outside the integration workspace");
