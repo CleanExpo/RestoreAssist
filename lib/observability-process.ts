@@ -3,7 +3,9 @@
  * instrumentation and Edge runtimes never statically bundle process.on.
  */
 
-import { reportError } from "@/lib/observability";
+import "server-only";
+
+import { reportError } from "@/lib/observability-report";
 
 interface ProcessLike {
   on(event: string, listener: (...args: unknown[]) => void): unknown;

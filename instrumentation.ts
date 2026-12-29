@@ -11,7 +11,7 @@
  */
 import type { Instrumentation } from "next";
 import { isNodeRuntime } from "@/lib/env";
-import { redactRoutePath, reportError } from "@/lib/observability";
+import { redactRoutePath, reportError } from "@/lib/observability-report";
 
 export async function register() {
   if (!isNodeRuntime()) return;
