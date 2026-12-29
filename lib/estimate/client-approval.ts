@@ -8,8 +8,9 @@
  * worked out when it is read, so it doesn't depend on every way of changing a
  * job remembering to clear an old answer.
  *
- * A row with no record is from before this rule. Nobody can say what the client
- * was shown, so it can't be answered, and it has to be asked again.
+ * A row with no record is from before this rule. Nobody can say who was asked or
+ * what they were shown, so it can't be answered, a yes to it approves nothing,
+ * and it has to be asked again.
  *
  * Changing, closing or deleting what was asked also removes the row, answered or
  * not. What it said is kept for good, in the same transaction, and the office
@@ -210,12 +211,24 @@ function canBeAnswered(
   );
 }
 
-/** The requests on these reports that the client can answer now. */
-export async function openClientRequests(db: ApprovalReader, reportIds: string[]) {
+/**
+ * The requests on these reports that the client can answer now. `clientId` is
+ * the client reading them: a report that has just moved to someone else is left
+ * out.
+ */
+export async function openClientRequests(
+  db: ApprovalReader,
+  reportIds: string[],
+  clientId?: string,
+) {
   if (reportIds.length === 0) return [];
   // ra-query-ok: a report holds at most one row per approval type
   const rows = await db.reportApproval.findMany({
-    where: { reportId: { in: reportIds }, status: "PENDING" },
+    where: {
+      reportId: { in: reportIds },
+      status: "PENDING",
+      ...(clientId && { report: { clientId } }),
+    },
     select: {
       id: true,
       reportId: true,
@@ -236,11 +249,14 @@ export async function openClientRequests(db: ApprovalReader, reportIds: string[]
  * The questions on one report, each with what is known of what was asked.
  * `mine` is true when this report's client is the one who was asked, false when
  * it was someone else, and null when it is from before that was recorded.
+ *
+ * `clientId` is the client reading them. It is asked for again here, because the
+ * report can move to someone else after the page's own check.
  */
-export async function reportQuestions(db: ApprovalReader, reportId: string) {
+export async function reportQuestions(db: ApprovalReader, reportId: string, clientId?: string) {
   // ra-query-ok: a report holds at most one row per approval type
   const rows = await db.reportApproval.findMany({
-    where: { reportId },
+    where: { reportId, ...(clientId && { report: { clientId } }) },
     orderBy: { createdAt: "desc" },
     include: { report: { select: SUBJECT } },
   });
@@ -252,6 +268,15 @@ export async function reportQuestions(db: ApprovalReader, reportId: string) {
       mine: record && record.clientId === report.clientId,
       work: record?.work ?? null,
       open: canBeAnswered(approval, report, record),
+      /** A yes to a price that can no longer approve the quote it was asked for. */
+      lapsed:
+        approval.approvalType === "COST_ESTIMATE" &&
+        approval.status === "APPROVED" &&
+        OPEN_ESTIMATE.has(report.estimates[0]?.status ?? "") &&
+        !(
+          stillWhatWasAsked(approval.approvalType, report, record) &&
+          priceStillStands(approval.amount, report.estimates[0])
+        ),
     };
   });
 }
@@ -395,17 +420,20 @@ export async function answerClientRequest(
   if (approvalId !== row.id) {
     return refuse("This request has changed since you opened the page. Check it, then answer again");
   }
-  if (row.status !== "PENDING") {
-    // The same answer again is a retry whose first reply was lost.
-    return row.status === status && row.clientComments === clientComments
-      ? ({ approval: row, replayed: true } as const)
-      : refuse("This request has already been answered. It has to be asked again to change it");
-  }
   const subject = await tx.report.findUniqueOrThrow({
     where: { id: reportId },
     select: SUBJECT,
   });
   const asked = (await askedRecords(tx, [row.id])).get(row.id);
+  if (row.status !== "PENDING") {
+    // The same answer again is a retry whose first reply was lost. Only the
+    // client who was asked can be retrying: anyone else would be shown it.
+    return asked?.clientId === subject.clientId &&
+      row.status === status &&
+      row.clientComments === clientComments
+      ? ({ approval: row, replayed: true } as const)
+      : refuse("This request has already been answered. It has to be asked again to change it");
+  }
   if (!canBeAnswered(row, subject, asked)) {
     return refuse("This can't be answered as it stands. It has to be asked again first");
   }
@@ -477,17 +505,15 @@ export async function askClient(
 }
 
 /**
- * Whether a yes is to the quote as it stands. One from before RA-8455 has no
- * record of what was asked, so it counts only if the quote hasn't been saved
- * since the client was asked.
+ * Whether a yes is to the quote as it stands, from the client it is for now. One
+ * from before RA-8455 has no record of either, so it never is.
  */
 export async function yesIsToThisQuote(
   tx: Prisma.TransactionClient,
-  answer: { id: string; reportId: string; requestedAt: Date },
-  quoteUpdatedAt: Date,
+  answer: { id: string; reportId: string },
 ): Promise<boolean> {
   const asked = (await askedRecords(tx, [answer.id])).get(answer.id);
-  if (!asked) return quoteUpdatedAt <= answer.requestedAt;
+  if (!asked) return false;
   const subject = await tx.report.findUniqueOrThrow({
     where: { id: answer.reportId },
     select: SUBJECT,

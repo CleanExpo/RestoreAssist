@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // technician-no-money.test.ts (see lib/auth/__mocks__/redact-money.ts).
 vi.mock("@/lib/auth/redact-money");
 import { NextRequest } from "next/server";
+import { asked as askClientFor, job } from "@/lib/estimate/__tests__/helpers/asked";
 
 const getServerSession = vi.fn();
 const estimateFindUnique = vi.fn();
@@ -12,6 +13,8 @@ const reportApprovalFindFirst = vi.fn();
 const checkBillingCompleteness = vi.fn();
 const recordMutationAudit = vi.fn();
 const freezeEstimateApprovalSnapshot = vi.fn();
+/** What was kept when the client was asked, and the job as it is now. */
+const asked: { record: unknown; job: ReturnType<typeof job> | null } = { record: null, job: null };
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -27,11 +30,11 @@ vi.mock("@/lib/prisma", () => {
     reportApproval: {
       findFirst: (...args: unknown[]) => reportApprovalFindFirst(...args),
     },
-    // No record of what was asked: an answer from before RA-8455.
-    securityEvent: { findMany: async () => [] },
+    securityEvent: { findMany: async () => (asked.record ? [asked.record] : []) },
     // RA-8809: the real access rule runs; the report is the caller's own.
     user: { findUnique: async () => null },
     report: {
+      findUniqueOrThrow: async () => asked.job,
       findFirst: async () => ({
         userId: "user_1",
         createdAt: new Date("2026-08-01T00:00:00.000Z"),
@@ -98,8 +101,11 @@ function estimate(status: string) {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
+  asked.job = job();
+  asked.job.estimates[0].totalIncGST = 1100;
+  asked.record = (await askClientFor("COST_ESTIMATE", asked.job, 1100, "approval_1")).record;
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
   estimateUpdateMany.mockResolvedValue({ count: 1 });
   reportApprovalFindFirst.mockResolvedValue(null);
@@ -158,7 +164,7 @@ describe("PATCH /api/estimates/[id]/status", () => {
       .mockResolvedValueOnce(estimate("APPROVED"));
     reportApprovalFindFirst.mockResolvedValueOnce({
       id: "approval_1",
-      requestedAt: respondedAt,
+      reportId: "report_1",
       respondedAt,
       amount: 1100,
     });
@@ -183,7 +189,7 @@ describe("PATCH /api/estimates/[id]/status", () => {
         status: "APPROVED",
         respondedAt: { not: null },
       },
-      select: { id: true, reportId: true, respondedAt: true, requestedAt: true, amount: true },
+      select: { id: true, reportId: true, respondedAt: true, amount: true },
     });
     expect(estimateUpdateMany).toHaveBeenCalledWith({
       where: {
@@ -211,19 +217,31 @@ describe("PATCH /api/estimates/[id]/status", () => {
     );
   });
 
-  it("rejects approval when the approved amount differs", async () => {
+  const refusesYesTo = async (amount: number) => {
     estimateFindUnique.mockResolvedValueOnce(estimate("CLIENT_REVIEW"));
     reportApprovalFindFirst.mockResolvedValueOnce({
       id: "approval_1",
-      requestedAt: respondedAt,
+      reportId: "report_1",
       respondedAt,
-      amount: 900,
+      amount,
     });
 
     const res = await PATCH(request("APPROVED"), params);
 
     expect(res.status).toBe(409);
     expect(estimateUpdateMany).not.toHaveBeenCalled();
+  };
+
+  it("rejects approval when the approved amount differs", () => refusesYesTo(900));
+
+  it.each([1100.01, 1099.99])("rejects a yes to %f, one cent away", (amount) => refusesYesTo(amount));
+
+  it.each<[string, () => void]>([
+    ["nobody recorded what was asked", () => void (asked.record = null)],
+    ["the job now belongs to another client", () => void (asked.job!.clientId = "c_2")],
+  ])("rejects the right amount when %s", async (_why, change) => {
+    change();
+    await refusesYesTo(1100);
   });
 
   it("allows APPROVED to LOCKED and rejects leaving LOCKED", async () => {

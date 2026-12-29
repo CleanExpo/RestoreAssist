@@ -9,8 +9,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // before this fix the page showed a "PENDING" badge and no control.
 
 const portalFetch = vi.fn();
+const signedIn = { clientId: "c_1" };
 vi.mock("@/lib/portal/client-session", () => ({
-  getStoredClientSession: () => ({ clientId: "c_1" }),
+  getStoredClientSession: () => signedIn,
   portalFetch: (...a: unknown[]) => portalFetch(...a),
 }));
 // A stable router: the page's effect depends on it, so a new object per
@@ -140,6 +141,7 @@ beforeEach(() => {
   portalFetch.mockReset();
   router.push.mockReset();
   sessionStorage.clear();
+  signedIn.clientId = "c_1";
 });
 
 describe("/portal/reports/[id] approvals", () => {
@@ -244,6 +246,34 @@ describe("/portal/reports/[id] approvals", () => {
     }
     expect(await screen.findByLabelText(/comments/i)).toHaveValue("Please keep the cabinets");
     expect(screen.getByLabelText("Your Decision")).toHaveValue("");
+  });
+
+  it("keeps the note when the browser's storage is full", async () => {
+    const card = await renderWith([pendingCost]);
+    serve(
+      async () => jsonResponse({ report: report([{ ...pendingCost, id: "ap_new" }]) }),
+      async () => jsonResponse({ error: { message: "No" } }, 409),
+    );
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    await answerWith(card, "REJECTED", "Please keep the cabinets");
+    full.mockRestore();
+    reviewIn(card);
+    expect(await screen.findByLabelText(/comments/i)).toHaveValue("Please keep the cabinets");
+  });
+
+  it("never shows one client's note to the next client in this browser", async () => {
+    const card = await renderWith([pendingCost]);
+    serve(
+      async () => jsonResponse({ report: report([pendingCost]) }),
+      async () => jsonResponse({ error: { message: "No" } }, 401),
+    );
+    await answerWith(card, "REJECTED", "Please keep the cabinets");
+    cleanup();
+    signedIn.clientId = "c_2";
+    reviewIn(await renderWith([pendingCost]));
+    expect(await screen.findByLabelText(/comments/i)).toHaveValue("");
   });
 
   it("leaves the form alone while the first try is still being saved", async () => {

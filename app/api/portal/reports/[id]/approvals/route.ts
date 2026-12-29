@@ -99,7 +99,11 @@ export async function POST(
           status: 409,
         });
       }
-      return NextResponse.json({ approval: outcome.approval }, { status: 201 });
+      const { id, approvalType: type, status: saved, respondedAt } = outcome.approval;
+      return NextResponse.json(
+        { approval: { id, approvalType: type, status: saved, respondedAt } },
+        { status: 201 },
+      );
     } catch (error) {
       console.error("Error creating/updating approval:", error);
       return fromException(request, error, {
@@ -139,7 +143,7 @@ export async function GET(
     }
 
     const approvals = toClientApprovals(
-      await reportQuestions(prisma, reportId),
+      await reportQuestions(prisma, reportId, clientId),
       report.user.organization?.country,
     );
 

@@ -63,10 +63,11 @@ export async function GET(
       });
     }
 
-    const approvals = (await reportQuestions(prisma, id)).map(({ approval, open }) => ({
+    const approvals = (await reportQuestions(prisma, id)).map(({ approval, open, lapsed }) => ({
       ...approval,
       // False when it has to be asked again before anyone can answer it.
       open,
+      lapsed,
     }));
     const earlier = await retiredAnswers(prisma, id);
 

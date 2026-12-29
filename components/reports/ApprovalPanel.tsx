@@ -38,6 +38,8 @@ interface Approval {
   createdAt: string;
   /** False when it has to be asked again before anyone can answer it. */
   open: boolean;
+  /** A yes that can no longer approve the quote it was given to. */
+  lapsed?: boolean;
 }
 
 /** An answer to something that has since changed, or was asked again. */
@@ -231,7 +233,7 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
             </div>
           ) : approvals.length === 0 ? (
             <p className="text-sm text-muted-foreground py-4 text-center">
-              No approvals requested yet.
+              {earlier.length > 0 ? "Nothing is being asked now." : "No approvals requested yet."}
             </p>
           ) : (
             <div className="space-y-3">
@@ -272,6 +274,11 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
                     {approval.status === "PENDING" && !approval.open && (
                       <span className="text-xs text-amber-700 dark:text-amber-400">
                         Can&apos;t be answered now. Request it again
+                      </span>
+                    )}
+                    {approval.lapsed && (
+                      <span className="text-xs text-amber-700 dark:text-amber-400">
+                        No longer counts. Request it again
                       </span>
                     )}
                     {approval.status === "PENDING" && approval.open && (
