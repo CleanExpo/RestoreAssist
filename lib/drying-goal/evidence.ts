@@ -11,14 +11,16 @@ import {
   dryingGoalProgressMessage,
   evaluateDryingGoal,
   pickReferenceReadings,
+  type DryingGoal,
   type GoalStatus,
 } from "@/lib/iicrc-dry-standards";
 import {
   countMonitoringPoints,
   latestMonitoringReadingsForDryingGoal,
+  scalesUsed,
 } from "@/lib/moisture/latest-monitoring-readings";
 import { currentReadings, judgeReadings } from "@/lib/moisture/judged-readings";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
+import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
 
 export const DRYING_READING_SELECT = {
   id: true,
@@ -54,6 +56,10 @@ export const REFERENCE_ON_OTHER_SCALE =
   "Some readings and their reference were taken on different meter scales, so they can't be compared. Take a reference reading on the same scale.";
 export const REFERENCE_NEEDED_FOR_MATERIAL =
   "Some materials have no guide value, so they can't be compared yet. Take a reference reading of the same material in an unaffected area.";
+export const READING_UNPLACED =
+  "Some readings aren't pinned on the plan, in a place with more than one point, so we can't tell which point they are for. Pin each one on the plan.";
+export const SCALE_NOT_RECORDED =
+  "Both meter scales are in use on this job and some wet readings don't say which one they were taken on, so a later reading can't clear them. Read those points again with the scale recorded, then delete the readings without one.";
 export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
@@ -64,6 +70,14 @@ export const READINGS_CHANGED_SINCE_MET =
   "The readings have changed since the drying goal was met. Check the latest ones, then sign off.";
 export const READINGS_CHANGED_WHILE_SIGNING =
   "The readings changed while you were signing, so nothing was recorded. Check the latest readings, then sign off again.";
+
+/** What to do about readings that can't be held to a goal, one line for each reason. */
+export const whyNotCompared = (goals: ReadonlyArray<DryingGoal>): string[] =>
+  [
+    goals.some((goal) => goal.otherScale) && REFERENCE_ON_OTHER_SCALE,
+    goals.some((goal) => goal.noGuide) && REFERENCE_NEEDED_FOR_MATERIAL,
+    goals.some((goal) => goal.unplaced) && READING_UNPLACED,
+  ].filter((reason) => reason !== false);
 
 /**
  * Reference reading (unaffected like material, same building) first; the
@@ -90,10 +104,12 @@ export function judgeDrying(allRows: DryingReading[], materialTargets: unknown) 
   if (evaluation.failing.length > 0) {
     outstanding.push(dryingGoalProgressMessage(evaluation.failing.length));
   }
+  if (scalesUsed(rows) > 1 && evaluation.failing.some((gap) => !meterScale(gap.unit))) {
+    outstanding.push(SCALE_NOT_RECORDED);
+  }
   if (referenceCount === 0) outstanding.push(REFERENCE_MISSING);
   const { notCompared } = evaluation;
-  if (notCompared.some(({ goal }) => goal.otherScale)) outstanding.push(REFERENCE_ON_OTHER_SCALE);
-  if (notCompared.some(({ goal }) => goal.noGuide)) outstanding.push(REFERENCE_NEEDED_FOR_MATERIAL);
+  outstanding.push(...whyNotCompared(notCompared.map(({ goal }) => goal)));
   if (monitoringPointCount === 0) outstanding.push(MONITORING_POINT_MISSING);
 
   // The floor tells two rooms of the same name apart.
@@ -136,6 +152,7 @@ export function evidenceVersion({ evidence }: DryingJudgement): string {
         row.surfaceType,
         row.depth,
         row.sketchRoomId,
+        row.sketchRoom?.floorNumber,
         row.mapX,
         row.mapY,
         row.unit,

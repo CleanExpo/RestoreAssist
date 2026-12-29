@@ -49,7 +49,6 @@ import {
   chartReadingGoal,
   chartReferenceLines,
   chartSharedGuide,
-  getDryStandard,
   canCompare,
   chartGuideText,
   goalLabel,
@@ -76,6 +75,7 @@ export interface DryingMoistureReading {
   unit?: string | null;
   /** The scale was worked out from the point's other readings. */
   unitAssumed?: true;
+  unplaced?: true;
   /** YYYY-MM-DD where the business works; two dates are always two days. */
   date?: string;
   /** The goal the report judged this reading against, when it says. */
@@ -104,7 +104,7 @@ function seriesKey(r: DryingMoistureReading) {
 
 /** Goal for a reading: its reference, else the goal set for the job, else its guide row. */
 function goalFor(
-  r: { surfaceType: string; moistureLevel: number; unit?: string | null; target?: number | null },
+  r: Pick<DryingMoistureReading, "surfaceType" | "moistureLevel" | "unit" | "target" | "unplaced">,
   references: Record<string, number>,
 ): ChartReadingGoal {
   return chartReadingGoal(r, references);
@@ -195,7 +195,7 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
         const source: DryingMoistureReading | undefined =
           entry.payload?.drawn?.[entry.dataKey] ?? latestMap?.[entry.dataKey];
         const goal = goalFor(
-          { surfaceType: source?.surfaceType ?? "", moistureLevel: entry.value, unit: source?.unit, target: source?.target },
+          { surfaceType: source?.surfaceType ?? "", moistureLevel: entry.value, unit: source?.unit, target: source?.target, unplaced: source?.unplaced },
           references ?? {},
         );
         const colors = STATUS_COLORS[goal.status];
@@ -287,7 +287,7 @@ export default function DryingProgressChart({
   const wetCount = series.length - dryCount - dryingCount - notComparedCount;
 
   const guide = chartSharedGuide(readings, references);
-  const materials = [...new Set(readings.map((r) => getDryStandard(r.surfaceType).label))];
+  const materials = [...new Set(readings.map((r) => r.surfaceType))];
   // Reference readings win; the guide line is drawn only when there is none.
   const referenceLines = chartReferenceLines(readings, references);
   const usesReference = referenceLines.length > 0;
@@ -409,7 +409,7 @@ export default function DryingProgressChart({
                 stroke={CHART_CHROME.reference}
                 strokeDasharray="6 3"
                 label={{
-                  value: `Guide ≤${guide}%`,
+                  value: chartGuideText(readings, references),
                   position: "insideTopRight",
                   fontSize: 10,
                   fill: CHART_CHROME.reference,

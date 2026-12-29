@@ -119,7 +119,7 @@ export function ClaimContextBanner({ inspectionId }: { inspectionId: string }) {
               Core intake complete. {payload.context.wetReadingCount} wet point(s)
               on latest readings.
               {payload.context.unresolvedReadingCount > 0 &&
-                ` ${payload.context.unresolvedReadingCount} point(s) can't be compared until a matching reference reading is taken.`}
+                ` ${payload.context.unresolvedReadingCount} point(s) can't be compared yet. The Monitoring page says why.`}
             </p>
           )}
         </div>

@@ -48,8 +48,8 @@ export interface PortalDryingPoint {
   atGoal: number;
   /** Points measured by the end of that day. */
   total: number;
-  /** Whole-number percentage at the dry standard that day. */
-  pct: number;
+  /** Whole-number percentage at the dry standard; null while a point can't be judged. */
+  pct: number | null;
 }
 
 export interface PortalDryingRoom {
@@ -157,7 +157,9 @@ export function buildPortalDryingProgress(
           date,
           atGoal,
           total: standing.length,
-          pct: Math.floor((atGoal * 100) / standing.length),
+          pct: standing.some((r) => r.status === "unresolved")
+            ? null
+            : Math.floor((atGoal * 100) / standing.length),
         };
       });
 

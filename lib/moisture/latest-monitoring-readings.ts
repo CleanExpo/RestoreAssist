@@ -63,7 +63,7 @@ const spotName = (r: MoistureReadingRow): string =>
  * from every reading of the spot, or splitting by scale would hide that a visit
  * could have been to either of two pins.
  */
-function physicalPoints<T extends MoistureReadingRow>(readings: ReadonlyArray<T>): T[][] {
+function physicalPoints<T extends MoistureReadingRow>(readings: ReadonlyArray<T>): Array<Array<T & PointMarks>> {
   const spots = new Map<string, T[]>();
   for (const r of [...readings].sort(newestFirst)) {
     const name = spotName(r);
@@ -71,6 +71,10 @@ function physicalPoints<T extends MoistureReadingRow>(readings: ReadonlyArray<T>
   }
   return [...spots.values()].flatMap(pointsOfSpot);
 }
+
+/** How many meter scales the job's valid readings name, references included. */
+export const scalesUsed = (readings: ReadonlyArray<MoistureReadingRow>): number =>
+  new Set(readings.filter((r) => !r.invalidatedAt).map((r) => meterScale(r.unit)).filter(Boolean)).size;
 
 /**
  * Not every reading names its meter scale. Where every other reading of the same
@@ -87,10 +91,7 @@ export function withPointScales<T extends MoistureReadingRow>(
 ): Array<T & { unitAssumed?: true }> {
   const monitored = readings.filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit));
   const assumed = new Map<T, string>();
-  const used = new Set(
-    readings.filter((r) => !r.invalidatedAt).map((r) => meterScale(r.unit)).filter(Boolean),
-  );
-  if (used.size !== 1) return [...readings];
+  if (scalesUsed(readings) !== 1) return [...readings];
   for (const point of physicalPoints(monitored)) {
     const scales = new Set(point.map((r) => meterScale(r.unit)).filter((scale) => scale !== null));
     if (scales.size !== 1) continue;
@@ -112,6 +113,14 @@ const SAME_PIN = 0.05 + 1e-9;
 const pinOf = (r: MoistureReadingRow) =>
   typeof r.mapX === "number" && typeof r.mapY === "number" ? { x: r.mapX, y: r.mapY } : null;
 
+/** What working out the points adds to a reading. */
+export type PointMarks = {
+  /** The meter scale was worked out from the point's other readings. */
+  unitAssumed?: true;
+  /** It could be a visit to any of several pinned points here, so it proves none dry. */
+  unplaced?: true;
+};
+
 /**
  * The points of one spot, each with its readings newest first; the spot's
  * readings are given newest first too.
@@ -123,9 +132,10 @@ const pinOf = (r: MoistureReadingRow) =>
  * could be either, or neither, so it stands alone: a dry reading between two
  * wet pins clears neither. When the spot has more than one pinned point, every
  * unpinned reading stands alone the same way: two of them can be visits to
- * different points, so a dry one never clears a wet one.
+ * different points, so a dry one never clears a wet one. Nobody can say what
+ * such a visit read, so it is marked `unplaced` until someone pins it.
  */
-function pointsOfSpot<T extends MoistureReadingRow>(spot: T[]): T[][] {
+function pointsOfSpot<T extends MoistureReadingRow>(spot: T[]): Array<Array<T & PointMarks>> {
   const points: Array<{ pins: Array<{ x: number; y: number }>; readings: T[] }> = [];
   for (const reading of [...spot].reverse()) {
     const pin = pinOf(reading);
@@ -145,7 +155,10 @@ function pointsOfSpot<T extends MoistureReadingRow>(spot: T[]): T[][] {
   }
   if (points.length <= 1) return [spot];
   const unpinned = spot.filter((reading) => !pinOf(reading));
-  return [...points.map((point) => point.readings), ...unpinned.map((reading) => [reading])];
+  return [
+    ...points.map((point) => point.readings),
+    ...unpinned.map((reading) => [{ ...reading, unplaced: true as const }]),
+  ];
 }
 
 /**
@@ -166,12 +179,15 @@ export const newestFirst = (a: TimedReading, b: TimedReading) =>
  */
 export function dryingPoints<T extends MoistureReadingRow>(
   readings: T[],
-): Array<Array<T & { unitAssumed?: true }>> {
+): Array<Array<T & PointMarks>> {
+  const mixed = scalesUsed(readings) > 1;
   return physicalPoints(withPointScales(readings).filter(isProgressReading)).flatMap((point) => {
-    // A reading on one meter scale never replaces one on another.
+    // A reading on one meter scale never replaces one on another. With both
+    // scales in use, two readings that name neither may be on different ones, so
+    // each stands alone: a dry one never clears a wet one.
     const byScale = new Map<string, typeof point>();
     for (const reading of point) {
-      const scale = meterScale(reading.unit) ?? "";
+      const scale = meterScale(reading.unit) ?? (mixed ? reading.id : "");
       byScale.set(scale, [...(byScale.get(scale) ?? []), reading]);
     }
     return [...byScale.values()];
@@ -181,7 +197,7 @@ export function dryingPoints<T extends MoistureReadingRow>(
 /** The newest reading of every point: what the drying goal is judged on. */
 export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingRow>(
   readings: T[],
-): Array<T & { unitAssumed?: true }> {
+): Array<T & PointMarks> {
   return dryingPoints(readings)
     .map(([newest]) => newest)
     .sort((a, b) => readingTimestamp(a) - readingTimestamp(b));
@@ -199,10 +215,13 @@ export function countMonitoringPoints(readings: MoistureReadingRow[]): number {
  */
 export function pointNames(readings: MoistureReadingRow[]): Map<string, string> {
   // Numbered by when each was first read, so a later visit never renumbers them.
-  const first = new Map(
-    dryingPoints(readings).map((point) => [point, Math.min(...point.map(readingTimestamp))]),
-  );
-  const points = [...first.keys()].sort((a, b) => first.get(a)! - first.get(b)!);
+  // Readings saved together share a time, so the first reading's id settles it.
+  const oldestFirst = (a: MoistureReadingRow, b: MoistureReadingRow) =>
+    readingTimestamp(a) - readingTimestamp(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const points = dryingPoints(readings)
+    .map((point) => ({ point, first: [...point].sort(oldestFirst)[0] }))
+    .sort((a, b) => oldestFirst(a.first, b.first))
+    .map(({ point }) => point);
   const place = ([r]: MoistureReadingRow[]) => r.location.trim();
   const detail = (point: MoistureReadingRow[]) =>
     `${place(point)}, ${point[0].surfaceType}, ${point[0].depth || "Surface"}`;

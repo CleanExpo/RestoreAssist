@@ -24,6 +24,7 @@ import {
   dryingPoints,
   withPointScales,
   type MoistureReadingRow,
+  type PointMarks,
 } from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit, readingText } from "@/lib/moisture/units";
 
@@ -32,7 +33,7 @@ export type ReadingRole = "moisture" | "reference" | "environment" | "withdrawn"
 
 export interface JudgedReading<T> {
   /** The reading, on the scale it is judged on (`unitAssumed` when worked out). */
-  row: T & { unitAssumed?: true };
+  row: T & PointMarks;
   role: ReadingRole;
   /** Null unless the role is "moisture". */
   goal: DryingGoal | null;
@@ -66,7 +67,11 @@ export function judgeReadings<T extends MoistureReadingRow>(
 ): JudgedReadings<T> {
   const references = pickReferenceReadings(rows);
   const stored = storedTargetsByMaterial(materialTargets);
-  const scaled = withPointScales(rows);
+  const found = dryingPoints(rows.filter((r) => isMoistureContentUnit(r.unit)));
+  const unplaced = new Set(found.flat().flatMap((r) => (r.unplaced ? r.id : [])));
+  const scaled = withPointScales(rows).map((r) =>
+    unplaced.has(r.id) ? { ...r, unplaced: true as const } : r,
+  );
   const judgedById = new Map<string, JudgedReading<T>>();
   const readings = scaled.map((row): JudgedReading<T> => {
     const role = roleOf(row);
@@ -82,9 +87,7 @@ export function judgeReadings<T extends MoistureReadingRow>(
     judgedById.set(row.id, judged);
     return judged;
   });
-  const points = dryingPoints(rows.filter((r) => isMoistureContentUnit(r.unit))).map((point) =>
-    point.map((r) => judgedById.get(r.id)!),
-  );
+  const points = found.map((point) => point.map((r) => judgedById.get(r.id)!));
   for (const [newest] of points) newest.current = true;
   return { readings, points, references };
 }

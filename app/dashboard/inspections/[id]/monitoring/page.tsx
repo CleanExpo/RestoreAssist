@@ -54,6 +54,7 @@ interface ReadingSnapshot {
   depth: string;
   unit?: string | null;
   unitAssumed?: true;
+  unplaced?: true;
   /** Null when there is nothing to hold the reading to yet. */
   target: number | null;
   aboveTarget: boolean;
@@ -217,6 +218,9 @@ export default function MonitoringPage({
   // RA-8229: bumped when a meter photo is accepted, so the log reloads.
   const [reloadKey, setReloadKey] = useState(0);
   const reload = useCallback(() => setReloadKey((key) => key + 1), []);
+  // Which reload the log on screen came from. An older one can't say how the
+  // job stands now (RA-8804).
+  const [loadedKey, setLoadedKey] = useState(-1);
 
   useEffect(() => {
     // Only the newest request may change the log.
@@ -237,6 +241,7 @@ export default function MonitoringPage({
         const data = (await res.json()) as { report: MonitoringReport };
         if (superseded) return;
         setReport(data.report);
+        setLoadedKey(reloadKey);
         setError(null);
       } catch {
         if (!superseded) setError("Network error — could not load report");
@@ -258,8 +263,8 @@ export default function MonitoringPage({
     );
   }
 
-  // A failed refresh keeps the log on screen; the panel below won't offer a
-  // sign-off on it once the readings have moved on.
+  // A failed refresh keeps the daily log on screen, as history only. Nothing
+  // drawn from it says how the job stands now.
   if (!report) {
     return (
       <div className="space-y-4 p-6">
@@ -288,6 +293,8 @@ export default function MonitoringPage({
   }
 
   const hasReadings = report.dailyLogs.length > 0;
+  const upToDate = loadedKey === reloadKey;
+  const notUpToDate = error ? "Not known until the latest readings load." : "Checking the latest readings…";
   // RA-8590: the drying charts plot the same progress readings as the daily
   // log (reference and invalidated readings are already excluded by the API)
   // and draw the goal from the job's reference readings.
@@ -349,7 +356,7 @@ export default function MonitoringPage({
           </CardHeader>
           <CardContent>
             <p className="text-3xl font-bold text-neutral-900 dark:text-white">
-              {report.totalDaysMonitored}
+              {upToDate ? report.totalDaysMonitored : "—"}
             </p>
           </CardContent>
         </Card>
@@ -362,7 +369,7 @@ export default function MonitoringPage({
           </CardHeader>
           <CardContent>
             <ScaleLines
-              figures={report.currentMoisture}
+              figures={upToDate ? report.currentMoisture : []}
               figure="average"
               className="text-3xl font-bold text-neutral-900 dark:text-white"
             />
@@ -372,19 +379,21 @@ export default function MonitoringPage({
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium text-neutral-500 dark:text-slate-400 flex items-center gap-2">
-              <StatusIcon status={report.overallDryingStatus} /> Drying Status
+              {upToDate && <StatusIcon status={report.overallDryingStatus} />} Drying Status
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <Badge
-              variant={statusBadgeVariant(report.overallDryingStatus)}
-              className="text-sm px-3 py-1"
-            >
-              {statusLabel(report.overallDryingStatus, "All points at goal")}
-            </Badge>
-            {report.overallStatusReason && (
+            {upToDate && (
+              <Badge
+                variant={statusBadgeVariant(report.overallDryingStatus)}
+                className="text-sm px-3 py-1"
+              >
+                {statusLabel(report.overallDryingStatus, "All points at goal")}
+              </Badge>
+            )}
+            {(!upToDate || report.overallStatusReason) && (
               <p className="mt-2 text-xs text-neutral-600 dark:text-slate-400">
-                {report.overallStatusReason}
+                {upToDate ? report.overallStatusReason : notUpToDate}
               </p>
             )}
           </CardContent>
@@ -421,12 +430,13 @@ export default function MonitoringPage({
 
       {error && (
         <p role="alert" className="text-sm text-destructive">
-          The latest readings could not be loaded. {error}
+          The latest readings could not be loaded. {error} The daily log below is from before, and may be
+          missing readings.
         </p>
       )}
 
       {/* ── Empty state ── */}
-      {!hasReadings && (
+      {!hasReadings && !error && (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-16 gap-3">
             <Droplets
@@ -451,7 +461,7 @@ export default function MonitoringPage({
       )}
 
       {/* ── Drying charts (RA-8590) ── */}
-      {hasReadings && (
+      {hasReadings && !error && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <Card>
             <CardHeader className="pb-2">

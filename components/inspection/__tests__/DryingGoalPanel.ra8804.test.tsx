@@ -181,7 +181,7 @@ describe("DryingGoalPanel", () => {
     const lines = screen.getAllByRole("listitem").map((li) => li.textContent);
     expect(lines[0]).toMatch(/^Study \(timber, Surface, WME\): 12% WME\. Read /);
     expect(lines[1]).toMatch(/^Hall .*11% WME, goal 12% WME, at goal\./);
-    expect(lines[2]).toMatch(/^Den .*14% MC, needs a matching reference\./);
+    expect(lines[2]).toMatch(/^Den .*14% MC, can't be compared yet\./);
   });
 
   it.each([[2, /2 moisture readings are saved on this device/], [null, null]])(

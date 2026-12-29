@@ -168,8 +168,7 @@ export function buildWaterReport(args: {
           `${args.moistureSummary.drying} drying, ` +
           `${args.moistureSummary.dry} at or below their drying goal. ` +
           (args.moistureSummary.unresolved > 0
-            ? `${args.moistureSummary.unresolved} can't be compared until a ` +
-              `reference reading is taken on the same meter scale. `
+            ? `${args.moistureSummary.unresolved} can't be compared with a drying goal yet. `
             : "") +
           (args.moistureSummary.notAssessed > 0
             ? `${args.moistureSummary.notAssessed} not assessed: the material ` +

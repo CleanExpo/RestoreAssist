@@ -117,6 +117,17 @@ describe("points and their names (RA-8804)", () => {
     expect([after.get("1"), after.get("3")]).toEqual(["Hall, timber, Surface, point 1", "Hall, timber, Surface, point 1"]);
   });
 
+  it("two points first read in one save keep their numbers after a revisit", () => {
+    const together = new Date("2026-12-01T00:00:00Z");
+    const wet = row("1", { sketchRoomId: "down", moistureLevel: 32, recordedAt: together });
+    const dry = row("2", { sketchRoomId: "up", moistureLevel: 8, recordedAt: together });
+    const before = pointNames([wet, dry]);
+    const after = pointNames([wet, dry, row("3", { sketchRoomId: "up", moistureLevel: 9, recordedAt: new Date("2026-12-02T00:00:00Z") })]);
+    expect(before.get("1")).not.toBe(before.get("2"));
+    for (const id of ["1", "2"]) expect(after.get(id)).toBe(before.get(id));
+    expect(after.get("3")).toBe(before.get("2"));
+  });
+
   it("a reading never replaces one on another meter scale, and each has its own name", () => {
     const rows = [
       row("1", { unit: "WME", moistureLevel: 30 }),

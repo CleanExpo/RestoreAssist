@@ -81,19 +81,20 @@ export function storedMoistureRows(stored: unknown): StoredMoistureRow[] {
 }
 
 /**
- * The job's goals, with the targets typed beside these readings. A typed target
- * can make its material's goal stricter, never looser.
+ * The job's goals, with the target typed beside this one reading. It can make
+ * this reading's goal stricter, never looser, and says nothing about any other
+ * reading. A material with no goal of its own doesn't get one from it.
  */
-function targetsFor(rows: ReadonlyArray<StoredMoistureRow>, materialTargets: unknown) {
-  const targets = storedTargetsByMaterial(materialTargets);
-  for (const { surfaceType, savedTarget, unit } of rows) {
-    if (savedTarget === null || !surfaceType || !isMoistureContentUnit(unit)) continue;
-    const goal =
-      storedTargetFor(targets, surfaceType) ??
-      (hasGuideValue(surfaceType) ? getDryStandard(surfaceType).dryThreshold : Infinity);
-    targets[surfaceKey(surfaceType)] = Math.min(goal, savedTarget);
-  }
-  return targets;
+function targetsFor(
+  { surfaceType, savedTarget, unit }: StoredMoistureRow,
+  jobTargets: Record<string, number>,
+) {
+  if (savedTarget === null || !surfaceType || !isMoistureContentUnit(unit)) return jobTargets;
+  const goal =
+    storedTargetFor(jobTargets, surfaceType) ??
+    (hasGuideValue(surfaceType) ? getDryStandard(surfaceType).dryThreshold : null);
+  if (goal === null) return jobTargets;
+  return { ...jobTargets, [surfaceKey(surfaceType)]: Math.min(goal, savedTarget) };
 }
 
 /**
@@ -110,13 +111,13 @@ export function judgeStoredRows(
       : { ...r, moistureLevel: r.moistureLevel, invalidatedAt: null, recordedAt: r.date },
   );
   const references = pickReferenceReadings(candidates);
-  const targets = targetsFor(rows, materialTargets);
+  const jobTargets = storedTargetsByMaterial(materialTargets);
   return {
     readings: rows.map((r) => {
-      const { goalText, status } = moistureRowGoal(r, references, targets);
+      const { goalText, status } = moistureRowGoal(r, references, targetsFor(r, jobTargets));
       return { ...r, goalText, status };
     }),
-    goalRows: dryingGoalTableRows(candidates, targets),
+    goalRows: dryingGoalTableRows(candidates, jobTargets),
   };
 }
 
