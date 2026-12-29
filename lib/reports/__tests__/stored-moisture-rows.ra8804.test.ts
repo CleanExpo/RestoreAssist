@@ -53,6 +53,14 @@ describe("readings kept in a report's own JSON", () => {
     expect(view([{ ...typed, moistureContent: "24", targetLevel: "30" }]).moistureReadings[0]).toMatchObject({ goalText: "≤19%", status: "MONITORING" });
   });
 
+  it.each(["WME", "%MC", null])("the target typed beside a row tightens a reference too, and never loosens it (%s)", (unit) => {
+    const reference = { location: "Study", surfaceType: "timber", moistureLevel: 18, unit, isBaseline: true };
+    const typed = (targetLevel: string) =>
+      view([reference, { location: "Hall", surfaceType: "timber", moistureLevel: 15, unit, targetLevel }]).moistureReadings[1];
+    expect(typed("12").status).toBe("MONITORING");
+    expect(typed("30").status).toBe("WITHIN GOAL");
+  });
+
   it.each([[false], [true]])("one room's typed target never changes another room's verdict (reversed: %s)", (reversed) => {
     const typed = [
       { location: "Kitchen", material: "timber", moistureContent: "15", targetLevel: "16" },
@@ -130,7 +138,8 @@ describe("a long job's client copy", () => {
     const moistureReadings = [
       row(0, { location: "Study", moistureLevel: 12, isBaseline: true }),
       row(1, { location: "Laundry", moistureLevel: 30 }),
-      ...Array.from({ length: 520 }, (_, i) => row(i + 2)),
+      ...Array.from({ length: 519 }, (_, i) => row(i + 2)),
+      row(521, { location: "Attic", moistureLevel: 28 }),
     ];
     const copy = view(null, { id: "i1", moistureReadings });
     expect(copy.moistureReadings).toHaveLength(500);
@@ -138,6 +147,8 @@ describe("a long job's client copy", () => {
       { location: "Study", status: "REFERENCE" },
       { location: "Laundry", status: "ABOVE GOAL" },
     ]);
+    // The newest one, a wet point nobody had read before, is still there.
+    expect(copy.moistureReadings.at(-1)).toMatchObject({ location: "Attic", status: "ABOVE GOAL" });
     expect(copy.moistureReadingsOmitted).toBe(22);
     expect(moistureOmittedNotice(22)).toMatch(/^22 earlier readings are not shown here/);
     expect(moistureOmittedNotice(0)).toBeNull();

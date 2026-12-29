@@ -4,6 +4,7 @@ import {
   judgeReadings,
   judgeScreenReadings,
   printedReading,
+  readingsAsPinned,
   verdictText,
   wettestNow,
 } from "../judged-readings";
@@ -114,5 +115,17 @@ describe("judgeReadings", () => {
   it("judges a reading just added on screen, with nothing else recorded", () => {
     const [r] = judgeScreenReadings([{ id: "new", location: "Hall", surfaceType: "timber", moistureLevel: 30 }]).readings;
     expect(r).toMatchObject({ role: "moisture", status: "wet", current: true });
+  });
+});
+
+describe("readingsAsPinned", () => {
+  it("a form's map is judged on the pins it shows, before they are saved", () => {
+    const rows = [reference(12), reading({ id: "a", moistureLevel: 10 }), reading({ id: "b", moistureLevel: 8 }), reading({ id: "c", moistureLevel: 9, mapX: 0.8, mapY: 0.5 })];
+    const pins = [{ id: "a", x: 160, y: 300 }, { id: "b", x: 640, y: 300 }];
+    const status = (points: typeof pins) =>
+      judgeScreenReadings(readingsAsPinned(rows, points)).readings.slice(1).map((r) => r.status);
+    expect(status([])).toEqual(["dry", "dry", "dry"]);
+    // Two pins now, so nobody can say which the third reading was for.
+    expect(status(pins)).toEqual(["dry", "dry", "unresolved"]);
   });
 });

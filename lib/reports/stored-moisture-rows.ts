@@ -12,13 +12,14 @@ import {
   hasGuideValue,
   moistureRowGoal,
   pickReferenceReadings,
+  referenceFor,
   storedTargetFor,
   storedTargetsByMaterial,
   surfaceKey,
   type DryingGoalTableRow,
   type MoistureRowStatus,
 } from "@/lib/iicrc-dry-standards";
-import { isMoistureContentUnit, readingText } from "@/lib/moisture/units";
+import { isMoistureContentUnit, meterScale, readingText } from "@/lib/moisture/units";
 import { readSavedReadings } from "./saved-readings";
 
 export interface StoredMoistureRow {
@@ -112,9 +113,17 @@ export function judgeStoredRows(
   );
   const references = pickReferenceReadings(candidates);
   const jobTargets = storedTargetsByMaterial(materialTargets);
+  // The target typed beside a row also tightens the goal its reference sets.
+  const referencesFor = ({ surfaceType, savedTarget, unit }: StoredMoistureRow) => {
+    const reference = referenceFor(references, surfaceType, unit);
+    if (savedTarget === null || reference === undefined || savedTarget >= reference) return references;
+    const scale = meterScale(unit);
+    const names = (scale ? [scale] : ["WME", "% MC"]).map((s) => `${surfaceKey(surfaceType)} (${s})`);
+    return { ...references, ...Object.fromEntries(names.map((name) => [name, savedTarget])) };
+  };
   return {
     readings: rows.map((r) => {
-      const { goalText, status } = moistureRowGoal(r, references, targetsFor(r, jobTargets));
+      const { goalText, status } = moistureRowGoal(r, referencesFor(r), targetsFor(r, jobTargets));
       return { ...r, goalText, status };
     }),
     goalRows: dryingGoalTableRows(candidates, jobTargets),

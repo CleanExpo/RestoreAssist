@@ -461,7 +461,7 @@ export default function MonitoringPage({
       )}
 
       {/* ── Drying charts (RA-8590) ── */}
-      {hasReadings && !error && (
+      {hasReadings && upToDate && !error && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           <Card>
             <CardHeader className="pb-2">
@@ -516,12 +516,14 @@ export default function MonitoringPage({
                       </span>
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <Badge
-                        variant={statusBadgeVariant(log.dryingStatus)}
-                        className="text-xs"
-                      >
-                        {statusLabel(log.dryingStatus, "Day's readings at goal")}
-                      </Badge>
+                      {upToDate && (
+                        <Badge
+                          variant={statusBadgeVariant(log.dryingStatus)}
+                          className="text-xs"
+                        >
+                          {statusLabel(log.dryingStatus, "Day's readings at goal")}
+                        </Badge>
+                      )}
                       {log.aboveTargetCount > 0 && (
                         <span className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400">
                           <AlertTriangle size={11} />
