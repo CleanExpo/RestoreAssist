@@ -30,11 +30,14 @@ import { POST as portalAnswer } from "@/app/api/portal/reports/[id]/approvals/ro
 import { GET as portalReport } from "@/app/api/portal/reports/[id]/route";
 import { GET as portalList } from "@/app/api/portal/reports/route";
 import { askClient, openClientRequests } from "@/lib/estimate/client-approval";
+import { POST as createInspection } from "@/app/api/inspections/route";
+import { cleanupOldData } from "@/lib/cron/cleanup";
 import { waitsBehind } from "@/lib/__tests__/helpers/waits-behind";
 import {
   PRICE,
   answer,
   estimateBody,
+  listApprovals,
   move,
   people,
   removeBusinesses,
@@ -90,13 +93,12 @@ const row = (job: Job, approvalType: Kind = "COST_ESTIMATE") =>
     where: { reportId_approvalType: { reportId: job.report, approvalType } },
   });
 
-/** What the audit log kept of a request that was taken away. */
+/** What was kept of a request that was taken away. */
 const retired = async (approvalId: string) => {
   const events = await prisma.securityEvent.findMany({
-    where: { userId: people.owner.id, details: { contains: `"resourceId":"${approvalId}"` } },
+    where: { id: `client-retired:${approvalId}` },
   });
-  return events.map((e) => JSON.parse(e.details!)).find((d) => d.action === "report.approval.retire")
-    ?.metadata;
+  return events.map((e) => JSON.parse(e.details!))[0]?.metadata;
 };
 
 const editScope = async (scopeId: string, change: object) => {
@@ -284,6 +286,125 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8455 what a client's answer count
     expect((await clientSays(job, id, "APPROVED", "SCOPE_OF_WORK")).status).toBe(409);
   });
 
+  it("a request from before this rule can't be answered, and shows no figure or note", async () => {
+    const { job } = await quoted("legacy");
+    const { id } = await prisma.reportApproval.create({
+      data: {
+        reportId: job.report,
+        approvalType: "COST_ESTIMATE",
+        status: "PENDING",
+        amount: PRICE.total,
+        clientComments: "Old note",
+      },
+    });
+    expect(await waiting(job)).toEqual({ list: 0, reminders: 0, detail: false });
+    expect(await whatTheClientSees(job)).toMatchObject({ price: null, clientComments: null });
+    expect((await clientSays(job, id)).status).toBe(409);
+    expect((await respond("owner", job, id, "APPROVED")).status).toBe(409);
+    const [seen] = (await listApprovals("owner", job)).json.approvals;
+    expect(seen).toMatchObject({ id, open: false });
+    // Asked again, it can be.
+    expect((await clientSays(job, await ask(job))).status).toBe(201);
+  });
+
+  it("a client linked later sees and inherits nothing from before", async () => {
+    const { job } = await quoted("relink");
+    const first = await ask(job);
+    await clientSays(job, first, "REJECTED");
+    const stranger = await seedJob("owner", "relink-to");
+    // A link made by any route, including one that forgets the answer.
+    await prisma.report.update({ where: { id: job.report }, data: { clientId: stranger.client } });
+    portalClient.id = stranger.client;
+    expect(await whatTheClientSees(job)).toBeUndefined();
+
+    // The two ways the app links one: with a job already, and with a new job.
+    for (const withJob of [true, false]) {
+      const { job: target } = await quoted(`relink-${withJob}`);
+      const answered = await ask(target);
+      await clientSays(target, answered);
+      await prisma.report.update({ where: { id: target.report }, data: { clientId: null } });
+      if (!withJob) await prisma.inspection.deleteMany({ where: { reportId: target.report } });
+      const report = await prisma.report.findUniqueOrThrow({ where: { id: target.report } });
+      signIn("owner");
+      const linked = await answer(
+        await createInspection(
+          request("POST", "/api/inspections", {
+            reportId: target.report,
+            clientId: stranger.client,
+            propertyAddress: report.propertyAddress,
+            propertyPostcode: report.propertyPostcode ?? "4000",
+          }),
+        ),
+      );
+      expect(linked.status, JSON.stringify(linked.json)).toBeLessThan(300);
+      expect((await prisma.report.findUniqueOrThrow({ where: { id: target.report } })).clientId).toBe(
+        stranger.client,
+      );
+      expect(await row(target), String(withJob)).toBeNull();
+      expect(await retired(answered)).toMatchObject({ status: "APPROVED" });
+    }
+  });
+
+  it("the client is shown the saved work, and can't be asked about a scope with none", async () => {
+    const { job, scopeId } = await quoted("work");
+    const id = await ask(job, "SCOPE_OF_WORK");
+    expect(await whatTheClientSees(job)).toMatchObject({
+      open: true,
+      work: ["Type of damage: Water damage", "Lead technician: 12 hours", "Expected time: 3 days"],
+    });
+    expect((await editScope(scopeId, { labourParameters: JSON.stringify({ roles: [] }) })).status).toBe(200);
+    expect((await clientSays(job, id, "APPROVED", "SCOPE_OF_WORK")).status).toBe(409);
+    const refused = await requestApproval("owner", job, { approvalType: "SCOPE_OF_WORK" });
+    expect(refused.status).toBe(409);
+    expect(refused.json.error.message).toMatch(/shown the work/);
+  });
+
+  it("the same price following a different scope needs a new yes", async () => {
+    const { job } = await quoted("new-scope");
+    await clientSays(job, await ask(job));
+    const detached = await saveEstimate("owner", estimateBody(job));
+    expect(detached.json.clientAnswerRetired).toBe(true);
+    expect(await row(job)).toBeNull();
+  });
+
+  it("a save that doesn't mention the duration keeps it, and the client's yes", async () => {
+    const { job, scopeId } = await quoted("duration-kept");
+    const timed = await saveEstimate("owner", { ...estimateBody(job, scopeId), estimatedDuration: 9 });
+    expect(timed.json.estimatedDuration).toBe(9);
+    const id = await ask(job);
+    await clientSays(job, id);
+    const { estimatedDuration: _unsent, ...body } = estimateBody(job, scopeId);
+    const again = await saveEstimate("owner", body);
+    expect(again.json).toMatchObject({ estimatedDuration: 9, clientAnswerRetired: false });
+    expect(await row(job)).toMatchObject({ id, status: "APPROVED" });
+  });
+
+  it("the office can still read an earlier answer after the nightly clean-up", async () => {
+    const { job } = await quoted("history");
+    const id = await ask(job);
+    await prisma.reportApproval.update({
+      where: { id },
+      data: { status: "REJECTED", clientComments: "Too dear", respondedAt: new Date() },
+    });
+    await ask(job);
+    const longAgo = new Date(Date.now() - 200 * 86_400_000);
+    await prisma.securityEvent.updateMany({
+      where: { eventType: "CLIENT_APPROVAL", details: { contains: job.report } },
+      data: { createdAt: longAgo },
+    });
+    await cleanupOldData();
+    const seen = (await listApprovals("owner", job)).json;
+    expect(seen.earlier).toEqual([
+      expect.objectContaining({
+        status: "REJECTED",
+        clientComments: "Too dear",
+        amount: PRICE.total,
+      }),
+    ]);
+    // What the current question was about is kept too, so it can still be answered.
+    expect(seen.approvals[0].open).toBe(true);
+  });
+
   it.each([0, -110])("a quote of %s can't be put to the client or approved", async (total) => {
     const { job } = await quoted(`total${total}`);
     const id = await ask(job);
@@ -293,8 +414,8 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8455 what a client's answer count
     expect((await requestApproval("owner", job, { approvalType: "COST_ESTIMATE" })).status).toBe(409);
   });
 
-  it("a yes from before this rule counts only if the quote wasn't saved since", async () => {
-    const old = async (tag: string, answeredAt: Date) => {
+  it("a yes from before this rule counts only if the quote wasn't saved after it was asked", async () => {
+    const old = async (tag: string, askedAt: Date) => {
       const { job, estimateId } = await quoted(tag);
       await prisma.reportApproval.create({
         data: {
@@ -302,13 +423,14 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8455 what a client's answer count
           approvalType: "COST_ESTIMATE",
           status: "APPROVED",
           amount: PRICE.total,
-          requestedAt: new Date("2026-12-01T00:00:00Z"),
-          respondedAt: answeredAt,
+          requestedAt: askedAt,
+          // Answered after the last save, whenever it was asked.
+          respondedAt: new Date(Date.now() + 120_000),
         },
       });
       return approve(estimateId);
     };
-    const refused = await old("old-yes", new Date("2026-12-01T01:00:00Z"));
+    const refused = await old("old-yes", new Date("2026-12-01T00:00:00Z"));
     expect(refused.status).toBe(409);
     expect(refused.json.error.message).toMatch(/approve it again/);
     expect((await old("old-yes-still", new Date(Date.now() + 60_000))).status).toBe(200);

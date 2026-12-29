@@ -36,7 +36,15 @@ interface Approval {
   clientComments: string | null;
   amount: number | null;
   createdAt: string;
+  /** False when it has to be asked again before anyone can answer it. */
+  open: boolean;
 }
+
+/** An answer to something that has since changed, or was asked again. */
+type EarlierAnswer = Pick<
+  Approval,
+  "id" | "approvalType" | "status" | "respondedAt" | "clientComments" | "amount"
+> & { retiredAt: string };
 
 interface ApprovalPanelProps {
   reportId: string;
@@ -51,33 +59,44 @@ function StatusBadge({ status }: { status: ApprovalStatus }) {
   switch (status) {
     case "PENDING":
       return (
-        <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30">
+        <Badge className="bg-amber-500/20 text-amber-700 dark:text-amber-400 border-amber-500/30">
           Awaiting Response
         </Badge>
       );
     case "APPROVED":
       return (
-        <Badge className="bg-green-500/20 text-green-400 border-green-500/30">
+        <Badge className="bg-green-500/20 text-green-700 dark:text-green-400 border-green-500/30">
           Approved
         </Badge>
       );
     case "REJECTED":
       return (
-        <Badge className="bg-red-500/20 text-red-400 border-red-500/30">
+        <Badge className="bg-red-500/20 text-red-700 dark:text-red-400 border-red-500/30">
           Rejected
         </Badge>
       );
     case "CHANGES_REQUESTED":
       return (
-        <Badge className="bg-blue-500/20 text-blue-400 border-blue-500/30">
+        <Badge className="bg-blue-500/20 text-blue-700 dark:text-blue-400 border-blue-500/30">
           Changes Requested
         </Badge>
       );
   }
 }
 
+const Amount = ({ value }: { value: number }) => (
+  <span className="ml-1 text-muted-foreground font-normal">
+    — $
+    {value.toLocaleString("en-AU", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}
+  </span>
+);
+
 export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [earlier, setEarlier] = useState<EarlierAnswer[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -96,6 +115,7 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
       if (res.ok) {
         const data = await res.json();
         setApprovals(data.approvals);
+        setEarlier(data.earlier ?? []);
       }
     } catch (err) {
       console.error("Failed to load approvals:", err);
@@ -136,6 +156,11 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
         setNewType("");
         await fetchApprovals();
       } else {
+        // Refused, so nothing was asked. The next try is a new request, unless
+        // the first is still being saved.
+        if (res.status < 500 && !res.headers.get("Retry-After")) {
+          createKey.current = null;
+        }
         await showRefusal(res, "Could not request the approval");
       }
     } catch (err) {
@@ -183,9 +208,9 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
 
   return (
     <>
-      <Card className="bg-slate-800/50 border-slate-700">
+      <Card>
         <CardHeader className="flex flex-row items-center justify-between pb-3">
-          <CardTitle className="text-base font-semibold text-slate-100">
+          <CardTitle className="text-base font-semibold text-foreground">
             Approvals
           </CardTitle>
           <Button
@@ -200,12 +225,12 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
         <CardContent>
           {loading ? (
             <div className="space-y-3">
-              <Skeleton className="h-14 w-full rounded-lg bg-slate-700/50" />
-              <Skeleton className="h-14 w-full rounded-lg bg-slate-700/50" />
-              <Skeleton className="h-14 w-full rounded-lg bg-slate-700/50" />
+              <Skeleton className="h-14 w-full rounded-lg bg-muted" />
+              <Skeleton className="h-14 w-full rounded-lg bg-muted" />
+              <Skeleton className="h-14 w-full rounded-lg bg-muted" />
             </div>
           ) : approvals.length === 0 ? (
-            <p className="text-sm text-slate-400 py-4 text-center">
+            <p className="text-sm text-muted-foreground py-4 text-center">
               No approvals requested yet.
             </p>
           ) : (
@@ -213,7 +238,7 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
               {approvals.map((approval) => (
                 <div
                   key={approval.id}
-                  className="flex flex-col gap-2 p-3 rounded-lg bg-slate-700/40 border border-slate-700"
+                  className="flex flex-col gap-2 p-3 rounded-lg border border-border bg-muted/40"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
@@ -227,31 +252,29 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
                         <XCircle size={15} className="text-destructive shrink-0" />
                       )}
                       {approval.status === "PENDING" && (
-                        <Clock size={15} className="text-amber-400 shrink-0" />
+                        <Clock size={15} className="text-amber-700 dark:text-amber-400 shrink-0" />
                       )}
-                      <span className="text-sm font-medium text-slate-200 truncate">
+                      <span className="text-sm font-medium text-foreground truncate">
                         {APPROVAL_TYPE_LABELS[approval.approvalType]}
-                        {approval.amount != null && (
-                          <span className="ml-1 text-slate-400 font-normal">
-                            — $
-                            {approval.amount.toLocaleString("en-AU", {
-                              minimumFractionDigits: 2,
-                            })}
-                          </span>
-                        )}
+                        {approval.amount != null && <Amount value={approval.amount} />}
                       </span>
                     </div>
                     <StatusBadge status={approval.status} />
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-slate-500">
+                    <span className="text-xs text-muted-foreground">
                       Requested {formatDate(approval.requestedAt)}
                       {approval.respondedAt &&
                         ` · Responded ${formatDate(approval.respondedAt)}`}
                     </span>
 
-                    {approval.status === "PENDING" && (
+                    {approval.status === "PENDING" && !approval.open && (
+                      <span className="text-xs text-amber-700 dark:text-amber-400">
+                        Can&apos;t be answered now. Request it again
+                      </span>
+                    )}
+                    {approval.status === "PENDING" && approval.open && (
                       <div className="flex gap-2 shrink-0">
                         <Button
                           size="sm"
@@ -266,7 +289,7 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
                           variant="outline"
                           disabled={respondingId === approval.id}
                           onClick={() => handleRespond(approval.id, "REJECTED")}
-                          className="h-7 text-xs border-red-500/50 text-red-400 hover:bg-red-500/10 hover:text-red-300"
+                          className="h-7 text-xs border-red-500/50 text-red-700 dark:text-red-400 hover:bg-red-500/10"
                         >
                           Reject
                         </Button>
@@ -275,7 +298,7 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
                   </div>
 
                   {approval.clientComments && (
-                    <p className="text-xs text-slate-400 italic border-t border-slate-600/50 pt-2 mt-1">
+                    <p className="text-xs text-muted-foreground italic border-t border-border pt-2 mt-1">
                       &ldquo;{approval.clientComments}&rdquo;
                     </p>
                   )}
@@ -283,18 +306,49 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
               ))}
             </div>
           )}
+          {!loading && earlier.length > 0 && (
+            <details className="mt-3">
+              <summary className="min-h-11 cursor-pointer py-3 text-sm text-muted-foreground">
+                Earlier answers ({earlier.length})
+              </summary>
+              <ul className="space-y-2">
+                {earlier.map((a) => (
+                  <li
+                    key={a.id}
+                    className="rounded-lg border border-border p-3 text-xs text-muted-foreground"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        {APPROVAL_TYPE_LABELS[a.approvalType]}
+                        {a.amount != null && <Amount value={a.amount} />}
+                        {a.respondedAt && `, answered ${formatDate(a.respondedAt)}`}
+                      </span>
+                      <StatusBadge status={a.status} />
+                    </div>
+                    {a.clientComments && (
+                      <p className="pt-2 italic">&ldquo;{a.clientComments}&rdquo;</p>
+                    )}
+                    <p className="pt-1">
+                      No longer counts. What was asked changed, or it was asked
+                      again, on {formatDate(a.retiredAt)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </CardContent>
       </Card>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="bg-slate-800 border-slate-700 text-slate-100 sm:max-w-md">
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Request Approval</DialogTitle>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
             <div className="space-y-2">
-              <Label htmlFor="approval-type" className="text-slate-300">
+              <Label htmlFor="approval-type" className="text-muted-foreground">
                 Approval Type <span className="text-destructive">*</span>
               </Label>
               <Select
@@ -303,20 +357,17 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
               >
                 <SelectTrigger
                   id="approval-type"
-                  className="bg-slate-700/50 border-slate-600 text-slate-100"
                 >
                   <SelectValue placeholder="Select type..." />
                 </SelectTrigger>
-                <SelectContent className="bg-slate-800 border-slate-700">
+                <SelectContent>
                   <SelectItem
                     value="SCOPE_OF_WORK"
-                    className="text-slate-200 focus:bg-slate-700"
                   >
                     Scope of Work
                   </SelectItem>
                   <SelectItem
                     value="COST_ESTIMATE"
-                    className="text-slate-200 focus:bg-slate-700"
                   >
                     Cost Estimate
                   </SelectItem>
@@ -324,8 +375,15 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
               </Select>
             </div>
 
+            {newType === "SCOPE_OF_WORK" && (
+              <p className="text-sm text-muted-foreground">
+                The client is shown the labour hours, equipment, treatments and
+                time in the saved scope, without rates or your notes. Changing
+                the scope later means asking again.
+              </p>
+            )}
             {newType === "COST_ESTIMATE" && (
-              <p className="text-sm text-slate-300">
+              <p className="text-sm text-muted-foreground">
                 The client is asked to approve the saved estimate&apos;s total,
                 including GST. Changing the estimate later means asking again.
               </p>
@@ -336,7 +394,6 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
             <Button
               variant="outline"
               onClick={() => setDialogOpen(false)}
-              className="border-slate-600 text-slate-300 hover:bg-slate-700"
             >
               Cancel
             </Button>

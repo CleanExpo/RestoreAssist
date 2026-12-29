@@ -845,6 +845,7 @@ export default function EstimationEngine({
             }}
             disabled={estimateIsImmutable}
             onImported={(saved) => {
+              warnClientAnswerRetired(saved);
               const imported = saved.lineItems;
               if (Array.isArray(imported)) {
                 setEstimateData((prev) => ({

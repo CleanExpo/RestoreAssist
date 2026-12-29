@@ -78,6 +78,9 @@ vi.mock("@/lib/prisma", () => ({
           create: (...a: unknown[]) => reportCreate(...a),
           updateMany: (...a: unknown[]) => reportUpdateMany(...a),
         },
+        // The report's pricing lock, and no question put to a client yet.
+        $queryRaw: async () => [],
+        reportApproval: { findUnique: async () => null },
         });
       } finally {
         transactionDepth--;

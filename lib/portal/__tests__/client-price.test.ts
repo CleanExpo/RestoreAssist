@@ -3,42 +3,51 @@ import { toClientPortalReportDetail } from "../client-safe-report";
 
 const now = new Date("2026-12-27T00:00:00.000Z");
 const detail = (
-  approvalType: string,
+  approvalType: "COST_ESTIMATE" | "SCOPE_OF_WORK",
   amount: number | null,
   country: string | null,
-  estimate = { status: "CLIENT_REVIEW", totalIncGST: 2677.14 },
+  known: { mine: boolean | null } = { mine: true },
 ) =>
-  toClientPortalReportDetail({
-    id: "r_1",
-    title: "Report",
-    status: "DRAFT",
-    propertyAddress: "12 Example Street",
-    hazardType: "Water",
-    createdAt: now,
-    updatedAt: now,
-    completionDate: null,
-    client: null,
-    user: {
-      name: "Mary",
-      businessName: null,
-      businessPhone: null,
-      businessEmail: null,
-      organization:
-        country === null ? null : { country, owner: { businessName: "Dry Co" } },
+  toClientPortalReportDetail(
+    {
+      id: "r_1",
+      title: "Report",
+      status: "DRAFT",
+      propertyAddress: "12 Example Street",
+      hazardType: "Water",
+      createdAt: now,
+      updatedAt: now,
+      completionDate: null,
+      client: null,
+      user: {
+        name: "Mary",
+        businessName: null,
+        businessPhone: null,
+        businessEmail: null,
+        organization:
+          country === null ? null : { country, owner: { businessName: "Dry Co" } },
+      },
     },
-    estimates: [estimate],
-    approvals: [
+    [
       {
-        id: "ap_1",
-        approvalType,
-        amount,
-        status: "PENDING",
-        requestedAt: now,
-        respondedAt: null,
-        clientComments: null,
+        approval: {
+          id: "ap_1",
+          reportId: "r_1",
+          approvalType,
+          amount,
+          status: "APPROVED",
+          requestedAt: now,
+          respondedAt: now,
+          clientComments: "Go ahead",
+          createdAt: now,
+          updatedAt: now,
+        },
+        work: approvalType === "SCOPE_OF_WORK" ? ["Air Mover: 6 for 3 days"] : null,
+        open: false,
+        ...known,
       },
     ],
-  });
+  );
 
 describe("what a client is shown of the price", () => {
   it.each(["AU", "NZ", null])("shows the total asked for (%s)", (country) => {
@@ -63,11 +72,16 @@ describe("what a client is shown of the price", () => {
     expect(detail("SCOPE_OF_WORK", null, "AU").user.businessName).toBe("Dry Co");
   });
 
-  it("is open only while the price asked is the estimate's price", () => {
-    const open = (status: string, totalIncGST: number) =>
-      detail("COST_ESTIMATE", 2677.14, "AU", { status, totalIncGST }).approvals[0].open;
-    expect(open("SENT", 2677.14)).toBe(true);
-    expect(open("SENT", 2677.15)).toBe(false);
-    expect(open("WITHDRAWN", 2677.14)).toBe(false);
+  it("shows nothing that was put to a different client", () => {
+    expect(detail("COST_ESTIMATE", 2677.14, "AU", { mine: false }).approvals).toEqual([]);
+  });
+
+  it("an answer from before the record shows no figure and no note", () => {
+    // The amount could have been typed by hand, without GST, for anyone.
+    expect(detail("COST_ESTIMATE", 2677.14, "AU", { mine: null }).approvals[0]).toMatchObject({
+      status: "APPROVED",
+      price: null,
+      clientComments: null,
+    });
   });
 });

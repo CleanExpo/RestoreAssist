@@ -13,6 +13,10 @@ import { NextRequest } from "next/server";
  * turned its trial emails off or on from an email's own link. Kept: the 90-day clean-up leaves it.
  */
 export const FOUNDING_TRIAL_DECISION_EVENT = "FOUNDING_TRIAL_DECISION";
+/** RA-8455: what a client was asked to approve, and answers since replaced. */
+export const CLIENT_APPROVAL_EVENT = "CLIENT_APPROVAL";
+/** Lasting records. The nightly cleanup never clears these. */
+export const LASTING_EVENTS = [FOUNDING_TRIAL_DECISION_EVENT, CLIENT_APPROVAL_EVENT];
 
 export type SecurityEventType =
   | "LOGIN_SUCCESS"
@@ -38,7 +42,8 @@ export type SecurityEventType =
   | "TWO_FACTOR_DISABLED"
   | "TWO_FACTOR_RECOVERY_CODES_REPLACED"
   | "TWO_FACTOR_REFUSED"
-  | typeof FOUNDING_TRIAL_DECISION_EVENT;
+  | typeof FOUNDING_TRIAL_DECISION_EVENT
+  | typeof CLIENT_APPROVAL_EVENT;
 
 export type SecuritySeverity = "INFO" | "WARNING" | "CRITICAL";
 

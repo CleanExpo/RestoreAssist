@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { RAIcon } from "@/components/brand/RAIcon";
 import {
   createEstimateFromSketch,
-  type EstimatePostLineItem,
+  type SavedFromSketch,
 } from "@/lib/sketch/seed-estimate-from-sketch";
 
 export interface ImportRoomsFromFloorPlanButtonProps {
@@ -16,10 +16,7 @@ export interface ImportRoomsFromFloorPlanButtonProps {
   existingLineItems?: Array<{ code?: string | null } & Record<string, unknown>>;
   estimateFields?: Record<string, unknown>;
   disabled?: boolean;
-  onImported: (estimate: {
-    id?: string;
-    lineItems?: EstimatePostLineItem[];
-  }) => void;
+  onImported: (estimate: SavedFromSketch) => void;
 }
 
 export function ImportRoomsFromFloorPlanButton({

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ASKED_ABOUT } from "@/lib/estimate/client-approval";
+import { reportQuestions } from "@/lib/estimate/client-approval";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
@@ -56,21 +56,6 @@ export async function GET(
             },
           },
         },
-        ...ASKED_ABOUT,
-        approvals: {
-          orderBy: {
-            createdAt: "desc",
-          },
-          select: {
-            id: true,
-            approvalType: true,
-            amount: true,
-            status: true,
-            requestedAt: true,
-            respondedAt: true,
-            clientComments: true,
-          },
-        },
       },
     });
 
@@ -83,7 +68,7 @@ export async function GET(
     }
 
     return NextResponse.json({
-      report: toClientPortalReportDetail(report),
+      report: toClientPortalReportDetail(report, await reportQuestions(prisma, reportId)),
     });
   } catch (error) {
     console.error("Error fetching report:", error);

@@ -1,19 +1,29 @@
 /**
  * RA-8455 — the one owner of what a client's answer counts for.
  *
- * A report holds one row per question (the scope, the price). The row belongs
- * to exactly what the client was asked: asking again makes a new row, an answer
- * must name the row it saw, and changing, closing or deleting what was asked
- * removes the row, answered or not. So a yes on file is always a yes to the
- * scope or price as it stands. What a removed row said is kept in the audit log,
- * written in the same transaction, so it can't be lost.
+ * A report holds one row per question (the scope, the price). `askClient` keeps
+ * a lasting record beside the row: which client was asked, and exactly what
+ * about. A question can be answered, and a yes counts, only while that record
+ * still matches the job: the same client, the same scope or quote. The match is
+ * worked out when it is read, so it doesn't depend on every way of changing a
+ * job remembering to clear an old answer.
  *
- * Every function here runs inside the write transaction, after
+ * A row with no record is from before this rule. Nobody can say what the client
+ * was shown, so it can't be answered, and it has to be asked again.
+ *
+ * Changing, closing or deleting what was asked also removes the row, answered or
+ * not. What it said is kept for good, in the same transaction, and the office
+ * can still read it.
+ *
+ * Every function here that writes runs inside the write transaction, after
  * `lockReportForPricing`.
  */
+import { createHash } from "node:crypto";
 import type { ApprovalStatus, ApprovalType, Prisma, Scope } from "@prisma/client";
 import { mutationAuditRow } from "@/lib/audit-log";
+import { scopeWork } from "@/lib/estimate/scope-work";
 import { approvalAmountCents } from "@/lib/portal/client-price";
+import { CLIENT_APPROVAL_EVENT } from "@/lib/security-audit";
 
 /** An estimate whose price can still be put to the client. */
 const OPEN_ESTIMATE = new Set(["DRAFT", "INTERNAL_REVIEW", "SENT", "CLIENT_REVIEW"]);
@@ -35,32 +45,173 @@ export function priceStillStands(
   );
 }
 
-/** What a report must hold for a request on it to still mean something. */
-export const ASKED_ABOUT = {
+type QuoteLine = {
+  category: string;
+  description: string;
+  qty: number;
+  unit: string;
+  rate: number;
+  subtotal: number;
+};
+type Quote = {
+  scopeId: string | null;
+  totalIncGST: number | null;
+  assumptions: string | null;
+  inclusions: string | null;
+  exclusions: string | null;
+  allowances: string | null;
+  complianceStatement: string | null;
+  disclaimer: string | null;
+  estimatedDuration: number | null;
+  lineItems: QuoteLine[];
+};
+
+/**
+ * What a client says yes to, as one comparable value. The estimate page saves
+ * on every step, so a save that changes none of this keeps their answer.
+ */
+export function quoteContent(quote: Quote): string {
+  const lines = quote.lineItems.map((l) =>
+    JSON.stringify([l.category, l.description, l.qty, l.unit, l.rate, l.subtotal]),
+  );
+  return JSON.stringify([
+    quote.scopeId,
+    approvalAmountCents(quote.totalIncGST),
+    quote.assumptions,
+    quote.inclusions,
+    quote.exclusions,
+    quote.allowances,
+    quote.complianceStatement,
+    quote.disclaimer,
+    quote.estimatedDuration,
+    lines.sort(),
+  ]);
+}
+
+/** The parts of a scope that are the scope, not who saved it or when. */
+const SCOPE_CONTENT = {
+  scopeType: true,
+  siteVariables: true,
+  labourParameters: true,
+  equipmentParameters: true,
+  chemicalApplication: true,
+  timeCalculations: true,
+  complianceNotes: true,
+  assumptions: true,
+  totalDuration: true,
+} as const satisfies Prisma.ScopeSelect;
+type ScopeContent = Pick<Scope, keyof typeof SCOPE_CONTENT>;
+
+const scopeContent = (scope: ScopeContent) =>
+  JSON.stringify(
+    (Object.keys(SCOPE_CONTENT) as (keyof typeof SCOPE_CONTENT)[]).map((f) => scope[f]),
+  );
+
+/** Whether saving a scope changed what the client was asked to approve. */
+export const scopeChanged = (before: ScopeContent, after: ScopeContent) =>
+  scopeContent(before) !== scopeContent(after);
+
+/** Everything on a job that a question to its client can be about. */
+const SUBJECT = {
+  clientId: true,
   /** The newest one, which is the one a client is asked about. */
   estimates: {
     orderBy: { createdAt: "desc" },
     take: 1,
-    select: { status: true, totalIncGST: true },
+    select: {
+      status: true,
+      scopeId: true,
+      totalIncGST: true,
+      assumptions: true,
+      inclusions: true,
+      exclusions: true,
+      allowances: true,
+      complianceStatement: true,
+      disclaimer: true,
+      estimatedDuration: true,
+      scope: { select: SCOPE_CONTENT },
+      lineItems: {
+        select: {
+          category: true,
+          description: true,
+          qty: true,
+          unit: true,
+          rate: true,
+          subtotal: true,
+        },
+      },
+    },
   },
-  scope: { select: { id: true } },
+  scope: { select: { id: true, ...SCOPE_CONTENT } },
 } satisfies Prisma.ReportSelect;
+type Subject = Prisma.ReportGetPayload<{ select: typeof SUBJECT }>;
+
+/** The scope or quote as it stands, in a form that can be compared. */
+function contentOf(approvalType: string, subject: Subject): string | null {
+  const estimate = subject.estimates[0];
+  const about =
+    approvalType === "SCOPE_OF_WORK"
+      ? subject.scope && [subject.scope.id, scopeContent(subject.scope)]
+      : estimate && [quoteContent(estimate), estimate.scope && scopeContent(estimate.scope)];
+  return about ? createHash("sha256").update(JSON.stringify(about)).digest("hex") : null;
+}
+
+/** What `askClient` keeps about one question, for good. */
+type Asked = {
+  reportId: string;
+  approvalType: ApprovalType;
+  clientId: string | null;
+  amount: number | null;
+  content: string;
+  /** The work the client is shown, for a scope. */
+  work: string[] | null;
+};
+
+const askedId = (approvalId: string) => `client-asked:${approvalId}`;
+
+async function askedRecords(db: ApprovalReader, approvalIds: string[]) {
+  const events = await db.securityEvent.findMany({
+    where: { id: { in: approvalIds.map(askedId) } },
+    select: { id: true, details: true },
+    take: approvalIds.length,
+  });
+  const byId = new Map(events.map((e) => [e.id, e.details]));
+  return new Map(
+    approvalIds.map((id) => {
+      const details = byId.get(askedId(id));
+      return [id, details ? (JSON.parse(details).metadata as Asked) : null] as const;
+    }),
+  );
+}
+
+type ApprovalReader = Pick<Prisma.TransactionClient, "reportApproval" | "securityEvent">;
+
+/** The same client, and the scope or quote exactly as it was put to them. */
+const stillWhatWasAsked = (
+  approvalType: string,
+  subject: Subject,
+  asked: Asked | null | undefined,
+): asked is Asked =>
+  asked != null &&
+  asked.clientId === subject.clientId &&
+  asked.content === contentOf(approvalType, subject);
 
 /** Whether a request is one the client can answer now. */
-export function canBeAnswered(
+function canBeAnswered(
   request: { approvalType: string; status: string; amount: number | null },
-  report: { estimates: PricedEstimate[]; scope: { id: string } | null },
+  subject: Subject,
+  asked: Asked | null | undefined,
 ): boolean {
-  if (request.status !== "PENDING") return false;
-  if (request.approvalType === "SCOPE_OF_WORK") return report.scope !== null;
-  return request.amount === null || priceStillStands(request.amount, report.estimates[0]);
+  return (
+    request.status === "PENDING" &&
+    stillWhatWasAsked(request.approvalType, subject, asked) &&
+    (request.approvalType === "SCOPE_OF_WORK" ||
+      priceStillStands(request.amount, subject.estimates[0]))
+  );
 }
 
 /** The requests on these reports that the client can answer now. */
-export async function openClientRequests(
-  db: Pick<Prisma.TransactionClient, "reportApproval">,
-  reportIds: string[],
-) {
+export async function openClientRequests(db: ApprovalReader, reportIds: string[]) {
   if (reportIds.length === 0) return [];
   // ra-query-ok: a report holds at most one row per approval type
   const rows = await db.reportApproval.findMany({
@@ -71,12 +222,38 @@ export async function openClientRequests(
       approvalType: true,
       status: true,
       amount: true,
-      report: { select: ASKED_ABOUT },
+      report: { select: SUBJECT },
     },
   });
+  if (rows.length === 0) return [];
+  const asked = await askedRecords(db, rows.map((row) => row.id));
   return rows
-    .filter((row) => canBeAnswered(row, row.report))
+    .filter((row) => canBeAnswered(row, row.report, asked.get(row.id)))
     .map(({ id, reportId, approvalType }) => ({ id, reportId, approvalType }));
+}
+
+/**
+ * The questions on one report, each with what is known of what was asked.
+ * `mine` is true when this report's client is the one who was asked, false when
+ * it was someone else, and null when it is from before that was recorded.
+ */
+export async function reportQuestions(db: ApprovalReader, reportId: string) {
+  // ra-query-ok: a report holds at most one row per approval type
+  const rows = await db.reportApproval.findMany({
+    where: { reportId },
+    orderBy: { createdAt: "desc" },
+    include: { report: { select: SUBJECT } },
+  });
+  const asked = await askedRecords(db, rows.map((row) => row.id));
+  return rows.map(({ report, ...approval }) => {
+    const record = asked.get(approval.id) ?? null;
+    return {
+      approval,
+      mine: record && record.clientId === report.clientId,
+      work: record?.work ?? null,
+      open: canBeAnswered(approval, report, record),
+    };
+  });
 }
 
 const keyOf = (reportId: string, approvalType: ApprovalType) => ({
@@ -92,10 +269,19 @@ export type RetiredAnswer = {
   clientComments: string | null;
 };
 
+const RETIRED = "report.approval.retire";
+
+/** A lasting record. `lib/cron/cleanup.ts` never clears this event type. */
+const lasting = (id: string, input: Parameters<typeof mutationAuditRow>[0]) => ({
+  ...mutationAuditRow(input),
+  id,
+  eventType: CLIENT_APPROVAL_EVENT,
+});
+
 /**
  * What was asked has changed or gone, so the request and any answer to it go
- * too, and what it said goes to the audit log. Returns it, or null when there
- * was none. `only` limits it to rows in those states.
+ * too, and what it said is kept for good. Returns it, or null when there was
+ * none. `only` limits it to rows in those states.
  */
 export async function retireClientAnswer(
   tx: Prisma.TransactionClient,
@@ -120,16 +306,49 @@ export async function retireClientAnswer(
   const { id, ...retired } = row;
   await tx.reportApproval.delete({ where: { id } });
   await tx.securityEvent.create({
-    data: mutationAuditRow({
+    data: lasting(`client-retired:${id}`, {
       resource: "report-approval",
       resourceId: id,
       verb: "DELETE",
-      action: "report.approval.retire",
+      action: RETIRED,
       actorUserId,
       metadata: { reportId, ...retired },
     }),
   });
   return retired;
+}
+
+/** Earlier answers on a report, newest first, for the office. */
+export async function retiredAnswers(db: ApprovalReader, reportId: string) {
+  const events = await db.securityEvent.findMany({
+    where: {
+      eventType: CLIENT_APPROVAL_EVENT,
+      AND: [
+        { details: { contains: `"action":"${RETIRED}"` } },
+        { details: { contains: `"reportId":${JSON.stringify(reportId)}` } },
+      ],
+    },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: { id: true, details: true, createdAt: true },
+  });
+  return events
+    .map((e) => {
+      const { reportId: _report, ...said } = JSON.parse(e.details ?? "{}")
+        .metadata as RetiredAnswer & { reportId: string };
+      return { id: e.id, ...said, retiredAt: e.createdAt };
+    })
+    .filter((a) => a.status !== "PENDING");
+}
+
+/** The report now belongs to a client who was never asked any of it. */
+export async function retireAnswersForNewClient(
+  tx: Prisma.TransactionClient,
+  reportId: string,
+  actorUserId: string,
+): Promise<void> {
+  await retireClientAnswer(tx, reportId, "SCOPE_OF_WORK", actorUserId);
+  await retireClientAnswer(tx, reportId, "COST_ESTIMATE", actorUserId);
 }
 
 /**
@@ -182,15 +401,13 @@ export async function answerClientRequest(
       ? ({ approval: row, replayed: true } as const)
       : refuse("This request has already been answered. It has to be asked again to change it");
   }
-  if (approvalType === "COST_ESTIMATE" && row.amount === null && status === "APPROVED") {
-    return refuse("There is no price on this request, so it can't be approved. Ask for the price first");
-  }
-  const report = await tx.report.findUniqueOrThrow({
+  const subject = await tx.report.findUniqueOrThrow({
     where: { id: reportId },
-    select: ASKED_ABOUT,
+    select: SUBJECT,
   });
-  if (!canBeAnswered(row, report)) {
-    return refuse("This is being updated. It will be asked again once it is ready");
+  const asked = (await askedRecords(tx, [row.id])).get(row.id);
+  if (!canBeAnswered(row, subject, asked)) {
+    return refuse("This can't be answered as it stands. It has to be asked again first");
   }
   const answered = await tx.reportApproval.updateMany({
     where: { id: row.id, status: "PENDING" },
@@ -215,113 +432,65 @@ export async function askClient(
   amount: number | null,
   actorUserId: string,
 ) {
+  const subject = await tx.report.findUniqueOrThrow({
+    where: { id: reportId },
+    select: SUBJECT,
+  });
+  const content = contentOf(approvalType, subject);
+  if (content === null) {
+    return { nothingToAsk: "Save it before asking the client to approve it" } as const;
+  }
+  let work: string[] | null = null;
+  if (approvalType === "SCOPE_OF_WORK") {
+    const shown = scopeWork(subject.scope!);
+    if (!shown.complete) {
+      return {
+        nothingToAsk:
+          "The client is shown the work before they approve it, and this scope is missing some. Check its labour hours, equipment and treatments, save it, then ask again",
+      } as const;
+    }
+    work = shown.lines;
+  }
   await retireClientAnswer(tx, reportId, approvalType, actorUserId);
   const approval = await tx.reportApproval.create({
     data: { reportId, approvalType, status: "PENDING", amount },
   });
+  const metadata: Asked = {
+    reportId,
+    approvalType,
+    clientId: subject.clientId,
+    amount,
+    content,
+    work,
+  };
   await tx.securityEvent.create({
-    data: mutationAuditRow({
+    data: lasting(askedId(approval.id), {
       resource: "report-approval",
       resourceId: approval.id,
       verb: "CREATE",
-      action: ASKED,
+      action: "report.approval.ask",
       actorUserId,
-      metadata: { reportId, approvalType, amount },
+      metadata,
     }),
   });
-  return { approval };
+  return { approval } as const;
 }
 
-const ASKED = "report.approval.ask";
-
 /**
- * Whether a yes is to the quote as it stands. One asked for by `askClient` is:
- * changing the quote would have removed it. A yes from before RA-8455 stayed on
- * file through later changes, so it counts only if the quote hasn't been saved
- * since.
+ * Whether a yes is to the quote as it stands. One from before RA-8455 has no
+ * record of what was asked, so it counts only if the quote hasn't been saved
+ * since the client was asked.
  */
 export async function yesIsToThisQuote(
   tx: Prisma.TransactionClient,
-  answer: { id: string; requestedAt: Date; respondedAt: Date },
+  answer: { id: string; reportId: string; requestedAt: Date },
   quoteUpdatedAt: Date,
 ): Promise<boolean> {
-  if (quoteUpdatedAt <= answer.respondedAt) return true;
-  const minute = 60_000;
-  const asked = await tx.securityEvent.findFirst({
-    where: {
-      eventType: "MUTATION",
-      createdAt: {
-        gte: new Date(answer.requestedAt.getTime() - minute),
-        lte: new Date(answer.requestedAt.getTime() + minute),
-      },
-      AND: [
-        { details: { contains: `"resourceId":"${answer.id}"` } },
-        { details: { contains: `"action":"${ASKED}"` } },
-      ],
-    },
-    select: { id: true },
+  const asked = (await askedRecords(tx, [answer.id])).get(answer.id);
+  if (!asked) return quoteUpdatedAt <= answer.requestedAt;
+  const subject = await tx.report.findUniqueOrThrow({
+    where: { id: answer.reportId },
+    select: SUBJECT,
   });
-  return asked !== null;
-}
-
-type QuoteLine = {
-  category: string;
-  description: string;
-  qty: number;
-  unit: string;
-  rate: number;
-  subtotal: number;
-};
-type Quote = {
-  totalIncGST: number | null;
-  assumptions: string | null;
-  inclusions: string | null;
-  exclusions: string | null;
-  allowances: string | null;
-  complianceStatement: string | null;
-  disclaimer: string | null;
-  estimatedDuration: number | null;
-  lineItems: QuoteLine[];
-};
-
-/**
- * What a client says yes to, as one comparable value. The estimate page saves
- * on every step, so a save that changes none of this keeps their answer.
- */
-export function quoteContent(quote: Quote): string {
-  const lines = quote.lineItems.map((l) =>
-    JSON.stringify([l.category, l.description, l.qty, l.unit, l.rate, l.subtotal]),
-  );
-  return JSON.stringify([
-    approvalAmountCents(quote.totalIncGST),
-    quote.assumptions,
-    quote.inclusions,
-    quote.exclusions,
-    quote.allowances,
-    quote.complianceStatement,
-    quote.disclaimer,
-    quote.estimatedDuration,
-    lines.sort(),
-  ]);
-}
-
-/** The parts of a scope that are the scope, not who saved it or when. */
-const SCOPE_CONTENT = [
-  "scopeType",
-  "siteVariables",
-  "labourParameters",
-  "equipmentParameters",
-  "chemicalApplication",
-  "timeCalculations",
-  "complianceNotes",
-  "assumptions",
-  "totalDuration",
-] as const;
-
-/** Whether saving a scope changed what the client was asked to approve. */
-export function scopeChanged(
-  before: Pick<Scope, (typeof SCOPE_CONTENT)[number]>,
-  after: Pick<Scope, (typeof SCOPE_CONTENT)[number]>,
-): boolean {
-  return SCOPE_CONTENT.some((field) => before[field] !== after[field]);
+  return stillWhatWasAsked("COST_ESTIMATE", subject, asked);
 }

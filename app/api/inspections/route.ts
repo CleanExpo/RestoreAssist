@@ -4,6 +4,8 @@ import { InspectionStatus, Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
+import { retireAnswersForNewClient } from "@/lib/estimate/client-approval";
+import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 import { INACTIVE_INSPECTION_STATUSES } from "@/lib/inspections/active-status";
 import { sanitizeString } from "@/lib/sanitize";
 import { randomBytes } from "crypto";
@@ -689,9 +691,15 @@ export async function POST(request: NextRequest) {
             });
           }
           if (needsClientLink) {
-            const linked = await prisma.report.updateMany({
-              where: { id: report.id, ...(await ownRecords(userId)), clientId: null },
-              data: { clientId: requestedClientId },
+            const mine = await ownRecords(userId);
+            const linked = await prisma.$transaction(async (tx) => {
+              await lockReportForPricing(tx, report.id);
+              const written = await tx.report.updateMany({
+                where: { id: report.id, ...mine, clientId: null },
+                data: { clientId: requestedClientId },
+              });
+              if (written.count === 1) await retireAnswersForNewClient(tx, report.id, userId);
+              return written;
             });
             if (linked.count !== 1) {
               return apiError(request, {
@@ -759,6 +767,8 @@ export async function POST(request: NextRequest) {
       const inspection = await prisma.$transaction(async (tx) => {
         // Re-decide write reach under a lock on the caller's role: the
         // pre-check above ran outside this transaction.
+        // The report's pricing lock comes first, as in every other write.
+        if (reportId && needsClientLink) await lockReportForPricing(tx, reportId);
         if (body.reportId && !(await reportLinkableInTx(tx, userId, body.reportId))) {
           throw new ReportReachLostError();
         }
@@ -768,6 +778,8 @@ export async function POST(request: NextRequest) {
             data: { clientId: requestedClientId },
           });
           if (linked.count !== 1) throw new ReportClientChangedError();
+          // RA-8455: an answer from before belongs to whoever gave it.
+          await retireAnswersForNewClient(tx, reportId, userId);
         }
         if (client && !reportId) {
           const shell = await tx.report.create({

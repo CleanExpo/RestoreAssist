@@ -10,6 +10,7 @@ vi.mock("@/lib/prisma", () => ({
     inspection: { findFirst: vi.fn() },
     inspectionWorkflow: { findUnique: vi.fn() },
     reportApproval: { findMany: vi.fn() },
+    securityEvent: { findMany: vi.fn() },
     dryingGoalRecord: { findUnique: vi.fn() },
   },
 }));
@@ -17,6 +18,7 @@ vi.mock("@/lib/prisma", () => ({
 import { lookupPortalAccount } from "@/lib/portal/lookup-portal-account";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { prisma } from "@/lib/prisma";
+import { asked, job } from "@/lib/estimate/__tests__/helpers/asked";
 import { GET } from "../route";
 
 const mLookup = lookupPortalAccount as unknown as ReturnType<typeof vi.fn>;
@@ -25,10 +27,11 @@ const p = prisma as unknown as {
   inspection: { findFirst: ReturnType<typeof vi.fn> };
   inspectionWorkflow: { findUnique: ReturnType<typeof vi.fn> };
   reportApproval: { findMany: ReturnType<typeof vi.fn> };
+  securityEvent: { findMany: ReturnType<typeof vi.fn> };
   dryingGoalRecord: { findUnique: ReturnType<typeof vi.fn> };
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   mRate.mockResolvedValue(null);
   mLookup.mockResolvedValue({ clientId: "c_1" });
@@ -47,16 +50,9 @@ beforeEach(() => {
     ],
   });
   p.inspectionWorkflow.findUnique.mockResolvedValue({ submissionScore: 80 });
-  p.reportApproval.findMany.mockResolvedValue([
-    {
-      id: "ra_1",
-      reportId: "r_1",
-      approvalType: "SCOPE_OF_WORK",
-      status: "PENDING",
-      amount: null,
-      report: { scope: { id: "s_1" }, estimates: [] },
-    },
-  ]);
+  const { row, record } = await asked("SCOPE_OF_WORK");
+  p.reportApproval.findMany.mockResolvedValue([{ ...row, report: job() }]);
+  p.securityEvent.findMany.mockResolvedValue([record]);
   p.dryingGoalRecord.findUnique.mockResolvedValue(null);
 });
 

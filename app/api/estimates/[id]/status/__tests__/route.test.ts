@@ -27,6 +27,8 @@ vi.mock("@/lib/prisma", () => {
     reportApproval: {
       findFirst: (...args: unknown[]) => reportApprovalFindFirst(...args),
     },
+    // No record of what was asked: an answer from before RA-8455.
+    securityEvent: { findMany: async () => [] },
     // RA-8809: the real access rule runs; the report is the caller's own.
     user: { findUnique: async () => null },
     report: {
@@ -156,6 +158,7 @@ describe("PATCH /api/estimates/[id]/status", () => {
       .mockResolvedValueOnce(estimate("APPROVED"));
     reportApprovalFindFirst.mockResolvedValueOnce({
       id: "approval_1",
+      requestedAt: respondedAt,
       respondedAt,
       amount: 1100,
     });
@@ -180,7 +183,7 @@ describe("PATCH /api/estimates/[id]/status", () => {
         status: "APPROVED",
         respondedAt: { not: null },
       },
-      select: { id: true, respondedAt: true, requestedAt: true, amount: true },
+      select: { id: true, reportId: true, respondedAt: true, requestedAt: true, amount: true },
     });
     expect(estimateUpdateMany).toHaveBeenCalledWith({
       where: {
@@ -212,6 +215,7 @@ describe("PATCH /api/estimates/[id]/status", () => {
     estimateFindUnique.mockResolvedValueOnce(estimate("CLIENT_REVIEW"));
     reportApprovalFindFirst.mockResolvedValueOnce({
       id: "approval_1",
+      requestedAt: respondedAt,
       respondedAt,
       amount: 900,
     });

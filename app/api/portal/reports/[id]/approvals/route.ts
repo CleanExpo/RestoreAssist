@@ -3,7 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
-import { answerClientRequest } from "@/lib/estimate/client-approval";
+import { answerClientRequest, reportQuestions } from "@/lib/estimate/client-approval";
+import { toClientApprovals } from "@/lib/portal/client-safe-report";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
 // POST /api/portal/reports/[id]/approvals - Answer a request (bearer JWT).
@@ -126,6 +127,7 @@ export async function GET(
         id: reportId,
         clientId,
       },
+      select: { user: { select: { organization: { select: { country: true } } } } },
     });
 
     if (!report) {
@@ -136,22 +138,10 @@ export async function GET(
       });
     }
 
-    const approvals = await prisma.reportApproval.findMany({
-      where: { reportId },
-      select: {
-        id: true,
-        reportId: true,
-        approvalType: true,
-        status: true,
-        amount: true,
-        clientComments: true,
-        respondedAt: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-    });
+    const approvals = toClientApprovals(
+      await reportQuestions(prisma, reportId),
+      report.user.organization?.country,
+    );
 
     return NextResponse.json({ approvals });
   } catch (error) {
