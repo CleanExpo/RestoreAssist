@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { Trash2, X, AlertTriangle, Lock, Unlock } from "lucide-react";
 import { evaluateWhsGate } from "@/lib/anz/whs-gate";
+import { asbestosJurisdictionFromSketchCountry } from "@/lib/sketch/sketch-building-context";
 import { classifyCover, type DamageCause } from "@/lib/nz/nhcover";
 import { parseMetresInput } from "@/lib/sketch/room-defaults";
 import {
@@ -475,6 +476,7 @@ export function SketchSelectionPanel({
     ? evaluateWhsGate({
         isPotentialAcm: true,
         propertyYearBuilt,
+        jurisdiction: asbestosJurisdictionFromSketchCountry(country),
         action: "strip_out",
         whsPathwayNote: selected.whsPathwayNote,
       })
