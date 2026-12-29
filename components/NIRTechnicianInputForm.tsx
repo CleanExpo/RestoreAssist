@@ -55,6 +55,7 @@ import {
   fromNormalizedMoistureMapPoint,
   toNormalizedMoistureMapPoint,
 } from "@/lib/nir-moisture-map-coordinates";
+import { readingsAsPinned } from "@/lib/moisture/judged-readings";
 import { latestEnvironmentalReading } from "@/lib/inspections/latest-environmental-reading";
 import { linkedReadingsAreaConflict, unlinkedReadingsAreaAmbiguity } from "@/lib/moisture/reading-room-join";
 import {
@@ -553,6 +554,8 @@ export default function NIRTechnicianInputForm({
       };
     }>
   >([]);
+  // Judged where each one is pinned now, as saving this form records it.
+  const mapReadings = readingsAsPinned(moistureReadings, moistureMapPoints);
   const [floorPlanImageUrl, setFloorPlanImageUrl] = useState<string | null>(
     null,
   );
@@ -2845,7 +2848,7 @@ export default function NIRTechnicianInputForm({
               Visual Moisture Mapping
             </h3>
             <MoistureMappingCanvas
-              readings={moistureReadings.map((r) => ({ ...r, notes: null }))}
+              readings={mapReadings}
               materialTargets={materialTargets}
               initialPoints={moistureMapPoints}
               initialBackgroundImage={floorPlanImageUrl}
@@ -3667,7 +3670,7 @@ export default function NIRTechnicianInputForm({
           </p>
 
           <MoistureMappingCanvas
-            readings={moistureReadings.map((r) => ({ ...r, notes: null }))}
+            readings={mapReadings}
             materialTargets={materialTargets}
             initialPoints={moistureMapPoints}
             initialBackgroundImage={floorPlanImageUrl}

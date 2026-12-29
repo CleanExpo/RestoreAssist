@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, use, useMemo, useCallback } from "react";
+import { useState, useEffect, use, useMemo, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
@@ -734,6 +734,30 @@ export default function InspectionDetailPage({
     [materialTargets, moistureReadings],
   );
 
+  // Set while nobody can say which readings the server holds: a save or a
+  // delete whose answer was lost may still have been done (RA-8804).
+  const [readingsCheck, setReadingsCheck] = useState<"checking" | "failed" | null>(null);
+  const readingEdits = useRef(0);
+  const deletingReadings = useRef(new Set<string>());
+  const recheckReadings = async () => {
+    setReadingsCheck("checking");
+    try {
+      for (;;) {
+        const edits = readingEdits.current;
+        const response = await fetch(`/api/inspections/${id}`);
+        if (!response.ok) throw new Error("Readings did not load");
+        const rows: typeof moistureReadings = (await response.json()).inspection.moistureReadings ?? [];
+        // Something else was saved meanwhile, so this list may already be old.
+        if (edits !== readingEdits.current) continue;
+        setMoistureReadings(rows.filter((r) => !deletingReadings.current.has(r.id)));
+        setReadingsCheck(null);
+        return;
+      }
+    } catch {
+      setReadingsCheck("failed");
+    }
+  };
+
   const fetchInspection = useCallback(async () => {
     try {
       setLoading(true);
@@ -745,6 +769,7 @@ export default function InspectionDetailPage({
         setMoneyWithheld(data.moneyWithheld === true);
         setScopeItems(data.inspection.scopeItems ?? []);
         setMoistureReadings(data.inspection.moistureReadings ?? []);
+        setReadingsCheck(null);
         setAffectedAreas(data.inspection.affectedAreas ?? []);
         const ed = latestEnvironmentalReading(
           data.inspection.environmentalData,
@@ -1151,7 +1176,11 @@ export default function InspectionDetailPage({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(apiErrorMessage(data) ?? "Failed to save moisture reading");
-      setMoistureReadings((prev) => [...prev, data.moistureReading]);
+      readingEdits.current += 1;
+      setMoistureReadings((prev) => [
+        ...prev.filter((r) => r.id !== data.moistureReading.id),
+        data.moistureReading,
+      ]);
       setMoistureForm({
         location: "",
         sketchRoomId: null,
@@ -1167,6 +1196,8 @@ export default function InspectionDetailPage({
       toast.success("Reading added");
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to add reading");
+      // It may have been saved all the same.
+      void recheckReadings();
     } finally {
       setAddingMoisture(false);
     }
@@ -1176,22 +1207,30 @@ export default function InspectionDetailPage({
     const position = moistureReadings.findIndex((r) => r.id === readingId);
     const removed = moistureReadings[position];
     if (!removed) return;
-    setMoistureReadings((prev) => prev.filter((r) => r.id !== readingId));
+    const without = () => setMoistureReadings((prev) => prev.filter((r) => r.id !== readingId));
+    deletingReadings.current.add(readingId);
+    without();
     // Only this one goes back: readings added since the page loaded stay.
     const putBack = () => {
+      deletingReadings.current.delete(readingId);
       setMoistureReadings((prev) =>
         prev.some((r) => r.id === readingId)
           ? prev
           : [...prev.slice(0, position), removed, ...prev.slice(position)],
       );
       toast.error("Failed to delete reading");
+      // It may have been deleted all the same.
+      void recheckReadings();
     };
     try {
       const res = await fetch(
         `/api/inspections/${inspection!.id}/moisture/${readingId}`,
         { method: "DELETE" },
       );
-      if (!res.ok) putBack();
+      if (!res.ok) return putBack();
+      deletingReadings.current.delete(readingId);
+      readingEdits.current += 1;
+      without();
     } catch {
       putBack();
     }
@@ -1964,7 +2003,11 @@ export default function InspectionDetailPage({
               </div>
               {moistureReadings.length > 0 && (
                 <div className="text-xs text-neutral-500 mt-1">
-                  {pointsSummary(judgedReadings)}
+                  {readingsCheck === "checking"
+                    ? "Checking the latest readings…"
+                    : readingsCheck === "failed"
+                      ? "Not known. Reload the page to see how the job stands."
+                      : pointsSummary(judgedReadings)}
                 </div>
               )}
             </div>

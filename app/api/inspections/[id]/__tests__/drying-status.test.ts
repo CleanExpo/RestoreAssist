@@ -93,7 +93,12 @@ describe("GET /api/inspections/[id]/drying-status", () => {
     it("a job with no readings is not ready", async () => {
       const data = await status([]);
       expect(data).toMatchObject({ ready: false, totalAssessed: 0, wetCount: 0, hasBaseline: false });
-      expect(data.blockers.length).toBeGreaterThan(0);
+      expect(data.blockers).toContain("No moisture readings recorded yet.");
+    });
+
+    it("counts every point once, and not the reference", async () => {
+      const data = await status([reference, row({}), row({ id: "b", location: "Den" }), row({ id: "c", location: "Bath", moistureLevel: 9 })]);
+      expect(data).toMatchObject({ ready: false, totalAssessed: 3, wetCount: 1 });
     });
 
     it("dry readings without a reference reading are not ready", async () => {

@@ -113,6 +113,11 @@ const SAME_PIN = 0.05 + 1e-9;
 const pinOf = (r: MoistureReadingRow) =>
   typeof r.mapX === "number" && typeof r.mapY === "number" ? { x: r.mapX, y: r.mapY } : null;
 
+type Pin = { x: number; y: number };
+
+/** A point's pins and readings, both newest first: pin `i` is reading `i`'s. */
+type PinnedPoint<T> = { pins: Pin[]; readings: T[] };
+
 /** What working out the points adds to a reading. */
 export type PointMarks = {
   /** The meter scale was worked out from the point's other readings. */
@@ -136,29 +141,58 @@ export type PointMarks = {
  * such a visit read, so it is marked `unplaced` until someone pins it.
  */
 function pointsOfSpot<T extends MoistureReadingRow>(spot: T[]): Array<Array<T & PointMarks>> {
-  const points: Array<{ pins: Array<{ x: number; y: number }>; readings: T[] }> = [];
+  const points: PinnedPoint<T>[] = [];
   for (const reading of [...spot].reverse()) {
     const pin = pinOf(reading);
     if (!pin) continue;
     const [best, next] = points
       .map((point) => {
-        const away = point.pins.map((p) => Math.max(Math.abs(p.x - pin.x), Math.abs(p.y - pin.y)));
+        const away = point.pins.map((p) => apart(p, pin));
         return { point, nearest: Math.min(...away), furthest: Math.max(...away) };
       })
       .sort((a, b) => a.nearest - b.nearest);
     if (best && best.furthest <= SAME_PIN && (!next || best.nearest * 2 < next.nearest)) {
-      best.point.pins.push(pin);
+      best.point.pins.unshift(pin);
       best.point.readings.unshift(reading);
     } else {
       points.push({ pins: [pin], readings: [reading] });
     }
   }
+  settle(points);
   if (points.length <= 1) return [spot];
   const unpinned = spot.filter((reading) => !pinOf(reading));
   return [
     ...points.map((point) => point.readings),
     ...unpinned.map((reading) => [{ ...reading, unplaced: true as const }]),
   ];
+}
+
+const apart = (a: Pin, b: Pin) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+
+/**
+ * Checks every visit again once all the pins are known. A visit can look like a
+ * repeat of the only pin so far, until a later one shows a second point just as
+ * near: then nobody can say which it was, so it stands alone and clears neither.
+ */
+function settle<T>(points: PinnedPoint<T>[]): void {
+  for (let moved = true; moved; ) {
+    moved = false;
+    for (const point of [...points]) {
+      if (point.pins.length < 2) continue;
+      const unsure = point.pins.findIndex((pin, i) => {
+        const own = Math.min(...point.pins.filter((_, j) => j !== i).map((p) => apart(p, pin)));
+        return points.some(
+          (other) => other !== point && other.pins.some((p) => own * 2 >= apart(p, pin)),
+        );
+      });
+      if (unsure < 0) continue;
+      points.push({
+        pins: point.pins.splice(unsure, 1),
+        readings: point.readings.splice(unsure, 1),
+      });
+      moved = true;
+    }
+  }
 }
 
 /**

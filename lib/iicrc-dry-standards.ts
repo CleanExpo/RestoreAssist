@@ -153,7 +153,7 @@ const CHOSEN_OTHER = /^other( unknown)?$/;
 
 /** A finish that only looks like a material: "wood-look tile" is not timber. */
 const LOOKS_LIKE =
-  /\b(timber|wood(en|grain)?|concrete|brick|plaster) (look|like|effect|style|grain|print|pattern)\b|\b(faux|imitation) \w+/g;
+  /\b(timber|((hard|soft) ?)?wood(en|grain)?|pine|concrete|brick|masonry|plaster) (look|like|effect|style|grain|print|pattern)\b|\b(faux|imitation) \w+/g;
 
 /** Materials the guide has no value for, whatever else the name mentions. */
 const NOT_IN_GUIDE = /\b(ceramic|porcelain|terrazzo|marble|granite)\b/;
@@ -277,6 +277,7 @@ const SAME_MATERIAL: ReadonlyArray<readonly [names: RegExp, material: string]> =
   [/\b(plaster( board)?|dry ?wall|gyprock|gibboard|sheet ?rock|(gypsum|gib)( board)?)\b/g, "plasterboard"],
   [/\b(hardwood|wood|wooden)\b/g, "timber"],
   [/\bpine\b/g, "softwood"],
+  [/\bcarpet( and)? underlay\b/g, "carpet"],
   [/\b(particle board|chip ?board)\b|^sub ?floor(ing)?$/g, "particleboard"],
   [/\b(lvt|lvp|lino|linoleum)\b/g, "vinyl"],
 ];
@@ -297,19 +298,33 @@ export function surfaceKey(surfaceType: string | null | undefined): string {
 
 /** Words for where a material is, which don't change what it is. */
 const PLACE_WORDS =
-  /\b(sub ?floor|floor|flooring|floorboards?|walls?|ceilings?|skirting|skirtings|frames?|framing|studs?|joists?|sheets?|sheeting|lining)\b/g;
+  /\b(sub ?floor|floor|flooring|floorboards?|walls?|ceilings?|skirtings?( boards?)?|frames?|framing|studs?|joists?|sheets?|sheeting|lining|architraves?|slabs?|tiles?|planks?)\b/g;
 
 /** The material alone: a timber floor and a timber wall are both timber. */
 function materialKey(surface: string): string {
   return words(surfaceKey(surface).replace(PLACE_WORDS, " ")) || surfaceKey(surface);
 }
 
+/**
+ * A reference that doesn't name its scale, on a job where both are in use. It
+ * could be on either, so it sets no goal until someone records its scale.
+ */
+const SCALE_UNKNOWN = "scale not recorded";
+
 /** A reference's name: its surface, then its meter scale: "timber (WME)". */
 const referenceName = (surface: string, scale: MeterScale | null) =>
   scale ? `${surface} (${scale})` : surface;
 
 /** `surfaceKey` leaves no brackets in a name, so the scale always reads back. */
-function parseReferenceName(name: string): { surface: string; scale: MeterScale | null } {
+function parseReferenceName(name: string): {
+  surface: string;
+  scale: MeterScale | null;
+  scaleUnknown?: true;
+} {
+  if (name.endsWith(` (${SCALE_UNKNOWN})`)) {
+    const surface = surfaceKey(name.slice(0, -SCALE_UNKNOWN.length - 3));
+    return { surface, scale: null, scaleUnknown: true };
+  }
   const [, surface, scale] = /^(.*) \((WME|% MC)\)$/.exec(name) ?? [];
   return scale
     ? { surface: surfaceKey(surface), scale: scale as MeterScale }
@@ -338,7 +353,7 @@ export function referenceFor(
   const surface = surfaceKey(surfaceType);
   const like = likeReferences(references, surfaceType);
   const lowest = (scale: MeterScale | null) => {
-    const onScale = like.filter((r) => r.scale === scale);
+    const onScale = like.filter((r) => r.scale === scale && !r.scaleUnknown);
     const same = onScale.filter((r) => r.surface === surface);
     const chosen = same.length > 0 ? same : onScale;
     return chosen.length > 0 ? Math.min(...chosen.map((r) => r.mc)) : undefined;
@@ -403,6 +418,9 @@ export function pickReferenceReadings(
   readings: ReadonlyArray<ReferenceCandidate>,
 ): Record<string, number> {
   const newest = new Map<string, { mc: number; at: number }>();
+  const scales = new Set(
+    readings.filter((r) => !r.invalidatedAt).map((r) => meterScale(r.unit)).filter(Boolean),
+  );
   for (const r of readings) {
     if (!r.isBaseline || r.invalidatedAt) continue;
     if (!isMoistureContentUnit(r.unit)) continue;
@@ -410,7 +428,9 @@ export function pickReferenceReadings(
     if (typeof mc !== "number" || !Number.isFinite(mc)) continue;
     const surface = surfaceKey(r.surfaceType);
     if (!surface) continue;
-    const key = referenceName(surface, meterScale(r.unit));
+    const scale = meterScale(r.unit);
+    const key =
+      !scale && scales.size > 1 ? `${surface} (${SCALE_UNKNOWN})` : referenceName(surface, scale);
     const at = timestamp(r);
     const prev = newest.get(key);
     // At the same time, the drier reference: the stricter goal.
@@ -511,8 +531,9 @@ export function storedTargetFor(
 ): number | undefined {
   return (
     stored[surfaceKey(surfaceType)] ??
-    stored[materialKey(surfaceType)] ??
-    // The stored catch-all goal is only for a material someone called "Other".
+    // The stored catch-all goal is only for a material someone called "Other",
+    // so "Other wall" doesn't get it either.
+    (CHOSEN_OTHER.test(materialKey(surfaceType)) ? undefined : stored[materialKey(surfaceType)]) ??
     (hasGuideValue(surfaceType) ? stored[guideMaterial(surfaceType)] : undefined)
   );
 }
