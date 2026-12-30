@@ -173,6 +173,7 @@ import type { SketchFloor } from "./SketchFloorTabs";
 import { SketchSelectionPanel } from "./SketchSelectionPanel";
 import type { SelectedObject, MaterialOption } from "./SketchSelectionPanel";
 import { ANZ_MATERIAL_OPTIONS } from "@/lib/anz/material-options";
+import { isDemoInspectionId } from "@/lib/inspections/demo-inspection";
 import { jobHasAiRaisedAcm } from "@/lib/anz/photo-ai-whs";
 import { SketchMoistureLayer } from "./SketchMoistureLayer";
 import type { MoisturePin } from "./SketchMoistureLayer";
@@ -3713,6 +3714,16 @@ export function SketchEditorV2({
       )}
     >
       <evidenceRemoveConfirm.Mount />
+      {inspectionId && isDemoInspectionId(inspectionId) && (
+        <div
+          role="status"
+          data-testid="demo-sketch-banner"
+          className="flex-shrink-0 border-b border-sky-400/25 bg-sky-500/10 px-4 py-2 text-xs text-sky-100"
+        >
+          Demo job — floor plans save for this server session only (not in your
+          job database).
+        </div>
+      )}
       {/* RA-8056 — a save refused because the floor changed elsewhere. */}
       {revisionConflictLabels.length > 0 && (
         <div

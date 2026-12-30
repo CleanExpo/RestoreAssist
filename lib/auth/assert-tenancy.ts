@@ -1217,6 +1217,20 @@ export async function assertInspectionAssignedWrite(
     viaAssignment: boolean;
   }>
 > {
+  if (!session?.user?.id) {
+    return { ok: false, status: 401, reason: "Unauthorized" };
+  }
+  if (isDemoInspectionId(inspectionId)) {
+    return {
+      ok: true,
+      data: {
+        inspectionWhere: { id: inspectionId },
+        inspectionManyWhere: { id: inspectionId },
+        childInspectionFilter: undefined,
+        viaAssignment: false,
+      },
+    };
+  }
   const base = await resolveInspectionWrite(session, inspectionId);
   if (base.ok) return { ok: true, data: { ...base.data, viaAssignment: false } };
   if (base.status !== 404) return base;

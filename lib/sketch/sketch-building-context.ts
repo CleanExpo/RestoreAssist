@@ -46,6 +46,20 @@ export function asbestosJurisdictionFromSketchCountry(
   return country === "NZ" ? "NZ" : "AU";
 }
 
+/** Short label for the floor-plan selection panel (field trust + I-3). */
+export function formatSketchBuildingContextLabel(
+  propertyYearBuilt: number | undefined,
+  jurisdiction: AsbestosJurisdiction,
+): string {
+  const yearLabel =
+    propertyYearBuilt != null
+      ? `Built ${propertyYearBuilt}`
+      : "Build year not recorded";
+  const rules =
+    jurisdiction === "NZ" ? "NZ building-era rules" : "AU building-era rules";
+  return `${yearLabel} · ${rules}`;
+}
+
 /**
  * Default country for a new sketch session before saved floors load.
  * Falls back to AU when the postcode does not resolve (conservative for WHS).

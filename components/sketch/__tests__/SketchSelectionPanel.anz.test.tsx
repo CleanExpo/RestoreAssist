@@ -22,6 +22,25 @@ const room = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+describe("SketchSelectionPanel — building context (I-3)", () => {
+  it("shows build year and jurisdiction for field trust", () => {
+    render(
+      <SketchSelectionPanel
+        selected={room()}
+        materials={MATERIALS}
+        propertyYearBuilt={1987}
+        country="AU"
+      />,
+    );
+    expect(screen.getByTestId("sketch-building-context")).toHaveTextContent(
+      /Built 1987/,
+    );
+    expect(screen.getByTestId("sketch-building-context")).toHaveTextContent(
+      /AU building-era/,
+    );
+  });
+});
+
 describe("SketchSelectionPanel — ANZ material picker", () => {
   it("renders ANZ material options for a room and reports a change", () => {
     const onMaterialChange = vi.fn();

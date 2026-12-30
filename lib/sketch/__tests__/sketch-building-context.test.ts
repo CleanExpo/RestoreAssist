@@ -5,6 +5,7 @@ import {
   buildingContextFromSketchReportPrefillApi,
   initialSketchCountryFromPostcode,
   normalizePropertyYearBuilt,
+  formatSketchBuildingContextLabel,
 } from "../sketch-building-context";
 
 describe("normalizePropertyYearBuilt", () => {
@@ -25,6 +26,18 @@ describe("normalizePropertyYearBuilt", () => {
   it("rejects implausible years", () => {
     expect(normalizePropertyYearBuilt(1799)).toBeUndefined();
     expect(normalizePropertyYearBuilt(3000)).toBeUndefined();
+  });
+});
+
+describe("formatSketchBuildingContextLabel", () => {
+  it("includes year when known", () => {
+    expect(formatSketchBuildingContextLabel(1987, "AU")).toContain("Built 1987");
+  });
+
+  it("states unknown year conservatively", () => {
+    expect(formatSketchBuildingContextLabel(undefined, "NZ")).toContain(
+      "not recorded",
+    );
   });
 });
 

@@ -13,6 +13,7 @@ import {
   DEMO_INSPECTION_ID,
   isDemoInspectionId,
 } from "@/lib/inspections/demo-inspection";
+import { listDemoSketches } from "@/lib/inspections/demo-sketch-store";
 
 export type DemoInspectionGetResource =
   | "sketches"
@@ -73,7 +74,7 @@ export function getDemoInspectionApiBody(
 
   switch (resource) {
     case "sketches":
-      return { sketches: [] };
+      return { sketches: listDemoSketches(inspectionId) };
     case "claim-context":
       return {
         data: {
