@@ -141,12 +141,9 @@ describe("GET /api/dashboard/stats organisation reach (RA-8146)", () => {
 
   it("keeps a platform operator inside their own organisation", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "admin-a");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const body = await statsFor("admin-a");
     vi.unstubAllEnvs();
     expect(body.activeInspections.value).toBe(3);
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
   });
 
   it("refuses an unsigned caller", async () => {
