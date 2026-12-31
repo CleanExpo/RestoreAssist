@@ -60,7 +60,7 @@ export async function GET(
     }
     const { id } = await params;
 
-    const demo = jsonIfDemoInspection(id, "room-observations");
+    const demo = jsonIfDemoInspection(id, "room-observations", session.user.id);
     if (demo) return demo;
 
     const reach = await resolveInspectionReach(session);

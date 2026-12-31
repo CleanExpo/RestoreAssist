@@ -30,7 +30,7 @@ export async function GET(
 
     const { id } = await params;
 
-    const demo = jsonIfDemoInspection(id, "field-evidence-checklist");
+    const demo = jsonIfDemoInspection(id, "field-evidence-checklist", session.user.id);
     if (demo) return demo;
 
     // RA-7755: read-only, so the organisation read reach applies (a colleague's

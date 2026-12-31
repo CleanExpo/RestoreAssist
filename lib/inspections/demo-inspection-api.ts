@@ -37,7 +37,7 @@ const DEMO_CLAIM_CONTEXT: ClaimContext = {
 
 const DEMO_FIELD_CHECKLIST: FieldEvidenceChecklist = {
   inspectionId: DEMO_INSPECTION_ID,
-  claimType: "water_damage",
+  claimType: "WATER_DAMAGE",
   generatedAt: "2026-04-01T10:00:00.000Z",
   categories: { required: [], recommended: [] },
   gapsByEvidenceClass: {},
@@ -69,12 +69,13 @@ const DEMO_COMMS_READINESS: InspectionCommsReadiness = {
 export function getDemoInspectionApiBody(
   inspectionId: string,
   resource: DemoInspectionGetResource,
+  userId: string,
 ): unknown | null {
   if (!isDemoInspectionId(inspectionId)) return null;
 
   switch (resource) {
     case "sketches":
-      return { sketches: listDemoSketches(inspectionId) };
+      return { sketches: listDemoSketches(inspectionId, userId) };
     case "claim-context":
       return {
         data: {

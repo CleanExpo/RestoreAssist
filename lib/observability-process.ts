@@ -13,11 +13,22 @@ interface ProcessLike {
 
 const installedOn = new WeakSet<object>();
 
+/**
+ * The live process, reached only through `process.on`. One stable object, so
+ * the install-once check holds across calls. Handing `process` itself over as
+ * a value would let env reads hide from the .env.example coverage scan
+ * (RA-7477), which fails closed on that shape.
+ */
+const liveProcess: ProcessLike = {
+  on: (event, listener) =>
+    process.on(event as "unhandledRejection", listener as () => void),
+};
+
 function nodeProcess(): ProcessLike | null {
   if (typeof process === "undefined" || typeof process.on !== "function") {
     return null;
   }
-  return process as unknown as ProcessLike;
+  return liveProcess;
 }
 
 /**
