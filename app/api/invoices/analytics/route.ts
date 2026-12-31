@@ -91,7 +91,6 @@ export async function GET(request: NextRequest) {
           status: "PAID",
           paidDate: {
             gte: firstDayOfMonth,
-            // All of the last day too.
             lt: firstDayOfNextMonth,
           },
         },

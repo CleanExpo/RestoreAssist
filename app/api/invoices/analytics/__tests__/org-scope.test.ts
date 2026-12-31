@@ -153,3 +153,16 @@ describe("GET /api/invoices/analytics organisation reach (RA-8146)", () => {
     expect(options).toEqual({ isolationLevel: "RepeatableRead" });
   });
 });
+
+it("counts a payment received on the last day of the month, and not one from the next", async () => {
+  const lastDay = new Date(2026, 10, 30, 14);
+  vi.setSystemTime(lastDay);
+  seed({
+    user: USERS,
+    invoice: [
+      invoice("last", "admin-a", "PAID", 800, NOV, { paidDate: lastDay }),
+      invoice("next", "admin-a", "PAID", 50, NOV, { paidDate: new Date(2026, 11, 1) }),
+    ],
+  });
+  expect((await analyticsFor("admin-a")).stats.paidThisMonth).toBe(800);
+});
