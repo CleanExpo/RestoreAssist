@@ -7,6 +7,7 @@ import {
   dayKey,
   periodLabel,
   reportCompletedAt,
+  shownCompletionDate,
   reportPeriod,
   reportRevenue,
   reportState,
@@ -245,5 +246,22 @@ describe("reportRevenue", () => {
     expect(reportRevenue({ estimates: [{ totalIncGST: 0 }], totalCost: 700 })).toBe(0);
     expect(reportRevenue({ estimates: [{ totalIncGST: null }], totalCost: 700 })).toBe(700);
     expect(reportRevenue({ estimates: [], totalCost: null })).toBe(0);
+  });
+});
+
+describe("shownCompletionDate", () => {
+  const past = new Date(Date.now() - 86_400_000);
+  const future = new Date(Date.now() + 86_400_000);
+  it.each([
+    ["COMPLETED", past, past],
+    ["ARCHIVED", past, past],
+    // When it is due isn't when it was finished.
+    ["COMPLETED", future, null],
+    // Reopened: it isn't finished.
+    ["DRAFT", past, null],
+    ["PENDING", past, null],
+    ["COMPLETED", null, null],
+  ])("%s with %s shows %s", (status, completionDate, shown) => {
+    expect(shownCompletionDate({ status, completionDate })).toBe(shown);
   });
 });

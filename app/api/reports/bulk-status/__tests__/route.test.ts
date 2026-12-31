@@ -83,7 +83,10 @@ describe("PATCH /api/reports/bulk-status closure-gate safeguard", () => {
   it("dates a report when it is approved, and leaves a date it already has", async () => {
     expect((await PATCH(makeRequest("APPROVED"))).status).toBe(200);
     const [dated, moved] = vi.mocked(prisma.report.updateMany).mock.calls.map(([call]) => call);
-    expect(dated.where).toMatchObject({ completionDate: null });
+    // Undated, or only due later. A date that has been stays.
+    expect(dated.where?.AND).toContainEqual({
+      OR: [{ completionDate: null }, { completionDate: { gt: expect.any(Date) } }],
+    });
     expect(dated.data).toEqual({ completionDate: expect.any(Date) });
     expect(moved.data).toMatchObject({ status: "APPROVED" });
     expect(moved.data).not.toHaveProperty("completionDate");
@@ -95,8 +98,8 @@ describe("PATCH /api/reports/bulk-status closure-gate safeguard", () => {
       { id: "r1", status: "APPROVED", completionDate: null, lastEditedAt, createdAt: new Date("2026-03-01T00:00:00Z") },
     ] as never);
     expect((await PATCH(makeRequest("ARCHIVED"))).status).toBe(200);
-    expect(prisma.report.update).toHaveBeenCalledWith({
-      where: { id: "r1" },
+    expect(prisma.report.updateMany).toHaveBeenCalledWith({
+      where: { id: "r1", completionDate: null },
       data: { completionDate: lastEditedAt },
     });
   });

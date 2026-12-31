@@ -83,11 +83,12 @@ function report(inspectionDate: Date | null = new Date("2026-09-22")) {
     inspection: {
       scopeItems: PRICED.map((_, i) => ({
         id: `scope-${i}`,
-        itemType: "LABOUR",
+        // Priced work in contaminated water: a contingency of 12%.
+        itemType: "administration_fee",
         description: `Priced line ${i}`,
         quantity: 1,
         unit: "each",
-        justification: null,
+        justification: "Category 2 water" as string | null,
       })),
       costEstimates,
       classifications: [],
@@ -221,5 +222,37 @@ describe("POST /api/integrations/nir-sync what it is asked and what it sends", (
     estimated(over);
     expect((await ask('{"reportId":"rep-1"}')).status).toBe(409);
     expect(syncAll).not.toHaveBeenCalled();
+  });
+
+  it("refuses a total that has no estimate behind it, which may already include GST", async () => {
+    const job = report();
+    job.totalCost = 900 as never;
+    job.inspection.costEstimates = [];
+    reportFindUnique.mockResolvedValue(job);
+    mockGst.mockResolvedValue(getGstTreatment("AU"));
+    expect((await ask('{"reportId":"rep-1"}')).status).toBe(409);
+    expect(syncAll).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["AU" as const, "3000", "VIC"],
+    ["AU" as const, null, undefined],
+    // The same digits are another place in New Zealand.
+    ["NZ" as const, "3000", undefined],
+  ])("names the state of a job in %s at postcode %s as %s", async (country, propertyPostcode, state) => {
+    const job = report();
+    reportFindUnique.mockResolvedValue({ ...job, inspection: { ...job.inspection, propertyPostcode } });
+    mockGst.mockResolvedValue(getGstTreatment(country));
+    expect((await ask('{"reportId":"rep-1"}')).status).toBe(200);
+    expect(syncAll.mock.calls[0][1].propertyState).toBe(state);
+  });
+
+  it("asks for a second delivery only when told to", async () => {
+    mockGst.mockResolvedValue(getGstTreatment("AU"));
+    await ask('{"reportId":"rep-1"}');
+    await ask('{"reportId":"rep-1","sendAgain":true}');
+    await ask('{"reportId":"rep-1","targetIntegrationId":"x","sendAgain":true}');
+    expect(syncAll.mock.calls.map((call) => call[2])).toEqual([undefined, true]);
+    expect(syncSpecific.mock.calls[0].slice(3)).toEqual([undefined, true]);
   });
 });

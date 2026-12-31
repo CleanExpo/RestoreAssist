@@ -16,6 +16,7 @@ import {
   resolveAccountCodeForItemType,
 } from "./account-code-resolver";
 import { isKnownItemType } from "@/lib/progress/integrations/xero-category";
+import { confirming, createFailed } from "../nir-delivery";
 import { getGSTTreatment } from "../../gst-treatment-rules";
 import { getGstTreatment, type Country } from "@/lib/gst-rules";
 
@@ -81,7 +82,7 @@ export interface NIRJobPayload {
   clientAddress?: string;
   clientABN?: string; // RA-870: ABN → Xero Contact.TaxNumber for ATO reporting
   propertyAddress: string;
-  propertyState?: string; // RA-855: Australian state for Xero Tracking Category (defaults to QLD)
+  propertyState?: string; // RA-855: Australian state for the Xero tracking category; left out when it isn't known
   reportNumber: string;
   damageType:
     | "WATER"
@@ -182,6 +183,11 @@ export async function syncNIRJobToXero(
   // RA-855: Damage-type account code fallback (STORM→203, BIOHAZARD→204, etc.)
   const damageAccountCode = getDamageTypeAccountCode(job.damageType);
   const jurisdiction = getGstTreatment(job.country);
+  // RA-855: Tracking categories — Xero reports can filter by Damage Type + State
+  const trackingCategories = [
+    { Name: "Damage Type", Option: job.damageType },
+    ...(job.propertyState ? [{ Name: "State", Option: job.propertyState }] : []),
+  ];
 
   const lineItems = [
     ...job.scopeItems.map((item, idx) => {
@@ -208,11 +214,7 @@ export async function syncNIRJobToXero(
         AccountCode: resolved.accountCode,
         TaxType: taxType,
         LineAmount: cents(item.subtotalExGST),
-        // RA-855: Tracking categories — Xero reports can filter by Damage Type + State
-        TrackingCategories: [
-          { Name: "Damage Type", Option: job.damageType },
-          { Name: "State", Option: job.propertyState ?? "QLD" },
-        ],
+        TrackingCategories: trackingCategories,
       };
     }),
     // RA-7736: taxed at the jurisdiction rate, as on the invoice.
@@ -225,10 +227,7 @@ export async function syncNIRJobToXero(
             AccountCode: damageAccountCode,
             TaxType: jurisdiction.xeroTaxType,
             LineAmount: cents(job.contingencyExGST),
-            TrackingCategories: [
-              { Name: "Damage Type", Option: job.damageType },
-              { Name: "State", Option: job.propertyState ?? "QLD" },
-            ],
+            TrackingCategories: trackingCategories,
           },
         ]
       : []),
@@ -265,7 +264,7 @@ export async function syncNIRJobToXero(
     CurrencyCode: job.currency,
   };
 
-  const res = await fetch("https://api.xero.com/api.xro/2.0/Invoices", {
+  const res = await confirming(() => fetch("https://api.xero.com/api.xro/2.0/Invoices", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -274,7 +273,7 @@ export async function syncNIRJobToXero(
       Accept: "application/json",
     },
     body: JSON.stringify({ Invoices: [invoice] }),
-  });
+  }));
 
   if (!res.ok) {
     const message = `Xero invoice request failed (${res.status})`;
@@ -283,18 +282,24 @@ export async function syncNIRJobToXero(
       integrationId, syncType: "FULL", status: "FAILED", recordsProcessed: 0,
       recordsFailed: 1, errorMessage: message, completedAt: new Date(),
     } });
-    throw new Error(message);
+    throw createFailed(res.status, message);
   }
 
-  const data = await res.json();
-  const created = data.Invoices?.[0];
-  if (!created) throw new Error("Xero returned empty invoice response");
+  const created = await confirming(async () => {
+    const data = await res.json();
+    if (!data.Invoices?.[0]) throw new Error("Xero returned empty invoice response");
+    return data.Invoices[0];
+  });
 
-  await updateXeroBinding(binding, { lastSyncAt: new Date(), syncError: null });
-  await prisma.integrationSyncLog.create({ select: { id: true }, data: {
-    integrationId, syncType: "FULL", status: "SUCCESS", recordsProcessed: 1,
-    recordsFailed: 0, completedAt: new Date(),
-  } });
+  // The invoice is in Xero now. A note about it that can't be saved here
+  // doesn't make it a failure.
+  await confirming(async () => {
+    await updateXeroBinding(binding, { lastSyncAt: new Date(), syncError: null });
+    await prisma.integrationSyncLog.create({ select: { id: true }, data: {
+      integrationId, syncType: "FULL", status: "SUCCESS", recordsProcessed: 1,
+      recordsFailed: 0, completedAt: new Date(),
+    } });
+  }).catch((error) => console.error("[XeroNirSync] sync not logged:", error));
   return {
     xeroInvoiceId: created.InvoiceID,
     xeroInvoiceNumber: created.InvoiceNumber,

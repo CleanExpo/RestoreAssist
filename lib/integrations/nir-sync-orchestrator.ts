@@ -18,6 +18,7 @@ import { syncNIRJobToServiceM8 } from "./servicem8/nir-sync";
 import { runInclusionCheck } from "@/lib/iicrc-inclusion-check";
 import { getOAuthReadiness, isOAuthIntegration } from "./identity";
 import { decideIntegrationWork } from "./subscription-guard";
+import { claimDelivery, UnconfirmedCreateError, type Delivered } from "./nir-delivery";
 import {
   isReadyOAuthCandidate,
   OAUTH_CREDENTIAL_PRESENT_WHERE,
@@ -33,11 +34,23 @@ export interface NIRSyncResult {
   externalId?: string;
   externalReference?: string;
   error?: string;
+  /** It was sent, but not all of it arrived. */
+  warning?: string;
+  /** Nothing was sent now: this report had already been delivered. */
+  alreadySent?: boolean;
 }
+
+const PROVIDER_NAMES: Record<string, string> = {
+  XERO: "Xero",
+  QUICKBOOKS: "QuickBooks",
+  MYOB: "MYOB",
+  SERVICEM8: "ServiceM8",
+};
 
 export async function syncNIRToAllConnectedIntegrations(
   userId: string,
   payload: import("./xero/nir-sync").NIRJobPayload,
+  sendAgain = false,
 ): Promise<NIRSyncResult[]> {
   const report = await prisma.report.findFirst({
     where: { id: payload.reportId, userId },
@@ -67,7 +80,7 @@ export async function syncNIRToAllConnectedIntegrations(
 
   return Promise.all(
     integrations.filter(i => isReadyOAuthCandidate(i)).map((i) =>
-      syncNIRToSpecificIntegration(userId, i.id, payload, i.provider),
+      syncNIRToSpecificIntegration(userId, i.id, payload, i.provider, sendAgain),
     ),
   );
 }
@@ -77,6 +90,8 @@ export async function syncNIRToSpecificIntegration(
   integrationId: string,
   payload: import("./xero/nir-sync").NIRJobPayload,
   providerHint?: string,
+  /** Sends a report that was delivered before, or may have been, once more. */
+  sendAgain = false,
 ): Promise<NIRSyncResult> {
   const report = await prisma.report.findFirst({
     where: { id: payload.reportId, userId },
@@ -128,63 +143,81 @@ export async function syncNIRToSpecificIntegration(
     };
   }
 
+  const provider = integration.provider;
+  const name = PROVIDER_NAMES[provider];
+  if (!name) return { integrationId, provider, status: "skipped", error: "Unknown provider" };
+
+  let claim: Awaited<ReturnType<typeof claimDelivery>>;
   try {
-    switch (integration.provider) {
-      case "XERO": {
-        const r = await syncNIRJobToXero(integrationId, payload);
-        return {
-          integrationId,
-          provider: "XERO",
-          status: "success",
-          externalId: r.xeroInvoiceId,
-          externalReference: r.xeroInvoiceNumber,
-        };
-      }
-      case "QUICKBOOKS": {
-        const r = await syncNIRJobToQuickBooks(integrationId, payload);
-        return {
-          integrationId,
-          provider: "QUICKBOOKS",
-          status: "success",
-          externalId: r.qboInvoiceId,
-          externalReference: r.qboDocNumber,
-        };
-      }
-      case "MYOB": {
-        const r = await syncNIRJobToMYOB(integrationId, payload);
-        return {
-          integrationId,
-          provider: "MYOB",
-          status: "success",
-          externalId: r.myobSaleId,
-        };
-      }
-      case "SERVICEM8": {
-        const r = await syncNIRJobToServiceM8(integrationId, payload);
-        return {
-          integrationId,
-          provider: "SERVICEM8",
-          status: "success",
-          externalId: r.sm8JobUuid,
-          externalReference: r.sm8JobNumber,
-        };
-      }
-      default:
-        return {
-          integrationId,
-          provider: integration.provider,
-          status: "skipped",
-          error: "Unknown provider",
-        };
-    }
+    claim = await claimDelivery(integrationId, payload.reportId, payload, sendAgain);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`[NIR Sync] ${integration.provider} failed:`, message);
+    console.error(`[NIR Sync] ${provider} delivery could not be recorded:`, err);
+    return { integrationId, provider, status: "error", error: "This job couldn't be recorded as sent, so it wasn't sent. Try again." };
+  }
+  if (claim.state === "unconfirmed") {
     return {
       integrationId,
-      provider: integration.provider,
+      provider,
       status: "error",
-      error: message,
+      error: `This job is being sent to ${name}, or was sent without an answer. Look for it in ${name} before sending it again.`,
     };
+  }
+  if (claim.state === "sent") {
+    const { result, changed } = claim;
+    const reference = result.externalReference;
+    return changed
+      ? {
+          integrationId, provider, status: "skipped", ...result, alreadySent: true,
+          error: `This job was already sent to ${name}${reference ? ` as ${reference}` : ""} and has changed since. Change it in ${name}, or remove it there and send it again.`,
+        }
+      : { integrationId, provider, status: "success", ...result, alreadySent: true };
+  }
+
+  let result: Delivered;
+  try {
+    result = await deliver(provider, integrationId, payload);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[NIR Sync] ${provider} failed:`, message);
+    // Kept when it may have been created, so that it isn't made a second time.
+    if (!(err instanceof UnconfirmedCreateError)) {
+      await claim.release().catch((e) => console.error(`[NIR Sync] ${provider} claim not released:`, e));
+    }
+    return { integrationId, provider, status: "error", error: message };
+  }
+  // It is there now, whether or not this can be written down. Without the
+  // record the claim stays, and the next send says to look in the system first.
+  await claim.keep(result).catch((e) => console.error(`[NIR Sync] ${provider} delivery not recorded:`, e));
+  return { integrationId, provider, status: "success", ...result };
+}
+
+async function deliver(
+  provider: string,
+  integrationId: string,
+  payload: import("./xero/nir-sync").NIRJobPayload,
+): Promise<Delivered> {
+  switch (provider) {
+    case "XERO": {
+      const r = await syncNIRJobToXero(integrationId, payload);
+      return { externalId: r.xeroInvoiceId, externalReference: r.xeroInvoiceNumber };
+    }
+    case "QUICKBOOKS": {
+      const r = await syncNIRJobToQuickBooks(integrationId, payload);
+      return { externalId: r.qboInvoiceId, externalReference: r.qboDocNumber };
+    }
+    case "MYOB": {
+      const r = await syncNIRJobToMYOB(integrationId, payload);
+      return { externalId: r.myobSaleId };
+    }
+    case "SERVICEM8": {
+      const r = await syncNIRJobToServiceM8(integrationId, payload);
+      return {
+        externalId: r.sm8JobUuid,
+        externalReference: r.sm8JobNumber,
+        ...(r.warning && { warning: r.warning }),
+      };
+    }
+    default:
+      throw new Error("Unknown provider");
   }
 }

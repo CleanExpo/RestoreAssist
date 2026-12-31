@@ -100,6 +100,8 @@ const mockInspectionUpdate = vi.fn().mockResolvedValue({});
 const mockLiveTeacherFindFirst = vi.fn().mockResolvedValue(null);
 const mockClassificationCreate = vi.fn();
 const mockScopeItemCreateMany = vi.fn().mockResolvedValue({ count: 0 });
+const mockScopeItemFindMany = vi.fn();
+const mockCostEstimateDeleteMany = vi.fn().mockResolvedValue({ count: 0 });
 const mockCostEstimateCreateMany = vi.fn().mockResolvedValue({ count: 0 });
 
 vi.mock("@/lib/prisma", () => ({
@@ -119,8 +121,8 @@ vi.mock("@/lib/prisma", () => ({
       findFirst: async () => null,
       create: (...a: unknown[]) => mockClassificationCreate(...a),
     },
-    $transaction: (fn: (tx: unknown) => unknown) =>
-      fn({
+    $transaction: (fn: ((tx: unknown) => unknown) | Promise<unknown>[]) =>
+      Array.isArray(fn) ? Promise.all(fn) : fn({
         classification: {
           findFirst: async () => null,
           create: (...a: unknown[]) => mockClassificationCreate(...a),
@@ -129,9 +131,11 @@ vi.mock("@/lib/prisma", () => ({
     affectedArea: { update: vi.fn().mockResolvedValue({}) },
     scopeItem: {
       createMany: (...a: unknown[]) => mockScopeItemCreateMany(...a),
+      findMany: (...a: unknown[]) => mockScopeItemFindMany(...a),
     },
     costEstimate: {
       createMany: (...a: unknown[]) => mockCostEstimateCreateMany(...a),
+      deleteMany: (...a: unknown[]) => mockCostEstimateDeleteMany(...a),
     },
   },
 }));
@@ -215,6 +219,8 @@ describe("submit route — RA-7893 business pricing", () => {
       }),
     );
     mockScopeItemCreateMany.mockResolvedValue({ count: 0 });
+    mockScopeItemFindMany.mockImplementation(async () => mockScopeItemCreateMany.mock.calls[0][0].data);
+    mockCostEstimateDeleteMany.mockResolvedValue({ count: 0 });
     mockCostEstimateCreateMany.mockResolvedValue({ count: 0 });
     mockLiveTeacherFindFirst.mockResolvedValue(null);
     mockEstimateCosts.mockResolvedValue({ items: [], contingency: 0 });
@@ -253,6 +259,24 @@ describe("submit route — RA-7893 business pricing", () => {
     expect(priced.map(({ id, description }) => ({ id, description }))).toEqual(
       saved.map(({ id, description }) => ({ id, description })),
     );
+  });
+
+  it("prices work added before submitting too, in place of an earlier estimate", async () => {
+    mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: BUSINESS_RATES });
+    const added = { id: "by-hand", itemType: "call_out_fee", description: "Call-out" };
+    mockScopeItemFindMany.mockImplementation(async () => [
+      added,
+      ...mockScopeItemCreateMany.mock.calls[0][0].data,
+    ]);
+    const { POST } = await import("../route");
+    expect((await POST(submit(), params)).status).toBe(200);
+
+    expect(mockScopeItemFindMany.mock.calls[0][0].where).toEqual({ inspectionId: "insp-1", isSelected: true });
+    expect(mockEstimateCosts.mock.calls[0][0][0]).toEqual(added);
+    // The project manager's own line stays.
+    expect(mockCostEstimateDeleteMany).toHaveBeenCalledExactlyOnceWith({
+      where: { inspectionId: "insp-1", OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] },
+    });
   });
 
   it("prices nothing when the inspection's business cannot be proven", async () => {

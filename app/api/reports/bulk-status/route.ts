@@ -153,15 +153,17 @@ export async function PATCH(request: NextRequest) {
             },
           });
           for (const report of undated) {
-            await tx.report.update({
-              where: { id: report.id },
+            // Only while it is still undated: a date saved meanwhile stands.
+            await tx.report.updateMany({
+              where: { id: report.id, completionDate: null },
               data: { completionDate: reportCompletedAt(report) },
             });
           }
         }
         if (newStatus === "APPROVED") {
           await tx.report.updateMany({
-            where: { ...chosen, completionDate: null },
+            // A date still to come is when it was due: it is finished today.
+            where: { AND: [chosen, { OR: [{ completionDate: null }, { completionDate: { gt: now } }] }] },
             data: { completionDate: now },
           });
         }

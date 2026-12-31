@@ -56,10 +56,11 @@ function report() {
       scopeItems: PRICED.map((_, i) => ({
         id: `scope-${i}`,
         description: `Priced line ${i}`,
-        itemType: "LABOUR",
+        // Priced work in contaminated water: a contingency of 12%.
+        itemType: "administration_fee",
         quantity: 1,
         unit: "each",
-        justification: null,
+        justification: "Category 2 water" as string | null,
       })),
       costEstimates: [
         ...PRICED.map((amount, i) => ({
@@ -138,12 +139,12 @@ it("sends the quantity that was priced, so quantity times price is the subtotal"
   given(() => ({
     scopeItems: [
       // No quantity of its own: the estimate priced the usual five days.
-      { id: "a", description: "Dehumidifier", itemType: "install_dehumidification", quantity: null, unit: null, justification: null },
+      { id: "a", description: "Dehumidifier", itemType: "install_dehumidification", quantity: null, unit: null, justification: null, updatedAt: new Date(1) },
       // There was no rate for this one.
       { id: "b", description: "Other", itemType: "other", quantity: 3, unit: "each", justification: null },
     ],
     costEstimates: [
-      { scopeItemId: "a", description: "Dehumidifier", quantity: 5, unit: "day", rate: 90, subtotal: 450, contingency: 0, total: 450 },
+      { scopeItemId: "a", description: "Dehumidifier", quantity: 5, unit: "day", rate: 90, subtotal: 450, contingency: 0, total: 450, createdAt: new Date(2) },
       { scopeItemId: "b", description: "No rate configured: Other", quantity: 3, unit: "each", rate: 0, subtotal: 0, contingency: 0, total: 0 },
     ],
   }));
@@ -193,6 +194,20 @@ it.each([
   ["a quantity changed since", ({ scopeItems }) => ({
     scopeItems: scopeItems.map((item, i) => (i ? item : { ...item, quantity: 4 })),
   })],
+  ["hire set to no days since", ({ scopeItems }) => ({
+    scopeItems: scopeItems.map((item, i) => (i ? item : { ...item, quantity: 0 })),
+  })],
+  ["a quantity taken off since, though the usual one is the same", ({ scopeItems, costEstimates }) => ({
+    scopeItems: scopeItems.map((item, i) => (i ? item : { ...item, quantity: null, updatedAt: new Date(2) })),
+    costEstimates: costEstimates.map((line) => ({ ...line, createdAt: new Date(1) })),
+  })],
+  ["the water category changed since, which the contingency follows", ({ scopeItems }) => ({
+    scopeItems: scopeItems.map((item) => ({ ...item, justification: "Category 1 water" })),
+  })],
+  ["an older line, naming no item, whose item was changed since", ({ scopeItems, costEstimates }) => ({
+    scopeItems: scopeItems.map((item) => ({ ...item, updatedAt: new Date(2) })),
+    costEstimates: costEstimates.map((line) => ({ ...line, scopeItemId: null, createdAt: new Date(1) })),
+  })],
   ["the estimate saved twice", ({ costEstimates }) => ({ costEstimates: [...costEstimates, ...costEstimates] })],
 ] satisfies Array<[string, Parameters<typeof given>[0]]>)(
   "sends nothing with %s, and says to estimate again",
@@ -204,3 +219,25 @@ it.each([
     expect(syncAll).not.toHaveBeenCalled();
   },
 );
+
+it("sends a rate with parts of a cent as one amount, so every system gets the same total", async () => {
+  given(({ scopeItems }) => ({
+    scopeItems: [{ ...scopeItems[0], quantity: 5 }],
+    costEstimates: [
+      { scopeItemId: "scope-0", description: "Priced line 0", quantity: 5, unit: "each", rate: 65.004, subtotal: 325.02, contingency: 0, total: 325.02 },
+    ],
+  }));
+  expect((await sync()).status).toBe(200);
+  expect(sent().scopeItems).toMatchObject([
+    { description: "Priced line 0 (5 each at $65.004)", quantity: 1, unitPriceExGST: 32502, subtotalExGST: 32502 },
+  ]);
+  expect(sent().totalExGST).toBe(32502);
+});
+
+it("names what a line is and the work it prices apart, for the account it goes to", async () => {
+  given(({ costEstimates }) => ({
+    costEstimates: costEstimates.map((line) => ({ ...line, category: "Equipment" })),
+  }));
+  await sync();
+  expect(sent().scopeItems[0]).toMatchObject({ category: "Equipment", itemType: "administration_fee" });
+});

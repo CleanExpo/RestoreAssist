@@ -583,9 +583,14 @@ export async function POST(
               Cookie: request.headers.get("cookie") || "",
             },
             body: JSON.stringify(syncPayload),
-          }).catch((err) =>
-            console.error("[NIR Sync] Auto-trigger failed:", err),
-          );
+          })
+            .then(async (res) => {
+              if (res.ok) return;
+              console.error("[NIR Sync] Auto-trigger refused:", res.status, await res.text());
+            })
+            .catch((err) =>
+              console.error("[NIR Sync] Auto-trigger failed:", err),
+            );
         } catch (syncErr) {
           console.error(
             "[NIR Sync] Could not trigger integration sync:",
@@ -823,8 +828,15 @@ async function processInspectionComplete(
     );
     return { pricingRefused: true as const };
   }
+  // Everything selected on the job is priced, as it is when the estimate is
+  // generated from the job page: work the technician added before submitting
+  // is part of the scope too.
+  const selectedItems = await prisma.scopeItem.findMany({
+    where: { inspectionId, isSelected: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
   const costEstimate = await estimateCosts(
-    scopeItems,
+    selectedItems,
     buildingCodeRequirements?.state,
     pricing.rates,
     null,
@@ -842,14 +854,21 @@ async function processInspectionComplete(
     return { pricingRefused: true as const };
   }
 
-  // Save cost estimates — rows built by the shared line helper (RA-7708).
-  // One batched write instead of N sequential creates.
-  await prisma.costEstimate.createMany({
-    data: buildEstimateLines(costEstimate).map((line) => ({
-      inspectionId,
-      ...line,
-    })),
-  });
+  // Save cost estimates — rows built by the shared line helper (RA-7708). They
+  // take the place of an estimate made before submitting, which priced some of
+  // the same work.
+  await prisma.$transaction([
+    prisma.costEstimate.deleteMany({
+      // The project manager's charge is the business's own line, not a price.
+      where: { inspectionId, OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] },
+    }),
+    prisma.costEstimate.createMany({
+      data: buildEstimateLines(costEstimate).map((line) => ({
+        inspectionId,
+        ...line,
+      })),
+    }),
+  ]);
 
   // Update status to ESTIMATED — terminal state of the AI submit
   // pipeline. Promotion to the COMPLETED terminal state is owned by

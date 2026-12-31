@@ -626,8 +626,10 @@ export async function generateIICRCReportPDF(
     data.insurerClaimNumber ?? "(To be completed by insurer)",
   );
   w.kv("Date of Inspection:", fmtDate(data.inspectionDate));
-  if (data.completionDate)
-    w.kv("Completion Date:", fmtDate(data.completionDate));
+  if (data.completionDate) {
+    const due = new Date(data.completionDate) > new Date();
+    w.kv(due ? "Expected Completion:" : "Completion Date:", fmtDate(data.completionDate));
+  }
   w.kv("Hazard Type:", data.hazardType ?? claimProfile.shortLabel);
   w.gap(6);
   w.rule();

@@ -3,7 +3,10 @@
  *
  * Trigger NIR sync to all connected integrations (or a specific one).
  *
- * Body: { reportId: string, targetIntegrationId?: string }
+ * Body: { reportId: string, targetIntegrationId?: string, sendAgain?: boolean }
+ *
+ * A job goes to each system once. Sending it again answers with the first
+ * delivery, unless `sendAgain` says that a second one is wanted.
  *
  * Schema field mapping (verified against prisma/schema.prisma):
  *   report.hazardType              → damageType (WATER/FIRE/MOULD/GENERAL)
@@ -11,7 +14,6 @@
  *   report.technicianName          → technician
  *   report.waterCategory           → waterCategory (IICRC S500 field)
  *   report.waterClass              → waterClass (IICRC S500 field)
- *   report.totalCost               → fallback total
  *   report.inspection.scopeItems   → scope items (NOT report.scopeItems)
  *   report.inspection.costEstimates → financial totals
  *   scopeItem.justification        → iicrcRef
@@ -33,11 +35,14 @@ import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 import { computeGstCents } from "@/lib/gst-rules";
 import { cents } from "@/lib/analytics/report-period";
 import { matchEstimate } from "@/lib/estimate-scope-match";
+import { stateFromPostcode } from "@/lib/anz/postcode-state";
 
 const syncRequest = z.object({
   reportId: z.string().trim().min(1),
   /** Left out, the job goes to every connected system. A blank one names none. */
   targetIntegrationId: z.string().trim().min(1).optional(),
+  /** Sends a job once more that was already sent, or may have been. */
+  sendAgain: z.boolean().optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -57,7 +62,7 @@ export async function POST(request: NextRequest) {
         message: "reportId required, and targetIntegrationId must name one integration or be left out",
         status: 400,
       });
-    const { reportId, targetIntegrationId } = body.data;
+    const { reportId, targetIntegrationId, sendAgain } = body.data;
 
     const report = await prisma.report.findUnique({
       where: { id: reportId },
@@ -150,10 +155,17 @@ export async function POST(request: NextRequest) {
         status: 409,
       });
     }
-    // The amount recorded on the report stands only where there is no estimate:
-    // one that comes to $0 is worth $0.
-    const totalExGST =
-      costEstimates.length > 0 ? estimatedExGST : Math.round((report.totalCost ?? 0) * 100);
+    // An amount recorded on the report has no lines behind it, and may already
+    // include GST. Sent on, it would be a total over lines that come to $0.
+    if (costEstimates.length === 0 && (report.totalCost ?? 0) !== 0) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "This job has a total but no itemised cost estimate. Generate the cost estimate from the job, then sync it.",
+        status: 409,
+      });
+    }
+    const totalExGST = estimatedExGST;
     const gstAmount = computeGstCents(totalExGST, gstTreatment.country);
     const totalIncGST = totalExGST + gstAmount;
 
@@ -166,6 +178,10 @@ export async function POST(request: NextRequest) {
       clientPhone: report.client?.phone ?? undefined,
       clientAddress: report.client?.address ?? undefined,
       propertyAddress: report.propertyAddress,
+      propertyState:
+        (gstTreatment.country === "AU" &&
+          stateFromPostcode(inspection?.propertyPostcode ?? report.propertyPostcode)) ||
+        undefined,
       reportNumber: report.reportNumber ?? report.id,
       damageType: mapDamageType(report.hazardType),
       waterCategory: (report.waterCategory ??
@@ -186,19 +202,17 @@ export async function POST(request: NextRequest) {
               .map(({ line, match }) => {
                 const item = "item" in match ? match.item : undefined;
                 return {
-                  description: line.description,
-                  category: item?.itemType ?? line.category,
-                  quantity: line.quantity,
-                  unit: line.unit,
-                  unitPriceExGST: Math.round(line.rate * 100),
+                  ...pricedInCents(line),
+                  category: line.category,
+                  itemType: item?.itemType,
                   gstRate: gstTreatment.ratePercent,
-                  subtotalExGST: Math.round(line.subtotal * 100),
                   iicrcRef: item?.justification ?? undefined,
                 };
               })
           : (inspection?.scopeItems ?? []).map((item) => ({
               description: item.description,
               category: item.itemType,
+              itemType: item.itemType,
               quantity: item.quantity ?? 1,
               unit: item.unit ?? "each",
               unitPriceExGST: 0,
@@ -226,9 +240,11 @@ export async function POST(request: NextRequest) {
             session.user.id,
             targetIntegrationId,
             payload,
+            undefined,
+            sendAgain,
           ),
         ]
-      : await syncNIRToAllConnectedIntegrations(session.user.id, payload);
+      : await syncNIRToAllConnectedIntegrations(session.user.id, payload, sendAgain);
 
     return NextResponse.json({
       results,
@@ -237,11 +253,38 @@ export async function POST(request: NextRequest) {
         success: results.filter((r) => r.status === "success").length,
         errors: results.filter((r) => r.status === "error").length,
         skipped: results.filter((r) => r.status === "skipped").length,
+        incomplete: results.filter((r) => r.warning).length,
       },
     });
   } catch (error) {
     return fromException(request, error, { stage: "nir-sync" });
   }
+}
+
+/**
+ * A line in whole cents. Where the rate has parts of a cent, quantity times the
+ * rounded rate isn't the line's amount, and a system that works it out itself
+ * would differ from the total. Such a line goes as one, at its amount.
+ */
+function pricedInCents(line: {
+  description: string;
+  quantity: number;
+  unit: string;
+  rate: number;
+  subtotal: number;
+}) {
+  const unitPriceExGST = Math.round(line.rate * 100);
+  const subtotalExGST = Math.round(line.subtotal * 100);
+  const { description, quantity, unit } = line;
+  return Math.round(quantity * unitPriceExGST) === subtotalExGST
+    ? { description, quantity, unit, unitPriceExGST, subtotalExGST }
+    : {
+        description: `${description} (${quantity} ${unit} at $${line.rate})`,
+        quantity: 1,
+        unit: "lot",
+        unitPriceExGST: subtotalExGST,
+        subtotalExGST,
+      };
 }
 
 function mapDamageType(

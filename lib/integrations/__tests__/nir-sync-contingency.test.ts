@@ -19,7 +19,7 @@ vi.mock("../oauth-handler", () => ({
     isExpired: false,
   })),
   markIntegrationError: vi.fn(),
-  logSync: vi.fn(),
+  logSync: vi.fn(async () => {}),
 }));
 
 vi.mock("@/lib/prisma", () => ({
@@ -189,3 +189,18 @@ describe.each(["AU", "NZ"] as const)("RA-7736 contingency export (%s)", (country
     );
   });
 });
+
+it.each([["VIC", ["Damage Type", "State"]], [undefined, ["Damage Type"]]])(
+  "Xero: a job in %s is tracked by %o, and never by a state that isn't its own",
+  async (propertyState, names) => {
+    await syncNIRJobToXero("integ_xero", { ...payload("AU"), propertyState });
+    const [invoice] = posted.find((p) => p.url.endsWith("/Invoices"))!.body.Invoices;
+    // Every line that carries an amount, the contingency included.
+    const priced = invoice.LineItems.filter((line: any) => line.LineAmount > 0);
+    expect(priced).toHaveLength(PRICED_CENTS.length + 1);
+    for (const line of priced) {
+      expect(line.TrackingCategories.map((t: any) => t.Name)).toEqual(names);
+      if (propertyState) expect(line.TrackingCategories[1].Option).toBe(propertyState);
+    }
+  },
+);

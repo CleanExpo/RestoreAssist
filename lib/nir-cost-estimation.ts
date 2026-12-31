@@ -631,15 +631,25 @@ function buildEstimateItem(
 export function quantityPriced(item: Pick<ScopeItemInput, "itemType" | "quantity">): number {
   const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
   if (config) return resolveQuantity(item, config);
-  return item.quantity != null && item.quantity > 0 ? item.quantity : 1;
+  return item.quantity != null && item.quantity >= 0 ? item.quantity : 1;
+}
+
+/** The contingency percentage these items are priced with. */
+export function contingencyPercentageFor(items: ScopeItemInput[]): number {
+  return calculateContingencyPercentage(
+    items
+      .map((item) => ({ ...item, itemType: resolveScopeItemType(item.itemType) }))
+      .filter((item) => SCOPE_ITEM_NRPG_CONFIG[item.itemType]),
+  );
 }
 
 function resolveQuantity(
   scopeItem: Pick<ScopeItemInput, "quantity">,
   config: ScopeItemNRPGConfig,
 ): number {
-  // If a quantity is already set on the scope item, honour it
-  if (scopeItem.quantity != null && scopeItem.quantity > 0) {
+  // If a quantity is already set on the scope item, honour it. None at all is
+  // a quantity too: hire set to 0 days isn't charged at the usual five.
+  if (scopeItem.quantity != null && scopeItem.quantity >= 0) {
     return scopeItem.quantity;
   }
 

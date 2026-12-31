@@ -1,4 +1,5 @@
 import { reportCompletedAt } from "@/lib/analytics/report-period";
+import { madeElsewhere } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -99,6 +100,10 @@ export async function GET(request: NextRequest) {
 
     const memberMap = new Map(teamMembers.map((m) => [m.id, m]));
     const fetchLimit = Math.max(limit * 3, 100);
+    // The business's own work: not the sample it was given to look at, nor what
+    // someone made before joining it.
+    const elsewhere = await madeElsewhere(currentUser.organizationId);
+    const ownWork = { userId: { in: memberIds }, NOT: elsewhere };
 
     const [
       recentReports,
@@ -108,11 +113,9 @@ export async function GET(request: NextRequest) {
       recentInterviews,
     ] = await Promise.all([
       prisma.report.findMany({
-        where: {
-          userId: { in: memberIds },
-          createdAt: { gte: since },
-        },
-        orderBy: { createdAt: "desc" },
+        // A report made earlier can still have been finished in this period.
+        where: { ...ownWork, isSample: false, updatedAt: { gte: since } },
+        orderBy: { updatedAt: "desc" },
         take: fetchLimit,
         select: {
           id: true,
@@ -165,11 +168,8 @@ export async function GET(request: NextRequest) {
 
       prisma.inspection
         .findMany({
-          where: {
-            userId: { in: memberIds },
-            createdAt: { gte: since },
-          },
-          orderBy: { createdAt: "desc" },
+          where: { ...ownWork, updatedAt: { gte: since } },
+          orderBy: { updatedAt: "desc" },
           take: fetchLimit,
           select: {
             id: true,
@@ -185,7 +185,7 @@ export async function GET(request: NextRequest) {
       prisma.interviewSession
         .findMany({
           where: {
-            userId: { in: memberIds },
+            ...ownWork,
             status: "COMPLETED",
             completedAt: { not: null, gte: since },
           },
@@ -205,6 +205,7 @@ export async function GET(request: NextRequest) {
 
     function addActivity(item: ActivityItem) {
       if (activityTypeFilter && item.type !== activityTypeFilter) return;
+      if (item.timestamp < since.toISOString()) return;
       activities.push(item);
     }
 

@@ -7,6 +7,8 @@ export type ClientPortalApprovalDto = {
   clientComments: string | null;
 };
 
+import { shownCompletionDate } from "@/lib/analytics/report-period";
+
 export type ClientPortalReportListItem = {
   id: string;
   title: string;
@@ -55,7 +57,7 @@ export function toClientPortalReportListItem(
     hazardType: report.hazardType,
     createdAt: report.createdAt,
     updatedAt: report.updatedAt,
-    completionDate: report.completionDate,
+    completionDate: shownCompletionDate(report),
     pendingApprovals,
     approvedCount,
     rejectedCount,
@@ -97,7 +99,7 @@ export function toClientPortalReportDetail(report: {
     hazardType: report.hazardType,
     createdAt: report.createdAt,
     updatedAt: report.updatedAt,
-    completionDate: report.completionDate,
+    completionDate: shownCompletionDate(report),
     scopeOfWorksDocument: null,
     costEstimationDocument: null,
     client: report.client,

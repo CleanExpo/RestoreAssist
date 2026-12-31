@@ -98,47 +98,53 @@ export async function POST(
     const { id } = await params;
     const { action, changes } = await request.json();
 
-    const report = await prisma.report.findUnique({
-      where: { id, ...(await ownRecords(user.id)) },
+    const own = { id, ...(await ownRecords(user.id)) };
+    // Read and added to under a lock, so that two entries saved at the same
+    // moment both stay, and nothing else saved meanwhile is written back.
+    const added = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Report" WHERE "id" = ${id} FOR UPDATE`;
+      const report = await tx.report.findUnique({ where: own });
+      if (!report) return null;
+
+      const currentVersion = report.reportVersion || 1;
+      const newVersion = currentVersion + 1;
+
+      const existingHistory = report.versionHistory
+        ? JSON.parse(report.versionHistory)
+        : [];
+
+      const newEntry = {
+        version: newVersion,
+        date: new Date().toISOString(),
+        action: action || "Report regenerated",
+        changes: changes || [],
+        changedBy: user.name || user.email,
+      };
+
+      const updatedHistory = [...existingHistory, newEntry];
+
+      await tx.report.update({
+        where: own,
+        data: {
+          versionHistory: JSON.stringify(updatedHistory),
+          reportVersion: newVersion,
+          lastEditedBy: user.id,
+          lastEditedAt: new Date(),
+          // Finished without a date: keep the one its figures go by.
+          completionDate: report.completionDate ?? reportCompletedAt(report),
+        },
+      });
+      return { updatedHistory, newVersion };
     });
 
-    if (!report) {
+    if (!added) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Report not found",
         status: 404,
       });
     }
-
-    const currentVersion = report.reportVersion || 1;
-    const newVersion = currentVersion + 1;
-
-    const existingHistory = report.versionHistory
-      ? JSON.parse(report.versionHistory)
-      : [];
-
-    const newEntry = {
-      version: newVersion,
-      date: new Date().toISOString(),
-      action: action || "Report regenerated",
-      changes: changes || [],
-      changedBy: user.name || user.email,
-    };
-
-    const updatedHistory = [...existingHistory, newEntry];
-
-    await prisma.report.update({
-      where: { id, ...(await ownRecords(user.id)) },
-      data: {
-        versionHistory: JSON.stringify(updatedHistory),
-        reportVersion: newVersion,
-        lastEditedBy: user.id,
-        lastEditedAt: new Date(),
-        // Finished without a date: keep the one its figures go by.
-        completionDate: report.completionDate ?? reportCompletedAt(report),
-      },
-    });
-
+    const { updatedHistory, newVersion } = added;
     return NextResponse.json({
       versionHistory: await moneySafe(session, updatedHistory),
       newVersion,

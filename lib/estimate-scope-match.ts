@@ -6,7 +6,7 @@
  * together has to compare them first.
  */
 import { defaultDescription, NO_RATE_PREFIX } from "@/lib/estimate-lines";
-import { quantityPriced } from "@/lib/nir-cost-estimation";
+import { contingencyPercentageFor, quantityPriced } from "@/lib/nir-cost-estimation";
 
 export interface PricedLine {
   scopeItemId: string | null;
@@ -26,6 +26,8 @@ export interface SelectedItem {
   description: string;
   quantity: number | null;
   unit: string | null;
+  /** Names the water category, which sets the contingency. */
+  justification?: string | null;
   updatedAt: Date;
 }
 
@@ -62,13 +64,17 @@ function plainUnit(unit: string): string {
 
 /**
  * Whether the estimate would still give this item the line's amount. An item
- * with no quantity is priced at its type's usual one. Its unit is not used for
- * the price, so a unit that differs only counts when the item was changed after
- * the line was made: before that, the estimate had seen it.
+ * with no quantity is priced at its type's usual one, and its unit is not used
+ * for the price. Either only counts as agreeing when the item hasn't been
+ * changed since the line was made: until then, the estimate had seen it so.
  */
 const sameAmount = (line: PricedLine, item: SelectedItem) =>
   quantityPriced(item) === line.quantity &&
-  (!item.unit || plainUnit(item.unit) === plainUnit(line.unit) || item.updatedAt <= line.createdAt);
+  (item.updatedAt <= line.createdAt ||
+    (item.quantity != null && !!item.unit && plainUnit(item.unit) === plainUnit(line.unit)));
+
+/** The percentage a contingency line says it was worked out at, if it says one. */
+const percentageOn = (line: PricedLine) => /\((\d+(?:\.\d+)?)%\)\s*$/.exec(line.description)?.[1];
 
 const isJobCharge = (line: PricedLine) =>
   !line.scopeItemId &&
@@ -88,7 +94,13 @@ export function matchEstimate<Line extends PricedLine, Item extends SelectedItem
 
   // Lines that name their item go first, so that none loses it to a guess.
   for (const line of lines) {
-    if (isJobCharge(line)) matches.set(line, { kind: "job" });
+    if (isJobCharge(line)) {
+      // The contingency follows from the whole scope, such as its water
+      // category, so it can go out of date while every other line stands.
+      const percentage = line.lineKind === "SPM" ? undefined : percentageOn(line);
+      const same = percentage === undefined || Number(percentage) === contingencyPercentageFor(items);
+      matches.set(line, { kind: same ? "job" : "changed" });
+    }
     if (!line.scopeItemId) continue;
     const item = items.find((i) => i.id === line.scopeItemId);
     if (!item || !left.delete(item)) matches.set(line, { kind: "gone" });
@@ -113,7 +125,9 @@ export function matchEstimate<Line extends PricedLine, Item extends SelectedItem
         continue;
       }
       left.delete(item);
-      if (!sameAmount(line, item)) matches.set(line, { kind: "changed", ...(sure && { item }) });
+      // Words alone don't say which kind of work was priced: an item changed
+      // since may have been another machine then.
+      if (item.updatedAt > line.createdAt || !sameAmount(line, item)) matches.set(line, { kind: "changed", ...(sure && { item }) });
       else matches.set(line, sure ? { kind: "current", item } : { kind: "unclear" });
     }
   }

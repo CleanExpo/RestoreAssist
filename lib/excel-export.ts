@@ -1,3 +1,4 @@
+import { shownCompletionDate } from "@/lib/analytics/report-period";
 import ExcelJS from "exceljs";
 import { format } from "date-fns";
 import { versionHistoryForExport } from "@/lib/reports/version-history-export";
@@ -237,7 +238,7 @@ export async function generateSingleReportExcel(
       field: "Estimated Drying Duration (days)",
       value: report.estimatedDryingDuration?.toString() || "N/A",
     },
-    { field: "Completion Date", value: formatDateOnly(report.completionDate) },
+    { field: "Completion Date", value: formatDateOnly(shownCompletionDate(report)) },
     { field: "Created At", value: formatDate(report.createdAt) },
     { field: "Last Updated", value: formatDate(report.updatedAt) },
     { field: "Last Edited By", value: report.lastEditedBy || "N/A" },

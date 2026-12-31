@@ -257,6 +257,19 @@ export function reportCompletedAt(report: {
 }
 
 /**
+ * The completion date to show a reader. A date still to come is when the work
+ * is due, and work that was reopened isn't finished, so neither is one.
+ */
+export function shownCompletionDate<T extends Date | string>(report: {
+  status: string;
+  completionDate?: T | null;
+}): T | null {
+  const { status, completionDate } = report;
+  if (status === "DRAFT" || status === "PENDING" || !completionDate) return null;
+  return new Date(completionDate) <= new Date() ? completionDate : null;
+}
+
+/**
  * The one event a report shows in recent activity, and when it happened: its
  * completion, else its last change, else its creation. Saving a new report
  * touches it more than once, so a change within a minute counts as part of
