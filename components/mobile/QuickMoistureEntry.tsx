@@ -339,7 +339,11 @@ export function QuickMoistureEntry({
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() => setIsBaseline((v) => !v)}
+          // A point being dried can't be its own reference.
+          onClick={() => {
+            setIsBaseline(!isBaseline);
+            setIsMonitoringPoint(false);
+          }}
           className={cn(
             "px-3 py-2 rounded-xl text-sm font-medium transition-colors",
             isBaseline
@@ -351,7 +355,10 @@ export function QuickMoistureEntry({
         </button>
         <button
           type="button"
-          onClick={() => setIsMonitoringPoint((v) => !v)}
+          onClick={() => {
+            setIsMonitoringPoint(!isMonitoringPoint);
+            setIsBaseline(false);
+          }}
           className={cn(
             "px-3 py-2 rounded-xl text-sm font-medium transition-colors",
             isMonitoringPoint

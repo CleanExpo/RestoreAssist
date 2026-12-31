@@ -183,6 +183,24 @@ describe("DryingGoalPanel", () => {
     expect(screen.queryByText(/Certified and signed off/)).toBeNull();
   });
 
+  it("can't be signed while a reading on this page is still being sent", async () => {
+    api.load.mockResolvedValue(open);
+    const panel = (savingReading: boolean) => <DryingGoalPanel inspectionId="job-1" areas={[]} savingReading={savingReading} />;
+    const { rerender } = render(panel(false));
+    fireEvent.click(await screen.findByRole("checkbox"));
+    // The send starts while the device's queue is being looked at.
+    let answer = (_waiting: number) => {};
+    queued.look.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(await certifyButton());
+    rerender(panel(true));
+    await act(async () => answer(0));
+    expect(api.certify).not.toHaveBeenCalled();
+    expect(screen.getByRole("checkbox")).toHaveProperty("disabled", true);
+    expect(screen.getByText(/A moisture reading is being saved/)).toBeTruthy();
+    rerender(panel(false));
+    expect(screen.getByRole("checkbox")).toHaveProperty("disabled", false);
+  });
+
   it("names the wet readings a later one stands in for", async () => {
     const evidence = [reading({ replaced: [{ id: "w", moistureLevel: 30, unit: "WME", recordedAt: "2026-12-20T00:00:00.000Z" }] })];
     api.load.mockResolvedValue({ ...open, evidence });

@@ -21,13 +21,26 @@ vi.mock("@/components/inspection/MeterPhotoCapture", () => ({
     inspectionId: string;
     mode: string;
     onReadingAccepted?: () => void;
+    onReadingInFlight?: (inFlight: boolean) => void;
   }) => {
     capture.props.push({ inspectionId: props.inspectionId, mode: props.mode });
     return (
-      <button type="button" onClick={() => props.onReadingAccepted?.()}>
-        Accept meter reading
-      </button>
+      <>
+        <button type="button" onClick={() => props.onReadingAccepted?.()}>
+          Accept meter reading
+        </button>
+        <button type="button" onClick={() => props.onReadingInFlight?.(true)}>Send</button>
+        <button type="button" onClick={() => props.onReadingInFlight?.(false)}>Sent</button>
+      </>
     );
+  },
+}));
+
+const panel = vi.hoisted(() => ({ saving: false as boolean | undefined }));
+vi.mock("@/components/inspection/DryingGoalPanel", () => ({
+  default: (props: { savingReading?: boolean }) => {
+    panel.saving = props.savingReading;
+    return null;
   },
 }));
 
@@ -86,6 +99,16 @@ describe("RA-8229 photo-to-reading on the drying monitoring page", () => {
       inspectionId: "job-1",
       mode: "moisture",
     });
+  });
+
+  it("holds the sign-off while a reading is sent, then reloads even if its photo fails (RA-8804)", async () => {
+    await renderPage();
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Send" })));
+    expect(panel.saving).toBe(true);
+    expect(reportFetches).toBe(1);
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Sent" })));
+    expect(panel.saving).toBe(false);
+    await vi.waitFor(() => expect(reportFetches).toBe(2));
   });
 
   it("reloads the drying log after a reading is accepted", async () => {

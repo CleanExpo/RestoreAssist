@@ -79,6 +79,7 @@ import { getDryStandard } from "@/lib/iicrc-dry-standards";
 import {
   MEASURED_AGAIN_NEEDED,
   MEASURED_AGAIN_SHARED,
+  REFERENCE_ALSO_MEASURED,
   REFERENCE_MISSING,
   REFERENCE_NEEDED,
   SCALE_NOT_RECORDED,
@@ -436,6 +437,26 @@ describe("only the very same point is replaced by a later reading", () => {
     expect(held.message).toContain(MEASURED_AGAIN_SHARED);
     north.affectedArea = "South";
     expect((await startAndSign(answer)).status).toBe("ACHIEVED");
+  });
+
+  it("names an earlier wet area that a wetter visit in between would hide", async () => {
+    const bath = lounge({ affectedArea: "Bath", moistureLevel: 40, recordedAt: new Date(0) });
+    const between = lounge({ moistureLevel: 30, recordedAt: new Date(1000) });
+    const dry = lounge({ mapX: 0.2, mapY: 0.4 });
+    h.readings.push(bath, between, dry);
+    await startDryingGoal("i1", START);
+    const shown = (await loadDryingGoal("i1"))!.evidence.find((r) => r.id === between.id);
+    expect(shown).toMatchObject({ status: "above-goal", replaced: [{ id: bath.id, area: "Bath", moistureLevel: 40 }] });
+    expect((await startAndSign({ [between.id as string]: dry.id as string })).status).toBe("ACHIEVED");
+    expect(JSON.stringify(h.goal!.finalReadingsSnapshot)).toContain(bath.id as string);
+  });
+
+  it("a reading marked as both reference and monitoring point never sets its own goal", async () => {
+    h.readings.push(reading({ isBaseline: true, isMonitoringPoint: true, moistureLevel: 39 }));
+    const res = await startAndSign();
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.message).toContain(REFERENCE_ALSO_MEASURED);
+    expect(await wetPoints()).toMatchObject([{ moistureLevel: 39, goal: 12 }]);
   });
 
   it("two earlier visits to one point can share the later reading", async () => {

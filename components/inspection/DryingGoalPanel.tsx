@@ -27,6 +27,8 @@ interface DryingGoalPanelProps {
   areas: ReadonlyArray<{ category: string | null; class: string | null }>;
   /** Changes when a reading is added, so the goal is read again. */
   readingsVersion?: number;
+  /** A reading on this page is being sent, so these aren't the latest yet. */
+  savingReading?: boolean;
 }
 
 const selectClass =
@@ -130,6 +132,7 @@ function JobDryingGoal({
   inspectionId,
   areas,
   readingsVersion = 0,
+  savingReading = false,
 }: DryingGoalPanelProps) {
   const fieldId = useId();
   const [goal, setGoal] = useState<DryingGoal | null>(null);
@@ -233,11 +236,13 @@ function JobDryingGoal({
       ((r.status === "above-goal" || r.status === "measured-again") && !measuredAgain[r.id]),
   );
   const measured = (goal?.evidence ?? []).some((r) => r.kind === "point");
-  const canSign = queued.count === 0 && measured && !unanswered;
+  const canSign = queued.count === 0 && !savingReading && measured && !unanswered;
+  const savingNow = useRef(savingReading);
+  savingNow.current = savingReading;
   const certify = async (evidenceVersion: string) => {
     // One may have been saved on this device since the last look.
     const waiting = await queued.look();
-    if (waiting !== 0) {
+    if (waiting !== 0 || savingNow.current) {
       setConfirmed(false);
       return;
     }
@@ -360,6 +365,12 @@ function JobDryingGoal({
               ? "The sign-off below doesn't cover what is still on this device."
               : "Sign-off opens once they have synced."}{" "}
             If one failed, fix it under Sync failed first.
+          </p>
+        )}
+        {goal && savingReading && (
+          <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
+            A moisture reading is being saved.{" "}
+            {signed ? "The sign-off below may not cover it." : "Sign-off opens once it is on the job."}
           </p>
         )}
         {goal && queued.failed && (

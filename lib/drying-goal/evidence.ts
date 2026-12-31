@@ -62,6 +62,8 @@ export const MEASURED_AGAIN_NEEDED =
   "Some earlier readings above goal have a later reading nearby. For each one, say which later reading measured that point again.";
 export const MEASURED_AGAIN_SHARED =
   "One later reading stands in for two different rooms or areas, but it can only have measured one of them. Read each one again.";
+export const REFERENCE_ALSO_MEASURED =
+  "A reading is marked as both a reference and a monitoring point. It can't set its own goal, so it counts as a point. Take the reference again in an unaffected area.";
 export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
@@ -143,7 +145,7 @@ export interface JudgedPoint {
   /** Later readings at goal that may have measured this point again. */
   later: string[];
   measuredAgainBy: string | null;
-  /** Earlier readings above goal that this one replaced with no pin to prove it. */
+  /** Earlier readings above goal that this one, wet or dry, replaced with no pin to prove it. */
   replaced: DryingReading[];
 }
 
@@ -158,10 +160,12 @@ export function judgeDrying(
   const scaleInUse = rows.some((row) => meterScale(row.unit));
   const scaleUnclear = (row: DryingReading) => scaleInUse && !meterScale(row.unit);
 
+  // A point being dried can't be the dry material it is held to.
+  const isReference = (row: DryingReading) => row.isBaseline && !row.isMonitoringPoint;
   const references = new Map<string, DryingReading>();
   const measured: DryingReading[] = [];
   for (const row of [...rows].sort(newestFirst)) {
-    if (!row.isBaseline) measured.push(row);
+    if (!isReference(row)) measured.push(row);
     else if (!scaleUnclear(row) && surface(row)) {
       const kept = references.get(surfaceAndScale(row));
       // Two references taken at the same time: the drier one is the stricter goal.
@@ -227,7 +231,7 @@ export function judgeDrying(
       status: goal === null ? "not-compared" : atGoal ? "at-goal" : "above-goal",
       later: [],
       measuredAgainBy: null,
-      replaced: atGoal && !pinned ? earlier.filter((r) => r.moistureLevel > target) : [],
+      replaced: goal && !pinned ? earlier.filter((r) => r.moistureLevel > target) : [],
     };
   });
 
@@ -272,6 +276,9 @@ export function judgeDrying(
   if (sharedAcrossRooms) outstanding.push(MEASURED_AGAIN_SHARED);
   else if (stillWet.length < above.length) outstanding.push(MEASURED_AGAIN_NEEDED);
   if (references.size === 0) outstanding.push(REFERENCE_MISSING);
+  if (outstanding.length > 0 && rows.some((row) => row.isBaseline && row.isMonitoringPoint)) {
+    outstanding.push(REFERENCE_ALSO_MEASURED);
+  }
   if (notCompared.some((p) => scaleUnclear(p.row))) outstanding.push(SCALE_NOT_RECORDED);
   if (notCompared.some((p) => !scaleUnclear(p.row))) outstanding.push(REFERENCE_NEEDED);
   if (monitoringPointCount === 0) outstanding.push(MONITORING_POINT_MISSING);

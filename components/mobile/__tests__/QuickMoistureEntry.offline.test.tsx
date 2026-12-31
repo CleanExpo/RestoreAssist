@@ -258,6 +258,17 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     expect(JSON.parse(String(sent()[1][1].body))).toMatchObject({ unit: "WME", moistureLevel: 9 });
   });
 
+  it("a monitoring point can't also be its own reference (RA-8804)", async () => {
+    operationFetch.mockImplementation(async () => new Response("{}", { status: 201 }));
+    render(<QuickMoistureEntry inspectionId={INSPECTION_ID} />);
+    fireEvent.click(screen.getByRole("button", { name: "Baseline ref" }));
+    fireEvent.click(screen.getByRole("button", { name: "Monitoring point" }));
+    enterWalkthroughReading();
+    const sent = () => operationFetch.mock.calls.filter(([url]) => String(url).endsWith("/moisture"));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(JSON.parse(String(sent()[0][1].body))).toMatchObject({ isBaseline: false, isMonitoringPoint: true });
+  });
+
   it("queues when the moisture route returns a 5xx", async () => {
     operationFetch.mockResolvedValue({
       ok: false,

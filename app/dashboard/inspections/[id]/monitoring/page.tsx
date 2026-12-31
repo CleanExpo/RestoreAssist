@@ -145,6 +145,7 @@ export default function MonitoringPage({
   const [error, setError] = useState<string | null>(null);
   // RA-8229: bumped when a meter photo is accepted, so the log reloads.
   const [reloadKey, setReloadKey] = useState(0);
+  const [savingReading, setSavingReading] = useState(false);
 
   useEffect(() => {
     // A late answer about another job must never land on this one.
@@ -312,6 +313,10 @@ export default function MonitoringPage({
             inspectionId={id}
             mode="moisture"
             onReadingAccepted={() => setReloadKey((key) => key + 1)}
+            onReadingInFlight={(inFlight) => {
+              setSavingReading(inFlight);
+              if (!inFlight) setReloadKey((key) => key + 1);
+            }}
           />
         </CardContent>
       </Card>
@@ -321,6 +326,7 @@ export default function MonitoringPage({
         inspectionId={id}
         areas={report.affectedAreas ?? []}
         readingsVersion={reloadKey}
+        savingReading={savingReading}
       />
 
       {/* ── Empty state ── */}
