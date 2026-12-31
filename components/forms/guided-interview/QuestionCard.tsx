@@ -32,8 +32,18 @@ import { cn } from "@/lib/utils";
 import type { Question } from "@/lib/interview";
 import { answerProblem } from "@/lib/interview/answer-value";
 
+/** What is on a card and not saved, and why it was not. */
+export interface AnswerDraft {
+  answer: unknown;
+  problem: string | null;
+}
+
 interface QuestionCardProps {
   question: Question;
+  /** What the card opens with: something left unsaved, or the saved answer. */
+  initial?: AnswerDraft;
+  /** Told of every change, so that leaving the card loses nothing. */
+  onDraft?: (draft: AnswerDraft) => void;
   /** Rejects, with why, when the answer was not saved. */
   onAnswer: (answer: any) => Promise<void> | void;
   isLoading?: boolean;
@@ -46,15 +56,30 @@ interface QuestionCardProps {
  */
 export function QuestionCard({
   question,
+  initial,
+  onDraft,
   onAnswer,
   isLoading: _isLoading = false,
   answeredQuestions = 0,
   totalQuestions = 0,
 }: QuestionCardProps) {
-  const [answer, setAnswer] = useState<any>(null);
+  const [answer, setAnswerState] = useState<any>(initial?.answer ?? null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
+  const [problem, setProblem] = useState<string | null>(initial?.problem ?? null);
+  const [selectedItems, setSelectedItems] = useState<Set<string>>(
+    new Set(Array.isArray(initial?.answer) ? initial.answer : []),
+  );
+
+  // Nothing changes while an answer is being saved: what is on the card is
+  // what was sent.
+  const setAnswer = useCallback(
+    (next: unknown) => {
+      if (isSubmitting) return;
+      setAnswerState(next);
+      onDraft?.({ answer: next, problem: null });
+    },
+    [isSubmitting, onDraft],
+  );
 
   /**
    * Handle question answer
@@ -69,21 +94,23 @@ export function QuestionCard({
       await onAnswer(answer);
     } catch (error) {
       // What was entered stays, so it can be sent again.
-      setProblem(
+      const why =
         error instanceof Error && error.message
           ? error.message
-          : "Your answer was not saved. Check your connection and try again.",
-      );
+          : "Your answer was not saved. Check your connection and try again.";
+      setProblem(why);
+      onDraft?.({ answer, problem: why });
     } finally {
       setIsSubmitting(false);
     }
-  }, [answer, onAnswer, question]);
+  }, [answer, onAnswer, onDraft, question]);
 
   /**
    * Handle checkbox selection for multiselect
    */
   const handleCheckboxChange = useCallback(
     (value: string, checked: boolean) => {
+      if (isSubmitting) return;
       const newSelected = new Set(selectedItems);
       if (checked) {
         newSelected.add(value);
@@ -93,17 +120,19 @@ export function QuestionCard({
       setSelectedItems(newSelected);
       setAnswer(Array.from(newSelected));
     },
-    [selectedItems],
+    [isSubmitting, selectedItems, setAnswer],
   );
 
   /**
    * Render appropriate input based on question type
    */
   const renderInput = () => {
+    // An older interview can hold a yes or no as true or false.
+    const chosen = answer === true ? "yes" : answer === false ? "no" : answer;
     switch (question.type) {
       case "yes_no":
         return (
-          <RadioGroup value={answer} onValueChange={setAnswer}>
+          <RadioGroup value={chosen} onValueChange={setAnswer}>
             <div className="flex items-center space-x-2">
               <RadioGroupItem value="yes" id="yes" />
               <Label htmlFor="yes" className="cursor-pointer">
@@ -127,7 +156,7 @@ export function QuestionCard({
 
       case "multiple_choice":
         return (
-          <RadioGroup value={answer} onValueChange={setAnswer}>
+          <RadioGroup value={chosen} onValueChange={setAnswer}>
             <div className="space-y-3">
               {question.options?.map((option) => (
                 <div
@@ -242,7 +271,7 @@ export function QuestionCard({
             <Input
               type="number"
               placeholder="Value"
-              value={answer?.value || ""}
+              value={answer?.value ?? ""}
               onChange={(e) =>
                 setAnswer({
                   ...answer,
@@ -356,44 +385,6 @@ export function QuestionCard({
             {renderInput()}
           </fieldset>
         </div>
-
-        {/* Field mappings info - Enhanced */}
-        {question.fieldMappings && question.fieldMappings.length > 0 && (
-          <div className="bg-gradient-to-r from-emerald-50 to-green-50 dark:from-emerald-950/30 dark:to-green-950/30 border-2 border-emerald-200/80 dark:border-emerald-800/60 rounded-xl p-4 shadow-sm">
-            <div className="flex items-start gap-2 mb-3">
-              <div className="w-5 h-5 rounded-full bg-emerald-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                <div className="w-2 h-2 rounded-full bg-emerald-500" />
-              </div>
-              <div className="flex-1">
-                <p className="text-sm font-semibold text-success mb-1">
-                  Auto-population Preview
-                </p>
-                <p className="text-xs text-success">
-                  Answering this question will automatically fill{" "}
-                  {question.fieldMappings.length} field
-                  {question.fieldMappings.length > 1 ? "s" : ""} in your report
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2 mt-3">
-              {question.fieldMappings.map((mapping, idx) => (
-                <div
-                  key={idx}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-success-subtle text-success-subtle-foreground border border-success-subtle-foreground/30"
-                >
-                  <span className="text-xs font-medium">
-                    {mapping.formFieldId}
-                  </span>
-                  {mapping.confidence < 100 && (
-                    <span className="text-[10px] text-success">
-                      {mapping.confidence}%
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
 
         {problem && (
           <p role="alert" className="text-sm font-medium text-destructive">

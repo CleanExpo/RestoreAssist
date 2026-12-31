@@ -15,7 +15,28 @@ import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Sparkles, X, Loader2 } from "lucide-react";
 
+/** A suggested follow-up, and what has been typed to it and not yet saved. */
+export interface FollowUp {
+  /** The same each time this suggestion is saved. */
+  id: string;
+  question: string;
+  reasoning: string;
+  open: boolean;
+  text: string;
+  saving: boolean;
+  error: string | null;
+}
+
+/** Whether leaving now would lose something. */
+export const isUnsaved = (followUp: FollowUp | null): boolean =>
+  followUp !== null && (followUp.saving || followUp.text.trim() !== "");
+
 export interface AISuggestedQuestionProps {
+  /** Kept by the page, so that it outlasts the question it was asked beside. */
+  followUp: FollowUp | null;
+  onFollowUp: React.Dispatch<React.SetStateAction<FollowUp | null>>;
+  /** False once the interview is over: only what is waiting is shown. */
+  suggesting?: boolean;
   sessionId: string;
   answeredQuestions: Array<{ questionText: string; answer: unknown }>;
   remainingQuestions: Array<{ questionText: string }>;
@@ -28,27 +49,19 @@ export interface AISuggestedQuestionProps {
   }) => Promise<void>;
 }
 
-interface Suggestion {
-  id: string;
-  question: string;
-  reasoning: string;
-}
-
 const MIN_ANSWERS = 3;
 
 export function AISuggestedQuestion({
+  followUp: suggestion,
+  onFollowUp: setSuggestion,
+  suggesting = true,
   sessionId,
   answeredQuestions,
   remainingQuestions,
   onAccept,
 }: AISuggestedQuestionProps) {
-  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
-  const [addendum, setAddendum] = useState("");
-  const [showAddendum, setShowAddendum] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
   const lastFetchKeyRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -62,10 +75,10 @@ export function AISuggestedQuestion({
     .join("|");
 
   // Something typed and not yet saved keeps its suggestion on the page.
-  const unsaved = saving || addendum.trim() !== "";
+  const unsaved = isUnsaved(suggestion);
 
   useEffect(() => {
-    if (unsaved) return;
+    if (unsaved || !suggesting) return;
     if (!sessionId || answeredCount < MIN_ANSWERS) {
       setSuggestion(null);
       return;
@@ -80,8 +93,6 @@ export function AISuggestedQuestion({
     const run = async () => {
       setIsLoading(true);
       setSuggestion(null);
-      setShowAddendum(false);
-      setSaveError(null);
       try {
         const res = await fetch(`/api/interviews/${sessionId}/suggest-next`, {
           method: "POST",
@@ -103,6 +114,10 @@ export function AISuggestedQuestion({
             id: crypto.randomUUID(),
             question: data.question,
             reasoning: typeof data.reasoning === "string" ? data.reasoning : "",
+            open: false,
+            text: "",
+            saving: false,
+            error: null,
           });
         }
       } catch {
@@ -118,9 +133,9 @@ export function AISuggestedQuestion({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, fetchKey, answeredCount, unsaved]);
+  }, [sessionId, fetchKey, answeredCount, unsaved, suggesting]);
 
-  if (answeredCount < MIN_ANSWERS) return null;
+  if (!unsaved && (!suggesting || answeredCount < MIN_ANSWERS)) return null;
   if (isLoading) {
     return (
       <div
@@ -134,42 +149,40 @@ export function AISuggestedQuestion({
     );
   }
   if (!suggestion) return null;
+  const { open, text, saving, error: saveError } = suggestion;
+  // Only this suggestion: another can have taken its place by the time it saves.
+  const change = (to: Partial<FollowUp>) =>
+    setSuggestion((now) => (now?.id === suggestion.id ? { ...now, ...to } : now));
 
   const handleDismiss = () => {
     setDismissed((prev) => new Set(prev).add(suggestion.question));
     setSuggestion(null);
-    setShowAddendum(false);
-    setAddendum("");
-    setSaveError(null);
   };
 
   const handleAccept = async () => {
-    if (!addendum.trim()) {
-      setShowAddendum(true);
+    if (!text.trim()) {
+      change({ open: true });
       return;
     }
-    setSaving(true);
-    setSaveError(null);
+    change({ saving: true, error: null });
     try {
       await onAccept({
         id: suggestion.id,
         question: suggestion.question,
-        answer: addendum.trim(),
+        answer: text.trim(),
       });
     } catch (error) {
       // What was typed stays in the box to save again.
-      setSaveError(
-        error instanceof Error && error.message
-          ? error.message
-          : "Your answer was not saved. Check your connection and try again.",
-      );
+      change({
+        saving: false,
+        error:
+          error instanceof Error && error.message
+            ? error.message
+            : "Your answer was not saved. Check your connection and try again.",
+      });
       return;
-    } finally {
-      setSaving(false);
     }
-    setSuggestion(null);
-    setShowAddendum(false);
-    setAddendum("");
+    setSuggestion((now) => (now?.id === suggestion.id ? null : now));
   };
 
   return (
@@ -196,15 +209,15 @@ export function AISuggestedQuestion({
             </p>
           )}
 
-          {showAddendum && (
+          {open && (
             <div className="mt-2">
               <label htmlFor="ai-suggestion-answer" className="sr-only">
                 Your answer to the AI suggested question
               </label>
               <textarea
                 id="ai-suggestion-answer"
-                value={addendum}
-                onChange={(e) => setAddendum(e.target.value)}
+                value={text}
+                onChange={(e) => change({ text: e.target.value })}
                 readOnly={saving}
                 rows={2}
                 placeholder="Type your answer…"
@@ -228,7 +241,7 @@ export function AISuggestedQuestion({
               disabled={saving}
               className="h-7 px-2.5 text-xs"
             >
-              {showAddendum ? "Save answer" : "Answer this"}
+              {open ? "Save answer" : "Answer this"}
             </Button>
             <Button
               type="button"

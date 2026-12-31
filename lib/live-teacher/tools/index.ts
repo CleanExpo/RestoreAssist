@@ -39,6 +39,7 @@ import {
   recommendMethodDefinition,
   recommendMethodSchema,
 } from "./recommend-method";
+import { ToolAccessError } from "./access-error";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
@@ -135,7 +136,7 @@ export async function dispatchTool(
     inspectionId,
   );
   if (!tenancy.ok) {
-    throw new Error(
+    throw new ToolAccessError(
       `Live-Teacher tool "${name}" tenancy check failed (${tenancy.status}): ${tenancy.reason}`,
     );
   }

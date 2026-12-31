@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Separator } from "@/components/ui/separator";
 import { answerText, isAnswered } from "@/lib/interview/answer-value";
+import { extractedFields } from "@/lib/interview/saved-answers";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -88,19 +89,6 @@ function formatDate(iso: string | null) {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function parseJsonField(raw: string | null): Record<string, unknown> | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 function renderValue(value: unknown): string {
@@ -223,9 +211,7 @@ export default function InterviewDetailPage() {
   const statusCfg = STATUS_CONFIG[interview.status] ?? STATUS_CONFIG.STARTED;
   const StatusIcon = statusCfg.icon;
 
-  // The page's own safety copy of the answers is not something it extracted.
-  const { __autosave: _copy, ...autoPopulated } =
-    parseJsonField(interview.autoPopulatedFields) ?? {};
+  const autoPopulated = extractedFields(interview.autoPopulatedFields);
 
   const duration =
     interview.actualTimeMinutes != null

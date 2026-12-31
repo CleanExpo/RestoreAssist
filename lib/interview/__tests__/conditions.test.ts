@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { answerProblem, answerText, readAnswer, storeAnswer } from "../answer-value";
-import { isQuestionShown, sameAnswer } from "../conditions";
+import { isQuestionShown, sameAnswer, sameAnswerTo } from "../conditions";
 import { INTERVIEW_QUESTION_LIBRARY } from "../question-templates";
 
 const question = (id: string) => INTERVIEW_QUESTION_LIBRARY.find((q) => q.id === id)!;
@@ -32,7 +32,7 @@ describe("which questions an answer brings in", () => {
 
   it.each([
     ["gt", 10, false], ["gt", 10.5, true], ["gte", 10, true], ["lt", 10, false], ["lte", 10, true],
-    ["lte", "0_10", true], ["lt", "lt_10", false], ["lte", "lt_10", true], ["gt", "", false], ["gt", ["30"], false],
+    ["lte", "0_10", true], ["lt", "lt_10", true], ["lt", "0_10", false], ["lte", "lt_10", true], ["gt", "", false], ["gt", ["30"], false],
   ])("%s 10, given %j: %s", (operator, answer, met) => {
     const rule = { field: "f", operator: operator as "gt", value: 10 };
     expect(isQuestionShown({ conditionalShows: [rule] }, () => answer)).toBe(met);
@@ -42,6 +42,10 @@ describe("which questions an answer brings in", () => {
     expect(sameAnswer("yes", true)).toBe(true);
     expect(sameAnswer(["a"], ["a"])).toBe(true);
     expect(sameAnswer("no", "unsure")).toBe(false);
+    expect(sameAnswerTo("YES_NO", "yes", true)).toBe(true);
+    // Typed words are the words typed.
+    expect(sameAnswerTo("text", "yes", "true")).toBe(false);
+    expect(sameAnswerTo("text", "yes", "yes")).toBe(true);
   });
 });
 
@@ -71,6 +75,25 @@ describe("an answer", () => {
     for (const part of [{ value: "20" }, { unit: "celsius" }, { value: "", unit: "celsius" }, null]) {
       expect(answerProblem(q, part)).toBe("Enter a number and choose its unit.");
     }
+  });
+
+  it("has to be one that can be read off a meter, and each choice given once", () => {
+    const heat = question("q5_temperature");
+    const damp = question("q6_humidity");
+    for (const [q, answer] of [
+      [heat, 900], [heat, -300], [damp, 101], [damp, -1],
+      [{ type: "measurement" as const }, { value: 120, unit: "percent" }],
+      [{ type: "measurement" as const }, { value: -1, unit: "meters" }],
+    ] as const) {
+      expect(answerProblem(q, answer)).toMatch(/^Enter a number from/);
+    }
+    for (const [q, answer] of [[heat, 0], [heat, -20], [damp, 0], [damp, 100]] as const) {
+      expect(answerProblem(q, answer)).toBeNull();
+    }
+    for (const unit of ["furlongs", "constructor", 5]) {
+      expect(answerProblem({ type: "measurement" }, { value: 5, unit })).toMatch(/choose its unit/);
+    }
+    expect(answerProblem(question("q4_materials"), ["drywall", "drywall"])).toBe("Choose each option once.");
   });
 
   it("is shown in the words that were chosen", () => {

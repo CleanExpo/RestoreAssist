@@ -1,7 +1,7 @@
 import { INTERVIEW_QUESTION_LIBRARY } from "./question-templates";
 import type { Question } from "./types";
 
-type AnswerQuestion = Pick<Question, "type" | "options">;
+type AnswerQuestion = Pick<Question, "type" | "options" | "range">;
 
 const MAX_TEXT = 10_000;
 
@@ -12,6 +12,22 @@ const isNumber = (value: unknown): boolean =>
   typeof value === "number"
     ? Number.isFinite(value)
     : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value));
+
+type Range = { min: number; max: number };
+
+/** The units a measurement can be in, and what each can read. */
+const UNITS: Record<string, { sign: string; range: Range }> = {
+  celsius: { sign: "°C", range: { min: -100, max: 1_500 } },
+  fahrenheit: { sign: "°F", range: { min: -148, max: 2_732 } },
+  percent: { sign: "%", range: { min: 0, max: 100 } },
+  meters: { sign: "m", range: { min: 0, max: 100_000 } },
+  feet: { sign: "ft", range: { min: 0, max: 328_084 } },
+};
+
+const outside = (value: unknown, range?: Range): string | null =>
+  range && (Number(value) < range.min || Number(value) > range.max)
+    ? `Enter a number from ${range.min.toLocaleString("en-AU")} to ${range.max.toLocaleString("en-AU")}.`
+    : null;
 
 /**
  * What is wrong with an answer to this question, in words for the person who
@@ -32,16 +48,19 @@ export function answerProblem(question: AnswerQuestion, answer: unknown): string
     case "multiple_choice":
       return offered(answer) ? null : "Choose one of the options.";
     case "multiselect":
-      return Array.isArray(answer) && answer.length > 0 && answer.every(offered)
-        ? null
-        : "Choose at least one of the options.";
+      if (!Array.isArray(answer) || answer.length === 0 || !answer.every(offered)) {
+        return "Choose at least one of the options.";
+      }
+      return new Set(answer).size === answer.length ? null : "Choose each option once.";
     case "checkbox":
       return typeof answer === "boolean" ? null : "Tick or clear the box.";
     case "numeric":
-      return isNumber(answer) ? null : "Enter a number.";
+      return isNumber(answer) ? outside(answer, question.range) : "Enter a number.";
     case "measurement": {
       const { value, unit } = (answer ?? {}) as { value?: unknown; unit?: unknown };
-      return isNumber(value) && isText(unit) ? null : "Enter a number and choose its unit.";
+      return isNumber(value) && typeof unit === "string" && Object.hasOwn(UNITS, unit)
+        ? outside(value, UNITS[unit].range)
+        : "Enter a number and choose its unit.";
     }
     default:
       return isText(answer)
@@ -80,14 +99,6 @@ export function isAnswered(answer: unknown): boolean {
   return !Array.isArray(answer) || answer.length > 0;
 }
 
-const UNITS: Record<string, string> = {
-  celsius: "°C",
-  fahrenheit: "°F",
-  percent: "%",
-  meters: "m",
-  feet: "ft",
-};
-
 /** An answer in the words the person saw when they chose it. */
 export function answerText(questionId: string, answer: unknown): string {
   if (!isAnswered(answer)) return "No answer provided";
@@ -106,7 +117,7 @@ export function answerText(questionId: string, answer: unknown): string {
     const { value, unit } = answer as { value?: unknown; unit?: string };
     return value === undefined
       ? JSON.stringify(answer)
-      : `${value} ${UNITS[unit ?? ""] ?? unit ?? ""}`.trim();
+      : `${value} ${UNITS[unit ?? ""]?.sign ?? unit ?? ""}`.trim();
   }
   return label(answer);
 }

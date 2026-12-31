@@ -1,6 +1,8 @@
 import { isAnswered, readAnswer } from "./answer-value";
-import { isQuestionShown } from "./conditions";
+import { isQuestionShown, sameAnswerTo } from "./conditions";
+import { QuestionGenerationEngine } from "./question-generation-engine";
 import { INTERVIEW_QUESTION_LIBRARY } from "./question-templates";
+import type { Question, SubscriptionTier } from "./types";
 
 const LIBRARY = new Map(INTERVIEW_QUESTION_LIBRARY.map((q) => [q.id, q]));
 
@@ -29,6 +31,76 @@ export function savedAnswers(
 export function askedQuestions(stored: string | null): Set<string> | null {
   const ids = Object.keys(savedAnswers(stored));
   return ids.length > 0 ? new Set(ids) : null;
+}
+
+/**
+ * The fields read from an interview's answers. The page's safety copy of the
+ * answers is kept in the same column, and is not one of them.
+ */
+export function extractedFields(
+  stored: string | null | undefined,
+): Record<string, unknown> {
+  const { __autosave: _copy, ...fields } = savedAnswers(stored);
+  return fields;
+}
+
+/** The part of an interview that says which questions it asks. */
+export interface InterviewMakeup {
+  standardsReferences: string | null;
+  totalQuestionsAsked: number;
+  userTierLevel: string;
+}
+
+/**
+ * The questions of an interview started before they were saved with it. Its
+ * plan is on the interview, and the only kind of job with other questions was
+ * mould, which leaves out where the water came from. The number asked says
+ * which it was. Where that was not kept, the first question having no answer
+ * when later ones do says so.
+ */
+function recoverQuestions(
+  interview: InterviewMakeup,
+  answers: Map<string, CurrentAnswer>,
+): Question[] {
+  const made = (jobType: string) =>
+    QuestionGenerationEngine.generateQuestions({
+      formTemplateId: "",
+      userId: "",
+      jobType,
+      userTierLevel: interview.userTierLevel.toLowerCase() as SubscriptionTier,
+    }).questions;
+  const water = made("WATER_DAMAGE");
+  const mould = made("MOLD");
+  const answered = [...answers.values()]
+    .filter(({ questionId, answer }) => LIBRARY.has(questionId) && isAnswered(answer))
+    .map(({ questionId }) => questionId);
+  const leftOut = water.filter((q) => !mould.includes(q)).map((q) => q.id);
+  const wasMould = answered.some((id) => leftOut.includes(id))
+    ? false
+    : interview.totalQuestionsAsked === water.length
+      ? false
+      : interview.totalQuestionsAsked === mould.length || answered.length > 0;
+  // Whatever was answered was asked.
+  const ids = new Set([...(wasMould ? mould : water).map((q) => q.id), ...answered]);
+  return INTERVIEW_QUESTION_LIBRARY.filter((q) => ids.has(q.id));
+}
+
+/** What is saved to say which questions an interview asks, and their standards. */
+export function questionsRecord(questions: Question[]): string {
+  return JSON.stringify(
+    Object.fromEntries(questions.map((q) => [q.id, q.standardsReference ?? []])),
+  );
+}
+
+/** The questions an interview asks, worked out for one that did not save them. */
+export function madeOf(
+  interview: InterviewMakeup,
+  answers: Map<string, CurrentAnswer>,
+): { asked: Set<string>; record: string } {
+  const asked = askedQuestions(interview.standardsReferences);
+  if (asked) return { asked, record: interview.standardsReferences! };
+  const questions = recoverQuestions(interview, answers);
+  return { asked: new Set(questions.map((q) => q.id)), record: questionsRecord(questions) };
 }
 
 /** What an accepted AI follow-up is saved under. It is not one of the questions. */
@@ -79,13 +151,16 @@ export function currentAnswers(
   }
   for (const [questionId, answer] of Object.entries(savedAnswers(stored))) {
     const question = LIBRARY.get(questionId);
+    const response = found.get(questionId);
+    const type = response?.answerType ?? question?.type.toUpperCase() ?? "TEXT";
     found.set(questionId, {
       questionId,
-      questionText: question?.text ?? "",
-      answerType: question?.type.toUpperCase() ?? "TEXT",
-      answeredAt: null,
-      revision: "interview",
-      ...found.get(questionId),
+      questionText: response?.questionText ?? question?.text ?? "",
+      answerType: type,
+      // A response to an earlier answer does not say when this one was given.
+      answeredAt:
+        response && sameAnswerTo(type, response.answer, answer) ? response.answeredAt : null,
+      revision: response?.revision ?? "interview",
       answer,
     });
   }
@@ -109,39 +184,31 @@ export interface InterviewProgress {
   /** From 0 to 100. */
   percentage: number;
   finished: boolean;
-  /** Questions known to be waiting for an answer. Null when which were asked was not saved. */
-  open: number | null;
+  /** The questions waiting for an answer. */
+  open: string[];
 }
 
 /**
  * How far through an interview someone is. A question the answers rule out is
  * never asked, so it is not waited for, and nor is one that has since been
- * withdrawn. Older interviews did not save which questions they asked.
+ * withdrawn. An answer to anything else is kept, and never counted.
  */
 export function interviewProgress(
-  interview: { standardsReferences: string | null; totalQuestionsAsked: number },
+  interview: InterviewMakeup,
   answers: Map<string, CurrentAnswer>,
 ): InterviewProgress {
-  const given = [...answers.values()]
-    .filter(({ questionId, answer }) => !FOLLOW_UP_ID.test(questionId) && isAnswered(answer))
-    .map(({ questionId }) => questionId);
-  const has = new Set(given);
-
-  const asked = askedQuestions(interview.standardsReferences);
-  let answered = has.size;
-  let total = interview.totalQuestionsAsked > 0 ? interview.totalQuestionsAsked : 25;
-  if (asked) {
-    const waited = [...asked].filter(
-      (id) => has.has(id) || LIBRARY.has(id),
-    ).filter((id) => stillApplies(id, answers));
-    answered = waited.filter((id) => has.has(id)).length;
-    total = waited.length;
-  }
+  const has = (id: string) => isAnswered(answers.get(id)?.answer);
+  const counted = [...madeOf(interview, answers).asked].filter(
+    (id) => (has(id) || LIBRARY.has(id)) && stillApplies(id, answers),
+  );
+  const open = counted.filter((id) => !has(id));
+  const total = counted.length;
+  const answered = total - open.length;
   return {
     answered,
     total,
-    percentage: total > 0 ? Math.min(100, Math.round((answered / total) * 100)) : 0,
-    finished: answered >= total,
-    open: asked ? total - answered : null,
+    percentage: total > 0 ? Math.round((answered / total) * 100) : 0,
+    finished: open.length === 0,
+    open,
   };
 }

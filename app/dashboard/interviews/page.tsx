@@ -237,7 +237,7 @@ export default function InterviewsPage() {
             Guided Interviews
           </h1>
           <p className="text-sm text-neutral-500 dark:text-slate-400 mt-1">
-            IICRC-guided interviews to auto-populate report fields
+            Record what happened on site, guided by the IICRC standards
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -493,7 +493,7 @@ export default function InterviewsPage() {
           </h3>
           <p className="text-sm text-neutral-500 dark:text-slate-400 mt-1 mb-4">
             {sessions.length === 0
-              ? "Start a guided interview to auto-populate your reports"
+              ? "Start a guided interview to record what happened on site"
               : "Try adjusting your search or filters"}
           </p>
           {sessions.length === 0 && (

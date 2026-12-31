@@ -1,32 +1,53 @@
 import { Prisma } from "@prisma/client";
 import { saveFirstEvent } from "@/lib/analytics/first-event";
 import { mirrorToPostHog } from "@/lib/analytics/track";
-import { currentAnswers, interviewProgress } from "@/lib/interview/saved-answers";
+import {
+  askedQuestions,
+  currentAnswers,
+  interviewProgress,
+  madeOf,
+} from "@/lib/interview/saved-answers";
 
 /**
  * Takes an interview for one change at a time and reads it as it then is. Two
  * changes read and written side by side would each drop the other. Null when it
  * is not there, or `mine` says it is not this person's.
+ *
+ * An interview started before its questions were saved with it has them worked
+ * out and saved here, once, so that every later change goes by the same ones.
  */
 export async function lockInterview(
   tx: Prisma.TransactionClient,
   id: string,
-  mine: Prisma.InterviewSessionWhereInput = {},
+  mine: Prisma.InterviewSessionWhereInput,
 ) {
   await tx.$queryRaw(
     Prisma.sql`SELECT "id" FROM "InterviewSession" WHERE "id" = ${id} FOR UPDATE`,
   );
-  return tx.interviewSession.findFirst({
+  const interview = await tx.interviewSession.findFirst({
     where: { AND: [{ id }, mine] },
     include: { responses: true },
   });
+  if (!interview || askedQuestions(interview.standardsReferences)) return interview;
+  const standardsReferences = madeOf(
+    interview,
+    currentAnswers(interview.answers, interview.responses),
+  ).record;
+  await tx.interviewSession.update({ where: { id }, data: { standardsReferences } });
+  return { ...interview, standardsReferences };
 }
 
-/** Questions are still waiting for an answer, so it cannot be finished yet. */
+/** What a page left open is told about an interview that was abandoned. */
+export const ABANDONED_MESSAGE =
+  "This interview was abandoned, so nothing was saved. Open it again to carry on.";
+
+/** It cannot be finished: questions are waiting for an answer, or it was abandoned. */
 export class InterviewUnfinishedError extends Error {
-  constructor(readonly open: number) {
+  constructor(open: number | "abandoned") {
     super(
-      `${open === 1 ? "One question still needs" : `${open} questions still need`} an answer. Open the interview again to finish it.`,
+      open === "abandoned"
+        ? ABANDONED_MESSAGE
+        : `${open === 1 ? "One question still needs" : `${open} questions still need`} an answer. Open the interview again to finish it.`,
     );
   }
 }
@@ -42,7 +63,7 @@ export class InterviewUnfinishedError extends Error {
 export async function completeInterview(
   tx: Prisma.TransactionClient,
   id: string,
-  mine?: Prisma.InterviewSessionWhereInput,
+  mine: Prisma.InterviewSessionWhereInput,
 ) {
   const interview = await lockInterview(tx, id, mine);
   if (!interview) return null;
@@ -51,7 +72,10 @@ export async function completeInterview(
     currentAnswers(interview.answers, interview.responses),
   );
   const already = interview.status === "COMPLETED" && interview.completedAt;
-  if (!already && progress.open) throw new InterviewUnfinishedError(progress.open);
+  if (interview.status === "ABANDONED") throw new InterviewUnfinishedError("abandoned");
+  if (!already && progress.open.length > 0) {
+    throw new InterviewUnfinishedError(progress.open.length);
+  }
 
   const completedAt = interview.completedAt ?? new Date();
   if (!already) {

@@ -11,7 +11,7 @@ import {
   GenerateQuestionsResponse,
   SubscriptionTier,
 } from "./types";
-import { isQuestionShown } from "./conditions";
+import { isQuestionShown, sameAnswer } from "./conditions";
 import { INTERVIEW_QUESTION_LIBRARY } from "./question-templates";
 
 /**
@@ -211,7 +211,7 @@ export class QuestionGenerationEngine {
       );
     }
     return (
-      answer === expectedValue ||
+      sameAnswer(answer, expectedValue) ||
       String(answer).toLowerCase() === String(expectedValue).toLowerCase()
     );
   }

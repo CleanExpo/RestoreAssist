@@ -4,6 +4,8 @@
  * Orchestrates the flow through tiers based on user responses
  */
 
+import { isAnswered } from "./answer-value";
+import { isQuestionShown } from "./conditions";
 import { QuestionGenerationEngine } from "./question-generation-engine";
 import { Question, QuestionGenerationContext, InterviewState } from "./types";
 
@@ -579,7 +581,7 @@ export class InterviewFlowEngine {
 
     // Find current question (next unanswered)
     const currentQuestion = questionResponse.questions.find(
-      (q) => !savedAnswers[q.id],
+      (q) => !isAnswered(savedAnswers[q.id]),
     );
     if (currentQuestion) {
       state.currentQuestionIndex = questionResponse.questions.findIndex(
@@ -601,9 +603,10 @@ export class InterviewFlowEngine {
     isComplete: boolean;
     missingQuestions: Question[];
   } {
-    const answeredQuestionIds = new Set(state.answers.keys());
     const missingQuestions = state.allQuestions.filter(
-      (q) => !answeredQuestionIds.has(q.id),
+      (q) =>
+        !isAnswered(state.answers.get(q.id)) &&
+        isQuestionShown(q, (field) => state.answers.get(field)),
     );
 
     return {

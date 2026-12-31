@@ -58,6 +58,8 @@ export interface Question {
 
   // Answer Options
   options?: QuestionOption[];
+  /** The lowest and highest a number can be. */
+  range?: { min: number; max: number };
 
   // Field Mapping
   fieldMappings: FieldMapping[];

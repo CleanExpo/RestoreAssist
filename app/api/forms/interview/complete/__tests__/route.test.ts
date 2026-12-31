@@ -10,9 +10,8 @@
  *     (CLAUDE.md rule 9).
  *   - 200 with the `{ success, metrics }` envelope on the happy path.
  *
- * RA-909 also covers the cross-tenant ownership pre-check:
- *   - a sessionId that resolves for a different owner 404s and never
- *     reaches trackSessionCompletion (the IDOR this ticket closes).
+ * RA-909: the service is given the caller's own records to look in, and an
+ * interview that is not among them is not found.
  *
  * No Idempotency-Key header is sent in any request, so withIdempotency
  * (real, unmocked) passes straight through to the handler — same pattern
@@ -24,7 +23,7 @@ import { NextRequest } from "next/server";
 
 const getServerSession = vi.fn();
 const trackSessionCompletion = vi.fn();
-const findFirst = vi.fn();
+const ownRecords = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -36,30 +35,38 @@ vi.mock("@/lib/forms/analytics", () => ({
       trackSessionCompletion(...args),
   },
 }));
-// lib/idempotency imports @/lib/prisma directly too; never touched by it in
-// these tests since no Idempotency-Key header is sent (short-circuits
-// before any query). The route itself now queries interviewSession.findFirst
-// for the RA-909 ownership pre-check.
+vi.mock("@/lib/auth/own-records", () => ({
+  ownRecords: (...args: unknown[]) => ownRecords(...args),
+}));
+// Only lib/idempotency uses it here, and only when a key is sent.
+const records = vi.hoisted(() => ({ deleteMany: vi.fn(async () => ({ count: 1 })) }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { interviewSession: { findFirst: (...args: unknown[]) => findFirst(...args) } },
+  prisma: {
+    idempotencyRecord: {
+      findUnique: async () => null,
+      create: async () => ({ id: "rec" }),
+      ...records,
+    },
+  },
 }));
 
 import { POST } from "../route";
 
-function makeRequest(body: unknown) {
+function makeRequest(body: unknown, key?: string) {
   return new NextRequest("http://localhost/api/forms/interview/complete", {
     method: "POST",
     body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(key ? { "Idempotency-Key": key } : {}),
+    },
   });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
-  // Default: the session exists and belongs to the caller — individual
-  // tests override this to exercise the not-found / cross-tenant paths.
-  findFirst.mockResolvedValue({ id: "sess_1" });
+  ownRecords.mockResolvedValue({ userId: "user_1" });
 });
 
 describe("POST /api/forms/interview/complete — auth", () => {
@@ -88,29 +95,52 @@ describe("POST /api/forms/interview/complete — validation", () => {
     expect(json.error.code).toBe("VALIDATION");
     expect(trackSessionCompletion).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { sessionId: 7 },
+    { sessionId: ["sess_1"] },
+    { sessionId: "sess_1", autoPopulatedFieldsCount: "3" },
+    { sessionId: "sess_1", autoPopulatedFieldsCount: -1 },
+    { sessionId: "sess_1", averageConfidence: 101 },
+    { sessionId: "sess_1", conflictCount: {} },
+  ])("400 for %j", async (body) => {
+    expect((await POST(makeRequest(body))).status).toBe(400);
+    expect(trackSessionCompletion).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/forms/interview/complete — trying again", () => {
+  it("asks again with the same key once the last question is answered", async () => {
+    const { InterviewUnfinishedError } = await import("@/lib/interview/complete-interview");
+    trackSessionCompletion
+      .mockRejectedValueOnce(new InterviewUnfinishedError(1))
+      .mockResolvedValue({ sessionId: "sess_1" });
+    const body = { sessionId: "sess_1" };
+    expect((await POST(makeRequest(body, "finish-once-1"))).status).toBe(409);
+    // The refusal is not kept to answer the next try with.
+    expect(records.deleteMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "rec", status: "PENDING" }),
+    });
+    expect((await POST(makeRequest(body, "finish-once-1"))).status).toBe(200);
+  });
 });
 
 describe("POST /api/forms/interview/complete — cross-tenant IDOR (RA-909)", () => {
-  it("404s a foreign session id and never reaches trackSessionCompletion", async () => {
-    // User B (user_1, per the default mock) posts User A's sessionId. The
-    // ownership-scoped findFirst (id + userId) finds nothing for this
-    // caller and returns null, exactly as it would against a real DB.
-    findFirst.mockResolvedValue(null);
+  it("finishes it only within the caller's own records, and 404s otherwise", async () => {
+    const mine = { userId: "user_1", NOT: { createdAt: { gte: 1, lt: 2 } } };
+    ownRecords.mockResolvedValue(mine);
+    trackSessionCompletion.mockResolvedValue(null);
 
     const res = await POST(makeRequest({ sessionId: "sess_owned_by_user_2" }));
     const json = await res.json();
 
     expect(res.status).toBe(404);
     expect(json.error.code).toBe("NOT_FOUND");
-    expect(findFirst).toHaveBeenCalledWith({
-      where: { id: "sess_owned_by_user_2", userId: "user_1" },
-      select: { id: true },
-    });
-    expect(trackSessionCompletion).not.toHaveBeenCalled();
+    expect(ownRecords).toHaveBeenCalledWith("user_1");
+    expect(trackSessionCompletion).toHaveBeenCalledWith("sess_owned_by_user_2", mine, 0, 0, 0);
   });
 
-  it("still succeeds for the genuine owner (findFirst resolves the session)", async () => {
-    findFirst.mockResolvedValue({ id: "sess_1" });
+  it("still succeeds for the genuine owner", async () => {
     const metrics = {
       sessionId: "sess_1",
       userId: "user_1",
@@ -141,7 +171,7 @@ describe("POST /api/forms/interview/complete — cross-tenant IDOR (RA-909)", ()
     expect(res.status).toBe(200);
     expect(json.success).toBe(true);
     expect(json.metrics).toEqual(metrics);
-    expect(trackSessionCompletion).toHaveBeenCalledWith("sess_1", 2, 0.9, 0);
+    expect(trackSessionCompletion).toHaveBeenCalledWith("sess_1", { userId: "user_1" }, 2, 0.9, 0);
   });
 });
 
@@ -205,6 +235,7 @@ describe("POST /api/forms/interview/complete — happy path", () => {
     expect(json.metrics).toEqual(metrics);
     expect(trackSessionCompletion).toHaveBeenCalledWith(
       "sess_1",
+      { userId: "user_1" },
       2,
       0.9,
       0,

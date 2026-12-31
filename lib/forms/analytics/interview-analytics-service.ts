@@ -4,8 +4,16 @@
  * Provides insights on user behavior, completion rates, and form field confidence
  */
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
+import { isAnswered } from "@/lib/interview/answer-value";
 import { completeInterview } from "@/lib/interview/complete-interview";
+import {
+  FOLLOW_UP_ID,
+  currentAnswers,
+  extractedFields,
+} from "@/lib/interview/saved-answers";
 
 /**
  * RA-6968 — hard cap on the number of InterviewSession rows loaded per
@@ -26,7 +34,7 @@ const MAX_SESSIONS_PER_ANALYTICS_QUERY = 5000;
  * whether the true total exceeds that sample.
  */
 async function getSampleMeta(
-  where: Record<string, unknown>,
+  where: Prisma.InterviewSessionWhereInput,
   sampleSize: number,
 ): Promise<{ sampleSize: number; truncated: boolean }> {
   if (sampleSize === 0) {
@@ -34,6 +42,26 @@ async function getSampleMeta(
   }
   const totalCount = await prisma.interviewSession.count({ where });
   return { sampleSize, truncated: totalCount > sampleSize };
+}
+
+/**
+ * These people's own interviews. Anyone who has left a business counts only
+ * what is still theirs, so each of them is looked up; the rest need no lookup.
+ */
+async function interviewsOf(
+  userIds: string[],
+): Promise<Prisma.InterviewSessionWhereInput> {
+  const left = await prisma.user.findMany({
+    where: { id: { in: userIds }, organizationLeftAt: { not: null } },
+    select: { id: true },
+  });
+  const moved = new Set(left.map((u) => u.id));
+  return {
+    OR: [
+      { userId: { in: userIds.filter((id) => !moved.has(id)) } },
+      ...(await Promise.all([...moved].map((id) => ownRecords(id)))),
+    ],
+  };
 }
 
 /**
@@ -54,24 +82,13 @@ async function getSampleMeta(
 function parseAutoPopulatedFieldStats(
   autoPopulatedFields: string | null | undefined,
 ): { count: number; confidences: number[] } {
-  if (!autoPopulatedFields) {
-    return { count: 0, confidences: [] };
-  }
-  try {
-    const parsed = JSON.parse(autoPopulatedFields) as Record<
-      string,
-      { confidence?: number } | null | undefined
-    >;
-    const entries = Object.values(parsed).filter(
-      (entry): entry is { confidence?: number } => entry != null,
-    );
-    const confidences = entries
-      .map((entry) => entry.confidence)
-      .filter((c): c is number => typeof c === "number");
-    return { count: entries.length, confidences };
-  } catch {
-    return { count: 0, confidences: [] };
-  }
+  const entries = Object.values(extractedFields(autoPopulatedFields)).filter(
+    (entry): entry is { confidence?: unknown } => entry != null,
+  );
+  const confidences = entries
+    .map((entry) => entry.confidence)
+    .filter((c): c is number => typeof c === "number");
+  return { count: entries.length, confidences };
 }
 
 function sessionDurationSeconds(
@@ -208,6 +225,8 @@ export class InterviewAnalyticsService {
    */
   static async trackSessionCompletion(
     sessionId: string,
+    /** The caller's own records: what says the interview is theirs to finish. */
+    mine: Prisma.InterviewSessionWhereInput,
     autoPopulatedFieldsCount: number,
     averageConfidence: number,
     conflictCount: number,
@@ -215,7 +234,7 @@ export class InterviewAnalyticsService {
     // RA-6983: only real columns are written, with no cast, so the compiler
     // enforces that. The figures are read as it is finished, so an answer
     // saved a moment before is in them.
-    const done = await prisma.$transaction((tx) => completeInterview(tx, sessionId));
+    const done = await prisma.$transaction((tx) => completeInterview(tx, sessionId, mine));
     if (!done) return null;
     done.afterSave();
     const { interview: session, progress } = done;
@@ -225,18 +244,9 @@ export class InterviewAnalyticsService {
       (endTime.getTime() - startTime.getTime()) / 1000,
     );
 
-    // RA-6989: totalQuestions was hardcoded to 25. The real per-session
-    // total is already persisted on InterviewSession.totalQuestionsAsked —
-    // set from the tier/jobType-filtered question set at
-    // POST /api/forms/interview/start (see
-    // app/api/forms/interview/start/route.ts) and used the same way by
-    // POST /api/forms/interview/answer for its own progressPercentage. It
-    // is not derivable from FormTemplate.formSchema: that column belongs to
-    // the separate work-order form-builder system (sections of form
-    // fields) and has no relationship to the AI-guided interview's
-    // generated question set. Fall back to 25 only for legacy rows
-    // predating this column (default 0).
-
+    // RA-6989: the totals are of the questions this interview asks, counted
+    // the same way as each answer's progress. FormTemplate.formSchema belongs to
+    // the separate work-order form builder and says nothing about them.
     return {
       sessionId,
       userId: session.userId,
@@ -262,7 +272,7 @@ export class InterviewAnalyticsService {
     userId: string,
   ): Promise<UserAnalyticsSummary> {
     try {
-      const where = { userId };
+      const where = await ownRecords(userId);
       const sessions = await prisma.interviewSession.findMany({
         where,
         select: {
@@ -395,9 +405,10 @@ export class InterviewAnalyticsService {
     sessionUserIds?: string[],
   ): Promise<TemplatePerformanceAnalytics> {
     try {
-      const where = sessionUserIds
-        ? { formTemplateId: templateId, userId: { in: sessionUserIds } }
-        : { formTemplateId: templateId };
+      const where: Prisma.InterviewSessionWhereInput = {
+        formTemplateId: templateId,
+        ...(sessionUserIds ? await interviewsOf(sessionUserIds) : {}),
+      };
       const sessions = await prisma.interviewSession.findMany({
         where,
         select: {
@@ -405,7 +416,17 @@ export class InterviewAnalyticsService {
           startedAt: true,
           completedAt: true,
           autoPopulatedFields: true,
-          responses: { select: { questionId: true, answerValue: true } },
+          answers: true,
+          responses: {
+            select: {
+              id: true,
+              questionId: true,
+              questionText: true,
+              answerValue: true,
+              answerType: true,
+              answeredAt: true,
+            },
+          },
         },
         orderBy: { createdAt: "desc" },
         take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
@@ -490,8 +511,10 @@ export class InterviewAnalyticsService {
       > = new Map();
 
       sessions.forEach((session) => {
-        session.responses.forEach((response) => {
-          const questionId = response.questionId;
+        // One to a question, however many times it was corrected. A follow-up
+        // is not one of the template's questions.
+        currentAnswers(session.answers, session.responses).forEach((given, questionId) => {
+          if (FOLLOW_UP_ID.test(questionId)) return;
           const stats = questionStats.get(questionId) || {
             skipCount: 0,
             totalOccurrences: 0,
@@ -499,7 +522,7 @@ export class InterviewAnalyticsService {
           stats.totalOccurrences++;
 
           // Check if question was skipped (null or empty answer)
-          if (!response.answerValue || response.answerValue === "") {
+          if (!isAnswered(given.answer)) {
             stats.skipCount++;
           }
 
@@ -568,7 +591,7 @@ export class InterviewAnalyticsService {
     userId: string,
   ): Promise<TemplatePerformanceListItem[]> {
     const sessions = await prisma.interviewSession.findMany({
-      where: { userId },
+      where: await ownRecords(userId),
       select: {
         formTemplateId: true,
         status: true,
@@ -645,6 +668,7 @@ export class InterviewAnalyticsService {
   ): Promise<UserPerformanceListItem[]> {
     if (userIds.length === 0) return [];
 
+    const theirs = await interviewsOf(userIds);
     const [users, sessions] = await Promise.all([
       prisma.user.findMany({
         where: { id: { in: userIds } },
@@ -652,7 +676,7 @@ export class InterviewAnalyticsService {
         take: 500,
       }),
       prisma.interviewSession.findMany({
-        where: { userId: { in: userIds } },
+        where: theirs,
         select: {
           userId: true,
           status: true,
@@ -729,7 +753,7 @@ export class InterviewAnalyticsService {
     truncated: boolean;
   }> {
     try {
-      const where = { userId };
+      const where = await ownRecords(userId);
       const sessions = await prisma.interviewSession.findMany({
         where,
         select: {
@@ -824,135 +848,6 @@ export class InterviewAnalyticsService {
       };
     } catch (error) {
       console.error("Error getting aggregate statistics for user:", error);
-      return {
-        totalSessions: 0,
-        completedSessions: 0,
-        completionRate: 0,
-        averageSessionDuration: 0,
-        averageFieldsPopulated: 0,
-        averageFieldConfidence: 0,
-        topPerformingTemplates: [],
-        sampleSize: 0,
-        truncated: false,
-      };
-    }
-  }
-
-  /**
-   * Get aggregate statistics across all interviews
-   */
-  static async getAggregateStatistics(): Promise<{
-    totalSessions: number;
-    completedSessions: number;
-    completionRate: number;
-    averageSessionDuration: number;
-    averageFieldsPopulated: number;
-    averageFieldConfidence: number;
-    topPerformingTemplates: Array<{
-      templateId: string;
-      completionRate: number;
-      sessionCount: number;
-    }>;
-    sampleSize: number;
-    truncated: boolean;
-  }> {
-    try {
-      const where = {};
-      const sessions = await prisma.interviewSession.findMany({
-        where,
-        select: {
-          status: true,
-          formTemplateId: true,
-          startedAt: true,
-          completedAt: true,
-          autoPopulatedFields: true,
-        },
-        orderBy: { createdAt: "desc" },
-        take: MAX_SESSIONS_PER_ANALYTICS_QUERY,
-      });
-
-      const completedSessions = sessions.filter(
-        (s) => s.status === "COMPLETED",
-      ).length;
-      const completionRate =
-        sessions.length > 0
-          ? Math.round((completedSessions / sessions.length) * 100)
-          : 0;
-
-      let totalDuration = 0;
-      let durationCount = 0;
-      let totalFieldsPopulated = 0;
-      let totalConfidence = 0;
-      let confidenceCount = 0;
-
-      sessions.forEach((session) => {
-        const duration = sessionDurationSeconds(
-          session.startedAt,
-          session.completedAt,
-        );
-        if (duration !== null) {
-          totalDuration += duration;
-          durationCount++;
-        }
-
-        const { count, confidences } = parseAutoPopulatedFieldStats(
-          session.autoPopulatedFields,
-        );
-        totalFieldsPopulated += count;
-        confidences.forEach((confidence) => {
-          totalConfidence += confidence;
-          confidenceCount++;
-        });
-      });
-
-      // Get top performing templates
-      const templateStats = sessions.reduce(
-        (acc, session) => {
-          if (!acc[session.formTemplateId]) {
-            acc[session.formTemplateId] = { completed: 0, total: 0 };
-          }
-          acc[session.formTemplateId].total++;
-          if (session.status === "COMPLETED") {
-            acc[session.formTemplateId].completed++;
-          }
-          return acc;
-        },
-        {} as Record<string, { completed: number; total: number }>,
-      );
-
-      const topPerformingTemplates = Object.entries(templateStats)
-        .map(([templateId, { completed, total }]) => ({
-          templateId,
-          completionRate: Math.round((completed / total) * 100),
-          sessionCount: total,
-        }))
-        .sort((a, b) => b.completionRate - a.completionRate)
-        .slice(0, 5);
-
-      const { sampleSize, truncated } = await getSampleMeta(
-        where,
-        sessions.length,
-      );
-
-      return {
-        totalSessions: sessions.length,
-        completedSessions,
-        completionRate,
-        averageSessionDuration:
-          durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
-        averageFieldsPopulated: Math.round(
-          totalFieldsPopulated / Math.max(sessions.length, 1),
-        ),
-        averageFieldConfidence:
-          confidenceCount > 0
-            ? Math.round(totalConfidence / confidenceCount)
-            : 0,
-        topPerformingTemplates,
-        sampleSize,
-        truncated,
-      };
-    } catch (error) {
-      console.error("Error getting aggregate statistics:", error);
       return {
         totalSessions: 0,
         completedSessions: 0,

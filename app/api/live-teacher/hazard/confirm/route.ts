@@ -7,6 +7,8 @@ import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { dispatchTool } from "@/lib/live-teacher/tools";
+import { ToolAccessError } from "@/lib/live-teacher/tools/access-error";
+import { flagWhsHazardSchema } from "@/lib/live-teacher/tools/flag-whs-hazard";
 
 /**
  * POST /api/live-teacher/hazard/confirm — RA-1132f-3
@@ -23,6 +25,36 @@ import { dispatchTool } from "@/lib/live-teacher/tools";
  */
 interface ConfirmBody {
   toolCallId: string;
+}
+
+const notFound = (request: NextRequest) =>
+  apiError(request, {
+    code: "NOT_FOUND",
+    message: "Proposal not found",
+    status: 404,
+  });
+
+/**
+ * The answer to a second tap, or a retry after the first answer was lost: which
+ * incident it is. An incident can be moved to another job or deleted since, and
+ * then it is not on this one.
+ */
+async function alreadyRecorded(
+  request: NextRequest,
+  incidentId: string,
+  inspectionId: string,
+) {
+  const incident = await prisma.wHSIncident.findFirst({
+    where: { id: incidentId, inspectionId },
+    select: { id: true },
+  });
+  if (incident) return Response.json({ data: { incidentId } });
+  return apiError(request, {
+    code: "CONFLICT",
+    message:
+      "This hazard was recorded, and has since been moved or removed. It is no longer on this job.",
+    status: 409,
+  });
 }
 
 export async function POST(request: NextRequest) {
@@ -81,11 +113,7 @@ export async function POST(request: NextRequest) {
       },
     });
     if (!proposal || proposal.session.userId !== userId) {
-      return apiError(request, {
-        code: "NOT_FOUND",
-        message: "Proposal not found",
-        status: 404,
-      });
+      return notFound(request);
     }
     // Someone who has lost the job is told the same before and after it is
     // confirmed.
@@ -94,11 +122,7 @@ export async function POST(request: NextRequest) {
       proposal.session.inspectionId,
     );
     if (!access.ok) {
-      return apiError(request, {
-        code: "NOT_FOUND",
-        message: "Proposal not found",
-        status: 404,
-      });
+      return notFound(request);
     }
     if (proposal.toolName !== "flag_whs_hazard") {
       return apiError(request, {
@@ -111,7 +135,11 @@ export async function POST(request: NextRequest) {
     // Already confirmed: this is a second tap, or a retry after the answer was
     // lost. The hazard is recorded, so say which incident it is.
     if (state.confirmed === true && typeof state.incidentId === "string") {
-      return Response.json({ data: { incidentId: state.incidentId } });
+      return alreadyRecorded(
+        request,
+        state.incidentId,
+        proposal.session.inspectionId,
+      );
     }
     if (state.proposed !== true || state.confirmed === true) {
       return apiError(request, {
@@ -129,6 +157,15 @@ export async function POST(request: NextRequest) {
       inspectionId: proposal.session.inspectionId,
       source: "user_reported",
     };
+
+    if (!flagWhsHazardSchema.safeParse(hazardArgs).success) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message:
+          "This hazard is missing details, so it cannot be recorded from here. Add it to the job's safety records instead.",
+        status: 422,
+      });
+    }
 
     // The claim, the incident and the confirmation are saved together or not at
     // all. Only one request can flip proposed:true, so a double confirm cannot
@@ -171,7 +208,11 @@ export async function POST(request: NextRequest) {
         unknown
       >;
       if (confirmed === true && typeof incidentId === "string") {
-        return Response.json({ data: { incidentId } });
+        return alreadyRecorded(
+          request,
+          incidentId,
+          proposal.session.inspectionId,
+        );
       }
       return apiError(request, {
         code: "CONFLICT",
@@ -182,6 +223,8 @@ export async function POST(request: NextRequest) {
 
     return Response.json({ data: { incidentId: incident.id } }, { status: 201 });
   } catch (error) {
+    // Lost the job after the check above.
+    if (error instanceof ToolAccessError) return notFound(request);
     return fromException(request, error, {
       stage: "live-teacher-hazard-confirm",
     });

@@ -9,7 +9,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 type Accept = (s: { id: string; question: string; answer: string }) => Promise<void>;
 let accept: Accept;
-vi.mock("../AISuggestedQuestion", () => ({
+vi.mock("../AISuggestedQuestion", async (original) => ({
+  ...(await original<object>()),
   AISuggestedQuestion: ({ onAccept }: { onAccept: Accept }) => {
     accept = onAccept;
     return null;
@@ -21,6 +22,7 @@ vi.mock("../QuestionCard", () => ({
   ),
 }));
 
+import { isQuestionShown } from "@/lib/interview/conditions";
 import { GuidedInterviewPanel } from "../GuidedInterviewPanel";
 
 const question = (id: string, sequenceNumber: number, over: object = {}) => ({
@@ -37,13 +39,16 @@ const tieredQuestions = {
 };
 let saved: Record<string, unknown>;
 let ruledOut: Record<string, unknown>;
+let status: string;
 /** Stands in for the server when a test needs another reply. */
 let reply: (url: string, init?: RequestInit) => Response | undefined;
 const sentTo = (path: string) =>
   vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(path));
 
 beforeEach(() => {
+  saved = {};
   ruledOut = {};
+  status = "IN_PROGRESS";
   reply = () => undefined;
   window.sessionStorage.clear();
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -53,13 +58,23 @@ beforeEach(() => {
     const other = reply(String(input), init);
     if (other) return other;
     if (String(input).endsWith("/answer")) {
-      return new Response(JSON.stringify({ totalAnswered: 2, totalQuestions: 4, progressPercentage: 50, revision: "new" }));
+      const { questionId, answer } = JSON.parse(String(init?.body));
+      if (!questionId.startsWith("ai-")) saved = { ...saved, [questionId]: answer };
+      const open = Object.values(tieredQuestions).flat().some(
+        (q) => !(q.id in saved) && isQuestionShown(q as never, (field) => saved[field]),
+      );
+      status = open ? "IN_PROGRESS" : "COMPLETED";
+      return Response.json({
+        totalAnswered: 2, totalQuestions: 4, progressPercentage: 50, revision: "new",
+        sessionStatus: status,
+      });
     }
     const body = String(input).startsWith("/api/interviews/")
       ? {
           session: {
             id: "s1",
             formTemplateId: "t1",
+            status,
             responses: answers(saved),
             ruledOut: answers(ruledOut),
           },
@@ -164,6 +179,124 @@ it("says which answer a correction replaces, and leaves out one that no longer a
   expect(sessionId).toBe("s1");
   expect(qa.map((a: { questionId: string }) => a.questionId)).toEqual(["area", "source", "mould", "access"]);
   expect(JSON.parse(String(sentTo("/answer")[0][1]?.body))).toMatchObject({ questionId: "access", replaces: null });
+});
+
+it("goes back to correct a saved answer, saying which one, then on to the next left open", async () => {
+  saved = { area: "large", source: "clean", structure: "no", mould: "no" };
+  resume();
+  await screen.findByRole("button", { name: "Ask access" });
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ask structure" }));
+  // Not the one after it, which has been answered.
+  expect(await screen.findByRole("button", { name: "Ask access" })).toBeInTheDocument();
+  expect(sentTo("/answer").map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    expect.objectContaining({ questionId: "structure", answer: "yes", replaces: "was-structure" }),
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ask structure" }));
+  await waitFor(() => expect(sentTo("/answer")).toHaveLength(2));
+  expect(JSON.parse(String(sentTo("/answer")[1][1]?.body)).replaces).toBe("new");
+});
+
+it("says an interview is not there, and starts another only when asked to", async () => {
+  reply = (url) => (url === "/api/interviews/s1" ? new Response("{}", { status: 404 }) : undefined);
+  resume();
+  expect(await screen.findByText(/could not be found/)).toBeInTheDocument();
+  expect(sentTo("/start")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Start a new interview" }));
+  expect(await screen.findByRole("button", { name: "Ask area" })).toBeInTheDocument();
+  expect(JSON.parse(String(sentTo("/start")[0][1]?.body))).not.toHaveProperty("resumeSessionId");
+});
+
+it("carries on when another page has brought in a question, and is not called complete", async () => {
+  saved = { area: "small", source: "clean", mould: "no" };
+  resume();
+  const last = await screen.findByRole("button", { name: "Ask access" });
+  saved = { ...saved, area: "large" };
+  fireEvent.click(last);
+  expect(await screen.findByRole("button", { name: "Ask structure" })).toBeInTheDocument();
+  expect(screen.queryByText("Interview Complete")).not.toBeInTheDocument();
+});
+
+it("is complete when another page has answered the rest", async () => {
+  saved = { area: "small", source: "clean" };
+  resume();
+  const next = await screen.findByRole("button", { name: "Ask mould" });
+  saved = { ...saved, access: "yes" };
+  fireEvent.click(next);
+  expect(await screen.findByText("Interview Complete")).toBeInTheDocument();
+});
+
+it("asks to try again when what another page did cannot be read, and opens the same interview", async () => {
+  saved = { area: "small", source: "clean", mould: "no" };
+  resume();
+  const last = await screen.findByRole("button", { name: "Ask access" });
+  saved = { ...saved, area: "large" };
+  let failing = true;
+  reply = (url) => (failing && url === "/api/interviews/s1" ? new Response("", { status: 503 }) : undefined);
+  fireEvent.click(last);
+  expect(await screen.findByText(/Your answer is saved/)).toBeInTheDocument();
+  failing = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("button", { name: "Ask structure" })).toBeInTheDocument();
+});
+
+it.each(["", "{}", '{"success":true}'])("does not go on when the server only says %j", async (body) => {
+  saved = { area: "small", source: "clean" };
+  reply = (url) => (url.endsWith("/answer") ? new Response(body, { status: 200 }) : undefined);
+  resume();
+  fireEvent.click(await screen.findByRole("button", { name: "Ask mould" }));
+  await waitFor(() => expect(sentTo("/answer")).toHaveLength(1));
+  await act(async () => {});
+  expect(screen.getByRole("button", { name: "Ask mould" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask access" })).not.toBeInTheDocument();
+});
+
+it("has nothing to save when it has only been opened", async () => {
+  saved = { area: "small", source: "clean" };
+  const changed = vi.fn();
+  render(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onAnswersChange={changed} />);
+  const next = await screen.findByRole("button", { name: "Ask mould" });
+  expect(changed).not.toHaveBeenCalled();
+  fireEvent.click(next);
+  await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  expect(changed.mock.calls[0][0].answers).toHaveLength(3);
+});
+
+it.each([
+  ["2026-12-01T09:00:00Z", "2026-12-01T09:12:00Z", "12 min"],
+  ["2026-12-01T09:00:00Z", "2026-12-01T10:05:00Z", "1 h 5 min"],
+])("says how long it took from when it was started to when it was finished", async (startedAt, completedAt, took) => {
+  saved = { area: "small", source: "clean", mould: "no", access: "yes" };
+  reply = (url) =>
+    url === "/api/interviews/s1"
+      ? Response.json({
+          session: { id: "s1", formTemplateId: "t1", status: "COMPLETED", startedAt, completedAt, responses: answers(saved) },
+        })
+      : undefined;
+  resume();
+  expect(await screen.findByText(took)).toBeInTheDocument();
+});
+
+it("starts one interview when storage is switched off too", async () => {
+  const off = () => {
+    throw new Error("off");
+  };
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(off);
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(off);
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(off);
+  let lost = true;
+  reply = (url) => (lost && url.endsWith("/start") ? new Response("", { status: 502 }) : undefined);
+  render(<GuidedInterviewPanel formTemplateId="t1" />);
+  const again = await screen.findByRole("button", { name: "Retry" });
+  lost = false;
+  fireEvent.click(again);
+  await screen.findByRole("button", { name: "Ask area" });
+  const keys = sentTo("/start").map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
 });
 
 it("keeps one follow-up, whose id stays the same, when saving it is tried again", async () => {

@@ -15,6 +15,7 @@ vi.mock("@/lib/rate-limiter", () => ({
 const findUnique = vi.fn();
 const updateMany = vi.fn();
 const update = vi.fn();
+const incidentFindFirst = vi.fn();
 const tx = {
   teacherToolCall: {
     updateMany: (...a: unknown[]) => updateMany(...a),
@@ -24,6 +25,7 @@ const tx = {
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     teacherToolCall: { findUnique: (...a: unknown[]) => findUnique(...a) },
+    wHSIncident: { findFirst: (...a: unknown[]) => incidentFindFirst(...a) },
     $transaction: (save: (t: unknown) => unknown) => save(tx),
   },
 }));
@@ -56,7 +58,8 @@ function req(body?: unknown): NextRequest {
 const validProposal = {
   id: "tc-1",
   toolName: "flag_whs_hazard",
-  args: { inspectionId: "insp-1", hazardType: "asbestos", severity: "HIGH" },
+  // The job it was suggested on is the session's, whatever the model wrote.
+  args: { inspectionId: "insp-model", source: "teacher_proactive", hazardType: "asbestos", severity: "HIGH" },
   result: { proposed: true },
   session: { userId: "user-1", inspectionId: "insp-1" },
 };
@@ -68,6 +71,7 @@ beforeEach(() => {
   access.mockResolvedValue({ ok: true });
   updateMany.mockResolvedValue({ count: 1 });
   update.mockResolvedValue({});
+  incidentFindFirst.mockImplementation(async ({ where }) => ({ id: where.id }));
   writeIncident.mockResolvedValue({ id: "whs-1" });
 });
 
@@ -157,13 +161,13 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
     const [name, args, ctx] = dispatchTool.mock.calls[0];
     expect(writeIncident).toHaveBeenCalledWith(tx);
     expect(name).toBe("flag_whs_hazard");
-    expect(args).toMatchObject({
+    expect(args).toEqual({
       hazardType: "asbestos",
       severity: "HIGH",
       inspectionId: "insp-1",
       source: "user_reported",
     });
-    expect(ctx).toMatchObject({ userId: "user-1" });
+    expect(ctx).toEqual({ userId: "user-1", saveWith: expect.any(Function) });
 
     // the row is marked confirmed with the incident id.
     const finalUpdate = update.mock.calls.at(-1)?.[0];
@@ -179,5 +183,39 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
     const res = await post({ toolCallId: "tc-1" });
     expect(res.status).toBeGreaterThanOrEqual(500);
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it("does not call a hazard recorded on this job once it is on another, or gone", async () => {
+    const confirmed = { proposed: false, confirmed: true, incidentId: "whs-0" };
+    incidentFindFirst.mockResolvedValue(null);
+    findUnique.mockResolvedValueOnce({ ...validProposal, result: confirmed });
+    const later = await post({ toolCallId: "tc-1" });
+    // The tap that lost the race is told the same.
+    updateMany.mockResolvedValueOnce({ count: 0 });
+    findUnique
+      .mockResolvedValueOnce(validProposal)
+      .mockResolvedValueOnce({ result: confirmed });
+    const lost = await post({ toolCallId: "tc-1" });
+    for (const res of [later, lost]) {
+      expect(res.status).toBe(409);
+      expect((await res.json()).error.message).toMatch(/no longer on this job/);
+    }
+    expect(incidentFindFirst.mock.calls.map(([q]) => q.where)).toEqual(
+      Array(2).fill({ id: "whs-0", inspectionId: "insp-1" }),
+    );
+  });
+
+  it("422 when what was suggested is not enough to record", async () => {
+    findUnique.mockResolvedValueOnce({ ...validProposal, args: { hazardType: "asbestos" } });
+    expect((await post({ toolCallId: "tc-1" })).status).toBe(422);
+    expect(dispatchTool).not.toHaveBeenCalled();
+  });
+
+  it("404 when the job is lost between the check and the write", async () => {
+    const { ToolAccessError } = await import("@/lib/live-teacher/tools/access-error");
+    dispatchTool.mockRejectedValueOnce(new ToolAccessError("lost"));
+    const res = await post({ toolCallId: "tc-1" });
+    expect(res.status).toBe(404);
+    expect((await res.json()).error.message).toBe("Proposal not found");
   });
 });

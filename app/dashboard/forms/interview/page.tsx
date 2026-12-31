@@ -61,7 +61,8 @@ export default function InterviewPage() {
   const [questionsAndAnswers, setQuestionsAndAnswers] = useState<
     InterviewQuestionAnswer[] | null
   >(null);
-  const [viewOnlyReportId, setViewOnlyReportId] = useState<string | null>(null);
+  // The report the interview is saved with. The link can name another, or none.
+  const [savedReportId, setSavedReportId] = useState<string | null | undefined>();
 
   // RA-1213: debounced autosave + status indicator for in-progress interviews.
   const autosave = useInterviewAutosave();
@@ -91,7 +92,7 @@ export default function InterviewPage() {
           return;
         }
         setQuestionsAndAnswers(session.responses ?? []);
-        setViewOnlyReportId(session.reportId ?? null);
+        setSavedReportId(session.reportId ?? null);
         setInterviewStatus("completed");
       } catch {
         if (isCurrent()) setInterviewStatus("error");
@@ -110,11 +111,13 @@ export default function InterviewPage() {
 
   // Whether the interview just answered has been marked finished.
   const [finishing, setFinishing] = useState<
-    { state: "saving" | "saved" } | { state: "failed"; sessionId: string; why: string }
+    | { state: "saving" | "saved" }
+    | { state: "failed" | "unread"; sessionId: string; why: string }
   >({ state: "saved" });
   const finishInterview = useCallback(async (id: string) => {
     setFinishing({ state: "saving" });
     let why = "Check your connection, then try again.";
+    let finished = false;
     try {
       const res = await fetch(`/api/interviews/${id}`, {
         method: "PATCH",
@@ -124,14 +127,23 @@ export default function InterviewPage() {
       if (res.ok) {
         // RA-1213: interview submitted, discard local autosave snapshot.
         clearLocalSnapshot(id);
-        setFinishing({ state: "saved" });
-        return;
+        finished = true;
+        // Another page can have corrected an answer this one never saw.
+        const saved = await fetch(`/api/interviews/${id}`);
+        const { session } = saved.ok ? await saved.json() : { session: null };
+        if (session?.responses) {
+          setQuestionsAndAnswers(session.responses);
+          setSavedReportId(session.reportId ?? null);
+          setFinishing({ state: "saved" });
+          return;
+        }
+      } else {
+        why = apiErrorMessage(await res.json().catch(() => null)) ?? why;
       }
-      why = apiErrorMessage(await res.json().catch(() => null)) ?? why;
     } catch {
       // Said below, with a way to try again. This device keeps its copy.
     }
-    setFinishing({ state: "failed", sessionId: id, why });
+    setFinishing({ state: finished ? "unread" : "failed", sessionId: id, why });
   }, []);
 
   const handleInterviewComplete = useCallback(
@@ -165,6 +177,7 @@ export default function InterviewPage() {
     [router],
   );
 
+  const linkedReportId = savedReportId === undefined ? reportId || null : savedReportId;
   const handleExportSummary = useCallback(() => {
     if (!questionsAndAnswers) return;
     try {
@@ -174,7 +187,7 @@ export default function InterviewPage() {
           answer: answerText(qa.questionId, qa.answer),
         })),
         timestamp: new Date().toISOString(),
-        reportId: reportId || null,
+        reportId: linkedReportId,
       };
       const blob = new Blob([JSON.stringify(exportData, null, 2)], {
         type: "application/json",
@@ -193,7 +206,7 @@ export default function InterviewPage() {
         `Export failed: ${error instanceof Error ? error.message : "Unknown error"}`,
       );
     }
-  }, [questionsAndAnswers, reportId]);
+  }, [questionsAndAnswers, linkedReportId]);
 
   const handleSkipInterview = useCallback(() => {
     if (reportId) {
@@ -203,7 +216,6 @@ export default function InterviewPage() {
     }
   }, [reportId, router]);
 
-  const reportIdOrViewOnly = reportId || viewOnlyReportId;
   if (!formTemplateId && !sessionId) {
     return (
       <div className="py-8">
@@ -226,9 +238,9 @@ export default function InterviewPage() {
         <p className="mt-2 text-slate-600 dark:text-slate-400">
           Answer questions to capture details for this report
         </p>
-        {reportId && (
+        {linkedReportId && (
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-500">
-            Linked to Report: <span className="font-medium">{reportId}</span>
+            Linked to Report: <span className="font-medium">{linkedReportId}</span>
           </p>
         )}
         {interviewStatus === "in_progress" && (
@@ -294,6 +306,23 @@ export default function InterviewPage() {
                 <AlertDescription>Finishing your interview…</AlertDescription>
               </Alert>
             )}
+            {finishing.state === "unread" && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>
+                  <strong>Interview completed.</strong> The answers below are the
+                  ones this page has. The saved ones could not be read, so there
+                  is nothing to download yet. {finishing.why}{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => void finishInterview(finishing.sessionId)}
+                  >
+                    Try again
+                  </button>
+                </AlertDescription>
+              </Alert>
+            )}
             {finishing.state === "failed" && (
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />
@@ -319,9 +348,9 @@ export default function InterviewPage() {
             <InterviewQuestionAnswerSummary
               questionsAndAnswers={questionsAndAnswers}
               onBackToReports={handleBackToReports}
-              onGoToReport={reportIdOrViewOnly ? handleGoToReport : undefined}
-              onExport={handleExportSummary}
-              reportId={reportIdOrViewOnly}
+              onGoToReport={linkedReportId ? handleGoToReport : undefined}
+              onExport={finishing.state === "saved" ? handleExportSummary : undefined}
+              reportId={linkedReportId}
             />
           </div>
         </div>

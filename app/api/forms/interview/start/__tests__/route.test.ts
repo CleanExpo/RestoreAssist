@@ -32,13 +32,15 @@ vi.mock("@/lib/interview", () => ({
   INTERVIEW_QUESTION_LIBRARY: {},
   getQuestionsForSubscriptionTier: vi.fn(),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },
     formTemplate: { findFirst: (...a: unknown[]) => findFirst(...a) },
     interviewSession: { create: (...a: unknown[]) => interviewSessionCreate(...a) },
-  },
-}));
+  };
+  return { prisma };
+});
 
 import { POST } from "../route";
 
@@ -141,4 +143,28 @@ describe("POST /api/forms/interview/start — cross-tenant template IDOR", () =>
     expect(res.status).toBe(200);
     expect(interviewSessionCreate).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("POST /api/forms/interview/start — the details it is started with", () => {
+  it.each([
+    { jobType: "SPACESHIP" },
+    { jobType: 7 },
+    { postcode: "40" },
+    { postcode: 4000 },
+    { experienceLevel: "wizard" },
+  ])("400s and starts nothing for %j", async (details) => {
+    const res = await POST(makeRequest({ formTemplateId: "tmpl_own", ...details }));
+    expect(res.status).toBe(400);
+    expect(interviewSessionCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(["WATER_DAMAGE", "FIRE_DAMAGE", "MOULD_REMEDIATION", "STORM_DAMAGE"])(
+    "starts one for %s, as the new interview page sends it",
+    async (jobType) => {
+      const details = { jobType, postcode: "4000", experienceLevel: "novice" };
+      const res = await POST(makeRequest({ formTemplateId: "tmpl_own", ...details }));
+      expect(res.status).toBe(200);
+      expect(interviewSessionCreate.mock.calls[0][0].data.technicianExperience).toBe("novice");
+    },
+  );
 });

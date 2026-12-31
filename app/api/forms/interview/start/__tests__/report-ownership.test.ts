@@ -14,6 +14,7 @@ const store = {
 };
 
 const prismaMock = {
+  $transaction: (run: (tx: unknown) => unknown): unknown => run(prismaMock),
   user: {
     findUnique: vi.fn(async () => ({ id: "user_a", interviewTier: "STANDARD" })),
   },

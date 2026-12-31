@@ -7,24 +7,36 @@ function yesOrNo(value: unknown): unknown {
   return value;
 }
 
-/** Whether two answers say the same thing. */
+/** Whether two answers to a yes or no say the same thing. */
 export function sameAnswer(a: unknown, b: unknown): boolean {
   return JSON.stringify(yesOrNo(a)) === JSON.stringify(yesOrNo(b));
 }
 
 /**
+ * Whether two answers to this kind of question are the same. Only a yes or no
+ * can be sent two ways: typed words are compared as they were typed.
+ */
+export function sameAnswerTo(type: string, a: unknown, b: unknown): boolean {
+  return ["yes_no", "checkbox"].includes(type.toLowerCase())
+    ? sameAnswer(a, b)
+    : JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
  * The lowest and highest number an answer can mean. An option can be a range,
  * such as "30_50" or "gt_50". Its lowest figure belongs to the option before
- * it, so "10_30" is more than 10.
+ * it, so "10_30" is more than 10. "lt_10" stops short of 10, and "0_10" does not.
  */
-function bounds(answer: unknown): { low: number; high: number; range: boolean } | null {
+function bounds(
+  answer: unknown,
+): { low: number; high: number; range: boolean; under?: boolean } | null {
   if (typeof answer === "string") {
     const between = /^(\d+)_(\d+)$/.exec(answer);
     if (between) return { low: Number(between[1]), high: Number(between[2]), range: true };
     const above = /^gt_(\d+)$/.exec(answer);
     if (above) return { low: Number(above[1]), high: Infinity, range: true };
     const below = /^lt_(\d+)$/.exec(answer);
-    if (below) return { low: 0, high: Number(below[1]), range: true };
+    if (below) return { low: 0, high: Number(below[1]), range: true, under: true };
     if (answer.trim() === "") return null;
   } else if (typeof answer !== "number") {
     return null;
@@ -43,7 +55,7 @@ function compare(answer: unknown, operator: string, value: unknown): boolean {
     case "gte":
       return given.low >= limit;
     case "lt":
-      return given.high < limit;
+      return given.under ? given.high <= limit : given.high < limit;
     default:
       return given.high <= limit;
   }

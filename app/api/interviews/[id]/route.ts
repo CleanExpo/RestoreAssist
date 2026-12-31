@@ -13,6 +13,7 @@ import {
   currentAnswers,
   savedAnswers,
   stillApplies,
+  type CurrentAnswer,
 } from "@/lib/interview/saved-answers";
 
 // GET - Get single interview session by ID
@@ -147,17 +148,31 @@ function readChange(
 
 /**
  * The page's safety copy of the answers and the fields read from them share a
- * column. Saving one leaves the other alone, and a late copy never replaces a
- * newer one.
+ * column. Saving one leaves the other alone, a few fields leave the rest, and a
+ * late copy never replaces a newer one.
+ *
+ * Every answer is saved as it is given, so a page left open can only hold older
+ * ones. The copy kept is of the answers as they are saved now.
  */
-function mergeFields(kept: Fields, sent: Fields): Fields {
+function mergeFields(kept: Fields, sent: Fields, answers: CurrentAnswer[]): Fields {
   const { __autosave: old, ...fields } = kept;
   const { __autosave: copy, ...sentFields } = sent;
   const savedAt = (value: unknown) =>
     isObject(value) && typeof value.savedAt === "string" ? Date.parse(value.savedAt) || 0 : 0;
-  const newest = copy !== undefined && savedAt(copy) >= savedAt(old) ? copy : old;
+  const newest =
+    isObject(copy) && savedAt(copy) >= savedAt(old)
+      ? {
+          savedAt: copy.savedAt,
+          answers: answers.map(({ questionId, questionText, answer }) => ({
+            questionId,
+            questionText,
+            answer,
+          })),
+        }
+      : old;
   return {
-    ...(Object.keys(sentFields).length > 0 ? sentFields : fields),
+    ...fields,
+    ...sentFields,
     ...(newest !== undefined ? { __autosave: newest } : {}),
   };
 }
@@ -219,20 +234,25 @@ export async function PATCH(
         return "finished" as const;
       }
       const fields =
-        change.fields && mergeFields(savedAnswers(interview.autoPopulatedFields), change.fields);
+        change.fields &&
+        mergeFields(savedAnswers(interview.autoPopulatedFields), change.fields, [
+          ...currentAnswers(interview.answers, interview.responses).values(),
+        ]);
       const status = change.status === "COMPLETED" ? undefined : change.status;
       if (fields || status) {
         await tx.interviewSession.update({
           where: { id },
           data: {
             ...(fields ? { autoPopulatedFields: JSON.stringify(fields) } : {}),
-            ...(status ? { status } : {}),
+            ...(status
+              ? { status, abandonedAt: status === "ABANDONED" ? new Date() : null }
+              : {}),
           },
         });
       }
       // The server's own time: a device's clock can say anything.
       return {
-        done: change.status === "COMPLETED" ? await completeInterview(tx, id) : null,
+        done: change.status === "COMPLETED" ? await completeInterview(tx, id, mine) : null,
       };
     });
     if (saved === "missing") {
