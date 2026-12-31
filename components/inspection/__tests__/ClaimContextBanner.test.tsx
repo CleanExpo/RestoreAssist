@@ -13,14 +13,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function stubClaimContext(blocking: string[]) {
+function stubClaimContext(blocking: string[], notAssessedCount = 0) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => ({
       ok: true,
       json: async () => ({
         data: {
-          context: { stage: "DRAFT", missingFields: [], wetReadingCount: 0 },
+          context: { stage: "DRAFT", missingFields: [], wetReadingCount: 0, notAssessedCount },
           completeness: { completionPercent: 0, blocking },
         },
       }),
@@ -41,6 +41,12 @@ describe("ClaimContextBanner (RA-8337)", () => {
     ).toHaveAttribute("href", "/dashboard/inspections/insp-1/field#readings");
     expect(screen.queryByText(/client, s500/)).not.toBeInTheDocument();
     expect(screen.queryByText(/\bloss_date\b/)).not.toBeInTheDocument();
+  });
+
+  it("0 wet points beside a reading nobody could assess says so (RA-9240)", async () => {
+    stubClaimContext([], 2);
+    render(<ClaimContextBanner inspectionId="insp-1" />);
+    expect(await screen.findByText(/0 wet point\(s\), 2 not assessed,/)).toBeInTheDocument();
   });
 
   it.each([

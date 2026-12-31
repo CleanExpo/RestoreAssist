@@ -17,12 +17,14 @@ import {
 } from "lucide-react";
 import {
   chartReadingGoal,
+  NOT_ASSESSED_LABEL,
   STATUS_COLORS,
   getDryStandard,
   DRYING_GOAL_BASIS_SHORT,
   MOISTURE_GUIDE_LABEL,
 } from "@/lib/iicrc-dry-standards";
 import { dryingLocationForReading } from "@/lib/moisture/reading-room-join";
+import { readingWithUnit } from "@/lib/moisture/units";
 
 interface MoistureReading {
   id: string;
@@ -139,6 +141,7 @@ function getMoistureLabel(
   references: Record<string, number>,
 ): string {
   const goal = chartReadingGoal(reading, references);
+  if (goal.status === "not-assessed") return NOT_ASSESSED_LABEL;
   if (goal.basis === "reference") {
     if (goal.status === "dry") return `Dry (reference ≤${goal.target}%)`;
     if (goal.status === "drying") return `Drying (above reference ${goal.target}%)`;
@@ -710,7 +713,7 @@ export default function MoistureMappingCanvas({
                       fontSize={isSelected ? 10 : 8}
                       fontWeight="bold"
                     >
-                      {point.reading.moistureLevel}%
+                      {readingWithUnit(point.reading.moistureLevel, point.reading.unit)}
                     </text>
                     <text
                       x={point.x}
@@ -801,7 +804,7 @@ export default function MoistureMappingCanvas({
                 opacity="0.6"
               >
                 Click to place: {readingLabel(placingReading)} (
-                {placingReading.moistureLevel}%)
+                {readingWithUnit(placingReading.moistureLevel, placingReading.unit)})
               </text>
             )}
             {placingEquipment && sketchMode === "equipment" && (
@@ -861,7 +864,10 @@ export default function MoistureMappingCanvas({
                         ),
                       }}
                     >
-                      {selectedPoint.reading.moistureLevel}%
+                      {readingWithUnit(
+                        selectedPoint.reading.moistureLevel,
+                        selectedPoint.reading.unit,
+                      )}
                     </span>
                     <span className="text-xs text-neutral-500">
                       {getMoistureLabel(selectedPoint.reading, references)}
@@ -931,7 +937,7 @@ export default function MoistureMappingCanvas({
                               ),
                             }}
                           >
-                            {reading.moistureLevel}%
+                            {readingWithUnit(reading.moistureLevel, reading.unit)}
                           </span>
                         </div>
                         <div className="text-xs text-neutral-600 dark:text-neutral-400 mt-0.5">

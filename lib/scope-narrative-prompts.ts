@@ -8,6 +8,8 @@
  * mark with cache_control: { type: "ephemeral" } for ~90% token savings on repeat calls.
  */
 
+import { readingWithUnit } from "@/lib/moisture/units";
+
 // ============================================================
 // System Prompt (RestoreAssist ClientProfile — RA-257)
 // ============================================================
@@ -65,13 +67,15 @@ export interface MoistureReadingInput {
   location: string;
   surfaceType: string;
   moistureLevel: number;
-  target: number;
+  unit?: string | null;
+  /** Null when the reading is not a moisture reading (RA-9240). */
+  target: number | null;
   /**
    * RA-8508: "reference" = the job's reading from unaffected like material;
    * "guide" = a starting guide value that is not a published standard.
    */
   targetBasis?: "reference" | "guide";
-  status: "DRY" | "DRYING" | "WET";
+  status: "DRY" | "DRYING" | "WET" | "NOT ASSESSED";
 }
 
 export interface EquipmentItemInput {
@@ -209,6 +213,12 @@ export function buildScopeUserMessage(input: ScopeNarrativeInput): string {
     lines.push(``);
     lines.push(`**Moisture Readings:**`);
     for (const r of moistureReadings) {
+      if (r.target === null) {
+        lines.push(
+          `- ${r.location} (${r.surfaceType}): ${readingWithUnit(r.moistureLevel, r.unit)} [not a moisture reading: no goal and no drying status] ${r.status}`,
+        );
+        continue;
+      }
       const statusEmoji =
         r.status === "DRY" ? "✅" : r.status === "DRYING" ? "🟡" : "🔴";
       const basis =
@@ -226,8 +236,9 @@ export function buildScopeUserMessage(input: ScopeNarrativeInput): string {
     const dryingCount = moistureReadings.filter(
       (r) => r.status === "DRYING",
     ).length;
+    const dryCount = moistureReadings.filter((r) => r.status === "DRY").length;
     lines.push(
-      `- Summary: ${wetCount} WET · ${dryingCount} DRYING · ${moistureReadings.length - wetCount - dryingCount} DRY`,
+      `- Summary: ${wetCount} WET · ${dryingCount} DRYING · ${dryCount} DRY`,
     );
   }
 

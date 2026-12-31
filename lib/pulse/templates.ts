@@ -120,6 +120,7 @@ This is an automated update from ${BRAND_NAME}. Please do not reply to this emai
 const DRYING_STATUS_LABEL: Record<AreaDryingState["status"], string> = {
   "on-track": "On track",
   "needs-attention": "Needs attention",
+  "not-assessed": "Not assessed yet",
 };
 
 /**

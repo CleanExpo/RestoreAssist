@@ -34,6 +34,11 @@ export interface TargetCurveInput {
   roomVolumeM3: number;
   /** Dehumidifier capacity in litres per day (L/day) */
   dehumidifierCapacityLpd: number;
+  /**
+   * The material's own drying goal (resolveDryingGoal), where the curve ends.
+   * Without it the curve ends at the material's guide value.
+   */
+  goalMC?: number;
 }
 
 export interface TargetCurvePoint {
@@ -86,7 +91,8 @@ export function computeTargetCurve(input: TargetCurveInput): TargetCurveResult {
   } = input;
 
   const mat = MATERIAL_TARGETS[materialType] ?? MATERIAL_TARGETS["other"];
-  const { finalMC, baseK } = mat;
+  const { baseK } = mat;
+  const finalMC = input.goalMC ?? mat.finalMC;
 
   // Clamp initialMC to be at least finalMC (can't start below the dry target)
   const startMC = Math.max(initialMC, finalMC);

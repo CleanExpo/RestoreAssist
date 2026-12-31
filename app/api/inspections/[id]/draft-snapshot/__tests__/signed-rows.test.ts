@@ -232,6 +232,19 @@ describe("the NIR form and a signed moisture reading", () => {
     }
   });
 
+  // RA-9240: only a new reading takes a unit from the form.
+  it("never writes the unit of a stored reading, whatever unit the form sends", async () => {
+    db.readingFindMany.mockResolvedValue([UNSIGNED_READING]);
+
+    const response = await save({
+      moistureReadings: [{ ...asSent(UNSIGNED_READING), unit: "an old spelling, longer than any unit this form would send" }],
+      baseIds: { moistureReadings: [UNSIGNED_READING.id] },
+    });
+
+    expect(response.status).toBe(200);
+    expect("unit" in db.tx.moistureReading.updateMany.mock.calls[0][0].data).toBe(false);
+  });
+
   it("never deletes a signed reading even if the check were bypassed", async () => {
     // The transaction's own delete carries the same condition, so a row that
     // gains its link between the check and the write still survives.

@@ -258,9 +258,10 @@ export async function POST(
           location: r.location,
           surfaceType: r.surfaceType,
           moistureLevel: r.moistureLevel,
-          target: goal.target,
-          targetBasis: goal.basis,
-          status: status.toUpperCase() as "DRY" | "DRYING" | "WET",
+          unit: r.unit,
+          target: goal?.target ?? null,
+          targetBasis: goal?.basis,
+          status: (goal ? status.toUpperCase() : "NOT ASSESSED") as MoistureReadingInput["status"],
         };
       });
 

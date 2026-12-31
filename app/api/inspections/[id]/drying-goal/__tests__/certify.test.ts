@@ -165,4 +165,76 @@ describe("drying-goal PUT certification (D-028)", () => {
     expect(res.status).toBe(404);
     expect(m.txUpdateMany).not.toHaveBeenCalled();
   });
+
+  // RA-9240: the dry reading, taken later, used to replace the wet one and certify.
+  it("does not certify when a dry reading follows a wet one under the same name", async () => {
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    grant(false);
+    const reading = (id: string, moistureLevel: number, at: string) => ({
+      id, moistureLevel, location: "Hall", surfaceType: "Drywall", unit: null,
+      isBaseline: false, invalidatedAt: null, recordedAt: new Date(at), createdAt: new Date(at),
+    });
+    m.inspectionFindFirst.mockResolvedValue({
+      id: "insp_1",
+      moistureReadings: [
+        reading("wet", 40, "2026-10-10T00:00:00Z"),
+        reading("dry", 5, "2026-10-10T00:20:00Z"),
+      ],
+    });
+    const body = await (await put({ signedOffBy: "x" })).json();
+    expect(body.status).toBe("IN_PROGRESS");
+    expect(body.failingReadings).toHaveLength(1);
+    expect(body.failingReadings[0].moistureLevel).toBe(40);
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
+  });
+
+  describe("a reading that is not moisture (RA-9240)", () => {
+    const at = new Date("2026-10-10T00:00:00Z");
+    const reading = (id: string, surfaceType: string, moistureLevel: number, unit: string | null) => ({
+      id, moistureLevel, location: "Hall", surfaceType, unit,
+      isBaseline: false, invalidatedAt: null, recordedAt: at, createdAt: at,
+    });
+    const evaluate = async (moistureReadings: unknown[]) => {
+      m.session.mockResolvedValue({ user: { id: "owner_1" } });
+      grant(false);
+      m.inspectionFindFirst.mockResolvedValue({ id: "insp_1", moistureReadings });
+      return (await put({ signedOffBy: "x" })).json();
+    };
+
+    it.each(["RH", "CELSIUS", "%WME"])(
+      "a dry material beside one with only a %s reading is not certified",
+      async (unit) => {
+        const body = await evaluate([
+          reading("dry", "timber", 5, null),
+          reading("other", "concrete", 2, unit),
+        ]);
+        expect(body.status).toBe("IN_PROGRESS");
+        expect(body.message).toMatch(/could not be assessed/);
+        expect(body.message).not.toMatch(/above/);
+        expect(body.failingReadings).toEqual([
+          expect.objectContaining({ surfaceType: "concrete", unit, target: null, gap: null }),
+        ]);
+        expect(m.txUpdateMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it("clean twin: the same two materials with moisture readings are certified", async () => {
+      const body = await evaluate([
+        reading("dry", "timber", 5, null),
+        reading("other", "concrete", 2, "PERCENT_MC"),
+      ]);
+      expect(body.status).toBe("ACHIEVED");
+    });
+
+    it("a goal that is already certified is still reported as certified", async () => {
+      m.recordFindUnique.mockResolvedValue({
+        goalAchieved: true,
+        goalAchievedAt: new Date("2026-10-11T00:00:00Z"),
+        totalDryingDays: 3,
+      });
+      const body = await evaluate([reading("wet", "timber", 40, null)]);
+      expect(body).toMatchObject({ status: "ACHIEVED", totalDryingDays: 3 });
+      expect(m.txUpdateMany).not.toHaveBeenCalled();
+    });
+  });
 });

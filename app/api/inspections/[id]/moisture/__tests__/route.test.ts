@@ -195,9 +195,11 @@ describe("POST /api/inspections/[id]/moisture — vision-extracted reading", () 
     });
   });
 
-  it("drops a unit that is not on the allow-list", async () => {
-    await POST(postRequest(ocrBody({ unit: "furlongs" })), { params });
-    expect(moistureCreate.mock.calls[0][0].data.unit).toBeUndefined();
+  // RA-9240: this used to save the reading without its unit, which made it moisture.
+  it("refuses a unit that is not on the allow-list", async () => {
+    const response = await POST(postRequest(ocrBody({ unit: "furlongs" })), { params });
+    expect(response.status).toBe(400);
+    expect(moistureCreate).not.toHaveBeenCalled();
   });
 
   it("falls back to manual for a source it does not recognise", async () => {
@@ -234,6 +236,34 @@ describe("POST /api/inspections/[id]/moisture — vision-extracted reading", () 
     const response = await POST(postRequest(ocrBody()), { params });
 
     expect(response.status).toBe(401);
+    expect(moistureCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/inspections/[id]/moisture: the unit is kept (RA-9240)", () => {
+  const savedUnit = () => moistureCreate.mock.calls[0][0].data.unit;
+
+  it.each([
+    ["RH", "RH"],
+    ["%RH", "RH"],
+    ["CELSIUS", "CELSIUS"],
+    ["WME", "WME"],
+    ["PERCENT_MC", "PERCENT_MC"],
+  ])("stores %s as %s", async (sent, stored) => {
+    const response = await POST(postRequest(ocrBody({ unit: sent })), { params });
+    expect(response.status).toBe(201);
+    expect(savedUnit()).toBe(stored);
+  });
+
+  it.each([[undefined], [null], [""], ["%"]])("stores no unit for %s: it names no scale", async (sent) => {
+    const response = await POST(postRequest(ocrBody({ unit: sent })), { params });
+    expect(response.status).toBe(201);
+    expect(savedUnit()).toBeNull();
+  });
+
+  it.each([["fathoms"], [7]])("refuses the unit %s rather than storing it as moisture", async (sent) => {
+    const response = await POST(postRequest(ocrBody({ unit: sent })), { params });
+    expect(response.status).toBe(400);
     expect(moistureCreate).not.toHaveBeenCalled();
   });
 });

@@ -152,7 +152,7 @@ describe("built output carries no standard label on the moisture goal", () => {
 
   it("drying-goal messages, certificate and email name no standard", () => {
     const texts = [
-      dryingGoalProgressMessage(2),
+      dryingGoalProgressMessage([{ target: 19 }, { target: null }]),
       dryingGoalAchievedMessage(4, 6, ["reference", "guide"]),
       dryingGoalCertificate("2026-11-21T00:00:00.000Z", 6, ["guide"]),
       dryingGoalAchievedEmail({ inspectionNumber: "INS-1", address: "1 Test St", completionDate: "21/11/2026" } as never),
@@ -185,6 +185,21 @@ describe("built output carries no standard label on the moisture goal", () => {
         expect(s.citations ?? [], s.heading).toEqual([]);
       }
     }
+  });
+
+  it("water assessment report: says how many readings were not assessed (RA-9240)", () => {
+    const body = (total: number) =>
+      buildWaterReport({
+        propertyAddress: "1 Test St",
+        category: 1,
+        damageClass: 2,
+        affectedAreaM2: 12,
+        estimatedDays: 4,
+        moistureSummary: { wet: 0, drying: 0, dry: 1, total },
+        referenceMaterials: 1,
+      } as never).report.sections.map((s) => s.body).join("\n");
+    expect(body(3)).toContain("1 at or below their drying goal, 2 not assessed.");
+    expect(body(1)).not.toContain("not assessed");
   });
 
   it("claim-type prompts do not tie moisture targets to a standard", () => {

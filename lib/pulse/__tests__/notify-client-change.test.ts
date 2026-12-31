@@ -99,6 +99,16 @@ vi.mock("@/lib/email", async (importActual) => ({
 
 vi.mock("@/lib/observability", () => ({ reportError: h.reportError }));
 
+// RA-9240: the real limit rule, set low enough for a test to reach it.
+vi.mock("@/lib/moisture/drying-history-limit", async (importActual) => {
+  const actual = await importActual<typeof import("@/lib/moisture/drying-history-limit")>();
+  return {
+    ...actual,
+    dryingHistoryTake: () => actual.dryingHistoryTake(3),
+    dryingHistory: <T,>(rows: readonly T[]) => actual.dryingHistory(rows, 3),
+  };
+});
+
 vi.mock("@/lib/organization-credits", () => ({
   getResourceTenant: vi.fn(async () => ({
     ownerId: "owner_1",
@@ -493,6 +503,81 @@ describe("notifyClientDryingChange", () => {
 
     expect(sends()).toBe(0);
     expect(rows).toHaveLength(0);
+  });
+
+  describe("sends only what the readings can show (RA-9240)", () => {
+    const at = (moistureLevel: number, extra: Record<string, unknown> = {}) => ({
+      location: "Kitchen",
+      surfaceType: "timber",
+      moistureLevel,
+      unit: null,
+      isBaseline: false,
+      invalidatedAt: null,
+      recordedAt: new Date("2026-11-01T01:00:00Z"),
+      ...extra,
+    });
+    const notify = async (moistureReadings: unknown[]) => {
+      h.inspectionFindUnique.mockResolvedValue(job({ moistureReadings }));
+      await notifyClientDryingChange("insp_1");
+    };
+    const emailText = () => JSON.stringify(h.send.mock.calls.at(-1));
+
+    beforeEach(() => vi.useFakeTimers({ now: DAY_ONE, toFake: ["Date"] }));
+
+    it("sends nothing when the row limit cut the history short", async () => {
+      // Four dry rows come back for a limit of three: an older wet one may be missing.
+      await notify([at(10), at(10), at(10), at(10)]);
+      expect(sends()).toBe(0);
+      expect(rows).toHaveLength(0);
+      const { select } = h.inspectionFindUnique.mock.calls.at(-1)![0];
+      expect(select.moistureReadings.take).toBe(4);
+    });
+
+    it("clean twin: a history that just fits the limit is sent", async () => {
+      await notify([at(10), at(10), at(10)]);
+      expect(sends()).toBe(1);
+      expect(emailText()).toMatch(/drying complete/i);
+    });
+
+    it.each(["RH", "CELSIUS", "%WME"])("sends nothing on a %s reading alone", async (unit) => {
+      await notify([at(5, { unit })]);
+      expect(sends()).toBe(0);
+    });
+
+    it("never tells the client an area is complete beside a material nobody could assess", async () => {
+      h.inspectionFindUnique.mockResolvedValue(
+        job({
+          affectedAreas: [
+            { id: "a1", roomZoneId: "Kitchen" },
+            { id: "a2", roomZoneId: "Hall" },
+          ],
+          moistureReadings: [
+            at(10),
+            at(5, { surfaceType: "plasterboard", unit: "RH" }),
+            at(30, { location: "Hall" }),
+          ],
+        }),
+      );
+      await notifyClientDryingChange("insp_1");
+      expect(sends()).toBe(1);
+      expect(emailText()).toContain("Not assessed yet");
+      expect(emailText()).not.toMatch(/drying complete/i);
+    });
+
+    it("an area that was complete and is wet again sends one more email", async () => {
+      await notify([at(10)]);
+      expect(emailText()).toMatch(/drying complete/i);
+      vi.setSystemTime(DAY_TWO);
+      await notify([at(10), at(40)]);
+      expect(sends()).toBe(2);
+      expect(emailText()).not.toMatch(/drying complete/i);
+    });
+
+    it("uses the certificate's stored target", async () => {
+      h.goalFindUnique.mockResolvedValue({ materialTargets: { timber: 8 } });
+      await notify([at(10)]);
+      expect(emailText()).not.toMatch(/drying complete/i);
+    });
   });
 
   it("writes no row per reading with the toggle off", async () => {

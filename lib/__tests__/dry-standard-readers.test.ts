@@ -63,7 +63,7 @@ describe("kind 2: one rule for which readings count", () => {
       {},
       { timber: 12.5 },
     );
-    expect(result.snapshot[0]).toMatchObject({ targetBasis: "guide" });
+    expect(result.snapshot[0]).toMatchObject({ target: null, targetBasis: null, unit: "RH" });
   });
 
   it("the portal timeline ignores invalidated readings", () => {
@@ -161,9 +161,9 @@ describe("kind 1: every reader gets the goal from the owner", () => {
 
   it("water assessment counts readings with the owner's status, not its own comparison", () => {
     const refs = { timber: 12.5 };
-    // 15% timber against a 12.5% reference is not dry; an RH reading ignores the reference.
+    // 15% timber against a 12.5% reference is not dry; an RH reading has no goal at all.
     expect(readingGoalStatus({ surfaceType: "timber", moistureLevel: 15, unit: null }, refs).status).not.toBe("dry");
-    expect(readingGoalStatus({ surfaceType: "timber", moistureLevel: 15, unit: "RH" }, refs).goal.basis).toBe("guide");
+    expect(readingGoalStatus({ surfaceType: "timber", moistureLevel: 15, unit: "RH" }, refs).goal).toBeNull();
   });
 
   it("resolveDryingGoal applies a reference only to moisture-content readings", () => {
