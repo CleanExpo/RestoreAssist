@@ -79,7 +79,7 @@ export async function GET(
 
     const { id } = await params;
 
-    const demo = jsonIfDemoInspection(id, "sketches");
+    const demo = jsonIfDemoInspection(id, "sketches", session.user.id);
     if (demo) return demo;
 
     // RA-1711 batch 4 — adopt shared tenancy helper.
@@ -180,7 +180,7 @@ export async function POST(
     }
 
     if (isDemoInspectionId(id)) {
-      const sketch = upsertDemoSketch(id, body);
+      const sketch = upsertDemoSketch(id, session.user.id, body);
       return NextResponse.json(
         {
           ...sketch,

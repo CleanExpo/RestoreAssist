@@ -1138,7 +1138,8 @@ export async function assertInspectionAssignedWrite(
       data: {
         inspectionWhere: { id: inspectionId },
         inspectionManyWhere: { id: inspectionId },
-        childInspectionFilter: undefined,
+        // Never undefined: Prisma reads that as "no filter".
+        childInspectionFilter: { id: inspectionId },
         viaAssignment: false,
       },
     };
