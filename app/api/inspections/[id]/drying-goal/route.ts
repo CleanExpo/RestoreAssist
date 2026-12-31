@@ -605,6 +605,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const { record: updated } = outcome;
     const { points, bases } = outcome.judged;
     const totalDryingDays = updated.totalDryingDays ?? daysToNow;
+    const measuredAgainCount = points.filter((p) => p.status === "measured-again").length;
 
     void notifyClientDryingChange(inspectionId);
 
@@ -624,11 +625,11 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
           totalDryingDays,
           bases,
         ),
-      message: dryingGoalAchievedMessage(
-        points.length,
-        totalDryingDays,
-        bases,
-      ),
+      message:
+        dryingGoalAchievedMessage(points.length - measuredAgainCount, totalDryingDays, bases) +
+        (measuredAgainCount > 0
+          ? ` ${measuredAgainCount} earlier reading(s) above goal were measured again.`
+          : ""),
     });
   } catch (error) {
     return fromException(request, error, { stage: "drying-goal-put" });

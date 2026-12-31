@@ -28,6 +28,7 @@ vi.mock("@/lib/offline/sync-status-event", async (original) => ({
 
 import DryingGoalPanel from "../DryingGoalPanel";
 import { OutcomeUnknownError } from "@/lib/drying-goal/client";
+import { OFFLINE_CONTEXT_EVENT, isSameSignIn, setOfflineSession } from "@/lib/offline/account-boundary";
 
 const reading = (over: object) => ({
   id: "r", kind: "point", location: "Hall", room: null, surfaceType: "timber", depth: "Surface",
@@ -105,7 +106,7 @@ describe("DryingGoalPanel", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(button);
     expect(await screen.findByText(new RegExp(`Goal met on ${signedDay} after 4 day.*Certified and signed off on ${signedDay}`, "i"))).toBeTruthy();
-    expect(api.certify.mock.calls).toEqual([["job-1", "v1", {}]]);
+    expect(api.certify.mock.calls).toEqual([["job-1", "v1", {}, expect.anything()]]);
   });
 
   it("says what is outstanding, and holds the sign-off while a point is wet", async () => {
@@ -136,7 +137,7 @@ describe("DryingGoalPanel", () => {
     fireEvent.change(answer, { target: { value: "dry" } });
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(await certifyButton());
-    await waitFor(() => expect(api.certify.mock.calls).toEqual([["job-1", "v1", { wet: "dry" }]]));
+    await waitFor(() => expect(api.certify.mock.calls).toEqual([["job-1", "v1", { wet: "dry" }, expect.anything()]]));
     // Taking the answer back takes the tick with it.
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.change(answer, { target: { value: "" } });
@@ -162,6 +163,51 @@ describe("DryingGoalPanel", () => {
     await waitFor(() => expect(answer).toHaveProperty("disabled", false));
     fireEvent.change(answer, { target: { value: "" } });
     expect(screen.queryByText(/Old answers/)).toBeNull();
+  });
+
+  it("someone else signing in on this device starts the answers and the tick again", async () => {
+    setOfflineSession("a");
+    const wet = reading({ id: "wet", status: "above-goal", moistureLevel: 30, later: ["dry"] });
+    api.load.mockResolvedValue({ ...open, evidence: [wet, reading({ id: "dry" })] });
+    let looked = (_waiting: number) => {};
+    queued.look.mockReturnValue(new Promise<number>((resolve) => (looked = resolve)));
+    api.certify.mockResolvedValue({ status: "ACHIEVED", message: "" });
+    show();
+    const answer = () => screen.findByLabelText("Was this exact point measured again?");
+    fireEvent.change(await answer(), { target: { value: "dry" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(await certifyButton());
+    act(() => setOfflineSession("b"));
+    await act(async () => looked(0));
+    // What was already on its way still belongs to the first person, so it is refused.
+    await waitFor(() => expect(api.certify).toHaveBeenCalled());
+    expect(isSameSignIn(api.certify.mock.calls[0][3])).toBe(false);
+    expect(await answer()).toHaveProperty("value", "");
+    expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe("false");
+    expect(await certifyButton()).toHaveProperty("disabled", true);
+  });
+
+  it("a tick alone goes too when someone else signs in", async () => {
+    setOfflineSession("a");
+    api.load.mockResolvedValue(open);
+    show();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    act(() => setOfflineSession("b"));
+    expect((await screen.findByRole("checkbox")).getAttribute("aria-checked")).toBe("false");
+    expect(await certifyButton()).toHaveProperty("disabled", true);
+    // The same person's connection being checked again changes nothing.
+    fireEvent.click(screen.getByRole("checkbox"));
+    act(() => void window.dispatchEvent(new Event(OFFLINE_CONTEXT_EVENT)));
+    expect(await certifyButton()).toHaveProperty("disabled", false);
+  });
+
+  it("drops a connection error once the goal has loaded again", async () => {
+    api.load.mockRejectedValueOnce(new Error("No connection.")).mockResolvedValue(open);
+    show();
+    await screen.findByRole("alert");
+    act(() => sync.changed());
+    await certifyButton();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("forgets the answers when the readings change", async () => {

@@ -19,6 +19,12 @@ import {
   type MeasuredAgain,
 } from "@/lib/drying-goal/client";
 import { moistureText } from "@/lib/moisture/units";
+import {
+  OFFLINE_CONTEXT_EVENT,
+  beginCapture,
+  isSameSignIn,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
 import { onSyncQueueChanged } from "@/lib/offline/sync-status-event";
 import { useQueuedReadings } from "@/lib/offline/use-queued-readings";
 
@@ -152,6 +158,7 @@ function JobDryingGoal({
   // Only the newest request may change the screen: an older, slower answer
   // could bring back a sign-off that no longer holds.
   const newest = useRef(0);
+  const loadFailed = useRef(false);
   const readingRound = useRef(0);
   const load = useCallback(async () => {
     const request = ++newest.current;
@@ -161,11 +168,13 @@ function JobDryingGoal({
       setGoal(latest);
       setState("ready");
       // Someone else may have signed off since this person was refused.
-      if (latest && isSigned(latest)) setError(null);
+      if (loadFailed.current || (latest && isSigned(latest))) setError(null);
+      loadFailed.current = false;
       return latest;
     } catch (err) {
       if (request !== newest.current) return null;
       setError((err as Error).message);
+      loadFailed.current = true;
       setState("failed");
       return null;
     }
@@ -239,14 +248,31 @@ function JobDryingGoal({
   const canSign = queued.count === 0 && !savingReading && measured && !unanswered;
   const savingNow = useRef(savingReading);
   savingNow.current = savingReading;
+  // The answers and the tick are one person's. When someone else signs in on
+  // this device, they start again.
+  const heldBy = useRef<CaptureOwner | null>(null);
+  useEffect(() => {
+    const onAccount = () => {
+      if (!heldBy.current || isSameSignIn(heldBy.current)) return;
+      heldBy.current = null;
+      setConfirmed(false);
+      setMeasuredAgain({});
+      setResult(null);
+      setState("loading");
+      void load();
+    };
+    window.addEventListener(OFFLINE_CONTEXT_EVENT, onAccount);
+    return () => window.removeEventListener(OFFLINE_CONTEXT_EVENT, onAccount);
+  }, [load]);
   const certify = async (evidenceVersion: string) => {
+    const signer = heldBy.current ?? beginCapture();
     // One may have been saved on this device since the last look.
     const waiting = await queued.look();
     if (waiting !== 0 || savingNow.current) {
       setConfirmed(false);
       return;
     }
-    return certifyDryingGoal(inspectionId, evidenceVersion, measuredAgain);
+    return certifyDryingGoal(inspectionId, evidenceVersion, measuredAgain, signer);
   };
 
   // A tick and the answers were given for the readings shown at the time.
@@ -446,6 +472,7 @@ function JobDryingGoal({
                           disabled={busy}
                           onChange={(event) => {
                             const { value } = event.target;
+                            heldBy.current ??= beginCapture();
                             setConfirmed(false);
                             setResult(null);
                             setMeasuredAgain(({ [r.id]: _old, ...others }) =>
@@ -483,7 +510,10 @@ function JobDryingGoal({
                 id={`${fieldId}-confirm`}
                 checked={confirmed && canSign}
                 disabled={busy || !canSign}
-                onCheckedChange={(value) => setConfirmed(value === true)}
+                onCheckedChange={(value) => {
+                  heldBy.current = beginCapture();
+                  setConfirmed(value === true);
+                }}
               />
               <Label htmlFor={`${fieldId}-confirm`} className="leading-snug">
                 I have checked the readings listed above. If every point is at its goal,

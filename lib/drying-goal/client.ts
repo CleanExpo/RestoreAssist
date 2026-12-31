@@ -10,6 +10,7 @@
  */
 import { apiErrorMessage } from "@/lib/api-error-message";
 import type { AttestedReading, MeasuredAgain } from "@/lib/drying-goal/evidence";
+import { CaptureAccountChangedError, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 
 export type { AttestedReading, MeasuredAgain };
 
@@ -66,11 +67,18 @@ async function call<T>(
   inspectionId: string,
   init: RequestInit,
   fallback: string,
+  request: typeof fetch = fetch,
 ): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(address(inspectionId), init);
-  } catch {
+    res = await request(address(inspectionId), init);
+  } catch (err) {
+    // Refused before anything was recorded, so the outcome is known.
+    if (err instanceof CaptureAccountChangedError) {
+      throw new Error(
+        "Nothing was signed, because we couldn't confirm that the account on this device is still yours. Check the readings and sign again.",
+      );
+    }
     throw init.method
       ? new OutcomeUnknownError()
       : new Error("No connection. Try again.");
@@ -110,18 +118,21 @@ export async function startDryingGoal(
 
 /**
  * Asks the server to check every reading and, only if all are dry and they are
- * still the ones named by `evidenceVersion`, sign off.
+ * still the ones named by `evidenceVersion`, sign off. Only sent as `signer`,
+ * the person who gave the answers and the tick.
  */
 export async function certifyDryingGoal(
   inspectionId: string,
   evidenceVersion: string,
   measuredAgain: MeasuredAgain,
+  signer: CaptureOwner,
 ): Promise<CertifyResult> {
   // The server records the signed-in person; the value only asks for sign-off.
   const data = await call<Partial<CertifyResult>>(
     inspectionId,
     send("PUT", { signedOffBy: true, evidenceVersion, measuredAgain }),
     "Drying could not be certified.",
+    sendAs(signer),
   );
   return {
     status: data.status === "ACHIEVED" ? "ACHIEVED" : "IN_PROGRESS",

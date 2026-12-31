@@ -94,6 +94,7 @@ import {
   loadDryingGoal,
   startDryingGoal,
 } from "../client";
+import { beginCapture } from "@/lib/offline/account-boundary";
 
 const reading = (over: Row): Row => ({
   id: Math.random().toString(36),
@@ -127,7 +128,7 @@ const guard = () =>
 
 /** Signs for the readings the panel shows, or for the version a test names. */
 const certifyDryingGoal = async (id: string, shown?: string, again: MeasuredAgain = {}) =>
-  sendSignOff(id, shown ?? (await loadDryingGoal(id))!.evidenceVersion, again);
+  sendSignOff(id, shown ?? (await loadDryingGoal(id))!.evidenceVersion, again, beginCapture());
 
 /** The points the panel lists as still above their goal. */
 const wetPoints = async () =>
@@ -187,6 +188,14 @@ describe("start, certify, then the claim step", () => {
     expect(await wetPoints()).toMatchObject([{ location: "Kitchen", moistureLevel: 30, goal: 12 }]);
     expect(h.goal).toMatchObject({ goalAchieved: false, signedOffBy: null });
     expect((await guard()).passed).toBe(false);
+  });
+
+  it("a sign-off held by someone who has since signed out is never sent (RA-8804)", async () => {
+    await startDryingGoal("i1", START);
+    const version = (await loadDryingGoal("i1"))!.evidenceVersion;
+    const gone = { owner: null, epoch: beginCapture().epoch - 1 };
+    await expect(sendSignOff("i1", version, {}, gone)).rejects.toThrow(/Nothing was signed/);
+    expect(h.goal).toMatchObject({ goalAchieved: false, signedOffBy: null });
   });
 
   it("the assigned technician is refused with the server's own words", async () => {
@@ -321,7 +330,7 @@ describe("signing for exactly what was shown", () => {
     await startDryingGoal("i1", START);
     const { evidenceVersion } = (await loadDryingGoal("i1"))!;
     h.arriving = reading({ location: "Kitchen", moistureLevel: 8 });
-    const res = await sendSignOff("i1", evidenceVersion, {});
+    const res = await sendSignOff("i1", evidenceVersion, {}, beginCapture());
     expect(res.status).toBe("IN_PROGRESS");
     expect(res.message).toMatch(/changed while you were signing/);
     expect(h.arriving).toBeNull();
@@ -368,7 +377,10 @@ describe("only the very same point is replaced by a later reading", () => {
     expect(await wetPoints()).toMatchObject([{ id: wet.id, later: [dry.id] }]);
 
     const again = { [wet.id as string]: dry.id as string };
-    expect((await startAndSign(again)).status).toBe("ACHIEVED");
+    const signed = await startAndSign(again);
+    expect(signed.status).toBe("ACHIEVED");
+    // The wet reading isn't counted as one that met its goal.
+    expect(signed.message).toMatch(/^All 2 moisture readings are at or below.* 1 earlier reading\(s\) above goal were measured again\.$/);
     // The answer is part of the record, beside the reading it is about.
     expect(h.goal!.finalReadingsSnapshot).toMatchObject({
       measuredAgain: again,
@@ -776,7 +788,7 @@ describe("a save with no readable answer", () => {
       await server(...args);
       throw new TypeError("network");
     });
-    await expect(sendSignOff("i1", evidenceVersion, {})).rejects.toBeInstanceOf(OutcomeUnknownError);
+    await expect(sendSignOff("i1", evidenceVersion, {}, beginCapture())).rejects.toBeInstanceOf(OutcomeUnknownError);
     expect(h.goal).toMatchObject({ signedOffBy: "manager_1" });
     await expect(loadDryingGoal("i1")).rejects.toThrow("No connection. Try again.");
   });
