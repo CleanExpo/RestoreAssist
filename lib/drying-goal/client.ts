@@ -9,9 +9,9 @@
  * held until someone signed it.
  */
 import { apiErrorMessage } from "@/lib/api-error-message";
-import type { AttestedReading } from "@/lib/drying-goal/evidence";
+import type { AttestedReading, MeasuredAgain } from "@/lib/drying-goal/evidence";
 
-export type { AttestedReading };
+export type { AttestedReading, MeasuredAgain };
 
 export const DRYING_CATEGORIES = ["Category 1", "Category 2", "Category 3"] as const;
 export const DRYING_CLASSES = ["Class 1", "Class 2", "Class 3", "Class 4"] as const;
@@ -35,28 +35,13 @@ export interface DryingGoal {
   evidenceVersion: string;
   /** The references and latest point readings the sign-off is made on. */
   evidence: AttestedReading[];
-}
-
-export interface FailingReading {
-  location: string;
-  surfaceType: string;
-  depth?: string | null;
-  /** The plan floor, 0 for the ground floor; null when not linked to a room. */
-  floor?: number | null;
-  /** Where it is pinned on the plan, 0 to 1; null when it isn't. */
-  mapX?: number | null;
-  mapY?: number | null;
-  unit?: string | null;
-  /** The scale was worked out from the point's other readings. */
-  unitAssumed?: true;
-  moistureLevel: number;
-  target: number;
+  /** What is still to do before a sign-off, in plain words. */
+  outstanding: string[];
 }
 
 export interface CertifyResult {
   status: "ACHIEVED" | "IN_PROGRESS";
   message: string;
-  failingReadings: FailingReading[];
   /** Names the readings a "not yet" answer is about. */
   evidenceVersion?: string;
 }
@@ -130,17 +115,17 @@ export async function startDryingGoal(
 export async function certifyDryingGoal(
   inspectionId: string,
   evidenceVersion: string,
+  measuredAgain: MeasuredAgain,
 ): Promise<CertifyResult> {
   // The server records the signed-in person; the value only asks for sign-off.
   const data = await call<Partial<CertifyResult>>(
     inspectionId,
-    send("PUT", { signedOffBy: true, evidenceVersion }),
+    send("PUT", { signedOffBy: true, evidenceVersion, measuredAgain }),
     "Drying could not be certified.",
   );
   return {
     status: data.status === "ACHIEVED" ? "ACHIEVED" : "IN_PROGRESS",
     message: data.message ?? "",
-    failingReadings: data.failingReadings ?? [],
     evidenceVersion: data.evidenceVersion,
   };
 }

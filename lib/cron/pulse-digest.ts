@@ -2,8 +2,6 @@ import { prisma } from "@/lib/prisma";
 import type { CronJobResult } from "./runner";
 import { dispatchPulseNotification } from "@/lib/pulse/dispatcher";
 import { buildDailyDigest } from "@/lib/pulse/digest";
-import { PORTAL_READING_SELECT } from "@/lib/portal/drying-progress";
-import { resolveTimeZone } from "@/lib/calendar/zoned-time";
 import { buildClientStatusFeed } from "@/lib/portal/client-status-feed";
 import { countBusinessDaysBetween } from "@/lib/pulse/business-days";
 import { auDateKey } from "@/lib/pulse/au-date";
@@ -92,9 +90,17 @@ export async function runPulseDigest(): Promise<CronJobResult> {
       createdAt: true,
       report: { select: { id: true, status: true } },
       affectedAreas: { select: { id: true, roomZoneId: true } },
-      user: { select: { organization: { select: { timezone: true } } } },
       moistureReadings: {
-        select: PORTAL_READING_SELECT,
+        select: {
+          location: true,
+          surfaceType: true,
+          moistureLevel: true,
+          recordedAt: true,
+          // RA-8508: references set the goal; invalidated readings never count.
+          isBaseline: true,
+          unit: true,
+          invalidatedAt: true,
+        },
       },
     },
     take: 1000, // CLAUDE.md rule 3 — explicit bound on every findMany
@@ -124,7 +130,7 @@ export async function runPulseDigest(): Promise<CronJobResult> {
     await Promise.all([
       prisma.dryingGoalRecord.findMany({
         where: { inspectionId: { in: inspectionIds } },
-        select: { inspectionId: true, targetCategory: true, targetClass: true, materialTargets: true },
+        select: { inspectionId: true, targetCategory: true, targetClass: true },
       }),
       prisma.inspectionWorkflow.findMany({
         where: { inspectionId: { in: inspectionIds } },
@@ -165,8 +171,6 @@ export async function runPulseDigest(): Promise<CronJobResult> {
       readings: job.moistureReadings,
       targetCategory: dryingGoal?.targetCategory,
       targetClass: dryingGoal?.targetClass,
-      materialTargets: dryingGoal?.materialTargets,
-      timeZone: resolveTimeZone(job.user?.organization?.timezone),
       now,
     });
 

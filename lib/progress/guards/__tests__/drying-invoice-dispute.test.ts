@@ -47,6 +47,7 @@ describe("certifyDryingGuard", () => {
           dryingRow({ id: "m", isMonitoringPoint: (opts.monitoringCount ?? 1) > 0 }),
         ],
       },
+      sketchRoom: { findMany: async () => [] },
     };
   }
 

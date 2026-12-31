@@ -269,12 +269,3 @@ describe.each(ROUTES)(
     });
   },
 );
-
-it("room conditions that waited for signal keep the time they were taken", async () => {
-  const hour = 60 * 60 * 1000;
-  const request = syncRequest("environmental", { ambientTemperature: 22, humidityLevel: 55 }, "held");
-  request.headers.set("x-restoreassist-taken-at", String(Date.now() - hour));
-  expect((await postEnvironmental(request, params())).status).toBe(200);
-  const { recordedAt } = mocks.environmentalCreate.mock.calls[0][0].data;
-  expect(Math.abs(Date.now() - hour - recordedAt.getTime())).toBeLessThan(5_000);
-});

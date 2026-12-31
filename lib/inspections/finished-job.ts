@@ -17,10 +17,6 @@ export const FINISHED_JOB_MAY_BE_ON_JOB =
 
 export const READING_MAY_BE_ON_JOB =
   "This reading may already be on the job. Check the job's readings. If it is there, remove this copy. If not, retry.";
-export const checkReadingTime = (shown: string) =>
-  `Saved as taken ${shown}. This device's clock was changed or could not be checked, so that may be wrong. If it is right, retry. If not, take the reading again and remove this copy.`;
-export const REMOVE_WRONG_TIME_COPY =
-  "Remove this reading from the device? It will not be added to the job. This cannot be undone.";
 export const REMOVE_READING_COPY =
   "Remove this reading from the device? Only do this if you can see it on the job. This cannot be undone.";
 

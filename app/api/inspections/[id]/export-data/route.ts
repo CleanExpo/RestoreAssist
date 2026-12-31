@@ -55,7 +55,6 @@ export async function GET(request: NextRequest, context: RouteContext) {
           take: 30,
           select: {
             recordedAt: true,
-            createdAt: true,
             location: true,
             surfaceType: true,
             moistureLevel: true,
@@ -131,8 +130,6 @@ export async function GET(request: NextRequest, context: RouteContext) {
       })),
       moistureReadings: inspection.moistureReadings.map((r) => ({
         readingDate: r.recordedAt.toISOString(),
-        // The offline queue looks for its own sends by this (RA-9362).
-        arrivedAt: r.createdAt.toISOString(),
         location: r.location,
         material: r.surfaceType,
         moistureContent: r.moistureLevel,

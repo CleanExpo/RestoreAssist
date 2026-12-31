@@ -82,7 +82,6 @@ export async function GET(request: NextRequest, context: RouteContext) {
             updatedAt: true,
           },
         },
-        dryingGoalRecord: { select: { materialTargets: true } },
         moistureReadings: {
           orderBy: { createdAt: "asc" },
           select: {

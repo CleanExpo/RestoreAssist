@@ -12,7 +12,6 @@ export async function GET(request: NextRequest) {
     if (!session?.user?.id) return NextResponse.json({ owner: null }, { status: 401, headers });
     const owner = await verifiedOfflineOwner(request);
     if (!owner || owner.userId !== session.user.id) return NextResponse.json({ owner: null }, { status: 401, headers });
-    // The device compares its clock with this (lib/offline/device-clock.ts).
-    return NextResponse.json({ owner, serverTime: Date.now() }, { headers });
+    return NextResponse.json({ owner }, { headers });
   } catch { return NextResponse.json({ owner: null }, { status: 503, headers }); }
 }

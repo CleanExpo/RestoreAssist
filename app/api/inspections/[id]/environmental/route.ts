@@ -1,4 +1,3 @@
-import { capturedAt, TAKEN_AT_REFUSED } from "@/lib/offline/captured-at";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -98,15 +97,6 @@ export async function POST(
           }
         }
 
-        const taken = capturedAt(request.headers);
-        if (!taken.ok) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: TAKEN_AT_REFUSED,
-            status: 400,
-          });
-        }
-
         const sanitizedNotes = body.notes
           ? sanitizeString(body.notes, 2000)
           : null;
@@ -129,8 +119,6 @@ export async function POST(
                 airCirculation: body.airCirculation ?? false,
                 weatherConditions: sanitizedWeather,
                 notes: sanitizedNotes,
-                // Undefined leaves the time it arrived.
-                recordedAt: taken.at,
               },
             }),
         );

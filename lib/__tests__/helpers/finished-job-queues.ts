@@ -50,7 +50,7 @@ export async function bootQueues(reply: Reply) {
   let signedIn = ownerA;
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) =>
     url === "/api/auth/offline-context"
-      ? json({ owner: signedIn, serverTime: Date.now() })
+      ? json({ owner: signedIn })
       : reply(url, init),
   );
   vi.stubGlobal("fetch", fetchMock);

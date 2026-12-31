@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
   Thermometer,
   Droplets,
@@ -55,7 +55,6 @@ import {
   fromNormalizedMoistureMapPoint,
   toNormalizedMoistureMapPoint,
 } from "@/lib/nir-moisture-map-coordinates";
-import { readingsAsPinned } from "@/lib/moisture/judged-readings";
 import { latestEnvironmentalReading } from "@/lib/inspections/latest-environmental-reading";
 import { linkedReadingsAreaConflict, unlinkedReadingsAreaAmbiguity } from "@/lib/moisture/reading-room-join";
 import {
@@ -65,7 +64,7 @@ import {
   scheduleFollowUpReminder,
 } from "@/lib/capacitor";
 import MoistureMappingCanvas from "@/components/inspection/MoistureMappingCanvas";
-import { readingText } from "@/lib/moisture/units";
+import { pickReferenceReadings } from "@/lib/iicrc-dry-standards";
 import ClassificationSuggestion from "@/components/inspection/ClassificationSuggestion";
 import ClaimTypePicker from "@/components/inspection/ClaimTypePicker";
 import NIRClaimAssessmentPanel, {
@@ -489,8 +488,6 @@ export default function NIRTechnicianInputForm({
     "Enter both temperature and humidity, or clear both before saving.";
 
   // Moisture Readings
-  /** The drying goals stored for the job, so its maps agree with the job page. */
-  const [materialTargets, setMaterialTargets] = useState<unknown>(undefined);
   const [moistureReadings, setMoistureReadings] = useState<
     Array<{
       id: string;
@@ -513,6 +510,23 @@ export default function NIRTechnicianInputForm({
       createdAt?: string | null;
     }>
   >([]);
+  // RA-8509: the job's reference readings, so the map colours each reading
+  // against its own material's reference and uses the guide only without one.
+  const moistureReferences = useMemo(
+    () =>
+      pickReferenceReadings(
+        moistureReadings.map((r) => ({
+          surfaceType: r.surfaceType,
+          moistureLevel: r.moistureLevel,
+          isBaseline: r.isBaseline,
+          unit: r.unit,
+          invalidatedAt: r.invalidatedAt,
+          recordedAt: r.recordedAt,
+          createdAt: r.createdAt,
+        })),
+      ),
+    [moistureReadings],
+  );
   // B23: the reading and environmental rows this form loaded or has saved.
   // Draft save deletes only these, so a reading captured on another screen
   // after the form opened is never erased.
@@ -554,8 +568,6 @@ export default function NIRTechnicianInputForm({
       };
     }>
   >([]);
-  // Judged where each one is pinned now, as saving this form records it.
-  const mapReadings = readingsAsPinned(moistureReadings, moistureMapPoints);
   const [floorPlanImageUrl, setFloorPlanImageUrl] = useState<string | null>(
     null,
   );
@@ -1028,7 +1040,6 @@ export default function NIRTechnicianInputForm({
                 latestReading.weatherConditions ?? prev.weatherConditions,
             }));
           }
-          setMaterialTargets(data.inspection.dryingGoalRecord?.materialTargets);
           if (data.inspection.moistureReadings) {
             setMoistureReadings(data.inspection.moistureReadings);
 
@@ -2554,7 +2565,7 @@ export default function NIRTechnicianInputForm({
                       "text-brand-harbour-600 dark:text-brand-harbour-400",
                     )}
                   >
-                    {readingText(reading.moistureLevel, reading.unit)}
+                    {reading.moistureLevel}%
                   </span>
                   <span className={cn("text-neutral-600 dark:text-slate-400")}>
                     {reading.depth}
@@ -2848,8 +2859,16 @@ export default function NIRTechnicianInputForm({
               Visual Moisture Mapping
             </h3>
             <MoistureMappingCanvas
-              readings={mapReadings}
-              materialTargets={materialTargets}
+              readings={moistureReadings.map((r) => ({
+                id: r.id,
+                location: r.location,
+                surfaceType: r.surfaceType,
+                moistureLevel: r.moistureLevel,
+                depth: r.depth,
+                notes: null,
+                unit: r.unit,
+              }))}
+              references={moistureReferences}
               initialPoints={moistureMapPoints}
               initialBackgroundImage={floorPlanImageUrl}
               readonly={true}
@@ -3607,7 +3626,7 @@ export default function NIRTechnicianInputForm({
                       "text-brand-harbour-600 dark:text-brand-harbour-400",
                     )}
                   >
-                    {readingText(reading.moistureLevel, reading.unit)}
+                    {reading.moistureLevel}%
                   </span>
                   <span className={cn("text-neutral-600 dark:text-slate-400")}>
                     {reading.depth}
@@ -3670,8 +3689,16 @@ export default function NIRTechnicianInputForm({
           </p>
 
           <MoistureMappingCanvas
-            readings={mapReadings}
-            materialTargets={materialTargets}
+            readings={moistureReadings.map((r) => ({
+              id: r.id,
+              location: r.location,
+              surfaceType: r.surfaceType,
+              moistureLevel: r.moistureLevel,
+              depth: r.depth,
+              notes: null,
+              unit: r.unit,
+            }))}
+            references={moistureReferences}
             initialPoints={moistureMapPoints}
             initialBackgroundImage={floorPlanImageUrl}
             onPointsChange={(points) => {

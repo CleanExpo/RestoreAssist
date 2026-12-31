@@ -16,9 +16,10 @@ import {
   type AttestedReading,
   type CertifyResult,
   type DryingGoal,
-  type FailingReading,
+  type MeasuredAgain,
 } from "@/lib/drying-goal/client";
-import { meterScale, moistureText } from "@/lib/moisture/units";
+import { moistureText } from "@/lib/moisture/units";
+import { onSyncQueueChanged } from "@/lib/offline/sync-status-event";
 import { useQueuedReadings } from "@/lib/offline/use-queued-readings";
 
 interface DryingGoalPanelProps {
@@ -26,14 +27,6 @@ interface DryingGoalPanelProps {
   areas: ReadonlyArray<{ category: string | null; class: string | null }>;
   /** Changes when a reading is added, so the goal is read again. */
   readingsVersion?: number;
-  /**
-   * Names the readings the page around this panel is showing (the report's
-   * evidenceVersion), or undefined when the page can't say. Nobody can sign
-   * until it is the one being signed for.
-   */
-  shownVersion: string | undefined;
-  /** Asks the page to load its readings again. */
-  onOutOfDate?: () => void;
 }
 
 const selectClass =
@@ -51,43 +44,53 @@ const dayIn = (timeZone: string | undefined) => (iso: string | null) =>
       })
     : "date not recorded";
 
+/** Two readings on one day need their times to be told apart. */
+const momentIn = (timeZone: string | undefined) => (iso: string | null) =>
+  iso
+    ? `${dayIn(timeZone)(iso)}, ${new Date(iso).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit", timeZone })}`
+    : "date not recorded";
+
 const share = (part: number) => `${Math.round(part * 100)}%`;
 
-/** Enough to find the point: material, depth, floor and place on the plan. */
-const pointDetail = ({
-  surfaceType,
-  depth,
-  floor,
-  mapX,
-  mapY,
-  unit,
-}: Omit<FailingReading, "moistureLevel" | "target" | "location">) =>
+/** Enough to find the point: room, material, depth, floor and place on the plan. */
+const pointDetail = ({ room, location, surfaceType, depth, floor, mapX, mapY }: AttestedReading) =>
   [
+    room && room !== location && room,
     surfaceType,
     depth,
     floor != null && (floor === 0 ? "ground floor" : `floor ${floor}`),
     mapX != null && mapY != null && `pin ${share(mapX)} across and ${share(mapY)} down the plan`,
-    meterScale(unit),
   ]
     .filter(Boolean)
     .join(", ");
 
 const STATUS_WORDS = {
-  dry: "at goal",
-  drying: "above goal",
-  wet: "above goal",
-  unresolved: "can't be compared yet",
+  "at-goal": "at goal",
+  "above-goal": "above goal",
+  "not-compared": "nothing to compare it with yet",
+  "measured-again": "above goal then, measured again later",
 } as const;
+
+const readingLine = (r: AttestedReading, day: (iso: string | null) => string) =>
+  [
+    `${r.location} (${pointDetail(r)}): ${moistureText(r.moistureLevel, r.unit)}`,
+    r.goal !== null && `goal ${r.goal}% from ${r.basis === "guide" ? "the starting guide" : "the reference"}`,
+    r.status && STATUS_WORDS[r.status],
+  ]
+    .filter(Boolean)
+    .join(", ") + `. Read ${day(r.recordedAt)}.`;
 
 /** One group of the readings being signed for. */
 function EvidenceList({
   title,
   readings,
   day,
+  children,
 }: {
   title: string;
   readings: AttestedReading[];
   day: (iso: string | null) => string;
+  children?: (reading: AttestedReading) => React.ReactNode;
 }) {
   return (
     <div>
@@ -100,10 +103,8 @@ function EvidenceList({
         <ul className="mt-1 list-disc space-y-1 pl-5">
           {readings.map((r) => (
             <li key={r.id}>
-              {r.location} ({pointDetail(r)}): {moistureText(r.moistureLevel, r.unit, r.unitAssumed)}
-              {r.status && r.status !== "unresolved" && r.goal !== null &&
-                `, goal ${moistureText(r.goal, r.unit)}`}
-              {r.status && `, ${STATUS_WORDS[r.status]}`}. Read {day(r.recordedAt)}.
+              {readingLine(r, day)}
+              {children?.(r)}
             </li>
           ))}
         </ul>
@@ -127,8 +128,6 @@ function JobDryingGoal({
   inspectionId,
   areas,
   readingsVersion = 0,
-  shownVersion,
-  onOutOfDate,
 }: DryingGoalPanelProps) {
   const fieldId = useId();
   const [goal, setGoal] = useState<DryingGoal | null>(null);
@@ -140,6 +139,7 @@ function JobDryingGoal({
     agreedOption(areas.map((area) => area.class), DRYING_CLASSES),
   );
   const [confirmed, setConfirmed] = useState(false);
+  const [measuredAgain, setMeasuredAgain] = useState<MeasuredAgain>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CertifyResult | null>(null);
@@ -206,36 +206,23 @@ function JobDryingGoal({
   const signed = goal !== null && isSigned(goal);
   const version = goal?.evidenceVersion;
   const day = dayIn(goal?.timeZone);
+  const moment = momentIn(goal?.timeZone);
 
   // A "still wet" list is only true of the readings it was judged on.
   const resultCurrent = result?.evidenceVersion === version;
 
-  // Sign for what is on the page: when it shows other readings than the ones
-  // the goal was judged on, ask for them once and hold the sign-off until then.
-  const pageCurrent = Boolean(version) && shownVersion === version;
-  const asked = useRef("");
-  useEffect(() => {
-    if (state !== "ready" || !version || pageCurrent) return;
-    const pair = `${shownVersion} ${version}`;
-    if (asked.current === pair) return;
-    asked.current = pair;
-    onOutOfDate?.();
-  }, [onOutOfDate, pageCurrent, shownVersion, state, version]);
-
   // A reading still on this device isn't on the job, so nobody can sign as if
-  // these were the latest. Once one arrives, both the page and the goal reload.
+  // these were the latest. Any change to the queue may have put one on the job,
+  // so the goal is read again each time, whatever the count says.
   const queued = useQueuedReadings(inspectionId);
-  const queuedBefore = useRef<number | null>(null);
-  useEffect(() => {
-    // Unknown while it is being looked up: compare with the last known count.
-    if (queued.count === null) return;
-    const before = queuedBefore.current;
-    queuedBefore.current = queued.count;
-    if (before === null || queued.count >= before) return;
-    if (onOutOfDate) onOutOfDate();
-    else void load();
-  }, [load, onOutOfDate, queued.count]);
-  const canSign = pageCurrent && queued.count === 0;
+  useEffect(() => onSyncQueueChanged(() => void load()), [load]);
+  // The answers already given at the last sign-off are shown, never assumed.
+  const unanswered = (goal?.evidence ?? []).some(
+    (r) =>
+      r.status === "not-compared" ||
+      ((r.status === "above-goal" || r.status === "measured-again") && !measuredAgain[r.id]),
+  );
+  const canSign = queued.count === 0 && !unanswered;
   const certify = async (evidenceVersion: string) => {
     // One may have been saved on this device since the last look.
     const waiting = await queued.look();
@@ -243,11 +230,14 @@ function JobDryingGoal({
       setConfirmed(false);
       return;
     }
-    return certifyDryingGoal(inspectionId, evidenceVersion);
+    return certifyDryingGoal(inspectionId, evidenceVersion, measuredAgain);
   };
 
-  // A tick was given for the readings shown at the time.
-  useEffect(() => setConfirmed(false), [version]);
+  // A tick and the answers were given for the readings shown at the time.
+  useEffect(() => {
+    setConfirmed(false);
+    setMeasuredAgain({});
+  }, [version]);
 
   // Readings can be added in another tab or by someone else, so look again
   // when the person comes back, and don't show an old sign-off meanwhile.
@@ -255,10 +245,7 @@ function JobDryingGoal({
     const lookAgain = async () => {
       if (document.visibilityState === "hidden" || busy || state !== "ready") return;
       if (signed) setState("loading");
-      const latest = await load();
-      // With no goal there is no version to compare the page's readings with,
-      // so ask for them again: another tab may have added a wet one.
-      if (!latest) onOutOfDate?.();
+      await load();
     };
     const onReturn = () => void lookAgain();
     window.addEventListener("focus", onReturn);
@@ -267,7 +254,7 @@ function JobDryingGoal({
       window.removeEventListener("focus", onReturn);
       document.removeEventListener("visibilitychange", onReturn);
     };
-  }, [busy, load, onOutOfDate, signed, state]);
+  }, [busy, load, signed, state]);
 
   return (
     <Card>
@@ -404,14 +391,55 @@ function JobDryingGoal({
               <EvidenceList
                 title="Reference readings"
                 readings={goal.evidence.filter((r) => r.kind === "reference")}
-                day={day}
+                day={moment}
               />
               <EvidenceList
-                title="Latest reading of each point"
+                title="Points measured"
                 readings={goal.evidence.filter((r) => r.kind === "point")}
-                day={day}
-              />
+                day={moment}
+              >
+                {(r) =>
+                  r.later.length > 0 && (
+                    <div className="mt-1 space-y-1">
+                      <Label htmlFor={`${fieldId}-again-${r.id}`}>
+                        Was this exact point measured again?
+                      </Label>
+                      <select
+                        id={`${fieldId}-again-${r.id}`}
+                        className={selectClass}
+                        value={measuredAgain[r.id] ?? ""}
+                        onChange={(event) => {
+                          const { value } = event.target;
+                          setConfirmed(false);
+                          setMeasuredAgain(({ [r.id]: _old, ...others }) =>
+                            value ? { ...others, [r.id]: value } : others,
+                          );
+                        }}
+                      >
+                        <option value="">No, or not sure</option>
+                        {goal.evidence
+                          .filter(({ id }) => r.later.includes(id))
+                          .map((later) => (
+                            <option key={later.id} value={later.id}>
+                              Yes: {readingLine(later, moment)}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )
+                }
+              </EvidenceList>
             </div>
+            {goal.outstanding.length > 0 && (
+              <div role="status" className="text-sm text-amber-800 dark:text-amber-200">
+                <p className="font-medium">Before you can sign off:</p>
+                <ul className="mt-1 list-disc space-y-1 pl-5">
+                  {goal.outstanding.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="flex items-start gap-2">
               <Checkbox
                 id={`${fieldId}-confirm`}
@@ -445,35 +473,12 @@ function JobDryingGoal({
                 className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-900/20 dark:text-amber-200"
               >
                 <p className="font-medium">Not certified. {result.message}</p>
-                {result.failingReadings.length > 0 && (
-                  <ul className="mt-2 list-disc space-y-1 pl-5">
-                    {result.failingReadings.map((reading, index) => (
-                      <li key={`${reading.location}-${index}`}>
-                        {reading.location} ({pointDetail(reading)}):{" "}
-                        {moistureText(reading.moistureLevel, reading.unit, reading.unitAssumed)}, goal{" "}
-                        {moistureText(reading.target, reading.unit)}
-                      </li>
-                    ))}
-                  </ul>
-                )}
               </div>
             )}
           </div>
         )}
 
-        {state === "ready" && goal && !pageCurrent && (
-          <div role="status" className="space-y-2 text-sm text-amber-800 dark:text-amber-200">
-            <p>
-              The readings on this page are out of date. The sign-off shows once the
-              latest ones are showing.
-            </p>
-            <Button type="button" variant="outline" onClick={onOutOfDate}>
-              Show the latest readings
-            </Button>
-          </div>
-        )}
-
-        {state === "ready" && goal && signed && pageCurrent && (
+        {state === "ready" && goal && signed && (
           <p
             role="status"
             className={

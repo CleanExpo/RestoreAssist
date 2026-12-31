@@ -10,7 +10,6 @@ import {
   getFailedEntries,
   isParkedByFinishedJob,
   mayAlreadyBeOnJob,
-  readingMoment,
   removeFailedEntry,
   retryFailedEntry,
   type SyncQueueEntry,
@@ -20,8 +19,6 @@ import {
   FINISHED_JOB_MAY_BE_ON_JOB,
   READING_MAY_BE_ON_JOB,
   REMOVE_READING_COPY,
-  REMOVE_WRONG_TIME_COPY,
-  checkReadingTime,
 } from "@/lib/inspections/finished-job";
 import { saveFileCopy } from "@/lib/save-file-copy";
 import { SYNC_QUEUE_CHANGED_EVENT } from "@/lib/offline/sync-status-event";
@@ -80,14 +77,6 @@ function readingName(entry: SyncQueueEntry): string {
 }
 
 function readingStatusMessage(entry: SyncQueueEntry): string {
-  if (entry.checkTime) {
-    const shown = new Date(readingMoment(entry).takenAt).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
-    const message = checkReadingTime(shown);
-    return mayAlreadyBeOnJob(entry) ? `${message} ${READING_MAY_BE_ON_JOB}` : message;
-  }
   const mayBeOnJob = mayAlreadyBeOnJob(entry);
   if (isParkedByFinishedJob(entry)) {
     return mayBeOnJob
@@ -100,8 +89,8 @@ function readingStatusMessage(entry: SyncQueueEntry): string {
 
 /** Keeps parked photos and readings visible on their job. They remain in
  * IndexedDB until an owner-verified upload succeeds. The one exception is a
- * reading that may already be on the job, or whose time can't be trusted: the user can
- * remove it. */
+ * reading that may already be on the job: the user can remove it once they have
+ * seen it there. */
 export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId: string; onSynced?: () => void }) {
   const [entries, setEntries] = useState<EvidenceQueueEntry[]>([]);
   const [readings, setReadings] = useState<SyncQueueEntry[]>([]);
@@ -189,7 +178,7 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
   }
 
   async function removeReading(entry: SyncQueueEntry) {
-    if (!window.confirm(mayAlreadyBeOnJob(entry) ? REMOVE_READING_COPY : REMOVE_WRONG_TIME_COPY)) return;
+    if (!window.confirm(REMOVE_READING_COPY)) return;
     try {
       await removeFailedEntry(entry.id);
       await refresh();
@@ -238,16 +227,16 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
               type="button"
               onClick={() => saveBackup(
                 entry,
-                new Blob([JSON.stringify({ type: entry.type, savedAt: entry.queuedAt, takenAt: readingMoment(entry).takenAt, reading: entry.payload }, null, 2)], { type: "application/json" }),
+                new Blob([JSON.stringify({ type: entry.type, savedAt: entry.queuedAt, reading: entry.payload }, null, 2)], { type: "application/json" }),
                 `reading-${entry.id}.json`,
               )}
               className="rounded border px-2 py-1"
             >
               Save backup
             </button>
-            {(mayAlreadyBeOnJob(entry) || entry.checkTime) && (
+            {mayAlreadyBeOnJob(entry) && (
               <button type="button" onClick={() => void removeReading(entry)} disabled={retrying !== null} className="rounded border px-2 py-1 disabled:opacity-50">
-                {mayAlreadyBeOnJob(entry) ? "It is on the job, remove this copy" : "Remove this copy"}
+                It is on the job, remove this copy
               </button>
             )}
           </li>

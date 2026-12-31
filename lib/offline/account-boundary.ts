@@ -1,7 +1,6 @@
 "use client";
 
 import { OFFLINE_OWNER_HEADER, parseOfflineOwner, sameOfflineOwner, type OfflineOwner } from "./ownership";
-import { noteServerTime } from "./device-clock";
 import { forgetDeviceIdentity, loadDeviceIdentity, rememberDeviceIdentity } from "./device-identity";
 export type { OfflineOwner } from "./ownership";
 
@@ -213,14 +212,10 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
   const userId = sessionUserId;
   const attempt = (async () => {
     try {
-      const askedAt = Date.now();
       const response = await fetch("/api/auth/offline-context", { credentials: "same-origin", cache: "no-store", signal: controller.signal });
       if (generation !== started) return null;
-      const answeredAt = Date.now();
-      const body = response.ok ? await response.json() : null;
-      const owner = body ? parseOfflineOwner(body.owner) : null;
+      const owner = response.ok ? parseOfflineOwner((await response.json()).owner) : null;
       if (generation !== started) return null;
-      noteServerTime(body?.serverTime, askedAt, answeredAt);
       if (!owner || owner.userId !== userId) {
         // Only a definite answer ends the device copy: the server says this is
         // not a signed-in session (401), or it names someone else. A 5xx or a
@@ -269,15 +264,11 @@ export async function offlineReplayOptions(owner: OfflineOwner | undefined): Pro
  * created is never held back as "might have been created". Once fetch has been
  * invoked, a lost answer or a late account change is uncertain and keeps the
  * mark (RA-7877).
- *
- * `lateHeaders` runs before `beforeSend`, once the account check has measured
- * this device's clock. If it throws, nothing is sent and the error is passed on.
  */
-export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: string, init: RequestInit, beforeSend?: () => Promise<void>, onNotSent?: () => Promise<void>, lateHeaders?: () => Record<string, string>): Promise<Response | null> {
+export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: string, init: RequestInit, beforeSend?: () => Promise<void>, onNotSent?: () => Promise<void>): Promise<Response | null> {
   if (!url.startsWith("/api/") || /[\\\u0000-\u0020]/.test(url) || url.includes("://")) return null;
   const options = await offlineReplayOptions(owner);
   if (!options) return null;
-  const late = lateHeaders?.() ?? {};
   let invoked = false;
   const notSent = () => onNotSent?.().catch(() => undefined);
   try {
@@ -287,7 +278,7 @@ export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: s
       return null;
     }
     const headers = new Headers(init.headers);
-    for (const [name, value] of Object.entries({ ...late, ...options.headers })) headers.set(name, value);
+    for (const [name, value] of Object.entries(options.headers)) headers.set(name, value);
     invoked = true;
     const response = await fetch(url, { ...init, credentials: "same-origin", headers, signal: options.signal });
     if (!ownsOfflineEntry({ owner })) return null;

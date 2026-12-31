@@ -21,7 +21,6 @@ import {
   type VerificationChecklistItem,
 } from "./nir-verification-checklist";
 import { resolveAreaSqm } from "./units";
-import { preserveOperators } from "@/lib/reports/mould-lab-results";
 import { reportStandardsFooterLine } from "./nir-standards-mapping";
 import { stateFromPostcode } from "@/lib/anz/postcode-state";
 import { formatReportReading } from "@/lib/inspections/latest-environmental-reading";
@@ -52,10 +51,6 @@ export interface NirMoistureReading {
   moistureLevel: number;
   depth?: string | null;
   recordedAt?: Date | string | null;
-  /** As lib/moisture/judged-readings.ts prints it: value, goal and verdict. */
-  readingText: string;
-  goalText: string;
-  status: string;
 }
 
 export interface NirAffectedArea {
@@ -241,8 +236,7 @@ export async function generateNIRPDF(
     newPageIfNeeded();
     doc.setFontSize(size);
     doc.setFont("helvetica", bold ? "bold" : "normal");
-    // The built-in font has no "≤": unspelled, it prints as another character.
-    const lines = doc.splitTextToSize(preserveOperators(content), contentW);
+    const lines = doc.splitTextToSize(content, contentW);
     doc.text(lines, align === "center" ? pageW / 2 : margin, y, { align });
     y += lines.length * (size * 0.4) + 2;
   };
@@ -347,7 +341,7 @@ export async function generateNIRPDF(
     );
     inspection.moistureReadings.forEach((r, i) => {
       text(
-        `${i + 1}. ${r.location} — ${r.surfaceType ?? "unknown material"}: ${r.readingText}${r.depth ? ` (${r.depth})` : ""}, goal ${r.goalText}, ${r.status}`,
+        `${i + 1}. ${r.location} — ${r.surfaceType ?? "unknown material"}: ${r.moistureLevel}%${r.depth ? ` (${r.depth})` : ""}`,
         10,
       );
     });

@@ -15,7 +15,6 @@ type ClaimContextResponse = {
       stage: string;
       missingFields: string[];
       wetReadingCount: number;
-      unresolvedReadingCount: number;
     };
     completeness: {
       completionPercent: number;
@@ -118,8 +117,6 @@ export function ClaimContextBanner({ inspectionId }: { inspectionId: string }) {
             <p className="mt-1 text-xs opacity-90">
               Core intake complete. {payload.context.wetReadingCount} wet point(s)
               on latest readings.
-              {payload.context.unresolvedReadingCount > 0 &&
-                ` ${payload.context.unresolvedReadingCount} point(s) can't be compared yet. The Monitoring page says why.`}
             </p>
           )}
         </div>

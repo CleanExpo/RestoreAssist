@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, use, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, use, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
@@ -34,16 +34,8 @@ import {
 } from "@/lib/inspections/format-attendance-date";
 import { resolveAreaSqm } from "@/lib/units";
 import { parseReadingInput } from "@/lib/forms/parse-reading-input";
-import { onSyncQueueChanged } from "@/lib/offline/sync-status-event";
-import { useQueuedReadings } from "@/lib/offline/use-queued-readings";
 import MoistureMappingCanvas from "@/components/inspection/MoistureMappingCanvas";
-import { STATUS_COLORS, type GoalStatus } from "@/lib/iicrc-dry-standards";
-import {
-  currentReadings,
-  judgeScreenReadings,
-  verdictText,
-} from "@/lib/moisture/judged-readings";
-import { readingText } from "@/lib/moisture/units";
+import { pickReferenceReadings } from "@/lib/iicrc-dry-standards";
 import { useConfirmDialog } from "@/components/ConfirmDialog";
 import { NirPilotSurvey } from "@/components/nir-pilot-survey";
 import { MobileNav } from "@/components/mobile/MobileNav";
@@ -84,12 +76,6 @@ import {
   type IicrcClaimType,
 } from "@/lib/nir-standards-mapping";
 import dynamic from "next/dynamic";
-/** How long the server could still be saving a change it never answered. */
-const LATE_SAVE_MS = 60_000;
-
-/** False when a proxy gave up waiting: the server may still be saving it. */
-const gaveAnswer = (res: Response) => res.status !== 502 && res.status !== 504;
-
 const PortalInvitePanel = dynamic(
   () => import("@/components/inspection/PortalInvitePanel"),
   { ssr: false },
@@ -146,7 +132,6 @@ const AutoClassifyPanel = dynamic(
 // chunks has been failing under Turbopack ("chunk path empty"), which
 // silently drops the completion UI when canSignOff is true.
 import InspectionSignOff from "@/components/inspection/InspectionSignOff";
-import { Checkbox } from "@/components/ui/checkbox";
 import { FieldEvidenceChecklistPanel } from "@/components/inspections/field-evidence-checklist-panel";
 import { CarsiTrainingPanel } from "@/components/inspection/CarsiTrainingPanel";
 import { NextServicePanel } from "@/components/inspection/NextServicePanel";
@@ -276,8 +261,6 @@ interface Inspection {
   // RA-7713: the API returns an array (time series since RA-1383); the demo
   // inspection returns a single object. Read it via latestEnvironmentalReading.
   environmentalData: EnvironmentalReading | EnvironmentalReading[] | null;
-  /** The goals set for the job, for judging readings as the sign-off does. */
-  dryingGoalRecord?: { materialTargets?: unknown } | null;
   moistureReadings: {
     id: string;
     location: string;
@@ -286,8 +269,6 @@ interface Inspection {
     depth: string;
     notes: string | null;
     photoUrl: string | null;
-    mapX?: number | null;
-    mapY?: number | null;
     sketchRoomId?: string | null;
     sketchRoom?: { id: string; name: string } | null;
     // RA-8509: the job API selects these so the map can use reference readings.
@@ -445,20 +426,17 @@ function StatusTimeline({ currentStatus }: { currentStatus: string }) {
   );
 }
 
-type MeterUnit = "PERCENT_MC" | "WME";
-
-/** Points, not an average: scales, dates and references don't average. */
-function pointsSummary(judged: ReturnType<typeof judgeScreenReadings>): string {
-  const now = currentReadings(judged);
-  if (now.length === 0) return "No monitored points yet";
-  const atGoal = now.filter((r) => r.status === "dry").length;
-  return `${atGoal} of ${now.length} ${now.length === 1 ? "point" : "points"} at goal now`;
+function moistureColor(level: number): string {
+  if (level < 15) return "text-success";
+  if (level < 25) return "text-amber-700 dark:text-amber-400";
+  return "text-destructive";
 }
 
-const verdictTone = ({ status }: { status: GoalStatus | null }) =>
-  status
-    ? cn(STATUS_COLORS[status].bg, STATUS_COLORS[status].text)
-    : "bg-slate-100 text-slate-700 dark:bg-slate-500/10 dark:text-slate-300";
+function moistureBg(level: number): string {
+  if (level < 15) return "bg-emerald-50 dark:bg-emerald-900/20";
+  if (level < 25) return "bg-amber-50 dark:bg-amber-900/20";
+  return "bg-red-50 dark:bg-red-900/20";
+}
 
 export default function InspectionDetailPage({
   params,
@@ -533,10 +511,8 @@ export default function InspectionDetailPage({
     setActiveTab("overview");
   }, [id]);
 
-  // Wave 3 — leave moisture tabs if claim type is not water. Not before the
-  // job has loaded: that sent every ?tab=moisture link to Overview.
+  // Wave 3 — leave moisture tabs if claim type is not water.
   useEffect(() => {
-    if (!inspection) return;
     const waterOnly =
       moistureReadingsRequired(
         inspection?.claimType as IicrcClaimType | null | undefined,
@@ -547,7 +523,7 @@ export default function InspectionDetailPage({
     ) {
       setActiveTab("overview");
     }
-  }, [inspection, activeTab]);
+  }, [inspection?.claimType, activeTab]);
 
   const [scopeItems, setScopeItems] = useState<Inspection["scopeItems"]>([]);
   const [showAddScope, setShowAddScope] = useState(false);
@@ -592,20 +568,14 @@ export default function InspectionDetailPage({
     surfaceType: string;
     moistureLevel: number | null;
     depth: string;
-    unit: MeterUnit | "";
     notes: string;
-    isBaseline: boolean;
-    isMonitoringPoint: boolean;
   }>({
     location: "",
     sketchRoomId: null,
     surfaceType: "",
     moistureLevel: null,
     depth: "Surface",
-    unit: "",
     notes: "",
-    isBaseline: false,
-    isMonitoringPoint: false,
   });
   const [sketchRooms, setSketchRooms] = useState<
     Array<{ id: string; name: string }>
@@ -735,82 +705,25 @@ export default function InspectionDetailPage({
     [moistureReadings],
   );
 
-  // Judged as the drying sign-off judges them, so no tab can call a reading
-  // dry while the sign-off holds it (RA-8804).
-  const materialTargets = inspection?.dryingGoalRecord?.materialTargets;
-
-  // Set while nobody can say which readings the server holds: a save or a
-  // delete whose answer was lost may still have been done (RA-8804).
-  const [readingsCheck, setReadingsCheck] = useState<"checking" | "failed" | null>(null);
-  const readingEdits = useRef(0);
-  const deletingReadings = useRef(new Set<string>());
-  const readingsRun = useRef(0);
-  // Changes sent and not yet answered, and readings still on this device. Until
-  // both are clear, nothing on the page is called dry.
-  const [changesPending, setChangesPending] = useState(0);
-  const queuedReadings = useQueuedReadings(id);
-  const readingsSettled =
-    readingsCheck === null && changesPending === 0 && queuedReadings.count === 0;
-  const judgedReadings = useMemo(
-    () => judgeScreenReadings(moistureReadings, materialTargets, readingsSettled),
-    [materialTargets, moistureReadings, readingsSettled],
+  // RA-8509: the job's reference readings, so the map colours each reading
+  // against its own material's reference and uses the guide only without one.
+  const moistureReferences = useMemo(
+    () =>
+      pickReferenceReadings(
+        moistureReadings.map((r) => ({
+          surfaceType: r.surfaceType,
+          moistureLevel: r.moistureLevel,
+          isBaseline: r.isBaseline,
+          unit: r.unit,
+          invalidatedAt: r.invalidatedAt,
+          recordedAt: r.recordedAt,
+          createdAt: r.createdAt,
+        })),
+      ),
+    [moistureReadings],
   );
-  // Changes nobody answered. The server may still be saving one when the list is
-  // read, so an old list proves nothing until the change shows in it, or it was
-  // read a good while after.
-  const unanswered = useRef<
-    Array<{ until: number; doneIn: (rows: typeof moistureReadings) => boolean }>
-  >([]);
-  const recheckLater = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const recheckReadings = async (doneIn?: (rows: typeof moistureReadings) => boolean) => {
-    if (doneIn) unanswered.current.push({ until: Date.now() + LATE_SAVE_MS, doneIn });
-    clearTimeout(recheckLater.current);
-    // Only the newest check may answer: an older one can hold an older list.
-    const run = ++readingsRun.current;
-    setReadingsCheck("checking");
-    try {
-      for (;;) {
-        const edits = readingEdits.current;
-        const asked = Date.now();
-        const response = await fetch(`/api/inspections/${id}`);
-        if (!response.ok) throw new Error("Readings did not load");
-        const rows: typeof moistureReadings = (await response.json()).inspection.moistureReadings ?? [];
-        if (run !== readingsRun.current) return;
-        // Something else was saved meanwhile, so this list may already be old.
-        if (edits !== readingEdits.current) continue;
-        setMoistureReadings(rows.filter((r) => !deletingReadings.current.has(r.id)));
-        unanswered.current = unanswered.current.filter((c) => asked < c.until && !c.doneIn(rows));
-        if (unanswered.current.length === 0) return setReadingsCheck(null);
-        const until = Math.max(...unanswered.current.map((c) => c.until));
-        recheckLater.current = setTimeout(() => void recheckReadings(), until - Date.now());
-        return;
-      }
-    } catch {
-      if (run === readingsRun.current) setReadingsCheck("failed");
-    }
-  };
-
-  // A reading saved from this device or another, or on another page, makes this
-  // list old: read it again when one is sent, and on coming back to the job.
-  const recheckNow = useRef(recheckReadings);
-  useEffect(() => {
-    recheckNow.current = recheckReadings;
-  });
-  useEffect(() => {
-    const again = () => void recheckNow.current();
-    const stop = onSyncQueueChanged(again);
-    window.addEventListener("focus", again);
-    window.addEventListener("online", again);
-    return () => {
-      stop();
-      window.removeEventListener("focus", again);
-      window.removeEventListener("online", again);
-      clearTimeout(recheckLater.current);
-    };
-  }, [id]);
 
   const fetchInspection = useCallback(async () => {
-    const run = ++readingsRun.current;
     try {
       setLoading(true);
       setLoadError(null);
@@ -820,12 +733,7 @@ export default function InspectionDetailPage({
         setInspection(data.inspection);
         setMoneyWithheld(data.moneyWithheld === true);
         setScopeItems(data.inspection.scopeItems ?? []);
-        // A check begun since then has, or will have, the newer list.
-        if (run === readingsRun.current) {
-          setMoistureReadings(data.inspection.moistureReadings ?? []);
-          if (unanswered.current.length === 0) setReadingsCheck(null);
-          else void recheckNow.current();
-        }
+        setMoistureReadings(data.inspection.moistureReadings ?? []);
         setAffectedAreas(data.inspection.affectedAreas ?? []);
         const ed = latestEnvironmentalReading(
           data.inspection.environmentalData,
@@ -1215,10 +1123,6 @@ export default function InspectionDetailPage({
       return;
     }
     setAddingMoisture(true);
-    setChangesPending((n) => n + 1);
-    const known = new Set(moistureReadings.map((r) => r.id));
-    const sent = moistureForm;
-    let answered = false;
     try {
       const sketchRoomId =
         moistureForm.sketchRoomId &&
@@ -1228,86 +1132,42 @@ export default function InspectionDetailPage({
       const res = await fetch(`/api/inspections/${inspection!.id}/moisture`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...moistureForm,
-          unit: moistureForm.unit || undefined,
-          sketchRoomId,
-        }),
+        body: JSON.stringify({ ...moistureForm, sketchRoomId }),
       });
-      answered = gaveAnswer(res);
       const data = await res.json();
       if (!res.ok) throw new Error(apiErrorMessage(data) ?? "Failed to save moisture reading");
-      readingEdits.current += 1;
-      setMoistureReadings((prev) => [
-        ...prev.filter((r) => r.id !== data.moistureReading.id),
-        data.moistureReading,
-      ]);
+      setMoistureReadings((prev) => [...prev, data.moistureReading]);
       setMoistureForm({
         location: "",
         sketchRoomId: null,
         surfaceType: "",
         moistureLevel: null,
         depth: "Surface",
-        unit: "",
         notes: "",
-        isBaseline: false,
-        isMonitoringPoint: false,
       });
       setShowAddMoisture(false);
       toast.success("Reading added");
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to add reading");
-      // It may have been saved all the same.
-      void recheckReadings(
-        answered
-          ? undefined
-          : (rows) =>
-              rows.some(
-                (r) =>
-                  !known.has(r.id) &&
-                  r.location.trim() === sent.location.trim() &&
-                  r.moistureLevel === sent.moistureLevel,
-              ),
-      );
     } finally {
-      setChangesPending((n) => n - 1);
       setAddingMoisture(false);
     }
   };
 
   const handleDeleteMoisture = async (readingId: string) => {
-    const position = moistureReadings.findIndex((r) => r.id === readingId);
-    const removed = moistureReadings[position];
-    if (!removed) return;
-    const without = () => setMoistureReadings((prev) => prev.filter((r) => r.id !== readingId));
-    deletingReadings.current.add(readingId);
-    setChangesPending((n) => n + 1);
-    without();
-    // Only this one goes back: readings added since the page loaded stay.
-    const putBack = (answered: boolean) => {
-      deletingReadings.current.delete(readingId);
-      setMoistureReadings((prev) =>
-        prev.some((r) => r.id === readingId)
-          ? prev
-          : [...prev.slice(0, position), removed, ...prev.slice(position)],
-      );
-      toast.error("Failed to delete reading");
-      // It may have been deleted all the same.
-      void recheckReadings(answered ? undefined : (rows) => !rows.some((r) => r.id === readingId));
-    };
+    setMoistureReadings((prev) => prev.filter((r) => r.id !== readingId));
     try {
       const res = await fetch(
         `/api/inspections/${inspection!.id}/moisture/${readingId}`,
         { method: "DELETE" },
       );
-      if (!res.ok) return putBack(gaveAnswer(res));
-      deletingReadings.current.delete(readingId);
-      readingEdits.current += 1;
-      without();
+      if (!res.ok) {
+        setMoistureReadings(inspection!.moistureReadings);
+        toast.error("Failed to delete reading");
+      }
     } catch {
-      putBack(false);
-    } finally {
-      setChangesPending((n) => n - 1);
+      setMoistureReadings(inspection!.moistureReadings);
+      toast.error("Failed to delete reading");
     }
   };
 
@@ -2074,17 +1934,18 @@ export default function InspectionDetailPage({
                 Moisture Readings
               </div>
               <div className="text-2xl font-bold text-brand-harbour-700 dark:text-brand-harbour-400">
-                {moistureReadings.length}
+                {inspection.moistureReadings.length}
               </div>
-              {moistureReadings.length > 0 && (
+              {inspection.moistureReadings.length > 0 && (
                 <div className="text-xs text-neutral-500 mt-1">
-                  {readingsCheck === "failed" || queuedReadings.failed
-                    ? "Not known. Reload the page to see how the job stands."
-                    : queuedReadings.count
-                      ? "Not known. Some readings are still on this device."
-                      : !readingsSettled
-                        ? "Checking the latest readings…"
-                      : pointsSummary(judgedReadings)}
+                  Avg:{" "}
+                  {(
+                    inspection.moistureReadings.reduce(
+                      (s, r) => s + r.moistureLevel,
+                      0,
+                    ) / inspection.moistureReadings.length
+                  ).toFixed(1)}
+                  %
                 </div>
               )}
             </div>
@@ -2139,7 +2000,7 @@ export default function InspectionDetailPage({
               reportId={inspection.reportId}
               sketchRoomCount={sketchRooms.length}
               photoCount={inspection.photos.length}
-              moistureCount={moistureReadings.length}
+              moistureCount={inspection.moistureReadings.length}
               hasClassification={inspection.classifications.length > 0}
               showCompletenessInbox={isManagerOps}
             />
@@ -2602,29 +2463,6 @@ export default function InspectionDetailPage({
                     />
                   </div>
                   <div>
-                    <label
-                      htmlFor="moisture-unit"
-                      className="text-xs text-neutral-600 dark:text-neutral-400 uppercase tracking-wider block mb-1"
-                    >
-                      Meter scale
-                    </label>
-                    <select
-                      id="moisture-unit"
-                      value={moistureForm.unit}
-                      onChange={(e) =>
-                        setMoistureForm((f) => ({
-                          ...f,
-                          unit: e.target.value as MeterUnit | "",
-                        }))
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                    >
-                      <option value="">Not recorded</option>
-                      <option value="PERCENT_MC">% MC (moisture content)</option>
-                      <option value="WME">WME (wood moisture equivalent)</option>
-                    </select>
-                  </div>
-                  <div>
                     <label className="text-xs text-neutral-600 dark:text-neutral-400 uppercase tracking-wider block mb-1">
                       Depth
                     </label>
@@ -2660,43 +2498,6 @@ export default function InspectionDetailPage({
                     />
                   </div>
                 </div>
-                {/* RA-8804: "Certify drying" needs one of each on the job. */}
-                <div className="flex flex-col gap-2 text-sm text-neutral-700 dark:text-neutral-300">
-                  <div className="flex items-start gap-2">
-                    <Checkbox
-                      id="moisture-is-baseline"
-                      checked={moistureForm.isBaseline}
-                      onCheckedChange={(value) =>
-                        setMoistureForm((f) => ({
-                          ...f,
-                          isBaseline: value === true,
-                          isMonitoringPoint:
-                            value === true ? false : f.isMonitoringPoint,
-                        }))
-                      }
-                    />
-                    <label htmlFor="moisture-is-baseline">
-                      Reference reading from an unaffected area (sets the drying
-                      goal for this material)
-                    </label>
-                  </div>
-                  <div className="flex items-start gap-2">
-                    <Checkbox
-                      id="moisture-is-monitoring"
-                      checked={moistureForm.isMonitoringPoint}
-                      onCheckedChange={(value) =>
-                        setMoistureForm((f) => ({
-                          ...f,
-                          isMonitoringPoint: value === true,
-                          isBaseline: value === true ? false : f.isBaseline,
-                        }))
-                      }
-                    />
-                    <label htmlFor="moisture-is-monitoring">
-                      Monitoring point (measured again on each visit)
-                    </label>
-                  </div>
-                </div>
                 <div className="flex gap-2">
                   <button
                     onClick={handleAddMoisture}
@@ -2729,7 +2530,7 @@ export default function InspectionDetailPage({
                         Surface Type
                       </th>
                       <th className="text-left px-4 py-3 text-xs font-semibold text-neutral-500 uppercase tracking-wider">
-                        Reading
+                        Moisture %
                       </th>
                       <th className="text-left px-4 py-3 text-xs font-semibold text-neutral-500 uppercase tracking-wider">
                         Depth
@@ -2741,9 +2542,7 @@ export default function InspectionDetailPage({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100 dark:divide-slate-800">
-                    {judgedReadings.readings.map((judged) => {
-                      const reading = judged.row;
-                      return (
+                    {moistureReadings.map((reading) => (
                       <tr
                         key={reading.id}
                         className="hover:bg-neutral-50 dark:hover:bg-slate-800/30"
@@ -2758,17 +2557,11 @@ export default function InspectionDetailPage({
                           <span
                             className={cn(
                               "px-2 py-0.5 rounded-full text-sm font-semibold",
-                              verdictTone(judged),
+                              moistureBg(reading.moistureLevel),
+                              moistureColor(reading.moistureLevel),
                             )}
                           >
-                            {readingText(
-                              reading.moistureLevel,
-                              reading.unit,
-                              reading.unitAssumed,
-                            )}
-                          </span>
-                          <span className="mt-1 block text-xs text-neutral-600 dark:text-slate-400">
-                            {verdictText(judged)}
+                            {reading.moistureLevel}%
                           </span>
                         </td>
                         <td className="px-4 py-3 text-sm text-neutral-600 dark:text-slate-300">
@@ -2789,8 +2582,7 @@ export default function InspectionDetailPage({
                           )}
                         </td>
                       </tr>
-                      );
-                    })}
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -2810,36 +2602,18 @@ export default function InspectionDetailPage({
                 readings={moistureReadings}
                 initialPoints={moistureMapPoints}
                 onPlaceReading={async (readingId, position) => {
-                  setChangesPending((n) => n + 1);
-                  try {
-                    await saveReadingPlacement(
-                      inspection.id,
-                      readingId,
-                      position,
-                    );
-                    readingEdits.current += 1;
-                    setMoistureReadings((prev) =>
-                      prev.map((r) =>
-                        r.id === readingId ? { ...r, ...position } : r,
-                      ),
-                    );
-                  } catch (error) {
-                    // It may have been saved all the same.
-                    void recheckReadings((rows) =>
-                      rows.some(
-                        (r) =>
-                          r.id === readingId &&
-                          r.mapX === position.mapX &&
-                          r.mapY === position.mapY,
-                      ),
-                    );
-                    throw error;
-                  } finally {
-                    setChangesPending((n) => n - 1);
-                  }
+                  await saveReadingPlacement(
+                    inspection.id,
+                    readingId,
+                    position,
+                  );
+                  setMoistureReadings((prev) =>
+                    prev.map((r) =>
+                      r.id === readingId ? { ...r, ...position } : r,
+                    ),
+                  );
                 }}
-                materialTargets={materialTargets}
-                settled={readingsSettled}
+                references={moistureReferences}
               />
             ) : (
               <div className="text-center py-12 text-neutral-600 dark:text-neutral-400">
