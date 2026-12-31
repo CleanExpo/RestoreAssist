@@ -303,28 +303,45 @@ export class QuickBooksClient extends BaseIntegrationClient {
   }
 
   /**
-   * Every record of a kind. QuickBooks gives at most 1,000 at a time, and in
-   * the order of their ids a record changed meanwhile keeps its place.
+   * Every record of a kind, in the order of their ids. QuickBooks gives at most
+   * 1,000 at a time and counts places, so one taken off the list while we read
+   * moves the rest up and hides one. Each page therefore begins with the last
+   * record of the page before. When it does not, the list is read again.
    */
   private async listAll<T extends { Id: string }>(
     entity: "Customer" | "Invoice",
     where = "",
   ): Promise<T[]> {
+    for (let tries = 0; tries < 3; tries++) {
+      const rows = await this.readList<T>(entity, where);
+      if (rows) return rows;
+    }
+    throw new Error(`QuickBooks ${entity} list kept changing while it was read. Sync again shortly`);
+  }
+
+  /** null when the list moved while it was read. */
+  private async readList<T extends { Id: string }>(
+    entity: "Customer" | "Invoice",
+    where: string,
+  ): Promise<T[] | null> {
     const most = 1000;
     const rows = new Map<string, T>();
-    for (let start = 1; ; start += most) {
+    let last: string | undefined;
+    for (let start = 1; ; start += most - 1) {
       const { QueryResponse } = await this.makeRequest<QuickBooksQueryResponse<T>>(
         `/query?query=SELECT * FROM ${entity}${where} ORDERBY Id STARTPOSITION ${start} MAXRESULTS ${most}`,
       );
       if (!QueryResponse) throw new Error(`QuickBooks ${entity} answer was not a list`);
       // Left out altogether when there are none.
       const page = QueryResponse[entity] ?? [];
+      if (last !== undefined && page[0]?.Id !== last) return null;
       const before = rows.size;
       for (const row of page) rows.set(row.Id, row);
       if (page.length < most) return [...rows.values()];
       if (rows.size === before) {
         throw new Error(`QuickBooks ${entity} list did not move past ${start}`);
       }
+      last = page[page.length - 1].Id;
     }
   }
 

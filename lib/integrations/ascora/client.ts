@@ -278,14 +278,19 @@ export class AscoraClient extends BaseIntegrationClient {
     }));
   }
 
-  private async listPages<T>(path: string, filter = ""): Promise<T[]> {
-    const rows: T[] = [];
+  private async listPages<T extends { id: string }>(path: string, filter = ""): Promise<T[]> {
+    const rows = new Map<string, T>();
     for (let page = 1; ; page++) {
-      const response = await this.makeRequest<AscoraPagedResponse<T>>(
+      const { data, meta } = await this.makeRequest<AscoraPagedResponse<T>>(
         `${path}?page=${page}&per_page=100${filter}`,
       );
-      rows.push(...response.data);
-      if (page >= response.meta.last_page) return rows;
+      if (!Array.isArray(data) || !Number.isInteger(meta?.last_page)) {
+        throw new Error(`Ascora ${path} answer was not a list with its number of pages`);
+      }
+      const before = rows.size;
+      for (const row of data) rows.set(row.id, row);
+      if (page >= meta.last_page) return [...rows.values()];
+      if (rows.size === before) throw new Error(`Ascora ${path} list did not move past page ${page}`);
     }
   }
 

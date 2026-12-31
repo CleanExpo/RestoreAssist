@@ -28,7 +28,7 @@ export function LossTypeSelect({
         {CLAIM_PROFILES.filter((profile) => profile.offeredInNewReport).map(
           (profile) => (
             <option key={profile.id} value={profile.id}>
-              {profile.label}
+              {profile.shortLabel}
             </option>
           ),
         )}

@@ -61,7 +61,14 @@ beforeEach(() => {
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
     report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate },
     $executeRaw: async () => 0,
-    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
+    // Held, and as it is by then.
+    $queryRaw: async () => [await mocks.clientFind()].filter(Boolean),
+    client: {
+      findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean),
+      findFirst: mocks.clientFind,
+      create: mocks.clientCreate,
+      updateMany: mocks.clientUpdate,
+    },
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
   mocks.idemComplete.mockResolvedValue({ count: 1 });
@@ -151,7 +158,7 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.clientCreate.mock.calls[0][0].data.email).toBe("known@example.test");
   });
   it("links a client matched by email and never rewrites its email or address (WP-02)", async () => {
-    mocks.clientFind.mockResolvedValue({ id: "known-client", email: "known@example.test", phone: "0400 111 222" });
+    mocks.clientFind.mockResolvedValue({ id: "known-client", name: base.clientName, email: "known@example.test", phone: "0400 111 222" });
     const data = await saved({ clientContactDetails: "known@example.test" });
     expect(data.clientId).toBe("known-client");
     expect(mocks.clientUpdate).not.toHaveBeenCalled();
@@ -165,7 +172,7 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.transaction).toHaveBeenCalledOnce();
   });
   it("rolls back the whole report transaction if client detail update fails", async () => {
-    mocks.clientFind.mockResolvedValue({ id: "known-client", email: "known@example.test", phone: null });
+    mocks.clientFind.mockResolvedValue({ id: "known-client", name: base.clientName, email: "known@example.test", phone: null });
     mocks.clientUpdate.mockRejectedValue(new Error("synthetic update failure"));
     const response = await POST(request({ ...base, clientContactDetails: "known@example.test 0412 345 678" }));
     expect(response.status).toBe(500);

@@ -36,7 +36,13 @@ describe("readImportResult", () => {
         ["a"],
       ).problems[0];
     expect(answer({ clientId: "c", name: "Ann" })).toEqual({ id: "a", error: "Same email" });
-    const match = { clientId: "c", name: "Ann", proof: "p" };
+    expect(answer({ clientId: "c", name: "Ann", proof: "p" })).not.toHaveProperty("match");
+    const match = { clientId: "c", name: "Ann", incoming: "Bob", proof: "p" };
     expect(answer(match)).toEqual({ id: "a", error: "Same email", match });
+  });
+
+  it("does not read an explanation it cannot follow as none", () => {
+    const body = { success: true, imported: 1, failed: 0, errors: { a: "Import failed" } };
+    expect(readImportResult(200, body, ["a"])).toMatchObject({ imported: 0, unknown: 1 });
   });
 });

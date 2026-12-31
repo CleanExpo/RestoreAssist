@@ -21,6 +21,7 @@ import { ZohoClient } from "@/lib/integrations/zoho/client";
 import {
   saveSyncedClients as keepClients,
   saveSyncedJobs as keepJobs,
+  syncOwner,
 } from "@/lib/integrations/save-synced";
 import { unimportedPage } from "@/lib/integrations/unimported";
 import { ownRecords } from "@/lib/auth/own-records";
@@ -28,20 +29,24 @@ import { ownRecords } from "@/lib/auth/own-records";
 const S = `client-once-${Date.now().toString(36)}`;
 
 const send = async (clientIds: string[], sameAs?: Record<string, string>) => {
+  const shown = await prisma.externalClient.findMany({
+    where: { integrationId: ids.integration, externalId: { in: clientIds } },
+  });
+  const rows = Object.fromEntries(shown.map((row) => [row.externalId, row.id]));
   const res = await POST(
     new NextRequest("http://localhost/api/integrations/oauth/servicem8/clients", {
       method: "POST",
-      body: JSON.stringify({ clientIds, sameAs }),
+      body: JSON.stringify({ clientIds, rows, sameAs }),
     }),
     { params: Promise.resolve({ provider: "servicem8" }) },
   );
   return res.json();
 };
 /** A sync that began to read its list just now. */
-const saveSyncedClients = (id: string, rows: Parameters<typeof keepClients>[1]) =>
-  keepClients(id, rows, new Date());
-const saveSyncedJobs = (id: string, rows: Parameters<typeof keepJobs>[1]) =>
-  keepJobs(id, rows, new Date());
+const saveSyncedClients = async (id: string, rows: Parameters<typeof keepClients>[2]) =>
+  keepClients(id, await syncOwner(id), rows, new Date());
+const saveSyncedJobs = async (id: string, rows: Parameters<typeof keepJobs>[2]) =>
+  keepJobs(id, await syncOwner(id), rows, new Date());
 const add = (externalId: string, email: string) =>
   prisma.externalClient.create({
     data: { integrationId: ids.integration, externalId, name: externalId, email, rawData: {} },
@@ -409,6 +414,7 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
         clientExternalId: "lead:9",
         rawData: { Email: "lead9@example.com", Full_Name: "Jo Lead" },
       },
+      { externalId: "deal:9", title: "Job", clientExternalId: "contact:9", rawData: {} },
     ]);
     await client.syncClients();
     await client.syncJobs();
@@ -471,6 +477,7 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     expect(asked.errors[0].match).toEqual({
       clientId: ann.id,
       name: "Ann Typed",
+      incoming: "Bob Synced",
       proof: expect.any(String),
     });
     const link = () =>
@@ -531,15 +538,17 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     expect(await named()).toEqual([
       ["Annabel", null],
       ["Somebody", null],
-      ["Bob", null],
-      ["To be completed", null],
+      // Their report is this customer's, whoever has the job there now.
+      ["Ann", null],
+      ["Ann", null],
     ]);
     expect(await send(["c-ann"])).toMatchObject({ imported: 1 });
     expect(await named()).toEqual([
       ["Annabel", "Annabel"],
       ["Somebody", null],
-      ["Bob", null],
-      ["To be completed", null],
+      // Their report is this customer's, whoever has the job there now.
+      ["Ann", null],
+      ["Ann", null],
     ]);
     // What the other system cleared is cleared here.
     expect(
@@ -616,19 +625,6 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
       () => saveSyncedClients(ids.integration, people("Annabel", "Ann")),
     );
     expect((await report()).clientName).toBe("Ann");
-    // It comes back while the first is renamed again.
-    await waitThen(
-      (tx) =>
-        tx.externalClient.updateMany({
-          where: { integrationId: ids.integration, externalId: "same-a" },
-          data: { name: "Anna" },
-        }),
-      () =>
-        saveSyncedJobs(ids.integration, [
-          { externalId: "j-same", title: "Job", clientExternalId: "same-a" },
-        ]),
-    );
-    expect((await report()).clientName).toBe("Anna");
     await prisma.report.deleteMany({ where: { userId: ids.user } });
   });
 

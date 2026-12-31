@@ -73,12 +73,15 @@ describe.skipIf(!HAS_DB)(
 
     const importJob = async (jobId = `${S}-sm8-job-1`) => {
       getServerSession.mockResolvedValue({ user: { id: ids.user } });
+      const row = await prisma.externalJob.findFirstOrThrow({
+        where: { integrationId: ids.integration, externalId: jobId },
+      });
       const res = await POST(
         new NextRequest(
           "http://localhost/api/integrations/oauth/servicem8/jobs",
           {
             method: "POST",
-            body: JSON.stringify({ jobIds: [jobId], jobType: "WATER" }),
+            body: JSON.stringify({ jobIds: [jobId], rows: { [jobId]: row.id }, jobType: "WATER" }),
           },
         ),
         { params: Promise.resolve({ provider: "servicem8" }) },
@@ -210,7 +213,7 @@ describe.skipIf(!HAS_DB)(
         await tx.$queryRaw`SELECT "id" FROM "ExternalJob" WHERE "id" = ${job.id} FOR UPDATE`;
         sentJob = importJob(`${externalId}-job`);
         await new Promise((resolve) => setTimeout(resolve, 400));
-        await prisma.externalClient.create({
+        const synced = await prisma.externalClient.create({
           data: {
             integrationId: ids.integration,
             externalId,
@@ -222,7 +225,7 @@ describe.skipIf(!HAS_DB)(
         sentClient = importClients(
           new NextRequest("http://localhost/api/integrations/oauth/servicem8/clients", {
             method: "POST",
-            body: JSON.stringify({ clientIds: [externalId] }),
+            body: JSON.stringify({ clientIds: [externalId], rows: { [externalId]: synced.id } }),
           }),
           { params: Promise.resolve({ provider: "servicem8" }) },
         );

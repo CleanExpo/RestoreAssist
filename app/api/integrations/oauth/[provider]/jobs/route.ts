@@ -9,7 +9,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { Prisma, type ReportStatus } from "@prisma/client";
+import type { ReportStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
@@ -23,19 +23,21 @@ import {
 } from "@/lib/integrations/subscription-guard";
 import {
   INTEGRATION_IMPORT_FAILURE_MESSAGE,
+  COMPANY_CHANGED,
   ImportRefusedError,
   missingFromSync,
 } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
 import { offeredJobType } from "@/lib/claims/claim-profiles";
-import { TO_BE_COMPLETED, linkLateClient } from "@/lib/clients/link-late-client";
+import { TO_BE_COMPLETED, linkLateClient, lockReport } from "@/lib/clients/link-late-client";
 import {
   holdSyncedClient,
   lockClient,
+  lockSyncedJob,
 } from "@/lib/clients/keep-client-details";
-import { readPlace, unimportedPage } from "@/lib/integrations/unimported";
-import { cameIn, isSentOut, markLinked, readMarks } from "@/lib/integrations/synced-marks";
-import { countParam, readIds, readObject, searchParam } from "@/lib/integrations/import-request";
+import { readPlace, stillHere, unimportedPage } from "@/lib/integrations/unimported";
+import { cameIn, isSentOut, notImportable, readMarks } from "@/lib/integrations/synced-marks";
+import { asTicked, countParam, readIds, readObject, readRows, searchParam } from "@/lib/integrations/import-request";
 import { canCreateReport, deductCreditsAndTrackUsage } from "@/lib/report-limits";
 import { saveFirstReportEvent } from "@/lib/analytics/first-report-saved";
 import { mirrorToPostHog } from "@/lib/analytics/track";
@@ -143,7 +145,7 @@ export async function GET(
           status: 400,
         });
       }
-      const { ids, total, hasMore, next } = await unimportedPage(
+      const { ids, total, version, hasMore, next } = await unimportedPage(
         "jobs",
         integration,
         await ownRecords(session.user.id),
@@ -156,8 +158,9 @@ export async function GET(
         select: LISTED,
       });
       return NextResponse.json({
-        jobs,
-        pagination: { limit, total, hasMore, next },
+        // A copy this import cannot reach is not told of here.
+        jobs: jobs.map((job) => ({ ...job, claimId: null })),
+        pagination: { limit, total, version, hasMore, next },
       });
     }
 
@@ -184,13 +187,19 @@ export async function GET(
         skip: (page - 1) * limit,
         take: limit,
         select: LISTED,
-        orderBy: { lastSyncedAt: "desc" },
+        orderBy: [{ lastSyncedAt: "desc" }, { id: "asc" }],
       }),
       prisma.externalJob.count({ where }),
     ]);
 
+    const importedAs = await stillHere(
+      session.user.id,
+      integration.workspaceId,
+      "report",
+      jobs.map((job) => job.claimId),
+    );
     return NextResponse.json({
-      jobs,
+      jobs: jobs.map((job) => ({ ...job, claimId: importedAs(job.claimId) })),
       pagination: {
         page,
         limit,
@@ -271,6 +280,14 @@ export async function POST(
       });
     }
 
+    if (integration.status === "DISCONNECTED") {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: `${PROVIDER_CONFIG[provider].name} is disconnected. Connect it again, sync, then import`,
+        status: 409,
+      });
+    }
+
     const workspaceId = integration.workspaceId ?? null;
     const body = await readObject(request);
     const jobIds = readIds(body.jobIds, "jobIds");
@@ -299,30 +316,31 @@ export async function POST(
         integrationId: integration.id,
         externalId: { in: jobIds.filter((id) => !isSentOut(id)) },
       },
-      select: { externalId: true },
+      select: { id: true, externalId: true },
       take: jobIds.length,
     });
 
     // Import to reports/claims
     const imported: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];
-    errors.push(...missingFromSync(jobIds, externalJobs));
+    const { ticked, errors: outOfDate } = asTicked(externalJobs, readRows(body.rows));
+    errors.push(...missingFromSync(jobIds, externalJobs), ...outOfDate);
 
     const own = await ownRecords(session.user.id);
     const saveJob = (
-      externalId: string,
+      { id, externalId }: { id: string; externalId: string },
       allowance: Awaited<ReturnType<typeof canCreateReport>>,
     ) =>
       prisma.$transaction(async (tx) => {
-        const key = {
-          integrationId_externalId: { integrationId: integration.id, externalId },
-        };
+        const key = { id, integrationId: integration.id };
         // Held until this is saved. An import of the client either finishes
         // first and is seen here, or finds this job when it looks for theirs.
         const seen = await tx.externalJob.findUniqueOrThrow({
           where: key,
-          select: { clientExternalId: true },
+          select: { clientExternalId: true, externalId: true },
         });
+        // Put away with the company it is from, which is not connected now.
+        if (seen.externalId !== externalId) throw new ImportRefusedError(COMPANY_CHANGED);
         if (seen.clientExternalId) {
           await holdSyncedClient(tx, integration.id, seen.clientExternalId);
         }
@@ -334,13 +352,16 @@ export async function POST(
                   externalId: seen.clientExternalId,
                 },
               },
-              select: { name: true, contactId: true },
+              select: { name: true, contactId: true, rawData: true },
             })
           : null;
         // Gone means deleted here, so there is no client until they are
         // imported again. One that is there but out of reach is refused.
+        // One the other system no longer has is given to nobody.
         const kept =
-          synced?.contactId && (await lockClient(tx, synced.contactId))
+          synced?.contactId &&
+          !readMarks(synced.rawData).gone &&
+          (await lockClient(tx, synced.contactId))
             ? await tx.client.findFirst({
                 where: { id: synced.contactId, ...own, workspaceId },
                 select: { id: true, name: true },
@@ -352,45 +373,42 @@ export async function POST(
 
         // As it is now: a sync may have corrected it since the list was read,
         // or another request imported it.
-        await tx.$queryRaw(
-          Prisma.sql`SELECT "id" FROM "ExternalJob" WHERE "integrationId" = ${integration.id} AND "externalId" = ${externalId} FOR NO KEY UPDATE`,
-        );
+        await lockSyncedJob(tx, integration.id, externalId);
         const externalJob = await tx.externalJob.findUniqueOrThrow({ where: key });
+        if (externalJob.externalId !== externalId) throw new ImportRefusedError(COMPANY_CHANGED);
         if (externalJob.clientExternalId !== seen.clientExternalId) {
           throw new JobMovedError();
         }
 
         // Idempotent re-import: a job whose report still exists does not get a
         // second one (RA-6968).
-        const existing = externalJob.claimId
+        // Held, so it cannot be deleted just before this says it is here.
+        const existing = externalJob.claimId && (await lockReport(tx, externalJob.claimId))
           ? await tx.report.findFirst({
               where: { id: externalJob.claimId, ...own, workspaceId },
               select: { id: true, clientId: true, hazardType: true },
             })
           : null;
+        const refused = notImportable(externalJob.rawData, PROVIDER_CONFIG[provider].name);
         if (existing) {
           // A job imported before its client gets the client now.
           if (
             kept &&
+            !refused &&
             !existing.clientId &&
             existing.hazardType === lossType.hazardType
           ) {
-            const linked = await linkLateClient(
+            await linkLateClient(
               tx,
               { id: existing.id, ...own, workspaceId },
               kept,
               synced?.name,
             );
-            await markLinked(tx, integration.id, linked, kept.id);
           }
           return { existing };
         }
 
-        if (readMarks(externalJob.rawData).gone) {
-          throw new ImportRefusedError(
-            `No longer in ${PROVIDER_CONFIG[provider].name}, so it was not imported. Sync again if it should be`,
-          );
-        }
+        if (refused) throw new ImportRefusedError(refused);
 
         // Counted like any other new report, and undone with it if it fails.
         if (!allowance.allowed) {
@@ -422,7 +440,6 @@ export async function POST(
           data: { claimId: report.id },
           select: { id: true },
         });
-        if (kept) await markLinked(tx, integration.id, [report.id], kept.id);
         // RA-7622: saved with the report, so a stop straight after this
         // cannot lose it, and once however many jobs or requests there are.
         const firstReport = await saveFirstReportEvent(tx, session.user.id, {
@@ -431,10 +448,14 @@ export async function POST(
         return { report, firstReport };
       });
 
-    const importJob = async (externalId: string, triesLeft: number): Promise<void> => {
+    const importJob = async (
+      row: { id: string; externalId: string },
+      triesLeft: number,
+    ): Promise<void> => {
+      const { externalId } = row;
       try {
         // Asked each time, because the one before may have been the last.
-        const saved = await saveJob(externalId, await canCreateReport(session.user.id));
+        const saved = await saveJob(row, await canCreateReport(session.user.id));
         if (saved.existing && saved.existing.hazardType !== lossType.hazardType) {
           // The type of loss is fixed once saved, so say the choice was not used.
           errors.push({
@@ -451,7 +472,7 @@ export async function POST(
         imported.push(externalId);
       } catch (err) {
         if (err instanceof JobMovedError && triesLeft > 0) {
-          return importJob(externalId, triesLeft - 1);
+          return importJob(row, triesLeft - 1);
         }
         if (err instanceof ImportRefusedError) {
           errors.push({ id: externalId, error: err.message });
@@ -469,7 +490,7 @@ export async function POST(
         errors.push({ id: externalId, error: INTEGRATION_IMPORT_FAILURE_MESSAGE });
       }
     };
-    for (const { externalId } of externalJobs) await importJob(externalId, 2);
+    for (const row of ticked) await importJob(row, 2);
 
     // RA-7663 — say what actually happened. Nothing imported and at least one
     // failure is a failed import, not a success with imported: 0; a 422 also

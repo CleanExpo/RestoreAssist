@@ -28,3 +28,32 @@ export async function readObject(request: Request): Promise<Record<string, unkno
     ? (body as Record<string, unknown>)
     : {};
 }
+
+/**
+ * The row each one was ticked on, as { externalId: row id }. Record numbers are
+ * only unique within a company, and the connection may be for another one since.
+ */
+export function readRows(value: unknown): Map<string, string> {
+  return new Map(
+    Object.entries(value && typeof value === "object" ? value : {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
+}
+
+/** Of the rows found, those that were ticked, and what to say of the others. */
+export function asTicked<T extends { id: string; externalId: string }>(
+  found: T[],
+  rows: Map<string, string>,
+): { ticked: T[]; errors: Array<{ id: string; error: string }> } {
+  const isTicked = (row: T) => rows.get(row.externalId) === row.id;
+  return {
+    ticked: found.filter(isTicked),
+    errors: found
+      .filter((row) => !isTicked(row))
+      .map(({ externalId }) => ({
+        id: externalId,
+        error: "This list is out of date. Load the page again, then choose what to import",
+      })),
+  };
+}

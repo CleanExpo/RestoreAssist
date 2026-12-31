@@ -4,11 +4,20 @@
  */
 
 import {
+  TX,
   saveSyncedClients,
   saveSyncedJobs,
+  syncOwner,
   type Saved,
+  type SyncOwner,
 } from "@/lib/integrations/save-synced";
-import { markGone } from "@/lib/integrations/synced-marks";
+import {
+  ConnectionChangedError,
+  holdCompany,
+  markGone,
+  markStale,
+  settleCompany,
+} from "@/lib/integrations/synced-marks";
 import {
   getTokens,
   assertOAuthIntegration,
@@ -171,6 +180,7 @@ export abstract class BaseIntegrationClient {
     processed: number,
     failed: number = 0,
     error?: string,
+    startedAt?: Date,
   ): Promise<void> {
     const status = error ? "FAILED" : failed > 0 ? "PARTIAL" : "SUCCESS";
     await logSync(
@@ -181,47 +191,77 @@ export abstract class BaseIntegrationClient {
       failed,
       error,
       this.provider,
+      startedAt,
     );
   }
 
-  /** Records of this run that could not be kept, for whoever started it. */
-  notSaved = 0;
+  private unsaved = { clients: 0, jobs: 0 };
+
+  /** Records of the last run that could not be kept, for whoever started it. */
+  get notSaved(): number {
+    return this.unsaved.clients + this.unsaved.jobs;
+  }
 
   /**
    * Reads a whole list, keeps it, then says how that went. Success is noted
    * only once the records are saved, and records the other system no longer
-   * has are noted only when the list was read to its end.
+   * has are noted only when the list was read to its end. Each step ends when
+   * the connection has been given to another company meanwhile.
    */
   protected async syncList<T extends { externalId: string }>(
     kind: "clients" | "jobs",
     fetchAll: () => Promise<T[]>,
-    save: (records: T[], readFrom: Date) => Promise<Saved>,
+    save: (records: T[], readFrom: Date, owner: SyncOwner) => Promise<Saved>,
     idKinds?: string[],
   ): Promise<number> {
     const syncType = kind === "clients" ? "CLIENTS" : "JOBS";
+    let kept: Saved = { saved: 0, failed: [] };
+    this.unsaved[kind] = 0;
+    const readFrom = new Date();
     try {
-      const readFrom = new Date();
+      const owner = await syncOwner(this.integrationId);
+      await prisma.$transaction((tx) => settleCompany(tx, this.integrationId, owner.company), TX);
       const records = await fetchAll();
-      const { saved, failed, error } = await save(records, readFrom);
-      // Not one could be kept, so it is not the records.
-      if (saved === 0 && failed > 0) throw error;
-      await markGone(
-        prisma,
-        kind,
-        this.integrationId,
-        records.map((record) => record.externalId),
-        readFrom,
-        idKinds,
-      );
-      this.notSaved += failed;
-      await this.logSyncResult(syncType, saved, failed);
+      // One that began later has read it all since. This list is the older one.
+      const newer = await prisma.integrationSyncLog.findFirst({
+        where: {
+          integrationId: this.integrationId,
+          syncType,
+          status: { in: ["SUCCESS", "PARTIAL"] },
+          startedAt: { gt: readFrom },
+        },
+        select: { id: true },
+      });
+      if (newer) return 0;
+      kept = await save(records, readFrom, owner);
+      const { saved, failed, error } = kept;
+      await prisma.$transaction(async (tx) => {
+        await holdCompany(tx, this.integrationId, owner.company);
+        await markStale(tx, kind, this.integrationId, failed, readFrom);
+        // Not one could be kept, so it is not the records, and nothing is known
+        // to be gone.
+        if (saved === 0 && failed.length > 0) return;
+        await markGone(
+          tx,
+          kind,
+          this.integrationId,
+          records.map((record) => record.externalId),
+          readFrom,
+          idKinds,
+        );
+      }, TX);
+      if (saved === 0 && failed.length > 0) throw error;
+      this.unsaved[kind] = failed.length;
+      await this.logSyncResult(syncType, saved, failed.length, undefined, readFrom);
       return saved;
     } catch (error) {
+      if (error instanceof ConnectionChangedError && error.kept) kept = error.kept;
       await this.logSyncResult(
         syncType,
-        0,
-        0,
+        kept.saved,
+        kept.failed.length,
         error instanceof Error ? error.message : String(error),
+        readFrom,
       );
       throw error;
     }
@@ -235,7 +275,8 @@ export abstract class BaseIntegrationClient {
     return this.syncList(
       "clients",
       async () => (isIntegrationDevMode() ? this.mocked(MOCK_CLIENTS) : this.fetchClients()),
-      (clients, readFrom) => saveSyncedClients(this.integrationId, clients, readFrom),
+      (clients, readFrom, owner) =>
+        saveSyncedClients(this.integrationId, owner, clients, readFrom),
     );
   }
 
@@ -247,7 +288,7 @@ export abstract class BaseIntegrationClient {
     return this.syncList(
       "jobs",
       async () => (isIntegrationDevMode() ? this.mocked(MOCK_JOBS) : this.fetchJobs()),
-      (jobs, readFrom) => saveSyncedJobs(this.integrationId, jobs, readFrom),
+      (jobs, readFrom, owner) => saveSyncedJobs(this.integrationId, owner, jobs, readFrom),
     );
   }
 

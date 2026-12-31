@@ -244,9 +244,11 @@ export async function PUT(
       });
     }
 
+    const emailChanged = email !== existingClient.email;
     const clientData = {
       name,
-      email,
+      // Left alone unless it changes, so one corrected a moment ago stays.
+      ...(emailChanged ? { email } : {}),
       phone,
       address,
       company,
@@ -266,14 +268,14 @@ export async function PUT(
     // RA-8535: compared without case, so "Jo@X.com" and "jo@x.com" are one
     // person, and one at a time for each mailbox, as every import and sync
     // does. The stored value is whatever this request sends.
-    const emailChanged = email !== existingClient.email;
     const checkMailbox = async (tx: Prisma.TransactionClient) => {
       const holder = await findClientByEmail(tx, { ...own, id: { not: id } }, email);
       if (holder) throw new MailboxTakenError();
     };
     const writeClient = (db: Pick<typeof prisma, "client">) =>
       db.client.update({
-        where: { id, ...own },
+        // The address it was checked against, when that is what changes.
+        where: { id, ...own, ...(emailChanged ? { email: existingClient.email } : {}) },
         data: clientData,
         include: {
           _count: {
@@ -283,41 +285,43 @@ export async function PUT(
       });
 
     const lockReplacedAddress = existingClient.pulseOptOut && emailChanged;
+    const optsOut = body.pulseOptOut === true && !existingClient.pulseOptOut;
 
     let client;
     try {
-      if (body.pulseOptOut === true && !existingClient.pulseOptOut) {
-        // Refused before anything is recorded about the address.
-        if (emailChanged) await prisma.$transaction(checkMailbox);
-        console.info("[pulse:opt-out]", {
-          clientId: id,
-          source: "contractor",
-          userId: session.user.id,
-        });
-        await recordPulseOptOut({
-          clientId: id,
-          ownerUserId: session.user.id,
-          email,
-          optOutNamedClient: true,
-        });
-      }
-      client = emailChanged
-        ? await prisma.$transaction(async (tx) => {
-            await checkMailbox(tx);
-            // Lock the withdrawn address and replace the email together: a
-            // missing writer must not leave the old address free to mail.
-            if (lockReplacedAddress) {
-              await recordPulseAddressLock({
-                ownerUserId: session.user.id,
-                email: existingClient.email,
-                sourceClientId: id,
-                requireOrganisation: true,
-                db: tx,
-              });
-            }
-            return writeClient(tx);
-          })
-        : await writeClient(prisma);
+      // All of it or none: a refused edit records nothing about the address.
+      client =
+        emailChanged || optsOut
+          ? await prisma.$transaction(async (tx) => {
+              if (emailChanged) await checkMailbox(tx);
+              if (optsOut) {
+                console.info("[pulse:opt-out]", {
+                  clientId: id,
+                  source: "contractor",
+                  userId: session.user.id,
+                });
+                await recordPulseOptOut({
+                  clientId: id,
+                  ownerUserId: session.user.id,
+                  email,
+                  optOutNamedClient: true,
+                  db: tx,
+                });
+              }
+              // Lock the withdrawn address and replace the email together: a
+              // missing writer must not leave the old address free to mail.
+              if (lockReplacedAddress) {
+                await recordPulseAddressLock({
+                  ownerUserId: session.user.id,
+                  email: existingClient.email,
+                  sourceClientId: id,
+                  requireOrganisation: true,
+                  db: tx,
+                });
+              }
+              return writeClient(tx);
+            })
+          : await writeClient(prisma);
     } catch (error) {
       if (!(error instanceof MailboxTakenError)) throw error;
       return apiError(request, {

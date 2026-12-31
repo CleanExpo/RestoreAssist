@@ -2,6 +2,10 @@ export const INVOICE_SYNC_FAILURE_MESSAGE =
   "Invoice sync failed. Check the integration connection and try again.";
 export const INTEGRATION_IMPORT_FAILURE_MESSAGE = "Import failed";
 
+/** What was ticked belongs to a company that is no longer the connected one. */
+export const COMPANY_CHANGED =
+  "The connection is for another company now, so it was not imported. Load the page again";
+
 /** One record this import will not bring in, with the reason to show for it. */
 export class ImportRefusedError extends Error {}
 

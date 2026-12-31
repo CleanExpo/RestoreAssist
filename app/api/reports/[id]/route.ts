@@ -26,6 +26,7 @@ import {
 } from "@/lib/billing/paid-base-plan";
 import { canSeeMoney, keepHiddenMoney, moneySafe, withoutMoneyWrites } from "@/lib/auth/redact-money";
 import { claimTypeChangeRefusal } from "@/lib/claims/claim-profiles";
+import { checkReportCustomer, customerMovedRefusal, isGone } from "@/lib/reports/report-customer";
 
 export async function GET(
   request: NextRequest,
@@ -177,27 +178,6 @@ export async function GET(
     return fromException(request, error, { stage: "get" });
   }
 }
-
-/** The customer an edit page showed. null when it did not say. */
-function readShownCustomer(
-  value: unknown,
-): { clientId: string | null; clientName: string | null } | null {
-  if (!value || typeof value !== "object") return null;
-  const { clientId, clientName } = value as Record<string, unknown>;
-  return {
-    clientId: typeof clientId === "string" ? clientId : null,
-    clientName: typeof clientName === "string" ? clientName : null,
-  };
-}
-
-const customerMovedRefusal = (request: NextRequest) =>
-  apiError(request, {
-    code: "CONFLICT",
-    message:
-      "The customer on this report has changed since you opened it. Reload the page, then make your change again",
-    status: 409,
-    stage: "customer-moved",
-  });
 
 export async function PUT(
   request: NextRequest,
@@ -412,32 +392,21 @@ export async function PUT(
         ? sanitizeString(body.description, 5000)
         : undefined;
 
-    // The customer on it as the page showed them. A sync or an import may have
-    // given it a client since, and a name from before would split the two.
-    const shown = readShownCustomer(body.customerShown);
-    const nameChanges =
-      sanitisedClientName !== undefined && sanitisedClientName !== existingReport.clientName;
-    const customerMoved = shown
-      ? shown.clientId !== existingReport.clientId || shown.clientName !== existingReport.clientName
-      : nameChanges && existingReport.clientId !== null;
-    if (sanitisedClientName !== undefined && customerMoved) {
-      return customerMovedRefusal(request);
-    }
+    const own = await ownRecords(session.user.id);
+    const customer = await checkReportCustomer(request, existingReport, own, {
+      clientName: sanitisedClientName,
+      shown: body.customerShown,
+    });
+    if (customer.refusal) return customer.refusal;
 
     // Update the report with the same field mapping as POST
     const updatedReport = await prisma.report.update({
-      where: {
-        id,
-        ...(await ownRecords(session.user.id)),
-        // Still so as it is written.
-        ...(nameChanges
-          ? { clientId: existingReport.clientId, clientName: existingReport.clientName }
-          : {}),
-      },
+      // Its customer still so as it is written.
+      where: { id, ...own, ...customer.where },
       data: {
         // Basic fields (sanitised)
         title: sanitisedTitle,
-        clientName: nameChanges ? sanitisedClientName : undefined,
+        clientName: sanitisedClientName,
         propertyAddress: sanitisedPropertyAddress,
         insuranceType: sanitisedInsuranceType,
 
@@ -553,7 +522,7 @@ export async function PUT(
         },
       },
     }).catch((error: unknown) => {
-      if (nameChanges && (error as { code?: string }).code === "P2025") return null;
+      if (isGone(error)) return null;
       throw error;
     });
     if (!updatedReport) return customerMovedRefusal(request);

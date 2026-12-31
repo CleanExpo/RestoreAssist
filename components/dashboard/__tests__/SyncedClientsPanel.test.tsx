@@ -48,18 +48,20 @@ it("asks whether two customers with one email are the same, then links them", as
           success: false,
           imported: 0,
           failed: 1,
-          errors: [{ id: "x-1", error: "Same email", match: { clientId: "ann", name: "Ann Mock", proof: "ann-and-bob" } }],
+          errors: [{ id: "x-1", error: "Same email", match: { clientId: "ann", name: "Ann Mock", incoming: "Rob Mock", proof: "ann-and-bob" } }],
         },
         { status: 422 },
       ),
     () => Response.json({ success: true, imported: 1, failed: 0, errors: [] }),
   ];
   await press();
+  // The names the server compared, which are newer than the list's.
+  expect(await screen.findByRole("alert")).toHaveTextContent("Rob Mock has the same email as Ann Mock");
   fireEvent.click(await screen.findByRole("button", { name: "Same customer, link to Ann Mock" }));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Client imported"));
   expect(sent).toEqual([
-    { clientIds: ["x-1"] },
-    { clientIds: ["x-1"], sameAs: { "x-1": "ann-and-bob" } },
+    { clientIds: ["x-1"], rows: { "x-1": "c1" } },
+    { clientIds: ["x-1"], rows: { "x-1": "c1" }, sameAs: { "x-1": "ann-and-bob" } },
   ]);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
@@ -86,7 +88,7 @@ it("does not carry the question onto another list", async () => {
         success: false,
         imported: 0,
         failed: 1,
-        errors: [{ id: "x-1", error: "Same email", match: { clientId: "ann", name: "Ann Mock", proof: "ann-and-bob" } }],
+        errors: [{ id: "x-1", error: "Same email", match: { clientId: "ann", name: "Ann Mock", incoming: "Rob Mock", proof: "ann-and-bob" } }],
       },
       { status: 422 },
     ),
@@ -108,7 +110,7 @@ it("does not carry the question onto the next page", async () => {
             success: false,
             imported: 0,
             failed: 1,
-            errors: [{ id: "x-1", error: "Same email", match: { clientId: "ann", name: "Ann Mock", proof: "p" } }],
+            errors: [{ id: "x-1", error: "Same email", match: { clientId: "ann", name: "Ann Mock", incoming: "Rob Mock", proof: "p" } }],
           },
           { status: 422 },
         );

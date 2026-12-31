@@ -6,7 +6,7 @@
  */
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import type { ownRecords } from "@/lib/auth/own-records";
+import { ownRecords } from "@/lib/auth/own-records";
 import { importable } from "@/lib/integrations/synced-marks";
 
 const TABLES = {
@@ -47,7 +47,7 @@ export async function unimportedPage(
     search = "",
     status = "",
   }: { after: string | null; take: number; search?: string; status?: string },
-): Promise<{ ids: string[]; total: number; hasMore: boolean; next: string | null }> {
+): Promise<{ ids: string[]; total: number; version: string; hasMore: boolean; next: string | null }> {
   const { from, searched, copy, link } = TABLES[kind];
   const like = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
   const found = search
@@ -66,12 +66,12 @@ export async function unimportedPage(
         AND l."workspaceId" IS NOT DISTINCT FROM ${integration.workspaceId ?? null} ${left}
     ) AND ${importable} ${found} ${inStatus}`;
   const next = after ? Prisma.sql`AND e."id" > ${after}` : Prisma.empty;
-  const [rows, [{ total }]] = await Promise.all([
+  const [rows, [{ total, version }]] = await Promise.all([
     prisma.$queryRaw<Array<{ id: string }>>(
       Prisma.sql`SELECT e."id" FROM ${where} ${next} ORDER BY e."id" LIMIT ${take + 1}`,
     ),
-    prisma.$queryRaw<Array<{ total: number }>>(
-      Prisma.sql`SELECT COUNT(*)::int AS "total" FROM ${where}`,
+    prisma.$queryRaw<Array<{ total: number; version: string }>>(
+      Prisma.sql`SELECT COUNT(*)::int AS "total", md5(COALESCE(string_agg(e."id", ',' ORDER BY e."id"), '')) AS "version" FROM ${where}`,
     ),
   ]);
   const page = rows.slice(0, take);
@@ -79,7 +79,38 @@ export async function unimportedPage(
   return {
     ids: page.map((row) => row.id),
     total,
+    // Another one as soon as any record joins or leaves the list.
+    version,
     hasMore,
     next: hasMore ? (page.at(-1)?.id ?? null) : null,
   };
+}
+
+/**
+ * Which of these the import would find here. A copy deleted since, or one it
+ * cannot reach, can be imported again.
+ */
+export async function stillHere(
+  userId: string,
+  workspaceId: string | null | undefined,
+  kind: "report" | "client",
+  ids: Array<string | null>,
+): Promise<(id: string | null) => string | null> {
+  const linked = ids.filter((id): id is string => id !== null);
+  if (linked.length === 0) return () => null;
+  const query = {
+    where: {
+      ...(await ownRecords(userId)),
+      workspaceId: workspaceId ?? null,
+      id: { in: linked },
+    },
+    select: { id: true },
+    take: linked.length,
+  };
+  const rows =
+    kind === "report"
+      ? await prisma.report.findMany(query)
+      : await prisma.client.findMany(query);
+  const here = new Set(rows.map((row) => row.id));
+  return (id) => (id && here.has(id) ? id : null);
 }

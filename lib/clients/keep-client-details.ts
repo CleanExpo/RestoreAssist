@@ -129,25 +129,16 @@ export async function holdSyncedClient(
   );
 }
 
-/**
- * The same for every client these jobs are for, or were for until now. Taken
- * all at once, and before the jobs themselves, so that a sync and an import
- * cannot each hold what the other is waiting for.
- */
-export async function holdClientsOfSyncedJobs(
+/** Keeps a synced job as it is, or away while it is not here yet. */
+export async function lockSyncedJob(
   tx: Prisma.TransactionClient,
   integrationId: string,
-  jobs: Array<{ externalId: string; clientExternalId?: string | null }>,
+  externalId: string,
 ): Promise<void> {
-  const before = await tx.externalJob.findMany({
-    where: { integrationId, externalId: { in: jobs.map((job) => job.externalId) } },
-    select: { clientExternalId: true },
-    take: jobs.length,
-  });
-  const clients = [
-    ...new Set([...jobs, ...before].flatMap((job) => job.clientExternalId || [])),
-  ].sort();
-  for (const externalId of clients) await holdSyncedClient(tx, integrationId, externalId);
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`synced-job:${integrationId}:${externalId}`}, 0))`;
+  await tx.$queryRaw(
+    Prisma.sql`SELECT "id" FROM "ExternalJob" WHERE "integrationId" = ${integrationId} AND "externalId" = ${externalId} FOR NO KEY UPDATE`,
+  );
 }
 
 /**
@@ -166,8 +157,9 @@ export async function lockSyncedClient(
 }
 
 /**
- * The reports made from this synced client's jobs. A sync cannot give any of
- * those jobs to another client until the transaction ends.
+ * The reports made from this synced client's jobs, without any the other system
+ * no longer has. A sync cannot give those jobs to another client until the
+ * transaction ends.
  */
 export async function holdReportsOfSyncedClient(
   tx: Prisma.TransactionClient,
@@ -175,7 +167,7 @@ export async function holdReportsOfSyncedClient(
   clientExternalId: string,
 ): Promise<string[]> {
   const jobs = await tx.$queryRaw<Array<{ claimId: string }>>(
-    Prisma.sql`SELECT "claimId" FROM "ExternalJob" WHERE "integrationId" = ${integrationId} AND "clientExternalId" = ${clientExternalId} AND "claimId" IS NOT NULL ORDER BY "id" FOR SHARE`,
+    Prisma.sql`SELECT "claimId" FROM "ExternalJob" WHERE "integrationId" = ${integrationId} AND "clientExternalId" = ${clientExternalId} AND "claimId" IS NOT NULL AND COALESCE("rawData"->'_restoreAssist'->>'gone', '') <> 'true' ORDER BY "id" FOR SHARE`,
   );
   return jobs.map((job) => job.claimId);
 }

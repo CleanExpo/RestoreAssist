@@ -53,10 +53,12 @@ export function SyncedClientsPanel({
     total: 0,
     totalPages: 0,
   });
-  const [importingId, setImportingId] = useState<string | null>(null);
+  const [importing, setImporting] = useState<ReadonlySet<string>>(new Set());
   const [match, setMatch] = useState<{
     row: SyncedClientRow;
     name: string;
+    /** As the server compared them, which may be newer than the list. */
+    incoming: string;
     proof: string;
     /** The page it was asked about, so it does not follow onto another one. */
     pageKey: string;
@@ -141,12 +143,13 @@ export function SyncedClientsPanel({
     if (!row.canImport || row.source !== "xero") return;
     setMatch(null);
     try {
-      setImportingId(row.id);
+      setImporting((now) => new Set(now).add(row.id));
       const res = await fetch("/api/integrations/oauth/xero/clients", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientIds: [row.externalId],
+          rows: { [row.externalId]: row.id },
           ...(sameAs ? { sameAs: { [row.externalId]: sameAs } } : {}),
         }),
       });
@@ -159,7 +162,7 @@ export function SyncedClientsPanel({
       const [problem] = result.problems;
       if (problem) {
         toast.error(problem.error);
-        if (problem.match) setMatch({ row, name: problem.match.name, proof: problem.match.proof, pageKey });
+        if (problem.match) setMatch({ row, ...problem.match, pageKey });
         return;
       }
       toast.success("Client imported");
@@ -170,7 +173,11 @@ export function SyncedClientsPanel({
       );
       void reload.current();
     } finally {
-      setImportingId(null);
+      setImporting((now) => {
+        const left = new Set(now);
+        left.delete(row.id);
+        return left;
+      });
     }
   };
 
@@ -239,7 +246,7 @@ export function SyncedClientsPanel({
           role="alert"
           className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-neutral-900 dark:text-amber-100"
         >
-          {match.row.name} has the same email as {match.name}, who is already in
+          {match.incoming} has the same email as {match.name}, who is already in
           RestoreAssist. If they are different people, change one of the emails,
           sync, then retry.
           <button
@@ -304,10 +311,10 @@ export function SyncedClientsPanel({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={importingId === row.id}
+                    disabled={importing.has(row.id)}
                     onClick={() => void importClient(row)}
                   >
-                    {importingId === row.id ? (
+                    {importing.has(row.id) ? (
                       <ChromeSpinner className="h-4 w-4 mr-1 animate-spin" />
                     ) : (
                       <ChromeDownload className="h-4 w-4 mr-1" />
@@ -402,11 +409,11 @@ export function SyncedClientsPanel({
                         <button
                           type="button"
                           aria-label={`Import ${row.name}`}
-                          disabled={importingId === row.id}
+                          disabled={importing.has(row.id)}
                           className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3 rounded-lg border border-neutral-300 dark:border-slate-700 hover:bg-neutral-100 dark:hover:bg-slate-700/50 transition-colors text-xs disabled:opacity-50"
                           onClick={() => void importClient(row)}
                         >
-                          {importingId === row.id ? (
+                          {importing.has(row.id) ? (
                             <ChromeSpinner size={16} className="animate-spin" />
                           ) : (
                             <ChromeDownload size={16} />

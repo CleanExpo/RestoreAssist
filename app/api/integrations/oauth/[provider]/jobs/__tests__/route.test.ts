@@ -33,7 +33,11 @@ vi.mock("@/lib/prisma", () => {
     $transaction: (save: (tx: unknown) => unknown) => save(db),
     // A client is there to be held unless a test says it was deleted.
     $queryRaw: async (query: { sql: string }) =>
-      query.sql.includes('"Client"') ? heldClient() : [],
+      query.sql.includes('"Client"')
+        ? heldClient()
+        : query.sql.includes('"Report"')
+          ? [{}]
+          : [],
     $executeRaw: async () => 1,
     activationEvent: { count: async () => 1 },
     externalClient: {
@@ -44,14 +48,9 @@ vi.mock("@/lib/prisma", () => {
     externalJob: {
       findMany: (...args: unknown[]) => externalJobFindMany(...args),
       // Read again as it is saved: the same row the list gave.
-      findUniqueOrThrow: async (args: {
-        where: { integrationId_externalId: { externalId: string } };
-      }) => {
+      findUniqueOrThrow: async (args: { where: { id: string } }) => {
         const rows = await externalJobFindMany.mock.results[0].value;
-        return rows.find(
-          (row: { externalId: string }) =>
-            row.externalId === args.where.integrationId_externalId.externalId,
-        );
+        return rows.find((row: { id: string }) => row.id === args.where.id);
       },
       update: (...args: unknown[]) => externalJobUpdate(...args),
     },
@@ -73,12 +72,16 @@ vi.mock("@/lib/report-limits", () => charge);
 
 import { POST } from "../route";
 
-function postRequest(body: unknown) {
+/** What a page sends: each record with the row it was shown on. */
+async function postRequest(body: unknown) {
+  const listed: Array<{ id: string; externalId: string }> =
+    (await externalJobFindMany.getMockImplementation()?.()) ?? [];
+  const rows = Object.fromEntries(listed.map((row) => [row.externalId, row.id]));
   return new NextRequest(
     "http://localhost/api/integrations/oauth/xero/jobs",
     {
       method: "POST",
-      body: JSON.stringify({ jobType: "WATER", ...(body as object) }),
+      body: JSON.stringify({ jobType: "WATER", rows, ...(body as object) }),
     },
   );
 }
@@ -114,7 +117,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
       { id: "job_2", externalId: "two", title: "Two", claimId: null },
     ]);
     externalJobUpdate.mockRejectedValueOnce(Object.assign(new Error("gone"), { code: "P2003" }));
-    const res = await POST(postRequest({ jobIds: ["one", "two"] }), routeContext());
+    const res = await POST(await postRequest({ jobIds: ["one", "two"] }), routeContext());
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ imported: 1, failed: 1, errors: [{ id: "one" }] });
   });
@@ -137,7 +140,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     });
     clientFindFirst.mockResolvedValue({ id: "client_1" });
 
-    const response = await POST(postRequest({ jobIds: ["xero-job-1"] }), routeContext());
+    const response = await POST(await postRequest({ jobIds: ["xero-job-1"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -166,7 +169,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
       contactId: null,
     });
 
-    const response = await POST(postRequest({ jobIds: ["xero-job-2"] }), routeContext());
+    const response = await POST(await postRequest({ jobIds: ["xero-job-2"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -194,7 +197,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     reportFindFirst.mockResolvedValue({ id: "report_existing", hazardType: "Water" }); // link still valid
 
     const response = await POST(
-      postRequest({ jobIds: ["xero-job-3"] }),
+      await postRequest({ jobIds: ["xero-job-3"] }),
       routeContext(),
     );
     const body = await response.json();
@@ -221,7 +224,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     reportFindFirst.mockResolvedValue(null); // stale link — Report no longer exists
 
     const response = await POST(
-      postRequest({ jobIds: ["xero-job-4"] }),
+      await postRequest({ jobIds: ["xero-job-4"] }),
       routeContext(),
     );
     const body = await response.json();
@@ -250,7 +253,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
       .mockRejectedValueOnce(new Error("rejected by the database"));
 
     const response = await POST(
-      postRequest({ jobIds: ["xero-job-5", "xero-job-6"] }),
+      await postRequest({ jobIds: ["xero-job-5", "xero-job-6"] }),
       routeContext(),
     );
     const body = await response.json();
@@ -278,7 +281,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
           description: null,
         },
       ]);
-      await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+      await POST(await postRequest({ jobIds: ["xero-job-8"] }), routeContext());
       expect(reportCreate.mock.calls[0][0].data.status).toBe("PENDING");
     },
   );
@@ -296,7 +299,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
       },
     ]);
     externalClientFind.mockResolvedValue({ name: "Mock Strata", contactId: null });
-    await POST(postRequest({ jobIds: ["xero-job-7"], jobType: "BIOHAZARD" }), routeContext());
+    await POST(await postRequest({ jobIds: ["xero-job-7"], jobType: "BIOHAZARD" }), routeContext());
     expect(reportCreate.mock.calls[0][0].data).toMatchObject({
       clientName: "Mock Strata",
       propertyAddress: "7 Test St",
@@ -309,7 +312,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
   it("lists a selected job that has no synced copy, once", async () => {
     externalJobFindMany.mockResolvedValue([]);
     const response = await POST(
-      postRequest({ jobIds: ["gone", "gone"] }),
+      await postRequest({ jobIds: ["gone", "gone"] }),
       routeContext(),
     );
     const body = await response.json();
@@ -322,7 +325,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
   it("says so when it is already here as another type of loss", async () => {
     externalJobFindMany.mockResolvedValue([{ ...plainJob, claimId: "report_first" }]);
     reportFindFirst.mockResolvedValue({ id: "report_first", clientId: null, hazardType: "Fire" });
-    const response = await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+    const response = await POST(await postRequest({ jobIds: ["xero-job-8"] }), routeContext());
     expect(await response.json()).toMatchObject({
       imported: 0,
       failed: 1,
@@ -339,7 +342,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     externalClientFind.mockResolvedValue({ name: "Mock", contactId: "client_8" });
     clientFindFirst.mockResolvedValue({ id: "client_8", name: "Mock Strata Pty Ltd" });
     reportUpdateMany.mockResolvedValue({ count: 1 });
-    const response = await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+    const response = await POST(await postRequest({ jobIds: ["xero-job-8"] }), routeContext());
     expect((await response.json()).imported).toBe(1);
     expect(reportCreate).not.toHaveBeenCalled();
     expect(reportUpdateMany).toHaveBeenCalledWith({
@@ -362,7 +365,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
   it.each([undefined, "UNKNOWN", "MOULD", "Water"])(
     "asks for the type of loss instead of guessing it (%s)",
     async (jobType) => {
-      const response = await POST(postRequest({ jobIds: ["xero-job-7"], jobType }), routeContext());
+      const response = await POST(await postRequest({ jobIds: ["xero-job-7"], jobType }), routeContext());
       expect(response.status).toBe(400);
       expect(externalJobFindMany).not.toHaveBeenCalled();
     },
@@ -372,13 +375,13 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     "titles the report from %j",
     async (title, shown) => {
       externalJobFindMany.mockResolvedValue([{ ...plainJob, title }]);
-      await POST(postRequest({ jobIds: ["xero-job-8"] }), routeContext());
+      await POST(await postRequest({ jobIds: ["xero-job-8"] }), routeContext());
       expect(reportCreate.mock.calls[0][0].data.title).toBe(shown);
     },
   );
 
   it("refuses ids that are not text", async () => {
-    const response = await POST(postRequest({ jobIds: [{ contains: "" }] }), routeContext());
+    const response = await POST(await postRequest({ jobIds: [{ contains: "" }] }), routeContext());
     expect(response.status).toBe(400);
     expect(externalJobFindMany).not.toHaveBeenCalled();
   });
@@ -391,7 +394,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     externalClientFind.mockResolvedValue({ contactId: "client-a" });
     clientFindFirst.mockResolvedValue({ id: "client-a" });
 
-    const response = await POST(postRequest({ jobIds: ["xero-job-a"] }), routeContext());
+    const response = await POST(await postRequest({ jobIds: ["xero-job-a"] }), routeContext());
     expect(response.status).toBe(200);
     expect(reportFindFirst).toHaveBeenCalledWith({
       where: { id: "foreign-report", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true, clientId: true, hazardType: true },
@@ -411,7 +414,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     externalClientFind.mockResolvedValue({ contactId: "foreign-client" });
     clientFindFirst.mockResolvedValue(null);
 
-    const response = await POST(postRequest({ jobIds: ["xero-job-a"] }), routeContext());
+    const response = await POST(await postRequest({ jobIds: ["xero-job-a"] }), routeContext());
     expect(response.status).toBe(422);
     expect((await response.json()).imported).toBe(0);
     expect(reportCreate).not.toHaveBeenCalled();

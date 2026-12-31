@@ -27,10 +27,9 @@ import {
   BOOKKEEPING_SKU,
   isBookkeepingProvider,
 } from "@/lib/billing/bookkeeping-addon";
+import { readObject } from "@/lib/integrations/import-request";
+import { notSavedNote } from "@/lib/integrations/external-sync-client";
 import { mapXeroUpstreamError } from "@/lib/integrations/xero/upstream-errors";
-
-const notSavedNote = (count: number) =>
-  count > 0 ? `. ${count} could not be saved` : "";
 
 export async function POST(
   request: NextRequest,
@@ -116,7 +115,7 @@ export async function POST(
     }
 
     // Parse request body for sync type
-    const body = await request.json().catch(() => ({}));
+    const body = await readObject(request);
     const syncClients = body.syncClients !== false;
     const syncJobs = body.syncJobs !== false;
 

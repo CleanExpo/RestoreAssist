@@ -438,6 +438,7 @@ export default function EditReportPage({
                   </Label>
                   <Select
                     value={inspectionData.clientName}
+                    disabled={Boolean(report?.clientId)}
                     onValueChange={(value) =>
                       setInspectionData((prev) => ({
                         ...prev,
@@ -460,6 +461,11 @@ export default function EditReportPage({
                       ))}
                     </SelectContent>
                   </Select>
+                  {report?.clientId && (
+                    <p className="text-sm text-slate-600 dark:text-slate-300">
+                      This report belongs to a client record. To correct the name, edit the client.
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-3">

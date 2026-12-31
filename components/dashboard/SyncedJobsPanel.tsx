@@ -62,7 +62,7 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
     total: 0,
     totalPages: 0,
   });
-  const [importingId, setImportingId] = useState<string | null>(null);
+  const [importing, setImporting] = useState<ReadonlySet<string>>(new Set());
   const [lossType, setLossType] = useState("");
   const [detail, setDetail] = useState<SyncedJobRow | null>(null);
 
@@ -147,11 +147,15 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
       return;
     }
     try {
-      setImportingId(row.id);
+      setImporting((now) => new Set(now).add(row.id));
       const res = await fetch("/api/integrations/oauth/xero/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jobIds: [row.externalId], jobType: lossType }),
+        body: JSON.stringify({
+          jobIds: [row.externalId],
+          rows: { [row.externalId]: row.id },
+          jobType: lossType,
+        }),
       });
       const result = readImportResult(
         res.status,
@@ -171,7 +175,11 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
       );
       void reload.current();
     } finally {
-      setImportingId(null);
+      setImporting((now) => {
+        const left = new Set(now);
+        left.delete(row.id);
+        return left;
+      });
     }
   };
 
@@ -234,7 +242,7 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
           <LossTypeSelect
             value={lossType}
             onChange={setLossType}
-            disabled={importingId !== null}
+            disabled={importing.size > 0}
           />
         </div>
       )}
@@ -283,10 +291,10 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={importingId === row.id}
+                    disabled={importing.has(row.id)}
                     onClick={() => void importJob(row)}
                   >
-                    {importingId === row.id ? (
+                    {importing.has(row.id) ? (
                       <ChromeSpinner className="h-4 w-4 mr-1 animate-spin" />
                     ) : (
                       <ChromeDownload className="h-4 w-4 mr-1" />
@@ -384,11 +392,11 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
                         <button
                           type="button"
                           aria-label={`Import ${row.title}`}
-                          disabled={importingId === row.id}
+                          disabled={importing.has(row.id)}
                           className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors text-xs disabled:opacity-50"
                           onClick={() => void importJob(row)}
                         >
-                          {importingId === row.id ? (
+                          {importing.has(row.id) ? (
                             <ChromeSpinner size={16} className="animate-spin" />
                           ) : (
                             <ChromeDownload size={16} />

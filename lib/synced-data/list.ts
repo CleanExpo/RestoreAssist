@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
-import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
-import { readMarks } from "@/lib/integrations/synced-marks";
+import { cameIn, notImportable, readMarks } from "@/lib/integrations/synced-marks";
+import { stillHere } from "@/lib/integrations/unimported";
 import type {
   ExternalDataSource,
   SyncedClientRow,
@@ -41,35 +41,6 @@ function formatAscoraAddress(parts: {
   return line || null;
 }
 
-/**
- * Which of these the import would find here. A copy deleted since, or one it
- * cannot reach, can be imported again.
- */
-async function stillHere(
-  userId: string,
-  workspaceId: string | null | undefined,
-  kind: "report" | "client",
-  ids: Array<string | null>,
-): Promise<(id: string | null) => string | null> {
-  const linked = ids.filter((id): id is string => id !== null);
-  if (linked.length === 0) return () => null;
-  const query = {
-    where: {
-      ...(await ownRecords(userId)),
-      workspaceId: workspaceId ?? null,
-      id: { in: linked },
-    },
-    select: { id: true },
-    take: linked.length,
-  };
-  const rows =
-    kind === "report"
-      ? await prisma.report.findMany(query)
-      : await prisma.client.findMany(query);
-  const here = new Set(rows.map((row) => row.id));
-  return (id) => (id && here.has(id) ? id : null);
-}
-
 async function listXeroClients(
   params: SyncedListParams,
 ): Promise<SyncedListResult<SyncedClientRow>> {
@@ -88,6 +59,7 @@ async function listXeroClients(
   const search = params.search?.trim();
   const where = {
     integrationId: integration.id,
+    ...cameIn,
     ...(search
       ? {
           OR: [
@@ -105,7 +77,7 @@ async function listXeroClients(
       where,
       skip: (params.page - 1) * params.limit,
       take: params.limit,
-      orderBy: { name: "asc" },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
     }),
     prisma.externalClient.count({ where }),
   ]);
@@ -131,7 +103,7 @@ async function listXeroClients(
       jobCount: null,
       lastSyncedAt: row.lastSyncedAt.toISOString(),
       goneFromSource: readMarks(row.rawData).gone,
-      canImport: !importedAs(row.contactId) && !readMarks(row.rawData).gone,
+      canImport: !importedAs(row.contactId) && !notImportable(row.rawData, "Xero"),
     })),
   };
 }
@@ -175,7 +147,7 @@ async function listAscoraClients(
       completedDate: true,
       updatedAt: true,
     },
-    orderBy: { completedDate: "desc" },
+    orderBy: [{ completedDate: "desc" }, { id: "asc" }],
     take: 5000,
   });
 
@@ -261,6 +233,7 @@ async function listXeroJobs(
   const search = params.search?.trim();
   const where = {
     integrationId: integration.id,
+    ...cameIn,
     ...(search
       ? {
           OR: [
@@ -279,7 +252,7 @@ async function listXeroJobs(
       where,
       skip: (params.page - 1) * params.limit,
       take: params.limit,
-      orderBy: { lastSyncedAt: "desc" },
+      orderBy: [{ lastSyncedAt: "desc" }, { id: "asc" }],
     }),
     prisma.externalJob.count({ where }),
   ]);
@@ -333,7 +306,7 @@ async function listXeroJobs(
       importedNativeId: importedAs(row.claimId),
       lastSyncedAt: row.lastSyncedAt.toISOString(),
       goneFromSource: readMarks(row.rawData).gone,
-      canImport: !importedAs(row.claimId) && !readMarks(row.rawData).gone,
+      canImport: !importedAs(row.claimId) && !notImportable(row.rawData, "Xero"),
     })),
   };
 }
@@ -379,7 +352,7 @@ async function listAscoraJobs(
       where,
       skip: (params.page - 1) * params.limit,
       take: params.limit,
-      orderBy: [{ completedDate: "desc" }, { updatedAt: "desc" }],
+      orderBy: [{ completedDate: "desc" }, { updatedAt: "desc" }, { id: "asc" }],
     }),
     prisma.historicalJob.count({ where }),
   ]);
@@ -413,7 +386,7 @@ async function listAscoraJobs(
         where: ascoraWhere,
         skip: (params.page - 1) * params.limit,
         take: params.limit,
-        orderBy: { completedAt: "desc" },
+        orderBy: [{ completedAt: "desc" }, { id: "asc" }],
       }),
       prisma.ascoraJob.count({ where: ascoraWhere }),
     ]);

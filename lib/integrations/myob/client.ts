@@ -337,7 +337,13 @@ export class MYOBClient extends BaseIntegrationClient {
       const page = await this.makeRequest<MYOBPagedResponse<T>>(`${path}${next}`);
       if (!Array.isArray(page?.Items)) throw new Error(`MYOB ${path} answer was not a list`);
       for (const row of page.Items) rows.set(row.UID, row);
-      if (!page.NextPageLink) return [...rows.values()];
+      if (!page.NextPageLink) {
+        // Part of a list must not pass for all of it.
+        if (typeof page.Count === "number" && rows.size < page.Count) {
+          throw new Error(`MYOB ${path} list gave ${rows.size} of ${page.Count} records`);
+        }
+        return [...rows.values()];
+      }
       const query = new URL(page.NextPageLink, this.config.apiBaseUrl).search;
       if (!query || seen.has(query)) {
         throw new Error(`MYOB ${path} list gave no way to its next page`);

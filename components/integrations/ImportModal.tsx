@@ -120,8 +120,10 @@ export default function ImportModal({
   });
   const [lossType, setLossType] = useState("");
   const [reasons, setReasons] = useState<Reason[]>([]);
-  /** Sent, with no clear answer yet: `clients:<id>` or `jobs:<id>`. */
-  const [unanswered, setUnanswered] = useState<Set<string>>(new Set());
+  /** Sent, with no clear answer yet: `clients:<id>` or `jobs:<id>`, and its name. */
+  const [unanswered, setUnanswered] = useState<ReadonlyMap<string, string>>(new Map());
+  /** What the lists held when they were read. null once an import changed one. */
+  const versions = useRef<Record<Kind, string | null>>({ clients: null, jobs: null });
   /** The import this window is waiting for. A closed window waits for none. */
   const importRun = useRef(Symbol("none"));
 
@@ -136,7 +138,7 @@ export default function ImportModal({
       setSelectedClientIds(new Set());
       setSelectedJobIds(new Set());
       setReasons([]);
-      setUnanswered(new Set());
+      setUnanswered(new Map());
       setLossType("");
       setImporting(false);
     }
@@ -184,7 +186,7 @@ export default function ImportModal({
     // Chosen for the last provider's jobs, and it cannot be changed once saved.
     setLossType("");
     setReasons([]);
-    setUnanswered(new Set());
+    setUnanswered(new Map());
     setStep("select-data");
     await fetchData(provider);
   };
@@ -203,6 +205,7 @@ export default function ImportModal({
     return {
       rows,
       total: typeof total === "number" ? total : rows.length,
+      version: typeof data.pagination?.version === "string" ? data.pagination.version : null,
       next: typeof data.pagination?.next === "string" ? data.pagination.next : null,
     };
   };
@@ -227,10 +230,13 @@ export default function ImportModal({
       );
       const { rows, total } = page;
       if (version !== requestVersion.current) return;
-      if (total !== totals[kind]) {
+      const before = versions.current[kind];
+      versions.current[kind] = page.version;
+      if (before !== null && page.version !== before) {
         // Somebody imported or synced meanwhile, so the rows above may be in.
         const first = await fetchPage(selectedProvider.toLowerCase(), kind);
         if (version !== requestVersion.current) return;
+        versions.current[kind] = first.version;
         if (kind === "clients") {
           setClients(first.rows as ExternalClient[]);
           setSelectedClientIds(onlyShown(first.rows as ExternalClient[]));
@@ -276,6 +282,7 @@ export default function ImportModal({
       setClients(clientsData.rows as ExternalClient[]);
       setJobs(jobsData.rows as ExternalJob[]);
       setTotals({ clients: clientsData.total, jobs: jobsData.total });
+      versions.current = { clients: clientsData.version, jobs: jobsData.version };
       setNext({ clients: clientsData.next, jobs: jobsData.next });
     } catch {
       if (version === requestVersion.current) setDataError(true);
@@ -309,8 +316,22 @@ export default function ImportModal({
     const isCurrent = () => run === importRun.current;
     setImporting(true);
     // The other questions still wait for their own answers.
-    setReasons((now) =>
-      same ? now.filter((reason) => reason.same?.externalId !== same.externalId) : [],
+    const open = reasons.filter(({ same: asked }) =>
+      asked && !clientIds.includes(asked.externalId),
+    );
+    setReasons(
+      same ? reasons.filter((reason) => reason.same?.externalId !== same.externalId) : open,
+    );
+    // The rows that were ticked. Record numbers are only unique in one company.
+    const rowIds = new Map(
+      (
+        [
+          ["clients", clients],
+          ["jobs", jobs],
+        ] as const
+      ).flatMap(([kind, list]) =>
+        list.map((row) => [`${kind}:${row.externalId}`, [[row.externalId, row.id]]] as const),
+      ),
     );
     try {
       // RA-7663 — count what the server says arrived, never what was ticked.
@@ -322,14 +343,15 @@ export default function ImportModal({
           const res = await fetch(`/api/integrations/oauth/${slug}/${kind}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(
-              kind === "clients"
+            body: JSON.stringify({
+              rows: Object.fromEntries(ids.flatMap((id) => rowIds.get(`${kind}:${id}`) ?? [])),
+              ...(kind === "clients"
                 ? {
                     clientIds: ids,
                     ...(same ? { sameAs: { [same.externalId]: same.proof } } : {}),
                   }
-                : { jobIds: ids, jobType: lossType },
-            ),
+                : { jobIds: ids, jobType: lossType }),
+            }),
           });
           return readImportResult(res.status, await res.json().catch(() => null), ids);
         } catch (error) {
@@ -337,15 +359,27 @@ export default function ImportModal({
           return { imported: 0, failed: 0, unknown: ids.length, problems: [] };
         }
       };
-      const unclear = new Set(unanswered);
+      const names = new Map([
+        ...unanswered,
+        ...clients.map((c) => [`clients:${c.externalId}`, c.name] as const),
+        ...jobs.map((j) => [`jobs:${j.externalId}`, j.title] as const),
+      ]);
+      const unclear = new Map(unanswered);
+      let unsent = 0;
       const importAll = async (kind: Kind, ids: string[]) => {
         const sum: ImportResult = { imported: 0, failed: 0, unknown: 0, problems: [] };
         for (let from = 0; from < ids.length; from += BATCH) {
           const batch = ids.slice(from, from + BATCH);
+          // Nobody is left to see the answer, so the rest is not sent.
+          if (!isCurrent()) {
+            unsent += ids.length - from;
+            break;
+          }
           const one = await importBatch(kind, batch);
           for (const id of batch) {
-            if (one.unknown > 0) unclear.add(`${kind}:${id}`);
-            else unclear.delete(`${kind}:${id}`);
+            const key = `${kind}:${id}`;
+            if (one.unknown > 0) unclear.set(key, names.get(key) ?? id);
+            else unclear.delete(key);
           }
           sum.imported += one.imported;
           sum.failed += one.failed;
@@ -364,28 +398,28 @@ export default function ImportModal({
 
       if (totalImported > 0 || totalUnknown > 0) onImportComplete?.();
 
-      if (totalFailed > 0 || totalUnknown > 0) {
+      if (totalFailed > 0 || totalUnknown > 0 || unsent > 0) {
         const parts = [
           totalFailed > 0 ? `${totalFailed} could not be imported.` : "",
           totalUnknown > 0
             ? `No clear answer came back for ${totalUnknown}, so they may be in already or still on their way. Importing them again is safe: nothing is made twice.`
             : "",
+          unsent > 0 ? `The window was closed, so ${unsent} were not sent.` : "",
           `Imported ${clientResult.imported} clients and ${jobResult.imported} jobs.`,
         ];
         toast.error(parts.filter(Boolean).join(" "), { duration: 10_000 });
         if (!isCurrent()) return;
-        const names = new Map([
-          ...clients.map((c) => [`clients:${c.externalId}`, c.name] as const),
-          ...jobs.map((j) => [`jobs:${j.externalId}`, j.title] as const),
-        ]);
         const explain = (kind: Kind, { problems }: ImportResult): Reason[] =>
           problems.map(({ id, error, match }) => ({
-            text: id ? `${names.get(`${kind}:${id}`) ?? id}: ${error}` : error,
+            // The name they were compared by, which may be newer than the list.
+            text: id
+              ? `${match?.incoming ?? names.get(`${kind}:${id}`) ?? id}: ${error}`
+              : error,
             ...(match ? { same: { externalId: id, ...match } } : {}),
           }));
         const explained = [...explain("clients", clientResult), ...explain("jobs", jobResult)];
         setUnanswered(unclear);
-        setReasons((now) => [...(same ? now : []), ...explained]);
+        setReasons((now) => [...now, ...explained]);
         if (!same) await fetchData(selectedProvider);
       } else {
         toast.success(
@@ -395,6 +429,7 @@ export default function ImportModal({
         if (same) {
           // What else was ticked or asked stays as it was.
           setUnanswered(unclear);
+          versions.current.clients = null;
           setClients((now) => now.filter((row) => row.externalId !== same.externalId));
           setTotals((now) => ({ ...now, clients: Math.max(0, now.clients - 1) }));
           setSelectedClientIds((now) => {
@@ -402,6 +437,12 @@ export default function ImportModal({
             left.delete(same.externalId);
             return left;
           });
+          return;
+        }
+        if (unclear.size > 0 || open.length > 0) {
+          // Something else here still needs an answer.
+          setUnanswered(unclear);
+          await fetchData(selectedProvider);
           return;
         }
         setSelectedClientIds(new Set());
@@ -456,6 +497,12 @@ export default function ImportModal({
       : selected === shown
         ? "Deselect All"
         : "Select All";
+
+  const shown = new Set([
+    ...clients.map((client) => `clients:${client.externalId}`),
+    ...jobs.map((job) => `jobs:${job.externalId}`),
+  ]);
+  const notListed = loadingData ? [] : [...unanswered].filter(([key]) => !shown.has(key));
 
   const unansweredNote = (kind: Kind, id: string) =>
     unanswered.has(`${kind}:${id}`) ? (
@@ -576,7 +623,7 @@ export default function ImportModal({
               </button>
             </div>
 
-            {reasons.length > 0 && (
+            {reasons.length + notListed.length > 0 && (
               <ul
                 role="alert"
                 className="max-h-32 list-disc overflow-y-auto pl-6 text-sm text-red-700 dark:text-red-300"
@@ -594,6 +641,12 @@ export default function ImportModal({
                         Same customer, link to {reason.same.name}
                       </button>
                     )}
+                  </li>
+                ))}
+                {notListed.map(([key, name]) => (
+                  <li key={key}>
+                    {name}: no clear answer came back, and it is not on the list below. It may be in
+                    already.
                   </li>
                 ))}
               </ul>

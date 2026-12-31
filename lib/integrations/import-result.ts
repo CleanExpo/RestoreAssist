@@ -4,6 +4,8 @@ import { apiErrorMessage } from "@/lib/api-error-message";
 export interface ImportMatch {
   clientId: string;
   name: string;
+  /** The customer coming in, as they were compared. */
+  incoming: string;
   proof: string;
 }
 
@@ -26,12 +28,12 @@ function readProblem(value: unknown): ImportProblem | null {
   if (!value || typeof value !== "object") return null;
   const { id, error, match } = value as Record<string, unknown>;
   if (typeof id !== "string" || typeof error !== "string") return null;
-  const { clientId, name, proof } = (match ?? {}) as Record<string, unknown>;
+  const { clientId, name, incoming, proof } = (match ?? {}) as Record<string, unknown>;
   return {
     id,
     error,
-    ...(typeof clientId === "string" && typeof name === "string" && typeof proof === "string"
-      ? { match: { clientId, name, proof } }
+    ...(typeof clientId === "string" && typeof name === "string" && typeof incoming === "string" && typeof proof === "string"
+      ? { match: { clientId, name, incoming, proof } }
       : {}),
   };
 }
@@ -67,7 +69,9 @@ export function readImportResult(
       problems: [{ id: "", error: refusal }],
     };
   }
-  const problems = Array.isArray(answer.errors) ? answer.errors.map(readProblem) : [];
+  const listed = answer.errors ?? [];
+  // Anything else there says something this cannot read.
+  const problems = Array.isArray(listed) ? listed.map(readProblem) : [null];
   const count = (value: unknown): value is number =>
     Number.isSafeInteger(value) && (value as number) >= 0;
   const nothingImported = imported === 0;

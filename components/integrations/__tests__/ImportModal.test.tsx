@@ -19,6 +19,7 @@ vi.mock("react-hot-toast", () => ({
   default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 
+import { useState } from "react";
 import toast from "react-hot-toast";
 import ImportModal from "../ImportModal";
 
@@ -177,7 +178,7 @@ describe("ImportModal imports in an order that links", () => {
             {
               id: "c-1",
               error: "Uses the same email as Jane",
-              match: { clientId: "jane", name: "Jane", proof: "jane-and-strata" },
+              match: { clientId: "jane", name: "Jane", incoming: "Mock Strata", proof: "jane-and-strata" },
             },
           ],
         }, 422);
@@ -347,7 +348,7 @@ describe("ImportModal keeps what it still has to say", () => {
   const same = (id: string, name: string) => ({
     id,
     error: "Same email",
-    match: { clientId: name, name, proof: `proof-${id}` },
+    match: { clientId: name, name, incoming: `Now ${id}`, proof: `proof-${id}` },
   });
   /** Clients `c-0`, `c-1`, `c-2`, with `post` answering each import. */
   function threeClients(
@@ -455,14 +456,14 @@ describe("ImportModal keeps what it still has to say", () => {
       () => jsonResponse({}),
       (after) => {
         if (after) {
-          return { clients: [], pagination: { total, next: null } };
+          return { clients: [], pagination: { total, version: `v${total}`, next: null } };
         }
         starts++;
         return starts === 1
-          ? { pagination: { total, next: "x" } }
+          ? { pagination: { total, version: `v${total}`, next: "x" } }
           : {
               clients: [{ id: "c1", externalId: "c-1", name: "Customer 1" }],
-              pagination: { total, next: null },
+              pagination: { total, version: `v${total}`, next: null },
             };
       },
     );
@@ -474,6 +475,100 @@ describe("ImportModal keeps what it still has to say", () => {
     await waitFor(() => expect(screen.queryByText("Customer 0")).toBeNull());
     expect(screen.getByText("Customer 1")).toBeInTheDocument();
     expect(screen.getByText("1 selected")).toBeInTheDocument();
+  });
+
+  it("starts again when one left the list and another joined it", async () => {
+    let starts = 0;
+    threeClients(
+      () => jsonResponse({}),
+      (after) => {
+        if (after) return { clients: [], pagination: { total: 4, version: "after", next: null } };
+        starts++;
+        return { pagination: { total: 4, version: starts === 1 ? "before" : "after", next: starts === 1 ? "x" : null } };
+      },
+    );
+    await openClients();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(starts).toBe(2));
+  });
+
+  /** As the page holds it: closed when it asks to be. */
+  function Page() {
+    const [open, setOpen] = useState(true);
+    return <ImportModal isOpen={open} onClose={() => setOpen(false)} />;
+  }
+
+  it("stays open while one is still unanswered, and names it when the list no longer does", async () => {
+    let lost = true;
+    let gone = false;
+    threeClients(
+      () => {
+        if (!lost) return jsonResponse({ success: true, imported: 1, failed: 0, errors: [] });
+        lost = false;
+        gone = true;
+        throw new TypeError("network");
+      },
+      () => (gone ? { clients: [{ id: "c2", externalId: "c-2", name: "Customer 2" }] } : {}),
+    );
+    render(<Page />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    fireEvent.click(await screen.findByText("Customer 1"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    expect(await screen.findByText(/^Customer 1: no clear answer came back/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Cancel")).toBeEnabled());
+    fireEvent.click(await screen.findByText("Customer 2"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText(/^Customer 1: no clear answer came back/)).toBeInTheDocument();
+  });
+
+  it("keeps a question when others are imported before it is answered", async () => {
+    threeClients(({ clientIds }) =>
+      clientIds[0] === "c-0"
+        ? jsonResponse({ success: false, imported: 0, failed: 1, errors: [same("c-0", "Kept")] }, 422)
+        : jsonResponse({ success: true, imported: 1, failed: 0, errors: [] }),
+    );
+    render(<Page />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    fireEvent.click(await screen.findByText("Customer 0"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    await screen.findByRole("button", { name: "Same customer, link to Kept" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Now c-0: Same email");
+    await waitFor(() => expect(screen.getByText("Cancel")).toBeEnabled());
+    fireEvent.click(await screen.findByText("Customer 1"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText("Cancel")).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Same customer, link to Kept" })).toBeEnabled();
+  });
+
+  it("sends no more once the window is closed, and says how many were left", async () => {
+    let answer!: (reply: Response) => void;
+    const posted: string[] = [];
+    mockFetch(null as never);
+    const served = global.fetch;
+    global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posted.push(String(url));
+        return new Promise<Response>((resolve) => (answer = resolve));
+      }
+      return String(url).includes("/clients")
+        ? jsonResponse({ clients: [{ id: "c", externalId: "c-1", name: "Mock Strata" }] })
+        : served(url, init);
+    }) as unknown as typeof fetch;
+    const view = render(<ImportModal isOpen onClose={() => {}} />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    fireEvent.click(await screen.findByText("Mock Strata"));
+    fireEvent.click(screen.getByText(/^Jobs \(/));
+    fireEvent.click(await screen.findByText("Synthetic burst pipe job"));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "WATER" } });
+    fireEvent.click(screen.getByText("Import Selected"));
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    view.rerender(<ImportModal isOpen={false} onClose={() => {}} />);
+    answer(jsonResponse({ success: true, imported: 1, failed: 0, errors: [] }));
+    await waitFor(() => expect(allToastText()).toMatch(/so 1 were not sent/));
+    expect(posted).toHaveLength(1);
   });
 });
 

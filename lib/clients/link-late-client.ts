@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { sameName } from "@/lib/clients/keep-client-details";
 
 /** Shown in an imported report until someone fills it in, as AI drafts do. */
@@ -11,6 +11,14 @@ export const TO_BE_COMPLETED = "To be completed";
 export const STILL_OPEN = {
   status: { in: ["DRAFT", "PENDING"] },
 } satisfies Prisma.ReportWhereInput;
+
+/** Keeps a report from being deleted meanwhile. False when it has been. */
+export async function lockReport(tx: Prisma.TransactionClient, id: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<unknown[]>(
+    Prisma.sql`SELECT 1 FROM "Report" WHERE "id" = ${id} FOR NO KEY UPDATE`,
+  );
+  return rows.length > 0;
+}
 
 /**
  * Gives a client to a job that was imported before them. The client and the

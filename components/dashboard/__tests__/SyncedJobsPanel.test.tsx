@@ -40,7 +40,7 @@ it("asks for the type of loss, then sends it with the job", async () => {
 
   fireEvent.change(screen.getByLabelText(/type of loss/i), { target: { value: "WATER" } });
   fireEvent.click(screen.getByRole("button", { name: "Import Burst pipe" }));
-  await waitFor(() => expect(sent).toEqual([{ jobIds: ["x-1"], jobType: "WATER" }]));
+  await waitFor(() => expect(sent).toEqual([{ jobIds: ["x-1"], rows: { "x-1": "j1" }, jobType: "WATER" }]));
 });
 
 it("does not call an import failed when its answer was lost, and loads the list again", async () => {
@@ -117,6 +117,10 @@ it("asks for the type of loss again on another page or search, and holds it whil
   const loss = () => screen.findByLabelText(/type of loss/i);
   const { rerender } = render(<SyncedJobsPanel source="xero" searchTerm="" />);
   fireEvent.change(await loss(), { target: { value: "WATER" } });
+  // Another search alone, still on the first page.
+  rerender(<SyncedJobsPanel source="xero" searchTerm="pipe" />);
+  await waitFor(async () => expect(await loss()).toHaveValue(""));
+  fireEvent.change(await loss(), { target: { value: "WATER" } });
   fireEvent.click(screen.getByLabelText("Next page"));
   await screen.findByRole("button", { name: "Import Job 2" });
   expect(await loss()).toHaveValue("");
@@ -131,4 +135,34 @@ it("asks for the type of loss again on another page or search, and holds it whil
   await waitFor(() => expect(answer).toBeTypeOf("function"));
   answer(Response.json({ success: true, imported: 1, failed: 0, errors: [] }));
   await waitFor(async () => expect(await loss()).toBeEnabled());
+});
+
+it("holds the choice until every import it was used for is answered", async () => {
+  const answers: Array<(reply: Response) => void> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? new Promise<Response>((resolve) => answers.push(resolve))
+        : Response.json({
+            connected: true,
+            items: ["One", "Two"].map((title) => ({ id: title, externalId: title, source: "xero", title, canImport: true })),
+            pagination: { page: 1, pageSize: 10, total: 2, totalPages: 1 },
+          }),
+    ),
+  );
+  render(<SyncedJobsPanel source="xero" searchTerm="" />);
+  const loss = await screen.findByLabelText(/type of loss/i);
+  fireEvent.change(loss, { target: { value: "WATER" } });
+  fireEvent.click(screen.getByRole("button", { name: "Import One" }));
+  fireEvent.click(screen.getByRole("button", { name: "Import Two" }));
+  await waitFor(() => expect(answers).toHaveLength(2));
+  const refused = (id: string) =>
+    Response.json({ success: false, imported: 0, failed: 1, errors: [{ id, error: "No" }] }, { status: 422 });
+  answers[0](refused("One"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("No"));
+  expect(screen.getByLabelText(/type of loss/i)).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Import Two" })).toBeDisabled();
+  answers[1](refused("Two"));
+  await waitFor(() => expect(screen.getByLabelText(/type of loss/i)).toBeEnabled());
 });

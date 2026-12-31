@@ -49,14 +49,9 @@ vi.mock("@/lib/prisma", () => {
       findMany: (...args: unknown[]) => externalClientFindMany(...args),
       update: (...args: unknown[]) => externalClientUpdate(...args),
       // Read again as it is saved: the same row the list gave.
-      findUniqueOrThrow: async (args: {
-        where: { integrationId_externalId: { externalId: string } };
-      }) => {
+      findUniqueOrThrow: async (args: { where: { id: string } }) => {
         const rows = await externalClientFindMany.mock.results[0].value;
-        return rows.find(
-          (row: { externalId: string }) =>
-            row.externalId === args.where.integrationId_externalId.externalId,
-        );
+        return rows.find((row: { id: string }) => row.id === args.where.id);
       },
     },
     client: {
@@ -77,12 +72,16 @@ vi.mock("@/lib/prisma", () => {
 
 import { POST } from "../route";
 
-function postRequest(body: unknown) {
+/** What a page sends: each record with the row it was shown on. */
+async function postRequest(body: unknown) {
+  const listed: Array<{ id: string; externalId: string }> =
+    (await externalClientFindMany.getMockImplementation()?.()) ?? [];
+  const rows = Object.fromEntries(listed.map((row) => [row.externalId, row.id]));
   return new NextRequest(
     "http://localhost/api/integrations/oauth/xero/clients",
     {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ rows, ...(body as object) }),
     },
   );
 }
@@ -122,7 +121,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     ]);
     clientCreate.mockResolvedValue({ id: "client_1" });
 
-    const response = await POST(postRequest({ clientIds: ["xero-1"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["xero-1"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -158,7 +157,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     ]);
     clientFindFirst.mockResolvedValue({ id: "client_1" }); // link still valid
 
-    const response = await POST(postRequest({ clientIds: ["xero-1"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["xero-1"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -192,7 +191,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     });
     clientCreate.mockResolvedValue({ id: "client_legacy" });
 
-    const response = await POST(postRequest({ clientIds: ["xero-2"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["xero-2"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -219,7 +218,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     ]);
     clientCreate.mockResolvedValue({ id: "client_2" });
 
-    const response = await POST(postRequest({ clientIds: ["xero-2"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["xero-2"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -244,7 +243,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     clientFindFirst.mockResolvedValue(null); // stale link — Client no longer exists
     clientCreate.mockResolvedValue({ id: "client_new" });
 
-    const response = await POST(postRequest({ clientIds: ["xero-1"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["xero-1"] }), routeContext());
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -279,7 +278,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
   it("keeps the name, phone and address of a client already in RestoreAssist", async () => {
     externalClientFindMany.mockResolvedValue([incoming]);
     existing({ phone: "0400000000", address: "1 Curated St" });
-    const response = await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["xero-4"] }), routeContext());
     expect((await response.json()).imported).toBe(1);
     // Every write is to a blank detail only; the database test proves it.
     for (const [{ where }] of clientUpdate.mock.calls) {
@@ -292,7 +291,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
   it("fills in only what that client has empty", async () => {
     externalClientFindMany.mockResolvedValue([incoming]);
     existing({ phone: "0400000000" });
-    await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
+    await POST(await postRequest({ clientIds: ["xero-4"] }), routeContext());
     expect(clientUpdate.mock.calls.map(([call]) => call)).toEqual([
       {
         where: { id: "client_existing", OR: [{ phone: null }, { phone: "" }] },
@@ -308,7 +307,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
   it("writes nothing over that client when the other system has no phone or address", async () => {
     externalClientFindMany.mockResolvedValue([{ ...incoming, phone: null, address: null }]);
     existing({ phone: "0400000000", address: "1 Curated St" });
-    const response = await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["xero-4"] }), routeContext());
     expect((await response.json()).imported).toBe(1);
     expect(clientUpdate).not.toHaveBeenCalled();
   });
@@ -317,7 +316,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     externalClientFindMany.mockResolvedValue([incoming]);
     existing({});
     otherLink.mockResolvedValue({ name: "Jane Doe" });
-    const response = await POST(postRequest({ clientIds: ["xero-4"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["xero-4"] }), routeContext());
     const body = await response.json();
     expect(response.status).toBe(422);
     expect(body.errors).toEqual([
@@ -327,6 +326,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
         match: {
           clientId: "client_existing",
           name: expect.stringContaining("Jane Doe"),
+          incoming: expect.any(String),
           proof: expect.any(String),
         },
       },
@@ -347,7 +347,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
   );
 
   it("refuses ids that are not text", async () => {
-    const response = await POST(postRequest({ clientIds: [{ contains: "" }] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: [{ contains: "" }] }), routeContext());
     expect(response.status).toBe(400);
     expect(externalClientFindMany).not.toHaveBeenCalled();
   });
@@ -360,7 +360,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     clientFindFirst.mockResolvedValue(null);
     clientCreate.mockResolvedValue({ id: "contact-a" });
 
-    const response = await POST(postRequest({ clientIds: ["contact-a"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["contact-a"] }), routeContext());
     expect(response.status).toBe(200);
     expect(clientFindFirst).toHaveBeenCalledWith({
       where: { id: "foreign-contact", userId: "user_1", workspaceId: "workspace-a" }, select: { id: true },
@@ -379,7 +379,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
       email: "shared@example.com", phone: null, address: null, contactId: null }]);
     clientFindFirst.mockResolvedValue({ workspaceId: "workspace-b" });
 
-    const response = await POST(postRequest({ clientIds: ["contact-a"] }), routeContext());
+    const response = await POST(await postRequest({ clientIds: ["contact-a"] }), routeContext());
     expect(response.status).toBe(422);
     expect((await response.json()).imported).toBe(0);
     expect(clientFindFirst).toHaveBeenCalledWith({
@@ -404,7 +404,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     clientCreate.mockRejectedValue(new Error("rejected by the database"));
 
     const response = await POST(
-      postRequest({ clientIds: ["xero-9"] }),
+      await postRequest({ clientIds: ["xero-9"] }),
       routeContext(),
     );
     const body = await response.json();

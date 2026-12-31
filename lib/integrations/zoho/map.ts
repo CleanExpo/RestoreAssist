@@ -87,6 +87,11 @@ function lookupName(value: unknown): string | undefined {
   return text(value.name);
 }
 
+/** The business a contact belongs to. Only Zoho's records say so this way. */
+export function zohoCompanyOf(rawData: unknown): string | undefined {
+  return isRecord(rawData) ? lookupName(rawData.Account_Name) : undefined;
+}
+
 export function joinAddress(parts: Array<string | undefined>): string | undefined {
   const kept = parts.filter((part): part is string => Boolean(part));
   return kept.length > 0 ? kept.join(", ") : undefined;
@@ -137,7 +142,7 @@ export function readZohoPage(body: unknown): InboundPage {
       ? "a record without an id"
       : typeof info.more_records !== "boolean"
         ? "no answer on whether there are more"
-        : typeof info.count === "number" && info.count !== body.data.length
+        : info.count != null && info.count !== body.data.length
           ? "a count that is not the number of records"
           : body.data.length === 0 && info.count !== 0
             ? "no records and no count saying so"

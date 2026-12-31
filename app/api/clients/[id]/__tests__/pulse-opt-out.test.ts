@@ -80,6 +80,8 @@ describe("contractor control of the client's opt-out", () => {
       ownerUserId: "owner_1",
       email: "pat@example.test",
       optOutNamedClient: true,
+      // In the edit's own transaction, so a refused edit records nothing.
+      db: expect.objectContaining({ client: expect.any(Object) }),
     });
   });
 

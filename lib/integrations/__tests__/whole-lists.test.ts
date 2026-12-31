@@ -18,6 +18,7 @@ import { AscoraClient } from "../ascora/client";
 import { MYOBClient } from "../myob/client";
 import { logSync } from "../oauth-handler";
 import { QuickBooksClient } from "../quickbooks/client";
+import { XeroClient } from "../xero/client";
 import { ServiceM8Client } from "../servicem8/client";
 
 afterEach(() => vi.restoreAllMocks());
@@ -57,6 +58,7 @@ describe("MYOB", () => {
   it.each([
     ["a link back to a page it gave", { Items: [], NextPageLink: `${HOST}?$skip=1` }],
     ["a link with no place in it", { Items: [], NextPageLink: HOST }],
+    ["fewer records than it counts", { Items: [{ UID: "a" }], Count: 2, NextPageLink: null }],
     ["no list", {}],
   ])("fails on %s", async (_, body) => {
     const { client } = answering(new MYOBClient("i"), () => body);
@@ -66,22 +68,31 @@ describe("MYOB", () => {
 
 describe("QuickBooks", () => {
   const start = (path: string) => Number(/STARTPOSITION (\d+)/.exec(path)?.[1] ?? 1);
+  const page = (all: number[], path: string) =>
+    all.slice(start(path) - 1, start(path) + 999).map((id) => ({ Id: String(id), DisplayName: "Mock" }));
+  const upTo = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
   it.each([
     ["Customer", "fetchClients"],
     ["Invoice", "fetchJobs"],
   ] as const)("reads every %s past the first 1,000, in an order that holds still", async (entity, read) => {
     const { client, asked } = answering(new QuickBooksClient("i"), (path) => ({
-      QueryResponse: {
-        [entity]: Array.from({ length: start(path) === 1 ? 1000 : 3 }, (_, i) => ({
-          Id: String(start(path) + i),
-          DisplayName: "Mock",
-        })),
-      },
+      QueryResponse: { [entity]: page(upTo(1003), path) },
     }));
-    const rows = await client[read]();
-    expect(rows).toHaveLength(1003);
+    expect(await client[read]()).toHaveLength(1003);
     expect(asked).toHaveLength(2);
     for (const path of asked) expect(path).toContain("ORDERBY Id");
+  });
+  it("does not lose one when another is taken off the list between two pages", async () => {
+    let all = upTo(1500);
+    const { client, asked } = answering(new QuickBooksClient("i"), (path) => {
+      const answer = { QueryResponse: { Customer: page(all, path) } };
+      all = all.filter((id) => id !== 5);
+      return answer;
+    });
+    const read = ids(await client.fetchClients());
+    expect(read).toHaveLength(1499);
+    expect(read).toContain("1001");
+    expect(asked).toHaveLength(4);
   });
   it("takes an answer with no customers in it as none", async () => {
     const { client } = answering(new QuickBooksClient("i"), () => ({ QueryResponse: {} }));
@@ -92,11 +103,18 @@ describe("QuickBooks", () => {
     await expect(none.client.fetchClients()).rejects.toThrow("not a list");
     const same = Array.from({ length: 1000 }, (_, i) => ({ Id: String(i), DisplayName: "M" }));
     const stuck = answering(new QuickBooksClient("i"), () => ({ QueryResponse: { Customer: same } }));
-    await expect(stuck.client.fetchClients()).rejects.toThrow("did not move");
+    await expect(stuck.client.fetchClients()).rejects.toThrow("kept changing");
   });
 });
 
 describe("Ascora and ServiceM8", () => {
+  it.each([
+    ["does not say how many pages there are", { data: [{ id: "1" }], meta: {} }],
+    ["gives the same page again", { data: [{ id: "1" }], meta: { last_page: 9 } }],
+  ])("stops when Ascora %s", async (_, body) => {
+    const { client } = answering(new AscoraClient("i"), () => body);
+    await expect(client.fetchClients()).rejects.toThrow("Ascora /customers");
+  });
   it("reads each Ascora page", async () => {
     const { client } = answering(new AscoraClient("i"), (path) => ({
       data: [{ id: /[?&]page=(\d)/.exec(path)![1], name: "M", status: "new" }],
@@ -123,4 +141,24 @@ it("reports nothing as synced for having only been read", async () => {
     await client.fetchJobs();
   }
   expect(logSync).not.toHaveBeenCalled();
+});
+
+describe("Xero", () => {
+  const contact = (id: string) => ({ ContactID: id, Name: id, IsCustomer: true });
+  const pageOf = (path: string) => Number(/[?&]page=(\d+)/.exec(path)![1]);
+  it("counts one that moved to the next page once", async () => {
+    const { client } = answering(new XeroClient("i"), (path) => ({
+      Contacts: pageOf(path) === 1 ? [contact("a"), contact("b")] : [contact("b"), contact("c")],
+      pagination: { page: pageOf(path), pageCount: 2, itemCount: 3 },
+    }));
+    expect(ids(await client.fetchClients())).toEqual(["a", "b", "c"]);
+  });
+  it.each([
+    ["the first page again", { page: 1, pageCount: 2 }],
+    ["fewer records than it counts", { pageCount: 1, itemCount: 5 }],
+    ["nothing new", { pageCount: 9 }],
+  ])("fails on %s", async (_, pagination) => {
+    const { client } = answering(new XeroClient("i"), () => ({ Contacts: [contact("a")], pagination }));
+    await expect(client.fetchClients()).rejects.toThrow(/^Xero (gave page|list)/);
+  });
 });

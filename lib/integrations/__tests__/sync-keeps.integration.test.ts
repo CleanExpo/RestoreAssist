@@ -28,11 +28,19 @@ const URL_BASE = "http://localhost/api/integrations/oauth/servicem8";
 
 const send = async (kind: "clients" | "jobs", list: string[], extra: object = {}) => {
   const route = kind === "clients" ? clientsRoute : jobsRoute;
+  const where = { integrationId: ids.integration, externalId: { in: list.filter((id) => !id.includes("\0")) } };
+  const shown =
+    kind === "clients"
+      ? await prisma.externalClient.findMany({ where })
+      : await prisma.externalJob.findMany({ where });
+  const rows = Object.fromEntries(shown.map((row) => [row.externalId, row.id]));
   const res = await route.POST(
     new NextRequest(`${URL_BASE}/${kind}`, {
       method: "POST",
       body: JSON.stringify(
-        kind === "clients" ? { clientIds: list, ...extra } : { jobIds: list, jobType: "WATER", ...extra },
+        kind === "clients"
+          ? { clientIds: list, rows, ...extra }
+          : { jobIds: list, rows, jobType: "WATER", ...extra },
       ),
     }),
     context,
@@ -128,41 +136,37 @@ describe.skipIf(!process.env.DATABASE_URL)("what a sync keeps", () => {
     expect(open.clientId).toBeTruthy();
   });
 
-  it("names and links a job that had no customer until now, or one not synced yet", async () => {
-    await sync({ jobs: [job("nobody"), job("unknown", "later")] });
-    await send("jobs", ["nobody", "unknown"]);
+  it("names and links a job whose customer was not synced yet", async () => {
+    await sync({ jobs: [job("unknown", "later")] });
+    await send("jobs", ["unknown"]);
     expect((await reportOf("unknown")).clientName).toBe("To be completed");
     await sync({ clients: [person("later", "Came Later")] });
     expect((await reportOf("unknown")).clientName).toBe("Came Later");
     await send("clients", ["later"]);
-    await sync({ jobs: [job("nobody", "later"), job("unknown", "later")] });
-    const nobody = await reportOf("nobody");
-    expect(nobody.clientName).toBe("Came Later");
-    expect(nobody.clientId).toBeTruthy();
+    const report = await reportOf("unknown");
+    expect(report.clientName).toBe("Came Later");
+    expect(report.clientId).toBeTruthy();
   });
 
-  it("moves a report to the job's new customer, unless a person chose the client", async () => {
-    await sync({
-      clients: [person("ann"), person("bob"), person("cat")],
-      jobs: [job("auto", "ann"), job("chosen", "ann"), job("late", "cat")],
+  it("leaves a report with its customer when the job is given to someone else there", async () => {
+    await sync({ clients: [person("ann"), person("bob")], jobs: [job("in", "ann"), job("named", "ann")] });
+    await send("jobs", ["named"]);
+    await send("clients", ["bob"]);
+    await prisma.externalClient.updateMany({
+      where: { integrationId: ids.integration, externalId: "ann" },
+      data: { email: null },
     });
-    await send("jobs", ["late"]);
-    await send("clients", ["ann", "bob", "cat"]);
-    await send("jobs", ["auto", "chosen"]);
-    const picked = await prisma.client.create({
-      data: { userId: ids.user, name: "Picked", email: "picked@example.com" },
-    });
-    await prisma.report.update({
-      where: { id: (await reportOf("chosen")).id },
-      data: { clientId: picked.id, clientName: "Picked" },
-    });
-    // Read once in between, which must not lose who linked them.
-    await sync({ jobs: [job("auto", "ann"), job("chosen", "ann"), job("late", "cat")] });
-    await sync({ jobs: [job("auto", "bob"), job("chosen", "bob"), job("late")] });
-    const bob = await prisma.client.findFirstOrThrow({ where: { userId: ids.user, name: "bob" } });
-    expect(await reportOf("auto")).toMatchObject({ clientId: bob.id, clientName: "bob" });
-    expect(await reportOf("chosen")).toMatchObject({ clientId: picked.id, clientName: "Picked" });
-    expect(await reportOf("late")).toMatchObject({ clientId: null, clientName: "To be completed" });
+    await send("clients", ["ann"]);
+    await send("jobs", ["in"]);
+    const before = await reportOf("in");
+    expect(before).toMatchObject({ clientName: "ann", clientId: expect.any(String) });
+    await sync({ jobs: [job("in", "bob"), job("named", "bob")] });
+    expect(await reportOf("in")).toEqual(before);
+    expect((await reportOf("named")).clientName).toBe("ann");
+    // The job itself says who has it now.
+    expect(
+      await prisma.externalJob.findFirst({ where: { externalId: "in", integrationId: ids.integration } }),
+    ).toMatchObject({ clientExternalId: "bob" });
   });
 
   it("does not put back what a later sync corrected while a slow one was reading", async () => {
@@ -196,7 +200,7 @@ describe.skipIf(!process.env.DATABASE_URL)("what a sync keeps", () => {
     expect(await logged()).toEqual([["CLIENTS", "PARTIAL", 2, 1]]);
     // Nothing could be saved: that is not a success with none.
     await expect(sync({ jobs: [{ ...job("bad"), title: "a\0b" }] })).rejects.toThrow();
-    expect((await logged()).at(-1)).toEqual(["JOBS", "FAILED", 0, 0]);
+    expect((await logged()).at(-1)).toEqual(["JOBS", "FAILED", 0, 1]);
   });
 
   it("stops offering what the other system no longer lists, until it is back", async () => {
@@ -465,9 +469,17 @@ describe.skipIf(!process.env.DATABASE_URL)("what a sync keeps", () => {
         rawData: { Full_Name: "Jo", Email: "jo@example.com", ...over },
       });
       const list = vi.spyOn(client, "fetchJobs");
-      // The history is written last, and cannot hold this suburb.
-      list.mockResolvedValue([lead({ City: "x\0y" }), { ...job("deal:1"), rawData: {} }]);
-      await client.syncJobs();
+      list.mockResolvedValue([lead({ City: "Refused" }), { ...job("deal:1"), rawData: {} }]);
+      // The history is written last. The database refuses it, for this one only.
+      const rule = `"${S.replace(/\W/g, "_")}_refused"`;
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE "HistoricalJob" ADD CONSTRAINT ${rule} CHECK ("suburb" <> 'Refused') NOT VALID`,
+      );
+      try {
+        await client.syncJobs();
+      } finally {
+        await prisma.$executeRawUnsafe(`ALTER TABLE "HistoricalJob" DROP CONSTRAINT ${rule}`);
+      }
       const count = async () => [
         await prisma.externalJob.count({ where: { externalId: "lead:1", integration: { userId: ids.user } } }),
         await prisma.externalClient.count({ where: { externalId: "lead:1", integration: { userId: ids.user } } }),

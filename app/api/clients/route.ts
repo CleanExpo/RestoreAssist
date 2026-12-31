@@ -206,7 +206,7 @@ export async function POST(request: NextRequest) {
         status,
       } = body;
 
-      if (!name || typeof email !== "string" || !email.trim()) {
+      if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !email.trim()) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Name and email are required",

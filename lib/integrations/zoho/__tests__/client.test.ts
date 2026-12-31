@@ -5,8 +5,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ row: {} as Record<string, unknown> }));
-const { externalUpsert, clientFind, clientCreate } = vi.hoisted(() => ({
+const { externalUpsert, externalFind, clientFind, clientCreate } = vi.hoisted(() => ({
   externalUpsert: vi.fn(),
+  externalFind: vi.fn(),
   clientFind: vi.fn(),
   clientCreate: vi.fn(),
 }));
@@ -15,7 +16,13 @@ vi.mock("@/lib/prisma", () => {
   const prisma = {
     $transaction: (save: (tx: unknown) => unknown) => save(prisma),
     $executeRaw: vi.fn(async () => 1),
-    $queryRaw: vi.fn(async () => []),
+    $queryRaw: vi.fn(async (query: { sql: string }) =>
+      query.sql.includes('"Integration"')
+        ? [{ ...state.row }]
+        : query.sql.includes('"Client"')
+          ? [{ id: "client-1", email: "one@example.com", name: "One" }]
+          : [],
+    ),
     user: { findUnique: vi.fn(async () => null) },
     integration: {
       findUnique: vi.fn(async ({ select }: { select?: Record<string, boolean> }) =>
@@ -23,12 +30,18 @@ vi.mock("@/lib/prisma", () => {
           ? Object.fromEntries(Object.keys(select).map((key) => [key, state.row[key]]))
           : state.row,
       ),
+      findUniqueOrThrow: vi.fn(async () => state.row),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => Object.assign(state.row, data)),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
-    externalClient: { upsert: externalUpsert, findUnique: vi.fn(async () => null) },
-    integrationSyncLog: { create: vi.fn() },
-    client: { findFirst: clientFind, findMany: vi.fn(async () => []), create: clientCreate },
+    externalClient: { upsert: externalUpsert, findUnique: externalFind, findMany: vi.fn(async () => []) },
+    integrationSyncLog: { create: vi.fn(), findFirst: vi.fn(async () => null) },
+    client: {
+      findFirst: clientFind,
+      findMany: vi.fn(async () => []),
+      updateMany: vi.fn(async () => ({ count: 0 })),
+      create: clientCreate,
+    },
   };
   return { prisma };
 });
@@ -324,21 +337,34 @@ describe("Zoho CRM reads and upserts", () => {
   it("puts a synced client in the connection's workspace, and keeps a link when the email goes", async () => {
     state.row = { ...genuine(), workspaceId: "ws-1" };
     externalUpsert.mockReset();
-    clientFind.mockResolvedValue(null);
-    clientCreate.mockResolvedValue({ id: "client-1" });
-    listContacts(() => ({
-      data: [{ ...row(1), Email: "one@example.com" }, row(2)],
-      info: { more_records: false },
-    }));
+    externalFind.mockReset().mockResolvedValue(null);
+    clientFind.mockReset().mockResolvedValue(null);
+    clientCreate.mockReset().mockResolvedValue({ id: "client-1" });
+    let email: string | undefined = "one@example.com";
+    listContacts(() => ({ data: [{ ...row(1), Email: email }], info: { more_records: false } }));
     await new ZohoClient("zoho-1").syncClients();
-    expect(clientCreate.mock.calls[0][0].data).toMatchObject({
-      userId: "owner-1",
-      workspaceId: "ws-1",
-    });
-    expect(externalUpsert.mock.calls.map(([arg]) => arg.update.contactId)).toEqual([
-      "client-1",
-      undefined,
-    ]);
+    expect(clientCreate.mock.calls[0][0].data).toMatchObject({ userId: "owner-1", workspaceId: "ws-1" });
+    expect(externalUpsert.mock.calls[0][0].update.contactId).toBe("client-1");
+
+    // Linked by now, and then the email is taken off in Zoho.
+    externalFind.mockResolvedValue({ contactId: "client-1", name: "One", lastSyncedAt: new Date(0) });
+    clientFind.mockResolvedValue({ id: "client-1" });
+    email = undefined;
+    externalUpsert.mockClear();
+    await new ZohoClient("zoho-1").syncClients();
+    expect(externalUpsert.mock.calls[0][0].update).toMatchObject({ email: null, contactId: "client-1" });
+    expect(clientCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not take a promised page with nothing on it for the end of the list", async () => {
+    listContacts((page) =>
+      page === "1"
+        ? { data: [row(1)], info: { more_records: true } }
+        : { data: [], info: { count: 0, more_records: false } },
+    );
+    await expect(new ZohoClient("zoho-1").fetchClients()).rejects.toThrow(/gave none/);
+    listContacts(() => ({ data: [row(1)], info: { count: "5", more_records: false } }));
+    await expect(new ZohoClient("zoho-1").fetchClients()).rejects.toThrow(/count/);
   });
 
   it("refuses an api_domain that is not a Zoho host", async () => {
