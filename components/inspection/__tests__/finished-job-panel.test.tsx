@@ -64,6 +64,31 @@ const addReading = (
         : { ambientTemperature: 24, humidityLevel: 55, dewPoint: 14 },
     inspectionId: "done",
   });
+it("asks for a reading whose clock changed to be checked, then sends the time shown", async () => {
+  const app = await boot(() => json({ moistureReading: { id: "m1" } }, 201));
+  await addReading(app, "mutation-clock");
+  // The clock was put forward a day before the device got signal.
+  vi.setSystemTime(START + 24 * HOUR);
+  const answered = app.fetchMock.getMockImplementation()!;
+  app.fetchMock.mockImplementation(async (url, init) =>
+    url === "/api/auth/offline-context"
+      ? json({ owner: app.boundary.getOfflineOwner(), serverTime: START + HOUR })
+      : answered(url, init),
+  );
+  await app.readings.drainQueue();
+  const { EvidenceQueueRecovery } = await import("../EvidenceQueueRecovery");
+  render(<EvidenceQueueRecovery inspectionId="done" />);
+  const shown = new Date(START).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  expect(await screen.findByText(new RegExp(`Saved as taken ${shown.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove this copy" })).toBeInTheDocument();
+  expect(app.posts("/done/")).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry reading" }));
+  await waitFor(() => expect(app.posts("/done/")).toHaveLength(1));
+  expect(new Headers(app.posts("/done/")[0][1]?.headers).get("x-restoreassist-taken-at")).toBe(String(START));
+  await waitFor(() => expect(screen.queryByText(/Saved as taken/)).toBeNull());
+});
+
 const addPhoto = (app: App, extra: Record<string, unknown> = {}) =>
   app.photos.queueEvidenceUpload({
     id: "photo-done",

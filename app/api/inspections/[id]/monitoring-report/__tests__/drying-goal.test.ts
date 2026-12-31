@@ -105,3 +105,25 @@ describe("monitoring report feeds the drying charts (RA-8590)", () => {
     expect(r.dailyLogs[r.dailyLogs.length - 1].readings[0].unit).toBe("%MC");
   });
 });
+
+describe("the headline covers every spot, not only the last day's (RA-9362)", () => {
+  const hallDry = reading({ id: "h", location: "Hall", moistureLevel: 8, recordedAt: day("4"), createdAt: day("4") });
+
+  it("is not achieved while another room's last reading, however late it arrived, is wet", async () => {
+    const r = await report([
+      reading({ id: "l", location: "Lounge", moistureLevel: 40, recordedAt: day("2"), createdAt: day("5") }),
+      hallDry,
+    ]);
+    expect(r.dailyLogs.at(-1).dryingStatus).toBe("ACHIEVED");
+    expect(r.overallDryingStatus).toBe("PROGRESSING");
+  });
+
+  it("is achieved once that room has been read again and is dry", async () => {
+    const r = await report([
+      reading({ id: "l", location: "Lounge", moistureLevel: 40, recordedAt: day("2") }),
+      reading({ id: "l2", location: "Lounge", moistureLevel: 8, recordedAt: day("3") }),
+      hallDry,
+    ]);
+    expect(r.overallDryingStatus).toBe("ACHIEVED");
+  });
+});
