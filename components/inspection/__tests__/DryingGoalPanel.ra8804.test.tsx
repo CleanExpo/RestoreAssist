@@ -48,7 +48,7 @@ const open = {
 const reading = (over: object) => ({
   id: "r", kind: "point", location: "Hall", room: null, surfaceType: "timber", depth: "Surface",
   floor: null, mapX: null, mapY: null, moistureLevel: 11, unit: "WME", recordedAt: "2026-12-24T00:00:00.000Z",
-  goal: 12, basis: "reference", status: "at-goal", later: [], measuredAgainBy: null, ...over,
+  goal: 12, basis: "reference", status: "at-goal", area: null, replaced: [], later: [], measuredAgainBy: null, ...over,
 });
 const met = { ...open, goalAchieved: true, goalAchievedAt: "2026-12-24T00:00:00.000Z", totalDryingDays: 4 };
 const signed = { ...met, signedOffBy: "u1", signedOffAt: "2026-12-24T00:00:00.000Z", signOffCurrent: true };
@@ -163,6 +163,22 @@ describe("DryingGoalPanel", () => {
     api.load.mockResolvedValue({ ...signed, signOffCurrent: false });
     await act(async () => sync.changed());
     expect(await screen.findByText(/readings have changed/)).toBeTruthy();
+  });
+
+  it("hides an old sign-off while a queue change is being checked", async () => {
+    api.load.mockResolvedValue(signed);
+    show();
+    await screen.findByText(/Certified and signed off/);
+    api.load.mockReturnValue(new Promise(() => {}));
+    await act(async () => sync.changed());
+    expect(screen.queryByText(/Certified and signed off/)).toBeNull();
+  });
+
+  it("names the wet readings a later one stands in for", async () => {
+    const evidence = [reading({ replaced: [{ id: "w", moistureLevel: 30, unit: "WME", recordedAt: "2026-12-20T00:00:00.000Z" }] })];
+    api.load.mockResolvedValue({ ...open, evidence });
+    show();
+    expect((await screen.findByText(/Signing says this is the same point as/)).textContent).toContain("30% WME read 20 Dec 2026");
   });
 
   it("drops a refusal once the readings have moved on", async () => {

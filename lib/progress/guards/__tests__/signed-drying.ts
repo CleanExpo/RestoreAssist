@@ -5,6 +5,7 @@ export const dryingRow = (over: Record<string, unknown>) => ({
   location: "Hall",
   surfaceType: "timber",
   depth: "Surface",
+  affectedArea: null,
   sketchRoomId: null,
   mapX: null,
   mapY: null,

@@ -8,7 +8,8 @@
  * same point: same room, place, material, depth, meter scale and pin. Anything
  * less certain is never guessed. The earlier reading stays on the list until
  * the person signing says which later reading measured that point again, and
- * that answer is kept with the sign-off.
+ * that answer is kept with the sign-off. Without a pin, "the same point" is only
+ * as exact as the words typed, so the wet readings it replaced are shown too.
  */
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
@@ -24,6 +25,7 @@ export const DRYING_READING_SELECT = {
   location: true,
   surfaceType: true,
   depth: true,
+  affectedArea: true,
   sketchRoomId: true,
   sketchRoom: { select: { name: true, floorNumber: true } },
   mapX: true,
@@ -58,6 +60,8 @@ export const SCALE_NOT_RECORDED =
   "Both meter scales are in use on this job and some readings don't say which one they were taken on. Read those points again with the scale recorded, then remove the readings without one.";
 export const MEASURED_AGAIN_NEEDED =
   "Some earlier readings above goal have a later reading nearby. For each one, say which later reading measured that point again.";
+export const MEASURED_AGAIN_SHARED =
+  "One later reading was chosen for two different rooms, but it can only have measured one of them. Choose a different reading for each.";
 export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
@@ -71,6 +75,9 @@ export const READINGS_CHANGED_WHILE_SIGNING =
 
 const words = (text: string | null | undefined) =>
   (text ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+
+/** The words alone, so "Hall: west" and "Hall - west" both name the Hall. */
+const bareWords = (text: string) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 
 /** A humidity or temperature reading says nothing about how wet a material is. */
 const isMoisture = (row: DryingReading) =>
@@ -96,26 +103,34 @@ export async function loadDryingEvidence(db: Db, inspectionId: string): Promise<
   };
 }
 
-/** Newest first. Two readings with the same times put the wetter one first. */
+/**
+ * Newest first. Two readings taken at the same time put the wetter one first:
+ * the order they reached the server says nothing about which came later.
+ */
 const newestFirst = (a: DryingReading, b: DryingReading) =>
-  b.recordedAt.getTime() - a.recordedAt.getTime() ||
-  b.createdAt.getTime() - a.createdAt.getTime() ||
-  b.moistureLevel - a.moistureLevel;
+  b.recordedAt.getTime() - a.recordedAt.getTime() || b.moistureLevel - a.moistureLevel;
 
-const sameTimes = (a: DryingReading, b: DryingReading) =>
-  a.recordedAt.getTime() === b.recordedAt.getTime() &&
-  a.createdAt.getTime() === b.createdAt.getTime();
+const sameTime = (a: DryingReading, b: DryingReading) =>
+  a.recordedAt.getTime() === b.recordedAt.getTime();
+
+/** The guide's entry for a material the guide itself names, and nothing looser. */
+const guideEntry = (row: DryingReading) => {
+  const typed = words(row.surfaceType);
+  return MOISTURE_GUIDE_VALUES.find(
+    (g) => g.material !== "other" && (g.material === typed || words(g.label) === typed),
+  );
+};
+
+/** One name per material: "Timber / Hardwood" and "timber" are the same entry. */
+const surface = (row: DryingReading) => guideEntry(row)?.material ?? words(row.surfaceType);
 
 const surfaceAndScale = (row: DryingReading) =>
-  JSON.stringify([words(row.surfaceType), meterScale(row.unit)]);
+  JSON.stringify([surface(row), meterScale(row.unit)]);
 
-/** The guide for a material the guide itself names, and nothing looser. */
 function guideFor(row: DryingReading, stored: Record<string, number>): number | null {
-  const surface = words(row.surfaceType);
-  const guide = MOISTURE_GUIDE_VALUES.find(
-    (g) => g.material !== "other" && (g.material === surface || words(g.label) === surface),
-  );
-  if (!guide) return null;
+  const guide = guideEntry(row);
+  // The guide's values are moisture content. They say nothing about a WME reading.
+  if (!guide || meterScale(row.unit) === "WME") return null;
   const kept = stored[guide.material];
   return typeof kept === "number" && Number.isFinite(kept) ? kept : guide.dryThreshold;
 }
@@ -128,6 +143,8 @@ export interface JudgedPoint {
   /** Later readings at goal that may have measured this point again. */
   later: string[];
   measuredAgainBy: string | null;
+  /** Earlier readings above goal that this one replaced with no pin to prove it. */
+  replaced: DryingReading[];
 }
 
 export function judgeDrying(
@@ -144,37 +161,49 @@ export function judgeDrying(
   const measured: DryingReading[] = [];
   for (const row of [...rows].sort(newestFirst)) {
     if (!row.isBaseline) measured.push(row);
-    else if (!scaleUnclear(row) && words(row.surfaceType)) {
+    else if (!scaleUnclear(row) && surface(row)) {
       const kept = references.get(surfaceAndScale(row));
-      // Two references with the same times: the drier one is the stricter goal.
-      if (!kept || (sameTimes(kept, row) && row.moistureLevel < kept.moistureLevel)) {
+      // Two references taken at the same time: the drier one is the stricter goal.
+      if (!kept || (sameTime(kept, row) && row.moistureLevel < kept.moistureLevel)) {
         references.set(surfaceAndScale(row), row);
       }
     }
   }
-  const referencedSurfaces = new Set([...references.values()].map((r) => words(r.surfaceType)));
+  const referencedSurfaces = new Set([...references.values()].map(surface));
 
   /** A typed name that two rooms share doesn't say which room was measured. */
   const roomUnclear = (row: DryingReading) =>
     !row.sketchRoomId &&
-    evidence.sharedRoomNames.some((name) => ` ${words(row.location)} `.includes(` ${name} `));
+    evidence.sharedRoomNames.some((name) => bareWords(row.location).includes(bareWords(name)));
 
-  const newestAt = new Map<string, DryingReading>();
+  const placeOf = (row: DryingReading) =>
+    JSON.stringify([
+      row.sketchRoomId,
+      words(row.location),
+      words(row.depth),
+      surfaceAndScale(row),
+      row.mapX,
+      row.mapY,
+    ]);
+  // Readings someone has sorted into different areas are not at one place.
+  const areasAt = new Map<string, Set<string>>();
   for (const row of measured) {
+    if (!words(row.affectedArea)) continue;
+    const place = placeOf(row);
+    areasAt.set(place, (areasAt.get(place) ?? new Set()).add(words(row.affectedArea)));
+  }
+  /** Each point's readings, newest first. */
+  const readingsAt = new Map<string, DryingReading[]>();
+  for (const row of measured) {
+    const place = placeOf(row);
+    const areasDiffer = (areasAt.get(place)?.size ?? 0) > 1;
     const key = roomUnclear(row)
       ? row.id
-      : JSON.stringify([
-          row.sketchRoomId,
-          words(row.location),
-          words(row.depth),
-          surfaceAndScale(row),
-          row.mapX,
-          row.mapY,
-        ]);
-    if (!newestAt.has(key)) newestAt.set(key, row);
+      : JSON.stringify([place, areasDiffer && words(row.affectedArea)]);
+    readingsAt.set(key, [...(readingsAt.get(key) ?? []), row]);
   }
 
-  const points: JudgedPoint[] = [...newestAt.values()].map((row) => {
+  const points: JudgedPoint[] = [...readingsAt.values()].map(([row, ...earlier]) => {
     const reference = references.get(surfaceAndScale(row));
     let goal: JudgedPoint["goal"] = null;
     if (scaleUnclear(row)) goal = null;
@@ -184,13 +213,16 @@ export function judgeDrying(
       const target = guideFor(row, stored);
       if (target !== null) goal = { target, basis: "guide" };
     }
-    const atGoal = goal !== null && row.moistureLevel <= goal.target;
+    const target = goal?.target ?? -Infinity;
+    const atGoal = row.moistureLevel <= target;
+    const pinned = row.mapX !== null && row.mapY !== null;
     return {
       row,
       goal,
       status: goal === null ? "not-compared" : atGoal ? "at-goal" : "above-goal",
       later: [],
       measuredAgainBy: null,
+      replaced: atGoal && !pinned ? earlier.filter((r) => r.moistureLevel > target) : [],
     };
   });
 
@@ -200,9 +232,23 @@ export function judgeDrying(
       .filter(({ row, status }) => status === "at-goal" && mayBeSamePoint(point.row, row))
       .map(({ row }) => row.id);
   }
+  const answered = new Map<string, JudgedPoint[]>();
   for (const point of points) {
     const by = Object.hasOwn(measuredAgain, point.row.id) ? measuredAgain[point.row.id] : null;
     if (point.status === "above-goal" && by && point.later.includes(by)) {
+      answered.set(by, [...(answered.get(by) ?? []), point]);
+    }
+  }
+  // One reading can't have measured two rooms, so those answers clear neither.
+  let sharedAcrossRooms = false;
+  for (const [by, earlier] of answered) {
+    const differ = (of: (row: DryingReading) => string | null) =>
+      new Set(earlier.map(({ row }) => of(row)).filter(Boolean)).size > 1;
+    if (differ((row) => row.sketchRoomId) || differ((row) => words(row.affectedArea))) {
+      sharedAcrossRooms = true;
+      continue;
+    }
+    for (const point of earlier) {
       point.status = "measured-again";
       point.measuredAgainBy = by;
     }
@@ -216,7 +262,8 @@ export function judgeDrying(
   if (points.length === 0) outstanding.push("No moisture readings recorded yet.");
   const stillWet = above.filter((p) => p.later.length === 0);
   if (stillWet.length > 0) outstanding.push(dryingGoalProgressMessage(stillWet.length));
-  if (stillWet.length < above.length) outstanding.push(MEASURED_AGAIN_NEEDED);
+  if (sharedAcrossRooms) outstanding.push(MEASURED_AGAIN_SHARED);
+  else if (stillWet.length < above.length) outstanding.push(MEASURED_AGAIN_NEEDED);
   if (references.size === 0) outstanding.push(REFERENCE_MISSING);
   if (notCompared.some((p) => scaleUnclear(p.row))) outstanding.push(SCALE_NOT_RECORDED);
   if (notCompared.some((p) => !scaleUnclear(p.row))) outstanding.push(REFERENCE_NEEDED);
@@ -242,7 +289,9 @@ export type DryingJudgement = ReturnType<typeof judgeDrying>;
 /** Same place, material, depth and scale, taken later. Only a person can say it is the same point. */
 function mayBeSamePoint(earlier: DryingReading, later: DryingReading): boolean {
   const bothLinked = Boolean(earlier.sketchRoomId && later.sketchRoomId);
+  const [areaThen, areaNow] = [words(earlier.affectedArea), words(later.affectedArea)];
   return (
+    (!areaThen || !areaNow || areaThen === areaNow) &&
     later.recordedAt.getTime() > earlier.recordedAt.getTime() &&
     words(earlier.depth) === words(later.depth) &&
     surfaceAndScale(earlier) === surfaceAndScale(later) &&
@@ -299,6 +348,7 @@ export interface AttestedReading {
   kind: "reference" | "point";
   location: string;
   room: string | null;
+  area: string | null;
   surfaceType: string;
   depth: string;
   floor: number | null;
@@ -312,6 +362,8 @@ export interface AttestedReading {
   basis: DryingGoalBasis | null;
   /** Null for a reference. */
   status: JudgedPoint["status"] | null;
+  /** Wet readings this one stands in for, with no pin to show it was the same spot. */
+  replaced: Array<{ id: string; moistureLevel: number; unit: string | null; recordedAt: string }>;
   later: string[];
   measuredAgainBy: string | null;
 }
@@ -323,6 +375,7 @@ export function attestedReadings(judged: DryingJudgement): AttestedReading[] {
     kind: point ? "point" : "reference",
     location: row.location,
     room: row.sketchRoom?.name ?? null,
+    area: row.affectedArea,
     surfaceType: row.surfaceType,
     depth: row.depth,
     floor: row.sketchRoom?.floorNumber ?? null,
@@ -334,6 +387,12 @@ export function attestedReadings(judged: DryingJudgement): AttestedReading[] {
     goal: point?.goal?.target ?? null,
     basis: point?.goal?.basis ?? null,
     status: point?.status ?? null,
+    replaced: (point?.replaced ?? []).map((r) => ({
+      id: r.id,
+      moistureLevel: r.moistureLevel,
+      unit: r.unit,
+      recordedAt: r.recordedAt.toISOString(),
+    })),
     later: point?.later ?? [],
     measuredAgainBy: point?.measuredAgainBy ?? null,
   });

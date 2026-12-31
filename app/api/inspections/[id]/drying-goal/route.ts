@@ -482,13 +482,18 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       });
     }
 
-    // A sign-off brings its own answers; a plain check keeps the signed ones.
-    const judge = (evidence: Awaited<ReturnType<typeof loadDryingEvidence>>) =>
-      measuredAgain === null
-        ? judgeAsSigned(evidence, record.materialTargets, record.finalReadingsSnapshot)
-        : judgeDrying(evidence, record.materialTargets, measuredAgain);
-    const firstLook = judge(await loadDryingEvidence(prisma, inspectionId));
-    const unchanged = signOffCovers(record.finalReadingsSnapshot, firstLook);
+    type Evidence = Awaited<ReturnType<typeof loadDryingEvidence>>;
+    const asSigned = (evidence: Evidence) =>
+      judgeAsSigned(evidence, record.materialTargets, record.finalReadingsSnapshot);
+    // A sign-off needs its own answers: one sent without any never reuses the
+    // answers from an earlier signature. A plain check keeps the signed ones.
+    const judge = (evidence: Evidence) =>
+      measuredAgain === null && !signOffRequested
+        ? asSigned(evidence)
+        : judgeDrying(evidence, record.materialTargets, measuredAgain ?? {});
+    const seen = await loadDryingEvidence(prisma, inspectionId);
+    const firstLook = judge(seen);
+    const unchanged = signOffCovers(record.finalReadingsSnapshot, asSigned(seen));
     // Nothing to do when the goal was met on these same readings, unless it
     // still lacks the sign-off this request asks for.
     if (record.goalAchieved && unchanged && (record.signedOffBy || !signOffRequested)) {
@@ -553,7 +558,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             goalAchieved: true,
             // Signing a goal already met on these same readings keeps the date
             // it was met. Changed readings are a new certification.
-            ...(record.goalAchieved && signOffCovers(record.finalReadingsSnapshot, judged)
+            ...(record.goalAchieved && signOffCovers(record.finalReadingsSnapshot, asSigned(judged.evidence))
               ? {}
               : { goalAchievedAt: now, totalDryingDays: daysToNow }),
             finalReadingsSnapshot: signOffRecord(judged),

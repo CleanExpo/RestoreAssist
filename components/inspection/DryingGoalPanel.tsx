@@ -53,9 +53,10 @@ const momentIn = (timeZone: string | undefined) => (iso: string | null) =>
 const share = (part: number) => `${Math.round(part * 100)}%`;
 
 /** Enough to find the point: room, material, depth, floor and place on the plan. */
-const pointDetail = ({ room, location, surfaceType, depth, floor, mapX, mapY }: AttestedReading) =>
+const pointDetail = ({ room, area, location, surfaceType, depth, floor, mapX, mapY }: AttestedReading) =>
   [
     room && room !== location && room,
+    area && area !== location && area !== room && `${area} area`,
     surfaceType,
     depth,
     floor != null && (floor === 0 ? "ground floor" : `floor ${floor}`),
@@ -215,7 +216,15 @@ function JobDryingGoal({
   // these were the latest. Any change to the queue may have put one on the job,
   // so the goal is read again each time, whatever the count says.
   const queued = useQueuedReadings(inspectionId);
-  useEffect(() => onSyncQueueChanged(() => void load()), [load]);
+  useEffect(
+    () =>
+      onSyncQueueChanged(() => {
+        // Never show an old sign-off while the goal is being read again.
+        if (signed) setState("loading");
+        void load();
+      }),
+    [load, signed],
+  );
   // The answers already given at the last sign-off are shown, never assumed.
   const unanswered = (goal?.evidence ?? []).some(
     (r) =>
@@ -307,6 +316,7 @@ function JobDryingGoal({
                   id={`${fieldId}-category`}
                   className={selectClass}
                   value={category}
+                  disabled={busy}
                   onChange={(event) => setCategory(event.target.value)}
                 >
                   <option value="">Choose a category</option>
@@ -321,6 +331,7 @@ function JobDryingGoal({
                   id={`${fieldId}-class`}
                   className={selectClass}
                   value={waterClass}
+                  disabled={busy}
                   onChange={(event) => setWaterClass(event.target.value)}
                 >
                   <option value="">Choose a class</option>
@@ -398,36 +409,47 @@ function JobDryingGoal({
                 readings={goal.evidence.filter((r) => r.kind === "point")}
                 day={moment}
               >
-                {(r) =>
-                  r.later.length > 0 && (
-                    <div className="mt-1 space-y-1">
-                      <Label htmlFor={`${fieldId}-again-${r.id}`}>
-                        Was this exact point measured again?
-                      </Label>
-                      <select
-                        id={`${fieldId}-again-${r.id}`}
-                        className={selectClass}
-                        value={measuredAgain[r.id] ?? ""}
-                        onChange={(event) => {
-                          const { value } = event.target;
-                          setConfirmed(false);
-                          setMeasuredAgain(({ [r.id]: _old, ...others }) =>
-                            value ? { ...others, [r.id]: value } : others,
-                          );
-                        }}
-                      >
-                        <option value="">No, or not sure</option>
-                        {goal.evidence
-                          .filter(({ id }) => r.later.includes(id))
-                          .map((later) => (
-                            <option key={later.id} value={later.id}>
-                              Yes: {readingLine(later, moment)}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                  )
-                }
+                {(r) => (
+                  <>
+                    {r.replaced.length > 0 && (
+                      <p>
+                        Signing says this is the same point as{" "}
+                        {r.replaced
+                          .map((e) => `${moistureText(e.moistureLevel, e.unit)} read ${moment(e.recordedAt)}`)
+                          .join("; ")}
+                        . If it was a different spot, don&apos;t sign: read that spot again first.
+                      </p>
+                    )}
+                    {r.later.length > 0 && (
+                      <div className="mt-1 space-y-1">
+                        <Label htmlFor={`${fieldId}-again-${r.id}`}>
+                          Was this exact point measured again?
+                        </Label>
+                        <select
+                          id={`${fieldId}-again-${r.id}`}
+                          className={selectClass}
+                          value={measuredAgain[r.id] ?? ""}
+                          onChange={(event) => {
+                            const { value } = event.target;
+                            setConfirmed(false);
+                            setMeasuredAgain(({ [r.id]: _old, ...others }) =>
+                              value ? { ...others, [r.id]: value } : others,
+                            );
+                          }}
+                        >
+                          <option value="">No, or not sure</option>
+                          {goal.evidence
+                            .filter(({ id }) => r.later.includes(id))
+                            .map((later) => (
+                              <option key={later.id} value={later.id}>
+                                Yes: {readingLine(later, moment)}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
+                  </>
+                )}
               </EvidenceList>
             </div>
             {goal.outstanding.length > 0 && (

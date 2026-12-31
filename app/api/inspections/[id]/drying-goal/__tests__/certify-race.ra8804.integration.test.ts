@@ -162,10 +162,10 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     expect(await touched()).toEqual(before);
   });
 
-  const step = (reportId: string) =>
+  const step = (reportId: string, key: "certify_drying" | "initiate_closeout" = "certify_drying") =>
     transition({
       reportId,
-      key: "certify_drying",
+      key,
       actorUserId: ownerId,
       actorRole: "ADMIN",
       actorName: "Owner",
@@ -173,17 +173,21 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
   const stateOf = async (reportId: string) =>
     (await prisma.claimProgress.findUniqueOrThrow({ where: { reportId } })).currentState;
 
-  it("a wet reading being saved as the claim moves past drying holds the claim", async () => {
-    const job = await seedDryJob("claim");
+  it.each([
+    ["certify_drying", "DRYING_ACTIVE"],
+    ["initiate_closeout", "DRYING_CERTIFIED"],
+  ] as const)("a wet reading being saved during %s holds the claim", async (key, from) => {
+    const job = await seedDryJob(key);
     await certify(job.id, await shownNow(job.id));
+    if (key === "initiate_closeout") expect(await step(job.report)).toMatchObject({ ok: true });
     let moving: ReturnType<typeof step> | undefined;
     await prisma.$transaction(async (tx) => {
       await tx.moistureReading.create({ data: reading(job.id, { location: "Bath", moistureLevel: 30 }) });
-      moving = step(job.report);
+      moving = step(job.report, key);
       await waitsBehind(tx, moving);
     }, TX);
     expect(await moving).toMatchObject({ ok: false, code: "GUARD_FAILED" });
-    expect(await stateOf(job.report)).toBe("DRYING_ACTIVE");
+    expect(await stateOf(job.report)).toBe(from);
   });
 
   it("a signed, still dry job moves past drying", async () => {
