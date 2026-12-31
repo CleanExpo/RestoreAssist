@@ -29,6 +29,12 @@ vi.mock("@/lib/offline/sync-status-event", async (original) => ({
 import DryingGoalPanel from "../DryingGoalPanel";
 import { OutcomeUnknownError } from "@/lib/drying-goal/client";
 
+const reading = (over: object) => ({
+  id: "r", kind: "point", location: "Hall", room: null, surfaceType: "timber", depth: "Surface",
+  floor: null, mapX: null, mapY: null, moistureLevel: 11, unit: "WME", recordedAt: "2026-12-24T00:00:00.000Z",
+  goal: 12, basis: "reference", status: "at-goal", area: null, replaced: [], later: [], measuredAgainBy: null, ...over,
+});
+
 const open = {
   targetCategory: "Category 1",
   targetClass: "Class 2",
@@ -42,14 +48,9 @@ const open = {
   signOffUnproven: false,
   timeZone: "Australia/Brisbane",
   evidenceVersion: "v1",
-  evidence: [],
+  evidence: [reading({})],
   outstanding: [],
 };
-const reading = (over: object) => ({
-  id: "r", kind: "point", location: "Hall", room: null, surfaceType: "timber", depth: "Surface",
-  floor: null, mapX: null, mapY: null, moistureLevel: 11, unit: "WME", recordedAt: "2026-12-24T00:00:00.000Z",
-  goal: 12, basis: "reference", status: "at-goal", area: null, replaced: [], later: [], measuredAgainBy: null, ...over,
-});
 const met = { ...open, goalAchieved: true, goalAchievedAt: "2026-12-24T00:00:00.000Z", totalDryingDays: 4 };
 const signed = { ...met, signedOffBy: "u1", signedOffAt: "2026-12-24T00:00:00.000Z", signOffCurrent: true };
 const signedDay = new Date(signed.signedOffAt).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric", timeZone: "Australia/Brisbane" });
@@ -67,6 +68,14 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("DryingGoalPanel", () => {
+  it("can't be signed with no point measured, and links to the form that marks readings", async () => {
+    api.load.mockResolvedValue({ ...open, evidence: [reading({ kind: "reference", status: null, goal: null, basis: null })] });
+    show();
+    await certifyButton();
+    expect(screen.getByRole("checkbox")).toHaveProperty("disabled", true);
+    expect(screen.getByRole("link", { name: "add a reading" }).getAttribute("href")).toBe("/dashboard/inspections/job-1/field#readings");
+  });
+
   it("starts a goal only once a category and class are chosen", async () => {
     api.load.mockResolvedValueOnce(null).mockResolvedValue(open);
     show();

@@ -147,11 +147,14 @@ export default function MonitoringPage({
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
+    // A late answer about another job must never land on this one.
+    let left = false;
     async function load() {
       try {
         const res = await fetch(`/api/inspections/${id}/monitoring-report`);
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
+          if (left) return;
           setError(
             apiErrorMessage(data) ??
               "Failed to load monitoring report",
@@ -159,17 +162,22 @@ export default function MonitoringPage({
           return;
         }
         const data = (await res.json()) as { report: MonitoringReport };
+        if (left) return;
         setReport(data.report);
+        setError(null);
       } catch {
-        setError("Network error — could not load report");
+        if (!left) setError("Network error — could not load report");
       } finally {
-        setLoading(false);
+        if (!left) setLoading(false);
       }
     }
     void load();
+    return () => {
+      left = true;
+    };
   }, [id, reloadKey]);
 
-  if (loading) {
+  if (loading || (!error && report && report.inspectionId !== id)) {
     return (
       <div className="flex items-center justify-center py-24">
         <Loader2 className="animate-spin text-brand-harbour-500" size={28} />

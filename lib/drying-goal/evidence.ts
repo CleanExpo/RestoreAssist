@@ -57,11 +57,11 @@ export const REFERENCE_MISSING =
 export const REFERENCE_NEEDED =
   "Some readings have nothing to be compared with. Take a reference reading of the same material, on the same meter scale, in an unaffected area.";
 export const SCALE_NOT_RECORDED =
-  "Both meter scales are in use on this job and some readings don't say which one they were taken on. Read those points again with the scale recorded, then remove the readings without one.";
+  "Some readings on this job say which meter scale they were taken on and some don't, so they can't be compared. Read those points again with the scale recorded, then remove the readings without one.";
 export const MEASURED_AGAIN_NEEDED =
   "Some earlier readings above goal have a later reading nearby. For each one, say which later reading measured that point again.";
 export const MEASURED_AGAIN_SHARED =
-  "One later reading was chosen for two different rooms, but it can only have measured one of them. Choose a different reading for each.";
+  "One later reading stands in for two different rooms or areas, but it can only have measured one of them. Read each one again.";
 export const MONITORING_POINT_MISSING =
   "Mark at least one moisture reading as a monitoring point.";
 export const SIGN_OFF_OUT_OF_DATE =
@@ -154,8 +154,9 @@ export function judgeDrying(
 ) {
   const rows = evidence.rows.filter((row) => isMoisture(row) && !row.invalidatedAt);
   const stored = (materialTargets ?? {}) as Record<string, number>;
-  const bothScales = new Set(rows.map((r) => meterScale(r.unit)).filter(Boolean)).size > 1;
-  const scaleUnclear = (row: DryingReading) => bothScales && !meterScale(row.unit);
+  // Once any reading names its scale, one that doesn't could be on either.
+  const scaleInUse = rows.some((row) => meterScale(row.unit));
+  const scaleUnclear = (row: DryingReading) => scaleInUse && !meterScale(row.unit);
 
   const references = new Map<string, DryingReading>();
   const measured: DryingReading[] = [];
@@ -203,13 +204,17 @@ export function judgeDrying(
     readingsAt.set(key, [...(readingsAt.get(key) ?? []), row]);
   }
 
-  const points: JudgedPoint[] = [...readingsAt.values()].map(([row, ...earlier]) => {
+  /** Every reading each point stands for: its own, and the ones it replaced. */
+  const standsFor = new Map<string, DryingReading[]>();
+  const points: JudgedPoint[] = [...readingsAt.values()].map((all) => {
+    const [row, ...earlier] = all;
+    standsFor.set(row.id, all);
     const reference = references.get(surfaceAndScale(row));
     let goal: JudgedPoint["goal"] = null;
     if (scaleUnclear(row)) goal = null;
     else if (reference) goal = { target: reference.moistureLevel, basis: "reference" };
     // A reference on the other scale means this material needs one on this scale.
-    else if (!referencedSurfaces.has(words(row.surfaceType))) {
+    else if (!referencedSurfaces.has(surface(row))) {
       const target = guideFor(row, stored);
       if (target !== null) goal = { target, basis: "guide" };
     }
@@ -239,11 +244,13 @@ export function judgeDrying(
       answered.set(by, [...(answered.get(by) ?? []), point]);
     }
   }
-  // One reading can't have measured two rooms, so those answers clear neither.
+  // One reading can't have measured two rooms or areas, so those answers clear
+  // nothing. The readings it replaced without being asked count as well.
   let sharedAcrossRooms = false;
   for (const [by, earlier] of answered) {
+    const covered = [by, ...earlier.map(({ row }) => row.id)].flatMap((id) => standsFor.get(id) ?? []);
     const differ = (of: (row: DryingReading) => string | null) =>
-      new Set(earlier.map(({ row }) => of(row)).filter(Boolean)).size > 1;
+      new Set(covered.map(of).filter(Boolean)).size > 1;
     if (differ((row) => row.sketchRoomId) || differ((row) => words(row.affectedArea))) {
       sharedAcrossRooms = true;
       continue;
@@ -319,6 +326,7 @@ export function evidenceVersion({ evidence, materialTargets }: DryingJudgement):
         row.location,
         row.surfaceType,
         row.depth,
+        row.affectedArea,
         row.sketchRoomId,
         row.sketchRoom?.name,
         row.sketchRoom?.floorNumber,
@@ -363,7 +371,7 @@ export interface AttestedReading {
   /** Null for a reference. */
   status: JudgedPoint["status"] | null;
   /** Wet readings this one stands in for, with no pin to show it was the same spot. */
-  replaced: Array<{ id: string; moistureLevel: number; unit: string | null; recordedAt: string }>;
+  replaced: Array<{ id: string; area: string | null; moistureLevel: number; unit: string | null; recordedAt: string }>;
   later: string[];
   measuredAgainBy: string | null;
 }
@@ -389,6 +397,7 @@ export function attestedReadings(judged: DryingJudgement): AttestedReading[] {
     status: point?.status ?? null,
     replaced: (point?.replaced ?? []).map((r) => ({
       id: r.id,
+      area: r.affectedArea,
       moistureLevel: r.moistureLevel,
       unit: r.unit,
       recordedAt: r.recordedAt.toISOString(),

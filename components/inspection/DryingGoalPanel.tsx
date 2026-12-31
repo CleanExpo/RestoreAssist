@@ -50,7 +50,8 @@ const momentIn = (timeZone: string | undefined) => (iso: string | null) =>
     ? `${dayIn(timeZone)(iso)}, ${new Date(iso).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit", timeZone })}`
     : "date not recorded";
 
-const share = (part: number) => `${Math.round(part * 100)}%`;
+/** To a tenth, so two pins close together don't read as the same place. */
+const share = (part: number) => `${Math.round(part * 1000) / 10}%`;
 
 /** Enough to find the point: room, material, depth, floor and place on the plan. */
 const pointDetail = ({ room, area, location, surfaceType, depth, floor, mapX, mapY }: AttestedReading) =>
@@ -231,7 +232,8 @@ function JobDryingGoal({
       r.status === "not-compared" ||
       ((r.status === "above-goal" || r.status === "measured-again") && !measuredAgain[r.id]),
   );
-  const canSign = queued.count === 0 && !unanswered;
+  const measured = (goal?.evidence ?? []).some((r) => r.kind === "point");
+  const canSign = queued.count === 0 && measured && !unanswered;
   const certify = async (evidenceVersion: string) => {
     // One may have been saved on this device since the last look.
     const waiting = await queued.look();
@@ -381,12 +383,13 @@ function JobDryingGoal({
               Sign-off also needs at least one moisture reference reading from an
               unaffected area and one monitoring point. Mark them when you{" "}
               <Link
-                href={`/dashboard/inspections/${inspectionId}?tab=moisture`}
+                href={`/dashboard/inspections/${inspectionId}/field#readings`}
                 className="font-medium text-brand-harbour-700 underline dark:text-brand-harbour-400"
               >
                 add a reading
               </Link>
-              .
+              . Moisture marked only on the sketch isn&apos;t part of this check, so
+              add it as a reading too.
             </p>
             {goal.goalAchieved && (
               <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
@@ -415,7 +418,7 @@ function JobDryingGoal({
                       <p>
                         Signing says this is the same point as{" "}
                         {r.replaced
-                          .map((e) => `${moistureText(e.moistureLevel, e.unit)} read ${moment(e.recordedAt)}`)
+                          .map((e) => `${moistureText(e.moistureLevel, e.unit)}${e.area ? ` in the ${e.area} area` : ""} read ${moment(e.recordedAt)}`)
                           .join("; ")}
                         . If it was a different spot, don&apos;t sign: read that spot again first.
                       </p>

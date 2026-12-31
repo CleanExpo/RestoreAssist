@@ -58,3 +58,29 @@ it("fills in the category and class from the job's areas", async () => {
   expect(await screen.findByLabelText("Water category")).toHaveProperty("value", "Category 1");
   expect(screen.getByLabelText("Drying class")).toHaveProperty("value", "Class 2");
 });
+
+it("never fills in the last job's category while the next job loads", async () => {
+  const next = { ...report, inspectionId: "job-2", affectedAreas: [{ ...report.affectedAreas[0], category: "Category 3" }] };
+  let answer = () => {};
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (!url.endsWith("/monitoring-report")) return Response.json({ dryingGoal: null });
+    if (url.includes("job-1")) return Response.json({ report });
+    await new Promise<void>((resolve) => (answer = resolve));
+    return Response.json({ report: next });
+  });
+  const page = (id: string) => {
+    const params = Promise.resolve({ id });
+    return (
+      <Suspense fallback={null}>
+        <MonitoringPage params={params} />
+      </Suspense>
+    );
+  };
+  let view!: ReturnType<typeof render>;
+  await act(async () => void (view = render(page("job-1"))));
+  expect(await screen.findByLabelText("Water category")).toHaveProperty("value", "Category 1");
+  await act(async () => view.rerender(page("job-2")));
+  expect(screen.queryByLabelText("Water category")).toBeNull();
+  await act(async () => answer());
+  expect(await screen.findByLabelText("Water category")).toHaveProperty("value", "Category 3");
+});

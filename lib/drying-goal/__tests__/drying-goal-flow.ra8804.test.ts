@@ -14,8 +14,9 @@ type Row = Record<string, unknown>;
 const h = vi.hoisted(() => ({
   goal: null as Row | null,
   readings: [] as Row[],
-  /** A reading someone else saves between the first look and the write. */
+  /** A reading someone else saves once the request has looked, before it writes. */
   arriving: null as Row | null,
+  looked: false,
   viaAssignment: false,
   history: [] as Row[],
   rooms: [] as string[],
@@ -42,9 +43,12 @@ const db = {
   auditLog: { create: async ({ data }: { data: Row }) => void h.history.push(data) },
   moistureReading: {
     findMany: async () => {
-      if (h.arriving) h.readings.push(h.arriving);
-      h.arriving = null;
-      return h.readings;
+      if (h.arriving && h.looked) {
+        h.readings.push(h.arriving);
+        h.arriving = null;
+      }
+      h.looked = h.arriving !== null;
+      return h.readings.map((row) => ({ ...row }));
     },
   },
 };
@@ -143,6 +147,7 @@ beforeEach(() => {
   h.history = [];
   h.rooms = [];
   h.arriving = null;
+  h.looked = false;
   h.viaAssignment = false;
   h.readings = [
     reading({ location: "Study", moistureLevel: 12, isBaseline: true }),
@@ -300,6 +305,7 @@ describe("start, certify, then the claim step", () => {
     ["moved to another place", (r: Row) => (r.location = "Kitchen")],
     ["moved to another depth", (r: Row) => (r.depth = "Subsurface")],
     ["moved to another room", (r: Row) => (r.sketchRoomId = "room-2")],
+    ["sorted into another area", (r: Row) => (r.affectedArea = "Laundry")],
   ])("a reading %s after the sign-off needs a new one", async (_what, change) => {
     h.readings.push(reading({ location: "Bath", isMonitoringPoint: true }));
     await startDryingGoal("i1", START);
@@ -317,7 +323,9 @@ describe("signing for exactly what was shown", () => {
     const res = await sendSignOff("i1", evidenceVersion, {});
     expect(res.status).toBe("IN_PROGRESS");
     expect(res.message).toMatch(/changed while you were signing/);
+    expect(h.arriving).toBeNull();
     expect(h.goal).toMatchObject({ goalAchieved: false, signedOffBy: null });
+    expect(h.history).toHaveLength(0);
     expect((await certifyDryingGoal("i1")).status).toBe("ACHIEVED");
   });
 
@@ -398,7 +406,6 @@ describe("only the very same point is replaced by a later reading", () => {
     h.readings.push(wet, dry);
     expect((await startAndSign()).status).toBe("ACHIEVED");
     wet.affectedArea = "Upstairs";
-    expect((await guard()).passed).toBe(true);
     dry.affectedArea = "Downstairs";
     expect((await guard()).passed).toBe(false);
     expect(await wetPoints()).toMatchObject([{ id: wet.id, later: [] }]);
@@ -414,6 +421,21 @@ describe("only the very same point is replaced by a later reading", () => {
     expect(held.status).toBe("IN_PROGRESS");
     expect(held.message).toContain(MEASURED_AGAIN_SHARED);
     expect((await startAndSign({ [a]: first.id as string, [b]: second.id as string })).status).toBe("ACHIEVED");
+  });
+
+  it("one later reading can't clear two areas, one of them without being asked", async () => {
+    const [north, south] = [
+      lounge({ affectedArea: "North", moistureLevel: 30, ...early }),
+      lounge({ affectedArea: "South", mapX: 0.5, mapY: 0.5, moistureLevel: 30, ...early }),
+    ];
+    const dry = lounge({});
+    h.readings.push(north, south, dry);
+    const answer = { [south.id as string]: dry.id as string };
+    const held = await startAndSign(answer);
+    expect(held.status).toBe("IN_PROGRESS");
+    expect(held.message).toContain(MEASURED_AGAIN_SHARED);
+    north.affectedArea = "South";
+    expect((await startAndSign(answer)).status).toBe("ACHIEVED");
   });
 
   it("two earlier visits to one point can share the later reading", async () => {
@@ -526,6 +548,24 @@ describe("what a reading is compared with", () => {
     const res = await startAndSign();
     expect(res.status).toBe("IN_PROGRESS");
     expect(res.message).toContain(SCALE_NOT_RECORDED);
+  });
+
+  it.each(["WME", "PERCENT_MC"])("nor once only %s is in use", async (unit) => {
+    for (const row of h.readings) row.unit = unit;
+    h.readings.push(reading({ location: "Lounge", moistureLevel: 9, unit: null }));
+    const res = await startAndSign();
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.message).toContain(SCALE_NOT_RECORDED);
+  });
+
+  it("the guide's own label can't slip past a reference on the other scale", async () => {
+    for (const row of h.readings) row.unit = "WME";
+    h.readings.push(
+      reading({ location: "Lounge", surfaceType: "Timber / Hardwood", moistureLevel: 18, unit: "PERCENT_MC" }),
+    );
+    const res = await startAndSign();
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.message).toContain(REFERENCE_NEEDED);
   });
 
   it("a reference with no scale doesn't count once both are in use", async () => {

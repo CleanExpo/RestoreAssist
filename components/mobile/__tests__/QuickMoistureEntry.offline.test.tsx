@@ -240,6 +240,24 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     await expect(getPendingEntries(INSPECTION_ID)).resolves.toHaveLength(0);
   });
 
+  it("saves the meter scale that was picked, and none when none was (RA-8804)", async () => {
+    operationFetch.mockImplementation(async () => new Response("{}", { status: 201 }));
+    render(<QuickMoistureEntry inspectionId={INSPECTION_ID} />);
+    const sent = () => operationFetch.mock.calls.filter(([url]) => String(url).endsWith("/moisture"));
+    enterWalkthroughReading();
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(JSON.parse(String(sent()[0][1].body))).not.toHaveProperty("unit");
+    await screen.findByRole("button", { name: "Saved" });
+    fireEvent.click(screen.getByRole("button", { name: "WME scale" }));
+    // The guide is a moisture content, so it can't call a WME reading dry.
+    expect(screen.queryByText(/^Guide for/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "9" }));
+    expect(screen.queryByText("dry")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save Reading" }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(JSON.parse(String(sent()[1][1].body))).toMatchObject({ unit: "WME", moistureLevel: 9 });
+  });
+
   it("queues when the moisture route returns a 5xx", async () => {
     operationFetch.mockResolvedValue({
       ok: false,

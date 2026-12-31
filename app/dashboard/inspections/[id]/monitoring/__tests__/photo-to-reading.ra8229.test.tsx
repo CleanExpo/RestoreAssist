@@ -34,6 +34,7 @@ vi.mock("@/components/inspection/MeterPhotoCapture", () => ({
 import MonitoringPage from "../page";
 
 const report = {
+  inspectionId: "job-1",
   inspectionNumber: "NIR-1",
   propertyAddress: "1 Test St",
   technicianName: null,
