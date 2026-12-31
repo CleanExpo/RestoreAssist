@@ -108,16 +108,21 @@ export function askedNumber(
   return /^\d+$/.test(asked) && Number(asked) > 0 ? Math.min(most, Number(asked)) : null;
 }
 
+/** Whose reports, or how to work that out as the database stands in one read. */
+type Whose =
+  | Prisma.ReportWhereInput
+  | ((db: Prisma.TransactionClient) => Promise<Prisma.ReportWhereInput>);
+
 /**
  * What a person's reports stood at: which there are, and when each of them, its
  * estimates and its client last changed. The newest change alone isn't enough: a
  * save that began earlier and finished later carries the older time. No amount
  * is in it, so a reader who may not see prices can be given it.
  */
-async function stateOf(own: Prisma.ReportWhereInput): Promise<string> {
-  const rows = await everyRow(null, (page, db) =>
+async function stateOf(own: Whose): Promise<string> {
+  const rows = await everyRow(null, async (page, db) =>
     db.report.findMany({
-      where: own,
+      where: typeof own === "function" ? await own(db) : own,
       ...page,
       select: {
         id: true,
@@ -141,7 +146,7 @@ async function stateOf(own: Prisma.ReportWhereInput): Promise<string> {
  * can't be placed before or after it, so their stamp matches no other.
  */
 export async function readAsOf<T>(
-  own: Prisma.ReportWhereInput,
+  own: Whose,
   read: () => Promise<T>,
 ): Promise<{ read: T; asOf: string }> {
   const before = await stateOf(own);

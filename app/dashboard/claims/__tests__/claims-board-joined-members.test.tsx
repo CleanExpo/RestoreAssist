@@ -12,6 +12,8 @@ const db = vi.hoisted(() => ({
   users: [] as Array<Record<string, unknown>>,
   invites: [] as Array<Record<string, unknown>>,
   extra: [] as Array<[string, string, Date, string[]?]>,
+  /** Something that happens just before the claims are read. */
+  meanwhile: undefined as (() => void) | undefined,
 }));
 
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
@@ -42,7 +44,11 @@ vi.mock("@/lib/prisma", () => {
   const visible = ({ where }: { where: Record<string, unknown> }) =>
     claims().filter((claim) => matches(claim, where));
   const prisma = {
-    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
+    $transaction: (run: (tx: unknown) => unknown) => {
+      db.meanwhile?.();
+      db.meanwhile = undefined;
+      return run(prisma);
+    },
     user: {
       findUnique: async ({ where }: { where: { id: string } }) => db.users.find((u) => u.id === where.id) ?? null,
       findMany: async ({ where }: { where: Record<string, unknown> }) => db.users.filter((u) => matches(u, where)),
@@ -74,6 +80,7 @@ const person = (id: string, organizationId: string, over = {}) => ({
 });
 
 beforeEach(() => {
+  db.meanwhile = undefined;
   db.extra = [];
   db.users = [
     person("owner", "second"),
@@ -91,6 +98,15 @@ it("leaves out what someone made for the business they were in before", async ()
   expect(html).not.toContain("Made for the first business");
   expect(html).not.toContain("Made at the first business by its owner");
   expect(html).toContain("3 total");
+});
+
+it("does the same for someone who joins while the page is being read", async () => {
+  const mover = db.users.find((u) => u.id === "mover")!;
+  Object.assign(mover, { organizationId: null });
+  db.meanwhile = () => Object.assign(mover, { organizationId: "second" });
+  const html = await board();
+  expect(html).toContain("Made here");
+  expect(html).not.toContain("Made for the first business");
 });
 
 it("does the same when the admin is the one who moved", async () => {

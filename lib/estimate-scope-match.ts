@@ -6,7 +6,7 @@
  * together has to compare them first.
  */
 import { defaultDescription, NO_RATE_PREFIX, plainUnit } from "@/lib/estimate-lines";
-import { contingencyPercentageFor, quantityPriced } from "@/lib/nir-cost-estimation";
+import { contingencyPercentageFor, hasRateFor, quantityPriced } from "@/lib/nir-cost-estimation";
 
 export interface PricedLine {
   scopeItemId: string | null;
@@ -48,9 +48,10 @@ const plain = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
 /** An item's words as the estimate writes them. */
 const wordsOf = (item: SelectedItem) => plain(item.description || defaultDescription(item.itemType));
 
+const note = `${NO_RATE_PREFIX}: `;
+
 /** A line's words, without the note that its item had no rate. */
 function lineWords(line: PricedLine): string {
-  const note = `${NO_RATE_PREFIX}: `;
   return plain(line.description.startsWith(note) ? line.description.slice(note.length) : line.description);
 }
 
@@ -59,9 +60,12 @@ function lineWords(line: PricedLine): string {
  * with no quantity is priced at its type's usual one, and its unit is not used
  * for the price. Either only counts as agreeing when the item hasn't been
  * changed since the line was made: until then, the estimate had seen it so.
+ * A price for something there is no rate for, such as five hours charged as
+ * five days before that was refused, doesn't agree however old it is.
  */
 const sameAmount = (line: PricedLine, item: SelectedItem) =>
   quantityPriced(item) === line.quantity &&
+  hasRateFor(item) !== line.description.startsWith(note) &&
   (item.updatedAt <= line.createdAt ||
     (item.quantity != null && !!item.unit && plainUnit(item.unit) === plainUnit(line.unit)));
 
@@ -91,7 +95,11 @@ export function matchEstimate<Line extends PricedLine, Item extends SelectedItem
       // category, so it can go out of date while every other line stands.
       const percentage = line.lineKind === "SPM" ? undefined : percentageOn(line);
       const same = percentage === undefined || Number(percentage) === contingencyPercentageFor(items);
-      matches.set(line, { kind: same ? "job" : "changed" });
+      // One of each is a charge for the job. Another of the same is charged twice.
+      const repeated = [...matches].some(
+        ([other, { kind }]) => kind === "job" && other.lineKind === line.lineKind && other.description === line.description,
+      );
+      matches.set(line, { kind: repeated ? "gone" : same ? "job" : "changed" });
     }
     if (!line.scopeItemId) continue;
     const item = items.find((i) => i.id === line.scopeItemId);

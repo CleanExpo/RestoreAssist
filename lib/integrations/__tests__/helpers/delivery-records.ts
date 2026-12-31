@@ -4,11 +4,21 @@ import { Prisma } from "@prisma/client";
 export function deliveryRecords() {
   type Row = Record<string, any>;
   const rows: Row[] = [];
-  const matches = (row: Row, where: Row) =>
-    Object.entries(where).every(([key, value]) => String(row[key]) === String(value));
+  const fits = (value: any, wanted: any): boolean =>
+    wanted && typeof wanted === "object" && !(wanted instanceof Date)
+      ? (wanted.gte === undefined || value >= wanted.gte) &&
+        (wanted.startsWith === undefined || String(value).startsWith(wanted.startsWith))
+      : String(value) === String(wanted);
+  const matches = (row: Row, where: Row): boolean =>
+    Object.entries(where).every(([key, value]) =>
+      key === "OR" ? value.some((either: Row) => matches(row, either)) : fits(row[key], value));
   let made = 0;
-  return {
+  const table = {
     rows,
+    findFirst: async ({ where }: { where: Row }) => {
+      const row = rows.find((r) => matches(r, where));
+      return row ? { ...row } : null;
+    },
     findUnique: async ({ where }: { where: Row }) => {
       const row = rows.find((r) => matches(r, where));
       return row ? { ...row } : null;
@@ -32,4 +42,15 @@ export function deliveryRecords() {
       return { count: found.length };
     },
   };
+  /** `prisma.$transaction`: all of it is saved, or none. */
+  const $transaction = async (work: (tx: any) => Promise<unknown>) => {
+    const before = rows.map((row) => ({ ...row }));
+    try {
+      return await work({ idempotencyRecord: table });
+    } catch (error) {
+      rows.splice(0, rows.length, ...before);
+      throw error;
+    }
+  };
+  return Object.assign(table, { $transaction });
 }

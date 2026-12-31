@@ -34,6 +34,7 @@ import { detectMoistureTrendAnomalies } from "@/lib/compliance/moisture-trend-an
 import { detectDuplicateJob } from "@/lib/compliance/duplicate-detector";
 import { withIdempotency } from "@/lib/idempotency";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { createNotification } from "@/lib/notifications";
 import { onNextAction } from "@/lib/lifecycle/subscribers/next-action";
 import { scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
 import { validateSubmissionPayload } from "@/lib/services/inspection/validate-submission";
@@ -587,8 +588,26 @@ export async function POST(
             body: JSON.stringify(syncPayload),
           })
             .then(async (res) => {
-              if (res.ok) return;
-              console.error("[NIR Sync] Auto-trigger refused:", res.status, await res.text());
+              if (!res.ok) {
+                console.error("[NIR Sync] Auto-trigger refused:", res.status, await res.text());
+                return;
+              }
+              // It answers for each system, so a job one of them refused, or
+              // took only in part, is still an answer of 200.
+              const { results = [] } = (await res.json()) as {
+                results?: Array<{ status: string; error?: string; warning?: string; alreadySent?: boolean }>;
+              };
+              const problems = results
+                .map((r) => r.warning ?? (r.status === "error" || r.alreadySent ? r.error : undefined))
+                .filter(Boolean);
+              if (problems.length === 0) return;
+              await createNotification({
+                userId,
+                type: "WARNING",
+                title: "A job didn't fully reach a connected system",
+                message: problems.join(" "),
+                link: `/dashboard/inspections/${id}`,
+              });
             })
             .catch((err) =>
               console.error("[NIR Sync] Auto-trigger failed:", err),

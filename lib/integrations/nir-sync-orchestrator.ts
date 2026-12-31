@@ -50,7 +50,7 @@ const PROVIDER_NAMES: Record<string, string> = {
 export async function syncNIRToAllConnectedIntegrations(
   userId: string,
   payload: import("./xero/nir-sync").NIRJobPayload,
-  sendAgain = false,
+  sendAgain?: string,
 ): Promise<NIRSyncResult[]> {
   const report = await prisma.report.findFirst({
     where: { id: payload.reportId, userId },
@@ -90,8 +90,8 @@ export async function syncNIRToSpecificIntegration(
   integrationId: string,
   payload: import("./xero/nir-sync").NIRJobPayload,
   providerHint?: string,
-  /** Sends a report that was delivered before, or may have been, once more. */
-  sendAgain = false,
+  /** Names one decision to send a report once more that was, or may have been, delivered. */
+  sendAgain?: string,
 ): Promise<NIRSyncResult> {
   const report = await prisma.report.findFirst({
     where: { id: payload.reportId, userId },
@@ -149,7 +149,15 @@ export async function syncNIRToSpecificIntegration(
 
   let claim: Awaited<ReturnType<typeof claimDelivery>>;
   try {
-    claim = await claimDelivery(integrationId, payload.reportId, payload, sendAgain);
+    claim = await claimDelivery(
+      {
+        integrationId,
+        reportId: payload.reportId,
+        company: integration.realmId ?? integration.tenantId ?? integration.companyId ?? "",
+      },
+      payload,
+      sendAgain,
+    );
   } catch (err) {
     console.error(`[NIR Sync] ${provider} delivery could not be recorded:`, err);
     return { integrationId, provider, status: "error", error: "This job couldn't be recorded as sent, so it wasn't sent. Try again." };
@@ -160,6 +168,13 @@ export async function syncNIRToSpecificIntegration(
       provider,
       status: "error",
       error: `This job is being sent to ${name}, or was sent without an answer. Look for it in ${name} before sending it again.`,
+    };
+  }
+  if (claim.state === "elsewhere") {
+    const reference = claim.result.externalReference;
+    return {
+      integrationId, provider, status: "skipped", alreadySent: true,
+      error: `This job was sent${reference ? ` as ${reference}` : ""} to the other ${name} company that was connected before, so it wasn't sent to this one. Send it again if it should be in this one too.`,
     };
   }
   if (claim.state === "sent") {

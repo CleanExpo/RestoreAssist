@@ -3,10 +3,11 @@
  *
  * Trigger NIR sync to all connected integrations (or a specific one).
  *
- * Body: { reportId: string, targetIntegrationId?: string, sendAgain?: boolean }
+ * Body: { reportId: string, targetIntegrationId?: string, sendAgain?: string }
  *
  * A job goes to each system once. Sending it again answers with the first
- * delivery, unless `sendAgain` says that a second one is wanted.
+ * delivery, unless `sendAgain` says that another is wanted. It is a new id for
+ * each decision to send again, so repeating the request doesn't make a third.
  *
  * Schema field mapping (verified against prisma/schema.prisma):
  *   report.hazardType              → damageType (WATER/FIRE/MOULD/GENERAL)
@@ -41,8 +42,8 @@ const syncRequest = z.object({
   reportId: z.string().trim().min(1),
   /** Left out, the job goes to every connected system. A blank one names none. */
   targetIntegrationId: z.string().trim().min(1).optional(),
-  /** Sends a job once more that was already sent, or may have been. */
-  sendAgain: z.boolean().optional(),
+  /** An id for one decision to send a job once more that was, or may have been, sent. */
+  sendAgain: z.string().trim().min(8).max(100).optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -59,7 +60,8 @@ export async function POST(request: NextRequest) {
     if (!body.success)
       return apiError(request, {
         code: "VALIDATION",
-        message: "reportId required, and targetIntegrationId must name one integration or be left out",
+        message:
+          "reportId required, targetIntegrationId must name one integration or be left out, and sendAgain must be a new id of 8 to 100 characters or be left out",
         status: 400,
       });
     const { reportId, targetIntegrationId, sendAgain } = body.data;

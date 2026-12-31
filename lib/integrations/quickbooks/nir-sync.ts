@@ -9,7 +9,7 @@
 import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
 import { QuickBooksClient } from "./client";
 import { prisma } from "@/lib/prisma";
-import { confirming, createFailed } from "../nir-delivery";
+import { confirming, createFailed, noted } from "../nir-delivery";
 import type { NIRJobPayload } from "../xero/nir-sync";
 import { getGstTreatment } from "@/lib/gst-rules";
 
@@ -151,7 +151,7 @@ export async function syncNIRJobToQuickBooks(
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    await markIntegrationError(integrationId, `QBO error: ${res.statusText}`, "QUICKBOOKS");
+    await noted(() => markIntegrationError(integrationId, `QBO error: ${res.statusText}`, "QUICKBOOKS"));
     throw createFailed(res.status, `QBO API error: ${res.statusText} — ${JSON.stringify(err)}`);
   }
 

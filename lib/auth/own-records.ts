@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownLeftWindow } from "@/lib/auth/assert-tenancy";
 
@@ -31,13 +32,17 @@ const JOINED_PAGE = 500;
  * What the people in a business made for another business before joining it.
  * That work stays with the business it was made for, so a list of everything a
  * business's people made leaves it out: `NOT: await madeElsewhere(id)`.
+ *
+ * Given the transaction the list itself is read in, it answers for the same
+ * people as the list.
  */
 export async function madeElsewhere(
   organizationId: string,
+  db: Pick<Prisma.TransactionClient, "user"> = prisma,
 ): Promise<Array<{ userId: string; createdAt: { gte: Date; lt: Date } }>> {
   const windows: Array<{ userId: string; createdAt: { gte: Date; lt: Date } }> = [];
   for (let after: string | undefined; ; ) {
-    const joined = await prisma.user.findMany({
+    const joined = await db.user.findMany({
       where: {
         organizationId,
         organizationLeftAt: { not: null },

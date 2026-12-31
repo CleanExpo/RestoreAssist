@@ -18,6 +18,7 @@ const db = vi.hoisted(() => ({
   notOwn: undefined as { gte: Date; lt: Date } | undefined,
   /** What people made for another business before joining this one. */
   elsewhere: [] as Array<{ userId: string; createdAt: { gte: Date; lt: Date } }>,
+  elsewhereReadBy: [] as unknown[],
 }));
 const writeNarrative = vi.hoisted(() => vi.fn());
 
@@ -26,7 +27,10 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/redact-money");
 vi.mock("@/lib/auth/own-records", () => ({
   ownRecords: async (userId: string) => ({ userId, ...(db.notOwn && { NOT: { createdAt: db.notOwn } }) }),
-  madeElsewhere: async () => db.elsewhere,
+  madeElsewhere: async (_organizationId: string, client: unknown) => {
+    db.elsewhereReadBy.push(client);
+    return db.elsewhere;
+  },
 }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
 vi.mock("@/lib/idempotency", () => ({
@@ -106,6 +110,7 @@ let made = 0;
 function report(createdAt: Date, over: Record<string, unknown> = {}) {
   // Whoever dated its finish saved it then, unless the date is still to come.
   const { completionDate } = over;
+  const madeBy = String(over.userId ?? "boss");
   const finished = completionDate instanceof Date && completionDate > createdAt && completionDate <= NOW;
   return {
     id: `r${String(made++).padStart(6, "0")}`,
@@ -126,7 +131,9 @@ function report(createdAt: Date, over: Record<string, unknown> = {}) {
     insurerName: null,
     clientId: null as string | null,
     client: null as { name: string; company: string | null; updatedAt?: Date } | null,
-    user: { organizationId: "org", organization: { country: "AU" } },
+    user: {
+      id: madeBy, role: db.users[madeBy]?.role ?? "USER", organizationId: "org", organization: { country: "AU" },
+    },
     ...over,
   };
 }
@@ -151,6 +158,7 @@ beforeEach(() => {
   db.meanwhile = undefined;
   db.notOwn = undefined;
   db.elsewhere = [];
+  db.elsewhereReadBy = [];
   db.users = {
     boss: { organizationId: "org", role: "ADMIN" },
     tech: { organizationId: "org", role: "USER" },
@@ -733,6 +741,38 @@ describe("recent activity", () => {
     db.users.boss.organizationId = null;
     expect(await titles("")).toEqual(["Mine"]);
     expect((await get(activity, "userId=tech")).status).toBe(400);
+  });
+
+  it.each([
+    ["ADMIN", ["Mine", "Technician's", "Manager's"]],
+    ["MANAGER", ["Mine", "Technician's"]],
+    ["USER", ["Mine"]],
+    ["VIEWER", ["Mine"]],
+  ])("keeps one list of people for a %s, named or not", async (role, expected) => {
+    Object.assign(db.users, {
+      boss: { organizationId: "org", role },
+      lead: { organizationId: "org", role: "MANAGER" },
+      partner: { organizationId: "org", role: "ADMIN" },
+    });
+    db.reports = [
+      report(daysAgo(1), { title: "Mine" }),
+      report(daysAgo(2), { title: "Technician's", userId: "tech" }),
+      report(daysAgo(3), { title: "Manager's", userId: "lead" }),
+      report(daysAgo(4), { title: "Other admin's", userId: "partner" }),
+    ];
+    expect(await titles("")).toEqual(expected);
+    expect(await titles("userId=")).toEqual(expected);
+    expect((await get(activity)).body.wholeBusiness).toBe(expected.length > 1);
+    for (const [id, title] of [["tech", "Technician's"], ["lead", "Manager's"], ["partner", "Other admin's"]]) {
+      expect((await get(activity, `userId=${id}`)).status).toBe(expected.includes(title) ? 200 : 403);
+    }
+  });
+
+  it("goes by one list of the business's people, read with the reports", async () => {
+    db.reports = [report(daysAgo(1))];
+    await get(activity);
+    expect(db.elsewhereReadBy.length).toBeGreaterThan(0);
+    for (const client of db.elsewhereReadBy) expect(client).toHaveProperty("report");
   });
 
   it("stamps what it lists apart from the figures beside it", async () => {

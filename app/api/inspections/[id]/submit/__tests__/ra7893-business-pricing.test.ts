@@ -95,6 +95,7 @@ vi.mock("@/lib/nir-cost-estimation", () => ({
 }));
 
 const mockInspectionFindUnique = vi.fn();
+const mockNotificationCreate = vi.fn().mockResolvedValue({});
 const mockInspectionUpdateMany = vi.fn();
 const mockInspectionUpdate = vi.fn().mockResolvedValue({});
 const mockLiveTeacherFindFirst = vi.fn().mockResolvedValue(null);
@@ -117,6 +118,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     pilotObservation: { create: vi.fn().mockResolvedValue({}) },
     auditLog: { create: vi.fn().mockResolvedValue({}) },
+    notification: { create: (...a: unknown[]) => mockNotificationCreate(...a) },
     classification: {
       findFirst: async () => null,
       create: (...a: unknown[]) => mockClassificationCreate(...a),
@@ -292,6 +294,25 @@ describe("submit route — RA-7893 business pricing", () => {
     expect(statusesWritten()).toContain("SCOPED");
     expect(statusesWritten()).not.toContain("ESTIMATED");
     expect((await res.json()).status).toBe("SCOPED");
+  });
+
+  it.each([
+    ["refused", { status: "error", error: "MYOB said no." }, "MYOB said no."],
+    ["took part of", { status: "success", warning: "Add Drying there." }, "Add Drying there."],
+    ["has an older copy of", { status: "skipped", alreadySent: true, error: "It has changed since." }, "It has changed since."],
+    ["took", { status: "success" }, null],
+  ])("tells the person who submitted when a connected system %s the job", async (_what, result, message) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(JSON.stringify({ results: [result] })));
+    mockInspectionFindUnique.mockResolvedValue({ ...inspection, reportId: "report-1" });
+    mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: BUSINESS_RATES });
+    const { POST } = await import("../route");
+    expect((await POST(submit(), params)).status).toBe(200);
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const told = mockNotificationCreate.mock.calls.map(([{ data }]) => data).filter((d) => d.type === "WARNING");
+    expect(told).toEqual(message ? [expect.objectContaining({ userId: "member-1", message })] : []);
+    fetchSpy.mockRestore();
   });
 
   // RA-8281 (B2): a blocked estimate (a price-list rate is not set) is not

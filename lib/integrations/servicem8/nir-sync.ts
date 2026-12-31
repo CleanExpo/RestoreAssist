@@ -7,7 +7,7 @@
 
 import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
 import { ServiceM8Client } from "./client";
-import { confirming, createFailed } from "../nir-delivery";
+import { confirming, createFailed, noted, UnconfirmedCreateError } from "../nir-delivery";
 import type { NIRJobPayload } from "../xero/nir-sync";
 
 const SM8_BASE = "https://api.servicem8.com/api_1.0";
@@ -63,28 +63,38 @@ export async function syncNIRJobToServiceM8(
   }));
 
   if (!jobRes.ok) {
-    await markIntegrationError(
-      integrationId,
-      `ServiceM8 job create failed: ${jobRes.statusText}`,
-      "SERVICEM8",
+    await noted(() =>
+      markIntegrationError(integrationId, `ServiceM8 job create failed: ${jobRes.statusText}`, "SERVICEM8"),
     );
     throw createFailed(jobRes.status, `ServiceM8 error: ${jobRes.statusText}`);
   }
 
   const { jobUuid, jobNumber } = await confirming(async () => {
-    const data = await jobRes.json();
-    const uuid = data?.uuid || jobRes.headers.get("x-record-uuid");
+    // The header names the job whether or not anything comes with it.
+    const named = jobRes.headers.get("x-record-uuid");
+    const data = await jobRes.json().catch((error) => {
+      if (named) return null;
+      throw error;
+    });
+    const uuid = named || data?.uuid;
     if (!uuid) throw new Error("ServiceM8: no job UUID returned");
     return { jobUuid: uuid as string, jobNumber: data?.generated_job_id as string | undefined };
   });
 
-  /** Adds one record to the job, and says whether ServiceM8 took it. */
+  /**
+   * Adds one record to the job, and says whether ServiceM8 took it. Without a
+   * clear answer it may be there, and adding it by hand would charge it twice.
+   */
   const add = (record: "jobmaterial" | "jobnote", body: Record<string, unknown>) =>
     fetch(`${SM8_BASE}/${record}.json`, {
       method: "POST",
       headers,
       body: JSON.stringify({ job_uuid: jobUuid, ...body }),
-    }).then((res) => res.ok, () => false);
+    }).then(
+      (res) =>
+        res.ok ? "added" : createFailed(res.status, "") instanceof UnconfirmedCreateError ? "unsure" : "refused",
+      () => "unsure",
+    );
 
   // RA-7736: the contingency is not a scope item (RA-7708); post it as one
   // more material, shaped exactly like the priced lines.
@@ -111,7 +121,7 @@ export async function syncNIRJobToServiceM8(
   const added = await Promise.all(materials.map((material) => add("jobmaterial", material)));
 
   // Post NIR summary note
-  const noted = await add("jobnote", {
+  const summary = await add("jobnote", {
     note: [
       `=== NIR Restoration Report ===`,
       `Report ID: ${job.reportId}`,
@@ -127,15 +137,22 @@ export async function syncNIRJobToServiceM8(
 
   // The job is there, so it is not a failure and must not be sent again. What
   // it lacks is named, because its total is short by those lines.
-  const missing = [
-    ...materials.filter((_, i) => !added[i]).map((material) => material.name),
-    ...(noted ? [] : ["the summary note"]),
+  const those = (answer: string) => [
+    ...materials.filter((_, i) => added[i] === answer).map((material) => material.name),
+    ...(summary === answer ? ["the summary note"] : []),
   ];
-  const warning = missing.length
-    ? `The job is in ServiceM8, but without: ${missing.join("; ")}. Add ${missing.length === 1 ? "it" : "them"} there.`
-    : undefined;
+  const [missing, unsure] = [those("refused"), those("unsure")];
+  const warning =
+    [
+      missing.length &&
+        `The job is in ServiceM8, but without: ${missing.join("; ")}. Add ${missing.length === 1 ? "it" : "them"} there.`,
+      unsure.length &&
+        `The job is in ServiceM8, but it didn't say whether it took: ${unsure.join("; ")}. Look at the job there first, and add only what isn't on it.`,
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
   await logSync(
-    integrationId, "FULL", warning ? "PARTIAL" : "SUCCESS", 1, missing.length, warning, "SERVICEM8",
+    integrationId, "FULL", warning ? "PARTIAL" : "SUCCESS", 1, missing.length + unsure.length, warning, "SERVICEM8",
   ).catch((error) => console.error("[ServiceM8 NIR] sync not logged:", error));
   return { sm8JobUuid: jobUuid, sm8JobNumber: jobNumber, ...(warning && { warning }) };
 }

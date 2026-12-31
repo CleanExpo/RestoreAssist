@@ -538,14 +538,13 @@ function buildEstimateItem(
 ): CostEstimateItem | BlockedCostEstimateItem {
   const config =
     SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(scopeItem.itemType)];
+  // RA-8281: the contractor has a price list, so their own rate is the only
+  // rate. An unset one blocks the estimate, whatever the item is counted in.
+  const [unset] = rates && config?.nrpgField ? blockedRates(rates, [config.nrpgField]) : [];
 
-  // Hours can't be charged at a rate for a day, nor days at one for an hour.
-  const units = [config?.unit, scopeItem.unit].map((unit) => plainUnit(unit ?? ""));
-  const otherTime = units[0] !== units[1] && units.every((unit) => unit === "hr" || unit === "day");
-
-  if (!config || otherTime) {
-    // No rate for this item type, or none for the time it is counted in: emit
-    // an explicit $0 warning line so the required item stays visible on the
+  if (!config || (!unset && !hasRateFor(scopeItem))) {
+    // No rate for this item type, or none for what it is counted in: emit an
+    // explicit $0 warning line so the required item stays visible on the
     // estimate (RA-7708).
     const description =
       scopeItem.description || defaultDescription(scopeItem.itemType);
@@ -570,10 +569,8 @@ function buildEstimateItem(
   let rateSource: "company-config" | "nrpg-midpoint";
 
   if (rates && config.nrpgField) {
-    // RA-8281: the contractor has a price list, so their own rate is the only
-    // rate. An unset rate is never replaced by an NRPG midpoint or $0: the
-    // line is shown blocked (B2). It carries no national range figure.
-    const [unset] = blockedRates(rates, [config.nrpgField]);
+    // An unset rate is never replaced by an NRPG midpoint or $0: the line is
+    // shown blocked (B2). It carries no national range figure.
     if (unset) {
       return {
         scopeItemId: scopeItem.id,
@@ -632,6 +629,28 @@ function buildEstimateItem(
   };
 }
 
+/** What is counted rather than measured: a rate for one job is a rate for one of these. */
+const COUNTED = new Set(["job", "item", "each", "ea", "unit", "visit", "assessment", "test", "$", "set", "kit", "system", "lot", "fee"]);
+
+/**
+ * Whether there is a rate for this item in what it is counted in. Five hours
+ * can't be charged at a rate for a day, nor four rolls at one for a square
+ * metre. An item without a quantity goes at its type's usual one, so its unit
+ * only matters when it says the item is hired by other time. "1 job", as the
+ * checklists write work nobody has measured, is one of whatever it is rated by.
+ */
+export function hasRateFor(item: Pick<ScopeItemInput, "itemType" | "quantity" | "unit">): boolean {
+  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
+  if (!config) return false;
+  const [rated, asked] = [config.unit, item.unit || config.unit].map((unit) => {
+    const name = plainUnit(unit);
+    return COUNTED.has(name) ? "one" : name;
+  });
+  if (rated === asked || (asked === "one" && item.quantity === 1)) return true;
+  const time = (unit: string) => unit === "hr" || unit === "day";
+  return item.quantity == null && !(time(rated) && time(asked));
+}
+
 /** The quantity an item is priced at: its own, or the usual one for its type. */
 export function quantityPriced(item: Pick<ScopeItemInput, "itemType" | "quantity">): number {
   const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
@@ -643,8 +662,8 @@ export function quantityPriced(item: Pick<ScopeItemInput, "itemType" | "quantity
 export function contingencyPercentageFor(items: ScopeItemInput[]): number {
   return calculateContingencyPercentage(
     items
-      .map((item) => ({ ...item, itemType: resolveScopeItemType(item.itemType) }))
-      .filter((item) => SCOPE_ITEM_NRPG_CONFIG[item.itemType]),
+      .filter(hasRateFor)
+      .map((item) => ({ ...item, itemType: resolveScopeItemType(item.itemType) })),
   );
 }
 

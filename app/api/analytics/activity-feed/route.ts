@@ -10,8 +10,9 @@ import { everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/r
 
 /**
  * GET /api/analytics/activity-feed
- * Report creation, completion and updates: the whole business's when no person
- * is named, or that person's own. Naming yourself asks for your own.
+ * Report creation, completion and updates: those of everyone the reader may
+ * see when no person is named, or that person's own. Naming yourself asks for
+ * your own.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -44,8 +45,15 @@ export async function GET(request: NextRequest) {
 
     const organizationId = currentUser?.organizationId;
 
-    // Someone in no business has only their own activity.
-    const targetUserId = userIdParam || (organizationId ? null : session.user.id);
+    // Whose activity each role sees, the same whether or not a person is named.
+    // Anyone else, or someone in no business, has only their own.
+    const role = currentUser?.role;
+    const others: Prisma.UserWhereInput | null =
+      !organizationId ? null
+      : role === "ADMIN" ? { role: { not: "ADMIN" } }
+      : role === "MANAGER" ? { role: "USER" }
+      : null;
+    const targetUserId = userIdParam || (others ? null : session.user.id);
     if (targetUserId && targetUserId !== session.user.id) {
       if (!organizationId) {
         return apiError(request, {
@@ -104,15 +112,17 @@ export async function GET(request: NextRequest) {
     }
 
     // Build where clause
-    const where: Prisma.ReportWhereInput = { isSample: false };
-    if (targetUserId) {
-      Object.assign(where, await ownRecords(targetUserId));
-    } else if (organizationId) {
-      // Everyone in the business, less what they made for another one before
-      // joining it.
-      where.user = { organizationId };
-      where.NOT = await madeElsewhere(organizationId);
-    }
+    const theirs = targetUserId ? await ownRecords(targetUserId) : null;
+    const whose = async (db: Prisma.TransactionClient): Promise<Prisma.ReportWhereInput> => {
+      if (theirs) return { ...theirs, isSample: false };
+      return {
+        isSample: false,
+        user: { organizationId, OR: [{ id: session.user.id }, others ?? { id: session.user.id }] },
+        // Less what they made for another business before joining this one, by
+        // the same list of people as the reports are read by.
+        NOT: await madeElsewhere(organizationId!, db),
+      };
+    };
 
     // The same period and filters as the figures beside it.
     const period = reportPeriod({
@@ -163,11 +173,11 @@ export async function GET(request: NextRequest) {
     const {
       read: { read: reports, asOf: feedAsOf },
       asOf,
-    } = await readAsOf(own, () => readAsOf(where, () => everyRow(filters.hazardType, (page, db) =>
+    } = await readAsOf(own, () => readAsOf(whose, () => everyRow(filters.hazardType, async (page, db) =>
       db.report.findMany({
         where: {
           AND: [
-            where,
+            await whose(db),
             filters.status,
             {
               OR: [

@@ -3,16 +3,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deliveryRecords } from "./helpers/delivery-records";
 
 const deliveries = deliveryRecords();
-const h = vi.hoisted(() => ({ provider: "MYOB" }));
+const h = vi.hoisted(() => ({ provider: "MYOB", company: "org" }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     get idempotencyRecord() { return deliveries; },
+    $transaction: (work: any) => deliveries.$transaction(work),
     integration: {
       findFirst: async () => ({
         id: "books", userId: "owner", workspaceId: null, provider: h.provider, name: h.provider,
-        tenantId: "org", realmId: "org", status: "CONNECTED",
+        tenantId: h.company, realmId: h.company, status: "CONNECTED",
       }),
-      findUnique: async () => ({ tenantId: "org", realmId: "org" }),
+      findUnique: async () => ({ tenantId: h.company, realmId: h.company }),
     },
     report: { findFirst: async () => ({ id: "report-1", userId: "owner", workspaceId: null }) },
     user: {
@@ -30,7 +31,7 @@ vi.mock("../identity", async (importOriginal) => ({
 }));
 vi.mock("../oauth-handler", () => ({
   getTokens: async () => ({ accessToken: "synthetic", isExpired: false }),
-  markIntegrationError: vi.fn(),
+  markIntegrationError: vi.fn(async () => { throw new Error("status not saved"); }),
   logSync: vi.fn(async () => { throw new Error("log not saved"); }),
 }));
 vi.mock("../xero/nir-sync", () => ({ syncNIRJobToXero: vi.fn() }));
@@ -48,7 +49,7 @@ const payload = {
   scopeItems: [line], totalExGST: 9000, gstAmount: 900, totalIncGST: 9900,
   inspectionDate: new Date("2026-01-01"), reportDate: new Date("2026-01-01"),
 };
-const send = (sendAgain = false, job = payload) =>
+const send = (sendAgain?: string, job = payload) =>
   syncNIRToSpecificIntegration("owner", "books", job, undefined, sendAgain);
 
 const CREATE: Record<string, string> = { MYOB: "/Sale/Invoice/Service", QUICKBOOKS: "/invoice", SERVICEM8: "/job.json" };
@@ -66,6 +67,7 @@ beforeEach(() => {
   deliveries.rows.length = 0;
   creates = 0;
   h.provider = "MYOB";
+  h.company = "org";
   answer = created;
   takesMaterial = () => true;
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -108,7 +110,7 @@ describe.each(["MYOB", "QUICKBOOKS", "SERVICEM8"])("a job sent to %s", (provider
     expect(creates).toBe(1);
   });
 
-  it.each([500, 503])("isn't made again after an answer of %i, which doesn't say that nothing was made", async (status) => {
+  it.each([408, 500, 503])("isn't made again after an answer of %i, which doesn't say that nothing was made", async (status) => {
     answer = () => new Response("{}", { status });
     expect((await send()).status).toBe("error");
     answer = created;
@@ -127,25 +129,64 @@ describe.each(["MYOB", "QUICKBOOKS", "SERVICEM8"])("a job sent to %s", (provider
 
 it("says so when a job has changed since it was sent, and makes nothing", async () => {
   await send();
-  const result = await send(false, { ...payload, totalExGST: 12000 });
+  const result = await send(undefined, { ...payload, totalExGST: 12000 });
   expect(result).toMatchObject({ status: "skipped", alreadySent: true, error: expect.stringContaining("has changed since") });
   expect(creates).toBe(1);
 });
 
 it("makes another when asked to, but not while the first may still be on its way", async () => {
   await send();
-  expect(await send(true)).toMatchObject({ status: "success" });
+  expect(await send("again-1")).toMatchObject({ status: "success" });
   expect(creates).toBe(2);
 
   answer = () => { throw new TypeError("network lost"); };
-  await send(true);
+  await send("again-2");
   answer = created;
-  expect((await send(true)).status).toBe("error");
+  expect((await send("again-3")).status).toBe("error");
   expect(creates).toBe(3);
 
-  deliveries.rows[0].createdAt = new Date(Date.now() - 3_600_000);
-  expect((await send(true)).status).toBe("success");
+  for (const row of deliveries.rows) row.createdAt = new Date(Date.now() - 3_600_000);
+  expect((await send("again-3")).status).toBe("success");
   expect(creates).toBe(4);
+});
+
+it("makes one more for one request to send again, however often that request arrives", async () => {
+  await send();
+  const second = await send("again-1");
+  expect(await send("again-1")).toEqual({ ...second, alreadySent: true });
+  expect(creates).toBe(2);
+});
+
+it("remembers the first delivery when sending again is refused", async () => {
+  const first = await send();
+  answer = () => new Response("{}", { status: 400 });
+  expect((await send("again-1")).status).toBe("error");
+  answer = created;
+  expect(await send()).toEqual({ ...first, alreadySent: true });
+  expect(creates).toBe(2);
+});
+
+it("doesn't say a job is in a company it was never sent to", async () => {
+  await send();
+  h.company = "other-org";
+  const result = await send();
+  expect(result.status).toBe("skipped");
+  expect(result.error).toContain("other MYOB company");
+  expect(creates).toBe(1);
+});
+
+it("takes the number ServiceM8 gives a job in its header alone", async () => {
+  h.provider = "SERVICEM8";
+  answer = () => new Response("", { status: 200, headers: { "x-record-uuid": "job-9" } });
+  expect(await send()).toMatchObject({ status: "success", externalId: "job-9" });
+});
+
+it("doesn't say ServiceM8 refused a line when its answer was lost", async () => {
+  h.provider = "SERVICEM8";
+  takesMaterial = () => { throw new TypeError("network lost"); };
+  const { warning } = await send();
+  expect(warning).toContain("Drying");
+  expect(warning).toContain("didn't say whether it took");
 });
 
 it("names the lines ServiceM8 didn't take, on a job that is there", async () => {

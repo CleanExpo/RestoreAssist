@@ -164,12 +164,12 @@ async function readClaims(
 
 /**
  * An admin's whole business: its people's reports, less what they made for
- * another business before joining. Null when they are in no business. Comes with
- * how many people have left whose claims it can't include, so the page can say so.
+ * another business before joining, which `readClaims` leaves out. Null when they
+ * are in no business. Comes with how many people have left whose claims it can't include, so the page can say so.
  */
 async function businessReports(
   session: Session,
-): Promise<{ reports: Prisma.ReportWhereInput; leftOut: number } | null> {
+): Promise<{ organizationId: string; reports: Prisma.ReportWhereInput; leftOut: number } | null> {
   const admin = await prisma.user.findUnique({
     where: { id: session.user.id },
     select: { organizationId: true, role: true },
@@ -177,13 +177,11 @@ async function businessReports(
   if (admin?.role !== "ADMIN" || !admin.organizationId) return null;
   // First: the reach then goes by the same list of people who have left.
   const work = await businessWork(admin.organizationId);
-  const [reach, elsewhere] = await Promise.all([
-    resolveTotalsReach<Prisma.ReportWhereInput>(session, "read"),
-    madeElsewhere(admin.organizationId),
-  ]);
+  const reach = await resolveTotalsReach<Prisma.ReportWhereInput>(session, "read");
   if (!reach.ok) throw new Error(reach.reason);
   return {
-    reports: { AND: [reach.data, work.reports, { NOT: elsewhere }] },
+    organizationId: admin.organizationId,
+    reports: { AND: [reach.data, work.reports] },
     leftOut: work.leftOut,
   };
 }
@@ -207,16 +205,21 @@ export default async function ClaimsIndexPage({
     console.error("[claims] business reports", error);
     businessFailed = true;
   }
-  const reportScope = business?.reports ?? (await ownRecords(session.user.id));
-
-  // Joined to ClaimProgress so the index shows only rows that have a progress
-  // record (the rest are read-only reports that haven't entered the lifecycle).
-  const where = { report: reportScope };
+  const ownScope = business ? {} : await ownRecords(session.user.id);
 
   const asked = await searchParams;
   const askedFor = Number(asked?.page);
   const { total, openCount, reviewCount, pageCount, page, claims, board, order } =
-    await prisma.$transaction((tx) => readClaims(tx, where, askedFor), {
+    await prisma.$transaction(async (tx) => {
+      // Read with the claims, so that someone who joins meanwhile is in neither
+      // list or in both.
+      const report = business
+        ? { AND: [business.reports, { NOT: await madeElsewhere(business.organizationId, tx) }] }
+        : ownScope;
+      // Joined to ClaimProgress so the index shows only rows that have a progress
+      // record (the rest are read-only reports that haven't entered the lifecycle).
+      return readClaims(tx, { report }, askedFor);
+    }, {
       isolationLevel: "RepeatableRead",
       maxWait: 10_000,
       timeout: 20_000,

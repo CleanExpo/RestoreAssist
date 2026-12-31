@@ -51,7 +51,7 @@ import ClaimsIndexPage from "../page";
 
 // The workspace reach the tenancy helper gives an admin of org-1.
 const ORG_REACH = { AND: [{ OR: [{ userId: "u1" }, { user: { organizationId: "org-1" } }] }] };
-const ORG_SCOPE = { AND: [ORG_REACH, { user: { organizationId: "org-1" } }, { NOT: [] }] };
+const ORG_SCOPE = { AND: [{ AND: [ORG_REACH, { user: { organizationId: "org-1" } }] }, { NOT: [] }] };
 
 // Active claims in two workspaces: org-1 (the viewer u1 and member u2) and org-9.
 const rows = [

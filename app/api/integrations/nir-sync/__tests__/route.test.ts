@@ -250,9 +250,9 @@ describe("POST /api/integrations/nir-sync what it is asked and what it sends", (
   it("asks for a second delivery only when told to", async () => {
     mockGst.mockResolvedValue(getGstTreatment("AU"));
     await ask('{"reportId":"rep-1"}');
-    await ask('{"reportId":"rep-1","sendAgain":true}');
-    await ask('{"reportId":"rep-1","targetIntegrationId":"x","sendAgain":true}');
-    expect(syncAll.mock.calls.map((call) => call[2])).toEqual([undefined, true]);
-    expect(syncSpecific.mock.calls[0].slice(3)).toEqual([undefined, true]);
+    await ask('{"reportId":"rep-1","sendAgain":"again-01"}');
+    await ask('{"reportId":"rep-1","targetIntegrationId":"x","sendAgain":"again-01"}');
+    expect(syncAll.mock.calls.map((call) => call[2])).toEqual([undefined, "again-01"]);
+    expect(syncSpecific.mock.calls[0].slice(3)).toEqual([undefined, "again-01"]);
   });
 });

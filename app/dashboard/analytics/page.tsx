@@ -564,7 +564,7 @@ function AnalyticsForReader() {
     <DashboardPanel padded={false}>
       <ActivityFeed
         activities={activityFeedData.activities}
-        whose={activityFeedData.wholeBusiness ? "everyone in your business" : undefined}
+        whose={activityFeedData.wholeBusiness ? "you and the team members you can see" : undefined}
       />
     </DashboardPanel>
   ) : (

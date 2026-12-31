@@ -8,7 +8,7 @@
 import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
 import { MYOBClient } from "./client";
 import { prisma } from "@/lib/prisma";
-import { confirming, createFailed } from "../nir-delivery";
+import { confirming, createFailed, noted } from "../nir-delivery";
 import type { NIRJobPayload } from "../xero/nir-sync";
 import { getGstTreatment } from "@/lib/gst-rules";
 
@@ -167,7 +167,7 @@ export async function syncNIRJobToMYOB(
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    await markIntegrationError(integrationId, `MYOB error: ${res.statusText}`, "MYOB");
+    await noted(() => markIntegrationError(integrationId, `MYOB error: ${res.statusText}`, "MYOB"));
     throw createFailed(res.status, `MYOB API error: ${res.statusText} — ${JSON.stringify(err)}`);
   }
 

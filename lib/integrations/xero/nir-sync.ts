@@ -16,7 +16,7 @@ import {
   resolveAccountCodeForItemType,
 } from "./account-code-resolver";
 import { isKnownItemType } from "@/lib/progress/integrations/xero-category";
-import { confirming, createFailed } from "../nir-delivery";
+import { confirming, createFailed, noted } from "../nir-delivery";
 import { getGSTTreatment } from "../../gst-treatment-rules";
 import { getGstTreatment, type Country } from "@/lib/gst-rules";
 
@@ -277,11 +277,11 @@ export async function syncNIRJobToXero(
 
   if (!res.ok) {
     const message = `Xero invoice request failed (${res.status})`;
-    await updateXeroBinding(binding, { status: "ERROR", syncError: message });
-    await prisma.integrationSyncLog.create({ select: { id: true }, data: {
+    await noted(() => updateXeroBinding(binding, { status: "ERROR", syncError: message }));
+    await noted(() => prisma.integrationSyncLog.create({ select: { id: true }, data: {
       integrationId, syncType: "FULL", status: "FAILED", recordsProcessed: 0,
       recordsFailed: 1, errorMessage: message, completedAt: new Date(),
-    } });
+    } }));
     throw createFailed(res.status, message);
   }
 
