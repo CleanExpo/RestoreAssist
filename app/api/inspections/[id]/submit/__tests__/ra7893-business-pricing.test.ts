@@ -245,6 +245,8 @@ describe("submit route — RA-7893 business pricing", () => {
     // No id handed over, so estimateCosts cannot look pricing up by itself.
     expect(userId).toBeNull();
     expect(statusesWritten()).toContain("ESTIMATED");
+    // The answer says where the job ended up, not where it began.
+    expect((await res.json()).status).toBe("ESTIMATED");
   });
 
   it("prices the scope items it saved, by the ids it saved them with", async () => {
@@ -289,6 +291,7 @@ describe("submit route — RA-7893 business pricing", () => {
     expect(mockCostEstimateCreateMany).not.toHaveBeenCalled();
     expect(statusesWritten()).toContain("SCOPED");
     expect(statusesWritten()).not.toContain("ESTIMATED");
+    expect((await res.json()).status).toBe("SCOPED");
   });
 
   // RA-8281 (B2): a blocked estimate (a price-list rate is not set) is not

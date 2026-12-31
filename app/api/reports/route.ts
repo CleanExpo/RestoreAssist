@@ -118,9 +118,7 @@ export async function GET(request: NextRequest) {
       ...report,
       estimatedCost:
         // An estimate of nothing is still an estimate.
-        report.estimates?.[0]?.totalIncGST ??
-        (report as any).estimatedCost ??
-        null,
+        report.estimates?.[0]?.totalIncGST ?? report.totalCost ?? null,
     }));
 
     const total = await prisma.report.count({ where });

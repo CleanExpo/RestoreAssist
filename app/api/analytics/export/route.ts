@@ -15,15 +15,15 @@ import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { calendarDay, clientNamer, hazardName, reportPeriod, reportRevenue, totalRevenue as revenueOf } from "@/lib/analytics/report-period";
 import { analyticsTarget, figuresFor, statusFilter } from "@/lib/analytics/report-query";
 
-const exportRequest = z.object({
+const exportRequest = z.strictObject({
   format: z.enum(["csv", "excel", "pdf"]),
-  dateRange: z.object({ from: z.string().min(1), to: z.string().min(1) }),
+  dateRange: z.strictObject({ from: z.string().min(1), to: z.string().min(1) }),
   /** The range the page chose, such as "30days", which decides the one before it. */
   range: z.string().min(1).nullish(),
-  userId: z.string().nullish(),
-  hazardType: z.string().nullish(),
-  status: z.string().nullish(),
-  timeZone: z.string().nullish(),
+  userId: z.string().min(1).nullish(),
+  hazardType: z.string().min(1).nullish(),
+  status: z.string().min(1).nullish(),
+  timeZone: z.string().min(1).nullish(),
   /** What the page's figures were read from. Without it the file stands alone. */
   version: z.string().min(1).nullish(),
 });

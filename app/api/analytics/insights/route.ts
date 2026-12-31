@@ -17,6 +17,7 @@ import {
   reportPeriod,
   reportRevenue,
   shortMoney,
+  shownHours,
   totalRevenue,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
@@ -262,6 +263,9 @@ export async function GET(request: NextRequest) {
       revenueChangePct > 5 ? "up" : revenueChangePct < -5 ? "down" : "stable";
     const revenueMoved = changeText(totalCurrentRevenue, totalPrevRevenue).replace(/^[+-]/, "");
     const reportsNow = `${currentReports.length} report${currentReports.length === 1 ? "" : "s"}`;
+    const revenueChange = changeText(totalCurrentRevenue, totalPrevRevenue);
+    const steadiness =
+      revenueChange === "0%" ? "the same as the period before" : `within 5% of the period before (${revenueChange})`;
     const revenueSentence =
       cents(totalPrevRevenue) === 0 && cents(totalCurrentRevenue) !== 0
         ? `Revenue is ${shortMoney(totalCurrentRevenue)} across ${reportsNow}, with none in the period before.`
@@ -269,7 +273,7 @@ export async function GET(request: NextRequest) {
         ? `Revenue is up ${revenueMoved} with ${reportsNow} this period.`
         : revenueTrend === "down"
           ? `Revenue is down ${revenueMoved} with ${reportsNow}.`
-          : `Revenue is stable at ${shortMoney(totalCurrentRevenue)} across ${reportsNow}.`;
+          : `Revenue is stable at ${shortMoney(totalCurrentRevenue)} across ${reportsNow}, ${steadiness}.`;
     const hazardReports = `${topHazardCount} report${topHazardCount !== 1 ? "s" : ""}`;
     const hazardSentence =
       topHazards.length > 1
@@ -279,7 +283,7 @@ export async function GET(request: NextRequest) {
           : "";
     const turnaroundSentence =
       slowestHazards.length > 0
-        ? `Slowest turnaround: ${slowestHazards[0].hazard} (avg ${slowestHazards[0].avgHours.toFixed(1)}h).`
+        ? `Slowest turnaround: ${slowestHazards[0].hazard} (avg ${shownHours(slowestHazards[0].avgHours)}h, ${slowestHazards[0].count} job${slowestHazards[0].count === 1 ? "" : "s"}).`
         : "";
 
     // RA-8494: the revenue sentence is money; a technician's summary leaves it out.
@@ -293,8 +297,8 @@ export async function GET(request: NextRequest) {
       periodComparison: {
         currentReports: currentReports.length,
         previousReports: previousReports.length,
-        currentRevenue: Math.round(totalCurrentRevenue),
-        previousRevenue: Math.round(totalPrevRevenue),
+        currentRevenue: totalCurrentRevenue,
+        previousRevenue: totalPrevRevenue,
         revenueChangePct: shownPercent(totalCurrentRevenue, totalPrevRevenue),
         reportChangePct: shownPercent(currentReports.length, previousReports.length),
       },
@@ -302,12 +306,12 @@ export async function GET(request: NextRequest) {
       topGrowingClients,
       slowestHazards: slowestHazards.map((h) => ({
         hazard: h.hazard,
-        avgHours: Math.round(h.avgHours * 10) / 10,
+        avgHours: h.avgHours,
         count: h.count,
       })),
       fastestHazards: fastestHazards.map((h) => ({
         hazard: h.hazard,
-        avgHours: Math.round(h.avgHours * 10) / 10,
+        avgHours: h.avgHours,
         count: h.count,
       })),
     }));

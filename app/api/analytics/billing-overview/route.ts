@@ -59,29 +59,6 @@ export async function GET(request: NextRequest) {
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     const sixtyDaysAgo = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
 
-    // Monthly revenue trend (add-on purchases by month, last 6 months). Read by
-    // itself, because the panel does without it when it can't be read.
-    const monthlyRevenueTrend = await prisma.$queryRaw<
-      Array<{ month: string; addon_revenue: number; purchase_count: bigint }>
-    >`
-      SELECT
-        to_char("purchasedAt", 'YYYY-MM') as month,
-        SUM(amount) as addon_revenue,
-        COUNT(*) as purchase_count
-      FROM "AddonPurchase"
-      WHERE status = 'COMPLETED'
-        AND "purchasedAt" >= NOW() - INTERVAL '6 months'
-      GROUP BY to_char("purchasedAt", 'YYYY-MM')
-      ORDER BY month ASC
-    `.catch(
-      () =>
-        [] as Array<{
-          month: string;
-          addon_revenue: number;
-          purchase_count: bigint;
-        }>,
-    );
-
     // Every count is read from the database as it stood at one moment. Read one
     // by one, a person who subscribed in between is in one group and not the other.
     const [
@@ -96,6 +73,7 @@ export async function GET(request: NextRequest) {
       recentAddons,
       totalUsers,
       creditStats,
+      monthlyRevenueTrend,
     ] = await prisma.$transaction([
       // Subscription distribution
       prisma.user.groupBy({
@@ -181,6 +159,21 @@ export async function GET(request: NextRequest) {
           subscriptionStatus: { in: ["ACTIVE", "TRIAL"] },
         },
       }),
+
+      // Monthly revenue trend (add-on purchases by month, last 6 months)
+      prisma.$queryRaw<
+        Array<{ month: string; addon_revenue: number; purchase_count: bigint }>
+      >`
+        SELECT
+          to_char("purchasedAt", 'YYYY-MM') as month,
+          SUM(amount) as addon_revenue,
+          COUNT(*) as purchase_count
+        FROM "AddonPurchase"
+        WHERE status = 'COMPLETED'
+          AND "purchasedAt" >= NOW() - INTERVAL '6 months'
+        GROUP BY to_char("purchasedAt", 'YYYY-MM')
+        ORDER BY month ASC
+      `,
     ], { isolationLevel: "RepeatableRead" });
 
     const recurring = recurringRevenue(
@@ -210,7 +203,7 @@ export async function GET(request: NextRequest) {
 
     // Cancellations in the last 30 days, and the share of those subscribed at
     // the start of them who left.
-    const { count: canceledLast30, rate: churnRate } = churn(
+    const { count: canceledLast30, rate: churnRate, undated: undatedSubscribers } = churn(
       subscriptionHistories,
       thirtyDaysAgo,
       now,
@@ -225,7 +218,7 @@ export async function GET(request: NextRequest) {
     // count query above (RA-1330). Kept as a named local for readability.
 
     // Build monthly revenue trend with subscription MRR estimate
-    const revenueTrend = (monthlyRevenueTrend as any[]).map((row: any) => ({
+    const revenueTrend = monthlyRevenueTrend.map((row) => ({
       month: row.month,
       addonRevenue: Number(row.addon_revenue) || 0,
       purchaseCount: Number(row.purchase_count) || 0,
@@ -268,6 +261,7 @@ export async function GET(request: NextRequest) {
         churnRate,
         trialsExpiringSoon,
         canceledLast30Days: canceledLast30,
+        undatedSubscribers,
       },
       addonRevenue: {
         thisMonth: addonRevenueThisMonth,

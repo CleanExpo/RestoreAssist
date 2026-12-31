@@ -98,12 +98,14 @@ export const everSubscribed: Prisma.UserWhereInput = {
  * Who left between two moments. `rate` is over those subscribed at the start,
  * and counts only them, so it can't pass 100%. `count` is everyone who left,
  * those who joined and left in between included. Somebody who left and came
- * back still left.
+ * back still left, and an end recorded twice is one end. `undated` is how many
+ * subscribers have no start on record: they are taken as subscribed all along.
  */
 export function churn(accounts: SubscriptionHistory[], since: Date, now: Date) {
   let count = 0;
   let atStart = 0;
   let lost = 0;
+  let undated = 0;
   for (const account of accounts) {
     const events = account.subscriptionEvents.filter((event) => event.createdAt <= now);
     const before = events.filter((event) => event.createdAt < since).at(-1);
@@ -115,7 +117,14 @@ export function churn(accounts: SubscriptionHistory[], since: Date, now: Date) {
       account.subscriptionEndsAt !== null &&
       account.subscriptionEndsAt >= since &&
       account.subscriptionEndsAt <= now;
-    const left = stamped || events.some((event) => event.createdAt >= since && event.eventType === ENDED);
+    const left =
+      (stamped && before?.eventType !== ENDED) ||
+      events.some(
+        (event, i) =>
+          event.createdAt >= since && event.eventType === ENDED && events[i - 1]?.eventType !== ENDED,
+      );
+    const current = account.subscriptionStatus === "ACTIVE" || account.subscriptionStatus === "PAST_DUE";
+    if (current && !events.some((event) => event.eventType !== ENDED)) undated += 1;
     // Subscribed at the start if the last thing before it was a beginning, or
     // the first thing after it an end. With no history, it goes by the account.
     const subscribed = before
@@ -123,10 +132,10 @@ export function churn(accounts: SubscriptionHistory[], since: Date, now: Date) {
       : after
         ? after.eventType === ENDED
         : account.createdAt < since &&
-          (stamped || account.subscriptionStatus === "ACTIVE" || account.subscriptionStatus === "PAST_DUE");
+          (stamped || current);
     if (left) count += 1;
     if (subscribed) atStart += 1;
     if (subscribed && left) lost += 1;
   }
-  return { count, rate: atStart > 0 ? Math.round((lost / atStart) * 1000) / 10 : 0 };
+  return { count, undated, rate: atStart > 0 ? Math.round((lost / atStart) * 1000) / 10 : 0 };
 }

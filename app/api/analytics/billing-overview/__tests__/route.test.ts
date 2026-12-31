@@ -130,7 +130,13 @@ describe("what the panel counts", () => {
         [field]: value, _count: { id: rows.filter((r) => r[field] === value).length },
       }));
     });
-    userFindMany.mockImplementation(async ({ where }: Where = {}) => users.filter((u) => matches(u, where)));
+    // Only the events the query asks for come back with an account.
+    type Events = { select?: { subscriptionEvents?: Where } };
+    userFindMany.mockImplementation(async ({ where, select }: Where & Events = {}) =>
+      users.filter((u) => matches(u, where)).map((u) => ({
+        ...u, subscriptionEvents: u.subscriptionEvents.filter((e) => matches(e, select?.subscriptionEvents?.where)),
+      })),
+    );
     userAggregate.mockResolvedValue({ _sum: { totalCreditsUsed: 0, creditsRemaining: 0 } });
     addonPurchaseAggregate.mockResolvedValue({ _sum: { amount: 0 }, _count: { id: 0 } });
     addonPurchaseFindMany.mockResolvedValue([]);
@@ -203,6 +209,31 @@ describe("what the panel counts", () => {
     expect(metrics.churnRate).toBe(50);
   });
 
+  it("counts an end recorded twice, or again later, once", async () => {
+    const { metrics } = await over([
+      user({ subscriptionStatus: "ACTIVE", subscriptionEvents: [started(200)] }),
+      // Ended before the thirty days, and recorded again within them.
+      user({ subscriptionStatus: "CANCELED", subscriptionEndsAt: daysAgo(3), subscriptionEvents: [started(200), ended(40), ended(3)] }),
+    ]);
+    expect(metrics).toMatchObject({ canceledLast30Days: 0, churnRate: 0 });
+  });
+
+  it("says how many subscribers have no start on record", async () => {
+    const { metrics } = await over([
+      user({ subscriptionStatus: "ACTIVE" }), user({ subscriptionStatus: "PAST_DUE" }),
+      user({ subscriptionStatus: "ACTIVE", subscriptionEvents: [started(9)] }), user({ subscriptionStatus: "TRIAL" }),
+    ]);
+    expect(metrics.undatedSubscribers).toBe(2);
+  });
+
+  it("counts a trial marked expired before its last day as over", async () => {
+    const { metrics } = await over([
+      user({ subscriptionStatus: "EXPIRED", trialEndsAt: daysAgo(-5) }),
+      user({ subscriptionStatus: "ACTIVE", trialEndsAt: daysAgo(5), subscriptionId: "a" }),
+    ]);
+    expect(metrics.conversionRate).toBe(50);
+  });
+
   it("never passes 100% when everyone who left joined since", async () => {
     const { metrics } = await over([
       user({ subscriptionStatus: "CANCELED", subscriptionEndsAt: daysAgo(2), subscriptionEvents: [started(9), ended(2)] }),
@@ -216,7 +247,7 @@ describe("what the panel counts", () => {
     expect(transaction.mock.calls[0][1]).toEqual({ isolationLevel: "RepeatableRead" });
     // Nothing is counted outside it.
     expect(transaction.mock.calls[0][0]).toHaveLength(
-      [userCount, userGroupBy, userAggregate, userFindMany, addonPurchaseAggregate, addonPurchaseFindMany]
+      [userCount, userGroupBy, userAggregate, userFindMany, addonPurchaseAggregate, addonPurchaseFindMany, queryRaw]
         .reduce((calls, read) => calls + read.mock.calls.length, 0),
     );
   });

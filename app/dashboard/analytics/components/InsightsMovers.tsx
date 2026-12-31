@@ -2,6 +2,7 @@
 
 import { TrendingUp, Clock, Zap, Loader2, Target } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { shownHours } from "@/lib/analytics/report-period";
 
 interface TopGrowingClient {
   name: string;
@@ -201,7 +202,7 @@ export default function InsightsMovers({
                   </span>
                 </span>
                 <span className="text-amber-500 font-semibold">
-                  {h.avgHours.toFixed(1)}h
+                  {shownHours(h.avgHours)}h
                 </span>
               </li>
             ))}
@@ -210,7 +211,7 @@ export default function InsightsMovers({
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              No finished jobs in this period
+              No finished jobs with a turnaround time in this period
             </p>
           )}
         </div>
@@ -248,7 +249,7 @@ export default function InsightsMovers({
                   </span>
                 </span>
                 <span className="text-brand-harbour-500 font-semibold">
-                  {h.avgHours.toFixed(1)}h
+                  {shownHours(h.avgHours)}h
                 </span>
               </li>
             ))}
@@ -257,7 +258,7 @@ export default function InsightsMovers({
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              No finished jobs in this period
+              No finished jobs with a turnaround time in this period
             </p>
           )}
         </div>

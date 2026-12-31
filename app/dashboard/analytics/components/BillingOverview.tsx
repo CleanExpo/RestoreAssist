@@ -57,6 +57,8 @@ interface BillingData {
     churnRate: number;
     trialsExpiringSoon: number;
     canceledLast30Days: number;
+    /** Subscribers with no start date on record. */
+    undatedSubscribers?: number;
   };
   addonRevenue: {
     thisMonth: number;
@@ -424,6 +426,11 @@ export default function BillingOverview() {
             >
               {data.metrics.churnRate}%
             </p>
+            {!!data.metrics.undatedSubscribers && (
+              <p className="text-xs text-muted-foreground">
+                Counts {data.metrics.undatedSubscribers} with no start date on record as already subscribed
+              </p>
+            )}
           </div>
         </div>
 

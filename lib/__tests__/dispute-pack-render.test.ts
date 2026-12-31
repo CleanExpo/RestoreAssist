@@ -14,6 +14,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { inflateSync } from "zlib";
+import { matches } from "./helpers/where-matches";
 import { generateDisputePack } from "../dispute-pack";
 import { buildEstimateLines } from "../estimate-lines";
 import { estimateCosts, type CostEstimateResult } from "../nir-cost-estimation";
@@ -66,8 +67,23 @@ function inspectionFixture(evidenceOverrides: Record<string, unknown> = {}) {
 
 function fakePrisma(inspection: unknown) {
   return {
-    inspection: { findUnique: async () => inspection },
+    // Gives back what the query asks for, and no more, as the database would.
+    inspection: { findUnique: async (query: Query) => asked(inspection as Record<string, unknown>, query) },
   } as never;
+}
+
+interface Query { select?: Record<string, true | Query>; where?: Record<string, unknown> }
+function asked(row: Record<string, unknown>, { select }: Query): Record<string, unknown> {
+  if (!select) return row;
+  return Object.fromEntries(
+    Object.entries(select).map(([key, of]) => {
+      const value = row[key];
+      if (of === true || value == null) return [key, value];
+      const rows = [value].flat() as Array<Record<string, unknown>>;
+      const found = rows.filter((r) => matches(r, "where" in of && Array.isArray(value) ? of.where : {})).map((r) => asked(r, of));
+      return [key, Array.isArray(value) ? found : found[0]];
+    }),
+  );
 }
 
 /** Pull every literal drawn by pdf-lib out of the Flate-compressed streams. */
@@ -265,6 +281,23 @@ describe("dispute pack rendering: what it says about custody hashes", () => {
   });
 });
 
+it("names every hashed item in both tables, and marks a name that isn't all there", async () => {
+  const inspection = inspectionFixture();
+  const [first] = inspection.evidenceItems;
+  const drawn = await drawnTextFor({
+    ...inspection, evidenceItems: ["房屋", "Hall 房", " "].map((title) => ({ ...first, title })),
+  });
+  for (const name of ["1. Name can't be shown here", "2. [In part] Hall", "3. No name"]) {
+    expect(drawn.filter((text) => text === name), name).toHaveLength(2);
+  }
+});
+
+it("claims for a hash only what was received, not what was captured", async () => {
+  const text = (await drawnTextFor(inspectionFixture())).join(" ");
+  expect(text).toContain("Each was worked out from the file RestoreAssist received");
+  expect(text).not.toContain("since capture");
+});
+
 it("tells apart evidence items that share a name, by their number in the timeline", async () => {
   const inspection = inspectionFixture();
   const [first] = inspection.evidenceItems;
@@ -349,6 +382,47 @@ describe("dispute pack rendering: an estimate and the scope it was made for", ()
     expect(text).toContain("$0.08");
     expect(text).toContain("$0.83");
     expect(text).not.toContain("$0.82");
+  });
+
+  it("prints a line of $50.65 with its GST as $55.72, in the table and in the summary", async () => {
+    const [line] = await estimateOf([item("hall")]);
+    const text = await pack([item("hall")], [{ ...line, rate: 50.65, quantity: 4, subtotal: 50.65, total: 50.65 }]);
+    // GST on $50.65 is 6.5 hundredths over $5.00, which rounds up.
+    expect(text).toContain("$5.07");
+    expect(text.match(/\$55\.72/g)!.length).toBeGreaterThanOrEqual(2);
+    expect(text).not.toContain("$55.71");
+  });
+
+  it("leaves out work that isn't selected, though it was priced", async () => {
+    const items = [item("hall"), item("den", { isSelected: false })];
+    const text = await pack(items, await estimateOf(items));
+    expect(text).toContain("Not in the current scope");
+    expect(text).not.toContain("den reason");
+  });
+
+  it("gives an item's quantity of none, and says when it has no reason, before it is priced", async () => {
+    const text = await pack([item("hall", { quantity: 0, justification: null }), item("den", { quantity: null })], []);
+    expect(text).toContain("- Remove carpet hall (0 m²)");
+    expect(text).toContain("Justification: Not recorded");
+    expect(text).toContain("- Remove carpet den");
+    expect(text).not.toContain("Remove carpet den (");
+  });
+
+  it("says when a unit can't be shown in full, with or without an estimate", async () => {
+    const items = [item("hall", { unit: "卷" })];
+    const lines = (await estimateOf([item("hall")])).map((line) => ({ ...line, unit: "卷" }));
+    for (const costs of [[], lines]) {
+      expect((await pack(items, costs)).replace(/\s+/g, " ")).toContain("Some characters here can't be shown");
+    }
+  });
+
+  it("breaks a very long run with no spaces without measuring it once for every letter", async () => {
+    const started = performance.now();
+    const drawn = await drawnTextFor({
+      ...inspectionFixture(), scopeItems: [item("hall", { justification: "i".repeat(40_000) })], costEstimates: await estimateOf([item("hall")]),
+    });
+    expect(drawn.join("").match(/i{20,}/g)!.join("").length).toBeGreaterThanOrEqual(40_000);
+    expect(performance.now() - started).toBeLessThan(8000);
   });
 
   it("invents no reason for an item that has none", async () => {

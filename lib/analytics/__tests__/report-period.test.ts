@@ -5,8 +5,10 @@ import {
   changePercent,
   clientNamer,
   dayKey,
+  isDueDate,
   periodLabel,
   reportCompletedAt,
+  reportEvent,
   shownCompletionDate,
   reportPeriod,
   reportRevenue,
@@ -80,6 +82,11 @@ describe("reportPeriod", () => {
     expect(reportPeriod({ ...sent, timeZone: "Australia/Brisbane" })!.previousStart).toEqual(
       new Date("2026-11-25T14:00:00.000Z"),
     );
+  });
+
+  it("compares chosen hours with as many hours, not a whole day", () => {
+    const sent = { dateRange: "custom", from: "2026-12-05T09:00:00.000Z", to: "2026-12-05T13:00:00.000Z" };
+    expect(reportPeriod({ ...sent, timeZone: "UTC" })!.previousStart).toEqual(new Date("2026-12-05T05:00:00.000Z"));
   });
 
   it("keeps to midnight when daylight saving starts in between", () => {
@@ -176,6 +183,20 @@ describe("completion", () => {
     expect(turnaroundHours(report("COMPLETED", new Date("2026-12-01T06:00:00Z")))).toBe(6);
     // Saved as completed and never worked on since: it was finished when made.
     expect(reportCompletedAt({ ...report("COMPLETED"), lastEditedAt: null })).toEqual(createdAt);
+  });
+  it("doesn't take the day the work was due for the day it was finished", () => {
+    // Due on the 25th, last saved on the 20th: the day going by finished nothing.
+    expect(reportCompletedAt(report("COMPLETED", new Date("2026-12-25T00:00:00Z")))).toEqual(lastEditedAt);
+    expect(isDueDate(new Date(Date.now() + 86_400_000), new Date())).toBe(true);
+    // A save stamps the date a moment before the row is written.
+    expect(isDueDate(new Date("2026-12-20T00:00:01Z"), new Date("2026-12-20T00:00:00Z"))).toBe(false);
+  });
+  it("shows a report as finished, changed or made", () => {
+    expect(reportEvent(report("COMPLETED"))).toEqual({ type: "completed", at: lastEditedAt });
+    // Someone's own edit, not the background save after it.
+    expect(reportEvent(report("DRAFT"))).toEqual({ type: "updated", at: lastEditedAt });
+    expect(reportEvent({ ...report("DRAFT"), lastEditedAt: null, updatedAt: createdAt }))
+      .toEqual({ type: "created", at: createdAt });
   });
 });
 

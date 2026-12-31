@@ -538,6 +538,7 @@ export async function POST(
       // an estimate. A refused price (business not proven) or a processing
       // error leaves it unpriced, and syncing would push empty amounts.
       let estimated = false;
+      let refused = false;
       try {
         const outcome = await processInspectionComplete(
           id,
@@ -545,6 +546,7 @@ export async function POST(
           inspection.userId,
         );
         estimated = "costEstimate" in outcome;
+        refused = !estimated;
       } catch (error) {
         console.error("Error processing inspection:", error);
         // Don't fail the submission, but log the error
@@ -599,11 +601,20 @@ export async function POST(
         }
       }
 
+      // Processing is over by now, so this says where it ended.
+      const reached = estimated
+        ? "ESTIMATED"
+        : refused
+          ? "SCOPED"
+          : ((await prisma.inspection.findUnique({ where: { id }, select: { status: true } }))?.status ?? "SUBMITTED");
       return NextResponse.json({
-        message:
-          "Inspection submitted successfully. Processing classification, scope determination, and cost estimation...",
+        message: estimated
+          ? "Inspection submitted. The scope and cost estimate are ready."
+          : refused
+            ? "Inspection submitted. The scope is ready, but it couldn't be priced. Generate the estimate from the job page to see what is missing."
+            : "Inspection submitted, but the scope and cost estimate couldn't be finished. Generate them from the job page.",
         inspectionId: id,
-        status: "SUBMITTED",
+        status: reached,
         // Surface supplementary gaps and warnings to the caller (mobile app shows follow-up prompts)
         ...(tieredResult.missingSupplementary.length > 0 && {
           missingSupplementary: tieredResult.missingSupplementary.map((f) => ({

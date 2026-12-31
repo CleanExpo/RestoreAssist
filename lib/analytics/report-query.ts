@@ -109,18 +109,29 @@ export function askedNumber(
 }
 
 /**
- * What a person's reports stood at: how many there are, and when they, their
- * estimates or their clients last changed. No amount is in it, so a reader who
- * may not see prices can be given it.
+ * What a person's reports stood at: which there are, and when each of them, its
+ * estimates and its client last changed. The newest change alone isn't enough: a
+ * save that began earlier and finished later carries the older time. No amount
+ * is in it, so a reader who may not see prices can be given it.
  */
 async function stateOf(own: Prisma.ReportWhereInput): Promise<string> {
-  const totals = { _count: { _all: true }, _max: { updatedAt: true } } as const;
-  const state = await Promise.all([
-    prisma.report.aggregate({ where: own, ...totals }),
-    prisma.estimate.aggregate({ where: { report: own }, ...totals }),
-    prisma.client.aggregate({ where: { reports: { some: own } }, ...totals }),
-  ]);
-  return createHash("sha256").update(JSON.stringify(state)).digest("hex");
+  const rows = await everyRow(null, (page, db) =>
+    db.report.findMany({
+      where: own,
+      ...page,
+      select: {
+        id: true,
+        hazardType: true,
+        updatedAt: true,
+        estimates: { select: { id: true, updatedAt: true }, orderBy: { id: "asc" } },
+        client: { select: { id: true, updatedAt: true } },
+        user: { select: { organization: { select: { country: true } } } },
+      },
+    }),
+  );
+  const state = createHash("sha256");
+  for (const row of rows) state.update(`${JSON.stringify(row)}\n`);
+  return state.digest("hex");
 }
 
 /**

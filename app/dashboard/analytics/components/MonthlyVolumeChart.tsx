@@ -23,6 +23,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { fullMoney } from "@/lib/analytics/report-period";
 import {
   CHART_CHROME,
   CHART_SERIES,
@@ -69,7 +70,7 @@ interface MonthlyVolumeChartProps {
 /** What the chart's tooltip says for a value, by the field it comes from. */
 export function tooltipLine(value: number | null, name: string, item: { dataKey?: unknown }): [string | number, string] {
   if (item.dataKey === "revenue") {
-    return [value == null ? "" : `$${value.toLocaleString("en-AU")}`, name];
+    return [value == null ? "" : fullMoney(value), name];
   }
   return [value ?? "", name];
 }
@@ -551,7 +552,7 @@ export default function MonthlyVolumeChart({
                 YTD Revenue
               </p>
               <p className={cn("text-xl font-bold text-success")}>
-                ${summary.ytd.revenue.toLocaleString()}
+                {fullMoney(summary.ytd.revenue)}
               </p>
             </div>
             )}
@@ -584,7 +585,7 @@ export default function MonthlyVolumeChart({
                 Last {data.length} months: Revenue
               </p>
               <p className={cn("text-xl font-bold text-success")}>
-                ${summary.totalRevenue.toLocaleString()}
+                {fullMoney(summary.totalRevenue)}
               </p>
             </div>
             )}

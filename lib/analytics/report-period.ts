@@ -111,9 +111,11 @@ export function reportPeriod(
   }
   const length = end.getTime() - start.getTime();
   if (Number.isNaN(length) || length < 0) return null;
-  // Chosen dates are whole days, so the days before them are counted as days.
+  // Whole days are compared with as many days before them, whatever daylight
+  // saving did. Chosen hours are compared with as many hours.
+  const midnight = (at: Date) => (at.getTime() + clockAhead(at, timeZone)) % DAY === 0;
   const previousStart =
-    dateRange === "custom"
+    dateRange === "custom" && midnight(start) && midnight(new Date(end.getTime() + 1))
       ? daysBefore(start, Math.max(1, Math.round((length + 1) / DAY)), timeZone)
       : new Date(start.getTime() - length);
   return { start, end, previousStart };
@@ -212,11 +214,22 @@ export const cents = (amount: number) => Math.round(amount * 100) / 100 + 0;
  */
 export function shortMoney(amount: number): string {
   const size = Math.abs(cents(amount));
-  const shown =
-    size >= 1000
-      ? `${(size / 1000).toFixed(1)}K`
-      : size.toLocaleString("en-AU", size < 1 && size > 0 ? { minimumFractionDigits: 2 } : { maximumFractionDigits: 0 });
-  return `${cents(amount) < 0 ? "-" : ""}$${shown}`;
+  return size >= 1000 ? `${cents(amount) < 0 ? "-" : ""}$${(size / 1000).toFixed(1)}K` : fullMoney(amount);
+}
+
+/** An amount in full: "$1,234", or "$30.50" when it has cents. The same everywhere it is shown. */
+export function fullMoney(amount: number): string {
+  const exact = cents(amount);
+  const size = Math.abs(exact).toLocaleString("en-AU", {
+    minimumFractionDigits: Number.isInteger(exact) ? 0 : 2,
+  });
+  return `${exact < 0 ? "-" : ""}$${size}`;
+}
+
+/** Hours to one decimal: "1.2", and never "0.0" for work that took some time. */
+export function shownHours(hours: number): string {
+  const tenths = Math.round(hours * 10) / 10;
+  return tenths === 0 && hours > 0 ? "<0.1" : tenths.toFixed(1);
 }
 
 /**
@@ -236,6 +249,16 @@ export function totalRevenue(reports: Array<Parameters<typeof reportRevenue>[0]>
 }
 
 /**
+ * Whether a date is when the work was due, not when it was finished. One still
+ * to come is. So is one that was still to come when the report was last saved:
+ * its day going by finishes nothing. A date stamped by a save is a moment
+ * before it.
+ */
+export function isDueDate(date: Date, savedAt: Date): boolean {
+  return date > new Date() || date.getTime() > savedAt.getTime() + 60_000;
+}
+
+/**
  * When a report was finished, or null while it isn't. An edit to a draft
  * finishes nothing, nor does the date it was due going by. A finished report
  * saved before finishing was dated falls back to when someone last worked on
@@ -247,10 +270,10 @@ export function reportCompletedAt(report: {
   completionDate: Date | null;
   lastEditedAt: Date | null;
   createdAt: Date;
+  updatedAt: Date;
 }): Date | null {
   if (report.status === "DRAFT" || report.status === "PENDING") return null;
-  // A date still to come is when it is due, not when it was finished.
-  if (report.completionDate && report.completionDate <= new Date()) return report.completionDate;
+  if (report.completionDate && !isDueDate(report.completionDate, report.updatedAt)) return report.completionDate;
   return report.status === "COMPLETED" || report.status === "APPROVED"
     ? (report.lastEditedAt ?? report.createdAt)
     : null;
@@ -271,19 +294,20 @@ export function shownCompletionDate<T extends Date | string>(report: {
 
 /**
  * The one event a report shows in recent activity, and when it happened: its
- * completion, else its last change, else its creation. Saving a new report
- * touches it more than once, so a change within a minute counts as part of
- * making it, unless the report was made before the period: then the change is
- * what happened in it.
+ * completion, else its last change, else its creation. An edit someone made is
+ * a change however soon it came. Any other save within a minute is part of
+ * making the report. The period has no say in it, so a report reads the same
+ * whichever one is asked for.
  */
 export function reportEvent(
-  report: Parameters<typeof reportCompletedAt>[0] & { updatedAt: Date },
-  { start }: Pick<ReportPeriod, "start">,
+  report: Parameters<typeof reportCompletedAt>[0],
 ): { type: "completed" | "updated" | "created"; at: Date } {
   const completed = reportCompletedAt(report);
   if (completed) return { type: "completed", at: completed };
-  const sinceMade = report.updatedAt.getTime() - report.createdAt.getTime();
-  return sinceMade > 60_000 || (sinceMade > 0 && report.createdAt < start)
+  if (report.lastEditedAt && report.lastEditedAt > report.createdAt) {
+    return { type: "updated", at: report.lastEditedAt };
+  }
+  return report.updatedAt.getTime() - report.createdAt.getTime() > 60_000
     ? { type: "updated", at: report.updatedAt }
     : { type: "created", at: report.createdAt };
 }

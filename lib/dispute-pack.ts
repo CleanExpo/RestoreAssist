@@ -492,9 +492,20 @@ class PDFWriter {
         lines.push(line);
         line = "";
       }
-      while (word.length > 1 && !fits(word)) {
-        let end = word.length - 1;
-        while (end > 1 && !fits(word.slice(0, end))) end -= 1;
+      for (;;) {
+        // The most of the word that fits, found by halving: a long run with no
+        // spaces in it would otherwise be measured once for every letter.
+        let past = 1;
+        while (past < word.length && fits(word.slice(0, past))) past *= 2;
+        past = Math.min(past, word.length);
+        if (past === word.length && fits(word)) break;
+        let end = Math.max(1, Math.floor(past / 2));
+        while (past - end > 1) {
+          const middle = Math.floor((end + past) / 2);
+          if (fits(word.slice(0, middle))) end = middle;
+          else past = middle;
+        }
+        if (end >= word.length) break;
         lines.push(word.slice(0, end));
         word = word.slice(end);
       }
@@ -1047,7 +1058,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
         x: cols[1].x,
         width: cols[1].width,
       },
-      { text: `${index + 1}. ${item.title}`, x: cols[2].x, width: cols[2].width },
+      { text: `${index + 1}. ${titleInTable(item.title)}`, x: cols[2].x, width: cols[2].width },
       {
         text: s500SectionForEvidenceClass(item.evidenceClass),
         x: cols[3].x,
@@ -1140,19 +1151,18 @@ const LINE_NOTES: Record<LineMatch<unknown>["kind"], string | null> = {
 };
 
 function scopeItemLine(item: DisputePackData["scopeItems"][number]): string {
-  return `- ${item.description}${item.quantity ? ` (${item.quantity} ${item.unit ?? ""})` : ""}`;
+  const amount = [item.quantity, item.unit].filter((part) => part != null && part !== "").join(" ");
+  return `- ${item.description}${item.quantity == null ? "" : ` (${amount})`}`;
 }
 
 function drawScopeItems(w: PDFWriter, items: DisputePackData["scopeItems"]): void {
   for (const item of items) {
     w.drawText(scopeItemLine(item), { size: 8 });
-    if (item.justification) {
-      w.drawText(`  Justification: ${item.justification}`, {
-        size: 7,
-        color: SECONDARY,
-      });
-    }
-    if (!allWhole(item.description, item.justification)) {
+    w.drawText(`  Justification: ${item.justification?.trim() || "Not recorded"}`, {
+      size: 7,
+      color: SECONDARY,
+    });
+    if (!allWhole(item.description, item.unit, item.justification)) {
       w.drawText(`  ${NOT_WHOLE}`, { size: 7, color: RED });
     }
   }
@@ -1216,7 +1226,7 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
       line.unit,
       ...(data.prices ? [fmtCurrency(line.rate), fmtCurrency(line.total)] : []),
       match.kind === "job" ? "-" : item?.justification?.trim() || "Not recorded",
-    ], [LINE_NOTES[match.kind], allWhole(line.description, item?.justification) ? null : NOT_WHOLE]
+    ], [LINE_NOTES[match.kind], allWhole(line.description, line.unit, item?.justification) ? null : NOT_WHOLE]
       .filter(Boolean).join(". ") || null);
   }
 
@@ -1277,6 +1287,13 @@ function drawEstimateTotals(w: PDFWriter, data: DisputePackData): void {
     ],
     { bold: true },
   );
+}
+
+/** An item's name in a table: never blank, and marked when it isn't all there. */
+function titleInTable(title: string | null | undefined): string {
+  const { text, whole } = pdfText(title ?? "");
+  if (!text) return whole ? "No name" : "Name can't be shown here";
+  return whole ? text : `[In part] ${text}`;
 }
 
 /**
@@ -1363,8 +1380,8 @@ function drawChainOfCustody(w: PDFWriter, data: DisputePackData): void {
 
   w.heading("Appendix: Chain of Custody — SHA-256 Hashes");
   w.drawText(
-    "Full cryptographic hashes for the evidence items that have one. These hashes can be used to verify " +
-      "that evidence has not been modified since capture (IICRC S500:2021 \u00A710.6).",
+    "Full cryptographic hashes for the evidence items that have one. Each was worked out from the file " +
+      "RestoreAssist received, and shows whether that file has been modified since (IICRC S500:2021 \u00A710.6).",
     { size: 8, color: SECONDARY },
   );
   w.skip(8);
@@ -1378,7 +1395,7 @@ function drawChainOfCustody(w: PDFWriter, data: DisputePackData): void {
 
   for (const { item, number } of hashItems) {
     w.tableRow([
-      { text: `${number}. ${item.title}`, x: cols[0].x, width: cols[0].width },
+      { text: `${number}. ${titleInTable(item.title)}`, x: cols[0].x, width: cols[0].width },
       { text: item.hashSha256 ?? "", x: cols[1].x, width: cols[1].width },
     ]);
   }

@@ -5,7 +5,7 @@
  * changing an item afterwards doesn't touch it, so anything that prints the two
  * together has to compare them first.
  */
-import { defaultDescription, NO_RATE_PREFIX } from "@/lib/estimate-lines";
+import { defaultDescription, NO_RATE_PREFIX, plainUnit } from "@/lib/estimate-lines";
 import { contingencyPercentageFor, quantityPriced } from "@/lib/nir-cost-estimation";
 
 export interface PricedLine {
@@ -52,14 +52,6 @@ const wordsOf = (item: SelectedItem) => plain(item.description || defaultDescrip
 function lineWords(line: PricedLine): string {
   const note = `${NO_RATE_PREFIX}: `;
   return plain(line.description.startsWith(note) ? line.description.slice(note.length) : line.description);
-}
-
-/** One name for a unit however it was typed: "Hours", "hrs" and "hr" are the same. */
-function plainUnit(unit: string): string {
-  const name = plain(unit).replace(/\.$/, "");
-  if (/^(m2|m²|sq ?m|sqm|square met(re|er)s?)$/.test(name)) return "m²";
-  if (/^(h|hrs?|hours?)$/.test(name)) return "hr";
-  return name.replace(/s$/, "");
 }
 
 /**

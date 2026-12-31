@@ -14,6 +14,7 @@ import { PRICING_CONFIG } from "@/lib/pricing";
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    subscriptionEvent: { findUnique: vi.fn().mockResolvedValue(null) },
     user: {
       findUnique: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),

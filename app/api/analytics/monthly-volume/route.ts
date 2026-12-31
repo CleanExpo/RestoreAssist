@@ -176,7 +176,7 @@ export async function GET(request: NextRequest) {
         totalReports,
         totalRevenue,
         avgMonthlyReports: Math.round(avgMonthlyReports * 10) / 10,
-        avgMonthlyRevenue: Math.round(avgMonthlyRevenue),
+        avgMonthlyRevenue: cents(avgMonthlyRevenue),
         growthRate,
         bestMonth: bestMonth
           ? {

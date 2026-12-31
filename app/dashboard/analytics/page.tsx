@@ -69,7 +69,7 @@ import ActivityByDay from "./components/ActivityByDay";
 import PeriodComparison from "./components/PeriodComparison";
 import InsightsMovers from "./components/InsightsMovers";
 import AINarrativeCard from "./components/AINarrativeCard";
-import { analyticsQuery, leaders, listed, periodLabel, reportPeriod, shortMoney } from "@/lib/analytics/report-period";
+import { analyticsQuery, fullMoney, leaders, listed, periodLabel, reportPeriod, shortMoney, shownHours } from "@/lib/analytics/report-period";
 import { useIsPlatformOperator } from "@/app/dashboard/PlatformOperatorContext";
 import {
   CHART_ACCENT,
@@ -95,7 +95,7 @@ interface AnalyticsData {
     totalReports: { value: number; change: string };
     totalRevenue: { value: number; formatted: string; change: string } | null;
     avgReportValue: { value: number; formatted: string; change: string } | null;
-    avgCompletion: { value: string; formatted: string; change: string };
+    avgCompletion: { value: number; formatted: string; change: string };
   };
   period?: { from: string; to: string };
   /** What the figures were read from, for the export to be checked against. */
@@ -105,7 +105,7 @@ interface AnalyticsData {
   hazardDistribution: Array<{ name: string; value: number; color: string }>;
   insuranceTypeData: Array<{ type: string; count: number }>;
   statePerformance: Array<{ state: string; reports: number; value?: number }>;
-  turnaroundTime: Array<{ hazard: string; hours: number }>;
+  turnaroundTime: Array<{ hazard: string; hours: number; count: number }>;
   // RA-8494: every revenue below is null for a user who may not see prices.
   topClients: Array<{ name: string; reports: number; revenue: number | null }>;
   statusDistribution?: Array<{
@@ -322,7 +322,7 @@ function AnalyticsForReader() {
     const growth = data.kpis.totalRevenue?.change ?? data.kpis.totalReports.change;
 
     // Calculate efficiency metrics
-    const avgCompletionHours = parseFloat(data.kpis.avgCompletion.value);
+    const avgCompletionHours = data.kpis.avgCompletion.value;
     const efficiencyScore =
       avgCompletionHours > 0
         ? Math.min(100, (168 / avgCompletionHours) * 100)
@@ -933,7 +933,7 @@ function AnalyticsForReader() {
                         formatter={(value) =>
                           moneyWithheld
                             ? [value, "Reports"]
-                            : [`$${Number(value ?? 0).toLocaleString("en-AU")}`, "Revenue"]
+                            : [fullMoney(Number(value ?? 0)), "Revenue"]
                         }
                       />
                       {/* One series (revenue per state, or reports for a reader who
@@ -968,9 +968,12 @@ function AnalyticsForReader() {
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-sm font-medium text-foreground truncate">
                               {item.hazard}
+                              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                ({item.count} job{item.count === 1 ? "" : "s"})
+                              </span>
                             </span>
                             <span className="text-sm font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
-                              {item.hours.toFixed(1)}h
+                              {shownHours(item.hours)}h
                             </span>
                           </div>
                           <div className="h-2 rounded-full bg-muted overflow-hidden">
@@ -1092,7 +1095,7 @@ function AnalyticsForReader() {
                     formatter={(value, name) => {
                       if (name === "Revenue")
                         return [
-                          `$${Number(value).toLocaleString()}`,
+                          fullMoney(Number(value)),
                           "Revenue",
                         ];
                       return [value, "Reports"];

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { reportCompletedAt } from "@/lib/analytics/report-period";
@@ -102,7 +103,7 @@ export async function POST(
     // Read and added to under a lock, so that two entries saved at the same
     // moment both stay, and nothing else saved meanwhile is written back.
     const added = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "Report" WHERE "id" = ${id} FOR UPDATE`;
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Report" WHERE "id" = ${id} FOR UPDATE`);
       const report = await tx.report.findUnique({ where: own });
       if (!report) return null;
 

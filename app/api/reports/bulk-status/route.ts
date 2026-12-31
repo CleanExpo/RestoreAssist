@@ -136,34 +136,38 @@ export async function PATCH(request: NextRequest) {
       // Update all reports atomically
       const updateResult = await prisma.$transaction(async (tx) => {
         if (newStatus !== "DRAFT" && newStatus !== "PENDING") {
-          // Finished without a date: keep the one the figures go by, which this
-          // change would otherwise move to today.
-          const undated = await tx.report.findMany({
-            where: {
-              ...chosen,
-              completionDate: null,
-              status: { in: ["APPROVED", "COMPLETED"] },
-            },
+          // Finished with no date, or only the one it was due: keep the day the
+          // figures go by, which this change would otherwise move to today.
+          const finished = await tx.report.findMany({
+            where: { ...chosen, status: { in: ["APPROVED", "COMPLETED"] } },
             select: {
               id: true,
               status: true,
               completionDate: true,
               lastEditedAt: true,
               createdAt: true,
+              updatedAt: true,
             },
           });
-          for (const report of undated) {
-            // Only while it is still undated: a date saved meanwhile stands.
+          for (const report of finished) {
+            const completionDate = reportCompletedAt(report);
+            if (completionDate?.getTime() === report.completionDate?.getTime()) continue;
+            // Only while its date is as it was read: one saved meanwhile stands.
             await tx.report.updateMany({
-              where: { id: report.id, completionDate: null },
-              data: { completionDate: reportCompletedAt(report) },
+              where: { id: report.id, completionDate: report.completionDate },
+              data: { completionDate },
             });
           }
+          // Not finished until now, so the date it has is when it was due.
+          // Approving finishes it today, and archiving it never does.
+          await tx.report.updateMany({
+            where: { AND: [chosen, { status: { in: ["DRAFT", "PENDING"] } }] },
+            data: { completionDate: newStatus === "APPROVED" ? now : null },
+          });
         }
         if (newStatus === "APPROVED") {
           await tx.report.updateMany({
-            // A date still to come is when it was due: it is finished today.
-            where: { AND: [chosen, { OR: [{ completionDate: null }, { completionDate: { gt: now } }] }] },
+            where: { AND: [chosen, { completionDate: null }] },
             data: { completionDate: now },
           });
         }

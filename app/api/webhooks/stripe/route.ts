@@ -704,6 +704,7 @@ async function writeCurrentStatus(
   data: Omit<Prisma.UserUpdateManyMutationInput, "subscriptionStatus"> & {
     subscriptionId?: string;
   },
+  startRecorded = false,
 ): Promise<void> {
   const { account, subscription, status } = reading;
   const unchanged: Prisma.UserWhereInput[] = [
@@ -719,12 +720,50 @@ async function writeCurrentStatus(
       : []),
     ...(status ? [statusUnchanged(account.subscriptionStatus, status)] : []),
   ];
-  const result = await prisma.user.updateMany({
-    where: { ...where, AND: unchanged },
-    data: { ...data, subscriptionStatus: status ?? undefined },
+  const write = async (db: Pick<Prisma.TransactionClient, "user">) => {
+    const result = await db.user.updateMany({
+      where: { ...where, AND: unchanged },
+      data: { ...data, subscriptionStatus: status ?? undefined },
+    });
+    if (result.count === 0) throw new AccountChanged(account.id);
+  };
+  if (!subscription || startRecorded || !begins(account.subscriptionStatus, status)) return write(prisma);
+  await prisma.$transaction(async (tx) => {
+    await write(tx);
+    await recordStart(tx, account, subscription.id);
   });
-  if (result.count === 0) throw new AccountChanged(account.id);
 }
+
+/** Whether a change of status is a subscription beginning, not one that catches up on a payment. */
+const begins = (before: SubscriptionStatus | null, now: SubscriptionStatus | null) =>
+  now === SubscriptionStatus.ACTIVE &&
+  before !== SubscriptionStatus.ACTIVE &&
+  before !== SubscriptionStatus.PAST_DUE;
+
+/**
+ * Keeps when a subscription began, in the same commit as the change that began
+ * it, and once, whichever Stripe event was the first to say so.
+ */
+const recordStart = (
+  tx: Prisma.TransactionClient,
+  account: Pick<AccountBefore, "id" | "subscriptionStatus">,
+  subscriptionId: string,
+) =>
+  recordSubscriptionEvent(
+    {
+      userId: account.id,
+      eventType: startOf(account.subscriptionStatus),
+      stripeEventId: `started:${subscriptionId}`,
+      payload: { subscriptionId },
+    },
+    tx,
+  );
+
+/** Coming back after a subscription ended is told apart from a first one. */
+const startOf = (before: SubscriptionStatus | null) =>
+  before === SubscriptionStatus.CANCELED || before === SubscriptionStatus.EXPIRED
+    ? "SUBSCRIPTION_REACTIVATED"
+    : "SUBSCRIPTION_ACTIVATED";
 
 /**
  * SP-3 T7 — checkout.session.completed handler.
@@ -835,13 +874,16 @@ export async function handleCheckoutCompleted(
     ).take;
 
   // Reactivation and first-time activation are distinct lifecycle signals
-  // downstream; a checkout that activates nothing is neither.
-  const eventType = !live
-    ? "TIER_CHANGED"
-    : account.subscriptionStatus === SubscriptionStatus.CANCELED ||
-        account.subscriptionStatus === SubscriptionStatus.EXPIRED
-      ? "SUBSCRIPTION_REACTIVATED"
-      : "SUBSCRIPTION_ACTIVATED";
+  // downstream; a checkout that activates nothing is neither, nor is one whose
+  // start Stripe's "created" event has already recorded.
+  const startOnRecord =
+    live &&
+    subscriptionId !== null &&
+    (await prisma.subscriptionEvent.findUnique({
+      where: { stripeEventId: `started:${subscriptionId}` },
+      select: { id: true },
+    })) !== null;
+  const eventType = !live || startOnRecord ? "TIER_CHANGED" : startOf(account.subscriptionStatus);
 
   let dedupedReplay = false;
   if (keepsHeld) {
@@ -889,6 +931,7 @@ export async function handleCheckoutCompleted(
         lastBillingDate: new Date(),
         creditsRemaining: live ? 999999 : undefined,
       },
+      true,
     );
   }
 
@@ -1017,8 +1060,8 @@ export async function handleSubscriptionUpdated(
       payload: { stripeStatus, previousStatus: user.subscriptionStatus },
     },
     reprocessing,
-    (db) =>
-      writeIfStillHeld(db, {
+    async (db) => {
+      const outcome = await writeIfStillHeld(db, {
         userId: user.id,
         heldSubscriptionId: subscriptionId,
         eventSubscriptionId: subscriptionId,
@@ -1028,7 +1071,10 @@ export async function handleSubscriptionUpdated(
           subscriptionEndsAt,
           nextBillingDate: subscriptionEndsAt,
         },
-      }),
+      });
+      if (outcome.applied && begins(user.subscriptionStatus, mapped)) await recordStart(db, user, subscriptionId);
+      return outcome;
+    },
   );
 }
 
@@ -1309,8 +1355,9 @@ async function endInStripe(subscriptionId: string): Promise<void> {
  *    the one to change. A refusal changes nothing, here or in Stripe.
  * 2. A refund ends the subscription in Stripe first (RA-8709). If the write
  *    below then fails, Stripe's own "deleted" event finishes the job.
- * 3. The downgrade, the optional history row and the owed "plan ended" email
- *    commit together.
+ * 3. The downgrade, its history row and the owed "plan ended" email commit
+ *    together. An end no Stripe event reported is recorded once per
+ *    subscription.
  * 4. Only an applied downgrade tells the holder, once per subscription
  *    (the ledger key is the subscription id), whichever path got there first.
  *
@@ -1337,18 +1384,16 @@ export async function endBasePlan(input: {
     if (outcome.applied) await queueEndedNotice(subscription, userId, db);
     return outcome;
   };
-  const outcome = history
-    ? await recordAndApply(
-        {
-          userId,
-          eventType: "CANCELED",
-          stripeEventId: history.stripeEventId,
-          payload: { subscriptionId: subscription.id },
-        },
-        history.reprocessing,
-        end,
-      )
-    : await prisma.$transaction(end);
+  const outcome = await recordAndApply(
+    {
+      userId,
+      eventType: "CANCELED",
+      stripeEventId: history?.stripeEventId ?? `ended:${subscription.id}`,
+      payload: { subscriptionId: subscription.id },
+    },
+    history?.reprocessing ?? true,
+    end,
+  );
   if (!outcome) return null;
 
   // RA-8711 (RA-8705 meets RA-8707): a refused downgrade means the account

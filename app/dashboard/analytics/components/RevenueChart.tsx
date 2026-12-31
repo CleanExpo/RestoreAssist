@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { fullMoney } from "@/lib/analytics/report-period";
 import { CHART_SERIES, CHART_TOOLTIP_STYLE } from "@/lib/charts/palette";
 
 // Revenue and reports keep the slots they have across analytics.
@@ -149,7 +150,7 @@ export default function RevenueChart({
             contentStyle={CHART_TOOLTIP_STYLE}
             className=""
             formatter={(value: any, name: any) => [
-              name === "Revenue" ? `$${Number(value).toLocaleString()}` : value,
+              name === "Revenue" ? fullMoney(Number(value)) : value,
               name,
             ]}
           />
@@ -206,10 +207,7 @@ export default function RevenueChart({
               "text-foreground",
             )}
           >
-            $
-            {Math.round(
-              data.reduce((sum, d) => sum + (d.revenue ?? 0), 0),
-            ).toLocaleString()}
+            {fullMoney(data.reduce((sum, d) => sum + (d.revenue ?? 0), 0))}
           </p>
         </div>
         <div>
@@ -229,7 +227,7 @@ export default function RevenueChart({
           >
             {daily?.average.revenue == null
               ? "-"
-              : `$${daily.average.revenue.toLocaleString()}`}
+              : fullMoney(daily.average.revenue)}
           </p>
         </div>
         <div>
@@ -249,7 +247,7 @@ export default function RevenueChart({
           >
             {daily?.highest.revenue == null
               ? "-"
-              : `$${daily.highest.revenue.toLocaleString()}`}
+              : fullMoney(daily.highest.revenue)}
           </p>
         </div>
       </div>

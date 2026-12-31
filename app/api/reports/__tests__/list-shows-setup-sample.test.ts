@@ -87,9 +87,11 @@ describe("list handlers keep the setup sample visible (RA-7711)", () => {
     reportFindMany.mockResolvedValue([
       { id: "r1", estimates: [{ totalIncGST: 0 }] },
       { id: "r2", estimates: [] },
+      // Priced on the report itself, with no estimate made.
+      { id: "r3", estimates: [], totalCost: 1250.5 },
     ]);
     const res = await getReports(new NextRequest("http://localhost/api/reports"));
     const { reports } = await res.json();
-    expect(reports.map((r: { estimatedCost: unknown }) => r.estimatedCost)).toEqual([0, null]);
+    expect(reports.map((r: { estimatedCost: unknown }) => r.estimatedCost)).toEqual([0, null, 1250.5]);
   });
 });

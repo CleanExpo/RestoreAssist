@@ -24,6 +24,7 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: vi.fn(),
       updateMany: vi.fn(),
     },
+    subscriptionEvent: { findUnique: vi.fn(async () => null) },
     user: {
       findUnique: vi.fn(),
       updateMany: vi.fn(),

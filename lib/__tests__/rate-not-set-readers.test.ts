@@ -57,6 +57,18 @@ describe("requireRate", () => {
   });
 });
 
+describe("equipment counted in hours and priced by the day", () => {
+  const line = async (quantity: number, unit: string) => (await estimateCosts([{
+    id: "s1", itemType: "lgr_dehumidifier", description: "Dehumidifier", quantity, unit,
+  } as never], undefined, undefined, null)).items[0];
+  it("isn't charged 5 hours as 5 days", async () => {
+    expect(await line(5, "hr")).toMatchObject({ quantity: 5, unit: "hr", subtotal: 0, warning: "NO_RATE_CONFIGURED" });
+  });
+  it("is charged for its days", async () => {
+    expect((await line(5, "day")).subtotal).toBeGreaterThan(0);
+  });
+});
+
 describe("unsetRates / assertRatesSet", () => {
   it("lists every unset field", () => {
     const unset = unsetRates({ callOutFee: 1, administrationFee: null }, [

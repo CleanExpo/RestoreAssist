@@ -17,7 +17,7 @@ const SYSTEM_PROMPT = [
   "Write 2-3 sentences in plain Australian English explaining what changed this period.",
   "Focus on the 2-3 largest drivers (job types, suburbs, insurers, clients).",
   "No speculation — only state what the numbers show.",
-  "Amounts are in the business's own dollars. Use $, name no currency, and round to nearest $100 or 'K' (e.g. '$12.4K').",
+  "Amounts are in the business's own dollars. Use $, and name no currency. Give $1,000 or more in thousands (e.g. '$12.4K'), and less than that exactly as it is here (e.g. '$30.50').",
   "A changePct of null means there was nothing in the period before: say so, and give no percentage.",
   "Do not use bullet points. Write as flowing prose.",
 ].join(" ");

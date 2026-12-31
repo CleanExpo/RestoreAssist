@@ -665,3 +665,40 @@ describe("the signup bonus comes only with activation (RA-8431 round 3)", () => 
     expect(row.addonReports).toBe(BONUS);
   });
 });
+
+describe("when a subscription began is on record once, whichever event says so first", () => {
+  const starts = () =>
+    [...mocks.history.values()]
+      .filter((row: Row) => /ACTIVATED/.test(row.eventType))
+      .map((row: Row) => [row.eventType, row.payload.subscriptionId]);
+
+  it.each([
+    ["created, then checkout", () => [created("active"), checkout()]],
+    ["checkout, then created", () => [checkout(), created("active")]],
+    ["created alone, from a subscription made in Stripe", () => [created("active")]],
+    ["updated alone, once it is paid", () => [updated("active")]],
+    ["the same event sent again", () => { const event = created("active"); return [event, event, created("active")]; }],
+  ])("%s", async (_what, events) => {
+    account({ subscriptionId: _what.startsWith("updated") ? "sub_x" : null, subscriptionStatus: "TRIAL" });
+    stripeHolds("active");
+    for (const event of events()) expect(await deliver(event)).toBe(200);
+    expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
+    expect(starts()).toEqual([["SUBSCRIPTION_ACTIVATED", "sub_x"]]);
+  });
+
+  it("says a customer came back when their last one had ended", async () => {
+    account({ subscriptionId: "sub_old", subscriptionStatus: "CANCELED" });
+    stripeHolds("active");
+    expect(await deliver(created("active"))).toBe(200);
+    expect(starts()).toEqual([["SUBSCRIPTION_REACTIVATED", "sub_x"]]);
+  });
+
+  it("records no start for a renewal, or a payment that catches up", async () => {
+    for (const subscriptionStatus of ["ACTIVE", "PAST_DUE"]) {
+      account({ subscriptionStatus });
+      stripeHolds("active");
+      expect(await deliver(updated("active"))).toBe(200);
+    }
+    expect(starts()).toEqual([]);
+  });
+});

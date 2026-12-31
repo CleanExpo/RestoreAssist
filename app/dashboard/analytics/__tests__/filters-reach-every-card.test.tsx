@@ -37,7 +37,7 @@ const PERIOD = { from: "2026-12-01T00:00:00.000Z", to: "2026-12-15T00:00:00.000Z
 const ANALYTICS = {
   period: PERIOD,
   version: "as-shown",
-  kpis: { totalReports: kpi, totalRevenue: kpi, avgReportValue: kpi, avgCompletion: { ...kpi, value: "1" } },
+  kpis: { totalReports: kpi, totalRevenue: kpi, avgReportValue: kpi, avgCompletion: kpi },
   reportTrendData: [{ date: "1 Dec", reports: 1, revenue: 1 }],
   hazardDistribution: [], insuranceTypeData: [], statePerformance: [], turnaroundTime: [], topClients: [],
 };
@@ -353,6 +353,7 @@ function stamped(stampOf: (card: string, load: number) => string) {
     const body: Record<string, unknown> = {
       "": { ...ANALYTICS, hazardDistribution: [{ name: "Water", value: load, color: "" }] },
       "/insights": { summary: `Read ${load}` },
+      "/completion-metrics": {}, "/revenue-projections": {}, "/activity-feed": {},
       "/monthly-volume": { monthlyData: [], summary: null },
       "/narrative": { narrative: `Written ${load}`, generatedAt: "2026-12-15T00:00:00Z", cacheHit: false },
     };
@@ -382,8 +383,12 @@ it("reads the cards again when a report changed between two of them, and never s
   expect(screen.queryByText(/may not agree/)).not.toBeInTheDocument();
 });
 
-it.each(["/narrative", "/monthly-volume"])("reloads the page when %s alone read newer reports", async (card) => {
-  stamped((asked, load) => (load === 1 && asked !== card ? "old" : "new"));
+it.each(CARDS.slice(1))("reloads the page when %s alone read newer reports", async (card) => {
+  // The months and the summary are read after the rest. When the change is seen
+  // among the first cards, those two are read after it.
+  const later = ["/monthly-volume", "/narrative"];
+  const beforeIt = (asked: string) => asked !== card && (later.includes(card) || !later.includes(asked));
+  stamped((asked, load) => (load === 1 && beforeIt(asked) ? "old" : "new"));
   render(<AnalyticsPage />);
   await waitFor(() => expect(loads("")).toBe(2));
   await screen.findByText("Read 2");

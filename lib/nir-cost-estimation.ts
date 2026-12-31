@@ -37,7 +37,7 @@ import {
   validateRateInRange,
 } from "@/lib/nrpg-rate-ranges";
 import Decimal from "decimal.js";
-import { defaultDescription, lineTotal, NO_RATE_PREFIX } from "@/lib/estimate-lines";
+import { defaultDescription, lineTotal, NO_RATE_PREFIX, plainUnit } from "@/lib/estimate-lines";
 
 // ─── TYPES ────────────────────────────────────────────────────────────────────
 
@@ -539,14 +539,19 @@ function buildEstimateItem(
   const config =
     SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(scopeItem.itemType)];
 
-  if (!config) {
-    // No rate for this item type: emit an explicit $0 warning line so the
-    // required item stays visible on the estimate (RA-7708).
+  // Hours can't be charged at a rate for a day, nor days at one for an hour.
+  const units = [config?.unit, scopeItem.unit].map((unit) => plainUnit(unit ?? ""));
+  const otherTime = units[0] !== units[1] && units.every((unit) => unit === "hr" || unit === "day");
+
+  if (!config || otherTime) {
+    // No rate for this item type, or none for the time it is counted in: emit
+    // an explicit $0 warning line so the required item stays visible on the
+    // estimate (RA-7708).
     const description =
       scopeItem.description || defaultDescription(scopeItem.itemType);
     return {
       scopeItemId: scopeItem.id,
-      category: "Other",
+      category: config?.category ?? "Other",
       description: `${NO_RATE_PREFIX}: ${description}`,
       quantity: quantityPriced(scopeItem),
       unit: scopeItem.unit || "item",

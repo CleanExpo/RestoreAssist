@@ -6,6 +6,7 @@
  * resolveTotalsReach, which never spans businesses; anyone else sees their own.
  */
 
+import { createHash } from "node:crypto";
 import { madeElsewhere, ownRecords } from "@/lib/auth/own-records";
 import { redirect } from "next/navigation";
 import { getServerSession, type Session } from "next-auth";
@@ -63,6 +64,29 @@ const BOARD_COLUMNS = [
 ];
 
 /**
+ * Stands for the order the pages are cut from: which claims there are, and when
+ * each last changed. How many there are and the newest change aren't enough: one
+ * claim can take another's place, and a save that began earlier can finish later.
+ */
+async function orderOf(db: Prisma.TransactionClient, where: Prisma.ClaimProgressWhereInput) {
+  const order = createHash("sha256");
+  const take = 1000;
+  let last: string | undefined;
+  for (;;) {
+    const claims = await db.claimProgress.findMany({
+      where,
+      select: { id: true, updatedAt: true },
+      orderBy: { id: "asc" },
+      take,
+      ...(last ? { skip: 1, cursor: { id: last } } : {}),
+    });
+    for (const { id, updatedAt } of claims) order.update(`${id} ${updatedAt.getTime()}\n`);
+    if (claims.length < take) return order.digest("hex").slice(0, 32);
+    last = claims.at(-1)?.id;
+  }
+}
+
+/**
  * Every figure, card and row on the page, read as the database stood at one
  * moment: a claim that moves meanwhile can't be counted in one column and shown
  * in another.
@@ -75,10 +99,7 @@ async function readClaims(
   // Counted in the database, never from the page of rows below, so the figures
   // stay right once a workspace has more claims than one page holds.
   const total = await db.claimProgress.count({ where });
-  const { _max } = await db.claimProgress.aggregate({ where, _max: { updatedAt: true } });
-  // Stands for the order the pages are cut from. Any claim that changes moves to
-  // the front, and one added or removed changes how many there are.
-  const order = `${total}-${_max.updatedAt?.getTime() ?? 0}`;
+  const order = await orderOf(db, where);
   const openCount = await db.claimProgress.count({ where: { ...where, closedAt: null } });
   const reviewCount = await db.claimProgress.count({
     where: { ...where, managerReviewRequired: true },

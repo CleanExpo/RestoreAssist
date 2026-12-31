@@ -12,7 +12,6 @@ const reportReach = vi.hoisted(() => vi.fn());
 const progressFindMany = vi.hoisted(() => vi.fn());
 const progressCount = vi.hoisted(() => vi.fn());
 const progressGroupBy = vi.hoisted(() => vi.fn());
-const newestChange = vi.hoisted(() => ({ at: new Date("2026-10-20T01:00:00Z") }));
 
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next-auth", () => ({
@@ -33,15 +32,16 @@ vi.mock("@/lib/prisma", () => {
   const prisma = {
     $transaction: (run: (tx: unknown) => unknown, options: unknown) => {
       transaction(options);
-      return run(prisma);
+      return run({ claimProgress });
     },
     user: { findUnique: async () => viewer },
-    claimProgress: {
+  };
+  // Claims are read only through the client a transaction hands over, which sees
+  // the database as it stood at one moment.
+  const claimProgress = {
       findMany: (...a: unknown[]) => progressFindMany(...a),
       count: (...a: unknown[]) => progressCount(...a),
       groupBy: (...a: unknown[]) => progressGroupBy(...a),
-      aggregate: async () => ({ _max: { updatedAt: newestChange.at } }),
-    },
   };
   return { prisma };
 });
@@ -228,7 +228,7 @@ describe("claims board past one page", () => {
   }));
   type Args = {
     where: { closedAt?: null; managerReviewRequired?: boolean; currentState?: { in: string[] } };
-    orderBy?: Array<Record<string, "asc" | "desc">>;
+    orderBy?: Array<Record<string, "asc" | "desc">> | Record<string, "asc" | "desc">;
     skip?: number;
     take?: number;
   };
@@ -241,7 +241,7 @@ describe("claims board past one page", () => {
     const start = reads++ % Math.max(1, found.length);
     const rows = [...found.slice(start), ...found.slice(0, start)];
     return rows.sort((a, b) => {
-      for (const clause of args.orderBy ?? []) {
+      for (const clause of [args.orderBy ?? []].flat()) {
         const [[field, way]] = Object.entries(clause) as Array<["updatedAt" | "id", string]>;
         if (a[field].valueOf() === b[field].valueOf()) continue;
         return (a[field] < b[field] ? -1 : 1) * (way === "desc" ? -1 : 1);
@@ -304,20 +304,28 @@ describe("claims board past one page", () => {
   it("says so when a claim changed since the page before, so one isn't missed", async () => {
     const at = async (page: string, order?: string) =>
       renderToStaticMarkup(await ClaimsIndexPage({ searchParams: Promise.resolve({ page, order }) }));
-    const next = /claims\?page=2&amp;order=([\d-]+)/.exec(await at("1"))![1];
+    const next = /claims\?page=2&amp;order=(\w+)/.exec(await at("1"))![1];
     expect(await at("2", next)).not.toContain("Claims have changed");
     expect(await at("2")).not.toContain("Claims have changed");
-    // An older claim is worked on: it goes to the front, and the rest move down.
-    newestChange.at = new Date("2026-10-21T01:00:00Z");
-    const moved = await at("2", next);
-    expect(moved).toContain("Claims have changed");
-    expect(moved).toContain('href="/dashboard/claims"');
+    const changes: Array<[string, Partial<(typeof many)[number]>]> = [
+      ["an older claim is worked on, and goes to the front", { updatedAt: new Date("2026-10-21T01:00:00Z") }],
+      ["a save that began before the newest change finishes after it", { updatedAt: new Date("2026-10-19T23:30:00Z") }],
+      ["one claim takes another's place", { id: "cp-new" }],
+    ];
+    for (const [what, change] of changes) {
+      const before = { ...many[50] };
+      Object.assign(many[50], change);
+      const moved = await at("2", next);
+      expect(moved, what).toContain("Claims have changed");
+      expect(moved).toContain('href="/dashboard/claims"');
+      Object.assign(many[50], before);
+    }
   });
 
   it.each<[string | string[], number]>([
     ["0", 0], ["-3", 0], ["abc", 0], ["1.5", 0], [["2", "2"], 0], ["2", 100], ["3", 100], ["99", 100],
   ])("shows the nearest page there is when asked for page %s", async (page, skip) => {
     await ClaimsIndexPage({ searchParams: Promise.resolve({ page }) });
-    expect((progressFindMany.mock.calls[0][0] as Args).skip).toBe(skip);
+    expect(progressFindMany.mock.calls.map(([args]) => (args as Args).skip)).toContain(skip);
   });
 });

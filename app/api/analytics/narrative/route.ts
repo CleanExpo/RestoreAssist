@@ -290,8 +290,8 @@ export async function GET(request: NextRequest) {
         changePct: shownPercent(current.reportCount, previous.reportCount),
       },
       revenue: {
-        current: Math.round(current.revenue),
-        previous: Math.round(previous.revenue),
+        current: cents(current.revenue),
+        previous: cents(previous.revenue),
         changePct: shownPercent(current.revenue, previous.revenue),
       },
       topHazardMovers: topDeltas(current.hazardCounts, previous.hazardCounts),

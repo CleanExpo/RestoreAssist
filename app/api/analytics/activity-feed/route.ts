@@ -185,7 +185,7 @@ export async function GET(request: NextRequest) {
     )));
     const verbs = { completed: "Completed", updated: "Updated", created: "Created" };
     const activities = reports
-      .map((report) => ({ report, ...reportEvent(report, period) }))
+      .map((report) => ({ report, ...reportEvent(report) }))
       .filter(({ at }) => at >= period.start && at <= period.end)
       .sort((a, b) => b.at.getTime() - a.at.getTime())
       .slice(0, limit)

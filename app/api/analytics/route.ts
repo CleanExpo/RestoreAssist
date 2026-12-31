@@ -16,7 +16,9 @@ import {
   hazardName,
   reportPeriod,
   reportRevenue,
+  fullMoney,
   shortMoney,
+  shownHours,
   reportState,
   turnaroundHours,
   totalRevenue as revenueOf,
@@ -248,7 +250,7 @@ export async function GET(request: NextRequest) {
       everyDayHasOne ? -Infinity : 0,
     );
     const daily = {
-      average: { revenue: Math.round(totalRevenue / daysInPeriod(dateRange, period, dayOf)) },
+      average: { revenue: cents(totalRevenue / daysInPeriod(dateRange, period, dayOf)) },
       highest: { revenue: cents(highestDay) },
     };
 
@@ -321,6 +323,7 @@ export async function GET(request: NextRequest) {
       .map(([hazard, hours]) => ({
         hazard,
         hours: hours.reduce((sum, h) => sum + h, 0) / hours.length,
+        count: hours.length,
       }))
       .sort((a, b) => b.hours - a.hours);
 
@@ -420,10 +423,10 @@ export async function GET(request: NextRequest) {
         : 0;
 
     const periodComparison = {
-      current: { reports: totalReports, revenue: Math.round(totalRevenue) },
+      current: { reports: totalReports, revenue: totalRevenue },
       previous: {
         reports: prevTotalReports,
-        revenue: Math.round(prevTotalRevenue),
+        revenue: prevTotalRevenue,
       },
       changes: {
         reports: changeText(totalReports, prevTotalReports),
@@ -438,18 +441,18 @@ export async function GET(request: NextRequest) {
           change: changeText(totalReports, prevTotalReports),
         },
         totalRevenue: {
-          value: Math.round(totalRevenue),
+          value: totalRevenue,
           formatted: shortMoney(totalRevenue),
           change: changeText(totalRevenue, prevTotalRevenue),
         },
         avgReportValue: {
-          value: Math.round(avgReportValue),
-          formatted: `$${Math.round(avgReportValue).toLocaleString()}`,
+          value: cents(avgReportValue),
+          formatted: fullMoney(avgReportValue),
           change: changeText(avgReportValue, prevAvgReportValue),
         },
         avgCompletion: {
-          value: avgCompletionTime.toFixed(1),
-          formatted: `${avgCompletionTime.toFixed(1)} hrs`,
+          value: avgCompletionTime,
+          formatted: `${shownHours(avgCompletionTime)} hrs`,
           change: changeText(avgCompletionTime, prevAvgCompletion),
         },
       },
