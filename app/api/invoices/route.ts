@@ -234,16 +234,6 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  // A page from before this rule could make the same invoice twice.
-  if (request.headers.get("Idempotency-Key") === null) {
-    return apiError(request, {
-      code: "CONFLICT",
-      message:
-        "This page is out of date, so no invoice was made. Look in your invoices for it, then reload this page and try again if it is not there.",
-      status: 409,
-    });
-  }
-
   // RA-1266: Idempotency-Key guard prevents duplicate invoice creation
   // when a client retries a POST it never saw a response for.
   const response = await withIdempotency(request, userId, async (rawBody) => {
@@ -357,12 +347,22 @@ export async function POST(request: NextRequest) {
         throw new InvoiceInputError("An invoice cannot total less than zero");
       }
       if (totalIncGST > MAX_CENTS) return totalTooLarge(request);
+      // A page from before this rule could make the same invoice twice.
+      if (request.headers.get("Idempotency-Key") === null) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This page is out of date, so no invoice was made. Look in your invoices for it, then reload this page and try again if it is not there.",
+          status: 409,
+        });
+      }
+
       const year = new Date().getFullYear();
 
       // One number sequence per business, not per staff member.
       const sequenceScope = await invoiceSequenceScope(userId);
 
-      // The wrapper has already checked this header.
+      // The wrapper has already checked what this header says.
       const keyResult = getIdempotencyKey(request);
       const key = keyResult.ok ? keyResult.key : null;
 

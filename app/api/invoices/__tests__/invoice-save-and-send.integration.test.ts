@@ -232,6 +232,14 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     expect(await prisma.invoice.count({ where: { userId, customerName: "No Key" } })).toBe(0);
   });
 
+  it("says what is missing before asking for a reload", async () => {
+    const request = json("POST", "", { amount: 1000 });
+    request.headers.delete("Idempotency-Key");
+    const response = await POST(request);
+    expect(response.status).toBe(400);
+    expect(JSON.stringify(await response.json())).toContain("Customer name and email are required");
+  });
+
   it("deletes only the version the person was looking at", async () => {
     const invoice = await draft();
     const remove = (query: string) =>
