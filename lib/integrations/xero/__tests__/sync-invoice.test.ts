@@ -166,6 +166,23 @@ describe("syncInvoiceToXero", () => {
     },
   );
 
+  it("sends the account chosen for a line, and leaves out one Xero would refuse", async () => {
+    const fetchMock = mockFetchOnce(200, {
+      Invoices: [{ InvoiceID: "x", InvoiceNumber: "INV-001", Status: "SUBMITTED" }],
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const line = (xeroAccountCode: string | null) => ({
+      ...makeInvoice().lineItems![0],
+      xeroAccountCode,
+    });
+    await syncInvoiceToXero(
+      makeInvoice({ lineItems: [line("215"), line(null), line("not an account code")] }),
+      makeIntegration(),
+    );
+    const sent = JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].LineItems;
+    expect(sent.map((l: { AccountCode?: string }) => l.AccountCode)).toEqual(["215", undefined, undefined]);
+  });
+
   it("recovers from 409 by updating the existing invoice", async () => {
     const conflictBody = {
       Invoices: [{ InvoiceID: "xero-existing-id" }],

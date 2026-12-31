@@ -8,6 +8,8 @@ import {
   checkCurrency,
   checkEstimateLines,
   readDate,
+  readEmail,
+  readId,
   readLines,
   readText,
 } from "../read-invoice";
@@ -68,16 +70,45 @@ describe("readLines", () => {
     expect(() => readLines(value, AU)).toThrow(InvoiceInputError);
   });
 
-  it("lets only the Rounding line be negative, and never the whole", () => {
-    const rounding = { description: "Rounding", category: "Rounding", quantity: 1, unitPrice: -50 };
-    expect(readLines([line, rounding], AU).subtotalExGST).toBe(24700);
-    expect(() => readLines([rounding], AU)).toThrow(/less than zero/);
+  it("lets only a saved Rounding line be negative, by no more than it was, and never the whole", () => {
+    const rounding = { id: "r", description: "Rounding", category: "Rounding", quantity: 1, unitPrice: -50 };
+    const was = new Map([["r", -50]]);
+    expect(readLines([line, rounding], AU, was).subtotalExGST).toBe(24700);
+    expect(() => readLines([rounding], AU, was)).toThrow(/less than zero/);
+    for (const wrong of [
+      { ...rounding, id: undefined },
+      { ...rounding, id: "other" },
+      { ...rounding, unitPrice: -51 },
+      { ...rounding, quantity: 2 },
+      { ...rounding, category: "Labour" },
+    ]) {
+      expect(() => readLines([line, wrong], AU, was)).toThrow(/whole cents/);
+    }
+    // One saved above zero cannot be turned into a discount.
+    expect(() => readLines([line, rounding], AU, new Map([["r", 40]]))).toThrow(/whole cents/);
+  });
+
+  it("takes no part of a cent and no quantity of nothing", () => {
+    expect(() => readLines([{ ...line, unitPrice: 1099.9 }], AU)).toThrow(/whole cents/);
+    expect(() => readLines([{ ...line, quantity: 0 }], AU)).toThrow(/above 0/);
+    expect(() => readLines([{ ...line, unitPrice: Infinity }], AU)).toThrow(/whole cents/);
+    expect(() => readLines([{ ...line, quantity: "1e999" }], AU)).toThrow(/above 0/);
+  });
+
+  it("reads an id left blank as no id", () => {
+    expect(readLines([{ ...line, id: "", estimateLineItemId: "" }], AU).lines[0]).toMatchObject({
+      id: null,
+      fields: { estimateLineItemId: null },
+    });
+    expect([readId("", "clientId"), readId(" ", "clientId"), readId(null, "clientId")]).toEqual([null, null, null]);
+    expect(readId(undefined, "clientId")).toBeUndefined();
+    expect(readId(" c_1 ", "clientId")).toBe("c_1");
   });
 
   it("refuses a line too large to store, whatever a discount would take off", () => {
     expect(() => readLines([{ ...line, quantity: 1, unitPrice: MAX_CENTS }], AU)).toThrow(/too large/);
     // Its price alone cannot be stored, though the line comes to nothing.
-    expect(() => readLines([{ ...line, quantity: 0, unitPrice: MAX_CENTS + 1 }], AU)).toThrow(
+    expect(() => readLines([{ ...line, quantity: 0.000001, unitPrice: MAX_CENTS + 1 }], AU)).toThrow(
       /too large/,
     );
     expect(
@@ -87,6 +118,13 @@ describe("readLines", () => {
 });
 
 describe("the other fields", () => {
+  it("reads an address an email can go to, and refuses anything else", () => {
+    expect(readEmail(" a.b+c@mail.example.com.au ", "customerEmail")).toBe("a.b+c@mail.example.com.au");
+    for (const wrong of ["", "a", "a@b", "a@b.", "a@.com", "a b@c.com", "a@b.com, c@d.com", "A <a@b.com>"]) {
+      expect(() => readEmail(wrong, "customerEmail"), wrong).toThrow(/email address/);
+    }
+  });
+
   it("reads a day on the calendar and refuses anything else", () => {
     expect(readDate("2028-02-29", "dueDate")).toEqual(new Date("2028-02-29"));
     expect(readDate("2026-12-31T02:00:00.000Z", "dueDate")).toEqual(

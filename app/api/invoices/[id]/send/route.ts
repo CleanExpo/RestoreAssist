@@ -37,6 +37,12 @@ function isEmailConfigError(message: string): boolean {
 /** The invoice is not the version that was read. */
 class ChangedWhileSendingError extends Error {}
 
+/** Another request is sending it, and has not been answered yet. */
+class AlreadySendingError extends Error {}
+
+/** Longer than a send can take: the email's own limit, and the saves round it. */
+const SENDING_MS = EMAIL_SEND_TIMEOUT_MS + 10_000;
+
 /**
  * True only when the provider said no. A timeout, a dropped connection or a
  * success without a receipt can all follow an email that went.
@@ -223,6 +229,18 @@ export async function POST(
             },
           });
           if (reserved.count === 0) throw new ChangedWhileSendingError();
+          // Asked with the invoice held, so two people pressing Send at once
+          // are answered one after the other.
+          const sending = await tx.invoiceEmail.findFirst({
+            where: {
+              invoiceId: id,
+              emailType: "SENT",
+              resendEmailId: null,
+              sentAt: { gt: new Date(Date.now() - SENDING_MS) },
+            },
+            select: { id: true },
+          });
+          if (sending) throw new AlreadySendingError();
           const { updatedAt } = await tx.invoice.findUniqueOrThrow({
             where: { id },
             select: { updatedAt: true },
@@ -248,6 +266,16 @@ export async function POST(
           return { emailId: email.id, auditId: audit.id, updatedAt };
         });
       } catch (error: unknown) {
+        if (error instanceof AlreadySendingError) {
+          const response = apiError(request, {
+            code: "CONFLICT",
+            message:
+              "This invoice is being sent right now, so it was not sent again. Check it in a minute.",
+            status: 409,
+          });
+          response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+          return response;
+        }
         if (!(error instanceof ChangedWhileSendingError)) throw error;
         return notWhatWasShown(request);
       }

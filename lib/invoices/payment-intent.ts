@@ -15,13 +15,20 @@ export interface PaymentIntent {
   warned?: boolean;
 }
 
-// Each has its own entry, so clearing one never touches another tab's.
-const prefix = (invoiceId: string) => `invoice-payment:${invoiceId}:`;
+/** Whose payment, on which invoice: a shared browser never mixes two people's. */
+export interface PaymentOwner {
+  userId: string;
+  invoiceId: string;
+}
 
-export function readPaymentIntents(invoiceId: string): PaymentIntent[] {
+// Each has its own entry, so clearing one never touches another tab's.
+const prefix = ({ userId, invoiceId }: PaymentOwner) =>
+  `invoice-payment:${userId}:${invoiceId}:`;
+
+export function readPaymentIntents(on: PaymentOwner): PaymentIntent[] {
   try {
     return Object.keys(localStorage)
-      .filter((name) => name.startsWith(prefix(invoiceId)))
+      .filter((name) => name.startsWith(prefix(on)))
       .sort()
       .flatMap((name) => {
         try {
@@ -44,18 +51,18 @@ export function readPaymentIntents(invoiceId: string): PaymentIntent[] {
  * True once it is really kept. Storage can be off or full, and a payment sent
  * without this could be recorded twice after a reload, so do not send it.
  */
-export function savePaymentIntent(invoiceId: string, intent: PaymentIntent): boolean {
+export function savePaymentIntent(on: PaymentOwner, intent: PaymentIntent): boolean {
   try {
-    localStorage.setItem(prefix(invoiceId) + intent.key, JSON.stringify(intent));
-    return readPaymentIntents(invoiceId).some(({ key }) => key === intent.key);
+    localStorage.setItem(prefix(on) + intent.key, JSON.stringify(intent));
+    return readPaymentIntents(on).some(({ key }) => key === intent.key);
   } catch {
     return false;
   }
 }
 
-export function clearPaymentIntent(invoiceId: string, key: string) {
+export function clearPaymentIntent(on: PaymentOwner, key: string) {
   try {
-    localStorage.removeItem(prefix(invoiceId) + key);
+    localStorage.removeItem(prefix(on) + key);
   } catch {
     // It stays, and the same details are sent again under the same key.
   }
@@ -69,16 +76,16 @@ export function clearPaymentIntent(invoiceId: string, key: string) {
  * One that was not recorded is forgotten too: should it still arrive, it names
  * the balance it was worked out from, and is refused once that has changed.
  */
-export async function settlePaymentIntents(invoiceId: string): Promise<PaymentIntent[]> {
+export async function settlePaymentIntents(on: PaymentOwner): Promise<PaymentIntent[]> {
   const recorded: PaymentIntent[] = [];
-  for (const intent of readPaymentIntents(invoiceId)) {
+  for (const intent of readPaymentIntents(on)) {
     const outcome = await fetch(
-      `/api/invoices/${invoiceId}/payments?attempt=${encodeURIComponent(intent.key)}`,
+      `/api/invoices/${on.invoiceId}/payments?attempt=${encodeURIComponent(intent.key)}`,
     )
       .then(async (response) => (response.ok ? (await response.json()).outcome : null))
       .catch(() => null);
     if (outcome !== "recorded" && outcome !== "not-recorded") continue;
-    clearPaymentIntent(invoiceId, intent.key);
+    clearPaymentIntent(on, intent.key);
     if (outcome === "recorded") recorded.push(intent);
   }
   return recorded;
@@ -97,16 +104,16 @@ export type ChosenPayment =
  * details would be a second payment, so the person checks the list first.
  */
 export function choosePaymentIntent(
-  invoiceId: string,
+  on: PaymentOwner,
   typed: { amount: number } & Record<string, unknown>,
   amountDue: number,
 ): Promise<ChosenPayment> {
-  return oneTabAtATime(`invoice-payment:${invoiceId}`, (): ChosenPayment => {
+  return oneTabAtATime(prefix(on), (): ChosenPayment => {
     const details = JSON.stringify(typed);
-    const unanswered = readPaymentIntents(invoiceId);
+    const unanswered = readPaymentIntents(on);
     const sameAgain = unanswered.find((sent) => sent.details === details);
     if (sameAgain) {
-      return savePaymentIntent(invoiceId, sameAgain)
+      return savePaymentIntent(on, sameAgain)
         ? { intent: sameAgain }
         : { refused: "not-kept" };
     }
@@ -114,7 +121,7 @@ export function choosePaymentIntent(
     if (typed.amount > amountDue) return { refused: "over-balance" };
     if (unanswered.some((sent) => !sent.warned)) {
       for (const sent of unanswered) {
-        savePaymentIntent(invoiceId, { ...sent, warned: true });
+        savePaymentIntent(on, { ...sent, warned: true });
       }
       return { refused: "check-last-try" };
     }
@@ -125,9 +132,9 @@ export function choosePaymentIntent(
       // does not show.
       body: JSON.stringify({ ...typed, expectedAmountDue: amountDue }),
     };
-    if (!savePaymentIntent(invoiceId, intent)) return { refused: "not-kept" };
+    if (!savePaymentIntent(on, intent)) return { refused: "not-kept" };
     // The person has looked for these and gone on without them.
-    for (const sent of unanswered) clearPaymentIntent(invoiceId, sent.key);
+    for (const sent of unanswered) clearPaymentIntent(on, sent.key);
     return { intent };
   });
 }

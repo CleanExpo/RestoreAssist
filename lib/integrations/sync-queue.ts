@@ -6,6 +6,7 @@ import { withRateLimit } from "./rate-limiter";
 import { withCircuitBreaker, DEFAULT_CIRCUIT_OPTIONS } from "./circuit-breaker";
 import { retryWithExponentialBackoff, DEFAULT_RETRY_OPTIONS } from "./retry";
 // RA-902: real provider dispatch — replaces simulation stub
+import { externalTotalProblem } from "./external-total";
 import { syncInvoiceToXero } from "./xero";
 import { syncInvoiceToQuickBooks } from "./quickbooks";
 import { syncInvoiceToMYOB } from "./myob";
@@ -64,6 +65,19 @@ export async function queueInvoiceSync(
       console.log(
         `[Sync Queue] Upgraded priority for invoice ${invoiceId} to ${priority}`,
       );
+    }
+    if (existing.status === "COMPLETED" || existing.status === "FAILED") {
+      // That try is over. Asked for again, it goes again.
+      await prisma.invoiceSyncJob.updateMany({
+        where: { id: existing.id, status: existing.status },
+        data: {
+          status: "PENDING",
+          priority,
+          retryCount: 0,
+          errorMessage: null,
+          completedAt: null,
+        },
+      });
     }
     return existing.id;
   }
@@ -168,17 +182,28 @@ async function _processJob(
       throw new Error(`Invoice ${job.invoiceId} not found`);
     }
 
+    let saved: Awaited<ReturnType<typeof _syncInvoiceToProvider>> | undefined;
     await withRateLimit(provider, async () => {
       await withCircuitBreaker(
         serviceName,
         async () => {
           await retryWithExponentialBackoff(async () => {
-            await _syncInvoiceToProvider(invoice, provider);
+            saved = await _syncInvoiceToProvider(invoice, provider);
           }, DEFAULT_RETRY_OPTIONS);
         },
         DEFAULT_CIRCUIT_OPTIONS,
       );
     });
+
+    if (saved?.invoiceId) {
+      // Kept first, so another try changes this one instead of making another.
+      await prisma.invoice.update({
+        where: { id: invoice.id },
+        data: { externalInvoiceId: saved.invoiceId, externalSyncProvider: provider },
+      });
+    }
+    const wrongTotal = externalTotalProblem(invoice, saved);
+    if (wrongTotal) throw new Error(wrongTotal);
 
     // Mark completed
     await prisma.invoiceSyncJob.update({
@@ -412,7 +437,7 @@ async function _syncInvoiceToProvider(
     currency?: string | null;
   },
   provider: IntegrationProvider,
-): Promise<void> {
+): Promise<{ invoiceId?: string; total?: number }> {
   // Find the active integration for this provider + workspace/user
   const selection = await selectOAuthIntegration({
     prisma, userId: invoice.userId, provider,
@@ -429,26 +454,23 @@ async function _syncInvoiceToProvider(
 
   switch (provider) {
     case IntegrationProvider.XERO:
-      await syncInvoiceToXero(
+      return syncInvoiceToXero(
         invoice,
         integration as Integration,
         gstTreatment.country,
       );
-      break;
     case IntegrationProvider.QUICKBOOKS:
-      await syncInvoiceToQuickBooks(
+      return syncInvoiceToQuickBooks(
         invoice,
         integration as Integration,
         gstTreatment.country,
       );
-      break;
     case IntegrationProvider.MYOB:
-      await syncInvoiceToMYOB(
+      return syncInvoiceToMYOB(
         invoice,
         integration as Integration,
         gstTreatment.country,
       );
-      break;
     default:
       throw new Error(
         `Provider ${provider} does not support invoice sync via the durable queue`,

@@ -15,7 +15,7 @@ import {
 } from "pdf-lib";
 import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import { shownDiscountCents } from "@/lib/invoices/calc";
-import { OUTSTANDING_STATUSES } from "@/lib/invoice-status";
+import { isOverdueByDate } from "@/lib/invoice-status";
 
 interface BusinessInfo {
   businessName?: string | null;
@@ -337,7 +337,7 @@ async function renderInvoicePage(
 
   // Terms (no notes — see InvoiceData.invoice above)
   if (data.invoice.terms) {
-    await renderTerms(lastPage, {
+    const terms = await renderTerms(lastPage, {
       helvetica,
       helveticaBold,
       colors,
@@ -347,7 +347,38 @@ async function renderInvoicePage(
       margin,
       addPage,
     });
+    lastPage = terms.page;
+    yPosition = terms.yPosition - 20;
   }
+
+  // A closing note too long for the strip at the foot of each page is given
+  // here in full, once.
+  const closing = closingLines(data.invoice.footer, width - 2 * margin, helvetica);
+  if (closing.length > FOOTER_LINES) {
+    for (const line of closing) {
+      if (yPosition < FOOTER_CLEARANCE) {
+        lastPage = addPage();
+        yPosition = height - margin;
+      }
+      lastPage.drawText(line, {
+        x: margin,
+        y: yPosition,
+        size: 8,
+        font: helvetica,
+        color: colors.darkGray,
+      });
+      yPosition -= 10;
+    }
+  }
+}
+
+/** Lines of the closing note that fit under the divider, above the page number. */
+const FOOTER_LINES = 2;
+
+function closingLines(footer: string | null | undefined, maxWidth: number, font: PDFFont) {
+  return (footer || "Thank you for your business!")
+    .split(/\r?\n/)
+    .flatMap((part) => wrapText(sanitizeTextForPDF(part), maxWidth, font, 8));
 }
 
 /**
@@ -1146,7 +1177,14 @@ async function renderPaymentsSection(
   if (yPosition - 20 < FOOTER_CLEARANCE) newPage();
   drawHeading();
 
+  // The reference stops short of the amount, and goes on below when it is long.
+  const referenceX = margin + 220;
+  const amountX = width - margin - 70;
+
   payments.forEach((payment) => {
+    const reference = payment.reference
+      ? wrapText(sanitizeTextForPDF(payment.reference), amountX - referenceX - 10, helvetica, 9)
+      : [];
     if (yPosition < FOOTER_CLEARANCE) {
       newPage();
       drawHeading();
@@ -1168,22 +1206,29 @@ async function renderPaymentsSection(
       color: colors.darkGray,
     });
 
-    if (payment.reference) {
-      page.drawText(sanitizeTextForPDF(payment.reference), {
-        x: margin + 220,
+    page.drawText(formatCurrency(payment.amount), {
+      x: amountX,
+      y: yPosition,
+      size: 9,
+      font: helveticaBold,
+      color: colors.green,
+    });
+
+    reference.forEach((line, index) => {
+      if (index > 0) {
+        yPosition -= 11;
+        if (yPosition < FOOTER_CLEARANCE) {
+          newPage();
+          drawHeading();
+        }
+      }
+      page.drawText(line, {
+        x: referenceX,
         y: yPosition,
         size: 9,
         font: helvetica,
         color: colors.darkGray,
       });
-    }
-
-    page.drawText(formatCurrency(payment.amount), {
-      x: width - margin - 70,
-      y: yPosition,
-      size: 9,
-      font: helveticaBold,
-      color: colors.green,
     });
 
     yPosition -= 15;
@@ -1214,7 +1259,7 @@ async function renderTerms(
     /** Terms continue on a new page rather than being cut. */
     addPage: () => PDFPage;
   },
-): Promise<number> {
+): Promise<{ page: PDFPage; yPosition: number }> {
   const { helvetica, helveticaBold, colors, invoice, width, margin } = options;
   let yPosition = options.yPosition;
   // Before each line: start a new page when this one has reached the footer.
@@ -1256,7 +1301,7 @@ async function renderTerms(
     });
   }
 
-  return yPosition;
+  return { page, yPosition };
 }
 
 /**
@@ -1286,18 +1331,13 @@ async function renderFooter(
     color: colors.dividerGray,
   });
 
-  // Footer text
-  let footerText = "Thank you for your business!";
-  if (invoice.footer) {
-    footerText = invoice.footer;
-  }
-
-  const footerLines = wrapText(footerText, width - 2 * margin, helvetica, 8);
+  // Footer text. One that doesn't fit is printed in full after the terms.
+  const footerLines = closingLines(invoice.footer, width - 2 * margin, helvetica);
   let footerY = 50;
 
-  footerLines.forEach((line) => {
+  (footerLines.length > FOOTER_LINES ? [] : footerLines).forEach((line) => {
     const lineWidth = helvetica.widthOfTextAtSize(line, 8);
-    page.drawText(sanitizeTextForPDF(line), {
+    page.drawText(line, {
       x: (width - lineWidth) / 2,
       y: footerY,
       size: 8,
@@ -1343,10 +1383,8 @@ function formatDate(date: Date): string {
  * Check if invoice is overdue
  */
 function isOverdue(invoice: InvoiceData["invoice"]): boolean {
-  if (!(OUTSTANDING_STATUSES as readonly string[]).includes(invoice.status)) {
-    return false;
-  }
-  return new Date(invoice.dueDate) < new Date();
+  // The rule the pages use: not before the day it is due has gone by.
+  return isOverdueByDate(invoice.status, invoice.dueDate, invoice.amountDue);
 }
 
 /**
@@ -1431,7 +1469,18 @@ function wrapText(
   font: PDFFont,
   fontSize: number,
 ): string[] {
-  const words = text.split(" ");
+  // A word wider than the space is cut to fit it.
+  const words = text.split(" ").flatMap((word) => {
+    const parts: string[] = [];
+    let rest = word;
+    while (rest.length > 1 && font.widthOfTextAtSize(rest, fontSize) > maxWidth) {
+      let end = rest.length - 1;
+      while (end > 1 && font.widthOfTextAtSize(rest.slice(0, end), fontSize) > maxWidth) end--;
+      parts.push(rest.slice(0, end));
+      rest = rest.slice(end);
+    }
+    return [...parts, rest];
+  });
   const lines: string[] = [];
   let currentLine = "";
 

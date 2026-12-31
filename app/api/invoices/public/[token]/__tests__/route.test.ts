@@ -7,21 +7,25 @@ vi.mock("@/lib/rate-limiter", () => ({
   applyRateLimit: vi.fn().mockResolvedValue(null),
 }));
 
-const { auditFindFirst, invoiceFindFirst, invoiceUpdateMany } = vi.hoisted(() => ({
+const { $transaction, auditFindFirst, invoiceFindFirst, invoiceUpdateMany } = vi.hoisted(() => ({
+  $transaction: vi.fn(),
   auditFindFirst: vi.fn(),
   invoiceFindFirst: vi.fn(),
   invoiceUpdateMany: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
     invoice: {
       findFirst: invoiceFindFirst,
       updateMany: invoiceUpdateMany,
     },
     invoiceAuditLog: { findFirst: auditFindFirst },
-  },
-}));
+    $transaction,
+  };
+  $transaction.mockImplementation((work: (tx: unknown) => unknown) => work(prisma));
+  return { prisma };
+});
 
 import { GET } from "../route";
 
@@ -162,6 +166,8 @@ describe("GET /api/invoices/public/[token]", () => {
     });
     const { invoice } = await res.json();
     expect(invoice).toMatchObject({ discountCents: 2000, shippingCents: 5000, creditedCents: 3000 });
+    // Both read at one moment, so a credit cannot land between them.
+    expect($transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "RepeatableRead" });
     expect(invoice).not.toHaveProperty("discountPercentage");
     expect(invoice).not.toHaveProperty("shippingAmount");
   });

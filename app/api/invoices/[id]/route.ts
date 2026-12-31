@@ -24,9 +24,12 @@ import {
   checkCurrency,
   checkEstimateLines,
   readDate,
+  readEmail,
+  readId,
   readLines,
   readText,
 } from "@/lib/invoices/read-invoice";
+import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
 import { mergeAdjustments } from "@/lib/invoices/merge-adjustments";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
 import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
@@ -275,8 +278,28 @@ class AdjustmentsRefusedError extends Error {
   }
 }
 
-/** Rolls the edit back: someone saved the invoice after this editor opened it. */
+/** Rolls back: someone saved the invoice after this page opened it. */
 class ChangedSinceOpenedError extends Error {}
+
+/** The version a page says it is looking at. */
+function readVersion(value: unknown): Date {
+  const at = typeof value === "string" ? new Date(value) : null;
+  if (at && !Number.isNaN(at.getTime())) return at;
+  throw new InvoiceInputError("expectedUpdatedAt must be a date", {
+    expectedUpdatedAt: "Must be a date",
+  });
+}
+
+/** Call under the row lock. */
+async function refuseIfChanged(tx: Prisma.TransactionClient, id: string, openedAt: Date) {
+  const saved = await tx.invoice.findUniqueOrThrow({
+    where: { id },
+    select: { updatedAt: true },
+  });
+  if (saved.updatedAt.getTime() !== openedAt.getTime()) {
+    throw new ChangedSinceOpenedError();
+  }
+}
 
 export async function PUT(
   request: NextRequest,
@@ -339,9 +362,7 @@ export async function PUT(
       });
     }
     const {
-      clientId,
       customerName,
-      customerEmail,
       customerPhone,
       customerAddress,
       customerABN,
@@ -370,9 +391,7 @@ export async function PUT(
     }
 
     for (const [field, value] of Object.entries({
-      clientId,
       customerName,
-      customerEmail,
       customerPhone,
       customerAddress,
       customerABN,
@@ -382,20 +401,35 @@ export async function PUT(
     })) {
       readText(value, field);
     }
+    const clientId = readId(body.clientId, "clientId");
+    const sentEmail = readText(body.customerEmail, "customerEmail");
     checkCurrency(currency, gstTreatment.currency);
+    // A customer typed in by hand is another one when the name and the email
+    // both change. One of them alone is a correction.
+    const differs = (sent: string | null | undefined, saved: string | null) =>
+      sent !== undefined && (sent ?? "").trim().toLowerCase() !== (saved ?? "").trim().toLowerCase();
     const clientChanged =
-      clientId !== undefined && (clientId || null) !== existing.clientId;
+      (clientId !== undefined && clientId !== existing.clientId) ||
+      (differs(customerName, existing.customerName) &&
+        differs(sentEmail, existing.customerEmail));
     // Another customer's invoice says who it is for: nothing of the last one
     // may stay on it.
-    for (const [field, value] of Object.entries({ customerName, customerEmail })) {
+    for (const [field, value] of Object.entries({ customerName, customerEmail: sentEmail })) {
       if (value === undefined ? clientChanged : !value?.trim()) {
         throw new InvoiceInputError("Customer name and email are required", {
           [field]: "Required",
         });
       }
     }
+    // One already saved in another form stays usable until it is changed.
+    const customerEmail =
+      sentEmail && sentEmail !== existing.customerEmail
+        ? readEmail(sentEmail, "customerEmail")
+        : sentEmail;
     const read =
-      lineItems === undefined ? null : readLines(lineItems, gstTreatment);
+      lineItems === undefined
+        ? null
+        : readLines(lineItems, gstTreatment, await savedRoundingLines(id));
 
     // D-021: a linked client is read back through this invoice.
     if (
@@ -412,31 +446,14 @@ export async function PUT(
 
     // The editor sends every field, so saving over a newer version would undo
     // it. Only the version it opened is replaced.
-    const openedAt = new Date(expectedUpdatedAt);
-    if (Number.isNaN(openedAt.getTime())) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "expectedUpdatedAt must be a date",
-        status: 400,
-      });
-    }
-    /** Call under the row lock. */
-    const refuseIfChanged = async (tx: Prisma.TransactionClient) => {
-      const saved = await tx.invoice.findUniqueOrThrow({
-        where: { id },
-        select: { updatedAt: true },
-      });
-      if (saved.updatedAt.getTime() !== openedAt.getTime()) {
-        throw new ChangedSinceOpenedError();
-      }
-    };
+    const openedAt = readVersion(expectedUpdatedAt);
 
     /** A detail not sent stays as it is, unless it was the former client's. */
     const keepOrClear = (value: string | null | undefined) =>
       value === undefined && clientChanged ? null : value;
 
     const updateData: any = {
-      clientId: clientId === "" ? null : clientId,
+      clientId,
       customerName,
       customerEmail,
       customerPhone: keepOrClear(customerPhone),
@@ -533,7 +550,7 @@ export async function PUT(
           userId: session.user.id,
           mutation: "edit",
         });
-        await refuseIfChanged(tx);
+        await refuseIfChanged(tx, id, openedAt);
 
         const totals = await settleTotals(tx, { subtotalExGST, gstAmount });
 
@@ -564,9 +581,14 @@ export async function PUT(
         const create: Prisma.InvoiceLineItemCreateWithoutInvoiceInput[] = [];
         for (const line of sentLines) {
           const saved = savedLines.get(line.id ?? "");
-          if (line.id === null || saved === undefined) {
+          if (line.id === null) {
             create.push(line.fields);
             continue;
+          }
+          if (saved === undefined) {
+            throw new InvoiceInputError("A line names a saved line that is not on this invoice", {
+              lineItems: "id must be a line of this invoice, or left out for a new one",
+            });
           }
           savedLines.delete(line.id);
           update.push({
@@ -667,7 +689,7 @@ export async function PUT(
           userId: session.user.id,
           mutation: "edit",
         });
-        await refuseIfChanged(tx);
+        await refuseIfChanged(tx, id, openedAt);
         let totals = {};
         if (adjustmentsSent) {
           const lines = await tx.invoiceLineItem.aggregate({
@@ -759,6 +781,15 @@ export async function PUT(
   }
 }
 
+/** What each Rounding line on the invoice comes to, by its id. */
+async function savedRoundingLines(invoiceId: string): Promise<Map<string, number>> {
+  const lines = await prisma.invoiceLineItem.findMany({
+    where: { invoiceId, category: ROUNDING_LINE_CATEGORY },
+    select: { id: true, subtotal: true },
+  });
+  return new Map(lines.map(({ id, subtotal }) => [id, subtotal]));
+}
+
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -809,6 +840,19 @@ export async function DELETE(
       });
     }
 
+    // What is deleted is what the person was looking at, never a newer draft.
+    const sent = request.nextUrl.searchParams.get("expectedUpdatedAt");
+    if (sent === null) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "This page is out of date, so nothing was deleted. Reload it, then delete the invoice if it should still go.",
+        status: 409,
+      });
+    }
+    const openedAt = readVersion(sent);
+    if (invoice.updatedAt.getTime() !== openedAt.getTime()) throw new ChangedSinceOpenedError();
+
     // First, while the rows naming its payment pages still exist.
     await closeStaleCheckouts(id);
 
@@ -821,6 +865,7 @@ export async function DELETE(
         userId: session.user.id,
         mutation: "delete",
       });
+      await refuseIfChanged(tx, id, openedAt);
       await tx.invoice.delete({ where: { id, ...mine } });
     });
 
@@ -844,6 +889,22 @@ export async function DELETE(
   } catch (error: any) {
     if (error instanceof InvoiceNotMutableError) {
       return invoiceNotMutableResponse(request, error);
+    }
+    if (error instanceof InvoiceInputError) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: error.message,
+        status: 400,
+        fields: error.fields,
+      });
+    }
+    if (error instanceof ChangedSinceOpenedError) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "This invoice was changed after you opened it, so it was not deleted. Look at the latest version, then delete it if it should still go.",
+        status: 409,
+      });
     }
     return fromException(request, error, { stage: "invoice-delete" });
   }

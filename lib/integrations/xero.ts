@@ -11,6 +11,7 @@ import { type Country, getGstTreatment } from "../gst-rules";
 import { getGSTTreatment } from "../gst-treatment-rules";
 import { invoiceAdjustmentLines } from "../invoices/adjustment-lines";
 import { isOAuthIntegration } from "./identity";
+import { isValidXeroAccountCode } from "./xero/account-code-resolver";
 
 async function getInvoiceAccessToken(integration: Integration): Promise<string> {
   if (!isOAuthIntegration(integration, "XERO")) {
@@ -139,6 +140,11 @@ export async function syncInvoiceToXero(
           item.description + (item.category ? ` (${item.category})` : ""),
         Quantity: item.quantity,
         UnitAmount: (item.unitPrice / 100).toFixed(2),
+        // The account chosen for this line. Without one, Xero uses its own.
+        ...(item.xeroAccountCode &&
+          isValidXeroAccountCode(item.xeroAccountCode) && {
+            AccountCode: item.xeroAccountCode,
+          }),
         TaxType: xeroTaxType(item, gst),
         LineAmount: (item.subtotal / 100).toFixed(2),
         TrackingCategories: tracking,

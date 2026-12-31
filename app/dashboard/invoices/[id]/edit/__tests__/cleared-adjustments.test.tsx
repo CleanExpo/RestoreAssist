@@ -201,3 +201,20 @@ it("names a line that is not finished instead of leaving it out", async () => {
   expect(sent).toHaveLength(0);
   expect(toast.error).toHaveBeenLastCalledWith("Line 2 needs a description, or remove it");
 });
+
+it("sends an id only for a line the invoice already has", async () => {
+  const { sent, save } = await open();
+  fireEvent.click(screen.getByRole("button", { name: /add (line )?item/i }));
+  const last = (label: string) =>
+    screen.getAllByText(label, { selector: "label" }).at(-1)!.nextElementSibling as HTMLInputElement;
+  fireEvent.change(last("Description *"), { target: { value: "Labour" } });
+  // A price has to be typed: a line left without one is not free.
+  expect(last("Unit Price ($) *").value).toBe("");
+  await save();
+  expect(sent).toHaveLength(0);
+  fireEvent.change(last("Unit Price ($) *"), { target: { value: "0" } });
+  await save();
+  const lines = sent[0].lineItems as object[];
+  expect(lines).toMatchObject([{ id: "l1" }, { description: "Labour", unitPrice: 0 }]);
+  expect(lines[1]).not.toHaveProperty("id");
+});

@@ -11,8 +11,17 @@ vi.mock("@/lib/gst/resolve-user-gst", () => ({
     currency: "AUD",
   }),
 }));
-// No Idempotency-Key header is sent, so withIdempotency passes straight
-// through to the handler — the real implementation is fine here.
+// The key is kept elsewhere; run the handler on the raw body.
+vi.mock("@/lib/idempotency", async (original) => ({
+  ...(await original<typeof import("@/lib/idempotency")>()),
+  getIdempotencyKey: () => ({ ok: true, key: "k" }),
+  completeIdempotentSuccessInTransaction: async () => true,
+  withIdempotency: async (
+    req: NextRequest,
+    _userId: string,
+    handler: (raw: string) => Promise<Response>,
+  ) => handler(await req.text()),
+}));
 
 const {
   txSequenceUpsert,
@@ -67,7 +76,7 @@ const postReq = (body: unknown) =>
   new NextRequest("http://localhost/api/invoices", {
     method: "POST",
     body: JSON.stringify(body),
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "Idempotency-Key": "k" },
   });
 
 const validBase = {

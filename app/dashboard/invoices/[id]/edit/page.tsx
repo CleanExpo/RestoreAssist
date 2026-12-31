@@ -122,10 +122,13 @@ export default function EditInvoicePage({
       description: "",
       category: "",
       quantity: 1,
-      unitPrice: 0,
+      unitPrice: NaN,
       gstRate: DEFAULT_GST_TREATMENT.ratePercent,
     },
   ]);
+
+  // Only a line the invoice already has is sent with its id.
+  const savedLineIds = useRef(new Set<string>());
 
   const [discountType, setDiscountType] = useState<"amount" | "percentage">(
     "amount",
@@ -202,6 +205,7 @@ export default function EditInvoicePage({
           );
           setDueInDays(days >= 0 ? days : 30);
         }
+        savedLineIds.current = new Set(inv.lineItems?.map((li) => li.id));
         setLineItems(
           inv.lineItems?.length
             ? inv.lineItems.map((li) => ({
@@ -219,7 +223,7 @@ export default function EditInvoicePage({
                   description: "",
                   category: "",
                   quantity: 1,
-                  unitPrice: 0,
+                  unitPrice: NaN,
                   gstRate: invoiceGstRate,
                 },
               ],
@@ -292,7 +296,7 @@ export default function EditInvoicePage({
         description: "",
         category: "",
         quantity: 1,
-        unitPrice: 0,
+        unitPrice: NaN,
         gstRate: defaultGstRate,
       },
     ]);
@@ -322,7 +326,7 @@ export default function EditInvoicePage({
     const { subtotalExGST, gstAmount, totalIncGST } = calculateInvoiceTotals({
       lineItems: lineItems.map((item) => ({
         quantity: item.quantity,
-        unitPrice: dollarsToCents(item.unitPrice),
+        unitPrice: dollarsToCents(item.unitPrice || 0),
         gstRate: item.gstRate,
       })),
       discountAmount:
@@ -374,7 +378,7 @@ export default function EditInvoicePage({
         invoiceDate,
         dueDate,
         lineItems: lineItems.map((item) => ({
-          id: item.id,
+          id: savedLineIds.current.has(item.id) ? item.id : undefined,
           description: item.description.trim(),
           category: item.category?.trim() || null,
           quantity: item.quantity,
@@ -671,12 +675,13 @@ export default function EditInvoicePage({
                     <input
                       type="number"
                       step="0.01"
-                      value={item.unitPrice}
+                      value={Number.isNaN(item.unitPrice) ? "" : item.unitPrice}
                       onChange={(e) =>
                         updateLineItem(
                           item.id,
                           "unitPrice",
-                          parseFloat(e.target.value) || 0,
+                          // Emptied is not free: it has to be typed.
+                          parseFloat(e.target.value),
                         )
                       }
                       required
@@ -694,7 +699,7 @@ export default function EditInvoicePage({
                       <LineExIncPrices
                         amounts={lineAmountsCents(
                           item.quantity,
-                          dollarsToCents(item.unitPrice),
+                          dollarsToCents(item.unitPrice || 0),
                           item.gstRate,
                         )}
                       />

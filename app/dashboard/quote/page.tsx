@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import {
   Droplets,
@@ -20,6 +20,7 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { quoteToInvoiceLineItems } from "@/lib/quotes/quote-calc";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { addDaysLocalDateInputValue, toLocalDateInputValue } from "@/lib/invoices/calc";
 import { postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
 import {
   readBlockedPricing,
@@ -277,8 +278,14 @@ export default function QuotePage() {
     }
   };
 
+  // The quote an invoice was made from, so pressing again makes no other.
+  const made = useRef<QuoteResponse | null>(null);
+  // The dates of the first try, kept for that quote: trying again after midnight
+  // must send the very same invoice.
+  const dates = useRef<{ of: QuoteResponse; invoiceDate: string; dueDate: string } | null>(null);
+
   const handleCreateInvoiceDraft = async () => {
-    if (!quoteResult || !gstKnown) return;
+    if (!quoteResult || !gstKnown || made.current === quoteResult) return;
     setInvoiceError(null);
     const fail = (message: string) => {
       setInvoiceError(message);
@@ -293,10 +300,15 @@ export default function QuotePage() {
     }
     setSavingInvoice(true);
     try {
-      const due = new Date();
-      due.setDate(due.getDate() + 14);
-      // Midday, so trying again sends the very same invoice.
-      due.setHours(12, 0, 0, 0);
+      if (dates.current?.of !== quoteResult) {
+        const today = new Date();
+        dates.current = {
+          of: quoteResult,
+          invoiceDate: toLocalDateInputValue(today),
+          dueDate: addDaysLocalDateInputValue(today, 14),
+        };
+      }
+      const { invoiceDate, dueDate } = dates.current;
       const lineItems = quoteToInvoiceLineItems(
         quoteResult,
         gstTreatment.ratePercent,
@@ -307,7 +319,8 @@ export default function QuotePage() {
         customerEmail: email,
         customerPhone: quoteResult.client.phone || undefined,
         customerAddress: quoteResult.client.address || undefined,
-        dueDate: due.toISOString(),
+        invoiceDate,
+        dueDate,
         notes: `Created from Quote Generator ${quoteResult.quoteNumber}`,
         source: "quote_generator",
         lineItems,
@@ -316,6 +329,7 @@ export default function QuotePage() {
         fail(posted.message);
         return;
       }
+      made.current = quoteResult;
       setSavedInvoiceId(posted.id);
       toast.success(
         posted.already

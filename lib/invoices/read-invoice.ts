@@ -33,6 +33,21 @@ export function readText(value: unknown, field: string): string | null | undefin
   throw new InvoiceInputError(`${field} must be text`, { [field]: "Must be text" });
 }
 
+/** An address an email can be sent to: one @, and a name with a dot after it. */
+export function readEmail(value: string, field: string): string {
+  const email = value.trim();
+  if (/^[^\s@<>,;"]+@[^\s@<>,;".]+(\.[^\s@<>,;".]+)+$/.test(email)) return email;
+  throw new InvoiceInputError("Customer email must be an email address", {
+    [field]: "Must be an email address",
+  });
+}
+
+/** An id, or null when the field was left blank. Undefined when it was not sent. */
+export function readId(value: unknown, field: string): string | null | undefined {
+  const id = readText(value, field);
+  return id === undefined ? undefined : id?.trim() || null;
+}
+
 /** A day on the calendar, with or without a time. Undefined when left blank. */
 export function readDate(value: unknown, field: string): Date | undefined {
   if (isBlank(value)) return undefined;
@@ -87,7 +102,16 @@ export interface ReadLines {
   gstAmount: number;
 }
 
-export function readLines(value: unknown, treatment: GstTreatment): ReadLines {
+/**
+ * `savedRounding` is what each Rounding line already on the invoice comes to,
+ * by its id. Only such a line may be negative: nobody can add one, or take more
+ * off with it than the invoice was generated with.
+ */
+export function readLines(
+  value: unknown,
+  treatment: GstTreatment,
+  savedRounding: ReadonlyMap<string, number> = new Map(),
+): ReadLines {
   if (!Array.isArray(value) || !value.every((l) => l !== null && typeof l === "object" && !Array.isArray(l))) {
     throw new InvoiceInputError("lineItems must be a list of lines");
   }
@@ -95,7 +119,7 @@ export function readLines(value: unknown, treatment: GstTreatment): ReadLines {
     throw new InvoiceInputError("At least one line item is required");
   }
   const lines = value.map((item: Record<string, unknown>, index) =>
-    readLine(item, index, treatment),
+    readLine(item, index, treatment, savedRounding),
   );
   const ids = lines.flatMap(({ id }) => (id === null ? [] : [id]));
   if (new Set(ids).size !== ids.length) {
@@ -115,6 +139,7 @@ function readLine(
   item: Record<string, unknown>,
   index: number,
   treatment: GstTreatment,
+  savedRounding: ReadonlyMap<string, number>,
 ): ReadLine {
   const refuse = (field: string, problem: string): never => {
     throw new InvoiceInputError(`Line item ${index + 1}: ${field} ${problem}`, {
@@ -133,15 +158,18 @@ function readLine(
   const category = text("category");
 
   const quantity = strictNumber(item.quantity);
-  if (!(quantity >= 0)) return refuse("quantity", "must be a number, 0 or more");
+  // The invoice forms ask for the same.
+  if (!(quantity > 0)) return refuse("quantity", "must be a number above 0");
 
-  const unitPrice = Math.round(strictNumber(item.unitPrice));
+  const unitPrice = strictNumber(item.unitPrice);
+  const id = text("id") || null;
   // RA-7650: only the Rounding line of a generated invoice may be negative.
-  if (
-    Number.isNaN(unitPrice) ||
-    (unitPrice < 0 && category !== ROUNDING_LINE_CATEGORY)
-  ) {
-    return refuse("unitPrice", "must be an amount in cents, 0 or more");
+  const lowest =
+    category === ROUNDING_LINE_CATEGORY && id !== null
+      ? Math.min(0, savedRounding.get(id) ?? 0)
+      : 0;
+  if (!Number.isInteger(unitPrice) || unitPrice * quantity < lowest) {
+    return refuse("unitPrice", "must be an amount in whole cents, 0 or more");
   }
 
   const gstRate = isBlank(item.gstRate)
@@ -160,7 +188,7 @@ function readLine(
   }
 
   return {
-    id: text("id") ?? null,
+    id,
     fields: {
       description,
       category,
@@ -171,7 +199,8 @@ function readLine(
       gstAmount,
       total,
       sortOrder: index,
-      estimateLineItemId: text("estimateLineItemId"),
+      // Left blank, it names no line.
+      estimateLineItemId: text("estimateLineItemId") === "" ? null : text("estimateLineItemId"),
     },
   };
 }

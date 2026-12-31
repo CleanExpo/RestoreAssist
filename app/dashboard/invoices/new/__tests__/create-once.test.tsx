@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Pressing Create again after a lost answer makes one invoice, for one customer. */
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const push = vi.hoisted(() => vi.fn());
@@ -15,7 +15,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import toast from "react-hot-toast";
-import { CHECK_LAST_INVOICE } from "@/lib/invoices/post-invoice-once";
+import { CHECK_LAST_INVOICE, NOT_KEPT } from "@/lib/invoices/post-invoice-once";
 import NewInvoicePage from "../page";
 
 let sent: Array<{ key: string | null; body: Record<string, unknown> }>;
@@ -60,10 +60,13 @@ async function open() {
   });
   type("Description *", "Drying");
   type("Unit Price ($) *", "200");
-  return () =>
-    act(async () => {
+  return async () => {
+    await act(async () => {
       fireEvent.submit(container.querySelector("form")!);
     });
+    // Cancel is locked for as long as the invoice is being made.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled());
+  };
 }
 
 it("sends the same request under the same key until it is answered", async () => {
@@ -162,4 +165,38 @@ it("carries nothing of a client over to someone typed in by hand", async () => {
     customerABN: null,
   });
   expect(sent[0].body).not.toHaveProperty("clientId");
+});
+
+it("makes no second invoice when Create is pressed again before the page has gone", async () => {
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  await create();
+  await create();
+  expect(sent).toHaveLength(1);
+});
+
+it("sends nothing when the browser cannot keep a note of the invoice", async () => {
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  // Blocked outright, or taken and quietly dropped.
+  for (const setItem of [() => { throw new DOMException("blocked", "SecurityError"); }, () => {}]) {
+    const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(setItem);
+    await create();
+    storage.mockRestore();
+    expect(toast.error).toHaveBeenLastCalledWith(NOT_KEPT);
+  }
+  expect(sent).toHaveLength(0);
+});
+
+it("asks for a price that was left empty instead of making the line free", async () => {
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  type("Unit Price ($) *", "");
+  await create();
+  expect(sent).toHaveLength(0);
+  expect(toast.error).toHaveBeenLastCalledWith("Line 1 needs a price");
+  expect(field("Unit Price ($) *").value).toBe("");
 });

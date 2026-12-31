@@ -53,7 +53,15 @@ let status: string;
 /** What the server says became of an unanswered payment. */
 let outcome: string;
 let emails: object[];
-let confirmed: boolean;
+let confirmed: boolean | undefined;
+/** The answer to a payment is cut off after its status. */
+let cutOff: boolean;
+let deleted: string[];
+/** Holds back the next load of the invoice until it is called. */
+let slow: Promise<void> | null;
+let shippingAmount: number;
+/** What the balance is by the time the page asks about a lost payment. */
+let dueWhenAsked: number | null;
 
 beforeEach(async () => {
   keys = [];
@@ -67,13 +75,20 @@ beforeEach(async () => {
   outcome = "pending";
   emails = [];
   confirmed = true;
+  cutOff = false;
+  deleted = [];
+  slow = null;
+  shippingAmount = 0;
+  dueWhenAsked = null;
   localStorage.clear();
   toast.error.mockClear();
+  toast.success.mockClear();
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url.startsWith("/api/invoices/inv_1/payments?attempt=")) {
+        amountDue = dueWhenAsked ?? amountDue;
         return { ok: true, status: 200, json: async () => ({ outcome }) };
       }
       if (url === "/api/invoices/inv_1/payments") {
@@ -89,7 +104,7 @@ beforeEach(async () => {
               ? { "Idempotent-Replayed": "true" }
               : {},
           ),
-          json: async () => ({}),
+          json: async () => (answer === 201 && !cutOff ? { payment: { id: "pay_1" } } : {}),
         };
       }
       if (url === "/api/invoices/inv_1/variations" && variationsStatus !== 200) {
@@ -102,12 +117,22 @@ beforeEach(async () => {
         if (answer === "lost") throw new TypeError("network");
         return { ok: answer === 200, status: answer, json: async () => ({ confirmed }) };
       }
+      if (init?.method === "DELETE") {
+        deleted.push(url);
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      const now = { ...invoice, status, amountDue, creditedCents, emails, shippingAmount };
+      if (url === "/api/invoices/inv_1" && slow) {
+        const wait = slow;
+        slow = null;
+        await wait;
+      }
       return {
         ok: true,
         status: 200,
         json: async () =>
           url === "/api/invoices/inv_1"
-            ? { invoice: { ...invoice, status, amountDue, creditedCents, emails } }
+            ? { invoice: now }
             : { variations: [], addons: [], owned: [] },
       };
     }),
@@ -301,6 +326,9 @@ it("says a lost payment was recorded, then takes an equal one as another payment
   expect(toast.success).toHaveBeenLastCalledWith(
     expect.stringMatching(/earlier payment of \$30\.00 was recorded/),
   );
+  // It is off the form, so one more press cannot record it again.
+  if (!document.querySelector('form input[type="number"]')) await open();
+  expect(amountBox().value).toBe("");
   await pay("30");
   expect(keys).toHaveLength(2);
   expect(keys[1]).not.toBe(keys[0]);
@@ -371,4 +399,87 @@ it("says when the email was not confirmed, and sends again only when asked", asy
   expect(sendKeys).toHaveLength(2);
   expect(sendKeys[1]).not.toBe(sendKeys[0]);
   expect(screen.queryByText(/could not confirm/)).toBeNull();
+});
+
+const show = async () => {
+  cleanup();
+  await act(async () => {
+    render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+  });
+};
+
+it("does not take a cut-off answer for a payment, and tries again under the same key", async () => {
+  answers = [201, 201];
+  cutOff = true;
+  await open();
+  await pay("30");
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenLastCalledWith(expect.stringMatching(/could not confirm the payment/));
+  cutOff = false;
+  await pay("30");
+  expect(keys[1]).toBe(keys[0]);
+});
+
+it("does not take a cut-off answer for a sent email, and asks again under the same key", async () => {
+  status = "DRAFT";
+  await show();
+  answers = [200, 200];
+  confirmed = undefined;
+  const send = () =>
+    act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send Invoice" }));
+    });
+  await send();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenLastCalledWith(expect.stringMatching(/could not confirm the invoice was sent/));
+  confirmed = true;
+  await send();
+  expect(sendKeys[1]).toBe(sendKeys[0]);
+});
+
+it("offers to send again only while the invoice can still be sent", async () => {
+  emails = [{ emailType: "SENT", sentAt: "2026-11-03T01:00:00.000Z", resendEmailId: null }];
+  status = "OVERDUE";
+  await show();
+  expect(screen.getByRole("status")).toHaveTextContent(/could not confirm/);
+  expect(screen.queryByRole("button", { name: "Send it again" })).toBeNull();
+});
+
+it("says which version it is deleting", async () => {
+  status = "DRAFT";
+  await show();
+  fireEvent.click(screen.getAllByRole("button", { name: /delete/i })[0]);
+  await act(async () => {
+    fireEvent.click(screen.getAllByRole("button", { name: /delete/i }).at(-1)!);
+  });
+  expect(deleted).toEqual([
+    `/api/invoices/inv_1?expectedUpdatedAt=${encodeURIComponent(invoice.updatedAt)}`,
+  ]);
+});
+
+it("shows no stray zero when there is no shipping", async () => {
+  await show();
+  // A count, such as how many variations there are, is in its own badge.
+  const stray = [...document.querySelectorAll("div")].flatMap((element) =>
+    [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE && node.textContent === "0"),
+  );
+  expect(stray).toEqual([]);
+});
+
+it("does not put a slow first load over a newer one", async () => {
+  answers = ["lost"];
+  await open();
+  await pay("30");
+  // The page is opened again. Its first load is slow, and by the time that
+  // arrives the payment has been found and the invoice loaded again.
+  let arrive = () => {};
+  slow = new Promise((resolve) => (arrive = resolve));
+  outcome = "recorded";
+  dueWhenAsked = 8000;
+  await show();
+  expect(screen.getByText("Amount Due").parentElement).toHaveTextContent("$80.00");
+  await act(async () => {
+    arrive();
+  });
+  expect(screen.getByText("Amount Due").parentElement).toHaveTextContent("$80.00");
 });

@@ -49,7 +49,7 @@ export function validateAdjustments(
 ): NextResponse | null {
   if (isSent(discountAmount)) {
     const amount = strictNumber(discountAmount);
-    if (!Number.isInteger(amount) || amount < 0 || amount > subtotalExGST) {
+    if (!Number.isInteger(amount) || amount < 0 || amount > Math.min(subtotalExGST, MAX_CENTS)) {
       return apiError(request, {
         code: "VALIDATION",
         message:

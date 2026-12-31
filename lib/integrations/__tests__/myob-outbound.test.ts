@@ -305,3 +305,32 @@ describe("syncInvoiceToMYOB — error classification", () => {
     expect(getValidMYOBAccessToken).toHaveBeenLastCalledWith("integ_myob", { forceRefresh: true });
   });
 });
+
+describe("syncInvoiceToMYOB — terms and notes", () => {
+  it("counts the days between the two dates, and keeps internal notes here", async () => {
+    let sent: any;
+    vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
+      const url = String(input);
+      if (url.includes("$filter")) return jsonResponse({ Items: [] });
+      if (url.endsWith("/Contact/Customer")) {
+        return createdResponse(`${BASE}/cf_1/Contact/Customer/cust_1`);
+      }
+      if (init?.method === "POST") {
+        sent = JSON.parse(init.body);
+        return createdResponse(`${BASE}/cf_1/Sale/Invoice/inv_1`);
+      }
+      return jsonResponse({ UID: "inv_1" });
+    });
+    await syncInvoiceToMYOB(
+      baseInvoice({
+        // Made at midnight and due at the end of its last day: 14 days, not 15.
+        invoiceDate: "2026-07-01T00:00:00.000Z",
+        dueDate: "2026-07-15T10:00:00.000Z",
+        notes: "STAFF_ONLY",
+      }),
+      integration,
+    );
+    expect(sent.Terms.BalanceDueDate).toBe(14);
+    expect(JSON.stringify(sent)).not.toContain("STAFF_ONLY");
+  });
+});

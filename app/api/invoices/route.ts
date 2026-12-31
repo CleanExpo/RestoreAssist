@@ -21,6 +21,8 @@ import {
   checkCurrency,
   checkEstimateLines,
   readDate,
+  readEmail,
+  readId,
   readLines,
   readText,
 } from "@/lib/invoices/read-invoice";
@@ -232,6 +234,16 @@ export async function POST(request: NextRequest) {
     });
   }
 
+  // A page from before this rule could make the same invoice twice.
+  if (request.headers.get("Idempotency-Key") === null) {
+    return apiError(request, {
+      code: "CONFLICT",
+      message:
+        "This page is out of date, so no invoice was made. Look in your invoices for it, then reload this page and try again if it is not there.",
+      status: 409,
+    });
+  }
+
   // RA-1266: Idempotency-Key guard prevents duplicate invoice creation
   // when a client retries a POST it never saw a response for.
   const response = await withIdempotency(request, userId, async (rawBody) => {
@@ -254,13 +266,7 @@ export async function POST(request: NextRequest) {
         });
       }
       const {
-        estimateId,
-        reportId,
-        clientId,
-        contactId,
-        companyId,
         customerName,
-        customerEmail,
         customerPhone,
         customerAddress,
         customerABN,
@@ -277,9 +283,10 @@ export async function POST(request: NextRequest) {
         currency,
       } = body;
       const gstTreatment = await resolveUserGstTreatment(userId);
-      for (const [field, value] of Object.entries({ clientId, reportId, estimateId })) {
-        readText(value, field);
-      }
+      const clientId = readId(body.clientId, "clientId");
+      const reportId = readId(body.reportId, "reportId");
+      const estimateId = readId(body.estimateId, "estimateId");
+      const sentEmail = readText(body.customerEmail, "customerEmail");
 
       // D-021: a linked client, report or estimate is read back through this
       // invoice, so each id must be one the caller can already read.
@@ -299,21 +306,19 @@ export async function POST(request: NextRequest) {
 
       for (const [field, value] of Object.entries({
         customerName,
-        customerEmail,
         customerPhone,
         customerAddress,
         customerABN,
-        contactId,
-        companyId,
         notes,
         terms,
         footer,
       })) {
         readText(value, field);
       }
-      if (!customerName?.trim() || !customerEmail?.trim()) {
+      if (!customerName?.trim() || !sentEmail?.trim()) {
         throw new InvoiceInputError("Customer name and email are required");
       }
+      const customerEmail = readEmail(sentEmail, "customerEmail");
       checkCurrency(currency, gstTreatment.currency);
       const { lines, subtotalExGST, gstAmount } = readLines(
         lineItems,
@@ -377,8 +382,6 @@ export async function POST(request: NextRequest) {
               estimateId,
               reportId,
               clientId,
-              contactId,
-              companyId,
               customerName,
               customerEmail,
               customerPhone,

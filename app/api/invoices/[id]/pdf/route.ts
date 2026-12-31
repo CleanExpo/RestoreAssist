@@ -138,12 +138,15 @@ export async function GET(
         },
       );
 
-      // Update invoice with PDF URL
-      await prisma.invoice.update({
-        where: { id, ...(await ownRecords(session.user.id)) },
+      // Where the PDF is kept is not a change to the invoice, so its version
+      // stays as it is: a page open on it can still save, send or delete it.
+      // When the invoice has changed since, this PDF is already an old one.
+      await prisma.invoice.updateMany({
+        where: { id, ...mine, updatedAt: invoice.updatedAt },
         data: {
           pdfUrl,
           pdfGeneratedAt: new Date(),
+          updatedAt: invoice.updatedAt,
         },
       });
     } catch (cloudinaryError) {

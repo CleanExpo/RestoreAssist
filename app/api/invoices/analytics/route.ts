@@ -54,7 +54,7 @@ export async function GET(request: NextRequest) {
       now.getDate(),
     );
     const firstDayOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    const firstDayOfNextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
     const [
       totalRevenueResult,
@@ -91,7 +91,8 @@ export async function GET(request: NextRequest) {
           status: "PAID",
           paidDate: {
             gte: firstDayOfMonth,
-            lte: lastDayOfMonth,
+            // All of the last day too.
+            lt: firstDayOfNextMonth,
           },
         },
         // Money received: a credit note can settle part or all of an invoice.

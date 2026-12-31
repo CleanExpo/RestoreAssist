@@ -115,3 +115,18 @@ describe("POST /api/invoices/[id]/sync — readiness owner decides", () => {
     expect(integrationFindMany).not.toHaveBeenCalled();
   });
 });
+
+describe("POST /api/invoices/[id]/sync — the total that comes back", () => {
+  it("does not say synced when it differs, and keeps which invoice it is there", async () => {
+    integrationFindMany.mockResolvedValue([{ ...xero, status: "CONNECTED", tenantId: "org", tokenExpiresAt: null }]);
+    invoiceFindUnique.mockResolvedValue({ id: "inv-1", status: "SENT", currency: "AUD", workspaceId: null, totalIncGST: 11000, lineItems: [{}] });
+    syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 121 });
+    const res = await POST(request(), params);
+    expect(res.status).toBe(502);
+    expect((await res.json()).error.message).toMatch(/\$121\.00 and here it is \$110\.00/);
+    expect(invoiceUpdate.mock.calls.at(-1)![0].data).toMatchObject({
+      externalInvoiceId: "xero-inv-1",
+      externalSyncStatus: "FAILED",
+    });
+  });
+});

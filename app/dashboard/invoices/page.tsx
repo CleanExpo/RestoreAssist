@@ -31,6 +31,7 @@ import {
   formatDeleteFailureMessage,
 } from "@/lib/bulk-delete-message";
 import toast from "react-hot-toast";
+import { deleteInvoiceUrl } from "@/lib/invoices/delete-invoice-url";
 import { EmptyState } from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DeleteConfirmationDialog } from "@/components/DeleteConfirmationDialog";
@@ -39,6 +40,7 @@ import { SimpleDashboardPageFrame } from "@/app/dashboard/components/SimpleDashb
 import { workspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
 
 interface Invoice {
+  updatedAt?: string;
   id: string;
   invoiceNumber: string;
   status: string;
@@ -140,9 +142,11 @@ export default function InvoicesPage() {
     if (selectedCount === 0) return;
     setDeleting(true);
     try {
-      const ids = Array.from(selectedIds);
+      const ids = invoices.flatMap(({ id }) => (selectedIds.has(id) ? [id] : []));
       const results = await Promise.allSettled(
-        ids.map((id) => fetch(`/api/invoices/${id}`, { method: "DELETE" })),
+        invoices
+          .filter(({ id }) => selectedIds.has(id))
+          .map((invoice) => fetch(deleteInvoiceUrl(invoice), { method: "DELETE" })),
       );
       // RA — itemise WHICH invoices failed (by number) instead of a bare count.
       const failedLabels = collectFailedLabels(
@@ -164,6 +168,8 @@ export default function InvoicesPage() {
       }
       if (failedLabels.length > 0) {
         toast.error(formatDeleteFailureMessage(failedLabels));
+        // One changed since the list was loaded is shown as it is now.
+        if (succeeded === 0) refetchInvoices();
       }
     } catch (e) {
       console.error("Bulk delete error:", e);

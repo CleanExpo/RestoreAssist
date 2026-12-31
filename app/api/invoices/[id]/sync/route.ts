@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import type { Integration } from "@prisma/client";
+import { externalTotalProblem } from "@/lib/integrations/external-total";
 import { isDraft } from "@/lib/invoice-status";
 import { syncInvoiceToXero } from "@/lib/integrations/xero";
 import { syncInvoiceToQuickBooks } from "@/lib/integrations/quickbooks";
@@ -104,13 +105,7 @@ export async function POST(
               sortOrder: true,
             },
           },
-          company: {
-            select: {
-              id: true,
-              name: true,
-            },
-          },
-        } as any,
+        },
       });
 
       if (!invoice) {
@@ -225,6 +220,34 @@ export async function POST(
 
         if (!externalInvoiceId) {
           throw new Error("Provider did not return an invoice ID");
+        }
+        const wrongTotal = externalTotalProblem(invoice, syncResult);
+        if (wrongTotal) {
+          // It is there, so keep which one it is: the next try corrects it
+          // rather than making another.
+          await prisma.invoice.update({
+            where: { id, ...(await ownRecords(userId)) },
+            data: {
+              externalInvoiceId,
+              externalSyncStatus: "FAILED",
+              externalSyncError: wrongTotal,
+            },
+          });
+          await prisma.invoiceAuditLog.create({
+            data: {
+              invoiceId: id,
+              userId,
+              action: "sync_failed",
+              description: `The total in ${provider} is different`,
+              metadata: { provider, externalInvoiceId, total: syncResult.total },
+            },
+          });
+          return apiError(request, {
+            code: "UPSTREAM_FAILED",
+            message: wrongTotal,
+            status: 502,
+            stage: "sync-total",
+          });
         }
 
         // Update invoice with external reference and success status

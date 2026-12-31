@@ -15,7 +15,13 @@ const { findFirst, findUnique, updateMany, onlinePayment } = vi.hoisted(() => ({
   updateMany: vi.fn(),
   onlinePayment: vi.fn(),
 }));
-vi.mock("@/lib/prisma", () => ({ prisma: { invoice: { findFirst, findUnique, updateMany } } }));
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    invoice: { findFirst, findUnique, updateMany },
+    $transaction: (work: (tx: unknown) => unknown) => work(prisma),
+  };
+  return { prisma };
+});
 vi.mock("@/lib/invoices/online-payment-availability", () => ({
   getInvoiceOnlinePayment: (...a: unknown[]) => onlinePayment(...a),
 }));

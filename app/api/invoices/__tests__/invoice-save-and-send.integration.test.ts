@@ -22,12 +22,18 @@ vi.mock("@/lib/email/resolve-platform-config", async (original) => ({
   isEmailServiceConfigured: () => true,
 }));
 
+vi.mock("@/lib/cloudinary", () => ({
+  uploadPDFToCloudinary: async () => ({ url: "https://files.example.test/a.pdf" }),
+}));
+
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { lastEmailUnconfirmed } from "@/lib/invoices/email-not-confirmed";
 import { POST } from "../route";
-import { PUT } from "../[id]/route";
+import { DELETE, PUT } from "../[id]/route";
+import { GET as PDF } from "../[id]/pdf/route";
 import { POST as SEND } from "../[id]/send/route";
+import { GET as OPEN_LINK } from "../public/[token]/route";
 
 const S = `inv-save-send-${Date.now().toString(36)}`;
 let userId = "";
@@ -36,7 +42,11 @@ const json = (method: string, path: string, body?: unknown) =>
   new NextRequest(`http://localhost/api/invoices${path}`, {
     method,
     body: body === undefined ? undefined : JSON.stringify(body),
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      // Making an invoice needs one of its own.
+      ...(path === "" ? { "Idempotency-Key": crypto.randomUUID() } : {}),
+    },
   });
 
 async function draft(lineItems: object[] = [{ description: "Drying", quantity: 1, unitPrice: 10000 }]) {
@@ -108,7 +118,6 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
   });
 
   it("keeps what the edit form does not show on each line", async () => {
-    const other = await draft();
     const invoice = await draft([
       { description: "Drying", quantity: 1, unitPrice: 10000 },
       { description: "Labour", quantity: 1, unitPrice: 20000 },
@@ -123,7 +132,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
       expectedUpdatedAt: invoice.updatedAt,
       lineItems: [
         { id: second.id, description: "Labour, two people", quantity: 2, unitPrice: 20000, gstRate: 10 },
-        { id: other.lineItems[0].id, description: "New line", quantity: 1, unitPrice: 5000, gstRate: 10 },
+        { description: "New line", quantity: 1, unitPrice: 5000, gstRate: 10 },
       ],
     });
     expect(res.status).toBe(200);
@@ -140,11 +149,101 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     });
     expect(after.lineItems.map((l) => l.id)).not.toContain(first.id);
     expect(after.subtotalExGST).toBe(45000);
-    // Another invoice's line is not taken from it.
-    expect((await saved(other.id)).lineItems[0]).toMatchObject({
-      id: other.lineItems[0].id,
-      description: "Drying",
+  });
+
+  it("refuses a line this invoice does not have, and changes nothing", async () => {
+    const other = await draft();
+    const invoice = await draft();
+    const line = { description: "Changed", quantity: 1, unitPrice: 5000, gstRate: 10 };
+    for (const id of [other.lineItems[0].id, "gone"]) {
+      const res = await put(invoice.id, {
+        expectedUpdatedAt: invoice.updatedAt,
+        lineItems: [{ ...line, id }],
+      });
+      expect(res.status, id).toBe(400);
+    }
+    for (const { id, lineItems, updatedAt } of [other, invoice]) {
+      const now = await saved(id);
+      expect(now.updatedAt.toISOString()).toBe(updatedAt);
+      expect(now.lineItems).toMatchObject([{ id: lineItems[0].id, description: "Drying" }]);
+    }
+  });
+
+  it("takes no more off with a Rounding line than the invoice was generated with", async () => {
+    const rounding = { description: "Rounding", category: "Rounding", quantity: 1, unitPrice: -50 };
+    const drying = { description: "Drying", quantity: 1, unitPrice: 10000 };
+    const add = await POST(
+      json("POST", "", {
+        customerName: "Mock",
+        customerEmail: "mock@example.test",
+        dueDate: "2026-12-31",
+        lineItems: [drying, rounding],
+      }),
+    );
+    expect(add.status).toBe(400);
+
+    const invoice = await draft([drying, { ...rounding, unitPrice: 0 }]);
+    const { id } = invoice.lineItems[1];
+    await prisma.invoiceLineItem.update({
+      where: { id },
+      data: { unitPrice: -50, subtotal: -50, gstAmount: -5, total: -55 },
     });
+    const edit = (unitPrice: number) =>
+      put(invoice.id, {
+        expectedUpdatedAt: invoice.updatedAt,
+        lineItems: [{ ...drying, id: invoice.lineItems[0].id }, { ...rounding, id, unitPrice }],
+      });
+    expect((await edit(-51)).status).toBe(400);
+    expect((await edit(-50)).status).toBe(200);
+    expect((await saved(invoice.id)).subtotalExGST).toBe(9950);
+  });
+
+  it("clears the last customer's details when both the name and the email are new", async () => {
+    const invoice = await draft();
+    const details = { customerPhone: "07 1", customerAddress: "1 Example St", customerABN: "11 111 111 111" };
+    let { updatedAt } = await prisma.invoice.update({ where: { id: invoice.id }, data: details });
+    // A corrected name is the same customer.
+    const fixed = await put(invoice.id, { expectedUpdatedAt: updatedAt, customerName: "Synthetic Customer Pty Ltd" });
+    expect(fixed.status).toBe(200);
+    expect(await saved(invoice.id)).toMatchObject(details);
+    ({ updatedAt } = await saved(invoice.id));
+    const other = await put(invoice.id, {
+      expectedUpdatedAt: updatedAt,
+      customerName: "Someone Else",
+      customerEmail: "else@example.test",
+    });
+    expect(other.status).toBe(200);
+    expect(await saved(invoice.id)).toMatchObject({
+      customerPhone: null,
+      customerAddress: null,
+      customerABN: null,
+    });
+  });
+
+  it("makes nothing without a key to know a second try by", async () => {
+    const request = json("POST", "", {
+      customerName: "No Key",
+      customerEmail: "mock@example.test",
+      dueDate: "2026-12-31",
+      lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10000 }],
+    });
+    request.headers.delete("Idempotency-Key");
+    expect((await POST(request)).status).toBe(409);
+    expect(await prisma.invoice.count({ where: { userId, customerName: "No Key" } })).toBe(0);
+  });
+
+  it("deletes only the version the person was looking at", async () => {
+    const invoice = await draft();
+    const remove = (query: string) =>
+      DELETE(json("DELETE", `/${invoice.id}${query}`), { params: Promise.resolve({ id: invoice.id }) });
+    const at = (when: string) => `?expectedUpdatedAt=${encodeURIComponent(when)}`;
+    const change = await put(invoice.id, { expectedUpdatedAt: invoice.updatedAt, customerName: "Changed" });
+    expect(change.status).toBe(200);
+    expect((await remove("")).status).toBe(409);
+    expect((await remove(at(invoice.updatedAt))).status).toBe(409);
+    const now = await saved(invoice.id);
+    expect((await remove(at(now.updatedAt.toISOString()))).status).toBe(200);
+    expect(await prisma.invoice.count({ where: { id: invoice.id } })).toBe(0);
   });
 
   it("keeps nothing of the last customer when the invoice goes to another client", async () => {
@@ -271,6 +370,9 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
       { discountAmount: true },
       { shippingAmount: [100] },
       { customerName: " " },
+      { customerEmail: "not an address" },
+      { lineItems: [{ ...line, quantity: 0 }] },
+      { lineItems: [{ ...line, unitPrice: 1099.9 }] },
     ];
     for (const body of wrong) {
       const name = JSON.stringify(body);
@@ -368,6 +470,12 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     expect(email.html).toContain(after.publicToken);
     expect(after.emails).toMatchObject([{ resendEmailId: null }]);
     expect(lastEmailUnconfirmed(after)).toBe(true);
+    // A payment by hand does not show it arrived. Opening it since does.
+    const [{ sentAt }] = after.emails;
+    const viewed = (ms: number) => new Date(sentAt.getTime() + ms);
+    expect(lastEmailUnconfirmed({ ...after, status: "PARTIALLY_PAID" })).toBe(true);
+    expect(lastEmailUnconfirmed({ ...after, status: "VIEWED", viewedDate: viewed(-1000) })).toBe(true);
+    expect(lastEmailUnconfirmed({ ...after, status: "VIEWED", viewedDate: viewed(1000) })).toBe(false);
     // Trying again gets the same answer, not a second email.
     expect((await send(invoice.id, invoice.updatedAt, key)).status).toBe(200);
     expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
@@ -425,6 +533,58 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     expect(waiting).toBe(2);
     expect(sent.map((r) => r.status).sort()).toEqual([200, 409]);
     expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays the same version when only its PDF is made", async () => {
+    const invoice = await draft();
+    const res = await PDF(json("GET", `/${invoice.id}/pdf`), { params: Promise.resolve({ id: invoice.id }) });
+    expect(res.status).toBe(200);
+    const after = await saved(invoice.id);
+    expect(after.pdfUrl).toBe("https://files.example.test/a.pdf");
+    // So a page that was open before can still save it.
+    expect(after.updatedAt.toISOString()).toBe(invoice.updatedAt);
+  });
+
+  it("marks a sent invoice viewed, and never undoes a payment that landed as it was opened", async () => {
+    const open = async (paidMeanwhile: boolean) => {
+      const invoice = await draft();
+      expect((await send(invoice.id)).status).toBe(200);
+      const { publicToken } = await saved(invoice.id);
+      const update = prisma.invoice.updateMany;
+      const spy = vi.spyOn(prisma.invoice, "updateMany").mockImplementationOnce((async (
+        args: Parameters<typeof update>[0],
+      ) => {
+        if (paidMeanwhile) {
+          await prisma.invoice.update({ where: { id: invoice.id }, data: { status: "PARTIALLY_PAID" } });
+        }
+        return update(args);
+      }) as never);
+      const res = await OPEN_LINK(json("GET", `/public/${publicToken}`), {
+        params: Promise.resolve({ token: publicToken! }),
+      });
+      expect(res.status).toBe(200);
+      await vi.waitFor(async () => expect((await saved(invoice.id)).viewedDate).toBeTruthy());
+      spy.mockRestore();
+      return (await saved(invoice.id)).status;
+    };
+    expect(await open(false)).toBe("VIEWED");
+    expect(await open(true)).toBe("PARTIALLY_PAID");
+  });
+
+  it("does not send again while the first email is still going out", async () => {
+    const invoice = await draft();
+    let second!: Response;
+    sendTransactionalEmail.mockImplementationOnce(async () => {
+      // Someone else, on a page that shows it as sent.
+      second = await send(invoice.id);
+      return { data: { id: "mail_1" }, error: null };
+    });
+    expect((await send(invoice.id)).status).toBe(200);
+    expect(second.status).toBe(409);
+    expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
+    // Once it is answered for, it can go again.
+    expect((await send(invoice.id)).status).toBe(200);
+    expect(sendTransactionalEmail).toHaveBeenCalledTimes(2);
   });
 
   it("sends nothing when it could not first be saved as sent", async () => {

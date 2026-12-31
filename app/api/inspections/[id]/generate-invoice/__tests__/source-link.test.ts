@@ -60,6 +60,7 @@ const {
   onNextAction,
   canTransition,
   invoiceFindUnique,
+  lineItemFindMany,
   txInvoiceUpdate,
   resolveCanonicalClient,
 } = vi.hoisted(() => ({
@@ -80,6 +81,7 @@ const {
   onNextAction: vi.fn(),
   canTransition: vi.fn(),
   invoiceFindUnique: vi.fn(),
+  lineItemFindMany: vi.fn(),
   txInvoiceUpdate: vi.fn(),
   resolveCanonicalClient: vi.fn(),
 }));
@@ -116,6 +118,7 @@ vi.mock("@/lib/prisma", () => ({
     // No frozen approval snapshot: the route falls back to the live lines.
     estimateVersion: { findUnique: vi.fn().mockResolvedValue(null) },
     invoice: { findFirst: invoiceFindFirst, findUnique: invoiceFindUnique },
+    invoiceLineItem: { findMany: lineItemFindMany },
     client: { findFirst: clientFindFirst },
     invoiceSequence: { upsert: vi.fn() },
     $transaction,
@@ -135,6 +138,7 @@ beforeEach(() => {
     user: { id: "u_1", email: "tech@test.com" },
   });
   invoiceFindFirst.mockResolvedValue(null);
+  lineItemFindMany.mockResolvedValue([]);
   resolveCanonicalClient.mockResolvedValue(null);
   txInvoiceFindFirst.mockResolvedValue(null);
   txEstimateUpdateMany.mockResolvedValue({ count: 1 });
@@ -154,7 +158,7 @@ beforeEach(() => {
       invoiceSequence: { upsert: txSequenceUpsert },
       // RA-8273: the row lock returns the locked status row.
       $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
-      invoiceLineItem: { findMany: vi.fn().mockResolvedValue([]) },
+      invoiceLineItem: { findMany: lineItemFindMany },
       // Every line this invoice names is on its own estimate.
       estimateLineItem: {
         count: vi.fn(async ({ where }) => (where.estimateId ? where.id.in.length : 0)),
@@ -879,6 +883,11 @@ describe("inspection generate-invoice source link", () => {
       estimateId: created.estimateId,
       subtotalExGST: created.subtotalExGST,
     });
+    lineItemFindMany.mockImplementation(async ({ where }: any) =>
+      created.lineItems.create
+        .map((li: any, i: number) => ({ id: `line_${i}`, ...li }))
+        .filter((li: any) => !where.category || li.category === where.category),
+    );
     txInvoiceUpdate.mockImplementation(async (arg: any) => ({
       id: "inv_line",
       ...arg.data,
@@ -889,7 +898,8 @@ describe("inspection generate-invoice source link", () => {
         method: "PUT",
         body: JSON.stringify({
           expectedUpdatedAt: "2026-10-03T01:00:00.000Z",
-          lineItems: created.lineItems.create.map((li: any) => ({
+          lineItems: created.lineItems.create.map((li: any, i: number) => ({
+            id: `line_${i}`,
             description: li.description,
             category: li.category,
             quantity: li.quantity,
@@ -1069,7 +1079,7 @@ describe("inspection generate-invoice source link", () => {
       expect(saved.gstAmount).toBe(created.gstAmount);
       expect(saved.totalIncGST).toBe(created.totalIncGST);
       expect(
-        saved.lineItems.create.map((li: any) => [li.subtotal, li.gstAmount, li.total]),
+        saved.lineItems.update.map(({ data: li }: any) => [li.subtotal, li.gstAmount, li.total]),
       ).toEqual(
         created.lineItems.create.map((li: any) => [li.subtotal, li.gstAmount, li.total]),
       );

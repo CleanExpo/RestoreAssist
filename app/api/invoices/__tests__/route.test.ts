@@ -66,33 +66,22 @@ const postReq = (body: unknown) =>
   new NextRequest("http://localhost/api/invoices", {
     method: "POST",
     body: JSON.stringify(body),
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "Idempotency-Key": "k" },
   });
 
-describe("POST /api/invoices line-item unit-price rounding", () => {
-  it("rounds fractional-cent unit prices instead of truncating", async () => {
+describe("POST /api/invoices line-item unit prices", () => {
+  it("refuses part of a cent instead of rounding or cutting it", async () => {
     const res = await POST(
       postReq({
         customerName: "Acme",
         customerEmail: "acme@example.com",
         dueDate: "2026-01-31",
-        // 1 x 1099.9 cents: parseInt truncated to 1099 (understated total).
-        // Math.round(parseFloat(...)) rounds to 1100 cents (correct).
         lineItems: [{ description: "Drying", quantity: 1, unitPrice: 1099.9 }],
       }),
     );
 
-    expect(res.status).toBe(201);
-    expect(txInvoiceCreate).toHaveBeenCalledOnce();
-
-    const data = txInvoiceCreate.mock.calls[0][0].data;
-    expect(data.subtotalExGST).toBe(1100);
-    expect(data.gstAmount).toBe(110);
-    expect(data.totalIncGST).toBe(1210);
-    expect(data.amountDue).toBe(1210);
-
-    const persistedLineItem = data.lineItems.create[0];
-    expect(persistedLineItem.unitPrice).toBe(1100);
-    expect(persistedLineItem.subtotal).toBe(1100);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.fields).toHaveProperty("lineItems.0.unitPrice");
+    expect(txInvoiceCreate).not.toHaveBeenCalled();
   });
 });

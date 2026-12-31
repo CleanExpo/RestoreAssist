@@ -100,6 +100,20 @@ describe("GET /api/invoices/analytics organisation reach (RA-8146)", () => {
     },
   );
 
+  it("counts money received on the last day of the month, all of that day and no later", async () => {
+    vi.setSystemTime(new Date(2026, 10, 30, 23, 30));
+    const paid = (id: string, paidDate: Date) => invoice(id, "admin-a", "PAID", 5000, NOV, { paidDate });
+    seed({
+      user: USERS,
+      invoice: [
+        paid("p1", new Date(2026, 10, 30, 0, 0)),
+        paid("p2", new Date(2026, 10, 30, 23, 0)),
+        paid("p3", new Date(2026, 11, 1, 0, 0)),
+      ],
+    });
+    expect((await analyticsFor("admin-a")).stats.paidThisMonth).toBe(10000);
+  });
+
   // RA-8494: invoice analytics are money in their entirety; a technician is
   // refused, even for invoices they created (D-023 amendment RA-8494).
   it("refuses a technician, with no money in the answer", async () => {

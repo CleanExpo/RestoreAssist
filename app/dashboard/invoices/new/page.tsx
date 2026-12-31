@@ -97,7 +97,7 @@ export default function NewInvoicePage() {
       description: "",
       category: "",
       quantity: 1,
-      unitPrice: 0,
+      unitPrice: NaN,
       gstRate: DEFAULT_GST_TREATMENT.ratePercent,
     },
   ]);
@@ -239,7 +239,7 @@ export default function NewInvoicePage() {
         description: "",
         category: "",
         quantity: 1,
-        unitPrice: 0,
+        unitPrice: NaN,
         gstRate: gstTreatment.ratePercent,
       },
     ]);
@@ -269,7 +269,7 @@ export default function NewInvoicePage() {
     const { subtotalExGST, gstAmount, totalIncGST } = calculateInvoiceTotals({
       lineItems: lineItems.map((item) => ({
         quantity: item.quantity,
-        unitPrice: dollarsToCents(item.unitPrice),
+        unitPrice: dollarsToCents(item.unitPrice || 0),
         gstRate: item.gstRate,
       })),
       discountAmount:
@@ -293,8 +293,12 @@ export default function NewInvoicePage() {
     };
   };
 
+  // Once it is made, this page is on its way out: pressing again makes no other.
+  const made = useRef(false);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (made.current) return;
     if (!gstKnown) {
       toast.error(
         gstFailed
@@ -366,6 +370,7 @@ export default function NewInvoicePage() {
         toast.error(posted.message);
         return;
       }
+      made.current = true;
       toast.success(
         posted.already
           ? "That invoice was already made. Here it is."
@@ -620,12 +625,13 @@ export default function NewInvoicePage() {
                     <input
                       type="number"
                       step="0.01"
-                      value={item.unitPrice}
+                      value={Number.isNaN(item.unitPrice) ? "" : item.unitPrice}
                       onChange={(e) =>
                         updateLineItem(
                           item.id,
                           "unitPrice",
-                          parseFloat(e.target.value) || 0,
+                          // Emptied is not free: it has to be typed.
+                          parseFloat(e.target.value),
                         )
                       }
                       required
@@ -641,7 +647,7 @@ export default function NewInvoicePage() {
                       <LineExIncPrices
                         amounts={lineAmountsCents(
                           item.quantity,
-                          dollarsToCents(item.unitPrice),
+                          dollarsToCents(item.unitPrice || 0),
                           item.gstRate,
                         )}
                         incGstPending={

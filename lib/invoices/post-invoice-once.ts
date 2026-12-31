@@ -21,6 +21,9 @@ export const CHECK_LAST_INVOICE =
 const NOT_ANSWERED =
   "We could not confirm the invoice was made. Try again: the same details will not make a second one.";
 
+export const NOT_KEPT =
+  "Nothing was made. This browser is not letting RestoreAssist keep a note of the invoice, so it could be made twice. Allow site data for RestoreAssist, or use another browser.";
+
 export type PostedInvoice =
   /** `already`: an earlier try had made it. */
   | { kind: "made"; id: string; already: boolean }
@@ -32,20 +35,19 @@ const KEPT_MS = 23 * 60 * 60 * 1000;
 
 const prefix = (userId: string) => `new-invoice:${userId}:`;
 
-// Where they go when the browser will not keep them, until the page is closed.
-const inMemory = new Map<string, string>();
-
-function save(userId: string, sent: UnansweredInvoice) {
+/** True once it is really kept: without that, a reload could make a second one. */
+function save(userId: string, sent: UnansweredInvoice): boolean {
   const name = prefix(userId) + sent.key;
+  const value = JSON.stringify(sent);
   try {
-    localStorage.setItem(name, JSON.stringify(sent));
+    localStorage.setItem(name, value);
+    return localStorage.getItem(name) === value;
   } catch {
-    inMemory.set(name, JSON.stringify(sent));
+    return false;
   }
 }
 
 function forget(userId: string, key: string) {
-  inMemory.delete(prefix(userId) + key);
   try {
     localStorage.removeItem(prefix(userId) + key);
   } catch {
@@ -54,27 +56,24 @@ function forget(userId: string, key: string) {
 }
 
 function readUnanswered(userId: string): UnansweredInvoice[] {
-  const entries = new Map(inMemory);
   try {
-    for (const name of Object.keys(localStorage)) {
-      entries.set(name, localStorage.getItem(name) ?? "");
-    }
+    return Object.keys(localStorage)
+      .filter((name) => name.startsWith(prefix(userId)))
+      .flatMap((name) => {
+        try {
+          const sent = JSON.parse(localStorage.getItem(name) ?? "null");
+          return typeof sent?.key === "string" &&
+            typeof sent.details === "string" &&
+            typeof sent.at === "number"
+            ? [sent as UnansweredInvoice]
+            : [];
+        } catch {
+          return [];
+        }
+      });
   } catch {
-    // Only what this page remembers.
+    return [];
   }
-  return [...entries].flatMap(([name, value]) => {
-    if (!name.startsWith(prefix(userId))) return [];
-    try {
-      const sent = JSON.parse(value);
-      return typeof sent?.key === "string" &&
-        typeof sent.details === "string" &&
-        typeof sent.at === "number"
-        ? [sent as UnansweredInvoice]
-        : [];
-    } catch {
-      return [];
-    }
-  });
 }
 
 async function fingerprint(body: string): Promise<string> {
@@ -82,13 +81,15 @@ async function fingerprint(body: string): Promise<string> {
   return [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The key to send these details under, or null when the person should look first. */
-function chooseKey(userId: string, details: string): Promise<string | null> {
-  return oneTabAtATime(prefix(userId), () => {
+type ChosenKey = { key: string } | { refused: "check-last" | "not-kept" };
+
+/** The key to send these details under, or why they should not be sent. */
+function chooseKey(userId: string, details: string): Promise<ChosenKey> {
+  return oneTabAtATime(prefix(userId), (): ChosenKey => {
     const unanswered = readUnanswered(userId);
     const isOld = (sent: UnansweredInvoice) => Date.now() - sent.at > KEPT_MS;
     const same = unanswered.find((sent) => sent.details === details);
-    if (same && !isOld(same)) return same.key;
+    if (same && !isOld(same)) return { key: same.key };
     const unseen = unanswered.filter((sent) => !sent.warned);
     // Too old to be sent again safely, and once warned of, of no more use.
     for (const sent of unanswered.filter(isOld)) forget(userId, sent.key);
@@ -96,11 +97,10 @@ function chooseKey(userId: string, details: string): Promise<string | null> {
       for (const sent of unseen) {
         if (!isOld(sent)) save(userId, { ...sent, warned: true });
       }
-      return null;
+      return { refused: "check-last" };
     }
     const key = `new-invoice:${crypto.randomUUID()}`;
-    save(userId, { key, details, at: Date.now() });
-    return key;
+    return save(userId, { key, details, at: Date.now() }) ? { key } : { refused: "not-kept" };
   });
 }
 
@@ -115,8 +115,13 @@ export async function postInvoiceOnce(
   payload: object,
 ): Promise<PostedInvoice> {
   const body = JSON.stringify(payload);
-  const key = await chooseKey(userId, await fingerprint(body));
-  if (key === null) return { kind: "check-last", message: CHECK_LAST_INVOICE };
+  const chosen = await chooseKey(userId, await fingerprint(body));
+  if ("refused" in chosen) {
+    return chosen.refused === "check-last"
+      ? { kind: "check-last", message: CHECK_LAST_INVOICE }
+      : { kind: "refused", message: NOT_KEPT };
+  }
+  const { key } = chosen;
 
   let response: Response;
   try {

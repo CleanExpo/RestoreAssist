@@ -110,18 +110,28 @@ export async function GET(
       });
     }
 
-    const invoice = await prisma.invoice.findFirst({
-      where: { publicToken: token },
-      // Narrow public DTO — see lib/invoices/public-invoice-dto.ts.
-      // The SELECT shape is one of two lines of defence. The second is
-      // the explicit allowlisted transformer `toPublicInvoiceDto` above,
-      // which picks fields by name rather than rest-spreading the
-      // Prisma result. A new column on the Invoice model is not
-      // automatically included; if a future field is added to the
-      // SELECT, the regression test in this folder pins the
-      // forbidden-field complement to catch staff-only leaks.
-      select: PUBLIC_INVOICE_SELECT,
-    });
+    // The credit is read at the same moment as the invoice, so the figures the
+    // customer sees add up.
+    const { invoice, credited } = await prisma.$transaction(
+      async (tx) => {
+        const invoice = await tx.invoice.findFirst({
+          where: { publicToken: token },
+          // Narrow public DTO — see lib/invoices/public-invoice-dto.ts.
+          // The SELECT shape is one of two lines of defence. The second is
+          // the explicit allowlisted transformer `toPublicInvoiceDto` above,
+          // which picks fields by name rather than rest-spreading the
+          // Prisma result. A new column on the Invoice model is not
+          // automatically included; if a future field is added to the
+          // SELECT, the regression test in this folder pins the
+          // forbidden-field complement to catch staff-only leaks.
+          select: PUBLIC_INVOICE_SELECT,
+        });
+        // Best-effort: without the credit the amount due still shows.
+        const credited = invoice && (await withAppliedCredit(tx, invoice).catch(() => null));
+        return { invoice, credited };
+      },
+      { isolationLevel: "RepeatableRead" },
+    );
 
     const check = isPublicTokenValid(invoice, token);
     if (!check.valid) {
@@ -135,29 +145,32 @@ export async function GET(
       });
     }
 
-    // Soft-mark viewed (best-effort; never fail the response)
-    if (invoice && invoice.status !== "CANCELLED") {
-      void prisma.invoice
-        .updateMany({
-          where: {
-            id: invoice.id,
-            viewedDate: null,
-            status: { in: ["SENT", "VIEWED", "PARTIALLY_PAID", "OVERDUE"] },
-          },
-          data: {
-            viewedDate: new Date(),
-            ...(invoice.status === "SENT" ? { status: "VIEWED" } : {}),
-          },
-        })
-        .catch(() => undefined);
-    }
+    // Soft-mark viewed (best-effort; never fail the response). A payment can
+    // land at the same moment, so Viewed replaces Sent and nothing else.
+    const viewedDate = new Date();
+    void prisma.invoice
+      .updateMany({
+        where: { id: invoice!.id, status: "SENT" },
+        data: { viewedDate, status: "VIEWED" },
+      })
+      .then(({ count }) =>
+        count > 0
+          ? undefined
+          : prisma.invoice.updateMany({
+              where: {
+                id: invoice!.id,
+                viewedDate: null,
+                status: { in: ["VIEWED", "PARTIALLY_PAID", "OVERDUE"] },
+              },
+              data: { viewedDate },
+            }),
+      )
+      .catch(() => undefined);
 
     // Payment options for the person holding the link: a yes/no for online
     // payment (never the reason, which is the restorer's business) and the
     // optional finance partner link. Kept beside the DTO, not in it, so the
     // allowlisted invoice shape is unchanged.
-    // Best-effort: without the credit the amount due still shows.
-    const credited = await withAppliedCredit(prisma, invoice!).catch(() => null);
     const dto = toPublicInvoiceDto(invoice!, credited?.creditedCents ?? 0);
     // The checkout's own rule, so Pay now never shows on an invoice it refuses.
     // Best-effort: a failed payment lookup hides Pay now; it never stops the

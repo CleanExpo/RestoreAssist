@@ -202,11 +202,11 @@ export async function syncInvoiceToMYOB(
     integration,
   );
 
-  // Calculate terms (days until due)
-  const invoiceDate = new Date(invoice.invoiceDate);
-  const dueDate = new Date(invoice.dueDate);
-  const daysDiff = Math.ceil(
-    (dueDate.getTime() - invoiceDate.getTime()) / (1000 * 60 * 60 * 24),
+  // Terms are the days from one date to the other, as both are sent. The time
+  // of day either was saved at doesn't add one.
+  const dayOf = (date: Date) => Date.parse(formatDateForMYOB(date).slice(0, 10));
+  const daysDiff = Math.round(
+    (dayOf(invoice.dueDate) - dayOf(invoice.invoiceDate)) / (1000 * 60 * 60 * 24),
   );
 
   // Prepare line items, with the discount as lines of its own
@@ -240,7 +240,6 @@ export async function syncInvoiceToMYOB(
     IsTaxInclusive: true, // Australian standard
     Lines: lines,
     Status: mapInvoiceStatusToMYOB(invoice.status),
-    ...(invoice.notes && { Comment: invoice.notes }),
     ...(adjustments.shipping && {
         // Tax inclusive, like every other amount on this invoice.
         Freight: adjustments.shipping.total / 100,

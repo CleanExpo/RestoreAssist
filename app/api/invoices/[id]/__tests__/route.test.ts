@@ -21,6 +21,7 @@ const txLineTotals = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     invoice: { findUnique: vi.fn() },
+    invoiceLineItem: { findMany: vi.fn() },
     $transaction: vi.fn(async (cb: any) =>
       cb({
         // D-025 row lock; its effect is proven in the DB integration test.
@@ -47,6 +48,7 @@ import { PUT } from "../route";
 const mockSession = getServerSession as unknown as ReturnType<typeof vi.fn>;
 const p = prisma as unknown as {
   invoice: { findUnique: ReturnType<typeof vi.fn> };
+  invoiceLineItem: { findMany: ReturnType<typeof vi.fn> };
   $transaction: ReturnType<typeof vi.fn>;
 };
 
@@ -54,6 +56,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockSession.mockResolvedValue({ user: { id: "u_1" } });
   txSavedLines.mockResolvedValue([]);
+  p.invoiceLineItem.findMany.mockResolvedValue([]);
   txSavedAdjustments.mockResolvedValue({
     updatedAt: new Date(OPENED),
     discountAmount: null,
@@ -121,7 +124,9 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
 
   // RA-7650: a generated invoice can carry a negative "Rounding" line, and the
   // draft must still save.
-  it("saves a draft carrying a negative Rounding line", async () => {
+  it("saves a draft carrying the negative Rounding line it was generated with", async () => {
+    p.invoiceLineItem.findMany.mockResolvedValue([{ id: "rounding", subtotal: -268 }]);
+    txSavedLines.mockResolvedValue([{ id: "rounding", gstRate: 10 }]);
     let captured: any;
     txInvoiceUpdate.mockImplementation(async (arg: any) => {
       captured = arg;
@@ -133,6 +138,7 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
         lineItems: [
           { description: "Drying", quantity: 1, unitPrice: 11177 },
           {
+            id: "rounding",
             description: "Rounding",
             category: "Rounding",
             quantity: 1,
@@ -239,25 +245,13 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
     expect(data.amountDue).toBe(18900);
   });
 
-  it("rounds fractional-cent unit prices instead of truncating", async () => {
-    let captured: any;
-    txInvoiceUpdate.mockImplementation(async (arg: any) => {
-      captured = arg;
-      return { id: "inv_1", ...arg.data, lineItems: [] };
-    });
-
+  it("refuses part of a cent instead of rounding or cutting it", async () => {
     const res = await PUT(putReq({
-      // 1 x 1099.9 cents: parseInt truncated to 1099 (understated).
-      // Math.round(parseFloat(...)) rounds to 1100 cents (correct nearest cent).
       lineItems: [{ description: "Drying", quantity: 1, unitPrice: 1099.9 }],
     }), { params });
 
-    expect(res.status).toBe(200);
-    const data = captured.data;
-    expect(data.subtotalExGST).toBe(1100);
-    expect(data.gstAmount).toBe(110);
-    expect(data.totalIncGST).toBe(1210);
-    expect(data.amountDue).toBe(1210);
+    expect(res.status).toBe(400);
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 
   it("uses the stored NZD invoice currency for newly supplied default-rate items", async () => {
@@ -297,7 +291,9 @@ describe("PUT /api/invoices/[id] adjustment-only validation (no lineItems)", () 
 
     expect(res.status).toBe(400);
     const json = await res.json();
-    expect(json.error.code).toBe("VALIDATION");
+    // Refused for the discount itself, checked against the locked figures.
+    expect(json.error).toMatchObject({ code: "VALIDATION", fields: { discountAmount: expect.any(String) } });
+    expect(p.$transaction).toHaveBeenCalledOnce();
     // Invoice never written — no corrupt discount reaches the ledger export.
     expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
@@ -473,8 +469,8 @@ describe("PUT /api/invoices/[id] lines already on the invoice", () => {
         lineItems: [
           { ...line, id: "kept", gstRate: 10 },
           { ...line, id: "retaxed", gstRate: 0 },
-          { ...line, id: "typed_just_now", gstRate: 10 },
-          { ...line, id: "another_invoices_line", gstRate: 10 },
+          { ...line, gstRate: 10 },
+          { ...line, id: "", gstRate: 10 },
         ],
       }),
       { params },

@@ -408,6 +408,47 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
     expect(await ask(`${S}-ask-one`)).toBe("recorded");
     expect((await recordPayment(post(path, body, `${S}-ask-two`), params)).status).toBe(400);
     expect(await ask(`${S}-ask-two`)).toBe("not-recorded");
+    // Asked on another invoice, it is not that one's payment.
+    const { id: other } = await prisma.invoice.create({
+      data: {
+        userId: ids.user,
+        invoiceNumber: `${S}-ask-other`,
+        customerName: "Mock",
+        customerEmail: "mock@example.test",
+        dueDate: new Date("2026-12-31"),
+        subtotalExGST: 10_000,
+        gstAmount: 1_000,
+        totalIncGST: 11_000,
+        amountDue: 11_000,
+      },
+    });
+    const elsewhere = await paymentAttempt(
+      new NextRequest(`http://localhost/api/invoices/${other}/payments?attempt=${S}-ask-one`),
+      { params: Promise.resolve({ id: other }) },
+    );
+    expect((await elsewhere.json()).outcome).toBe("not-recorded");
+    // Kept answers are cleared after a day. The payment still says so.
+    await prisma.idempotencyRecord.deleteMany({ where: { scope: ids.user, key: `${S}-ask-one` } });
+    expect(await ask(`${S}-ask-one`)).toBe("recorded");
+    // Still being worked on.
+    await prisma.idempotencyRecord.create({
+      data: {
+        scope: ids.user,
+        key: `${S}-ask-three`,
+        cacheKey: `${S}-ask-three`,
+        fingerprint: "x",
+        status: "PENDING",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    expect(await ask(`${S}-ask-three`)).toBe("pending");
+    // A day that does not exist, or another country's money, is not guessed at.
+    const left = { ...body, expectedAmountDue: 8_000 };
+    for (const [n, wrong] of [{ paymentDate: "2026-02-30" }, { currency: "NZD" }].entries()) {
+      const refused = await recordPayment(post(path, { ...left, ...wrong }, `${S}-ask-wrong-${n}`), params);
+      expect(refused.status, JSON.stringify(wrong)).toBe(400);
+    }
+    expect(await prisma.invoicePayment.count({ where: { invoiceId: invoice.id } })).toBe(1);
     expect(
       (
         await paymentAttempt(

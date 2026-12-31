@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PDFParse } from "pdf-parse";
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { OPS, getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
   LINE_TABLE_BOTTOM,
   LINE_TABLE_COLUMN_GAP,
@@ -342,6 +342,48 @@ describe("RA-7896 invoice PDF — totals, payments and terms stay above the foot
     }
   });
 
+  it("keeps a long payment reference clear of the amount, and prints all of it", async () => {
+    const reference = `${"R".repeat(90)} ${"bank transfer from the insurer ".repeat(4)}REF_END`;
+    const payments = [{ paymentDate: new Date("2026-10-01T00:00:00Z"), amount: 123456, paymentMethod: "Bank transfer", reference }];
+    const items = (
+      await textItemsByPage(await generateInvoicePDF({ invoice, lineItems: MIXED_GST_LINES, payments }))
+    ).flat();
+    const amount = items.find((t) => t.str === "$1234.56" || t.str === "$1,234.56")!;
+    const lines = items.filter((t) => /^R{5}|insurer|REF_END/.test(t.str));
+    expect(lines.length).toBeGreaterThan(1);
+    for (const line of lines) expect(line.x + line.width, line.str).toBeLessThan(amount.x);
+    const joined = lines.map((t) => t.str).join("");
+    expect(joined.match(/R/g)!.filter(Boolean).length).toBeGreaterThanOrEqual(90);
+    expect(joined).toContain("REF_END");
+  });
+
+  it("is not overdue on the day it is due", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-17T05:00:00Z") });
+    try {
+      // An overdue invoice has its due date in red.
+      const colours = async (today: string) => {
+        vi.setSystemTime(new Date(today));
+        return fillColours(await generateInvoicePDF({ invoice, lineItems: MIXED_GST_LINES }));
+      };
+      const before = await colours("2026-10-10T05:00:00Z");
+      expect(await colours("2026-10-17T05:00:00Z")).toEqual(before);
+      expect(await colours("2026-10-19T05:00:00Z")).not.toEqual(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prints a long closing note in full, once, above the footer", async () => {
+    const footer = `NOTE_START ${"please quote the invoice number ".repeat(60)}NOTE_END`;
+    const pages = await textItemsByPage(
+      await generateInvoicePDF({ invoice: { ...invoice, terms: "Net 14", footer }, lineItems: MIXED_GST_LINES }),
+    );
+    const joined = pages.flat().map((t) => t.str).join(" ");
+    for (const mark of ["NOTE_START", "NOTE_END"]) expect(joined.split(mark)).toHaveLength(2);
+    expect(joined.match(/\bquote\b/g)).toHaveLength(60);
+    expect(intoFooter(pages)).toEqual([]);
+  });
+
   it("shows credit taken off the balance, apart from money paid", async () => {
     const text = await pdfText(
       await generateInvoicePDF({
@@ -411,9 +453,22 @@ describe("RA-7896 invoice PDF — totals, payments and terms stay above the foot
   });
 });
 
+/** Every colour the first page is drawn in, in order. */
+async function fillColours(bytes: Uint8Array): Promise<unknown[]> {
+  const task = getDocument({ data: bytes.slice(), useSystemFonts: true });
+  try {
+    const drawn = await (await (await task.promise).getPage(1)).getOperatorList();
+    return drawn.fnArray.flatMap((fn: number, i: number) =>
+      fn === OPS.setFillRGBColor ? [JSON.stringify(drawn.argsArray[i])] : [],
+    );
+  } finally {
+    await task.destroy();
+  }
+}
+
 async function textItemsByPage(
   bytes: Uint8Array,
-): Promise<Array<Array<{ str: string; y: number }>>> {
+): Promise<Array<Array<{ str: string; x: number; y: number; width: number }>>> {
   const task = getDocument({ data: bytes.slice(), useSystemFonts: true });
   const doc = await task.promise;
   try {
@@ -421,7 +476,12 @@ async function textItemsByPage(
     for (let n = 1; n <= doc.numPages; n++) {
       const content = await (await doc.getPage(n)).getTextContent();
       pages.push(
-        content.items.map((item: any) => ({ str: item.str as string, y: item.transform[5] as number })),
+        content.items.map((item: any) => ({
+          str: item.str as string,
+          x: item.transform[4] as number,
+          y: item.transform[5] as number,
+          width: item.width as number,
+        })),
       );
     }
     return pages;

@@ -8,6 +8,7 @@ import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { PaymentMethod } from "@prisma/client";
 import { isOutstanding } from "@/lib/invoice-status";
+import { InvoiceInputError, readDate } from "@/lib/invoices/read-invoice";
 import {
   MAX_BODY_CACHE_BYTES,
   completeIdempotentSuccessInTransaction,
@@ -131,6 +132,7 @@ export async function POST(
         notes,
         paymentDate,
         expectedAmountDue,
+        currency,
       } = body;
 
       if (!Number.isInteger(expectedAmountDue)) return retryable(outOfDate(request));
@@ -169,14 +171,16 @@ export async function POST(
           });
         }
       }
-      if (
-        paymentDate &&
-        (typeof paymentDate !== "string" || isNaN(Date.parse(paymentDate)))
-      ) {
+      let paidOn: Date | undefined;
+      try {
+        paidOn = readDate(paymentDate, "paymentDate");
+      } catch (error) {
+        if (!(error instanceof InvoiceInputError)) throw error;
         return apiError(request, {
           code: "VALIDATION",
-          message: "paymentDate must be a date",
+          message: error.message,
           status: 400,
+          fields: error.fields,
         });
       }
 
@@ -192,6 +196,7 @@ export async function POST(
         | { kind: "invalid-status" }
         | { kind: "invalid-balance" }
         | { kind: "over-allocation" }
+        | { kind: "other-currency"; currency: string }
         | { kind: "stale-balance" }
         | undefined;
 
@@ -214,6 +219,10 @@ export async function POST(
               });
 
               if (!invoice) return { kind: "not-found" as const };
+              // The amount is in the invoice's own currency, or not taken.
+              if (currency != null && currency !== invoice.currency) {
+                return { kind: "other-currency" as const, currency: invoice.currency };
+              }
               if (!isOutstanding(invoice.status)) {
                 return { kind: "invalid-status" as const };
               }
@@ -264,7 +273,7 @@ export async function POST(
                   paymentMethod,
                   reference,
                   notes,
-                  paymentDate: paymentDate ? new Date(paymentDate) : new Date(),
+                  paymentDate: paidOn ?? new Date(),
                   invoiceId: id,
                   userId,
                   reconciled: false,
@@ -291,6 +300,8 @@ export async function POST(
                     currency: invoice.currency,
                     paymentMethod,
                     reference,
+                    // For a page that never saw the answer, however late it asks.
+                    ...(key ? { attempt: key } : {}),
                   },
                 },
               });
@@ -418,6 +429,13 @@ export async function POST(
           status: 404,
         });
       }
+      if (result.kind === "other-currency") {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: `This invoice is in ${result.currency}`,
+          status: 400,
+        });
+      }
       if (result.kind === "invalid-status") {
         return apiError(request, {
           code: "VALIDATION",
@@ -521,18 +539,24 @@ export async function GET(
         status: 404,
       });
     }
-    const kept = await prisma.idempotencyRecord.findFirst({
-      where: { scope: userId, key },
-      select: { status: true, responseStatus: true },
+    // Kept with the payment itself, so the answer never runs out, and only a
+    // payment on this very invoice counts.
+    const recorded = await prisma.invoiceAuditLog.findFirst({
+      where: {
+        invoiceId: id,
+        action: "payment_received",
+        metadata: { path: ["attempt"], equals: key },
+      },
+      select: { id: true },
     });
-    const outcome =
-      kept?.status === "COMPLETE"
-        ? kept.responseStatus === 201
-          ? "recorded"
-          : "not-recorded"
-        : kept
-          ? "pending"
-          : "not-recorded";
+    // One still being worked on has no answer yet.
+    const running = recorded
+      ? null
+      : await prisma.idempotencyRecord.findFirst({
+          where: { scope: userId, key, status: "PENDING", expiresAt: { gt: new Date() } },
+          select: { id: true },
+        });
+    const outcome = recorded ? "recorded" : running ? "pending" : "not-recorded";
     return NextResponse.json({ outcome });
   } catch (error) {
     return fromException(request, error, { stage: "payment-attempt" });

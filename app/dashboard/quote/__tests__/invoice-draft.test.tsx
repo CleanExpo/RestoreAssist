@@ -164,6 +164,32 @@ describe("RA-7710 quote page — Create Invoice Draft reaches Billing → Invoic
     expect(keys[1]).toBe(keys[0]);
   });
 
+  it("makes one draft however often it is pressed, and sends the same dates after midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 3, 23, 59) });
+    try {
+      const reply: Reply = { ok: true, status: 201, body: {} };
+      const fetchMock = mockFetch("jane@example.com", reply);
+      render(<QuotePage />);
+      await calculate();
+      const press = () =>
+        fireEvent.click(screen.getByRole("button", { name: /Create Invoice Draft/i }));
+      press();
+      await screen.findByRole("alert");
+      vi.setSystemTime(new Date(2026, 9, 4, 0, 1));
+      reply.body = { invoice: { id: "inv_1" } };
+      press();
+      await waitFor(() => expect(push).toHaveBeenCalled());
+      const bodies = invoiceCalls(fetchMock).map(([, init]) => String((init as RequestInit).body));
+      expect(bodies[1]).toBe(bodies[0]);
+      expect(JSON.parse(bodies[0])).toMatchObject({ invoiceDate: "2026-10-03", dueDate: "2026-10-17" });
+      press();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(invoiceCalls(fetchMock)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("on a 4xx shows the server's error message as a toast AND on the page", async () => {
     mockFetch("jane@example.com", {
       ok: false,

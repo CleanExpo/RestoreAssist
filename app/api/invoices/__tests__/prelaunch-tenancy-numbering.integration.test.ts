@@ -60,7 +60,7 @@ function postInvoice(body: Record<string, unknown>) {
         lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10000 }],
         ...body,
       }),
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "Idempotency-Key": crypto.randomUUID() },
     }),
   );
 }

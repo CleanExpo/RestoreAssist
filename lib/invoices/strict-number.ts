@@ -4,7 +4,8 @@
  */
 export function strictNumber(value: unknown): number {
   if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
-  return typeof value === "string" && /^\s*-?(\d+(\.\d*)?|\.\d+)\s*$/.test(value)
-    ? Number(value)
-    : NaN;
+  if (typeof value !== "string" || !/^\s*-?(\d+(\.\d*)?|\.\d+)\s*$/.test(value)) return NaN;
+  // Enough digits in a row are more than a number can hold.
+  const number = Number(value);
+  return Number.isFinite(number) ? number : NaN;
 }
