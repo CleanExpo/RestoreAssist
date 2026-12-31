@@ -137,7 +137,11 @@ export function readZohoPage(body: unknown): InboundPage {
       ? "a record without an id"
       : typeof info.more_records !== "boolean"
         ? "no answer on whether there are more"
-        : undefined;
+        : typeof info.count === "number" && info.count !== body.data.length
+          ? "a count that is not the number of records"
+          : body.data.length === 0 && info.count !== 0
+            ? "no records and no count saying so"
+            : undefined;
     return {
       rows: body.data.filter(isRecord),
       more,

@@ -30,6 +30,8 @@
     { "file": "app/api/inspections/route.ts", "field": "clientId", "status": "covered", "check": "id: requestedClientId" },
     { "file": "app/api/inspections/route.ts", "field": "reportId", "status": "covered", "check": "assertReportLinkable" },
     { "file": "app/api/live-teacher/hazard/confirm/route.ts", "field": "toolCallId", "status": "covered", "check": "proposal.session.userId" },
+    { "file": "app/api/integrations/oauth/[provider]/clients/route.ts", "field": "clientIds", "status": "covered", "check": "integrationId: integration.id" },
+    { "file": "app/api/integrations/oauth/[provider]/jobs/route.ts", "field": "jobIds", "status": "covered", "check": "integrationId: integration.id" },
     { "file": "app/api/live-teacher/session/route.ts", "field": "inspectionId", "status": "covered", "check": "userId: userId" },
     { "file": "app/api/live-teacher/turn/route.ts", "field": "sessionId", "status": "covered", "check": "userId: session.user.id" },
     { "file": "app/api/live-teacher/utterance/override/route.ts", "field": "utteranceId", "status": "covered", "check": "utterance.session.userId" },

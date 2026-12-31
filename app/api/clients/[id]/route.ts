@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { findClientByEmail } from "@/lib/clients/keep-client-details";
 import { sanitizeString } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -20,11 +22,13 @@ import { scheduleZohoCustomerPush } from "@/lib/integrations/zoho/queue";
 import {
   recordPulseAddressLock,
   recordPulseOptOut,
-  type PulseConsentDb,
 } from "@/lib/pulse/opt-out";
 import { moneySafe } from "@/lib/auth/redact-money";
 
 const MAX_REPORT_ROWS = 200;
+
+/** Another client of this business has the email. */
+class MailboxTakenError extends Error {}
 
 export async function GET(
   request: NextRequest,
@@ -240,27 +244,6 @@ export async function PUT(
       });
     }
 
-    // Check if email is being changed and if it conflicts with another client
-    // RA-8535: compared without case, so "Jo@X.com" and "jo@x.com" are one
-    // person. The stored value is whatever this request sends.
-    if (email !== existingClient.email) {
-      const emailConflict = await prisma.client.findFirst({
-        where: {
-          email: { equals: email, mode: "insensitive" },
-          ...(await ownRecords(session.user.id)),
-          id: { not: id },
-        },
-      });
-
-      if (emailConflict) {
-        return apiError(request, {
-          code: "CONFLICT",
-          message: "Client with this email already exists",
-          status: 409,
-        });
-      }
-    }
-
     const clientData = {
       name,
       email,
@@ -280,6 +263,14 @@ export async function PUT(
       ...(brandPrimaryColor !== undefined ? { brandPrimaryColor } : {}),
     };
     const own = await ownRecords(session.user.id);
+    // RA-8535: compared without case, so "Jo@X.com" and "jo@x.com" are one
+    // person, and one at a time for each mailbox, as every import and sync
+    // does. The stored value is whatever this request sends.
+    const emailChanged = email !== existingClient.email;
+    const checkMailbox = async (tx: Prisma.TransactionClient) => {
+      const holder = await findClientByEmail(tx, { ...own, id: { not: id } }, email);
+      if (holder) throw new MailboxTakenError();
+    };
     const writeClient = (db: Pick<typeof prisma, "client">) =>
       db.client.update({
         where: { id, ...own },
@@ -291,42 +282,49 @@ export async function PUT(
         },
       });
 
-    const lockReplacedAddress =
-      existingClient.pulseOptOut && email !== existingClient.email;
+    const lockReplacedAddress = existingClient.pulseOptOut && emailChanged;
 
     let client;
-    if (lockReplacedAddress) {
-      // Lock the withdrawn address and replace the email in one transaction:
-      // a missing writer must not leave the old address free to mail.
-      const lockThenReplace = async (db: PulseConsentDb) => {
-        await recordPulseAddressLock({
-          ownerUserId: session.user.id,
-          email: existingClient.email,
-          sourceClientId: id,
-          requireOrganisation: true,
-          db,
+    try {
+      if (body.pulseOptOut === true && !existingClient.pulseOptOut) {
+        // Refused before anything is recorded about the address.
+        if (emailChanged) await prisma.$transaction(checkMailbox);
+        console.info("[pulse:opt-out]", {
+          clientId: id,
+          source: "contractor",
+          userId: session.user.id,
         });
-        return writeClient(db);
-      };
-      client =
-        typeof prisma.$transaction === "function"
-          ? await prisma.$transaction(lockThenReplace)
-          : await lockThenReplace(prisma);
-    } else if (body.pulseOptOut === true && !existingClient.pulseOptOut) {
-      console.info("[pulse:opt-out]", {
-        clientId: id,
-        source: "contractor",
-        userId: session.user.id,
+        await recordPulseOptOut({
+          clientId: id,
+          ownerUserId: session.user.id,
+          email,
+          optOutNamedClient: true,
+        });
+      }
+      client = emailChanged
+        ? await prisma.$transaction(async (tx) => {
+            await checkMailbox(tx);
+            // Lock the withdrawn address and replace the email together: a
+            // missing writer must not leave the old address free to mail.
+            if (lockReplacedAddress) {
+              await recordPulseAddressLock({
+                ownerUserId: session.user.id,
+                email: existingClient.email,
+                sourceClientId: id,
+                requireOrganisation: true,
+                db: tx,
+              });
+            }
+            return writeClient(tx);
+          })
+        : await writeClient(prisma);
+    } catch (error) {
+      if (!(error instanceof MailboxTakenError)) throw error;
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "Client with this email already exists",
+        status: 409,
       });
-      await recordPulseOptOut({
-        clientId: id,
-        ownerUserId: session.user.id,
-        email,
-        optOutNamedClient: true,
-      });
-      client = await writeClient(prisma);
-    } else {
-      client = await writeClient(prisma);
     }
 
     scheduleZohoCustomerPush(session.user.id, {

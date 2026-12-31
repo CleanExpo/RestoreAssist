@@ -16,7 +16,8 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
   $transaction: mocks.transaction,
   user: { findUnique: mocks.user },
-  client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+  $executeRaw: async () => 0,
+    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
   report: { create: mocks.create, findFirst: mocks.reportFind, update: mocks.reportUpdate },
   inspection: { findFirst: mocks.inspectionFind, updateMany: mocks.inspectionUpdate },
   idempotencyRecord: { updateMany: mocks.idemComplete, findUnique: mocks.idemFind },
@@ -59,7 +60,8 @@ beforeEach(() => {
   mocks.refund.mockResolvedValue({ refunded: true });
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
     report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate },
-    client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+    $executeRaw: async () => 0,
+    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
   mocks.idemComplete.mockResolvedValue({ count: 1 });
@@ -149,7 +151,7 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.clientCreate.mock.calls[0][0].data.email).toBe("known@example.test");
   });
   it("links a client matched by email and never rewrites its email or address (WP-02)", async () => {
-    mocks.clientFind.mockResolvedValue({ id: "known-client", phone: "0400 111 222" });
+    mocks.clientFind.mockResolvedValue({ id: "known-client", email: "known@example.test", phone: "0400 111 222" });
     const data = await saved({ clientContactDetails: "known@example.test" });
     expect(data.clientId).toBe("known-client");
     expect(mocks.clientUpdate).not.toHaveBeenCalled();
@@ -163,7 +165,7 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.transaction).toHaveBeenCalledOnce();
   });
   it("rolls back the whole report transaction if client detail update fails", async () => {
-    mocks.clientFind.mockResolvedValue({ id: "known-client", phone: null });
+    mocks.clientFind.mockResolvedValue({ id: "known-client", email: "known@example.test", phone: null });
     mocks.clientUpdate.mockRejectedValue(new Error("synthetic update failure"));
     const response = await POST(request({ ...base, clientContactDetails: "known@example.test 0412 345 678" }));
     expect(response.status).toBe(500);
@@ -256,7 +258,8 @@ describe("truthful initial-entry metadata", () => {
       let pendingCharges = 0;
       const tx = {
         report: { create: async () => { pendingReports++; return { id: "synthetic-report" }; } },
-        client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+        $executeRaw: async () => 0,
+    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
         inspection: { updateMany: mocks.inspectionUpdate },
         idempotencyRecord: { updateMany: mocks.idemComplete },
       };

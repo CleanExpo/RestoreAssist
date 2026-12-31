@@ -16,7 +16,7 @@ import {
 } from "@testing-library/react";
 
 vi.mock("react-hot-toast", () => ({
-  default: { success: vi.fn(), error: vi.fn() },
+  default: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
 }));
 
 import toast from "react-hot-toast";
@@ -177,7 +177,7 @@ describe("ImportModal imports in an order that links", () => {
             {
               id: "c-1",
               error: "Uses the same email as Jane",
-              match: { clientId: "jane", name: "Jane" },
+              match: { clientId: "jane", name: "Jane", proof: "jane-and-strata" },
             },
           ],
         }, 422);
@@ -207,7 +207,7 @@ describe("ImportModal imports in an order that links", () => {
 
     // Only a person can say the two are one, and this is where they say it.
     fireEvent.click(screen.getByRole("button", { name: "Same customer, link to Jane" }));
-    await waitFor(() => expect(linked).toEqual([{ "c-1": "jane" }]));
+    await waitFor(() => expect(linked).toEqual([{ "c-1": "jane-and-strata" }]));
     expect(order).toEqual(["clients", "jobs", "clients"]);
   });
 
@@ -340,6 +340,140 @@ describe("ImportModal imports in an order that links", () => {
     expect(screen.getByRole("button", { name: /Loading/ })).toBeDisabled();
     waiting[1](last());
     expect(await screen.findByText("Customer 1")).toBeInTheDocument();
+  });
+});
+
+describe("ImportModal keeps what it still has to say", () => {
+  const same = (id: string, name: string) => ({
+    id,
+    error: "Same email",
+    match: { clientId: name, name, proof: `proof-${id}` },
+  });
+  /** Clients `c-0`, `c-1`, `c-2`, with `post` answering each import. */
+  function threeClients(
+    post: (body: { clientIds: string[]; sameAs?: object }) => Response | Promise<Response>,
+    list: (after: string | null) => JsonBody = () => ({}),
+  ) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/integrations") {
+        return jsonResponse({ integrations: [
+          { id: "s", provider: "SERVICEM8", name: "ServiceM8", status: "CONNECTED", hasOAuthCredentials: true },
+        ] });
+      }
+      if (init?.method === "POST") return post(JSON.parse(String(init.body)));
+      if (url.pathname.endsWith("/jobs")) {
+        return jsonResponse({ jobs: [{ id: "j", externalId: "j-1", title: "Burst pipe" }] });
+      }
+      return jsonResponse({
+        clients: [2, 0, 1].map((n) => ({ id: `c${n}`, externalId: `c-${n}`, name: `Customer ${n}` })),
+        ...list(url.searchParams.get("after")),
+      });
+    }) as unknown as typeof fetch;
+  }
+  const openClients = async () => {
+    const onClose = vi.fn();
+    render(<ImportModal isOpen onClose={onClose} />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    await screen.findByText("Customer 0");
+    return onClose;
+  };
+
+  it("leaves the other questions to be answered once one is", async () => {
+    threeClients(({ clientIds, sameAs }) =>
+      sameAs
+        ? jsonResponse({ success: true, imported: 1, failed: 0, errors: [] })
+        : jsonResponse(
+            { success: false, imported: 0, failed: clientIds.length, errors: clientIds.map((id) => same(id, `Kept ${id}`)) },
+            422,
+          ),
+    );
+    const onClose = await openClients();
+    fireEvent.click(screen.getByText("Select All"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    fireEvent.click(await screen.findByRole("button", { name: "Same customer, link to Kept c-0" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Same customer, link to Kept c-0" })).toBeNull(),
+    );
+    expect(await screen.findByRole("button", { name: "Same customer, link to Kept c-1" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Same customer, link to Kept c-2" })).toBeEnabled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("still says which were never answered for after another one is in", async () => {
+    let lost = true;
+    threeClients(() => {
+      if (!lost) return jsonResponse({ success: true, imported: 1, failed: 0, errors: [] });
+      lost = false;
+      throw new TypeError("network");
+    });
+    await openClients();
+    fireEvent.click(screen.getByText("Customer 1"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    const note = "No clear answer yet. It may be in already.";
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Cancel")).toBeEnabled());
+    fireEvent.click(await screen.findByText("Customer 2"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalled());
+    expect(screen.getByText(note)).toBeInTheDocument();
+  });
+
+  it("holds what was chosen while it is being imported", async () => {
+    let answer!: (reply: Response) => void;
+    threeClients(() => new Promise<Response>((resolve) => (answer = resolve)));
+    await openClients();
+    fireEvent.click(screen.getByText("Customer 1"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    await waitFor(() => expect(answer).toBeTypeOf("function"));
+    expect(screen.getByText("Select All")).toBeDisabled();
+    fireEvent.click(screen.getByText("Customer 2"));
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/^Jobs \(/));
+    expect(await screen.findByRole("combobox")).toBeDisabled();
+    answer(jsonResponse({ success: true, imported: 1, failed: 0, errors: [] }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+  });
+
+  it("lists by name, and says it ticks only the ones shown", async () => {
+    threeClients(
+      () => jsonResponse({}),
+      () => ({ pagination: { total: 9, next: "x" } }),
+    );
+    await openClients();
+    expect(screen.getAllByText(/^Customer \d$/).map((name) => name.textContent)).toEqual([
+      "Customer 0", "Customer 1", "Customer 2",
+    ]);
+    fireEvent.click(screen.getByText("Select the 3 shown"));
+    expect(screen.getByText("Deselect the 3 shown")).toBeInTheDocument();
+  });
+
+  it("starts the list again when it changed before the next page", async () => {
+    let total = 4;
+    let starts = 0;
+    threeClients(
+      () => jsonResponse({}),
+      (after) => {
+        if (after) {
+          return { clients: [], pagination: { total, next: null } };
+        }
+        starts++;
+        return starts === 1
+          ? { pagination: { total, next: "x" } }
+          : {
+              clients: [{ id: "c1", externalId: "c-1", name: "Customer 1" }],
+              pagination: { total, next: null },
+            };
+      },
+    );
+    await openClients();
+    fireEvent.click(screen.getByText("Select the 3 shown"));
+    // Imported in another window meanwhile.
+    total = 1;
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(screen.queryByText("Customer 0")).toBeNull());
+    expect(screen.getByText("Customer 1")).toBeInTheDocument();
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
   });
 });
 

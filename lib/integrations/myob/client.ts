@@ -3,7 +3,6 @@
  * OAuth 2.0 for MYOB AccountRight Live
  */
 
-import { saveSyncedClients, saveSyncedJobs } from "@/lib/integrations/save-synced";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -311,33 +310,39 @@ export class MYOBClient extends BaseIntegrationClient {
    */
   async fetchClients(): Promise<ExternalClientData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const response =
-        await this.makeRequest<MYOBPagedResponse<MYOBContact>>(
-          "/Contact/Customer",
-        );
+    const contacts = await this.listAll<MYOBContact>("/Contact/Customer");
+    return contacts.map((contact) => ({
+      externalId: contact.UID,
+      name:
+        contact.CompanyName ||
+        `${contact.FirstName || ""} ${contact.LastName || ""}`.trim() ||
+        contact.DisplayID,
+      email: contact.Addresses?.[0]?.Email || undefined,
+      phone: contact.Addresses?.[0]?.Phone1 || undefined,
+      address: this.formatAddress(contact),
+      rawData: contact as unknown as Record<string, unknown>,
+    }));
+  }
 
-      const mappedClients: ExternalClientData[] = response.Items.map(
-        (contact) => ({
-          externalId: contact.UID,
-          name:
-            contact.CompanyName ||
-            `${contact.FirstName || ""} ${contact.LastName || ""}`.trim() ||
-            contact.DisplayID,
-          email: contact.Addresses?.[0]?.Email || undefined,
-          phone: contact.Addresses?.[0]?.Phone1 || undefined,
-          address: this.formatAddress(contact),
-          rawData: contact as unknown as Record<string, unknown>,
-        }),
-      );
-
-      await this.logSyncResult("CLIENTS", mappedClients.length);
-      return mappedClients;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("CLIENTS", 0, 0, errorMessage);
-      throw error;
+  /**
+   * Every page of a list. Only the query of MYOB's link to the next page is
+   * used, so the sign-in is never sent anywhere but the company file.
+   */
+  private async listAll<T extends { UID: string }>(path: string, first = ""): Promise<T[]> {
+    const rows = new Map<string, T>();
+    const seen = new Set<string>();
+    let next = first;
+    for (;;) {
+      seen.add(next);
+      const page = await this.makeRequest<MYOBPagedResponse<T>>(`${path}${next}`);
+      if (!Array.isArray(page?.Items)) throw new Error(`MYOB ${path} answer was not a list`);
+      for (const row of page.Items) rows.set(row.UID, row);
+      if (!page.NextPageLink) return [...rows.values()];
+      const query = new URL(page.NextPageLink, this.config.apiBaseUrl).search;
+      if (!query || seen.has(query)) {
+        throw new Error(`MYOB ${path} list gave no way to its next page`);
+      }
+      next = query;
     }
   }
 
@@ -346,44 +351,18 @@ export class MYOBClient extends BaseIntegrationClient {
    */
   async fetchJobs(): Promise<ExternalJobData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const response = await this.makeRequest<MYOBPagedResponse<MYOBJob>>(
-        "/GeneralLedger/Job?$filter=IsActive eq true",
-      );
-
-      const mappedJobs: ExternalJobData[] = response.Items.map((job) => ({
-        externalId: job.UID,
-        title: job.Name || job.Number,
-        status: this.mapJobStatus(job),
-        clientExternalId: job.Contact?.UID,
-        description: job.Description,
-        rawData: job as unknown as Record<string, unknown>,
-      }));
-
-      await this.logSyncResult("JOBS", mappedJobs.length);
-      return mappedJobs;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("JOBS", 0, 0, errorMessage);
-      throw error;
-    }
-  }
-
-  /**
-   * Sync clients to database
-   */
-  async syncClients(): Promise<number> {
-    const clients = await this.fetchClients();
-    return saveSyncedClients(this.integrationId, clients);
-  }
-
-  /**
-   * Sync jobs to database
-   */
-  async syncJobs(): Promise<number> {
-    const jobs = await this.fetchJobs();
-    return saveSyncedJobs(this.integrationId, jobs);
+    const jobs = await this.listAll<MYOBJob>(
+      "/GeneralLedger/Job",
+      "?$filter=IsActive eq true",
+    );
+    return jobs.map((job) => ({
+      externalId: job.UID,
+      title: job.Name || job.Number,
+      status: this.mapJobStatus(job),
+      clientExternalId: job.Contact?.UID,
+      description: job.Description,
+      rawData: job as unknown as Record<string, unknown>,
+    }));
   }
 
   /**

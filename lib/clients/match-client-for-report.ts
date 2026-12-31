@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { findClientByEmail } from "@/lib/clients/keep-client-details";
 
 export interface ReportClientInput {
   name: string;
@@ -31,14 +32,7 @@ export async function matchClientForReport(
 ): Promise<ReportClientMatch> {
   const name = input.name.trim();
   const existing = input.email
-    ? await tx.client.findFirst({
-        where: {
-          userId,
-          isSample: false,
-          email: { equals: input.email, mode: "insensitive" },
-        },
-        select: { id: true, phone: true },
-      })
+    ? await findClientByEmail(tx, { userId, isSample: false }, input.email)
     : null;
   if (existing) {
     if (!existing.phone && input.phone) {

@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
+import { readMarks } from "@/lib/integrations/synced-marks";
 import type {
   ExternalDataSource,
   SyncedClientRow,
@@ -129,7 +130,8 @@ async function listXeroClients(
       importedNativeId: importedAs(row.contactId),
       jobCount: null,
       lastSyncedAt: row.lastSyncedAt.toISOString(),
-      canImport: !importedAs(row.contactId),
+      goneFromSource: readMarks(row.rawData).gone,
+      canImport: !importedAs(row.contactId) && !readMarks(row.rawData).gone,
     })),
   };
 }
@@ -330,7 +332,8 @@ async function listXeroJobs(
       completedAt: null,
       importedNativeId: importedAs(row.claimId),
       lastSyncedAt: row.lastSyncedAt.toISOString(),
-      canImport: !importedAs(row.claimId),
+      goneFromSource: readMarks(row.rawData).gone,
+      canImport: !importedAs(row.claimId) && !readMarks(row.rawData).gone,
     })),
   };
 }

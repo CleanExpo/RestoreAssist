@@ -29,6 +29,9 @@ import {
 } from "@/lib/billing/bookkeeping-addon";
 import { mapXeroUpstreamError } from "@/lib/integrations/xero/upstream-errors";
 
+const notSavedNote = (count: number) =>
+  count > 0 ? `. ${count} could not be saved` : "";
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ provider: string }> },
@@ -124,8 +127,8 @@ export async function POST(
         { expectedTenantId: integration.tenantId ?? undefined, expectedUserId: session.user.id, expectedWorkspaceId: integration.workspaceId },
       );
       return NextResponse.json({
-        success: true, clientsSynced: clientsCount, jobsSynced: jobsCount,
-        message: `Synced ${clientsCount} clients and ${jobsCount} jobs from Xero`,
+        success: true, clientsSynced: clientsCount, jobsSynced: jobsCount, notSaved: client.notSaved,
+        message: `Synced ${clientsCount} clients and ${jobsCount} jobs from Xero${notSavedNote(client.notSaved)}`,
       });
     }
 
@@ -164,7 +167,8 @@ export async function POST(
         success: true,
         clientsSynced: clientsCount,
         jobsSynced: jobsCount,
-        message: `Synced ${clientsCount} clients and ${jobsCount} jobs from ${PROVIDER_CONFIG[provider].name}`,
+        notSaved: client.notSaved,
+        message: `Synced ${clientsCount} clients and ${jobsCount} jobs from ${PROVIDER_CONFIG[provider].name}${notSavedNote(client.notSaved)}`,
       });
     } catch (syncError) {
       // Update status to error

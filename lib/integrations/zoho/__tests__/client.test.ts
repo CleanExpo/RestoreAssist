@@ -251,6 +251,46 @@ describe("Zoho CRM reads and upserts", () => {
     await expect(names()).rejects.toThrow("on page 1");
   });
 
+  it.each([
+    ["nothing at all", ""],
+    ["null", "null"],
+    ["a count that is not how many it gave", JSON.stringify({ data: [row(1)], info: { more_records: false, count: 2 } })],
+    ["records and no count of them", JSON.stringify({ data: [], info: { more_records: false, count: 3 } })],
+  ])("does not take an answer of %s for a list", async (_, body) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).includes("/Contacts")
+          ? new Response(body, { status: 200 })
+          : new Response(null, { status: 204 }),
+      ),
+    );
+    await expect(names()).rejects.toThrow();
+  });
+
+  it("does not take nothing for the page after one that promised more", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).includes("/Contacts?") && !String(url).includes("page_token")
+          ? new Response(
+              JSON.stringify({ data: [row(1)], info: { more_records: true, next_page_token: "t2" } }),
+              { status: 200 },
+            )
+          : new Response(null, { status: 204 }),
+      ),
+    );
+    await expect(names()).rejects.toThrow("promised more");
+  });
+
+  it("knows a record by its id without the spaces around it", async () => {
+    listContacts(() => ({
+      data: [{ ...row(1), id: " 900001 " }, row(1)],
+      info: { more_records: false },
+    }));
+    expect(await names()).toEqual(["contact:900001"]);
+  });
+
   it("upserts a contact and returns the Zoho record id", async () => {
     vi.stubGlobal(
       "fetch",

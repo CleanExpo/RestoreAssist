@@ -9,15 +9,18 @@ import { CLAIM_PROFILES } from "@/lib/claims/claim-profiles";
 export function LossTypeSelect({
   value,
   onChange,
+  disabled = false,
 }: {
   value: string;
   onChange: (value: string) => void;
+  disabled?: boolean;
 }) {
   return (
     <label className="flex flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
       Type of loss for the jobs you import
       <select
         value={value}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-slate-900 dark:border-slate-600 dark:bg-slate-700 dark:text-white"
       >

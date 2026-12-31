@@ -65,6 +65,12 @@ vi.mock("@/lib/prisma", () => {
   return { prisma: db };
 });
 
+const charge = vi.hoisted(() => ({
+  canCreateReport: vi.fn(async (): Promise<{ allowed: boolean; reason?: string }> => ({ allowed: true })),
+  deductCreditsAndTrackUsage: vi.fn(async () => ({ charged: true })),
+}));
+vi.mock("@/lib/report-limits", () => charge);
+
 import { POST } from "../route";
 
 function postRequest(body: unknown) {
@@ -337,7 +343,7 @@ describe("POST /api/integrations/oauth/[provider]/jobs", () => {
     expect((await response.json()).imported).toBe(1);
     expect(reportCreate).not.toHaveBeenCalled();
     expect(reportUpdateMany).toHaveBeenCalledWith({
-      where: { id: "report_8", clientId: null, clientName: "Mock" },
+      where: { id: "report_8", clientId: null, clientName: "Mock", status: { in: ["DRAFT", "PENDING"] } },
       data: { clientId: "client_8", clientName: "Mock Strata Pty Ltd" },
     });
   });

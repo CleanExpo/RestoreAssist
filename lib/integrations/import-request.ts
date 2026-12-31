@@ -6,6 +6,21 @@ export function countParam(value: string | null, usual: number, most = 1_000_000
   return count > 0 ? Math.min(count, most) : usual;
 }
 
+/** The database cannot hold a zero byte, and fails on one. */
+const isId = (id: unknown): id is string =>
+  typeof id === "string" && id !== "" && id.length <= 500 && !id.includes("\0");
+
+/** The records asked for, each once. The text says what is wrong with them. */
+export function readIds(value: unknown, field: string): string[] | { problem: string } {
+  if (!Array.isArray(value) || value.length === 0) return { problem: `${field} array is required` };
+  if (value.length > 100) return { problem: `${field} is limited to 100 entries per request` };
+  if (!value.every(isId)) return { problem: `Each ${field} entry must be text` };
+  return [...new Set(value)];
+}
+
+/** Text to look for, without what the database cannot hold. */
+export const searchParam = (value: string | null) => (value ?? "").replaceAll("\0", "").trim();
+
 /** The body as an object. Empty when it is anything else, or not JSON. */
 export async function readObject(request: Request): Promise<Record<string, unknown>> {
   const body: unknown = await request.json().catch(() => null);

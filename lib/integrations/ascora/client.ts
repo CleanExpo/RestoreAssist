@@ -3,7 +3,6 @@
  * API Key + OAuth hybrid authentication for Ascora
  */
 
-import { saveSyncedClients, saveSyncedJobs } from "@/lib/integrations/save-synced";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -268,37 +267,25 @@ export class AscoraClient extends BaseIntegrationClient {
    */
   async fetchClients(): Promise<ExternalClientData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const allClients: ExternalClientData[] = [];
-      let page = 1;
-      let hasMore = true;
+    const customers = await this.listPages<AscoraCustomer>("/customers", "&active=true");
+    return customers.map((customer) => ({
+      externalId: customer.id,
+      name: customer.name,
+      email: customer.email || undefined,
+      phone: customer.phone || customer.mobile || undefined,
+      address: this.formatAddress(customer),
+      rawData: customer as unknown as Record<string, unknown>,
+    }));
+  }
 
-      while (hasMore) {
-        const response = await this.makeRequest<
-          AscoraPagedResponse<AscoraCustomer>
-        >(`/customers?page=${page}&per_page=100&active=true`);
-
-        const mappedClients = response.data.map((customer) => ({
-          externalId: customer.id,
-          name: customer.name,
-          email: customer.email || undefined,
-          phone: customer.phone || customer.mobile || undefined,
-          address: this.formatAddress(customer),
-          rawData: customer as unknown as Record<string, unknown>,
-        }));
-
-        allClients.push(...mappedClients);
-        hasMore = page < response.meta.last_page;
-        page++;
-      }
-
-      await this.logSyncResult("CLIENTS", allClients.length);
-      return allClients;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("CLIENTS", 0, 0, errorMessage);
-      throw error;
+  private async listPages<T>(path: string, filter = ""): Promise<T[]> {
+    const rows: T[] = [];
+    for (let page = 1; ; page++) {
+      const response = await this.makeRequest<AscoraPagedResponse<T>>(
+        `${path}?page=${page}&per_page=100${filter}`,
+      );
+      rows.push(...response.data);
+      if (page >= response.meta.last_page) return rows;
     }
   }
 
@@ -307,55 +294,16 @@ export class AscoraClient extends BaseIntegrationClient {
    */
   async fetchJobs(): Promise<ExternalJobData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const allJobs: ExternalJobData[] = [];
-      let page = 1;
-      let hasMore = true;
-
-      while (hasMore) {
-        const response = await this.makeRequest<
-          AscoraPagedResponse<AscoraWorkOrder>
-        >(`/work-orders?page=${page}&per_page=100`);
-
-        const mappedJobs = response.data.map((workOrder) => ({
-          externalId: workOrder.id,
-          title: workOrder.title || workOrder.number,
-          status: this.mapJobStatus(workOrder.status),
-          clientExternalId: workOrder.customer_id || undefined,
-          address: workOrder.site_address || undefined,
-          description: workOrder.description,
-          rawData: workOrder as unknown as Record<string, unknown>,
-        }));
-
-        allJobs.push(...mappedJobs);
-        hasMore = page < response.meta.last_page;
-        page++;
-      }
-
-      await this.logSyncResult("JOBS", allJobs.length);
-      return allJobs;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("JOBS", 0, 0, errorMessage);
-      throw error;
-    }
-  }
-
-  /**
-   * Sync clients to database
-   */
-  async syncClients(): Promise<number> {
-    const clients = await this.fetchClients();
-    return saveSyncedClients(this.integrationId, clients);
-  }
-
-  /**
-   * Sync jobs to database
-   */
-  async syncJobs(): Promise<number> {
-    const jobs = await this.fetchJobs();
-    return saveSyncedJobs(this.integrationId, jobs);
+    const workOrders = await this.listPages<AscoraWorkOrder>("/work-orders");
+    return workOrders.map((workOrder) => ({
+      externalId: workOrder.id,
+      title: workOrder.title || workOrder.number,
+      status: this.mapJobStatus(workOrder.status),
+      clientExternalId: workOrder.customer_id || undefined,
+      address: workOrder.site_address || undefined,
+      description: workOrder.description,
+      rawData: workOrder as unknown as Record<string, unknown>,
+    }));
   }
 
   private formatAddress(customer: AscoraCustomer): string | undefined {

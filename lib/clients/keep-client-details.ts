@@ -2,6 +2,7 @@
  * Bringing in a customer who is already in RestoreAssist. The details here are
  * what the business keeps, so only the empty ones are filled in.
  */
+import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 
 /**
@@ -20,56 +21,94 @@ export async function lockClient(
   return rows[0] ?? null;
 }
 
+/** An email is the same mailbox with or without capitals. */
+export const mailboxOf = (email: string) => email.trim().toLowerCase();
+
 /**
- * The client with this email, in capitals or not: an email is the same mailbox
- * either way. Nobody else can bring one in under it until the transaction ends.
+ * The client with this email, in capitals or not. Nobody else can bring one in
+ * under it until the transaction ends, so every place that gives a client an
+ * email asks here first.
  */
 export async function findClientByEmail(
   tx: Prisma.TransactionClient,
   own: Prisma.ClientWhereInput & { userId: string },
   email: string,
-): Promise<{ id: string; workspaceId: string | null; email: string; name: string } | null> {
-  const mailbox = email.toLowerCase();
+): Promise<{
+  id: string;
+  workspaceId: string | null;
+  email: string;
+  name: string;
+  phone: string | null;
+} | null> {
+  const mailbox = mailboxOf(email);
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-email:${own.userId}:${mailbox}`}, 0))`;
   // The database would read "_" and "%" in an email as standing for any letters.
-  const literal = email.replace(/[\\%_]/g, "\\$&");
+  const literal = mailbox.replace(/[\\%_]/g, "\\$&");
   const alike = await tx.client.findMany({
     where: { ...own, email: { equals: literal, mode: "insensitive" } },
-    select: { id: true, workspaceId: true, email: true, name: true },
+    select: { id: true, workspaceId: true, email: true, name: true, phone: true },
     orderBy: { createdAt: "asc" },
     take: 50,
   });
-  const same = alike.filter((client) => client.email.toLowerCase() === mailbox);
+  const same = alike.filter((client) => mailboxOf(client.email) === mailbox);
   return same.find((client) => client.email === email) ?? same[0] ?? null;
 }
 
+const plainName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+
 /** The same name, whatever the spacing or capitals. */
-export const sameName = (a: string, b: string) => {
-  const plain = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
-  return plain(a) === plain(b);
-};
+export const sameName = (a: string, b: string) => plainName(a) === plainName(b);
+
+/** Not a name: left empty, filled in for one that was, or the email itself. */
+const isNoName = (name: string, email: string) =>
+  /^(|unnamed( \w+)?|unknown|to be completed)$/.test(plainName(name)) ||
+  plainName(name) === mailboxOf(email);
+
+/** Somebody here has this mailbox, and may or may not be the person coming in. */
+export interface MailboxMatch {
+  clientId: string;
+  name: string;
+  /** Stands for exactly who was compared, so a yes cannot be used for others. */
+  proof: string;
+}
 
 /**
- * The name of whoever this client already is, when it is not the person coming
- * in. Two people can share a mailbox, and the second is not the first. The same
- * name with the same mailbox is the same person: the name of a customer already
- * linked, or, for a client typed in here, the name on the client itself.
+ * Who this client is, unless it is plainly the person coming in. Two people can
+ * share a mailbox, and the second is not the first. The same name with the same
+ * mailbox is the same person, so the client's own name and every customer
+ * already linked to it must agree. Where a name is missing nobody can tell.
  */
 export async function otherPersonWithMailbox(
   tx: Prisma.TransactionClient,
-  client: { id: string; name: string },
+  client: { id: string; name: string; email: string },
   incoming: { integrationId: string; externalId: string; name: string },
-): Promise<string | null> {
-  const linked = await tx.externalClient.findMany({
-    where: {
-      contactId: client.id,
-      NOT: { integrationId: incoming.integrationId, externalId: incoming.externalId },
-    },
-    select: { name: true },
-    take: 50,
-  });
-  const known = linked.length > 0 ? linked : [client];
-  return known.find(({ name }) => !sameName(name, incoming.name))?.name ?? null;
+): Promise<MailboxMatch | null> {
+  const linked = await tx.$queryRaw<Array<{ name: string }>>(
+    Prisma.sql`SELECT DISTINCT "name" FROM "ExternalClient" WHERE "contactId" = ${client.id} AND NOT ("integrationId" = ${incoming.integrationId} AND "externalId" = ${incoming.externalId}) ORDER BY "name"`,
+  );
+  const known = [client.name, ...linked.map(({ name }) => name)];
+  const agrees = (name: string) =>
+    !isNoName(name, client.email) && sameName(name, incoming.name);
+  const other = known.find((name) => !agrees(name));
+  if (other === undefined) return null;
+  const shown = client.name.trim() || "a customer with no name";
+  return {
+    clientId: client.id,
+    // The name on the client now, and the linked one when that is what differs.
+    name: other === client.name || !other.trim() ? shown : `${shown} (also ${other.trim()})`,
+    proof: createHash("sha256")
+      .update(
+        JSON.stringify([
+          client.id,
+          mailboxOf(client.email),
+          known,
+          incoming.integrationId,
+          incoming.externalId,
+          incoming.name,
+        ]),
+      )
+      .digest("base64url"),
+  };
 }
 
 const syncedClientKey = (integrationId: string, externalId: string) =>

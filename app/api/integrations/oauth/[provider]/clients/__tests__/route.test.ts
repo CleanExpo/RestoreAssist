@@ -33,20 +33,20 @@ vi.mock("@/lib/prisma", () => {
     $queryRaw: vi.fn(async (query: { sql: string }) => {
       // The database test covers the jobs that were waiting for a client.
       if (query.sql.includes("ExternalJob")) return [];
+      if (query.sql.includes("DISTINCT")) {
+        const other = await otherLink();
+        return other ? [other] : [];
+      }
       const found = await clientFindFirst.mock.results.at(-1)?.value;
       const asked = clientFindFirst.mock.calls.at(-1)?.[0] as { where: { email?: unknown } };
-      return found ? [{ ...found, email: asked.where.email }] : [];
+      return found ? [{ name: "", ...found, email: asked.where.email }] : [];
     }),
     integration: {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },
     externalClient: {
       // Asked for by client, it is who else is linked to them already.
-      findMany: async (args: { where: { contactId?: string } }) => {
-        if (!args.where.contactId) return externalClientFindMany(args);
-        const other = await otherLink(args);
-        return other ? [other] : [];
-      },
+      findMany: (...args: unknown[]) => externalClientFindMany(...args),
       update: (...args: unknown[]) => externalClientUpdate(...args),
       // Read again as it is saved: the same row the list gave.
       findUniqueOrThrow: async (args: {
@@ -323,8 +323,12 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     expect(body.errors).toEqual([
       {
         id: "xero-4",
-        error: expect.stringContaining("same email as Jane Doe"),
-        match: { clientId: "client_existing", name: "Jane Doe" },
+        error: expect.stringContaining("Jane Doe"),
+        match: {
+          clientId: "client_existing",
+          name: expect.stringContaining("Jane Doe"),
+          proof: expect.any(String),
+        },
       },
     ]);
     expect(clientUpdate).not.toHaveBeenCalled();

@@ -3,7 +3,7 @@ import type { Integration } from "@prisma/client";
 const state = vi.hoisted(() => ({ row: {} as Record<string, any>, report: null as null | { userId: string; workspaceId: string | null }, writes: [] as Record<string, any>[], beforeRead: null as (() => void) | null }));
 const mocks = vi.hoisted(() => ({ transaction: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), decrypt: vi.fn((v: string) => v.replace(/^cipher:/, "")) }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
-  $transaction: mocks.transaction,
+  $transaction: mocks.transaction, $executeRaw: vi.fn(async () => 1),
   integration: {
     findMany: vi.fn(async () => [{ ...state.row }]),
     findFirst: vi.fn(async () => state.row.accessToken ? { id: state.row.id } : null),

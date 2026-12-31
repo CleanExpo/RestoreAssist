@@ -23,6 +23,7 @@ import {
 } from "@/lib/integrations/subscription-guard";
 import {
   INTEGRATION_IMPORT_FAILURE_MESSAGE,
+  ImportRefusedError,
   missingFromSync,
 } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -33,12 +34,30 @@ import {
   lockClient,
 } from "@/lib/clients/keep-client-details";
 import { readPlace, unimportedPage } from "@/lib/integrations/unimported";
-import { countParam, readObject } from "@/lib/integrations/import-request";
+import { cameIn, isSentOut, markLinked, readMarks } from "@/lib/integrations/synced-marks";
+import { countParam, readIds, readObject, searchParam } from "@/lib/integrations/import-request";
+import { canCreateReport, deductCreditsAndTrackUsage } from "@/lib/report-limits";
 import { saveFirstReportEvent } from "@/lib/analytics/first-report-saved";
 import { mirrorToPostHog } from "@/lib/analytics/track";
 
 /** Undoes this try: a sync gave the job to another client as it was read. */
 class JobMovedError extends Error {}
+
+/**
+ * What the lists show. The other system's own answer is left out: it holds
+ * prices, and not everybody who can open these lists may see those.
+ */
+const LISTED = {
+  id: true,
+  externalId: true,
+  title: true,
+  status: true,
+  clientExternalId: true,
+  address: true,
+  description: true,
+  claimId: true,
+  lastSyncedAt: true,
+};
 
 export async function GET(
   request: NextRequest,
@@ -111,8 +130,8 @@ export async function GET(
     const { searchParams } = new URL(request.url);
     const page = countParam(searchParams.get("page"), 1);
     const limit = countParam(searchParams.get("limit"), 50, 100);
-    const search = searchParams.get("search") || "";
-    const status = searchParams.get("status") || "";
+    const search = searchParam(searchParams.get("search"));
+    const status = searchParam(searchParams.get("status"));
 
     if (searchParams.get("unimported") === "1") {
       const from = searchParams.get("after");
@@ -128,12 +147,13 @@ export async function GET(
         "jobs",
         integration,
         await ownRecords(session.user.id),
-        { after, take: limit },
+        { after, take: limit, search, status },
       );
       const jobs = await prisma.externalJob.findMany({
         where: { integrationId: integration.id, id: { in: ids } },
-        orderBy: [{ title: "asc" }, { id: "asc" }],
+        orderBy: { id: "asc" },
         take: limit,
+        select: LISTED,
       });
       return NextResponse.json({
         jobs,
@@ -143,6 +163,7 @@ export async function GET(
 
     const where = {
       integrationId: integration.id,
+      ...cameIn,
       ...(search
         ? {
             OR: [
@@ -162,6 +183,7 @@ export async function GET(
         where,
         skip: (page - 1) * limit,
         take: limit,
+        select: LISTED,
         orderBy: { lastSyncedAt: "desc" },
       }),
       prisma.externalJob.count({ where }),
@@ -251,28 +273,11 @@ export async function POST(
 
     const workspaceId = integration.workspaceId ?? null;
     const body = await readObject(request);
-    const { jobIds } = body;
-
-    if (!jobIds || !Array.isArray(jobIds) || jobIds.length === 0) {
+    const jobIds = readIds(body.jobIds, "jobIds");
+    if ("problem" in jobIds) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "jobIds array is required",
-        status: 400,
-      });
-    }
-
-    if (!jobIds.every((id) => typeof id === "string" && id)) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "Each jobIds entry must be text",
-        status: 400,
-      });
-    }
-
-    if (jobIds.length > 100) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "jobIds is limited to 100 entries per request",
+        message: jobIds.problem,
         status: 400,
       });
     }
@@ -292,7 +297,7 @@ export async function POST(
     const externalJobs = await prisma.externalJob.findMany({
       where: {
         integrationId: integration.id,
-        externalId: { in: jobIds },
+        externalId: { in: jobIds.filter((id) => !isSentOut(id)) },
       },
       select: { externalId: true },
       take: jobIds.length,
@@ -304,7 +309,10 @@ export async function POST(
     errors.push(...missingFromSync(jobIds, externalJobs));
 
     const own = await ownRecords(session.user.id);
-    const saveJob = (externalId: string) =>
+    const saveJob = (
+      externalId: string,
+      allowance: Awaited<ReturnType<typeof canCreateReport>>,
+    ) =>
       prisma.$transaction(async (tx) => {
         const key = {
           integrationId_externalId: { integrationId: integration.id, externalId },
@@ -367,16 +375,28 @@ export async function POST(
             !existing.clientId &&
             existing.hazardType === lossType.hazardType
           ) {
-            await linkLateClient(
+            const linked = await linkLateClient(
               tx,
               { id: existing.id, ...own, workspaceId },
               kept,
               synced?.name,
             );
+            await markLinked(tx, integration.id, linked, kept.id);
           }
           return { existing };
         }
 
+        if (readMarks(externalJob.rawData).gone) {
+          throw new ImportRefusedError(
+            `No longer in ${PROVIDER_CONFIG[provider].name}, so it was not imported. Sync again if it should be`,
+          );
+        }
+
+        // Counted like any other new report, and undone with it if it fails.
+        if (!allowance.allowed) {
+          throw new ImportRefusedError(allowance.reason || "Cannot create report");
+        }
+        await deductCreditsAndTrackUsage(session.user.id, tx);
         const report = await tx.report.create({
           data: {
             userId: session.user.id,
@@ -402,6 +422,7 @@ export async function POST(
           data: { claimId: report.id },
           select: { id: true },
         });
+        if (kept) await markLinked(tx, integration.id, [report.id], kept.id);
         // RA-7622: saved with the report, so a stop straight after this
         // cannot lose it, and once however many jobs or requests there are.
         const firstReport = await saveFirstReportEvent(tx, session.user.id, {
@@ -412,7 +433,8 @@ export async function POST(
 
     const importJob = async (externalId: string, triesLeft: number): Promise<void> => {
       try {
-        const saved = await saveJob(externalId);
+        // Asked each time, because the one before may have been the last.
+        const saved = await saveJob(externalId, await canCreateReport(session.user.id));
         if (saved.existing && saved.existing.hazardType !== lossType.hazardType) {
           // The type of loss is fixed once saved, so say the choice was not used.
           errors.push({
@@ -430,6 +452,17 @@ export async function POST(
       } catch (err) {
         if (err instanceof JobMovedError && triesLeft > 0) {
           return importJob(externalId, triesLeft - 1);
+        }
+        if (err instanceof ImportRefusedError) {
+          errors.push({ id: externalId, error: err.message });
+          return;
+        }
+        if (err instanceof Error && err.message === "INSUFFICIENT_CREDITS") {
+          errors.push({
+            id: externalId,
+            error: "No reports left on this plan. Please subscribe to continue",
+          });
+          return;
         }
         // This job's failure alone: the rest are still to be imported.
         console.error("External job import error:", err);

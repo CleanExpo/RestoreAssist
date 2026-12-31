@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import toast from "react-hot-toast";
 import {
@@ -79,7 +79,13 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
     }
   }, [listKey, activeListKey]);
 
+  const latestRequest = useRef(0);
+  // Chosen for the jobs that were on show, and it cannot be changed once saved.
+  useEffect(() => setLossType(""), [listKey, requestPage]);
+
   const fetchItems = useCallback(async () => {
+    const request = ++latestRequest.current;
+    const isLatest = () => request === latestRequest.current;
     try {
       setLoading(true);
       setError(null);
@@ -93,6 +99,7 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
       const res = await fetch(`/api/synced/jobs?${params.toString()}`);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        if (!isLatest()) return;
         setItems([]);
         setConnected(false);
         setPagination({
@@ -106,6 +113,7 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
       }
 
       const data = (await res.json()) as SyncedListResponse<SyncedJobRow>;
+      if (!isLatest()) return;
       setItems(data.items);
       setConnected(data.connected);
       setMessage(data.message);
@@ -117,12 +125,16 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
         setPage(data.pagination.totalPages);
       }
     } catch {
+      if (!isLatest()) return;
       setItems([]);
       setError("Failed to load synced jobs");
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   }, [source, searchTerm, requestPage]);
+  // The list on show when an import is answered, not the one it started from.
+  const reload = useRef(fetchItems);
+  reload.current = fetchItems;
 
   useEffect(() => {
     void fetchItems();
@@ -152,12 +164,12 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
         return;
       }
       toast.success("Job imported as report");
-      void fetchItems();
+      void reload.current();
     } catch {
       toast.error(
-        "No clear answer came back, so the job may be in already. Check the list below once it has loaded again.",
+        "No clear answer came back, so the job may be in already. If it is still on the list, importing it again is safe: nothing is made twice.",
       );
-      void fetchItems();
+      void reload.current();
     } finally {
       setImportingId(null);
     }
@@ -219,7 +231,11 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
     <>
       {items.some((row) => row.canImport) && (
         <div className="mb-3">
-          <LossTypeSelect value={lossType} onChange={setLossType} />
+          <LossTypeSelect
+            value={lossType}
+            onChange={setLossType}
+            disabled={importingId !== null}
+          />
         </div>
       )}
       <div className="rounded-lg border border-slate-200/50 dark:border-slate-700/50 bg-slate-100/30 dark:bg-slate-800/30 overflow-hidden">
@@ -258,6 +274,11 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
                   <ChromeEye className="h-4 w-4 mr-1" />
                   Details
                 </Button>
+                {row.goneFromSource && !row.importedNativeId && (
+                  <span className="self-center text-xs text-amber-700 dark:text-amber-300">
+                    No longer in Xero
+                  </span>
+                )}
                 {row.canImport && (
                   <Button
                     size="sm"
@@ -354,6 +375,11 @@ export function SyncedJobsPanel({ source, searchTerm }: SyncedJobsPanelProps) {
                       >
                         <ChromeEye size={16} />
                       </button>
+                      {row.goneFromSource && !row.importedNativeId && (
+                        <span className="text-xs text-amber-700 dark:text-amber-300">
+                          No longer in Xero
+                        </span>
+                      )}
                       {row.canImport && (
                         <button
                           type="button"

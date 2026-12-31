@@ -18,7 +18,10 @@ import { prisma } from "@/lib/prisma";
 import { POST } from "../route";
 import { listSyncedClients, listSyncedJobs } from "@/lib/synced-data/list";
 import { ZohoClient } from "@/lib/integrations/zoho/client";
-import { saveSyncedClients, saveSyncedJobs } from "@/lib/integrations/save-synced";
+import {
+  saveSyncedClients as keepClients,
+  saveSyncedJobs as keepJobs,
+} from "@/lib/integrations/save-synced";
 import { unimportedPage } from "@/lib/integrations/unimported";
 import { ownRecords } from "@/lib/auth/own-records";
 
@@ -34,6 +37,11 @@ const send = async (clientIds: string[], sameAs?: Record<string, string>) => {
   );
   return res.json();
 };
+/** A sync that began to read its list just now. */
+const saveSyncedClients = (id: string, rows: Parameters<typeof keepClients>[1]) =>
+  keepClients(id, rows, new Date());
+const saveSyncedJobs = (id: string, rows: Parameters<typeof keepJobs>[1]) =>
+  keepJobs(id, rows, new Date());
 const add = (externalId: string, email: string) =>
   prisma.externalClient.create({
     data: { integrationId: ids.integration, externalId, name: externalId, email, rawData: {} },
@@ -460,16 +468,24 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     await add("Bob Synced", "typed@example.com");
     const asked = await send(["Bob Synced"]);
     expect(asked).toMatchObject({ success: false, imported: 0, failed: 1 });
-    expect(asked.errors[0].match).toEqual({ clientId: ann.id, name: "Ann Typed" });
+    expect(asked.errors[0].match).toEqual({
+      clientId: ann.id,
+      name: "Ann Typed",
+      proof: expect.any(String),
+    });
     const link = () =>
       prisma.externalClient.findFirstOrThrow({
         where: { integrationId: ids.integration, externalId: "Bob Synced" },
         select: { contactId: true },
       });
-    // Saying it is some other client links nothing.
-    expect(await send(["Bob Synced"], { "Bob Synced": "another" })).toMatchObject({ imported: 0 });
+    // Only the answer to this very question links them.
+    for (const answer of ["another", ann.id]) {
+      expect(await send(["Bob Synced"], { "Bob Synced": answer })).toMatchObject({ imported: 0 });
+    }
     expect(await link()).toEqual({ contactId: null });
-    expect(await send(["Bob Synced"], { "Bob Synced": ann.id })).toMatchObject({ imported: 1 });
+    expect(await send(["Bob Synced"], { "Bob Synced": asked.errors[0].match.proof })).toMatchObject({
+      imported: 1,
+    });
     expect(await link()).toEqual({ contactId: ann.id });
   });
 
@@ -545,7 +561,7 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
       sent = send(["ann"]);
       await new Promise((resolve) => setTimeout(resolve, 300));
     });
-    expect((await sent).errors[0].match).toEqual({ clientId: other.id, name: "Bob" });
+    expect((await sent).errors[0].match).toMatchObject({ clientId: other.id, name: "Bob" });
   });
 
   it("finds a mailbox however many others look like it", async () => {

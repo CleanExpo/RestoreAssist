@@ -1,10 +1,17 @@
 import { apiErrorMessage } from "@/lib/api-error-message";
 
+/** Who it may be, and what a yes sends back to say these two were compared. */
+export interface ImportMatch {
+  clientId: string;
+  name: string;
+  proof: string;
+}
+
 export interface ImportProblem {
   id: string;
   error: string;
   /** Somebody already here has the same email: the client this may be. */
-  match?: { clientId: string; name: string };
+  match?: ImportMatch;
 }
 
 export interface ImportResult {
@@ -19,12 +26,12 @@ function readProblem(value: unknown): ImportProblem | null {
   if (!value || typeof value !== "object") return null;
   const { id, error, match } = value as Record<string, unknown>;
   if (typeof id !== "string" || typeof error !== "string") return null;
-  const { clientId, name } = (match ?? {}) as Record<string, unknown>;
+  const { clientId, name, proof } = (match ?? {}) as Record<string, unknown>;
   return {
     id,
     error,
-    ...(typeof clientId === "string" && typeof name === "string"
-      ? { match: { clientId, name } }
+    ...(typeof clientId === "string" && typeof name === "string" && typeof proof === "string"
+      ? { match: { clientId, name, proof } }
       : {}),
   };
 }
@@ -36,17 +43,28 @@ function readProblem(value: unknown): ImportProblem | null {
 export function readImportResult(
   status: number,
   body: unknown,
-  ids: string[],
+  sent: string[],
 ): ImportResult {
-  const answer = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  // One asked for twice is one record, and is counted as one.
+  const ids = [...new Set(sent)];
+  const answer = (
+    body && typeof body === "object" && !Array.isArray(body) ? body : {}
+  ) as Record<string, unknown>;
   const { imported, failed, success } = answer;
-  // Refused before it looked at any record (signed out, not allowed).
-  if (status >= 400 && status < 500 && imported === undefined) {
+  // Refused before it looked at any record (signed out, not allowed). Only
+  // when it says so itself: a request that ran out of time, or an answer that
+  // cannot be read, may have imported some.
+  const refusal =
+    status >= 400 && status < 500 && status !== 408 && status !== 499
+      ? apiErrorMessage(body)
+      : null;
+  const counted = ["imported", "failed", "errors", "success"].some((key) => key in answer);
+  if (refusal && !counted) {
     return {
       imported: 0,
       failed: ids.length,
       unknown: 0,
-      problems: [{ id: "", error: apiErrorMessage(body) || "The import was refused" }],
+      problems: [{ id: "", error: refusal }],
     };
   }
   const problems = Array.isArray(answer.errors) ? answer.errors.map(readProblem) : [];

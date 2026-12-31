@@ -361,7 +361,7 @@ describe.skipIf(!HAS_DB)(
       for (const limit of ["abc", "0", "-1", "1.5", ""]) {
         expect((await (await get(`&limit=${limit}`)).json()).jobs).toHaveLength(4);
       }
-      expect((await get("&after=nonsense")).status).toBe(400);
+      expect((await get("&after=not%20a%20place")).status).toBe(400);
       const mine = { integrationId: ids.integration, externalId: { in: more } };
       const pages = [await list()];
       expect(pages[0].pagination).toMatchObject({ total: 4, hasMore: true });

@@ -3,7 +3,6 @@
  * OAuth 2.0 for Intuit QuickBooks Online
  */
 
-import { saveSyncedClients, saveSyncedJobs } from "@/lib/integrations/save-synced";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -286,33 +285,46 @@ export class QuickBooksClient extends BaseIntegrationClient {
    */
   async fetchClients(): Promise<ExternalClientData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const response = await this.makeRequest<
-        QuickBooksQueryResponse<QuickBooksCustomer>
-      >(
-        "/query?query=SELECT * FROM Customer WHERE Active = true MAXRESULTS 1000",
+    const customers = await this.listAll<QuickBooksCustomer>(
+      "Customer",
+      " WHERE Active = true",
+    );
+    return customers.map((customer) => ({
+      externalId: customer.Id,
+      name:
+        customer.DisplayName ||
+        customer.CompanyName ||
+        `${customer.GivenName} ${customer.FamilyName}`.trim(),
+      email: customer.PrimaryEmailAddr?.Address || undefined,
+      phone: customer.PrimaryPhone?.FreeFormNumber || undefined,
+      address: this.formatAddress(customer),
+      rawData: customer as unknown as Record<string, unknown>,
+    }));
+  }
+
+  /**
+   * Every record of a kind. QuickBooks gives at most 1,000 at a time, and in
+   * the order of their ids a record changed meanwhile keeps its place.
+   */
+  private async listAll<T extends { Id: string }>(
+    entity: "Customer" | "Invoice",
+    where = "",
+  ): Promise<T[]> {
+    const most = 1000;
+    const rows = new Map<string, T>();
+    for (let start = 1; ; start += most) {
+      const { QueryResponse } = await this.makeRequest<QuickBooksQueryResponse<T>>(
+        `/query?query=SELECT * FROM ${entity}${where} ORDERBY Id STARTPOSITION ${start} MAXRESULTS ${most}`,
       );
-
-      const customers = response.QueryResponse.Customer || [];
-      const mappedClients: ExternalClientData[] = customers.map((customer) => ({
-        externalId: customer.Id,
-        name:
-          customer.DisplayName ||
-          customer.CompanyName ||
-          `${customer.GivenName} ${customer.FamilyName}`.trim(),
-        email: customer.PrimaryEmailAddr?.Address || undefined,
-        phone: customer.PrimaryPhone?.FreeFormNumber || undefined,
-        address: this.formatAddress(customer),
-        rawData: customer as unknown as Record<string, unknown>,
-      }));
-
-      await this.logSyncResult("CLIENTS", mappedClients.length);
-      return mappedClients;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("CLIENTS", 0, 0, errorMessage);
-      throw error;
+      if (!QueryResponse) throw new Error(`QuickBooks ${entity} answer was not a list`);
+      // Left out altogether when there are none.
+      const page = QueryResponse[entity] ?? [];
+      const before = rows.size;
+      for (const row of page) rows.set(row.Id, row);
+      if (page.length < most) return [...rows.values()];
+      if (rows.size === before) {
+        throw new Error(`QuickBooks ${entity} list did not move past ${start}`);
+      }
     }
   }
 
@@ -321,47 +333,15 @@ export class QuickBooksClient extends BaseIntegrationClient {
    */
   async fetchJobs(): Promise<ExternalJobData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const response = await this.makeRequest<
-        QuickBooksQueryResponse<QuickBooksInvoice>
-      >(
-        "/query?query=SELECT * FROM Invoice ORDERBY TxnDate DESC MAXRESULTS 1000",
-      );
-
-      const invoices = response.QueryResponse.Invoice || [];
-      const mappedJobs: ExternalJobData[] = invoices.map((invoice) => ({
-        externalId: invoice.Id,
-        title: invoice.DocNumber || `Invoice ${invoice.Id}`,
-        status: this.mapInvoiceStatus(invoice),
-        clientExternalId: invoice.CustomerRef?.value,
-        description: invoice.PrivateNote || invoice.Line?.[0]?.Description,
-        rawData: invoice as unknown as Record<string, unknown>,
-      }));
-
-      await this.logSyncResult("JOBS", mappedJobs.length);
-      return mappedJobs;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("JOBS", 0, 0, errorMessage);
-      throw error;
-    }
-  }
-
-  /**
-   * Sync clients to database
-   */
-  async syncClients(): Promise<number> {
-    const clients = await this.fetchClients();
-    return saveSyncedClients(this.integrationId, clients);
-  }
-
-  /**
-   * Sync jobs to database
-   */
-  async syncJobs(): Promise<number> {
-    const jobs = await this.fetchJobs();
-    return saveSyncedJobs(this.integrationId, jobs);
+    const invoices = await this.listAll<QuickBooksInvoice>("Invoice");
+    return invoices.map((invoice) => ({
+      externalId: invoice.Id,
+      title: invoice.DocNumber || `Invoice ${invoice.Id}`,
+      status: this.mapInvoiceStatus(invoice),
+      clientExternalId: invoice.CustomerRef?.value,
+      description: invoice.PrivateNote || invoice.Line?.[0]?.Description,
+      rawData: invoice as unknown as Record<string, unknown>,
+    }));
   }
 
   /**

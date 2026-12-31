@@ -3,7 +3,12 @@
  * Abstract class that all provider clients extend
  */
 
-import { saveSyncedClients, saveSyncedJobs } from "@/lib/integrations/save-synced";
+import {
+  saveSyncedClients,
+  saveSyncedJobs,
+  type Saved,
+} from "@/lib/integrations/save-synced";
+import { markGone } from "@/lib/integrations/synced-marks";
 import {
   getTokens,
   assertOAuthIntegration,
@@ -179,20 +184,59 @@ export abstract class BaseIntegrationClient {
     );
   }
 
+  /** Records of this run that could not be kept, for whoever started it. */
+  notSaved = 0;
+
+  /**
+   * Reads a whole list, keeps it, then says how that went. Success is noted
+   * only once the records are saved, and records the other system no longer
+   * has are noted only when the list was read to its end.
+   */
+  protected async syncList<T extends { externalId: string }>(
+    kind: "clients" | "jobs",
+    fetchAll: () => Promise<T[]>,
+    save: (records: T[], readFrom: Date) => Promise<Saved>,
+    idKinds?: string[],
+  ): Promise<number> {
+    const syncType = kind === "clients" ? "CLIENTS" : "JOBS";
+    try {
+      const readFrom = new Date();
+      const records = await fetchAll();
+      const { saved, failed, error } = await save(records, readFrom);
+      // Not one could be kept, so it is not the records.
+      if (saved === 0 && failed > 0) throw error;
+      await markGone(
+        prisma,
+        kind,
+        this.integrationId,
+        records.map((record) => record.externalId),
+        readFrom,
+        idKinds,
+      );
+      this.notSaved += failed;
+      await this.logSyncResult(syncType, saved, failed);
+      return saved;
+    } catch (error) {
+      await this.logSyncResult(
+        syncType,
+        0,
+        0,
+        error instanceof Error ? error.message : String(error),
+      );
+      throw error;
+    }
+  }
+
   /**
    * Sync clients - with mock data support for development mode
    */
   async syncClients(): Promise<number> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    if (isIntegrationDevMode()) {
-      return this.syncMockClients();
-    }
-
-    const clients = await this.fetchClients();
-    const processed = await saveSyncedClients(this.integrationId, clients);
-
-    await this.logSyncResult("CLIENTS", processed);
-    return processed;
+    return this.syncList(
+      "clients",
+      async () => (isIntegrationDevMode() ? this.mocked(MOCK_CLIENTS) : this.fetchClients()),
+      (clients, readFrom) => saveSyncedClients(this.integrationId, clients, readFrom),
+    );
   }
 
   /**
@@ -200,47 +244,18 @@ export abstract class BaseIntegrationClient {
    */
   async syncJobs(): Promise<number> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    if (isIntegrationDevMode()) {
-      return this.syncMockJobs();
-    }
-
-    const jobs = await this.fetchJobs();
-    const processed = await saveSyncedJobs(this.integrationId, jobs);
-
-    await this.logSyncResult("JOBS", processed);
-    return processed;
+    return this.syncList(
+      "jobs",
+      async () => (isIntegrationDevMode() ? this.mocked(MOCK_JOBS) : this.fetchJobs()),
+      (jobs, readFrom) => saveSyncedJobs(this.integrationId, jobs, readFrom),
+    );
   }
 
-  /**
-   * Sync mock clients for development mode
-   */
-  private async syncMockClients(): Promise<number> {
-    const processed = await saveSyncedClients(
-      this.integrationId,
-      MOCK_CLIENTS.map((client) => ({
-        ...client,
-        rawData: { mock: true, provider: this.provider },
-      })),
-    );
-
-    await this.logSyncResult("CLIENTS", processed);
-    return processed;
-  }
-
-  /**
-   * Sync mock jobs for development mode
-   */
-  private async syncMockJobs(): Promise<number> {
-    const processed = await saveSyncedJobs(
-      this.integrationId,
-      MOCK_JOBS.map((job) => ({
-        ...job,
-        rawData: { mock: true, provider: this.provider },
-      })),
-    );
-
-    await this.logSyncResult("JOBS", processed);
-    return processed;
+  private mocked<T extends object>(records: T[]) {
+    return records.map((record) => ({
+      ...record,
+      rawData: { mock: true, provider: this.provider },
+    }));
   }
 }
 

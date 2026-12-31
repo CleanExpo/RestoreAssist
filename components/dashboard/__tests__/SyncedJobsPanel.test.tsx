@@ -97,3 +97,38 @@ it("says the job is in only when the answer says so", async () => {
   );
   expect(toast.success).not.toHaveBeenCalled();
 });
+
+it("asks for the type of loss again on another page or search, and holds it while importing", async () => {
+  let answer!: (reply: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return new Promise<Response>((resolve) => (answer = resolve));
+      const page = Number(new URL(url, "http://localhost").searchParams.get("page"));
+      return Response.json({
+        connected: true,
+        items: [
+          { id: `j${page}`, externalId: `x-${page}`, source: "xero", title: `Job ${page}`, canImport: true },
+        ],
+        pagination: { page, pageSize: 20, total: 25, totalPages: 2 },
+      });
+    }),
+  );
+  const loss = () => screen.findByLabelText(/type of loss/i);
+  const { rerender } = render(<SyncedJobsPanel source="xero" searchTerm="" />);
+  fireEvent.change(await loss(), { target: { value: "WATER" } });
+  fireEvent.click(screen.getByLabelText("Next page"));
+  await screen.findByRole("button", { name: "Import Job 2" });
+  expect(await loss()).toHaveValue("");
+  fireEvent.change(await loss(), { target: { value: "FIRE" } });
+  rerender(<SyncedJobsPanel source="xero" searchTerm="burst" />);
+  await screen.findByRole("button", { name: "Import Job 1" });
+  expect(await loss()).toHaveValue("");
+
+  fireEvent.change(await loss(), { target: { value: "WATER" } });
+  fireEvent.click(screen.getByRole("button", { name: "Import Job 1" }));
+  await waitFor(async () => expect(await loss()).toBeDisabled());
+  await waitFor(() => expect(answer).toBeTypeOf("function"));
+  answer(Response.json({ success: true, imported: 1, failed: 0, errors: [] }));
+  await waitFor(async () => expect(await loss()).toBeEnabled());
+});

@@ -22,6 +22,7 @@ import {
 } from "@/lib/integrations/subscription-guard";
 import {
   INTEGRATION_IMPORT_FAILURE_MESSAGE,
+  ImportRefusedError,
   missingFromSync,
 } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -32,19 +33,36 @@ import {
   lockClient,
   lockSyncedClient,
   otherPersonWithMailbox,
+  type MailboxMatch,
 } from "@/lib/clients/keep-client-details";
 import { linkLateClient } from "@/lib/clients/link-late-client";
 import { readPlace, unimportedPage } from "@/lib/integrations/unimported";
-import { countParam, readObject } from "@/lib/integrations/import-request";
+import { cameIn, isSentOut, markLinked, readMarks } from "@/lib/integrations/synced-marks";
+import { countParam, readIds, readObject, searchParam } from "@/lib/integrations/import-request";
 
 /** Another person has this mailbox here. Only somebody who knows can say. */
 class SameMailboxError extends Error {
-  constructor(readonly match: { clientId: string; name: string }) {
+  constructor(incoming: string, readonly match: MailboxMatch) {
     super(
-      `Uses the same email as ${match.name}, who is already in RestoreAssist. If they are the same customer, say so to link them. If not, change one of the emails, sync, then retry`,
+      `${incoming.trim() || "This customer"} uses the same email as ${match.name}, who is already in RestoreAssist. If they are the same customer, say so to link them. If not, change one of the emails, sync, then retry`,
     );
   }
 }
+
+/**
+ * What the lists show. The other system's own answer is left out: it holds
+ * prices, and not everybody who can open these lists may see those.
+ */
+const LISTED = {
+  id: true,
+  externalId: true,
+  name: true,
+  email: true,
+  phone: true,
+  address: true,
+  contactId: true,
+  lastSyncedAt: true,
+};
 
 export async function GET(
   request: NextRequest,
@@ -110,7 +128,7 @@ export async function GET(
     const { searchParams } = new URL(request.url);
     const page = countParam(searchParams.get("page"), 1);
     const limit = countParam(searchParams.get("limit"), 50, 100);
-    const search = searchParams.get("search") || "";
+    const search = searchParam(searchParams.get("search"));
 
     if (searchParams.get("unimported") === "1") {
       const from = searchParams.get("after");
@@ -126,12 +144,13 @@ export async function GET(
         "clients",
         integration,
         await ownRecords(session.user.id),
-        { after, take: limit },
+        { after, take: limit, search },
       );
       const clients = await prisma.externalClient.findMany({
         where: { integrationId: integration.id, id: { in: ids } },
-        orderBy: [{ name: "asc" }, { id: "asc" }],
+        orderBy: { id: "asc" },
         take: limit,
+        select: LISTED,
       });
       return NextResponse.json({
         clients,
@@ -141,6 +160,7 @@ export async function GET(
 
     const where = {
       integrationId: integration.id,
+      ...cameIn,
       ...(search
         ? {
             OR: [
@@ -156,6 +176,7 @@ export async function GET(
         where,
         skip: (page - 1) * limit,
         take: limit,
+        select: LISTED,
         orderBy: { name: "asc" },
       }),
       prisma.externalClient.count({ where }),
@@ -238,33 +259,17 @@ export async function POST(
 
     const workspaceId = integration.workspaceId ?? null;
     const body = await readObject(request);
-    const { clientIds } = body;
-
-    if (!clientIds || !Array.isArray(clientIds) || clientIds.length === 0) {
+    const clientIds = readIds(body.clientIds, "clientIds");
+    if ("problem" in clientIds) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "clientIds array is required",
+        message: clientIds.problem,
         status: 400,
       });
     }
 
-    if (!clientIds.every((id) => typeof id === "string" && id)) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "Each clientIds entry must be text",
-        status: 400,
-      });
-    }
-
-    if (clientIds.length > 100) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "clientIds is limited to 100 entries per request",
-        status: 400,
-      });
-    }
-
-    // The clients somebody has said these are: { externalId: clientId }.
+    // The clients somebody has said these are: { externalId: proof }. The proof
+    // names both people as they were shown, so it answers only that question.
     const sameAs = new Map(
       Object.entries(
         body.sameAs && typeof body.sameAs === "object" ? body.sameAs : {},
@@ -275,7 +280,7 @@ export async function POST(
     const externalClients = await prisma.externalClient.findMany({
       where: {
         integrationId: integration.id,
-        externalId: { in: clientIds },
+        externalId: { in: clientIds.filter((id) => !isSentOut(id)) },
       },
       select: { externalId: true },
       take: clientIds.length,
@@ -286,7 +291,7 @@ export async function POST(
     const errors: Array<{
       id: string;
       error: string;
-      match?: { clientId: string; name: string };
+      match?: MailboxMatch;
     }> = missingFromSync(
       clientIds,
       externalClients,
@@ -314,7 +319,15 @@ export async function POST(
               select: { id: true },
             }))
           ) {
+            // Asked for again: anything learnt since still fills in a blank.
+            await lockClient(tx, externalClient.contactId);
+            await fillBlankClientDetails(tx, externalClient.contactId, externalClient);
             return;
+          }
+          if (readMarks(externalClient.rawData).gone) {
+            throw new ImportRefusedError(
+              `No longer in ${PROVIDER_CONFIG[provider].name}, so it was not imported. Sync again if it should be`,
+            );
           }
 
           // Client.email is required and unique per (userId, email). External
@@ -349,12 +362,11 @@ export async function POST(
           if (sameEmail && held?.email === sameEmail.email) {
             // Two people can share a mailbox. The second is not the first, so
             // ask rather than fold them into one client.
-            const other =
-              hasEmail && sameAs.get(externalId) !== sameEmail.id
-                ? await otherPersonWithMailbox(tx, held, externalClient)
-                : null;
-            if (other) {
-              throw new SameMailboxError({ clientId: sameEmail.id, name: other });
+            const other = hasEmail
+              ? await otherPersonWithMailbox(tx, held, externalClient)
+              : null;
+            if (other && sameAs.get(externalId) !== other.proof) {
+              throw new SameMailboxError(externalClient.name, other);
             }
             // This client is already in RestoreAssist. Its details are what the
             // business keeps here, so only the empty ones are filled in.
@@ -388,12 +400,13 @@ export async function POST(
               where: { id: contactId },
               select: { id: true, name: true },
             });
-            await linkLateClient(
+            const linked = await linkLateClient(
               tx,
               { ...own, workspaceId, id: { in: reports } },
               client,
               externalClient.name,
             );
+            await markLinked(tx, integration.id, linked, client.id);
           }
         });
 
@@ -401,6 +414,10 @@ export async function POST(
       } catch (err) {
         if (err instanceof SameMailboxError) {
           errors.push({ id: externalId, error: err.message, match: err.match });
+          return;
+        }
+        if (err instanceof ImportRefusedError) {
+          errors.push({ id: externalId, error: err.message });
           return;
         }
         // Somebody made a client with this email a moment before this one could.

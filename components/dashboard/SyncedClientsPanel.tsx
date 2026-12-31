@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import toast from "react-hot-toast";
 import {
@@ -56,10 +56,10 @@ export function SyncedClientsPanel({
   const [importingId, setImportingId] = useState<string | null>(null);
   const [match, setMatch] = useState<{
     row: SyncedClientRow;
-    clientId: string;
     name: string;
-    /** The list it was asked about, so it does not follow onto another one. */
-    listKey: string;
+    proof: string;
+    /** The page it was asked about, so it does not follow onto another one. */
+    pageKey: string;
   } | null>(null);
   const [detail, setDetail] = useState<SyncedClientRow | null>(null);
 
@@ -69,6 +69,8 @@ export function SyncedClientsPanel({
   const [activeListKey, setActiveListKey] = useState(listKey);
   const requestPage = listKey === activeListKey ? page : 1;
 
+  const pageKey = `${listKey}|${requestPage}`;
+
   useEffect(() => {
     if (listKey !== activeListKey) {
       setActiveListKey(listKey);
@@ -76,7 +78,10 @@ export function SyncedClientsPanel({
     }
   }, [listKey, activeListKey]);
 
+  const latestRequest = useRef(0);
   const fetchItems = useCallback(async () => {
+    const request = ++latestRequest.current;
+    const isLatest = () => request === latestRequest.current;
     try {
       setLoading(true);
       setError(null);
@@ -90,6 +95,7 @@ export function SyncedClientsPanel({
       const res = await fetch(`/api/synced/clients?${params.toString()}`);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        if (!isLatest()) return;
         setItems([]);
         setConnected(false);
         setPagination({
@@ -103,6 +109,7 @@ export function SyncedClientsPanel({
       }
 
       const data = (await res.json()) as SyncedListResponse<SyncedClientRow>;
+      if (!isLatest()) return;
       setItems(data.items);
       setConnected(data.connected);
       setMessage(data.message);
@@ -114,18 +121,22 @@ export function SyncedClientsPanel({
         setPage(data.pagination.totalPages);
       }
     } catch {
+      if (!isLatest()) return;
       setItems([]);
       setError("Failed to load synced clients");
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   }, [source, searchTerm, requestPage]);
+  // The list on show when an import is answered, not the one it started from.
+  const reload = useRef(fetchItems);
+  reload.current = fetchItems;
 
   useEffect(() => {
     void fetchItems();
   }, [fetchItems]);
 
-  /** `sameAs` is the client here that somebody has said this one is. */
+  /** `sameAs` is the proof of who somebody has said this one is. */
   const importClient = async (row: SyncedClientRow, sameAs?: string) => {
     if (!row.canImport || row.source !== "xero") return;
     setMatch(null);
@@ -148,16 +159,16 @@ export function SyncedClientsPanel({
       const [problem] = result.problems;
       if (problem) {
         toast.error(problem.error);
-        if (problem.match) setMatch({ row, ...problem.match, listKey });
+        if (problem.match) setMatch({ row, name: problem.match.name, proof: problem.match.proof, pageKey });
         return;
       }
       toast.success("Client imported");
-      void fetchItems();
+      void reload.current();
     } catch {
       toast.error(
-        "No clear answer came back, so the client may be in already. Check the list below once it has loaded again.",
+        "No clear answer came back, so the client may be in already. If it is still on the list, importing it again is safe: nothing is made twice.",
       );
-      void fetchItems();
+      void reload.current();
     } finally {
       setImportingId(null);
     }
@@ -223,7 +234,7 @@ export function SyncedClientsPanel({
 
   return (
     <>
-      {match && match.listKey === listKey && (
+      {match && match.pageKey === pageKey && (
         <div
           role="alert"
           className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-neutral-900 dark:text-amber-100"
@@ -234,7 +245,7 @@ export function SyncedClientsPanel({
           <button
             type="button"
             className="ml-3 underline"
-            onClick={() => void importClient(match.row, match.clientId)}
+            onClick={() => void importClient(match.row, match.proof)}
           >
             Same customer, link to {match.name}
           </button>
@@ -284,6 +295,11 @@ export function SyncedClientsPanel({
                   <ChromeEye className="h-4 w-4 mr-1" />
                   Details
                 </Button>
+                {row.goneFromSource && !row.importedNativeId && (
+                  <span className="self-center text-xs text-amber-700 dark:text-amber-300">
+                    No longer in Xero
+                  </span>
+                )}
                 {row.canImport && (
                   <Button
                     size="sm"
@@ -377,6 +393,11 @@ export function SyncedClientsPanel({
                       >
                         <ChromeEye size={16} />
                       </button>
+                      {row.goneFromSource && !row.importedNativeId && (
+                        <span className="text-xs text-amber-700 dark:text-amber-300">
+                          No longer in Xero
+                        </span>
+                      )}
                       {row.canImport && (
                         <button
                           type="button"
