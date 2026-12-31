@@ -1,6 +1,9 @@
 /**
  * In-memory floor plans for `demo-inspection-001`. Survives for the life of the
  * Node process — enough for tours and local QA without seeding Prisma.
+ *
+ * Every signed-in user opens the same demo job, so each user has their own
+ * plans: what one business draws or uploads is never shown to another.
  */
 
 import { createHash } from "node:crypto";
@@ -45,7 +48,10 @@ type UpsertPayload = {
   country?: string | null;
 };
 
-const floorsByInspection = new Map<string, Map<number, DemoStoredSketch>>();
+/** The least recently saved user's plans go first, so memory stays bounded. */
+export const MAX_DEMO_USERS = 200;
+
+const floorsByUser = new Map<string, Map<number, DemoStoredSketch>>();
 
 function floorKey(inspectionId: string, floorNumber: number): string {
   return `${inspectionId}:${floorNumber}`;
@@ -55,21 +61,24 @@ function sketchIdFor(inspectionId: string, floorNumber: number): string {
   return `demo-sketch-${createHash("sha256").update(floorKey(inspectionId, floorNumber)).digest("hex").slice(0, 12)}`;
 }
 
-export function listDemoSketches(inspectionId: string): DemoStoredSketch[] {
+export function listDemoSketches(
+  inspectionId: string,
+  userId: string,
+): DemoStoredSketch[] {
   if (!isDemoInspectionId(inspectionId)) return [];
-  const floors = floorsByInspection.get(inspectionId);
+  const floors = floorsByUser.get(userId);
   if (!floors) return [];
   return [...floors.values()].sort((a, b) => a.floorNumber - b.floorNumber);
 }
 
 /** Reset store — unit tests only. */
-export function clearDemoSketchStore(inspectionId?: string): void {
-  if (inspectionId) floorsByInspection.delete(inspectionId);
-  else floorsByInspection.clear();
+export function clearDemoSketchStore(): void {
+  floorsByUser.clear();
 }
 
 export function upsertDemoSketch(
   inspectionId: string,
+  userId: string,
   payload: UpsertPayload,
 ): DemoStoredSketch {
   if (!isDemoInspectionId(inspectionId)) {
@@ -77,10 +86,12 @@ export function upsertDemoSketch(
   }
   const floorNumber =
     typeof payload.floorNumber === "number" ? payload.floorNumber : 0;
-  let floors = floorsByInspection.get(inspectionId);
-  if (!floors) {
-    floors = new Map();
-    floorsByInspection.set(inspectionId, floors);
+  const floors = floorsByUser.get(userId) ?? new Map<number, DemoStoredSketch>();
+  floorsByUser.delete(userId);
+  floorsByUser.set(userId, floors);
+  if (floorsByUser.size > MAX_DEMO_USERS) {
+    const [oldest] = floorsByUser.keys();
+    floorsByUser.delete(oldest);
   }
   const now = new Date().toISOString();
   const existing = floors.get(floorNumber);

@@ -58,7 +58,7 @@ export async function GET(
     }
     const { id } = await params;
 
-    const demo = jsonIfDemoInspection(id, "appointments");
+    const demo = jsonIfDemoInspection(id, "appointments", session.user.id);
     if (demo) return demo;
 
     const tenancy = await assertInspectionReadable(session, id);
