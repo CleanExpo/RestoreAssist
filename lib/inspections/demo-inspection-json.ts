@@ -8,8 +8,9 @@ import {
 export function jsonIfDemoInspection(
   inspectionId: string,
   resource: DemoInspectionGetResource,
+  userId: string,
 ): NextResponse | null {
-  const body = getDemoInspectionApiBody(inspectionId, resource);
+  const body = getDemoInspectionApiBody(inspectionId, resource, userId);
   if (body === null) return null;
   return NextResponse.json(body);
 }
