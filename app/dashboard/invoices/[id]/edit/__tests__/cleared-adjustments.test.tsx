@@ -4,12 +4,15 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("react-hot-toast", () => ({
+  default: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
 import toast from "react-hot-toast";
+import { ANOTHER_CUSTOMER } from "@/lib/invoices/former-customer";
 import EditInvoicePage from "../page";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -133,6 +136,26 @@ it("takes the client off when the customer is typed in by hand", async () => {
     customerEmail: "else@example.com",
     customerPhone: null,
     customerAddress: null,
+    customerABN: null,
+  });
+});
+
+it("takes the last customer's details off once the form names someone else", async () => {
+  const { sent, save } = await open({ customerPhone: "07 1111" });
+  fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
+  // The email alone is a correction.
+  await save();
+  expect(sent[0]).toMatchObject({ clientId: "client_a", customerABN: "11 111 111 111" });
+  const name = screen.getByText("Customer Name *", { selector: "label" }).nextElementSibling!;
+  fireEvent.change(name, { target: { value: "Someone Else" } });
+  await save();
+  expect(sent).toHaveLength(1);
+  expect(toast).toHaveBeenLastCalledWith(ANOTHER_CUSTOMER);
+  await save();
+  expect(sent[1]).toMatchObject({
+    clientId: null,
+    customerName: "Someone Else",
+    customerPhone: null,
     customerABN: null,
   });
 });

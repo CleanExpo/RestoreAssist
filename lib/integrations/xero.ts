@@ -44,6 +44,7 @@ function xeroTaxType(
 }
 
 interface XeroInvoice {
+  InvoiceID?: string;
   Type: "ACCREC"; // Accounts Receivable (customer invoice)
   Contact: {
     Name: string;
@@ -106,8 +107,18 @@ export async function syncInvoiceToXero(
     xeroTaxType(line, gst),
   );
 
+  // Named by its id once it is there. By number alone, Xero would change
+  // whichever invoice has that number.
+  const existingId =
+    invoice.externalInvoiceId &&
+    (!invoice.externalSyncProvider ||
+      String(invoice.externalSyncProvider).toUpperCase() === "XERO")
+      ? String(invoice.externalInvoiceId)
+      : undefined;
+
   // Prepare Xero invoice payload
   const xeroInvoice: XeroInvoice = {
+    ...(existingId && { InvoiceID: existingId }),
     Type: "ACCREC",
     Contact: {
       Name: invoice.customerName,
@@ -296,6 +307,9 @@ export async function syncInvoiceToXero(
   }
 
   const xeroInvoiceResponse = data.Invoices[0] as XeroInvoiceResponse;
+  if (existingId && xeroInvoiceResponse.InvoiceID?.toLowerCase() !== existingId.toLowerCase()) {
+    throw new Error(`Xero answered for invoice ${xeroInvoiceResponse.InvoiceID}, not ${existingId}`);
+  }
 
   return {
     invoiceId: xeroInvoiceResponse.InvoiceID,

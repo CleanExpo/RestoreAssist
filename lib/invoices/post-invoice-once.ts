@@ -13,6 +13,10 @@ interface UnansweredInvoice {
   at: number;
   /** The person was told it may have been made, and went on to change it. */
   warned?: boolean;
+  /** The forms it was sent from. Each is one invoice someone meant to make. */
+  drafts?: string[];
+  /** It was made, but another of those forms has not been told yet. */
+  made?: boolean;
 }
 
 export const CHECK_LAST_INVOICE =
@@ -44,6 +48,33 @@ function save(userId: string, sent: UnansweredInvoice): boolean {
     return localStorage.getItem(name) === value;
   } catch {
     return false;
+  }
+}
+
+/** This tab's form, the same after a reload, until its invoice is made. */
+function thisDraft(userId: string): string {
+  const name = `${prefix(userId)}draft`;
+  try {
+    const draft = sessionStorage.getItem(name) ?? crypto.randomUUID();
+    sessionStorage.setItem(name, draft);
+    return draft;
+  } catch {
+    return "";
+  }
+}
+
+/** This form's invoice was made. Another form that sent it too may still ask. */
+function settle(userId: string, key: string) {
+  const draft = thisDraft(userId);
+  const sent = readUnanswered(userId).find((one) => one.key === key);
+  const drafts = sent?.drafts?.filter((other) => other !== draft) ?? [];
+  if (!sent || drafts.length === 0 || !save(userId, { ...sent, drafts, made: true })) {
+    forget(userId, key);
+  }
+  try {
+    sessionStorage.removeItem(`${prefix(userId)}draft`);
+  } catch {
+    // The next invoice is then taken for this one only if it is the same.
   }
 }
 
@@ -86,13 +117,20 @@ type ChosenKey = { key: string } | { refused: "check-last" | "not-kept" };
 /** The key to send these details under, or why they should not be sent. */
 function chooseKey(userId: string, details: string): Promise<ChosenKey> {
   return oneTabAtATime(prefix(userId), (): ChosenKey => {
-    const unanswered = readUnanswered(userId);
+    const draft = thisDraft(userId);
+    // One already made is of use only to a form that sent it. For any other,
+    // the same details are another invoice.
+    const known = readUnanswered(userId);
+    const unanswered = known.filter((sent) => !sent.made || sent.drafts?.includes(draft));
     const isOld = (sent: UnansweredInvoice) => Date.now() - sent.at > KEPT_MS;
     const same = unanswered.find((sent) => sent.details === details);
-    if (same && !isOld(same)) return { key: same.key };
+    if (same && !isOld(same)) {
+      const drafts = [...new Set([...(same.drafts ?? []), draft])];
+      return save(userId, { ...same, drafts }) ? { key: same.key } : { refused: "not-kept" };
+    }
     const unseen = unanswered.filter((sent) => !sent.warned);
     // Too old to be sent again safely, and once warned of, of no more use.
-    for (const sent of unanswered.filter(isOld)) forget(userId, sent.key);
+    for (const sent of known.filter(isOld)) forget(userId, sent.key);
     if (unseen.length > 0 || same) {
       for (const sent of unseen) {
         if (!isOld(sent)) save(userId, { ...sent, warned: true });
@@ -100,7 +138,7 @@ function chooseKey(userId: string, details: string): Promise<ChosenKey> {
       return { refused: "check-last" };
     }
     const key = `new-invoice:${crypto.randomUUID()}`;
-    return save(userId, { key, details, at: Date.now() }) ? { key } : { refused: "not-kept" };
+    return save(userId, { key, details, at: Date.now(), drafts: [draft] }) ? { key } : { refused: "not-kept" };
   });
 }
 
@@ -140,7 +178,7 @@ export async function postInvoiceOnce(
     if (typeof id !== "string" || !id) {
       return { kind: "unanswered", message: NOT_ANSWERED };
     }
-    forget(userId, key);
+    settle(userId, key);
     return {
       kind: "made",
       id,

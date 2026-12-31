@@ -539,6 +539,12 @@ export async function GET(
         status: 404,
       });
     }
+    // One still being worked on has no answer yet. Asked first: a payment saved
+    // between the two questions is then found by the second.
+    const running = await prisma.idempotencyRecord.findFirst({
+      where: { scope: userId, key, status: "PENDING", expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
     // Kept with the payment itself, so the answer never runs out, and only a
     // payment on this very invoice counts.
     const recorded = await prisma.invoiceAuditLog.findFirst({
@@ -549,13 +555,6 @@ export async function GET(
       },
       select: { id: true },
     });
-    // One still being worked on has no answer yet.
-    const running = recorded
-      ? null
-      : await prisma.idempotencyRecord.findFirst({
-          where: { scope: userId, key, status: "PENDING", expiresAt: { gt: new Date() } },
-          select: { id: true },
-        });
     const outcome = recorded ? "recorded" : running ? "pending" : "not-recorded";
     return NextResponse.json({ outcome });
   } catch (error) {

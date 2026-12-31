@@ -5,21 +5,27 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { beforeEach, expect, it, vi } from "vitest";
 
 const push = vi.hoisted(() => vi.fn());
-vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
+const address = vi.hoisted(() => ({ query: "" }));
+vi.mock("react-hot-toast", () => ({
+  default: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
+}));
 vi.mock("next-auth/react", () => ({
   useSession: () => ({ data: { user: { id: "owner_1" } }, status: "authenticated" }),
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, refresh: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(address.query),
 }));
 
 import toast from "react-hot-toast";
 import { CHECK_LAST_INVOICE, NOT_KEPT } from "@/lib/invoices/post-invoice-once";
+import { ANOTHER_CUSTOMER } from "@/lib/invoices/former-customer";
 import NewInvoicePage from "../page";
 
 let sent: Array<{ key: string | null; body: Record<string, unknown> }>;
-let answers: Array<() => Response>;
+let answers: Array<() => Response | Promise<Response>>;
+/** Gives the job's own client, once called. */
+let jobAnswers: () => void;
 const made = () => Response.json({ invoice: { id: "inv_1" } }, { status: 201 });
 const lost = () => {
   throw new TypeError("Failed to fetch");
@@ -28,11 +34,17 @@ const lost = () => {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
+  address.query = "";
   vi.spyOn(console, "error").mockImplementation(() => {});
   sent = [];
   answers = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (url === "/api/gst-treatment") return Response.json({ data: { country: "AU" } });
+    if (url.startsWith("/api/inspections/")) {
+      await new Promise<void>((answer) => (jobAnswers = answer));
+      return Response.json({ inspection: { clientId: "client_a" } });
+    }
     if (init?.method !== "POST") {
       return Response.json({
         clients: [
@@ -174,6 +186,85 @@ it("makes no second invoice when Create is pressed again before the page has gon
   await create();
   await create();
   expect(sent).toHaveLength(1);
+});
+
+it("tells every form that sent it, and takes the same details for another invoice after that", async () => {
+  const fill = () => {
+    type("Customer Name *", "Jo Mock");
+    type("Email *", "jo@example.com");
+  };
+  // Two tabs send the same invoice, and neither is answered.
+  answers = [lost, lost];
+  let create = await open();
+  fill();
+  await create();
+  const firstTab = { ...sessionStorage };
+  cleanup();
+  sessionStorage.clear();
+  create = await open();
+  fill();
+  await create();
+  // The second hears that it was made. The first then asks about the same one.
+  await create();
+  cleanup();
+  sessionStorage.clear();
+  for (const [name, value] of Object.entries(firstTab)) sessionStorage.setItem(name, value);
+  create = await open();
+  fill();
+  await create();
+  expect(sent).toHaveLength(4);
+  expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
+  // Both know. The next one with the same details is another invoice.
+  cleanup();
+  create = await open();
+  fill();
+  await create();
+  expect(sent[4].key).not.toBe(sent[0].key);
+});
+
+it("does not put the job's client over someone typed in while the job was loading", async () => {
+  address.query = "inspectionId=job_1";
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  await act(async () => jobAnswers());
+  await create();
+  expect(sent[0].body).toMatchObject({ customerName: "Jo Mock", customerEmail: "jo@example.com" });
+  expect(sent[0].body).not.toHaveProperty("clientId");
+});
+
+it("takes the listed client's details off once the form names someone else", async () => {
+  const create = await open();
+  fireEvent.click(screen.getByRole("button", { name: /existing client/i }));
+  type("Select Client *", "client_a");
+  type("Customer Name *", "Someone Else");
+  type("Email *", "else@example.com");
+  // It says so first, then sends what is on screen.
+  await create();
+  expect(sent).toHaveLength(0);
+  expect(toast).toHaveBeenLastCalledWith(ANOTHER_CUSTOMER);
+  await create();
+  expect(sent[0].body).toMatchObject({
+    customerName: "Someone Else",
+    customerPhone: null,
+    customerAddress: null,
+  });
+  expect(sent[0].body).not.toHaveProperty("clientId");
+});
+
+it("takes no typing while the invoice is being made", async () => {
+  await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  let answer!: (response: Response) => void;
+  answers = [() => new Promise<Response>((done) => (answer = done))];
+  await act(async () => {
+    fireEvent.submit(document.querySelector("form")!);
+  });
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(field("Description *")).toBeDisabled();
+  await act(async () => answer(Response.json({ error: "no" }, { status: 400 })));
+  await waitFor(() => expect(field("Description *")).toBeEnabled());
 });
 
 it("sends nothing when the browser cannot keep a note of the invoice", async () => {

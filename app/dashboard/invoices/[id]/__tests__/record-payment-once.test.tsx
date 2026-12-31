@@ -7,7 +7,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
+const toast = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }));
 vi.mock("react-hot-toast", () => ({ default: toast }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
@@ -355,9 +355,34 @@ it("starts afresh once the server says the lost payment was never recorded", asy
   await open();
   await pay("30");
   outcome = "not-recorded";
+  // By now it can't still be on its way.
+  const later = Date.now() + 6 * 60_000;
+  vi.spyOn(Date, "now").mockImplementation(() => later);
   await pay("40");
   expect(keys).toHaveLength(2);
   expect(keys[1]).not.toBe(keys[0]);
+});
+
+it("keeps a lost payment that may still be on its way, and sends it under its own key", async () => {
+  answers = ["lost", 201];
+  await open();
+  await pay("30");
+  outcome = "not-recorded";
+  await pay("30");
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+});
+
+it("leaves another payment being typed when an earlier one turns out to be recorded", async () => {
+  answers = ["lost"];
+  await open();
+  await pay("30");
+  outcome = "recorded";
+  amountDue = 8000;
+  await pay("40");
+  expect(keys).toHaveLength(1);
+  expect(toast.success).toHaveBeenLastCalledWith(expect.stringMatching(/\$30\.00 was recorded/));
+  expect(amountBox().value).toBe("40");
 });
 
 it.each(["PAID", "WRITTEN_OFF", "REFUNDED", "CANCELLED", "DRAFT"])(

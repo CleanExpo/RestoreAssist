@@ -3,7 +3,7 @@ const fixture = vi.hoisted(() => ({ invoiceWorkspace: null as string | null, row
 const calls = vi.hoisted(() => ({ dispatch: vi.fn(), candidates: vi.fn(), update: vi.fn() }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
   invoiceSyncJob: { findMany: async () => [{ id: "job", invoiceId: "invoice", provider: "XERO", retryCount: 0 }], updateMany: async () => ({ count: 1 }), update: calls.update, count: async () => 0 },
-  invoice: { findUnique: async () => ({ id: "invoice", userId: "owner", workspaceId: fixture.invoiceWorkspace, currency: "AUD" }) },
+  invoice: { findUnique: async () => ({ id: "invoice", userId: "owner", workspaceId: fixture.invoiceWorkspace, currency: "AUD", totalIncGST: 11000, lineItems: [] }), update: async () => ({}) },
   invoiceAuditLog: { create: vi.fn() },
   integration: { findMany: calls.candidates, findFirst: async ({ where }: any) => fixture.rows.find(row => row.id === where.id && row.userId === where.userId && row.workspaceId === where.workspaceId) },
 } }));
@@ -16,7 +16,7 @@ vi.mock("../retry", () => ({ retryWithExponentialBackoff: (fn: () => unknown) =>
 import { processNextBatch } from "../sync-queue";
 const genuine = { id: "xero", userId: "owner", workspaceId: null, provider: "XERO", name: "Xero", status: "CONNECTED", tenantId: "org" };
 beforeEach(() => {
-  vi.clearAllMocks(); fixture.invoiceWorkspace = null; fixture.rows = [];
+  vi.clearAllMocks(); calls.dispatch.mockResolvedValue({ invoiceId: "made", total: 110 }); fixture.invoiceWorkspace = null; fixture.rows = [];
   calls.candidates.mockImplementation(async ({ where }) => fixture.rows.filter(row => row.userId === where.userId && row.provider === where.provider && (where.workspaceId === undefined || row.workspaceId === where.workspaceId)));
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("External network denied"); }));
 });

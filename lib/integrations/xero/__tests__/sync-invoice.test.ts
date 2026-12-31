@@ -114,6 +114,24 @@ describe("syncInvoiceToXero", () => {
     expect(result.status).toBe("SUBMITTED");
   });
 
+  it("changes the invoice it made before, by its id and not by its number", async () => {
+    const answer = (InvoiceID: string) => ({ Invoices: [{ InvoiceID, InvoiceNumber: "INV-001", Total: 330 }] });
+    const known = makeInvoice({ externalInvoiceId: "xero-1", externalSyncProvider: "XERO" });
+    const fetchMock = mockFetchOnce(200, answer("xero-1"));
+    vi.stubGlobal("fetch", fetchMock);
+    await syncInvoiceToXero(known, makeIntegration());
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].InvoiceID).toBe("xero-1");
+
+    vi.stubGlobal("fetch", mockFetchOnce(200, answer("another")));
+    await expect(syncInvoiceToXero(known, makeIntegration())).rejects.toThrow(/not xero-1/);
+
+    // Its number in another system is not one in this.
+    const elsewhere = mockFetchOnce(200, answer("xero-2"));
+    vi.stubGlobal("fetch", elsewhere);
+    await syncInvoiceToXero(makeInvoice({ externalInvoiceId: "9", externalSyncProvider: "MYOB" }), makeIntegration());
+    expect(JSON.parse(elsewhere.mock.calls[0][1].body).Invoices[0]).not.toHaveProperty("InvoiceID");
+  });
+
   // RA-7650: the category alone would tax a GST-free Rounding line in Xero.
   it("RA-7650: sends a Rounding line's own GST treatment", async () => {
     const fetchMock = mockFetchOnce(200, {

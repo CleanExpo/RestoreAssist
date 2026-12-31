@@ -19,6 +19,11 @@ import {
   addDaysLocalDateInputValue,
 } from "@/lib/invoices/calc";
 import { lineItemsError } from "@/lib/invoices/line-items-error";
+import {
+  ANOTHER_CUSTOMER,
+  forAnotherCustomer,
+  type FormCustomer,
+} from "@/lib/invoices/former-customer";
 import { postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
 import { LineExIncPrices } from "@/components/invoices/LineExIncPrices";
 import { DEFAULT_GST_TREATMENT } from "@/lib/gst-rules";
@@ -73,6 +78,9 @@ export default function NewInvoicePage() {
   const { data: session } = useSession();
   // Whose details are in the form, so choosing a client fills them in once.
   const shownClientId = useRef("");
+  const customerTouched = useRef(false);
+  // Whoever the details were filled in for.
+  const former = useRef<FormCustomer | null>(null);
 
   // Manual customer details (optional prefill from Restoration Documents / Quote)
   const [customerName, setCustomerName] = useState("");
@@ -149,7 +157,8 @@ export default function NewInvoicePage() {
         const data = await res.json();
         if (cancelled) return;
         const insp = data.inspection ?? data;
-        if (insp.clientId) {
+        // The job's client, unless someone has been chosen or typed meanwhile.
+        if (insp.clientId && !customerTouched.current) {
           setCustomerType("client");
           setSelectedClientId(insp.clientId);
         }
@@ -206,6 +215,13 @@ export default function NewInvoicePage() {
     setCustomerAddress(client.address || "");
     // A client has no saved ABN, and the last customer's is not theirs.
     setCustomerABN("");
+    former.current = {
+      name: client.name,
+      email: client.email,
+      phone: client.phone || "",
+      address: client.address || "",
+      abn: "",
+    };
   }, [selectedClientId, clients]);
 
   const fetchClients = async () => {
@@ -229,6 +245,27 @@ export default function NewInvoicePage() {
     } finally {
       setLoadingClients(false);
     }
+  };
+
+  /** Takes the former customer off the form once it names another. */
+  const noteAnotherCustomer = () => {
+    const theirs = forAnotherCustomer(former.current, {
+      name: customerName,
+      email: customerEmail,
+      phone: customerPhone,
+      address: customerAddress,
+      abn: customerABN,
+    });
+    if (!theirs) return false;
+    former.current = null;
+    shownClientId.current = "";
+    setCustomerType("manual");
+    setSelectedClientId("");
+    setCustomerPhone(theirs.phone);
+    setCustomerAddress(theirs.address);
+    setCustomerABN(theirs.abn);
+    toast(ANOTHER_CUSTOMER);
+    return true;
   };
 
   const addLineItem = () => {
@@ -318,6 +355,8 @@ export default function NewInvoicePage() {
       toast.error("Customer email is required");
       return;
     }
+
+    if (noteAnotherCustomer()) return;
 
     const lineError = lineItemsError(lineItems);
     if (lineError) {
@@ -410,12 +449,19 @@ export default function NewInvoicePage() {
 
       <form method="post"
         onSubmit={handleSubmit}
-        className="grid grid-cols-1 lg:grid-cols-3 gap-6"
       >
+        {/* What is typed while it is being saved would not be in it. */}
+        <fieldset
+          disabled={loading}
+          className="m-0 grid min-w-0 grid-cols-1 gap-6 border-0 p-0 lg:grid-cols-3"
+        >
         {/* Main Form */}
         <div className="lg:col-span-2 space-y-6">
           {/* Customer Selection */}
-          <div className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-6">
+          <div
+            onChange={() => (customerTouched.current = true)}
+            onClick={() => (customerTouched.current = true)}
+            className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-6">
             <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">
               Customer Information
             </h2>
@@ -452,6 +498,7 @@ export default function NewInvoicePage() {
                       setCustomerABN("");
                     }
                     shownClientId.current = "";
+                    former.current = null;
                   }}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg border-2 transition-colors ${
                     customerType === "manual"
@@ -501,6 +548,7 @@ export default function NewInvoicePage() {
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
+                    onBlur={noteAnotherCustomer}
                     required
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                   />
@@ -515,6 +563,7 @@ export default function NewInvoicePage() {
                       type="email"
                       value={customerEmail}
                       onChange={(e) => setCustomerEmail(e.target.value)}
+                      onBlur={noteAnotherCustomer}
                       required
                       className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                     />
@@ -913,6 +962,7 @@ export default function NewInvoicePage() {
             </button>
           </div>
         </div>
+        </fieldset>
       </form>
     </SimpleDashboardPageFrame>
   );

@@ -259,6 +259,18 @@ export async function syncInvoiceToMYOB(
   }
 
   const baseUrl = myobBaseUrl();
+  // The try before gave no answer, so it may have made this customer's invoice.
+  if (invoice.mayBeThere) {
+    const same = `Number eq '${invoice.invoiceNumber.replaceAll("'", "''")}' and Customer/UID eq guid'${customerUID}'`;
+    const found = await fetch(
+      `${baseUrl}/${companyFileId}/Sale/Invoice?$filter=${encodeURIComponent(same)}`,
+      { headers: myobHeaders(integration.accessToken) },
+    );
+    if (!found.ok) return throwClassifiedMYOBError(found, integration);
+    const uid = (await found.json()).Items?.[0]?.UID;
+    if (uid) return updateMYOBInvoice(uid, myobInvoice, integration);
+  }
+
   const response = await fetch(
     `${baseUrl}/${companyFileId}/Sale/Invoice`,
     {

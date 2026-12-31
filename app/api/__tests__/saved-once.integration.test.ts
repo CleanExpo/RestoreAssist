@@ -430,6 +430,30 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
     // Kept answers are cleared after a day. The payment still says so.
     await prisma.idempotencyRecord.deleteMany({ where: { scope: ids.user, key: `${S}-ask-one` } });
     expect(await ask(`${S}-ask-one`)).toBe("recorded");
+    // One that is saved while the question is being answered is not called lost.
+    const late = `${S}-ask-late`;
+    const latest = await prisma.idempotencyRecord.create({
+      data: {
+        scope: ids.user, key: late, cacheKey: late, fingerprint: "x", status: "PENDING",
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const saveIt = async () => {
+      vi.restoreAllMocks();
+      await prisma.invoiceAuditLog.create({
+        data: { invoiceId: invoice.id, action: "payment_received", description: "late", metadata: { attempt: late } },
+      });
+      await prisma.idempotencyRecord.update({ where: { id: latest.id }, data: { status: "COMPLETED" } });
+    };
+    for (const table of [prisma.idempotencyRecord, prisma.invoiceAuditLog]) {
+      const find = table.findFirst.bind(table) as (query: unknown) => Promise<unknown>;
+      vi.spyOn(table, "findFirst").mockImplementation((async (query: unknown) => {
+        const found = await find(query);
+        await saveIt();
+        return found;
+      }) as never);
+    }
+    expect(await ask(late)).not.toBe("not-recorded");
     // Still being worked on.
     await prisma.idempotencyRecord.create({
       data: {

@@ -103,7 +103,8 @@ export default function InvoicesPage() {
     : (statsApiData?.stats ?? null);
 
   // Bulk delete: selected invoice IDs (only DRAFT/CANCELLED can be deleted)
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // Each as it was when it was ticked: a newer version of it was not chosen.
+  const [selectedIds, setSelectedIds] = useState<Map<string, Invoice>>(new Map());
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -118,18 +119,20 @@ export default function InvoicesPage() {
   const toggleSelect = (id: string, invoice: Invoice) => {
     if (!canDeleteInvoice(invoice)) return;
     setSelectedIds((prev) => {
-      const next = new Set(prev);
+      const next = new Map(prev);
       if (next.has(id)) next.delete(id);
-      else next.add(id);
+      else next.set(id, invoice);
       return next;
     });
   };
 
   const toggleSelectAllDeletable = () => {
     if (allDeletableSelected) {
-      setSelectedIds(new Set());
+      setSelectedIds(new Map());
     } else {
-      setSelectedIds(new Set(deletableInvoices.map((inv) => inv.id)));
+      // One ticked earlier stays the version that was ticked.
+      setSelectedIds((prev) =>
+        new Map(deletableInvoices.map((inv) => [inv.id, prev.get(inv.id) ?? inv])));
     }
   };
 
@@ -142,21 +145,21 @@ export default function InvoicesPage() {
     if (selectedCount === 0) return;
     setDeleting(true);
     try {
-      const ids = invoices.flatMap(({ id }) => (selectedIds.has(id) ? [id] : []));
+      // Those on the list, as they were when they were ticked.
+      const chosen = invoices.flatMap(({ id }) => selectedIds.get(id) ?? []);
       const results = await Promise.allSettled(
-        invoices
-          .filter(({ id }) => selectedIds.has(id))
-          .map((invoice) => fetch(deleteInvoiceUrl(invoice), { method: "DELETE" })),
+        chosen.map((invoice) => fetch(deleteInvoiceUrl(invoice), { method: "DELETE" })),
       );
       // RA — itemise WHICH invoices failed (by number) instead of a bare count.
       const failedLabels = collectFailedLabels(
-        ids,
+        chosen.map(({ id }) => id),
         results,
-        (id) => invoices.find((inv) => inv.id === id)?.invoiceNumber ?? id,
+        (id) => selectedIds.get(id)?.invoiceNumber ?? id,
       );
       const succeeded = results.length - failedLabels.length;
+      // One that has changed is ticked again by someone who has seen it.
+      setSelectedIds(new Map());
       if (succeeded > 0) {
-        setSelectedIds(new Set());
         setShowDeleteDialog(false);
         toast.success(
           succeeded === 1
@@ -356,7 +359,7 @@ export default function InvoicesPage() {
             </span>
             <button
               type="button"
-              onClick={() => setSelectedIds(new Set())}
+              onClick={() => setSelectedIds(new Map())}
               className="px-3 py-1.5 text-sm border border-slate-300 dark:border-slate-600 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
             >
               Clear

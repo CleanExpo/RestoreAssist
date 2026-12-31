@@ -334,3 +334,41 @@ describe("syncInvoiceToMYOB — terms and notes", () => {
     expect(JSON.stringify(sent)).not.toContain("STAFF_ONLY");
   });
 });
+
+describe("syncInvoiceToMYOB — after a try that gave no answer", () => {
+  const calls: Array<{ url: string; method: string }> = [];
+  const myob = (found: object[]) => {
+    calls.length = 0;
+    vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
+      const url = decodeURIComponent(String(input));
+      const method = init?.method ?? "GET";
+      calls.push({ url, method });
+      if (url.includes("/Sale/Invoice?$filter")) return jsonResponse({ Items: found });
+      if (url.includes("$filter")) return jsonResponse({ Items: [] });
+      if (url.endsWith("/Contact/Customer")) return createdResponse(`${BASE}/cf_1/Contact/Customer/cust_1`);
+      if (method === "POST") return createdResponse(`${BASE}/cf_1/Sale/Invoice/inv_new`);
+      return jsonResponse({ UID: found.length ? "inv_there" : "inv_new", RowVersion: "1" });
+    });
+  };
+  const madeOne = () => calls.some(({ url, method }) => method === "POST" && url.endsWith("/Sale/Invoice"));
+
+  it("changes the one it had made for this customer", async () => {
+    myob([{ UID: "inv_there" }]);
+    const result = await syncInvoiceToMYOB(baseInvoice({ mayBeThere: true }), integration);
+    expect(result.invoiceId).toBe("inv_there");
+    expect(madeOne()).toBe(false);
+    expect(calls.find(({ url }) => url.includes("/Sale/Invoice?$filter"))!.url).toContain(
+      "Number eq 'RA-2026-0002' and Customer/UID eq guid'cust_1'",
+    );
+  });
+
+  it("makes one when it had not, and does not look when nothing was tried", async () => {
+    myob([]);
+    await syncInvoiceToMYOB(baseInvoice({ mayBeThere: true }), integration);
+    expect(madeOne()).toBe(true);
+    myob([{ UID: "someone_elses" }]);
+    await syncInvoiceToMYOB(baseInvoice(), integration);
+    expect(madeOne()).toBe(true);
+    expect(calls.some(({ url }) => url.includes("/Sale/Invoice?$filter"))).toBe(false);
+  });
+});

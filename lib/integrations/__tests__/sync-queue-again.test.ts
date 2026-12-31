@@ -77,10 +77,13 @@ describe("the total that comes back", () => {
     expect(syncInvoiceToXero.mock.calls.at(-1)![0]).toMatchObject({ externalInvoiceId: "xero-1" });
   });
 
-  it("may be a cent out for each line, and says nothing when there is none", () => {
-    const invoice = { totalIncGST: 11000, lineItems: [{}, {}] };
+  it("may be a cent out for each line with tax, and must be there to agree", () => {
+    const invoice = { totalIncGST: 11000, lineItems: [{ gstRate: 10 }, { gstRate: 10 }] };
     expect(externalTotalProblem(invoice, { total: 110.02 })).toBeNull();
     expect(externalTotalProblem(invoice, { total: 109.97 })).toMatch(/different|here it is/);
-    expect(externalTotalProblem(invoice, {})).toBeNull();
+    expect(externalTotalProblem(invoice, {})).toMatch(/couldn't be read/);
+    const untaxed = { totalIncGST: 11000, lineItems: [{ gstRate: 0 }] };
+    expect(externalTotalProblem(untaxed, { total: 110 })).toBeNull();
+    expect(externalTotalProblem(untaxed, { total: 110.01 })).toMatch(/here it is/);
   });
 });

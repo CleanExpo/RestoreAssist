@@ -646,6 +646,19 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     expect(after.publicToken).toBeTruthy();
   });
 
+  it("isn't left as sent when it was synced while the email was being refused", async () => {
+    const invoice = await draft();
+    sendTransactionalEmail.mockImplementation(async () => {
+      await prisma.invoice.update({ where: { id: invoice.id }, data: { externalSyncStatus: "SYNCED" } });
+      return { data: null, error: { name: "mailtrap_422", message: "no" } };
+    });
+    expect((await send(invoice.id)).status).toBe(503);
+    expect(await saved(invoice.id)).toMatchObject({
+      status: "DRAFT", sentDate: null, publicToken: null, externalSyncStatus: "SYNCED", emails: [],
+    });
+    expect(await prisma.invoiceAuditLog.count({ where: { invoiceId: invoice.id, action: "sent" } })).toBe(0);
+  });
+
   it("sends only the version the sender was looking at", async () => {
     const invoice = await draft();
     // Two pages open on the same draft: the first one sends it.

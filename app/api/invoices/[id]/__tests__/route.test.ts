@@ -171,11 +171,14 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
   });
 
   it("rejects Rounding lines that take the invoice below zero", async () => {
+    p.invoiceLineItem.findMany.mockResolvedValue([{ id: "rounding", subtotal: -268 }]);
+    txSavedLines.mockResolvedValue([{ id: "rounding", gstRate: 10 }]);
     const res = await PUT(
       putReq({
         lineItems: [
           { description: "Drying", quantity: 1, unitPrice: 100 },
           {
+            id: "rounding",
             description: "Rounding",
             category: "Rounding",
             quantity: 1,
@@ -187,7 +190,8 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
     );
 
     expect(res.status).toBe(400);
-    expect(p.$transaction).not.toHaveBeenCalled();
+    expect((await res.json()).error.message).toMatch(/less than zero/);
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 
   it("accepts valid line items and persists correct, finite totals", async () => {
@@ -430,18 +434,32 @@ describe("PUT /api/invoices/[id] from a copy opened earlier", () => {
 
   it("refuses the same line sent twice", async () => {
     const line = { id: "l1", description: "Drying", quantity: 1, unitPrice: 100 };
+    txSavedLines.mockResolvedValue([{ id: "l1", gstRate: 10 }]);
+    txInvoiceUpdate.mockResolvedValue({ id: "inv_1", lineItems: [] });
+    // One of it is a line of this invoice, and is saved.
+    expect((await put({ lineItems: [line] })).status).toBe(200);
+    txInvoiceUpdate.mockClear();
     expect((await put({ lineItems: [line, line] })).status).toBe(400);
     expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 
   it("refuses lines whose GST takes the invoice below zero", async () => {
-    const res = await put({
-      lineItems: [
-        { description: "GST-free", quantity: 1, unitPrice: 10000, gstRate: 0 },
-        { description: "Rounding", category: "Rounding", quantity: 1, unitPrice: -10000, gstRate: 10 },
-      ],
-    });
+    p.invoiceLineItem.findMany.mockResolvedValue([{ id: "r", subtotal: -10000 }]);
+    txSavedLines.mockResolvedValue([{ id: "r", gstRate: 10 }]);
+    txInvoiceUpdate.mockResolvedValue({ id: "inv_1", lineItems: [] });
+    const withRounding = (gstRate: number) =>
+      put({
+        lineItems: [
+          { description: "GST-free", quantity: 1, unitPrice: 10000, gstRate: 0 },
+          { id: "r", description: "Rounding", category: "Rounding", quantity: 1, unitPrice: -10000, gstRate },
+        ],
+      });
+    // The invoice's own Rounding line is taken, and only its GST is refused.
+    expect((await withRounding(0)).status).toBe(200);
+    txInvoiceUpdate.mockClear();
+    const res = await withRounding(10);
     expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toMatch(/less than zero/);
     expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 

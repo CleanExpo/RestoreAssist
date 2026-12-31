@@ -266,6 +266,16 @@ export default function InvoiceDetailPage({
     }
   };
 
+  const typedPayment = {
+    amount: Math.round(parseFloat(paymentAmount) * 100), // Convert to cents
+    paymentMethod,
+    reference: paymentReference || null,
+    notes: paymentNotes || null,
+  };
+  // As it is now, for an answer that comes back later.
+  const typedNow = useRef("");
+  typedNow.current = JSON.stringify(typedPayment);
+
   const clearPaymentForm = () => {
     setPaymentAmount("");
     setPaymentReference("");
@@ -280,9 +290,9 @@ export default function InvoiceDetailPage({
     if (!invoiceId || !userId) return false;
     const recorded = await settlePaymentIntents({ userId, invoiceId });
     if (recorded.length === 0) return false;
-    // What is on the form was that payment. Left there, it is one press from
-    // being recorded again.
-    clearPaymentForm();
+    // Left on the form, the payment that was recorded is one press from being
+    // recorded again. Another one being typed stays.
+    if (recorded.some(({ details }) => details === typedNow.current)) clearPaymentForm();
     const amounts = recorded.map(
       ({ details }) => `$${(JSON.parse(details).amount / 100).toFixed(2)}`,
     );
@@ -407,12 +417,7 @@ export default function InvoiceDetailPage({
       return;
     }
 
-    const typed = {
-      amount: Math.round(amount * 100), // Convert to cents
-      paymentMethod,
-      reference: paymentReference || null,
-      notes: paymentNotes || null,
-    };
+    const typed = typedPayment;
 
     try {
       setRecordingPayment(true);
@@ -492,13 +497,15 @@ export default function InvoiceDetailPage({
       });
 
       if (response.ok) {
-        const _data = await response.json();
-        toast.success(`Invoice synced successfully to ${provider}`);
-        fetchInvoice();
+        const { warning } = await response.json().catch(() => ({}));
+        if (warning) toast(warning, { duration: 15_000 });
+        else toast.success(`Invoice synced successfully to ${provider}`);
       } else {
-        const error = await response.json();
-        toast.error(error.error || `Failed to sync to ${provider}`);
+        const error = await response.json().catch(() => null);
+        toast.error(apiErrorMessage(error) || `Failed to sync to ${provider}`);
       }
+      // Either way the invoice now says how it went.
+      fetchInvoice();
     } catch (error) {
       console.error("Failed to sync invoice:", error);
       toast.error("An error occurred while syncing the invoice");

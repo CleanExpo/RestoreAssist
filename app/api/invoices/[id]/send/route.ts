@@ -204,6 +204,7 @@ export async function POST(
       // here an edit is refused, so the figures in the email are the figures on
       // the invoice, and the link in it opens whatever happens next.
       const mine = await ownRecords(userId);
+      const sentDate = new Date();
       let attempt: { emailId: string; auditId: string; updatedAt: Date };
       try {
         attempt = await prisma.$transaction(async (tx) => {
@@ -218,7 +219,7 @@ export async function POST(
             },
             data: {
               status: "SENT",
-              sentDate: new Date(),
+              sentDate,
               publicToken,
               ...(newExpiresAt
                 ? {
@@ -298,21 +299,30 @@ export async function POST(
       if (sent.error && wasRefused(sent.error)) {
         // RA-786: do not leak raw provider messages to clients
         console.error("Email send error:", sent.error);
-        // Nothing went, so put it back as it was, version and all, unless
-        // something has happened to the invoice since.
+        // Nothing went, so it is as it was before, and its history doesn't say
+        // it was sent. The version goes back too, unless something else, such
+        // as a sync, has saved the invoice since. One paid or sent again since
+        // keeps its status.
         await prisma.$transaction(async (tx) => {
-          const undone = await tx.invoice.updateMany({
-            where: { id, status: "SENT", updatedAt: attempt.updatedAt },
-            data: {
-              status: invoice.status,
-              sentDate: invoice.sentDate,
-              publicToken: invoice.publicToken,
-              publicTokenExpiresAt: invoice.publicTokenExpiresAt,
-              publicTokenRotatedAt: invoice.publicTokenRotatedAt,
-              updatedAt: invoice.updatedAt,
-            },
-          });
-          if (undone.count === 0) return;
+          const undo = (untouched: boolean) =>
+            tx.invoice.updateMany({
+              where: {
+                id,
+                status: "SENT",
+                sentDate,
+                amountPaid: invoice.amountPaid,
+                ...(untouched ? { updatedAt: attempt.updatedAt } : {}),
+              },
+              data: {
+                status: invoice.status,
+                sentDate: invoice.sentDate,
+                publicToken: invoice.publicToken,
+                publicTokenExpiresAt: invoice.publicTokenExpiresAt,
+                publicTokenRotatedAt: invoice.publicTokenRotatedAt,
+                ...(untouched ? { updatedAt: invoice.updatedAt } : {}),
+              },
+            });
+          if ((await undo(true)).count === 0) await undo(false);
           await tx.invoiceEmail.delete({ where: { id: attempt.emailId } });
           await tx.invoiceAuditLog.delete({ where: { id: attempt.auditId } });
         });

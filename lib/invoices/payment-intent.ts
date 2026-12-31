@@ -13,6 +13,8 @@ export interface PaymentIntent {
   body: string;
   /** The person was told it may be recorded, and went on to change it. */
   warned?: boolean;
+  /** When it was first sent. */
+  at?: number;
 }
 
 /** Whose payment, on which invoice: a shared browser never mixes two people's. */
@@ -73,9 +75,11 @@ export function clearPaymentIntent(on: PaymentOwner, key: string) {
  * it can answer for. Returns those that were recorded, so the person is told
  * and an equal payment made later is not taken for one of them.
  *
- * One that was not recorded is forgotten too: should it still arrive, it names
- * the balance it was worked out from, and is refused once that has changed.
+ * One that was not recorded may still be on its way for a while. Until then it
+ * is kept, so that the same details go out as the same request.
  */
+const STILL_ARRIVING_MS = 5 * 60_000;
+
 export async function settlePaymentIntents(on: PaymentOwner): Promise<PaymentIntent[]> {
   const recorded: PaymentIntent[] = [];
   for (const intent of readPaymentIntents(on)) {
@@ -85,6 +89,7 @@ export async function settlePaymentIntents(on: PaymentOwner): Promise<PaymentInt
       .then(async (response) => (response.ok ? (await response.json()).outcome : null))
       .catch(() => null);
     if (outcome !== "recorded" && outcome !== "not-recorded") continue;
+    if (outcome === "not-recorded" && Date.now() - (intent.at ?? 0) < STILL_ARRIVING_MS) continue;
     clearPaymentIntent(on, intent.key);
     if (outcome === "recorded") recorded.push(intent);
   }
@@ -128,6 +133,7 @@ export function choosePaymentIntent(
     const intent = {
       key: `invoice-payment:${crypto.randomUUID()}`,
       details,
+      at: Date.now(),
       // The balance on screen: a page left open must not add to a payment it
       // does not show.
       body: JSON.stringify({ ...typed, expectedAmountDue: amountDue }),
