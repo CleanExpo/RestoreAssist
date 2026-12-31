@@ -55,6 +55,12 @@ import {
   parseFloorRevision,
 } from "@/lib/sketch/floor-revision";
 import { floorRevisionOf } from "@/lib/sketch/floor-revision-server";
+import { jsonIfDemoInspection } from "@/lib/inspections/demo-inspection-json";
+import { isDemoInspectionId } from "@/lib/inspections/demo-inspection";
+import {
+  demoSketchRevision,
+  upsertDemoSketch,
+} from "@/lib/inspections/demo-sketch-store";
 
 // GET /api/inspections/[id]/sketches — list all sketches for an inspection
 export async function GET(
@@ -72,6 +78,9 @@ export async function GET(
     }
 
     const { id } = await params;
+
+    const demo = jsonIfDemoInspection(id, "sketches");
+    if (demo) return demo;
 
     // RA-1711 batch 4 — adopt shared tenancy helper.
     // RA-7755: read-only, so the organisation read reach applies (a colleague's
@@ -156,6 +165,8 @@ export async function POST(
 
     const { id } = await params;
 
+    const body = await request.json();
+
     // RA-1711 batch 4 — adopt shared tenancy helper.
     // D-028 — the assigned technician saves the sketch too, but deletes no
     // rows: the derived rows below are rebuilt only for the owner's reach.
@@ -167,9 +178,21 @@ export async function POST(
         status: tenancy.status,
       });
     }
-    const ownerReach = !tenancy.data.viaAssignment;
 
-    const body = await request.json();
+    if (isDemoInspectionId(id)) {
+      const sketch = upsertDemoSketch(id, body);
+      return NextResponse.json(
+        {
+          ...sketch,
+          revision: demoSketchRevision(sketch),
+          roomMeasurements: [],
+          roomProvenance: {},
+        },
+        { status: 201 },
+      );
+    }
+
+    const ownerReach = !tenancy.data.viaAssignment;
     const {
       floorNumber = 0,
       floorLabel = "Ground Floor",

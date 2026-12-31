@@ -22,6 +22,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { isDemoInspectionId } from "@/lib/inspections/demo-inspection";
 import {
   getMembershipStart,
   getResourceTenantOwner,
@@ -530,6 +531,17 @@ export async function assertInspectionReadable(
 > {
   if (!session?.user?.id) {
     return { ok: false, status: 401, reason: "Unauthorized" };
+  }
+  // Static demo job — not in Prisma; any signed-in user may read nested routes.
+  if (isDemoInspectionId(inspectionId)) {
+    return {
+      ok: true,
+      data: {
+        id: inspectionId,
+        userId: session.user.id,
+        workspaceId: null,
+      },
+    };
   }
   const reach = await resolveReach(session, "read");
   if (!reach.ok) return reach;
@@ -1117,6 +1129,20 @@ export async function assertInspectionAssignedWrite(
     viaAssignment: boolean;
   }>
 > {
+  if (!session?.user?.id) {
+    return { ok: false, status: 401, reason: "Unauthorized" };
+  }
+  if (isDemoInspectionId(inspectionId)) {
+    return {
+      ok: true,
+      data: {
+        inspectionWhere: { id: inspectionId },
+        inspectionManyWhere: { id: inspectionId },
+        childInspectionFilter: undefined,
+        viaAssignment: false,
+      },
+    };
+  }
   const base = await resolveInspectionWrite(session, inspectionId);
   if (base.ok) return { ok: true, data: { ...base.data, viaAssignment: false } };
   if (base.status !== 404) return base;

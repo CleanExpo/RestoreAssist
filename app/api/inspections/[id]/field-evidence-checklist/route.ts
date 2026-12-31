@@ -8,6 +8,7 @@ import {
 } from "@/lib/evidence/field-evidence-audit";
 import { buildBeforeYouLeaveActions } from "@/lib/evidence/before-you-leave";
 import { apiError, fromException } from "@/lib/api-errors";
+import { jsonIfDemoInspection } from "@/lib/inspections/demo-inspection-json";
 
 // GET - Field evidence completeness checklist for an inspection (RA-5039).
 // Read-only and additive: does not touch the completeness/validate routes'
@@ -28,6 +29,9 @@ export async function GET(
     }
 
     const { id } = await params;
+
+    const demo = jsonIfDemoInspection(id, "field-evidence-checklist");
+    if (demo) return demo;
 
     // RA-7755: read-only, so the organisation read reach applies (a colleague's
     // job is visible to every member of the business).

@@ -249,6 +249,7 @@ interface Inspection {
   jobNumber?: string | null;
   propertyAddress: string;
   propertyPostcode: string;
+  propertyYearBuilt?: number | null;
   technicianName: string | null;
   technicianId: string | null;
   // The job owner (Inspection.userId). Absent on the demo inspection.
@@ -2865,6 +2866,7 @@ export default function InspectionDetailPage({
               inspectionId={inspection.id}
               propertyAddress={inspection.propertyAddress ?? undefined}
               propertyPostcode={inspection.propertyPostcode ?? undefined}
+              propertyYearBuilt={inspection.propertyYearBuilt ?? undefined}
               autoFetchFloorPlan={autoFetchFloorPlan}
               onSketchPersisted={() => void refetchSketchRooms()}
               sketchReloadToken={sketchReloadToken}
