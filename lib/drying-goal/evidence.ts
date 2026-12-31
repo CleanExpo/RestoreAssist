@@ -154,10 +154,12 @@ export function judgeDrying(
   materialTargets: unknown,
   measuredAgain: MeasuredAgain = {},
 ) {
-  const rows = evidence.rows.filter((row) => isMoisture(row) && !row.invalidatedAt);
+  const recorded = evidence.rows.filter(isMoisture);
+  const rows = recorded.filter((row) => !row.invalidatedAt);
   const stored = (materialTargets ?? {}) as Record<string, number>;
   // Once any reading names its scale, one that doesn't could be on either.
-  const scaleInUse = rows.some((row) => meterScale(row.unit));
+  // Withdrawing that reading doesn't say which scale the others were on.
+  const scaleInUse = recorded.some((row) => meterScale(row.unit));
   const scaleUnclear = (row: DryingReading) => scaleInUse && !meterScale(row.unit);
 
   // A point being dried can't be the dry material it is held to.

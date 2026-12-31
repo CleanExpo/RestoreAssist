@@ -248,14 +248,16 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     await waitFor(() => expect(sent()).toHaveLength(1));
     expect(JSON.parse(String(sent()[0][1].body))).not.toHaveProperty("unit");
     await screen.findByRole("button", { name: "Saved" });
+    fireEvent.click(screen.getByRole("button", { name: "% MC scale" }));
+    fireEvent.click(screen.getByRole("button", { name: "1" }));
+    expect(screen.getByText("dry")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "WME scale" }));
-    // The guide is a moisture content, so it can't call a WME reading dry.
+    // The guide is a moisture content, so it can't judge a WME reading at all.
     expect(screen.queryByText(/^Guide for/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "9" }));
-    expect(screen.queryByText("dry")).toBeNull();
+    expect(screen.queryByText(/^(dry|drying|wet)$/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Save Reading" }));
     await waitFor(() => expect(sent()).toHaveLength(2));
-    expect(JSON.parse(String(sent()[1][1].body))).toMatchObject({ unit: "WME", moistureLevel: 9 });
+    expect(JSON.parse(String(sent()[1][1].body))).toMatchObject({ unit: "WME", moistureLevel: 1 });
   });
 
   it("a monitoring point can't also be its own reference (RA-8804)", async () => {

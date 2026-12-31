@@ -443,9 +443,11 @@ function JobDryingGoal({
                           id={`${fieldId}-again-${r.id}`}
                           className={selectClass}
                           value={measuredAgain[r.id] ?? ""}
+                          disabled={busy}
                           onChange={(event) => {
                             const { value } = event.target;
                             setConfirmed(false);
+                            setResult(null);
                             setMeasuredAgain(({ [r.id]: _old, ...others }) =>
                               value ? { ...others, [r.id]: value } : others,
                             );
@@ -480,7 +482,7 @@ function JobDryingGoal({
               <Checkbox
                 id={`${fieldId}-confirm`}
                 checked={confirmed && canSign}
-                disabled={!canSign}
+                disabled={busy || !canSign}
                 onCheckedChange={(value) => setConfirmed(value === true)}
               />
               <Label htmlFor={`${fieldId}-confirm`} className="leading-snug">

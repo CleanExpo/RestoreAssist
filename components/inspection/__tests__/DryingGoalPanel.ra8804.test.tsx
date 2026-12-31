@@ -143,6 +143,27 @@ describe("DryingGoalPanel", () => {
     expect(await certifyButton()).toHaveProperty("disabled", true);
   });
 
+  it("locks the answers and the tick while the sign-off is being sent", async () => {
+    const wet = reading({ id: "wet", status: "above-goal", moistureLevel: 30, later: ["dry"] });
+    api.load.mockResolvedValue({ ...open, evidence: [wet, reading({ id: "dry" })] });
+    api.certify.mockResolvedValue({ status: "IN_PROGRESS", message: "Old answers.", evidenceVersion: "v1" });
+    let looked = (_waiting: number) => {};
+    queued.look.mockReturnValue(new Promise<number>((resolve) => (looked = resolve)));
+    show();
+    const answer = await screen.findByLabelText("Was this exact point measured again?");
+    fireEvent.change(answer, { target: { value: "dry" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(await certifyButton());
+    expect(answer).toHaveProperty("disabled", true);
+    expect(screen.getByRole("checkbox")).toHaveProperty("disabled", true);
+    looked(0);
+    // A refusal was about the old answers, so changing one clears it.
+    expect(await screen.findByText(/Old answers/)).toBeTruthy();
+    await waitFor(() => expect(answer).toHaveProperty("disabled", false));
+    fireEvent.change(answer, { target: { value: "" } });
+    expect(screen.queryByText(/Old answers/)).toBeNull();
+  });
+
   it("forgets the answers when the readings change", async () => {
     const evidence = [reading({ id: "wet", status: "above-goal", later: ["dry"] }), reading({ id: "dry" })];
     api.load.mockResolvedValueOnce({ ...open, evidence }).mockResolvedValue({ ...open, evidence });

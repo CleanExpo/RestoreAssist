@@ -579,6 +579,14 @@ describe("what a reading is compared with", () => {
     expect(res.message).toContain(SCALE_NOT_RECORDED);
   });
 
+  it("withdrawing the only reading with a scale doesn't make the others comparable", async () => {
+    for (const row of h.readings) row.unit = null;
+    h.readings.push(reading({ location: "Lounge", unit: "WME", invalidatedAt: new Date() }));
+    const res = await startAndSign();
+    expect(res.status).toBe("IN_PROGRESS");
+    expect(res.message).toContain(SCALE_NOT_RECORDED);
+  });
+
   it("the guide's own label can't slip past a reference on the other scale", async () => {
     for (const row of h.readings) row.unit = "WME";
     h.readings.push(

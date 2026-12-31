@@ -59,14 +59,17 @@ const report = {
 };
 
 let reportFetches = 0;
+let offline = false;
 
 beforeEach(() => {
   reportFetches = 0;
+  offline = false;
   capture.props.length = 0;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).endsWith("/monitoring-report")) reportFetches += 1;
+      if (offline) throw new TypeError("Failed to fetch");
       return {
         ok: true,
         status: 200,
@@ -109,6 +112,29 @@ describe("RA-8229 photo-to-reading on the drying monitoring page", () => {
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Sent" })));
     expect(panel.saving).toBe(false);
     await vi.waitFor(() => expect(reportFetches).toBe(2));
+  });
+
+  it("holds the sign-off until every photo sent has landed (RA-8804)", async () => {
+    await renderPage();
+    const click = (name: string) => act(async () => void fireEvent.click(screen.getByRole("button", { name })));
+    await click("Send");
+    await click("Send");
+    await click("Sent");
+    expect(panel.saving).toBe(true);
+    await click("Sent");
+    expect(panel.saving).toBe(false);
+  });
+
+  it("keeps the photo on screen when the reload fails, and offers another try (RA-8804)", async () => {
+    await renderPage();
+    const photo = screen.getByRole("button", { name: "Send" });
+    offline = true;
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Sent" })));
+    expect((await screen.findByRole("alert")).textContent).toContain("may be out of date");
+    expect(screen.getByRole("button", { name: "Send" })).toBe(photo);
+    offline = false;
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    await vi.waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
   it("reloads the drying log after a reading is accepted", async () => {

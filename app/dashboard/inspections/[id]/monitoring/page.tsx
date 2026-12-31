@@ -145,7 +145,8 @@ export default function MonitoringPage({
   const [error, setError] = useState<string | null>(null);
   // RA-8229: bumped when a meter photo is accepted, so the log reloads.
   const [reloadKey, setReloadKey] = useState(0);
-  const [savingReading, setSavingReading] = useState(false);
+  // A second photo can be sent before the first has landed, so count them.
+  const [readingsInFlight, setReadingsInFlight] = useState(0);
 
   useEffect(() => {
     // A late answer about another job must never land on this one.
@@ -186,7 +187,8 @@ export default function MonitoringPage({
     );
   }
 
-  if (error || !report) {
+  // A failed reload keeps the page: a meter photo still being saved lives on it.
+  if (!report || report.inspectionId !== id) {
     return (
       <div className="space-y-4 p-6">
         <button
@@ -298,6 +300,22 @@ export default function MonitoringPage({
         </Card>
       </div>
 
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive-subtle-foreground/30 bg-destructive-subtle p-4 text-sm text-destructive-subtle-foreground"
+        >
+          <p>The drying log below may be out of date. {error}</p>
+          <button
+            type="button"
+            onClick={() => setReloadKey((key) => key + 1)}
+            className="min-h-[44px] font-medium underline"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+
       {/* ── Photo-to-reading (RA-8229) ── */}
       {/* A photo of the moisture meter becomes a recorded reading on this job,
           confirmed by the technician before it is saved, right beside the
@@ -314,7 +332,7 @@ export default function MonitoringPage({
             mode="moisture"
             onReadingAccepted={() => setReloadKey((key) => key + 1)}
             onReadingInFlight={(inFlight) => {
-              setSavingReading(inFlight);
+              setReadingsInFlight((n) => n + (inFlight ? 1 : -1));
               if (!inFlight) setReloadKey((key) => key + 1);
             }}
           />
@@ -326,7 +344,7 @@ export default function MonitoringPage({
         inspectionId={id}
         areas={report.affectedAreas ?? []}
         readingsVersion={reloadKey}
-        savingReading={savingReading}
+        savingReading={readingsInFlight > 0}
       />
 
       {/* ── Empty state ── */}
