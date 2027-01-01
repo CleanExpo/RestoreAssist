@@ -36,6 +36,7 @@ import { GET as cronWatchdog } from "@/app/api/cron/cron-watchdog/route";
 import { GET as foundingTrial } from "@/app/api/cron/founding-trial/route";
 import { GET as foundingTrialOwed } from "@/app/api/cron/founding-trial-owed/route";
 import { GET as pricingSetupReminders } from "@/app/api/cron/pricing-setup-reminders/route";
+import { GET as readingsDue } from "@/app/api/cron/readings-due/route";
 import { GET as retryFailedWebhooks } from "@/app/api/cron/retry-failed-webhooks/route";
 import { GET as storageMirror } from "@/app/api/cron/storage-mirror/route";
 import { GET as storageMirrorRecovery } from "@/app/api/cron/storage-mirror-recovery/route";
@@ -76,6 +77,7 @@ const ROUTES: Record<string, (request: NextRequest) => Promise<Response>> = {
   "founding-trial": foundingTrial,
   "founding-trial-owed": foundingTrialOwed,
   "pricing-setup-reminders": pricingSetupReminders,
+  "readings-due": readingsDue,
   "retry-failed-webhooks": retryFailedWebhooks,
   "storage-mirror": storageMirror,
   "storage-mirror-recovery": storageMirrorRecovery,
@@ -296,6 +298,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
         "founding-trial-owed",
         "winback",
         "pricing-setup-reminders",
+        "readings-due",
       ]) {
         expect(await runsSince(jobName, 0), jobName).toBe(1);
       }

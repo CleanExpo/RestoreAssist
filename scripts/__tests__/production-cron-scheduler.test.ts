@@ -128,6 +128,7 @@ describe("dueProductionCrons — each job at its own cadence", () => {
     expect(Object.fromEntries([...fires].sort())).toEqual({
       "cron-watchdog": 1,
       "pricing-setup-reminders": 1,
+      "readings-due": 1,
       "retry-failed-webhooks": 48,
       "storage-mirror": 96,
       "storage-mirror-recovery": 96,
@@ -142,7 +143,7 @@ describe("dueProductionCrons — each job at its own cadence", () => {
 
   it("the workflow schedules are the tick plus one entry per daily hour", () => {
     expect([...productionWorkflowSchedules()].sort()).toEqual(
-      ["7,23,37,53 * * * *", "11 19 * * *", "11 20 * * *", "11 22 * * *", "11 23 * * *"].sort(),
+      ["7,23,37,53 * * * *", "11 2 * * *", "11 19 * * *", "11 20 * * *", "11 22 * * *", "11 23 * * *"].sort(),
     );
   });
 });
@@ -206,6 +207,7 @@ describe("triggerProductionCrons", () => {
     expect(dailyCatchUpCrons(TICK_2200).map((c) => c.path).sort()).toEqual([
       "cron-watchdog",
       "pricing-setup-reminders",
+      "readings-due",
       "winback",
     ]);
     for (const [url, init] of fetchImpl.mock.calls as Array<[string, RequestInit]>) {
@@ -234,8 +236,8 @@ describe("triggerProductionCrons", () => {
       write,
     });
     expect(code).toBe(1);
-    // Six tick jobs plus three daily catch-up checks.
-    expect(fetchImpl).toHaveBeenCalledTimes(9);
+    // Six tick jobs plus four daily catch-up checks.
+    expect(fetchImpl).toHaveBeenCalledTimes(10);
     expect(allOutput(write)).toMatch(/storage-mirror.*HTTP 500/);
   });
 
@@ -296,6 +298,7 @@ describe("triggerProductionCrons", () => {
       `${PRODUCTION_ORIGIN}/api/cron/trial-reminders?dryRun=1`,
       `${PRODUCTION_ORIGIN}/api/cron/founding-trial?dryRun=1`,
       `${PRODUCTION_ORIGIN}/api/cron/founding-trial-owed?dryRun=1`,
+      `${PRODUCTION_ORIGIN}/api/cron/readings-due?dryRun=1`,
     ]);
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(probed);
   });
@@ -371,7 +374,7 @@ describe("cron-production.yml contract", () => {
   });
 });
 
-const DAILY_PATHS = ["pricing-setup-reminders", "cron-watchdog", "trial-reminders", "founding-trial", "winback"];
+const DAILY_PATHS = ["pricing-setup-reminders", "cron-watchdog", "trial-reminders", "founding-trial", "winback", "readings-due"];
 
 describe("RA-8215 — daily slot, hourly catch-up and the manual job input", () => {
   it("a daily slot is the latest HH:00 UTC at or before now", () => {
@@ -390,7 +393,7 @@ describe("RA-8215 — daily slot, hourly catch-up and the manual job input", () 
     );
     // cron-watchdog's slot (20:00) is 7 minutes old: its own line runs it first.
     expect(dailyCatchUpCrons(at("2026-12-11T20:07:00Z")).map((c) => c.path).sort()).toEqual(
-      ["founding-trial", "pricing-setup-reminders", "trial-reminders", "winback"],
+      ["founding-trial", "pricing-setup-reminders", "readings-due", "trial-reminders", "winback"],
     );
     expect(dailyCatchUpCrons(at("2026-12-11T21:07:00Z")).map((c) => c.path)).toContain(
       "cron-watchdog",
