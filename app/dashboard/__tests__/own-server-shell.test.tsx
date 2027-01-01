@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { LicenceBanner } from "@/components/licence/LicenceBanner";
+import { LicenceBanner } from "@/components/billing/LicenceBanner";
 import {
   LICENCE_PREFIX,
   resetLicenceCache,

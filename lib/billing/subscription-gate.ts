@@ -64,7 +64,7 @@ export async function hasActiveSubscription(userId: string): Promise<boolean> {
  * every export behind a plan check: on a client's own server exporting always
  * works, whatever the licence says (founder ruling 17/12/2026); on the shared
  * deployment it needs a current plan. Never call hasActiveSubscription from an
- * export route (lib/licence/__tests__/read-only-exports.test.ts checks).
+ * export route (lib/licence/__tests__/licence.test.ts checks).
  */
 export async function mayExport(userId: string): Promise<boolean> {
   return isLicenceEnforcedNow() || hasActiveSubscription(userId);

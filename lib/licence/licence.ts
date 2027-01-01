@@ -328,7 +328,7 @@ const READ_ONLY_ALLOWED_PREFIXES = [
  * payments that have already been made; each checks Stripe's signature itself
  * before it acts. No other webhook is listed, because the rest bring new work in.
  *
- * lib/licence/__tests__/read-only-exports.test.ts walks every route file and
+ * lib/licence/__tests__/licence.test.ts walks every route file and
  * fails when an export is missing here.
  */
 export const READ_ONLY_ALLOWED_ROUTES: readonly string[] = [

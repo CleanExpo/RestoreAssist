@@ -2,7 +2,7 @@ import { getLicenceStatus, isLicenceEnforcedNow } from "@/lib/licence/licence";
 
 /**
  * The reminder a client's own server shows while its licence is in grace or
- * read-only (docs/self-host/INSTALL.md, "Your licence"). Server-rendered by the
+ * read-only (docs/operations/self-host-install.md, "Your licence"). Server-rendered by the
  * dashboard layout. Nothing on the shared deployment or on a paid-up licence.
  */
 export function LicenceBanner() {

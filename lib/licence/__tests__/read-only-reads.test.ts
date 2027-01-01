@@ -249,7 +249,7 @@ const REASONS: Record<string, string> = {
 };
 
 const gets = routeFiles(join(ROOT, "app", "api"))
-  .filter((f) => !f.includes(`${sep}api${sep}cron${sep}`)) // jobs: read-only-exports.test.ts
+  .filter((f) => !f.includes(`${sep}api${sep}cron${sep}`)) // jobs: licence.test.ts
   .filter((f) => source(f).named.has("GET") || source(f).imports.has("GET"))
   .map((f) => ({
     path: `/${relative(join(ROOT, "app"), f).split(sep).slice(0, -1).join("/")}`,

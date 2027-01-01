@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 
 import { AccountScope } from "@/components/addons/account-scope";
 import { AddonPreviewControl } from "@/components/addons/AddonPreviewControl";
-import { LicenceBanner } from "@/components/licence/LicenceBanner";
+import { LicenceBanner } from "@/components/billing/LicenceBanner";
 import { ShellPlatformProvider } from "@/components/capacitor/ShellPlatformProvider";
 import { authOptions } from "@/lib/auth";
 import { isAllowlistedPlatformSupportOperator } from "@/lib/auth/assert-tenancy";

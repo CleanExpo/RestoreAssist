@@ -4,7 +4,7 @@ import { z } from "zod";
  * The whole of what a client's own copy tells RestoreAssist (owner's rule:
  * version and health only). The copy builds this shape and the receiver refuses
  * any other, so a new field cannot be added on one side alone. If it changes,
- * change "What your copy tells RestoreAssist" in docs/self-host/INSTALL.md.
+ * change "What your copy tells RestoreAssist" in docs/operations/self-host-install.md.
  */
 export const beaconReportSchema = z.strictObject({
   /** Says which licence the copy belongs to. Never stored or logged. */
