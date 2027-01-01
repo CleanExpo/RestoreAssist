@@ -299,8 +299,9 @@ export async function POST(
     const workspaceId = integration.workspaceId ?? null;
     const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
     const body = await readObject(request);
-    // What was ticked was read from the connection the page was shown.
-    if (body.connection !== undefined && body.connection !== (source.connection.id ?? "")) {
+    // What was ticked was read from the connection the page was shown. A page
+    // that does not say which is older than that, and so is its list.
+    if ((body.connection ?? "") !== (source.connection.id ?? "")) {
       return apiError(request, {
         code: "CONFLICT",
         message: `${PROVIDER_CONFIG[provider].name} was connected again since this list was loaded. Load it again, then choose what to import`,

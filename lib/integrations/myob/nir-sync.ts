@@ -5,9 +5,8 @@
  * Company-file-scoped. GST/FRE tax codes. 4-xxxx account routing.
  */
 
-import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
+import { beginExport } from "../export-session";
 import { MYOBClient } from "./client";
-import { prisma } from "@/lib/prisma";
 import type { NIRJobPayload } from "../xero/nir-sync";
 import { getGstTreatment } from "@/lib/gst-rules";
 
@@ -35,6 +34,7 @@ async function findOrCreateCustomer(
   accessToken: string,
   companyFileUrl: string,
   job: NIRJobPayload,
+  stillConnected: () => Promise<void>,
 ): Promise<string> {
   const headers = {
     Authorization: `Bearer ${accessToken}`,
@@ -49,6 +49,7 @@ async function findOrCreateCustomer(
     const existing = d?.Items?.[0];
     if (existing?.UID) return existing.UID;
   }
+  await stillConnected();
   const createRes = await fetch(`${companyFileUrl}/Contact/Customer`, {
     method: "POST",
     headers,
@@ -75,33 +76,27 @@ async function findOrCreateCustomer(
 export async function syncNIRJobToMYOB(
   integrationId: string,
   job: NIRJobPayload,
+  began?: string | null,
 ): Promise<{ myobSaleId: string }> {
-  let tokens = await getTokens(integrationId, "MYOB");
-  if (!tokens.accessToken) throw new Error("MYOB not connected");
+  const session = await beginExport(
+    integrationId,
+    "MYOB",
+    "MYOB",
+    () => new MYOBClient(integrationId),
+    began,
+  );
+  // Read with the token, so the two are of one company.
+  const { accessToken, tenantId } = session.tokens;
+  if (!tenantId) throw new Error("MYOB company file ID missing. Re-connect.");
 
-  const integration = await prisma.integration.findUnique({
-    where: { id: integrationId },
-    select: { tenantId: true },
-  });
-  if (!integration?.tenantId)
-    throw new Error("MYOB company file ID missing. Re-connect.");
-
-  let accessToken = tokens.accessToken;
-  if (tokens.isExpired && tokens.refreshToken) {
-    const client = new MYOBClient(integrationId);
-    await client.refreshAccessToken();
-    tokens = await getTokens(integrationId, "MYOB");
-    if (!tokens.accessToken) throw new Error("MYOB token refresh failed");
-    accessToken = tokens.accessToken;
-  }
-
-  const companyFileUrl = `https://api.myob.com/accountright/${integration.tenantId}`;
+  const companyFileUrl = `https://api.myob.com/accountright/${tenantId}`;
   const accountDisplayId = getAccountDisplayId(job.damageType);
   const jurisdiction = getGstTreatment(job.country);
   const customerId = await findOrCreateCustomer(
     accessToken,
     companyFileUrl,
     job,
+    session.stillConnected,
   );
   const headers = {
     Authorization: `Bearer ${accessToken}`,
@@ -161,6 +156,7 @@ export async function syncNIRJobToMYOB(
       .join(" | "),
   };
 
+  await session.stillConnected();
   const res = await fetch(`${companyFileUrl}/Sale/Invoice/Service`, {
     method: "POST",
     headers,
@@ -168,7 +164,7 @@ export async function syncNIRJobToMYOB(
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    await markIntegrationError(integrationId, `MYOB error: ${res.statusText}`, "MYOB", tokens);
+    await session.failed(`MYOB error: ${res.statusText}`);
     throw new Error(
       `MYOB API error: ${res.statusText} — ${JSON.stringify(err)}`,
     );
@@ -176,6 +172,6 @@ export async function syncNIRJobToMYOB(
 
   const myobSaleId =
     (res.headers.get("Location") || "").split("/").pop() || "unknown";
-  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "MYOB");
+  await session.sent();
   return { myobSaleId };
 }

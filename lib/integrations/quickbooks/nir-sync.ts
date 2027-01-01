@@ -6,9 +6,8 @@
  * Auto find-or-create Customer.
  */
 
-import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
+import { beginExport } from "../export-session";
 import { QuickBooksClient } from "./client";
-import { prisma } from "@/lib/prisma";
 import type { NIRJobPayload } from "../xero/nir-sync";
 import { getGstTreatment } from "@/lib/gst-rules";
 
@@ -23,6 +22,7 @@ async function findOrCreateCustomer(
   accessToken: string,
   realmId: string,
   job: NIRJobPayload,
+  stillConnected: () => Promise<void>,
 ): Promise<string> {
   const base = `https://quickbooks.api.intuit.com/v3/company/${realmId}`;
   const headers = {
@@ -39,6 +39,7 @@ async function findOrCreateCustomer(
     const existing = d?.QueryResponse?.Customer?.[0];
     if (existing?.Id) return existing.Id;
   }
+  await stillConnected();
   const createRes = await fetch(`${base}/customer`, {
     method: "POST",
     headers,
@@ -61,33 +62,26 @@ async function findOrCreateCustomer(
 export async function syncNIRJobToQuickBooks(
   integrationId: string,
   job: NIRJobPayload,
+  began?: string | null,
 ): Promise<{ qboInvoiceId: string; qboDocNumber: string; status: string }> {
-  let tokens = await getTokens(integrationId, "QUICKBOOKS");
-  if (!tokens.accessToken) throw new Error("QuickBooks not connected");
-
-  const integration = await prisma.integration.findUnique({
-    where: { id: integrationId },
-    select: { realmId: true },
-  });
-  if (!integration?.realmId)
-    throw new Error("QuickBooks realm ID missing. Re-connect.");
-
-  let accessToken = tokens.accessToken;
-  if (tokens.isExpired && tokens.refreshToken) {
-    const client = new QuickBooksClient(integrationId, integration.realmId);
-    await client.refreshAccessToken();
-    tokens = await getTokens(integrationId, "QUICKBOOKS");
-    if (!tokens.accessToken)
-      throw new Error("QuickBooks token refresh failed");
-    accessToken = tokens.accessToken;
-  }
+  const session = await beginExport(
+    integrationId,
+    "QUICKBOOKS",
+    "QuickBooks",
+    (tokens) => new QuickBooksClient(integrationId, tokens.realmId ?? undefined),
+    began,
+  );
+  // Read with the token, so the two are of one company.
+  const { accessToken, realmId } = session.tokens;
+  if (!realmId) throw new Error("QuickBooks realm ID missing. Re-connect.");
 
   const customerId = await findOrCreateCustomer(
     accessToken,
-    integration.realmId,
+    realmId,
     job,
+    session.stillConnected,
   );
-  const base = `https://quickbooks.api.intuit.com/v3/company/${integration.realmId}`;
+  const base = `https://quickbooks.api.intuit.com/v3/company/${realmId}`;
   const headers = {
     Authorization: `Bearer ${accessToken}`,
     Accept: "application/json",
@@ -145,6 +139,7 @@ export async function syncNIRJobToQuickBooks(
     GlobalTaxCalculation: "TaxExcluded",
   };
 
+  await session.stillConnected();
   const res = await fetch(`${base}/invoice`, {
     method: "POST",
     headers,
@@ -152,14 +147,14 @@ export async function syncNIRJobToQuickBooks(
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    await markIntegrationError(integrationId, `QBO error: ${res.statusText}`, "QUICKBOOKS", tokens);
+    await session.failed(`QBO error: ${res.statusText}`);
     throw new Error(
       `QBO API error: ${res.statusText} — ${JSON.stringify(err)}`,
     );
   }
 
   const data = await res.json();
-  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "QUICKBOOKS");
+  await session.sent();
   return {
     qboInvoiceId: data.Invoice.Id,
     qboDocNumber: data.Invoice.DocNumber,

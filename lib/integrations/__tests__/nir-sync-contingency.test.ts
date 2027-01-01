@@ -17,6 +17,8 @@ vi.mock("../oauth-handler", () => ({
     accessToken: "tok",
     refreshToken: "ref",
     isExpired: false,
+    tenantId: "cf_1",
+    realmId: "realm_1",
   })),
   markIntegrationError: vi.fn(),
   logSync: vi.fn(),

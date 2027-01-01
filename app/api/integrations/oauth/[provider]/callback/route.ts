@@ -154,7 +154,9 @@ export async function GET(
       redirectUri,
       stateData.codeVerifier || config.codeVerifier,
       {
+        askedAt: stateData.createdAt,
         realmId: searchParams.get("realmId"),
+        businessId: searchParams.get("businessId"),
         region:
           regionFromAccountsServer(searchParams.get("accounts-server")) ??
           regionFromLocation(searchParams.get("location")),

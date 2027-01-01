@@ -14,19 +14,20 @@ import {
   type SyncOwner,
 } from "@/lib/integrations/save-synced";
 import {
+  ConnectionChangedError,
   SyncStoppedError,
   changeCompany,
   companyOf,
   holdConnection,
-  nameCompany,
 } from "@/lib/integrations/synced-marks";
-import { newConnection, noConnection } from "../connection";
+import { mayReplace, newConnection } from "../connection";
 import {
   BaseIntegrationClient,
   atLeast,
   readWhole,
   type ExternalClientData,
   type ExternalJobData,
+  type CallbackDetails,
   type TokenResponse,
   getClientId,
   getClientSecret,
@@ -59,6 +60,19 @@ export function isCustomerContact(contact: {
 
 export function isSalesInvoice(invoice: { Type?: string }): boolean {
   return invoice.Type === "ACCREC";
+}
+
+/** A record's number. Without one it cannot be told from another, or counted. */
+function xeroId(id: unknown): string {
+  if (typeof id !== "string" || !id.trim()) throw new Error("Xero list had a record without its number");
+  return id;
+}
+
+/** What a refused binding means: another connection by now, or none to use. */
+function refusal({ reason, detail }: { reason: string; detail?: string }): Error {
+  return reason === "BINDING_CHANGED"
+    ? new ConnectionChangedError()
+    : new Error(detail ?? "Xero is not connected");
 }
 
 interface XeroPagination {
@@ -167,9 +181,11 @@ export class XeroClient extends BaseIntegrationClient {
     code: string,
     redirectUri: string,
     codeVerifier?: string,
+    said?: CallbackDetails,
   ): Promise<TokenResponse> {
+    const askedAt = said?.askedAt ?? new Date();
     const original = await readXeroBinding(this.integrationId);
-    if (!original.ok) throw new Error(original.detail);
+    if (!original.ok) throw refusal(original);
     const clientId = getClientId("XERO");
     const clientSecret = getClientSecret("XERO");
 
@@ -205,32 +221,54 @@ export class XeroClient extends BaseIntegrationClient {
       }
       tenantId = await this.discoverTenant(tokenResponse.access_token, original.data.tenantId);
     } catch (error) {
-      // Failed/stale attempts must never change a newer completed connection.
-      await prisma.$transaction(async tx => {
-        const noted = await updateXeroBinding(original.data, {
-          tenantId: null, status: "ERROR", config: noConnection(),
+      // A connection that works is not ended by a sign-in that did not.
+      const working =
+        original.data.accessToken !== null && getOAuthReadiness(original.data, "XERO").ready;
+      if (!working && mayReplace(original.data.config, askedAt)) {
+        await updateXeroBinding(original.data, {
+          status: "ERROR",
           syncError: error instanceof Error ? error.message : "Xero organisation lookup failed",
-        }, tx);
-        // Whose records these are cannot be told afterwards.
-        if (noted.ok) await nameCompany(tx, this.integrationId, companyOf(original.data));
-      }, { timeout: 15_000 });
+        });
+      }
       throw error;
     }
     // The grant, whose it is and whose the records here are, or none of it.
     const binding = await prisma.$transaction(async tx => {
-      const committed = await updateXeroBinding(original.data, {
+      const before = await this.takeBinding(tx, original.data, askedAt, tenantId);
+      // Nothing of the connection before can be kept from here on, so all it
+      // brought in is from before this moment.
+      const committed = await updateXeroBinding(before, {
         accessToken: encrypt(tokenResponse.access_token),
         refreshToken: tokenResponse.refresh_token ? encrypt(tokenResponse.refresh_token) : null,
         tokenExpiresAt: tokenResponse.expires_in ? new Date(Date.now() + tokenResponse.expires_in * 1000) : null,
-        tenantId, status: "CONNECTED", syncError: null, config: newConnection(),
+        tenantId, status: "CONNECTED", syncError: null, config: newConnection(new Date(), askedAt),
       }, tx);
-      if (!committed.ok) throw new Error(committed.detail);
-      await changeCompany(tx, original.data, companyOf(original.data), companyOf(committed.data));
+      if (!committed.ok) throw refusal(committed);
+      await changeCompany(tx, before, companyOf(before), companyOf(committed.data));
       return committed.data;
     }, { timeout: 15_000 });
     this.tenantId = tenantId;
     this.binding = binding;
     return tokenResponse;
+  }
+
+  /** As `takeConnection` does for the others, of the whole Xero binding. */
+  private async takeBinding(
+    tx: Prisma.TransactionClient,
+    original: XeroBinding,
+    askedAt: Date,
+    tenantId: string,
+  ): Promise<XeroBinding> {
+    for (let tries = 0; tries < 5; tries++) {
+      const now = await readXeroBinding(this.integrationId, {}, tx);
+      if (!now.ok) throw refusal(now);
+      if (!mayReplace(now.data.config, askedAt)) break;
+      if (now.data.userId !== original.userId || now.data.workspaceId !== original.workspaceId) break;
+      if (tenantId === original.tenantId && now.data.tenantId !== original.tenantId) break;
+      const claimed = await updateXeroBinding(now.data, {}, tx);
+      if (claimed.ok) return claimed.data;
+    }
+    throw new ConnectionChangedError();
   }
 
   /** Discover using only the in-memory grant that will be committed with it. */
@@ -270,12 +308,12 @@ export class XeroClient extends BaseIntegrationClient {
    */
   async refreshAccessToken(expected: XeroBindingExpectation = {}): Promise<void> {
     if (this.tenantId && expected.expectedTenantId !== undefined && expected.expectedTenantId !== this.tenantId) {
-      throw new Error("Xero connection binding changed; retry with the current connection");
+      throw new ConnectionChangedError();
     }
     const current = await readReadyXeroBinding(this.integrationId, { ...expected, ...(this.tenantId ? { expectedTenantId: this.tenantId } : {}) });
-    if (!current.ok) throw new Error(current.detail);
+    if (!current.ok) throw refusal(current);
     const { binding, refreshToken } = current.data;
-    if (this.binding && !sameXeroGrant(this.binding, binding)) throw new Error("Xero connection binding changed during sync");
+    if (this.binding && !sameXeroGrant(this.binding, binding)) throw new ConnectionChangedError();
     if (!refreshToken) {
       throw new Error("No refresh token available");
     }
@@ -339,7 +377,7 @@ export class XeroClient extends BaseIntegrationClient {
       tokenExpiresAt: tokenResponse.expires_in ? new Date(Date.now() + tokenResponse.expires_in * 1000) : null,
       status: "CONNECTED", syncError: null,
     });
-    if (!committed.ok) throw new Error(committed.detail);
+    if (!committed.ok) throw refusal(committed);
     this.binding = committed.data;
   }
 
@@ -351,9 +389,9 @@ export class XeroClient extends BaseIntegrationClient {
     options: RequestInit = {},
   ): Promise<T> {
     let current = await readReadyXeroBinding(this.integrationId, this.tenantId ? { expectedTenantId: this.tenantId } : {});
-    if (!current.ok) throw new Error(current.detail);
+    if (!current.ok) throw refusal(current);
     const original = current.data.binding;
-    if (this.binding && !sameXeroGrant(this.binding, original)) throw new Error("Xero connection binding changed during sync");
+    if (this.binding && !sameXeroGrant(this.binding, original)) throw new ConnectionChangedError();
     this.binding = original;
     this.tenantId = current.data.tenantId;
     if (original.tokenExpiresAt && original.tokenExpiresAt.getTime() - Date.now() < 5 * 60 * 1000) {
@@ -362,11 +400,11 @@ export class XeroClient extends BaseIntegrationClient {
         expectedTenantId: this.tenantId, expectedUserId: original.userId,
         expectedWorkspaceId: original.workspaceId,
       });
-      if (!current.ok) throw new Error(current.detail);
+      if (!current.ok) throw refusal(current);
     }
     const { binding, accessToken, tenantId } = current.data;
     if (this.binding && !sameXeroGrant(this.binding, binding)) {
-      throw new Error("Xero connection binding changed during sync");
+      throw new ConnectionChangedError();
     }
     this.binding = binding;
 
@@ -416,7 +454,7 @@ export class XeroClient extends BaseIntegrationClient {
     const current = await readXeroBinding(this.integrationId, {}, db);
     // RA-8446: mid-sync readiness is getOAuthReadiness's answer, not a status list.
     if (!current.ok || !sameXeroGrant(this.binding, current.data) || !getOAuthReadiness(current.data, "XERO").ready) {
-      throw new Error("Xero connection binding changed during sync");
+      throw new ConnectionChangedError();
     }
     return current.data;
   }
@@ -426,7 +464,7 @@ export class XeroClient extends BaseIntegrationClient {
     let current: XeroBinding;
     try { current = await this.currentSyncBinding(tx); } catch (changed) { if (tx) throw changed; return; }
     const logged = await updateXeroBinding(current, { lastSyncAt: new Date(), syncError: error || null }, tx);
-    if (!logged.ok) { if (tx) throw new Error(logged.detail); return; }
+    if (!logged.ok) { if (tx) throw refusal(logged); return; }
     this.binding = logged.data;
     await (tx ?? prisma).integrationSyncLog.create({ select: { id: true }, data: {
       integrationId: this.integrationId, syncType, ...(startedAt ? { startedAt } : {}),
@@ -438,16 +476,16 @@ export class XeroClient extends BaseIntegrationClient {
   /** Own the lifecycle so only this run's grant can receive terminal status. */
   async syncWithLifecycle(options: { syncClients: boolean; syncJobs: boolean }, expected: XeroBindingExpectation) {
     const ready = await readReadyXeroBinding(this.integrationId, expected);
-    if (!ready.ok) throw new Error(ready.detail);
+    if (!ready.ok) throw refusal(ready);
     const started = await updateXeroBinding(ready.data.binding, { status: "SYNCING", syncError: null });
-    if (!started.ok) throw new Error(started.detail);
+    if (!started.ok) throw refusal(started);
     this.binding = started.data;
     this.tenantId = started.data.tenantId;
     try {
       const clientsCount = options.syncClients ? await this.syncClients() : 0;
       const jobsCount = options.syncJobs ? await this.syncJobs() : 0;
       const finished = await updateXeroBinding(await this.currentSyncBinding(), { status: "CONNECTED", syncError: null, lastSyncAt: new Date() });
-      if (!finished.ok) throw new Error(finished.detail);
+      if (!finished.ok) throw refusal(finished);
       this.binding = finished.data;
       return { clientsCount, jobsCount };
     } catch (error) {
@@ -471,8 +509,7 @@ export class XeroClient extends BaseIntegrationClient {
   }
 
   private async readClients(): Promise<ExternalClientData[]> {
-    const allClients: ExternalClientData[] = [];
-    const seen = new Set<string>();
+    const seen = new Map<string, XeroContact>();
     const said: XeroPagination = {};
     let page = 1;
     let hasMore = true;
@@ -490,20 +527,9 @@ export class XeroClient extends BaseIntegrationClient {
       }
       const contacts = response.Contacts;
       const before = seen.size;
-      for (const contact of contacts) {
-        // One that moved a page while we read is listed twice.
-        if (seen.has(contact.ContactID)) continue;
-        seen.add(contact.ContactID);
-        if (!isCustomerContact(contact)) continue;
-        allClients.push({
-          externalId: contact.ContactID,
-          name: contact.Name,
-          email: contact.EmailAddress || undefined,
-          phone: this.getPhoneNumber(contact),
-          address: this.formatAddress(contact),
-          rawData: contact as unknown as Record<string, unknown>,
-        });
-      }
+      // One that moved a page while we read is listed twice, and the later is
+      // how it is now: it may have stopped being, or become, one of ours.
+      for (const contact of contacts) seen.set(xeroId(contact.ContactID), contact);
 
       hasMore = this.hasMoreXeroPages(
         response.pagination,
@@ -514,7 +540,14 @@ export class XeroClient extends BaseIntegrationClient {
       page++;
     }
 
-    return allClients;
+    return [...seen.values()].filter(isCustomerContact).map((contact) => ({
+      externalId: contact.ContactID,
+      name: contact.Name,
+      email: contact.EmailAddress || undefined,
+      phone: this.getPhoneNumber(contact),
+      address: this.formatAddress(contact),
+      rawData: contact as unknown as Record<string, unknown>,
+    }));
   }
 
   /**
@@ -534,8 +567,7 @@ export class XeroClient extends BaseIntegrationClient {
   }
 
   private async readJobs(): Promise<ExternalJobData[]> {
-    const allJobs: ExternalJobData[] = [];
-    const seen = new Set<string>();
+    const seen = new Map<string, XeroInvoice>();
     const said: XeroPagination = {};
     let page = 1;
     let hasMore = true;
@@ -550,22 +582,9 @@ export class XeroClient extends BaseIntegrationClient {
       }
       const invoices = response.Invoices;
       const before = seen.size;
-      for (const invoice of invoices) {
-        if (seen.has(invoice.InvoiceID)) continue;
-        seen.add(invoice.InvoiceID);
-        if (!isSalesInvoice(invoice)) continue;
-        allJobs.push({
-          externalId: invoice.InvoiceID,
-          title:
-            invoice.InvoiceNumber ||
-            `Invoice ${invoice.InvoiceID.slice(0, 8)}`,
-          status: this.mapInvoiceStatus(invoice.Status),
-          clientExternalId: invoice.Contact?.ContactID,
-          description:
-            invoice.Reference || invoice.LineItems?.[0]?.Description,
-          rawData: invoice as unknown as Record<string, unknown>,
-        });
-      }
+      // One that moved a page while we read is listed twice, and the later is
+      // how it is now: it may have stopped being, or become, one of ours.
+      for (const invoice of invoices) seen.set(xeroId(invoice.InvoiceID), invoice);
 
       hasMore = this.hasMoreXeroPages(
         response.pagination,
@@ -576,7 +595,14 @@ export class XeroClient extends BaseIntegrationClient {
       page++;
     }
 
-    return allJobs;
+    return [...seen.values()].filter(isSalesInvoice).map((invoice) => ({
+      externalId: invoice.InvoiceID,
+      title: invoice.InvoiceNumber || `Invoice ${invoice.InvoiceID.slice(0, 8)}`,
+      status: this.mapInvoiceStatus(invoice.Status),
+      clientExternalId: invoice.Contact?.ContactID,
+      description: invoice.Reference || invoice.LineItems?.[0]?.Description,
+      rawData: invoice as unknown as Record<string, unknown>,
+    }));
   }
 
   /**
@@ -646,7 +672,7 @@ export class XeroClient extends BaseIntegrationClient {
       const original = await this.currentSyncBinding();
       return prisma.$transaction(async tx => {
         const claimed = await updateXeroBinding(original, {}, tx);
-        if (!claimed.ok) throw new Error(claimed.detail);
+        if (!claimed.ok) throw refusal(claimed);
         await holdConnection(tx, this.integrationId, owner);
         await stopIfSuperseded(tx, this.integrationId, list.type, list.readFrom);
         let saved = 0;

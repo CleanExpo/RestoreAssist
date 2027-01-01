@@ -211,7 +211,8 @@ export default function ImportModal({
     if (
       !Array.isArray(rows) ||
       !rows.every((row) => isText(row?.id) && isText(row?.externalId)) ||
-      new Set(rows.map((row) => row.id)).size !== rows.length
+      new Set(rows.map((row) => row.id)).size !== rows.length ||
+      new Set(rows.map((row) => row.externalId)).size !== rows.length
     ) {
       throw new Error("Invalid import data");
     }
@@ -263,8 +264,13 @@ export default function ImportModal({
     const version = requestVersion.current;
     const from = next[kind];
     if (!from) return;
-    const add = <T extends { id: string }>(rows: T[], more: T[]) => {
+    const add = <T extends { id: string; externalId: string }>(rows: T[], more: T[]) => {
       const known = new Set(rows.map((row) => row.id));
+      const numbers = new Map(rows.map((row) => [row.externalId, row.id]));
+      // What is ticked is sent by its number, so that is one row's only.
+      if (more.some((row) => (numbers.get(row.externalId) ?? row.id) !== row.id)) {
+        throw new Error("Invalid import data");
+      }
       return [...rows, ...more.filter((row) => !known.has(row.id))];
     };
     const onlyShown = (rows: Array<{ id: string }>) => (now: Set<string>) =>
@@ -272,7 +278,9 @@ export default function ImportModal({
     setLoadingMore(true);
     try {
       const page = await fetchPage(selectedProvider.toLowerCase(), kind, from);
-      const { rows, total } = page;
+      const { rows } = page;
+      // Nothing changed since the first page, so the most it said is how many.
+      const total = Math.max(page.total, totals[kind]);
       if (version !== requestVersion.current) return;
       if (page.connection !== connection.current) {
         await fetchData(selectedProvider);
@@ -302,7 +310,7 @@ export default function ImportModal({
         toast("The list changed, so it was loaded again from the start.");
         return;
       }
-      const shown = add<{ id: string }>(kind === "clients" ? clients : jobs, rows).length;
+      const shown = add<{ id: string; externalId: string }>(kind === "clients" ? clients : jobs, rows).length;
       if (!page.next && shown < total) throw new Error("Import data is not all of it");
       if (kind === "clients") setClients((now) => add(now, rows as ExternalClient[]));
       else setJobs((now) => add(now, rows as ExternalJob[]));

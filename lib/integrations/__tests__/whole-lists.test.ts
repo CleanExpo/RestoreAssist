@@ -123,6 +123,7 @@ describe("QuickBooks", () => {
     ["nothing where the customers should be", { Customer: null }],
     ["another kind of record", { Invoice: [{ Id: "1" }] }],
     ["words", "unavailable"],
+    ["a list", []],
   ])("does not take %s for an empty list", async (_, QueryResponse) => {
     const { client } = answering(new QuickBooksClient("i"), () => ({ QueryResponse }));
     await expect(client.fetchClients()).rejects.toThrow("not a list");
@@ -161,6 +162,9 @@ describe("QuickBooks", () => {
   it.each([
     ["fewer than it says it gave", { Customer: [{ Id: "1" }], maxResults: 2 }],
     ["fewer than there are", { Customer: [{ Id: "1" }], totalCount: 2 }],
+    ["fewer than there are in words", { Customer: [{ Id: "1" }], totalCount: "2" }],
+    ["a count below none", { Customer: [{ Id: "1" }], totalCount: -1 }],
+    ["a count that is none", { Customer: [{ Id: "1" }], totalCount: NaN }],
     ["none of those there are", { totalCount: 2 }],
     ["another page", { Customer: [{ Id: "1" }], startPosition: 5 }],
   ])("fails on %s", async (_, QueryResponse) => {
@@ -252,6 +256,28 @@ describe("Xero", () => {
     }));
     expect(await client.fetchClients()).toHaveLength(99);
     expect(asked).toHaveLength(2);
+  });
+  it.each([
+    ["somebody who is no customer by now", false, []],
+    ["the later of two", true, ["Later"]],
+  ])("takes %s from one that moved a page", async (_, IsCustomer, names) => {
+    const { client } = answering(new XeroClient("i"), (path) => ({
+      Contacts:
+        pageOf(path) === 1
+          ? [contact("a"), { ...contact("b"), IsCustomer: false }]
+          : [{ ContactID: "a", Name: "Later", IsCustomer }, { ...contact("c"), IsCustomer: false }],
+      pagination: { page: pageOf(path), pageCount: 2, itemCount: 3 },
+    }));
+    expect((await client.fetchClients()).map(({ name }) => name)).toEqual(names);
+  });
+  it("fails on a record without its number, of whatever kind", async () => {
+    const { client } = answering(new XeroClient("i"), (path) =>
+      path.startsWith("/Contacts")
+        ? { Contacts: [contact("a"), { Name: "Supplier", IsCustomer: false }] }
+        : { Invoices: [{ Type: "ACCPAY", Status: "PAID" }] },
+    );
+    await expect(client.fetchClients()).rejects.toThrow("without its number");
+    await expect(client.fetchJobs()).rejects.toThrow("without its number");
   });
   it("remembers how many there are when only the first page says", async () => {
     const { client } = answering(new XeroClient("i"), (path) =>

@@ -153,6 +153,8 @@ describe("truthful initial-entry metadata", () => {
     await saved({ clientContactDetails: "Contact known@example.test" });
     const where = mocks.clientFind.mock.calls[0][0].where;
     expect(where.name).toBeUndefined();
+    // Nor in any of the ways it may match.
+    for (const way of where.OR) expect(Object.keys(way)).toEqual(["email"]);
     // That email, or that email kept with a space or a tab around it.
     expect(where.OR).toEqual(
       expect.arrayContaining([

@@ -135,7 +135,7 @@ export class ZohoClient extends BaseIntegrationClient {
     _codeVerifier?: string,
     said?: CallbackDetails,
   ): Promise<TokenResponse> {
-    const before = await this.beforeConnecting();
+    const before = await this.beforeConnecting(said);
     // Where Zoho says the account is, then what was chosen, then where it was.
     const region = resolveZohoRegion(
       said?.region || before.companyId
@@ -362,6 +362,7 @@ export class ZohoClient extends BaseIntegrationClient {
       "jobs",
       () => this.fetchJobs(),
       async (jobs, readFrom, owner) => {
+        const listed = new Set(jobs.map(({ externalId }) => externalId));
         const sentOut = await sentOutDeals(prisma, this.integrationId, owner.userId, jobs);
         return saveEach(jobs, (job) =>
           saveIn(this.integrationId, owner, { type: "JOBS", readFrom }, async (tx) => {
@@ -378,7 +379,7 @@ export class ZohoClient extends BaseIntegrationClient {
               async (before) =>
                 sentOut.has(job.externalId) ||
                 ((!before || readMarks(before.rawData).ours === true) &&
-                  (await sentOutDeals(tx, this.integrationId, owner.userId, [job])).size > 0),
+                  (await sentOutDeals(tx, this.integrationId, owner.userId, [job], listed)).size > 0),
             );
             // As a later sync kept it, and so is its history.
             if (!saved) return false;
@@ -454,7 +455,8 @@ export class ZohoClient extends BaseIntegrationClient {
         })
       : null;
     if (linked && (await lockClient(tx, linked.id))) {
-      await fillBlankClientDetails(tx, linked.id, synced?.contactId && news ? news : all);
+      const fresh = synced?.contactId && news ? news : all;
+      await fillBlankClientDetails(tx, linked.id, await this.neverOffered(tx, linked.id, fresh));
       return linked.id;
     }
     // Without an email there is no telling who they are here.
@@ -482,7 +484,7 @@ export class ZohoClient extends BaseIntegrationClient {
         name: client.name,
       });
       if (other) return undefined;
-      await fillBlankClientDetails(tx, existing.id, all);
+      await fillBlankClientDetails(tx, existing.id, await this.neverOffered(tx, existing.id, all));
       return existing.id;
     }
     const created = await tx.client.create({
@@ -498,6 +500,32 @@ export class ZohoClient extends BaseIntegrationClient {
       select: { id: true },
     });
     return created.id;
+  }
+
+  /**
+   * Without what another Zoho record of this client said before. That was
+   * offered then, so where it is empty here now somebody took it off.
+   */
+  private async neverOffered<T extends Partial<Record<"phone" | "address" | "company", string>>>(
+    tx: Prisma.TransactionClient,
+    clientId: string,
+    details: T,
+  ): Promise<T> {
+    const others = await tx.externalClient.findMany({
+      where: { integrationId: this.integrationId, contactId: clientId },
+      select: { phone: true, address: true, rawData: true },
+      take: 100,
+    });
+    const said = {
+      phone: others.map(({ phone }) => phone?.trim()),
+      address: others.map(({ address }) => address?.trim()),
+      company: others.map(({ rawData }) => zohoCompanyOf(rawData)?.trim()),
+    };
+    return Object.fromEntries(
+      Object.entries(details).filter(
+        ([key, value]) => value && !said[key as keyof typeof said].includes(value.trim()),
+      ),
+    ) as T;
   }
 
   private async mirrorHistorical(
@@ -560,6 +588,9 @@ export class ZohoClient extends BaseIntegrationClient {
       if (parsed.emptyShape) {
         console.warn("[zoho] list returned no rows", { module, keys: parsed.emptyShape });
         throw new Error(`Zoho ${module} list was not a record list on page ${page}`);
+      }
+      if (!pageToken && parsed.page !== undefined && parsed.page !== page) {
+        throw new Error(`Zoho ${module} list gave page ${parsed.page} for page ${page}`);
       }
       // Part of a list must not pass for all of it.
       if (parsed.malformed) {

@@ -250,6 +250,14 @@ describe("Zoho CRM reads and upserts", () => {
     await expect(names()).rejects.toThrow("did not move past page 2");
   });
 
+  it("stops when Zoho gives another page than the one asked for", async () => {
+    listContacts((position) => ({
+      data: [row(position)],
+      info: { more_records: position === "1", page: position === "1" ? 1 : 3 },
+    }));
+    await expect(names()).rejects.toThrow("gave page 3 for page 2");
+  });
+
   it("does not ask past 2,000 records by page number", async () => {
     listContacts((position) => ({ data: [row(`-${position}`)], info: { more_records: true } }));
     await expect(names()).rejects.toThrow("no way past page 10");

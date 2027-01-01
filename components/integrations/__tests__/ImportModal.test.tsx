@@ -513,7 +513,11 @@ describe("ImportModal keeps what it still has to say", () => {
       (after) => ({
         connection,
         ...(connection === "second"
-          ? { clients: [{ id: "other-row", externalId: "c-0", name: "Another business" }] }
+          ? {
+              clients: [{ id: "other-row", externalId: "c-0", name: "Another business" }],
+              // Nothing but the connection says these are other lists.
+              pagination: { total: 1, version: "v", next: null },
+            }
           : total(9, { next: after ? null : "x" })),
       }),
     );
@@ -566,6 +570,19 @@ describe("ImportModal keeps what it still has to say", () => {
     expect(screen.queryByText("Customer 3")).toBeNull();
   });
 
+  it.each([
+    ["gives a number that is on another row already", { ...page(0)[0], id: "another" }, 4],
+    ["ends before the most it said there were", page(3)[0], 9],
+  ])("adds no page that %s", async (_, row, first) => {
+    threeClients(() => jsonResponse({}), (after) =>
+      after ? { clients: [row], ...total(4, { next: null }) } : total(first, { next: "x" }));
+    await openClients();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/could not be loaded/)));
+    expect(screen.queryByText("Customer 3")).toBeNull();
+    expect(screen.getAllByText("Customer 0")).toHaveLength(1);
+  });
+
   it("starts again once it can, when the changed list could not be loaded", async () => {
     let starts = 0;
     threeClients(() => jsonResponse({}), (after) => {
@@ -609,6 +626,7 @@ describe("ImportModal keeps what it still has to say", () => {
     ["counts fewer than none", { pagination: { total: -1, next: null } }],
     ["counts in parts", { pagination: { total: 1.5, next: null } }],
     ["has one row twice", { clients: [...page(1), ...page(1)] }],
+    ["has one number twice", { clients: [...page(1), { ...page(1)[0], id: "another" }] }],
   ])("shows nothing of a list that %s", async (_, answer) => {
     threeClients(() => jsonResponse({}), () => answer as never);
     render(<ImportModal isOpen onClose={() => {}} />);

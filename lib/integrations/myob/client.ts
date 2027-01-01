@@ -9,6 +9,7 @@ import {
   readWhole,
   type ExternalClientData,
   type ExternalJobData,
+  type CallbackDetails,
   type TokenResponse,
   getClientId,
   getClientSecret,
@@ -115,8 +116,10 @@ export class MYOBClient extends BaseIntegrationClient {
   async exchangeCodeForTokens(
     code: string,
     redirectUri: string,
+    _codeVerifier?: string,
+    said?: CallbackDetails,
   ): Promise<TokenResponse> {
-    const before = await this.beforeConnecting();
+    const before = await this.beforeConnecting(said);
     const clientId = getClientId("MYOB");
     const clientSecret = getClientSecret("MYOB");
 
@@ -140,7 +143,11 @@ export class MYOBClient extends BaseIntegrationClient {
     }
 
     const tokenResponse: TokenResponse = await response.json();
-    const file = await this.companyFileOf(tokenResponse.access_token, before.tenantId);
+    const file = await this.companyFileOf(
+      tokenResponse.access_token,
+      said?.businessId?.trim() || null,
+      before.tenantId,
+    );
     await this.keepConnection(before, tokenResponse, { tenantId: file.Id });
     this.companyFileUri = file.Uri;
 
@@ -148,12 +155,14 @@ export class MYOBClient extends BaseIntegrationClient {
   }
 
   /**
-   * The company file these tokens are for: the one connected before when they
-   * still open it, otherwise the first. Without one there is no telling whose
-   * records would come in, so nothing is connected.
+   * The company file these tokens are for: the one MYOB says was picked, else
+   * the one connected before, else the only one there is. Several with nothing
+   * to tell them apart, or none, and there is no telling whose records would
+   * come in, so nothing is connected.
    */
   private async companyFileOf(
     accessToken: string,
+    picked: string | null,
     connectedBefore: string | null,
   ): Promise<MYOBCompanyFile> {
     const response = await fetch(`${this.config.apiBaseUrl}/`, {
@@ -170,8 +179,19 @@ export class MYOBClient extends BaseIntegrationClient {
     const files = (Array.isArray(listed) ? (listed as MYOBCompanyFile[]) : []).filter(
       (file) => typeof file?.Id === "string" && file.Id.trim() && file.Uri,
     );
-    const file = files.find(({ Id }) => Id === connectedBefore) ?? files[0];
-    if (!file) throw new Error("MYOB company file list had none for this sign-in");
+    const named = (id: string | null) =>
+      id === null ? undefined : files.find(({ Id }) => Id.toLowerCase() === id.toLowerCase());
+    if (files.length === 0) throw new Error("MYOB company file list had none for this sign-in");
+    const file = picked
+      ? named(picked)
+      : (named(connectedBefore) ?? (files.length === 1 ? files[0] : undefined));
+    if (!file) {
+      throw new Error(
+        picked
+          ? "MYOB company file list did not have the one that was picked"
+          : "Multiple MYOB company files are open to this sign-in and none was picked",
+      );
+    }
     return file;
   }
 

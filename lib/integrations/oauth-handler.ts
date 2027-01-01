@@ -486,6 +486,8 @@ export async function validateOAuthState(state: string): Promise<{
   integrationId?: string | null;
   redirectUri?: string | null;
   codeVerifier?: string | null;
+  /** When the sign-in was begun. */
+  createdAt?: Date;
 } | null> {
   try {
     // One-shot: findUnique → check expiry + usedAt → mark used. Using
@@ -500,6 +502,7 @@ export async function validateOAuthState(state: string): Promise<{
       redirectUri: string | null;
       codeVerifier: string | null;
       expiresAt: Date;
+      createdAt: Date;
       usedAt: Date | null;
     } | null;
 
@@ -519,6 +522,7 @@ export async function validateOAuthState(state: string): Promise<{
       integrationId: row.integrationId,
       redirectUri: row.redirectUri,
       codeVerifier: row.codeVerifier,
+      createdAt: row.createdAt,
     };
   } catch (err) {
     console.error("[oauth-handler] validateOAuthState error:", err);

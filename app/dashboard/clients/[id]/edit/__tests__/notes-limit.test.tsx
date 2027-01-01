@@ -50,7 +50,7 @@ describe("standalone Client Notes edit", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 
     await waitFor(() => expect(screen.getByText("Notes must be 5,000 characters or fewer")).toBeInTheDocument());
-    expect(JSON.parse(fetchClient.mock.calls[1][1].body)).toMatchObject({ emailShown: "client@example.test" });
+    expect(JSON.parse(fetchClient.mock.calls[1][1].body)).toEqual({ email: "client@example.test", emailShown: "client@example.test" });
     expect(push).not.toHaveBeenCalled();
   });
 });

@@ -3,6 +3,7 @@
  * answer under a key no provider uses, and never sent to a page.
  */
 import { Prisma } from "@prisma/client";
+import { TO_BE_COMPLETED } from "@/lib/clients/link-late-client";
 import { readConnection, type Connection } from "./connection";
 
 const MARKS = "_restoreAssist";
@@ -130,6 +131,32 @@ const TABLE = {
   jobs: Prisma.sql`"ExternalJob"`,
 };
 
+/** What is kept from before `readFrom` and is not `listed`, of the row called `e`. */
+const unlisted = (integrationId: string, listed: string[], readFrom: Date, kinds: string[]) =>
+  Prisma.sql`e."integrationId" = ${integrationId} AND e."lastSyncedAt" < ${readFrom}
+        AND NOT (e."externalId" = ANY(${storable(listed)}::text[])) AND ${cameInSql}
+        AND (${Prisma.join(kinds.map((kind) => Prisma.sql`starts_with(e."externalId", ${kind})`), " OR ")})`;
+
+/** What a list would take for gone that was not before, as `table id`. */
+export async function newlyMissing(
+  db: Pick<Prisma.TransactionClient, "$queryRaw">,
+  covers: Array<{ table: keyof typeof TABLE; kinds?: string[] }>,
+  integrationId: string,
+  listed: string[],
+  readFrom: Date,
+): Promise<Set<string>> {
+  const missing = new Set<string>();
+  for (const { table, kinds = [""] } of covers) {
+    const rows = await db.$queryRaw<Array<{ externalId: string }>>(
+      Prisma.sql`SELECT e."externalId" FROM ${TABLE[table]} e
+        WHERE ${unlisted(integrationId, listed, readFrom, kinds)}
+          AND COALESCE(e."rawData"->${MARKS}->>'gone', '') <> 'true'`,
+    );
+    for (const { externalId } of rows) missing.add(`${table} ${externalId}`);
+  }
+  return missing;
+}
+
 /**
  * Notes what a complete list no longer had. Only ever after the whole list was
  * read. One saved since the reading began, such as by a webhook, is left alone,
@@ -146,9 +173,7 @@ export async function markGone(
 ): Promise<void> {
   await db.$executeRaw(
     Prisma.sql`UPDATE ${TABLE[table]} e SET "lastSyncedAt" = ${readFrom}, "rawData" = ${withMark(Prisma.sql`'{"gone": true}'::jsonb`)}
-      WHERE e."integrationId" = ${integrationId} AND e."lastSyncedAt" < ${readFrom}
-        AND NOT (e."externalId" = ANY(${storable(listed)}::text[])) AND ${cameInSql}
-        AND (${Prisma.join(kinds.map((kind) => Prisma.sql`starts_with(e."externalId", ${kind})`), " OR ")})`,
+      WHERE ${unlisted(integrationId, listed, readFrom, kinds)}`,
   );
 }
 
@@ -181,6 +206,29 @@ export async function markStale(
       WHERE e."integrationId" = ${integrationId} AND e."lastSyncedAt" < ${readFrom}
         AND e."externalId" = ANY(${storable(unread)}::text[])`,
   );
+}
+
+/**
+ * Notes customers that were on the list and have never been kept, so a job of
+ * theirs waits for them instead of coming in for nobody.
+ */
+export async function noteUnreadClients(
+  db: Pick<Prisma.TransactionClient, "externalClient">,
+  { integrationId, company }: { integrationId: string; company: string | null },
+  unread: string[],
+  readFrom: Date,
+): Promise<void> {
+  if (unread.length === 0) return;
+  await db.externalClient.createMany({
+    data: storable(unread).map((externalId) => ({
+      integrationId,
+      externalId,
+      name: TO_BE_COMPLETED,
+      rawData: withMarks({}, { stale: true, company: company ?? undefined }),
+      lastSyncedAt: readFrom,
+    })),
+    skipDuplicates: true,
+  });
 }
 
 /** A sync that must keep nothing more. */

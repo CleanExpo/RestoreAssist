@@ -43,6 +43,8 @@ export interface InboundPage {
   errorCode?: string;
   /** Why these rows cannot stand for the list. */
   malformed?: string;
+  /** Which page Zoho says this is. */
+  page?: number;
 }
 
 export interface RaCustomerPush {
@@ -154,6 +156,7 @@ export function readZohoPage(body: unknown): InboundPage {
       rows: body.data.filter(isRecord),
       more,
       ...(nextPageToken ? { nextPageToken } : {}),
+      ...(info.page != null ? { page: Number(info.page) } : {}),
       ...(malformed ? { malformed } : {}),
     };
   }

@@ -3,7 +3,7 @@ import type { Integration } from "@prisma/client";
 const state = vi.hoisted(() => ({ row: {} as Record<string, any>, report: null as null | { userId: string; workspaceId: string | null }, writes: [] as Record<string, any>[], beforeRead: null as (() => void) | null }));
 const mocks = vi.hoisted(() => ({ transaction: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), decrypt: vi.fn((v: string) => v.replace(/^cipher:/, "")) }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
-  $transaction: mocks.transaction, $executeRaw: vi.fn(async () => 1),
+  $transaction: mocks.transaction, $executeRaw: vi.fn(async () => 1), $queryRaw: vi.fn(async () => []),
   integration: {
     findMany: vi.fn(async () => [{ ...state.row }]),
     findFirst: vi.fn(async () => state.row.accessToken ? { id: state.row.id } : null),
@@ -21,6 +21,7 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({ checkIntegrationAccess
 vi.mock("@/lib/entitlements", () => ({ requireAddon: vi.fn(async () => ({ allowed: true })) }));
 import { NextRequest } from "next/server";
 import { POST as syncRoute } from "@/app/api/integrations/oauth/[provider]/sync/route";
+import { noConnection } from "../../connection";
 import { XeroClient } from "../client";
 import { disconnectIntegration } from "../../oauth-handler";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
@@ -38,7 +39,10 @@ const transactionClient = () => ({
 });
 const token = (value: string) => new Response(JSON.stringify({ access_token: value, refresh_token: `refresh-${value}`, expires_in: 3600 }));
 const connection = (tenantId: string) => new Response(JSON.stringify([{ tenantId }]));
-const exchange = (code: string) => new XeroClient("synthetic-xero").exchangeCodeForTokens(code, "https://synthetic.example.test/callback");
+/** Each sign-in is begun after the one before, or when `askedAt` says. */
+let begun = 0;
+const exchange = (code: string, askedAt = new Date(Date.now() - 1_000 + ++begun)) =>
+  new XeroClient("synthetic-xero").exchangeCodeForTokens(code, "https://synthetic.example.test/callback", undefined, { askedAt });
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 beforeEach(() => {
   vi.clearAllMocks(); state.writes = []; state.beforeRead = null; state.report = { userId: "synthetic-owner", workspaceId: "workspace-a" };
@@ -93,6 +97,23 @@ describe("Xero binding concurrency", () => {
     expect(state.row).toMatchObject({ accessToken: "cipher:grant-b", tenantId: "tenant-b", status: "CONNECTED" });
     expect(state.writes.filter(write => write.status === "CONNECTED")).toEqual([expect.objectContaining({ accessToken: "cipher:grant-b", tenantId: "tenant-b" })]);
   });
+  it("lets the sign-in begun last take the place of an earlier one that came back first", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(token("grant-a")).mockResolvedValueOnce(connection("tenant-a"));
+    await exchange("grant-a", new Date(1_000));
+    Object.assign(state.row, { status: "DISCONNECTED", tenantId: null, accessToken: null });
+    vi.mocked(fetch).mockResolvedValueOnce(token("grant-b")).mockResolvedValueOnce(connection("tenant-b"));
+    await exchange("grant-b", new Date(2_000));
+    expect(state.row).toMatchObject({ accessToken: "cipher:grant-b", tenantId: "tenant-b", status: "CONNECTED" });
+  });
+  it("does not connect again by a sign-in begun before it was disconnected", async () => {
+    const asked = new Date(Date.now() - 1_000);
+    Object.assign(state.row, { status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:grant-a", refreshToken: "cipher:refresh-a" });
+    vi.mocked(fetch).mockImplementation(async () => new Response("{}"));
+    await disconnectIntegration("synthetic-xero", "XERO");
+    vi.mocked(fetch).mockReset().mockResolvedValueOnce(token("grant-b")).mockResolvedValueOnce(connection("tenant-a"));
+    await expect(exchange("grant-b", asked)).rejects.toThrow(/connection changed/);
+    expect(state.row).toMatchObject({ status: "DISCONNECTED", accessToken: null });
+  });
   it("does not let an older failed discovery overwrite a newer successful callback", async () => {
     const { entered, release } = pendingExchange(); const firstResult = exchange("grant-a").catch(error => error);
     await entered.promise; await exchange("grant-b"); release.resolve(new Response("Synthetic failure", { status: 503 }));
@@ -102,7 +123,7 @@ describe("Xero binding concurrency", () => {
   it.each(["disconnect", "workspace-change"])("refuses completion after %s changed its original binding", async variant => {
     const { entered, release } = pendingExchange(); const firstResult = exchange("grant-a").catch(error => error);
     await entered.promise;
-    Object.assign(state.row, variant === "disconnect" ? { accessToken: null, refreshToken: null, tenantId: null, status: "DISCONNECTED" } : { workspaceId: "workspace-b" });
+    Object.assign(state.row, variant === "disconnect" ? { accessToken: null, refreshToken: null, tenantId: null, status: "DISCONNECTED", config: noConnection() } : { workspaceId: "workspace-b" });
     state.row.updatedAt = new Date(+state.row.updatedAt + 1); release.resolve(connection("tenant-a"));
     expect(await firstResult).toBeInstanceOf(Error); expect(state.row.accessToken).toBeNull(); expect(state.writes).toEqual([]);
   });
@@ -137,7 +158,8 @@ describe("Xero binding concurrency", () => {
   it("commits a valid grant and organisation together without an incomplete intermediate write", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(token("grant-a")).mockResolvedValueOnce(connection("tenant-a"));
     await exchange("grant-a");
-    expect(state.writes).toEqual([expect.objectContaining({ status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:grant-a", refreshToken: "cipher:refresh-grant-a" })]);
+    // Taking hold of the binding writes nothing but the moment it was taken.
+    expect(state.writes.filter(({ updatedAt, ...rest }) => updatedAt && Object.keys(rest).length > 0)).toEqual([expect.objectContaining({ status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:grant-a", refreshToken: "cipher:refresh-grant-a" })]);
   });
   it("refreshes a ready binding and sends the refreshed token with its own tenant", async () => {
     Object.assign(state.row, { status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:old", refreshToken: "cipher:refresh-old", tokenExpiresAt: new Date("2020-01-01") });
@@ -186,7 +208,7 @@ describe("Xero binding concurrency", () => {
     expect(result).toMatchObject({ ok: false, reason: "DISCONNECTED" }); expect(JSON.stringify(result)).not.toContain("ciphertext"); expect(fetch).not.toHaveBeenCalled();
   });
   it("refuses conflicting cached and expected refresh tenants before decrypt", async () => {
-    await expect(new XeroClient("synthetic-xero", "tenant-a").refreshAccessToken({ expectedTenantId: "tenant-b" })).rejects.toThrow(/binding changed/);
+    await expect(new XeroClient("synthetic-xero", "tenant-a").refreshAccessToken({ expectedTenantId: "tenant-b" })).rejects.toThrow(/connection changed/);
     expect(mocks.decrypt).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
   });
 

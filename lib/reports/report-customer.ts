@@ -4,6 +4,7 @@ import { apiError } from "@/lib/api-errors";
 import type { ownRecords } from "@/lib/auth/own-records";
 import { sameName } from "@/lib/clients/keep-client-details";
 import { prisma } from "@/lib/prisma";
+import { TO_BE_COMPLETED } from "@/lib/clients/link-late-client";
 import { isUnfinished } from "@/lib/reports/unfinished";
 
 export interface ReportCustomer {
@@ -52,11 +53,10 @@ export async function checkReportCustomer(
   if (shown && (shown.clientId !== report.clientId || shown.clientName !== report.clientName)) {
     return { refusal: customerMovedRefusal(request) };
   }
-  if (
-    edit.clientName !== undefined &&
-    edit.clientName !== report.clientName &&
-    report.clientId !== null
-  ) {
+  const renames = edit.clientName !== undefined && edit.clientName !== report.clientName;
+  // One finished with no name yet can still be given one.
+  const isNamed = () => !["", TO_BE_COMPLETED].includes(report.clientName.trim());
+  if (renames && (report.clientId !== null || isNamed())) {
     if (!isUnfinished(report.status)) {
       return {
         refusal: apiError(request, {
@@ -68,6 +68,8 @@ export async function checkReportCustomer(
         }),
       };
     }
+  }
+  if (renames && report.clientId !== null) {
     const client = await prisma.client.findFirst({
       where: { id: report.clientId, ...own },
       select: { name: true },
@@ -90,9 +92,7 @@ export async function checkReportCustomer(
       clientId: report.clientId,
       clientName: report.clientName,
       // A new name is for a report nobody finishes meanwhile.
-      ...(edit.clientName !== undefined && edit.clientName !== report.clientName
-        ? { status: report.status }
-        : {}),
+      ...(renames ? { status: report.status } : {}),
     },
   };
 }

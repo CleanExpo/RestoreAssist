@@ -29,10 +29,7 @@ const ROOT = join(__dirname, "..", "..", "..");
  * ticket. An entry here that stops being needed fails the last test, so the
  * list cannot outlive its reason.
  */
-const KNOWN_GAPS: Record<string, string> = {
-  zohoSyncJob:
-    "RA-8199: Zoho CRM two-way integration is in progress on its own branch; do not edit it from here.",
-};
+const KNOWN_GAPS: Record<string, string> = {};
 
 function sourceFiles(dir: string): string[] {
   const found: string[] = [];

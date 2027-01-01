@@ -26,7 +26,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     integration: {
       findMany: (...a: unknown[]) => integrationFindMany(...a),
-      update: (...a: unknown[]) => integrationUpdate(...a),
+      updateMany: (...a: unknown[]) => integrationUpdate(...a),
     },
     invoice: { findMany: (...a: unknown[]) => invoiceFindMany(...a) },
     cronJobRun: {
@@ -97,7 +97,7 @@ describe("GET /api/cron/sync-invoices — readiness owner picks the rows", () =>
     ]);
     await GET(authorised());
     expect(queueInvoiceSync).toHaveBeenCalledExactlyOnceWith("inv-1", "XERO", "NORMAL");
-    expect(integrationUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "xero-busy" } }));
+    expect(integrationUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: "xero-busy" }) }));
   });
 
   it("does not sync a DISCONNECTED row even if SQL returned it", async () => {

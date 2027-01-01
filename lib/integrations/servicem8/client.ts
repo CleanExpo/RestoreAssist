@@ -7,6 +7,7 @@ import {
   BaseIntegrationClient,
   type ExternalClientData,
   type ExternalJobData,
+  type CallbackDetails,
   type TokenResponse,
   getClientId,
   getClientSecret,
@@ -79,8 +80,10 @@ export class ServiceM8Client extends BaseIntegrationClient {
   async exchangeCodeForTokens(
     code: string,
     redirectUri: string,
+    _codeVerifier?: string,
+    said?: CallbackDetails,
   ): Promise<TokenResponse> {
-    const before = await this.beforeConnecting();
+    const before = await this.beforeConnecting(said);
     const clientId = getClientId("SERVICEM8");
     const clientSecret = getClientSecret("SERVICEM8");
 

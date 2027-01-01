@@ -21,9 +21,11 @@ import {
   holdConnection,
   markGone,
   markStale,
+  noteUnreadClients,
+  newlyMissing,
   settleCompany,
 } from "@/lib/integrations/synced-marks";
-import { newConnection } from "./connection";
+import { mayReplace, newConnection } from "./connection";
 import { isOAuthIntegration } from "./identity";
 import {
   InvalidOAuthIntegrationError,
@@ -74,6 +76,10 @@ export interface CallbackDetails {
   realmId?: string | null;
   /** Where the Zoho account is. */
   region?: string | null;
+  /** The MYOB company file. */
+  businessId?: string | null;
+  /** When this sign-in was begun. Now, when nobody says. */
+  askedAt?: Date;
 }
 
 type Tokens = Awaited<ReturnType<typeof getTokens>>;
@@ -85,9 +91,13 @@ export class ListMovedError extends Error {}
 export function atLeast(
   what: string,
   before: number | undefined,
-  now: number | null | undefined,
+  said: number | string | null | undefined,
 ): number | undefined {
-  if (typeof now !== "number") return before;
+  if (said === null || said === undefined) return before;
+  const now = typeof said === "string" && /^\d+$/.test(said) ? Number(said) : said;
+  if (typeof now !== "number" || !Number.isInteger(now) || now < 0) {
+    throw new Error(`${what} list gave a count that is not a number of records`);
+  }
   if (before !== undefined && now < before) {
     throw new ListMovedError(`${what} list kept changing while it was read. Sync again shortly`);
   }
@@ -174,7 +184,8 @@ export abstract class BaseIntegrationClient {
   }
 
   /** The connection as it is before somebody connects it. */
-  protected async beforeConnecting() {
+  protected async beforeConnecting(said?: CallbackDetails) {
+    const askedAt = said?.askedAt ?? new Date();
     const row = await prisma.integration.findUnique({
       where: { id: this.integrationId },
       select: {
@@ -186,15 +197,18 @@ export abstract class BaseIntegrationClient {
         realmId: true,
         companyId: true,
         tokenExpiresAt: true,
+        userId: true,
+        workspaceId: true,
       },
     });
     if (!row || !isOAuthIntegration(row, this.provider)) throw new InvalidOAuthIntegrationError();
-    return row;
+    return { ...row, askedAt };
   }
 
   /**
    * Keeps new credentials together with whose they are and when they came.
-   * Refused when somebody has connected or disconnected since `before` was read.
+   * Refused when it was disconnected, or a later sign-in came back, since this
+   * one was begun: see `mayReplace`.
    */
   protected async keepConnection(
     before: Awaited<ReturnType<BaseIntegrationClient["beforeConnecting"]>>,
@@ -204,10 +218,14 @@ export abstract class BaseIntegrationClient {
     if (typeof tokens.access_token !== "string" || !tokens.access_token.trim()) {
       throw new Error("Token exchange returned invalid credentials");
     }
-    const config = newConnection();
+    let config = "";
     await prisma.$transaction(async (tx) => {
-      const { count } = await tx.integration.updateMany({
-        where: { id: this.integrationId, config: before.config ?? null },
+      const now = await this.takeConnection(tx, before, owner.tenantId);
+      // Once nothing of the connection before can be kept any more, so all it
+      // brought in is from before this moment.
+      config = newConnection(new Date(), before.askedAt);
+      await tx.integration.updateMany({
+        where: { id: this.integrationId },
         data: {
           accessToken: encryptToken(tokens.access_token),
           refreshToken: tokens.refresh_token ? encryptToken(tokens.refresh_token) : null,
@@ -220,15 +238,50 @@ export abstract class BaseIntegrationClient {
           config,
         },
       });
-      if (count === 0) throw new ConnectionChangedError();
       await changeCompany(
         tx,
         { id: this.integrationId, provider: this.provider },
-        companyOf(before),
-        companyOf({ ...before, ...owner }),
+        companyOf(now),
+        companyOf({ ...now, ...owner }),
       );
     }, TX);
     this.began = config;
+  }
+
+  /**
+   * Takes hold of the connection there is, to put another in its place. What
+   * was still being kept for it is in by then. `tenantId` is refused when it
+   * was picked for being the company before, and that is another one by now.
+   */
+  private async takeConnection(
+    tx: Prisma.TransactionClient,
+    before: Awaited<ReturnType<BaseIntegrationClient["beforeConnecting"]>>,
+    tenantId?: string,
+  ) {
+    // Each time round somebody else has just changed it.
+    for (let tries = 0; tries < 5; tries++) {
+      const now = await tx.integration.findUnique({
+        where: { id: this.integrationId },
+        select: {
+          provider: true,
+          config: true,
+          tenantId: true,
+          realmId: true,
+          companyId: true,
+          userId: true,
+          workspaceId: true,
+        },
+      });
+      if (!now || !mayReplace(now.config, before.askedAt)) break;
+      if (now.userId !== before.userId || now.workspaceId !== before.workspaceId) break;
+      if (tenantId && tenantId === before.tenantId && now.tenantId !== before.tenantId) break;
+      const { count } = await tx.integration.updateMany({
+        where: { id: this.integrationId, config: now.config, tenantId: now.tenantId },
+        data: { syncError: null },
+      });
+      if (count > 0) return now;
+    }
+    throw new ConnectionChangedError();
   }
 
   /**
@@ -424,12 +477,7 @@ export abstract class BaseIntegrationClient {
         readFrom = new Date();
         await new Promise((resolve) => setTimeout(resolve, 2));
       }, TX);
-      const list = await fetchAll();
-      if (list.some(({ externalId }) => typeof externalId !== "string" || !externalId.trim())) {
-        throw new Error(`${this.config.name} gave a record without its number. Nothing was saved`);
-      }
-      // One listed twice is one record, and is counted as one.
-      const records = [...new Map(list.map((record) => [record.externalId, record])).values()];
+      const records = await this.readUntilSure(fetchAll, covers, readFrom);
       kept = await save(records, readFrom, owner);
       const { saved, failed, error } = kept;
       await prisma.$transaction(async (tx) => {
@@ -437,6 +485,10 @@ export abstract class BaseIntegrationClient {
         await stopIfSuperseded(tx, this.integrationId, syncType, readFrom);
         for (const { table } of covers) {
           await markStale(tx, table, this.integrationId, failed, readFrom);
+          if (kind === "clients") {
+            const source = { integrationId: this.integrationId, company: owner.company };
+            await noteUnreadClients(tx, source, failed, readFrom);
+          }
         }
         // Not one could be kept, so it is not the records, and nothing is known
         // to be gone.
@@ -468,6 +520,44 @@ export abstract class BaseIntegrationClient {
       );
       throw error;
     }
+  }
+
+  /**
+   * The whole list. A provider gives it in pages, and counts places: one taken
+   * off while it is read moves the rest up, and one is passed over although the
+   * number of records agrees. So what is here and was not listed is looked for
+   * in another reading, until one brings none of it back.
+   */
+  private async readUntilSure<T extends { externalId: string }>(
+    fetchAll: () => Promise<T[]>,
+    covers: Array<{ table: "clients" | "jobs"; kinds?: string[] }>,
+    readFrom: Date,
+  ): Promise<T[]> {
+    // One listed twice is one record, and is counted as one.
+    const records = new Map<string, T>();
+    let missing: Set<string> | null = null;
+    for (let reads = 0; reads < 4; reads++) {
+      for (const record of await fetchAll()) {
+        if (typeof record.externalId !== "string" || !record.externalId.trim()) {
+          throw new Error(`${this.config.name} gave a record without its number. Nothing was saved`);
+        }
+        records.set(record.externalId, record);
+      }
+      const still = await newlyMissing(
+        prisma,
+        covers,
+        this.integrationId,
+        [...records.keys()],
+        readFrom,
+      );
+      if (still.size === 0 || (missing !== null && still.size === missing.size)) {
+        return [...records.values()];
+      }
+      missing = still;
+    }
+    throw new ListMovedError(
+      `${this.config.name} list kept changing while it was read. Sync again shortly`,
+    );
   }
 
   /**

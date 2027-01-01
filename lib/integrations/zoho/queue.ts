@@ -36,6 +36,17 @@ const MAX_ATTEMPTS = 3;
 const SENDING_MS = 5 * 60_000;
 const NOT_THIS_CONNECTION =
   "Zoho was connected again before this was sent, so it was not. Save it again to send it";
+const ONLY_THE_COMPANY =
+  "Zoho was connected again when only the company had been sent. Save it again to send the customer";
+const SENT_BEFORE_IT_CHANGED =
+  "This was sent, and Zoho was connected again straight after. Save it again to send it to the new one";
+
+/** Another connection by now, with something of this already in the one before. */
+class ChangedAfterSending extends ConnectionChangedError {
+  constructor(readonly whole: boolean) {
+    super();
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -73,7 +84,10 @@ async function linkedZohoId(
   return known ?? zohoIdFrom(link?.rawData);
 }
 
-export function scheduleZohoCustomerPush(userId: string, customer: RaCustomerPush): void {
+/** As it was read, with when that was: see `putInLine`. */
+type AsOf<T> = T & { updatedAt?: Date };
+
+export function scheduleZohoCustomerPush(userId: string, customer: AsOf<RaCustomerPush>): void {
   void enqueueZohoCustomer(userId, customer).catch((err) => {
     console.error(
       "[zoho] customer push failed",
@@ -101,6 +115,7 @@ async function enqueueZohoInspection(inspectionId: string): Promise<void> {
       propertyAddress: true,
       status: true,
       lossDescription: true,
+      updatedAt: true,
     },
   });
   if (!inspection) return;
@@ -110,10 +125,11 @@ async function enqueueZohoInspection(inspectionId: string): Promise<void> {
     address: inspection.propertyAddress,
     status: inspection.status,
     description: inspection.lossDescription,
+    updatedAt: inspection.updatedAt,
   });
 }
 
-export function scheduleZohoJobPush(userId: string, job: RaJobPush): void {
+export function scheduleZohoJobPush(userId: string, job: AsOf<RaJobPush>): void {
   void enqueueZohoJob(userId, job).catch((err) => {
     console.error(
       "[zoho] job push failed",
@@ -122,38 +138,54 @@ export function scheduleZohoJobPush(userId: string, job: RaJobPush): void {
   });
 }
 
-/** Puts a change in line, in place of an earlier one of the same record. */
+/**
+ * Puts a change in line, in place of an earlier one of the same record. `at` is
+ * how the record was then: one that took longer to get here does not take the
+ * place of a later one.
+ */
 async function putInLine(
   connection: SelectedOAuthIntegration,
   entityType: "CUSTOMER" | "JOB",
   entityId: string,
   record: object,
+  at: Date,
 ): Promise<void> {
   const { userId } = connection;
-  const payload = {
+  const change = {
     ...record,
     // Tells this change from any other, and where it was to go.
     queued: crypto.randomUUID(),
     connection: readConnection(connection.config).id,
+    at: at.getTime(),
   };
   const sending = await prisma.$transaction(async (tx) => {
-    const [now] = await tx.$queryRaw<Array<{ id: string; status: string; updatedAt: Date }>>(
-      Prisma.sql`SELECT "id", "status", "updatedAt" FROM "ZohoSyncJob"
+    const [now] = await tx.$queryRaw<
+      Array<{ id: string; status: string; updatedAt: Date; payload: unknown }>
+    >(
+      Prisma.sql`SELECT "id", "status", "updatedAt", "payload" FROM "ZohoSyncJob"
         WHERE "userId" = ${userId} AND "entityType" = ${entityType} AND "entityId" = ${entityId} FOR UPDATE`,
     );
+    const there = isRecord(now?.payload) ? now.payload : {};
+    if (
+      typeof there.at === "number" &&
+      there.at > change.at &&
+      there.connection === change.connection
+    ) {
+      return true;
+    }
     if (now?.status === "PROCESSING" && Date.now() - now.updatedAt.getTime() < SENDING_MS) {
       // The older one is on its way, and must not arrive after this one. Whoever
       // sends it sees that it changed, and puts it back in line.
       await tx.zohoSyncJob.update({
         where: { id: now.id },
-        data: { payload, updatedAt: now.updatedAt },
+        data: { payload: { ...change, claim: claimOf(there) }, updatedAt: now.updatedAt },
       });
       return true;
     }
     await tx.zohoSyncJob.upsert({
       where: { userId_entityType_entityId: { userId, entityType, entityId } },
-      create: { userId, entityType, entityId, payload, status: "PENDING" },
-      update: { payload, status: "PENDING", errorMessage: null, retryCount: 0 },
+      create: { userId, entityType, entityId, payload: change, status: "PENDING" },
+      update: { payload: change, status: "PENDING", errorMessage: null, retryCount: 0 },
     });
     return false;
   });
@@ -166,7 +198,10 @@ function startSending(): void {
   });
 }
 
-export async function enqueueZohoCustomer(userId: string, customer: RaCustomerPush): Promise<void> {
+export async function enqueueZohoCustomer(
+  userId: string,
+  { updatedAt: at = new Date(), ...customer }: AsOf<RaCustomerPush>,
+): Promise<void> {
   const selection = await selectOAuthIntegration({
     prisma,
     userId,
@@ -187,10 +222,13 @@ export async function enqueueZohoCustomer(userId: string, customer: RaCustomerPu
       customer.zohoAccountId,
       customer.company ?? null,
     ),
-  });
+  }, at);
 }
 
-export async function enqueueZohoJob(userId: string, job: RaJobPush): Promise<void> {
+export async function enqueueZohoJob(
+  userId: string,
+  { updatedAt: at = new Date(), ...job }: AsOf<RaJobPush>,
+): Promise<void> {
   const selection = await selectOAuthIntegration({
     prisma,
     userId,
@@ -201,12 +239,42 @@ export async function enqueueZohoJob(userId: string, job: RaJobPush): Promise<vo
   await putInLine(selection.data, "JOB", job.id, {
     ...job,
     zohoDealId: await linkedZohoId(selection.data, `ra-job:${job.id}`, job.zohoDealId),
-  });
+  }, at);
+}
+
+/** Who has the sending of a line in hand, noted in it. */
+const claimOf = (payload: unknown): string | null =>
+  isRecord(payload) && typeof payload.claim === "string" ? payload.claim : null;
+
+type Line = NonNullable<Awaited<ReturnType<typeof prisma.zohoSyncJob.findUnique>>>;
+
+/** Takes a waiting line in hand, as it is at that moment. Null when it is not waiting. */
+async function claimLine(id: string): Promise<Line | null> {
+  // Each time round somebody has just changed it.
+  for (let tries = 0; tries < 5; tries++) {
+    const line = await prisma.zohoSyncJob.findUnique({ where: { id } });
+    if (!line || line.status !== "PENDING") return null;
+    const payload = {
+      ...(isRecord(line.payload) ? line.payload : {}),
+      claim: crypto.randomUUID(),
+    } as Prisma.InputJsonObject;
+    const { count } = await prisma.zohoSyncJob.updateMany({
+      where: {
+        id,
+        status: "PENDING",
+        payload: { equals: line.payload as Prisma.InputJsonValue },
+      },
+      data: { status: "PROCESSING", payload },
+    });
+    if (count > 0) return { ...line, status: "PROCESSING", payload: payload as Prisma.JsonObject };
+  }
+  return null;
 }
 
 /**
  * Ends the sending of this change. False when the record was changed meanwhile:
- * then the newer change goes back in line.
+ * then the newer change goes back in line, unless somebody else has the line in
+ * hand by now.
  */
 async function settle(
   job: { id: string; payload: Prisma.JsonValue },
@@ -222,7 +290,11 @@ async function settle(
   });
   if (count > 0) return true;
   await prisma.zohoSyncJob.updateMany({
-    where: { id: job.id, status: "PROCESSING" },
+    where: {
+      id: job.id,
+      status: "PROCESSING",
+      payload: { path: ["claim"], equals: claimOf(job.payload) ?? "" },
+    },
     data: { status: "PENDING", errorMessage: null, retryCount: 0 },
   });
   return false;
@@ -232,6 +304,11 @@ export async function processZohoSyncBatch(
   maxJobs = 20,
 ): Promise<{ processed: number; failed: number }> {
   let changed = false;
+  // Whoever was sending these stopped before the end of it.
+  await prisma.zohoSyncJob.updateMany({
+    where: { status: "PROCESSING", updatedAt: { lt: new Date(Date.now() - SENDING_MS) } },
+    data: { status: "PENDING" },
+  });
   const waiting = await prisma.zohoSyncJob.findMany({
     where: { status: "PENDING" },
     orderBy: { createdAt: "asc" },
@@ -239,7 +316,9 @@ export async function processZohoSyncBatch(
   });
   let processed = 0;
   let failed = 0;
-  for (const { id, userId } of waiting) {
+  // A line is looked at once more when Zoho was connected between the two looks.
+  const lines = waiting.map((line) => ({ ...line, again: false }));
+  for (const { id, userId, again } of lines) {
     // D-030: the connection is selected once. The access decision and the
     // Zoho call both use that one row, with no second lookup in between.
     // A connection made during a trial stays CONNECTED after it ends; a
@@ -259,13 +338,8 @@ export async function processZohoSyncBatch(
       });
       continue;
     }
-    const locked = await prisma.zohoSyncJob.updateMany({
-      where: { id, status: "PENDING" },
-      data: { status: "PROCESSING" },
-    });
-    if (locked.count === 0) continue;
     // As it is now: it may have been changed since the line was read.
-    const job = await prisma.zohoSyncJob.findUnique({ where: { id } });
+    const job = await claimLine(id);
     if (!job) continue;
     if (!selection.ok) {
       // No ready connection: never call out. Recorded as a failed delivery.
@@ -274,14 +348,21 @@ export async function processZohoSyncBatch(
       continue;
     }
     const connection = selection.data;
-    const skip = async () => {
-      if (!(await settle(job, { status: "SKIPPED", errorMessage: NOT_THIS_CONNECTION }))) {
-        changed = true;
-      }
+    const skip = async (why = NOT_THIS_CONNECTION) => {
+      if (await settle(job, { status: "SKIPPED", errorMessage: why })) await tellSkipped(job, why);
+      else changed = true;
     };
-    const meant = isRecord(job.payload) ? job.payload.connection : undefined;
-    if (meant !== undefined && meant !== readConnection(connection.config).id) {
-      await skip();
+    // One put in line before this was noted is for a connection from before it.
+    const meant = (isRecord(job.payload) ? job.payload.connection : null) ?? null;
+    if (meant !== readConnection(connection.config).id) {
+      const now = again ? null : await currentConfig(connection.id);
+      if (now !== null && now !== connection.config) {
+        // It may well be for the one connected since.
+        if (await settle(job, { status: "PENDING" })) lines.push({ ...job, again: true });
+        else changed = true;
+      } else {
+        await skip();
+      }
       continue;
     }
     try {
@@ -301,8 +382,14 @@ export async function processZohoSyncBatch(
       });
       processed++;
     } catch (err) {
+      if (err instanceof ChangedAfterSending && err.whole) {
+        const sent = { completedAt: new Date(), errorMessage: SENT_BEFORE_IT_CHANGED };
+        if (!(await settle(job, { status: "COMPLETED", ...sent }))) changed = true;
+        processed++;
+        continue;
+      }
       if (err instanceof ConnectionChangedError) {
-        await skip();
+        await skip(err instanceof ChangedAfterSending ? ONLY_THE_COMPANY : undefined);
         continue;
       }
       const message = err instanceof Error ? err.message : "Zoho upsert failed";
@@ -312,6 +399,40 @@ export async function processZohoSyncBatch(
   }
   if (changed) startSending();
   return { processed, failed };
+}
+
+async function currentConfig(integrationId: string): Promise<string | null> {
+  const row = await prisma.integration.findUnique({
+    where: { id: integrationId },
+    select: { config: true },
+  });
+  return row?.config ?? null;
+}
+
+/** Says on the sync errors page what did not reach the Zoho that is connected. */
+async function tellSkipped(job: Line, why: string): Promise<void> {
+  const integration = await prisma.integration.findFirst({
+    where: { userId: job.userId, provider: "ZOHO", status: { not: "DISCONNECTED" } },
+    select: { id: true },
+    orderBy: { updatedAt: "desc" },
+  });
+  if (!integration) return;
+  const record = isRecord(job.payload) ? job.payload : {};
+  const what = [record.name, record.number, record.address].find(
+    (said) => typeof said === "string" && said.trim(),
+  );
+  await prisma.integrationSyncLog.create({
+    data: {
+      integrationId: integration.id,
+      syncType: job.entityType === "JOB" ? "JOBS" : "CLIENTS",
+      status: "FAILED",
+      recordsProcessed: 0,
+      recordsFailed: 1,
+      errorMessage: `${what ? `${what}: ` : ""}${why}`.slice(0, 500),
+      completedAt: new Date(),
+    },
+    select: { id: true },
+  });
 }
 
 /**
@@ -341,11 +462,12 @@ async function recordZohoJobFailure(
     console.error(
       `[DEAD-LETTER] [zoho] job ${job.id} failed after ${retryCount} attempts entity=${job.entityType}`,
     );
+    // With none ready there was none it failed on. One made since is not it.
+    if (!connection) return true;
     await prisma.integration.updateMany({
       where: {
-        userId: job.userId,
-        provider: "ZOHO",
-        ...(connection ? { id: connection.id, config: connection.config } : {}),
+        id: connection.id,
+        config: connection.config,
         status: { in: ["CONNECTED", "ERROR", "SYNCING"] },
       },
       data: { status: "ERROR", syncError: message.slice(0, 500) },
@@ -366,11 +488,16 @@ async function deliverZohoJob(
 ): Promise<void> {
   // Every call, and what is noted of it, is for this one connection.
   const client = new ZohoClient(connection.id).forConnection(connection.config);
-  const remember = (note: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
-    prisma.$transaction(async (tx) => {
-      await holdConnection(tx, connection.id, heldConnection(connection));
-      await note(tx);
-    });
+  const remember = (note: (tx: Prisma.TransactionClient) => Promise<unknown>, whole = true) =>
+    prisma
+      .$transaction(async (tx) => {
+        await holdConnection(tx, connection.id, heldConnection(connection));
+        await note(tx);
+      })
+      .catch((error) => {
+        // Zoho has it by now.
+        throw error instanceof ConnectionChangedError ? new ChangedAfterSending(whole) : error;
+      });
   // What comes back is noted as of now: by then it may be another connection.
   const askedAt = new Date();
   if (entityType === "CUSTOMER") {
@@ -397,12 +524,16 @@ async function deliverZohoJob(
       zohoAccountId = zohoId;
       await remember((tx) =>
         rememberExternal(tx, connection.id, `ra-account:${customer.id}`, customer.company || "Account", zohoId, askedAt),
+        false,
       );
     }
-    const contactId = await client.upsertRecord(
-      "Contacts",
-      contactUpsertBody({ ...customer, zohoAccountId }),
-    );
+    const contactId = await client
+      .upsertRecord("Contacts", contactUpsertBody({ ...customer, zohoAccountId }))
+      .catch((error) => {
+        throw error instanceof ConnectionChangedError && accountBody
+          ? new ChangedAfterSending(false)
+          : error;
+      });
     await remember((tx) =>
       rememberExternal(tx, connection.id, `ra-customer:${customer.id}`, customer.name, contactId, askedAt),
     );

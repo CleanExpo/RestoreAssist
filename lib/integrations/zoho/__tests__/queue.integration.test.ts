@@ -12,27 +12,20 @@ vi.mock("../client", () => ({
 }));
 
 import { prisma } from "@/lib/prisma";
-import { newConnection } from "../../connection";
+import { newConnection, readConnection } from "../../connection";
 import { enqueueZohoCustomer, enqueueZohoJob, processZohoSyncBatch } from "../queue";
 
 const S = `zoho-queue-${Date.now().toString(36)}`;
 
 describe.skipIf(!process.env.DATABASE_URL)("sending to Zoho", () => {
   let userId = "";
+  let zohoId = "";
   beforeAll(async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const user = await prisma.user.create({
       data: { email: `${S}@test.local`, role: "ADMIN", subscriptionStatus: "ACTIVE" },
     });
     userId = user.id;
-  });
-  afterAll(async () => {
-    await prisma.zohoSyncJob.deleteMany({ where: { userId } });
-    await prisma.integration.deleteMany({ where: { userId } });
-    await prisma.user.delete({ where: { id: userId } });
-  });
-
-  it("uses Zoho's number for a deal only in the connection it is from", async () => {
     const zoho = await prisma.integration.create({
       data: {
         userId,
@@ -46,10 +39,19 @@ describe.skipIf(!process.env.DATABASE_URL)("sending to Zoho", () => {
         refreshToken: "synthetic",
       },
     });
+    zohoId = zoho.id;
+  });
+  afterAll(async () => {
+    await prisma.zohoSyncJob.deleteMany({ where: { userId } });
+    await prisma.integration.deleteMany({ where: { userId } });
+    await prisma.user.delete({ where: { id: userId } });
+  });
+
+  it("uses Zoho's number for a deal only in the connection it is from", async () => {
     const job = { id: `${S}-job`, number: "1", address: "1 St", status: "DRAFT" };
-    const key = { integrationId_externalId: { integrationId: zoho.id, externalId: `ra-job:${job.id}` } };
+    const key = { integrationId_externalId: { integrationId: zohoId, externalId: `ra-job:${job.id}` } };
     await prisma.externalJob.create({
-      data: { integrationId: zoho.id, externalId: `ra-job:${job.id}`, title: "Sent", rawData: { zohoId: "555" } },
+      data: { integrationId: zohoId, externalId: `ra-job:${job.id}`, title: "Sent", rawData: { zohoId: "555" } },
     });
     const sent = async () => {
       upsertRecord.mockClear();
@@ -65,7 +67,7 @@ describe.skipIf(!process.env.DATABASE_URL)("sending to Zoho", () => {
 
     await prisma.externalJob.update({ where: key, data: { rawData: { zohoId: "555" } } });
     await prisma.integration.update({
-      where: { id: zoho.id },
+      where: { id: zohoId },
       data: { config: newConnection() },
     });
     expect(await sent()).not.toContain('"555"');
@@ -75,16 +77,12 @@ describe.skipIf(!process.env.DATABASE_URL)("sending to Zoho", () => {
   });
 
   describe("while it is being sent", () => {
-    let zohoId = "";
     const customer = (name: string, more: object = {}) => ({ id: `${S}-c`, name, email: "ann@example.com", ...more });
     const line = () => prisma.zohoSyncJob.findFirstOrThrow({ where: { userId, entityType: "CUSTOMER" } });
     const settled = () =>
       vi.waitFor(async () => expect((await line()).status).not.toMatch(/PENDING|PROCESSING/), 5000);
     const sentTo = (module: string) =>
       upsertRecord.mock.calls.filter(([to]) => to === module).map(([, body]) => JSON.stringify(body));
-    beforeAll(async () => {
-      zohoId = (await prisma.integration.findFirstOrThrow({ where: { userId } })).id;
-    });
     beforeEach(async () => {
       await prisma.zohoSyncJob.deleteMany({ where: { userId } });
       await prisma.integration.update({
@@ -131,6 +129,106 @@ describe.skipIf(!process.env.DATABASE_URL)("sending to Zoho", () => {
       await processZohoSyncBatch();
       expect(upsertRecord).not.toHaveBeenCalled();
       expect((await line()).status).toBe("SKIPPED");
+    });
+
+    const notices = async () =>
+      (await prisma.integrationSyncLog.findMany({ where: { integrationId: zohoId }, select: { errorMessage: true } }))
+        .map(({ errorMessage }) => errorMessage);
+    const reconnect = async () => {
+      const config = newConnection();
+      await prisma.integration.update({ where: { id: zohoId }, data: { config } });
+      return readConnection(config).id;
+    };
+    /** A line as it was left, with nobody starting to send it. */
+    const left = (payload: object, more: object = {}) =>
+      prisma.zohoSyncJob.create({
+        data: { userId, entityType: "CUSTOMER", entityId: `${S}-c`, payload: { ...customer("Ann"), ...payload }, ...more },
+      });
+    const connected = async () =>
+      readConnection((await prisma.integration.findUniqueOrThrow({ where: { id: zohoId } })).config).id;
+
+    it("says so when what was waiting is not sent", async () => {
+      await left({ connection: await connected() });
+      await reconnect();
+      await processZohoSyncBatch();
+      expect((await line()).status).toBe("SKIPPED");
+      expect(await notices()).toContainEqual(expect.stringMatching(/^Ann: Zoho was connected again/));
+    });
+
+    it("sends nothing that says no connection to one made since", async () => {
+      await left({});
+      await processZohoSyncBatch();
+      expect(upsertRecord).not.toHaveBeenCalled();
+      expect((await line()).status).toBe("SKIPPED");
+    });
+
+    it("does not say that what was sent was not", async () => {
+      upsertRecord.mockImplementationOnce(async () => {
+        await reconnect();
+        return "sent";
+      });
+      await enqueueZohoCustomer(userId, customer("Ann"));
+      await settled();
+      expect(await line()).toMatchObject({ status: "COMPLETED", errorMessage: expect.stringMatching(/^This was sent/) });
+
+      upsertRecord.mockImplementationOnce(async () => {
+        await reconnect();
+        return "acme";
+      });
+      await enqueueZohoCustomer(userId, customer("Ann", { company: "Acme" }));
+      await settled();
+      expect(await line()).toMatchObject({ status: "SKIPPED", errorMessage: expect.stringMatching(/only the company/) });
+    });
+
+    it("keeps the later of two changes when the earlier one is slower to get in line", async () => {
+      await prisma.zohoSyncJob.deleteMany({ where: { userId } });
+      await enqueueZohoCustomer(userId, customer("Later", { updatedAt: new Date(2_000) }));
+      await settled();
+      await enqueueZohoCustomer(userId, customer("Earlier", { updatedAt: new Date(1_000) }));
+      await settled();
+      expect((await line()).payload).toMatchObject({ name: "Later" });
+      expect(sentTo("Contacts").join()).not.toContain("Earlier");
+    });
+
+    it("sends again what somebody stopped in the middle of", async () => {
+      const claim = "stopped";
+      await left({ connection: await connected(), claim }, { status: "PROCESSING" });
+      await processZohoSyncBatch();
+      expect((await line()).status).toBe("PROCESSING");
+      await prisma.zohoSyncJob.updateMany({ where: { userId }, data: { updatedAt: new Date(Date.now() - 600_000) } });
+      await processZohoSyncBatch();
+      expect((await line()).status).toBe("COMPLETED");
+    });
+
+    it("leaves a line to whoever took it over", async () => {
+      upsertRecord.mockImplementationOnce(async () => {
+        const { id, payload } = await line();
+        await prisma.zohoSyncJob.update({ where: { id }, data: { payload: { ...(payload as object), claim: "another" } } });
+        return "late";
+      });
+      await left({ connection: await connected() });
+      await processZohoSyncBatch();
+      expect(await line()).toMatchObject({ status: "PROCESSING", payload: { claim: "another" } });
+    });
+
+    it("sends a change that was put in line for the new Zoho just after this looked", async () => {
+      await left({ connection: await connected() });
+      const { id } = await line();
+      const look = prisma.zohoSyncJob.findUnique.bind(prisma.zohoSyncJob);
+      let looked = false;
+      vi.spyOn(prisma.zohoSyncJob, "findUnique").mockImplementation((async (args: Parameters<typeof look>[0]) => {
+        // Another test's line may be in the same batch.
+        if (args.where.id === id && !looked) {
+          looked = true;
+          const connection = await reconnect();
+          await prisma.zohoSyncJob.updateMany({ where: { userId }, data: { payload: { ...customer("For the new one"), connection } } });
+        }
+        return look(args);
+      }) as never);
+      await processZohoSyncBatch();
+      vi.mocked(prisma.zohoSyncJob.findUnique).mockRestore();
+      expect(sentTo("Contacts").join()).toContain("For");
+      expect((await line()).status).toBe("COMPLETED");
     });
 
     it("does not rename the company a customer leaves", async () => {

@@ -45,7 +45,11 @@ export async function findClientByEmail(
   const mailbox = mailboxOf(email);
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-email:${own.userId}:${mailbox}`}, 0))`;
   // Ones kept with a space around them, before that was taken off.
-  const spaces = [" ", "\t", "\n", "\r", "\v", "\f", "\u00a0", "\ufeff"];
+  // All of them that `trim` takes off.
+  const spaces = [
+    ..." \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a",
+    ..."\u2028\u2029\u202f\u205f\u3000\ufeff",
+  ];
   // The database would read "_" and "%" in an email as standing for any letters.
   const literal = mailbox.replace(/[\\%_]/g, "\\$&");
   const alike = await tx.client.findMany({

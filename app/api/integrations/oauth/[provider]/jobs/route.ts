@@ -308,8 +308,9 @@ export async function POST(
     const workspaceId = integration.workspaceId ?? null;
     const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
     const body = await readObject(request);
-    // What was ticked was read from the connection the page was shown.
-    if (body.connection !== undefined && body.connection !== (source.connection.id ?? "")) {
+    // What was ticked was read from the connection the page was shown. A page
+    // that does not say which is older than that, and so is its list.
+    if ((body.connection ?? "") !== (source.connection.id ?? "")) {
       return apiError(request, {
         code: "CONFLICT",
         message: `${PROVIDER_CONFIG[provider].name} was connected again since this list was loaded. Load it again, then choose what to import`,
@@ -470,7 +471,8 @@ export async function POST(
             title: externalJob.title?.trim() || "Untitled job",
             description: externalJob.description || "",
             // The name kept here, which may have been corrected since.
-            clientName: kept?.name || synced?.name || TO_BE_COMPLETED,
+            // One who is gone there is nobody's customer until they are back.
+            clientName: kept?.name || (isGone ? "" : synced?.name) || TO_BE_COMPLETED,
             propertyAddress: externalJob.address || TO_BE_COMPLETED,
             hazardType: lossType.hazardType,
             // The other system does not say who insures it.

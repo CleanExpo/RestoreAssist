@@ -17,29 +17,50 @@ const sourceOf = ({ description }: Deal) =>
  * Which of these were sent from a job that is still here: by Zoho's id for
  * them, or by what the deal says while that id is still on its way back. A copy
  * somebody made of a deal says the same, and is not the one that was sent.
+ * `listed` is every deal Zoho has, when these are only some of them.
  */
 export async function sentOutDeals(
   db: Pick<Prisma.TransactionClient, "$queryRaw" | "inspection">,
   integrationId: string,
   userId: string,
   deals: Deal[],
+  listed: ReadonlySet<string> = new Set(deals.map(({ externalId }) => externalId)),
 ): Promise<Set<string>> {
   const candidates = deals.filter(({ externalId }) => externalId.startsWith("deal:"));
   if (candidates.length === 0) return new Set();
   const rows = await db.$queryRaw<
-    Array<{ id: string; zohoId: string; lastSyncedAt: Date; config: string | null }>
+    Array<{
+      id: string;
+      zohoId: string;
+      lastSyncedAt: Date;
+      config: string | null;
+      /** When the deal it was sent as was last read, unless it is gone. */
+      readAt: Date | null;
+    }>
   >(
-    Prisma.sql`SELECT i."id", j."rawData"->>'zohoId' AS "zohoId", j."lastSyncedAt", c."config" FROM "ExternalJob" j
+    Prisma.sql`SELECT i."id", j."rawData"->>'zohoId' AS "zohoId", j."lastSyncedAt", c."config", d."lastSyncedAt" AS "readAt" FROM "ExternalJob" j
       JOIN "Integration" c ON c."id" = j."integrationId"
       JOIN "Inspection" i ON i."id" = substr(j."externalId", length('ra-job:') + 1)
+      LEFT JOIN "ExternalJob" d ON d."integrationId" = j."integrationId"
+        AND d."externalId" = 'deal:' || (j."rawData"->>'zohoId')
+        AND COALESCE(d."rawData"->'_restoreAssist'->>'gone', '') <> 'true'
       WHERE j."integrationId" = ${integrationId} AND starts_with(j."externalId", 'ra-job:')
         AND j."rawData"->>'zohoId' IS NOT NULL`,
   );
   const known = new Set(rows.map(({ zohoId }) => `deal:${zohoId}`));
-  // Sent since Zoho was connected, so its one deal there is known.
+  // Sent since Zoho was connected, or still in this Zoho under the number it got
+  // before, so its one deal there is known.
   const { since } = readConnection(rows[0]?.config);
   const answered = new Set(
-    rows.filter((row) => !since || row.lastSyncedAt >= since).map(({ id }) => id),
+    rows
+      .filter(
+        ({ zohoId, lastSyncedAt, readAt }) =>
+          !since ||
+          lastSyncedAt >= since ||
+          listed.has(`deal:${zohoId}`) ||
+          (readAt !== null && readAt >= since),
+      )
+      .map(({ id }) => id),
   );
   const sent = new Set(candidates.map((deal) => deal.externalId).filter((id) => known.has(id)));
   const named = new Map(

@@ -34,7 +34,10 @@ import { rememberSentDeal } from "@/lib/integrations/zoho/sent-out";
 import { GET as finishConnecting } from "@/app/api/integrations/oauth/[provider]/callback/route";
 import { ownRecords } from "@/lib/auth/own-records";
 import { disconnectIntegration, generateOAuthState, getTokens } from "@/lib/integrations/oauth-handler";
-import { changeCompany } from "@/lib/integrations/synced-marks";
+import { changeCompany, readMarks } from "@/lib/integrations/synced-marks";
+import { newConnection, readConnection } from "@/lib/integrations/connection";
+import { syncNIRJobToServiceM8 } from "@/lib/integrations/servicem8/nir-sync";
+import { POST as disconnectNow } from "@/app/api/integrations/oauth/[provider]/disconnect/route";
 import { unimportedPage } from "@/lib/integrations/unimported";
 import type { ExternalClientData, ExternalJobData } from "@/lib/integrations/base-client";
 
@@ -50,13 +53,18 @@ const rowOf = async (kind: Kind, externalId: string) => {
     ? prisma.externalClient.findFirstOrThrow({ where })
     : prisma.externalJob.findFirstOrThrow({ where });
 };
+/** What a page shown now says its list is from. */
+const shownConnection = async () =>
+  readConnection((await prisma.integration.findUniqueOrThrow({ where: { id: ids.integration } })).config).id ?? "";
 const sendRows = async (kind: Kind, rows: Record<string, string>, extra: object = {}, provider = "servicem8") => {
+  const connection = await shownConnection();
   const res = await routeOf(kind).POST(
     new NextRequest(`${URL_BASE}/${provider}/${kind}`, {
       method: "POST",
       body: JSON.stringify({
         ...(kind === "clients" ? { clientIds: Object.keys(rows) } : { jobIds: Object.keys(rows), jobType: "WATER" }),
         rows,
+        connection,
         ...extra,
       }),
     }),
@@ -369,6 +377,8 @@ describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
       await sync({ clients: [person("ann")], jobs: [job("a")] });
       for (const [kind, id] of [["clients", "ann"], ["jobs", "a"]] as const) {
         expect((await send(kind, id, { connection })).status).toBe(409);
+        // A page from before it was said.
+        expect((await send(kind, id, { connection: undefined })).status).toBe(409);
         expect(await send(kind, id, { connection: (await listed()).connection })).toMatchObject({ imported: 1 });
       }
     });
@@ -410,6 +420,92 @@ describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
       await client.exchangeCodeForTokens("c", "r", undefined, { realmId: "second" });
       expect(await prisma.integration.findUniqueOrThrow({ where: { id: ids.integration } })).toMatchObject({
         realmId: "second", status: "CONNECTED",
+      });
+    });
+
+    it("asks for one file when a MYOB sign-in opens several", async () => {
+      vi.stubEnv("MYOB_CLIENT_ID", "synthetic").stubEnv("MYOB_CLIENT_SECRET", "synthetic");
+      const file = (Id: string) => ({ Id, Uri: `https://elsewhere.example/${Id}` });
+      vi.stubGlobal("fetch", async (url: string) =>
+        url.includes("accountright") ? Response.json([file("one"), file("two")]) : granted("new"));
+      const connect = (businessId?: string) =>
+        new MYOBClient(ids.integration).exchangeCodeForTokens("c", "r", undefined, { businessId });
+      const row = () => prisma.integration.findUniqueOrThrow({ where: { id: ids.integration } });
+      await prisma.integration.update({
+        where: { id: ids.integration },
+        data: { provider: "MYOB", name: "MYOB", tenantId: "elsewhere", companyId: null },
+      });
+      await expect(connect()).rejects.toThrow(/^Multiple MYOB/);
+      await expect(connect("three")).rejects.toThrow(/did not have the one/);
+      expect((await row()).tenantId).toBe("elsewhere");
+      await connect("TWO");
+      expect((await row()).tenantId).toBe("two");
+      await connect();
+      expect((await row()).tenantId).toBe("two");
+    });
+
+    it("does not connect again by a sign-in begun before it was disconnected", async () => {
+      vi.stubEnv("SERVICEM8_CLIENT_ID", "synthetic").stubEnv("SERVICEM8_CLIENT_SECRET", "synthetic");
+      vi.stubGlobal("fetch", async () => granted("late"));
+      const state = await generateOAuthState(ids.user, "SERVICEM8", { integrationId: ids.integration });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await disconnectIntegration(ids.integration, "SERVICEM8");
+      const finish = (nonce: string) =>
+        finishConnecting(new NextRequest(`${URL_BASE}/servicem8/callback?code=c&state=${nonce}`), at("servicem8"));
+      expect((await finish(state)).headers.get("location")).toContain("error=connection_changed");
+      const row = () => prisma.integration.findUniqueOrThrow({ where: { id: ids.integration } });
+      expect(await row()).toMatchObject({ status: "DISCONNECTED", accessToken: null });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const again = await generateOAuthState(ids.user, "SERVICEM8", { integrationId: ids.integration });
+      await finish(again);
+      expect((await row()).status).toBe("CONNECTED");
+    });
+
+    it("takes what was still coming in while it was connected again for the earlier one's", async () => {
+      vi.stubEnv("SERVICEM8_CLIENT_ID", "synthetic").stubEnv("SERVICEM8_CLIENT_SECRET", "synthetic");
+      vi.stubGlobal("fetch", async () => granted("new"));
+      let keptAt = new Date(0);
+      await meanwhile(
+        async (tx) => {
+          await tx.$queryRaw`SELECT "id" FROM "Integration" WHERE "id" = ${ids.integration} FOR SHARE`;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          keptAt = new Date();
+        },
+        () => new ServiceM8Client(ids.integration).exchangeCodeForTokens("c", "r"),
+      );
+      const { config } = await prisma.integration.findUniqueOrThrow({ where: { id: ids.integration } });
+      expect(readConnection(config).since!.getTime()).toBeGreaterThan(keptAt.getTime());
+    });
+
+    it("sends a job to no business but the one it was for", async () => {
+      await connectAgain();
+      const { config } = await prisma.integration.findUniqueOrThrow({ where: { id: ids.integration } });
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        sent.push(url);
+        await prisma.integration.update({ where: { id: ids.integration }, data: { config: newConnection() } });
+        return Response.json({ uuid: "made" });
+      });
+      const item = { description: "Extract", quantity: 1, unitPriceExGST: 100, category: "Labour" };
+      const payload = { clientName: "Ann", inspectionDate: new Date(), scopeItems: [item], totalExGST: 1, totalIncGST: 1 } as never;
+      await expect(syncNIRJobToServiceM8(ids.integration, payload, config)).rejects.toThrow(/connection changed/);
+      expect(sent).toHaveLength(1);
+      await expect(syncNIRJobToServiceM8(ids.integration, payload, config)).rejects.toThrow(/connection changed/);
+      expect(sent).toHaveLength(1);
+      expect(await prisma.integrationSyncLog.count({ where: { integrationId: ids.integration } })).toBe(0);
+    });
+
+    it("says what ServiceM8 did not take with a job", async () => {
+      await connectAgain();
+      vi.stubGlobal("fetch", async (url: string) =>
+        url.endsWith("job.json") ? Response.json({ uuid: "made" }) : new Response("busy", { status: 503 }));
+      const item = { description: "Extract", quantity: 1, unitPriceExGST: 100, category: "Labour" };
+      const { unsent } = await syncNIRJobToServiceM8(ids.integration, {
+        clientName: "Ann", inspectionDate: new Date(), scopeItems: [item], totalExGST: 1, totalIncGST: 1,
+      } as never);
+      expect(unsent).toMatch(/Extract, the summary note/);
+      expect(await prisma.integrationSyncLog.findFirstOrThrow({ where: { integrationId: ids.integration } })).toMatchObject({
+        status: "PARTIAL", errorMessage: unsent,
       });
     });
 
@@ -460,6 +556,77 @@ describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
       ).toBe(0);
       expect(await prisma.externalClient.count({ where: { integrationId: ids.integration } })).toBe(1);
     });
+  });
+
+  it("reads the list again before it takes one for gone", async () => {
+    await sync({ clients: [person("ann"), person("bob"), person("cat")] });
+    const client = new ServiceM8Client(ids.integration);
+    // Somebody left and others joined between two pages: as many as it says.
+    const read = vi.spyOn(client, "fetchClients")
+      .mockResolvedValueOnce([person("cat"), person("dan")])
+      .mockResolvedValue([person("bob"), person("cat"), person("dan")]);
+    await client.syncClients();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(readMarks((await rowOf("clients", "bob")).rawData).gone).toBe(false);
+    expect(readMarks((await rowOf("clients", "ann")).rawData).gone).toBe(true);
+    // Gone already, so it is not looked for each time.
+    read.mockClear();
+    await client.syncClients();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not import a job for nobody when its customer could not be kept", async () => {
+    await sync({ clients: [person("bob"), person("ann", "a\0b")], jobs: [job("a", "ann")] });
+    const refused = await send("jobs", "a");
+    expect(refused).toMatchObject({ imported: 0, failed: 1 });
+    expect(refused.errors[0].error).toMatch(/^Its customer/);
+    await sync({ clients: [person("bob"), person("ann", "Ann")] });
+    expect(await send("jobs", "a")).toMatchObject({ imported: 1 });
+    expect((await reportOf("a")).clientName).toBe("Ann");
+  });
+
+  it("gives a job no name from a customer who is gone", async () => {
+    await sync({ clients: [person("ann", "Ann")], jobs: [job("a", "ann")] });
+    await sync({ clients: [] });
+    await send("jobs", "a");
+    expect((await reportOf("a")).clientName).toBe("To be completed");
+    await sync({ clients: [person("ann", "Ann")] });
+    expect((await reportOf("a")).clientName).toBe("Ann");
+  });
+
+  it("does not disconnect, delete or sync on words that are not an answer", async () => {
+    const post = (path: string, body: string) =>
+      new NextRequest(`${URL_BASE}/servicem8/${path}`, { method: "POST", body });
+    await sync({ clients: [person("ann")] });
+    await prisma.integration.update({
+      where: { id: ids.integration },
+      data: { accessToken: "synthetic", refreshToken: "synthetic" },
+    });
+    expect((await disconnectNow(post("disconnect", '{"deleteData":"false"}'), at("servicem8"))).status).toBe(400);
+    for (const body of ["{", "[]", "1"]) expect((await syncNow(post("sync", body), at("servicem8"))).status).toBe(400);
+    expect(await rowOf("clients", "ann")).toBeTruthy();
+  });
+
+  it("finds an email kept with any space around it", async () => {
+    await prisma.client.create({ data: { userId: ids.user, name: "ann", email: "\u2003ann@example.com" } });
+    await sync({ clients: [person("ann")] });
+    await send("clients", "ann");
+    expect(await prisma.client.count({ where: { userId: ids.user } })).toBe(1);
+  });
+
+  it("leaves what was not sent of a client as it is", async () => {
+    const { id } = await prisma.client.create({
+      data: { userId: ids.user, name: "Ann", email: "ann@example.com", phone: "0400 000 000", notes: "Gate code" },
+    });
+    const res = await saveClient(
+      new NextRequest(`http://localhost/api/clients/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ phone: "", email: "ann@example.com", emailShown: "ann@example.com" }),
+      }),
+      { params: Promise.resolve({ id }) },
+    );
+    expect(res.status).toBe(200);
+    expect(await prisma.client.findUniqueOrThrow({ where: { id } })).toMatchObject({ name: "Ann", phone: "", notes: "Gate code" });
   });
 
   it("keeps nothing new from a list that a later sync has replaced", async () => {
@@ -624,7 +791,7 @@ describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
     await send("clients", "ann");
     await sync({ clients: [person("bob")] });
     expect(await send("jobs", "a")).toMatchObject({ imported: 1 });
-    expect(await reportOf("a")).toMatchObject({ clientId: null, clientName: "ann" });
+    expect(await reportOf("a")).toMatchObject({ clientId: null, clientName: "To be completed" });
   });
 
   it("gives no owner to the report of a job that is gone", async () => {
@@ -790,6 +957,19 @@ describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
       expect((await reportOf("a")).clientName).toBe("Ann Marie");
     });
 
+    it("keeps the name on a finished report that has no client record", async () => {
+      await sync({ jobs: [job("a")] });
+      await send("jobs", "a");
+      const { id } = await reportOf("a");
+      await prisma.report.update({ where: { id }, data: { status: "COMPLETED" } });
+      // It had none yet.
+      expect((await put(id, { clientName: "Ann" })).status).toBe(200);
+      for (const save of [put(id, { clientName: "Bob" }), patch(id, { clientName: "Bob" })]) {
+        expect((await save).status).toBe(409);
+      }
+      expect((await reportOf("a")).clientName).toBe("Ann");
+    });
+
     it("does not rename a report that is finished meanwhile", async () => {
       const before = await linkedReport();
       await prisma.client.update({ where: { id: before.clientId! }, data: { name: "Ann Marie" } });
@@ -945,7 +1125,7 @@ describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
       await prisma.inspection.delete({ where: { id: inspection.id } });
     });
 
-    it("imports a copy somebody made in Zoho of a deal that was sent there", async () => {
+    it.each(["", ", also once it was connected again"])("imports a copy somebody made in Zoho of a deal that was sent there%s", async (again) => {
       const client = await zoho();
       const inspection = await prisma.inspection.create({
         data: { userId: ids.user, inspectionNumber: `${S}-3`, propertyAddress: "1 St", propertyPostcode: "4000" },
@@ -953,6 +1133,10 @@ describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
       await prisma.$transaction((tx) =>
         rememberSentDeal(tx, ids.integration, { id: inspection.id, address: "1 St", status: "DRAFT" }, "1", new Date()),
       );
+      if (again) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await prisma.integration.update({ where: { id: ids.integration }, data: { config: newConnection() } });
+      }
       const deal = (n: number) => ({ ...job(`deal:${n}`), description: `RestoreAssist job ${inspection.id}` });
       vi.spyOn(client, "fetchJobs").mockResolvedValue([deal(1), deal(2)]);
       await client.syncJobs();

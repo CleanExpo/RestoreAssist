@@ -168,6 +168,9 @@ export async function PUT(
 
     const { id } = await params;
     const body = await request.json();
+    // What is not sent was not edited, and stays as somebody else may have
+    // just saved it.
+    const sent = (field: string) => body[field] !== undefined;
     const name = sanitizeString(body.name, 200);
     const typedEmail = sanitizeString(body.email, 320).toLowerCase();
     const phone = sanitizeString(body.phone, 50);
@@ -187,7 +190,7 @@ export async function PUT(
     }
     const notes = notesResult.value;
 
-    if (!name || !typedEmail) {
+    if ((sent("name") && !name) || !typedEmail) {
       return apiError(request, {
         code: "VALIDATION",
         message: "Name and email are required",
@@ -269,15 +272,15 @@ export async function PUT(
     const email = untouched ? existingClient.email : typedEmail;
     const emailChanged = email !== existingClient.email;
     const clientData = {
-      name,
+      ...(sent("name") ? { name } : {}),
       // Left alone unless it changes, so one corrected a moment ago stays.
       ...(emailChanged ? { email } : {}),
-      phone,
-      address,
-      company,
-      contactPerson,
-      notes,
-      status,
+      ...(sent("phone") ? { phone } : {}),
+      ...(sent("address") ? { address } : {}),
+      ...(sent("company") ? { company } : {}),
+      ...(sent("contactPerson") ? { contactPerson } : {}),
+      ...(sent("notes") ? { notes } : {}),
+      ...(sent("status") ? { status } : {}),
       // Only ever sets it. A client's withdrawal is theirs to give, so a
       // contractor's form can record one but can never clear one.
       ...(body.pulseOptOut === true ? { pulseOptOut: true } : {}),
@@ -373,6 +376,7 @@ export async function PUT(
       phone: client.phone,
       address: client.address,
       company: client.company,
+      updatedAt: client.updatedAt,
     });
 
     return NextResponse.json({

@@ -117,7 +117,7 @@ export class QuickBooksClient extends BaseIntegrationClient {
     _codeVerifier?: string,
     said?: CallbackDetails,
   ): Promise<TokenResponse> {
-    const before = await this.beforeConnecting();
+    const before = await this.beforeConnecting(said);
     // Without it there is no telling whose records would come in.
     const realmId = said?.realmId?.trim();
     if (!realmId) throw new Error("QuickBooks company was not named in the sign-in");
@@ -277,6 +277,7 @@ export class QuickBooksClient extends BaseIntegrationClient {
       const none =
         typeof QueryResponse === "object" &&
         QueryResponse !== null &&
+        !Array.isArray(QueryResponse) &&
         Object.keys(QueryResponse).every((key) =>
           ["startPosition", "maxResults", "totalCount"].includes(key),
         );

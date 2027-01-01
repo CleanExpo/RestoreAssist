@@ -437,6 +437,10 @@ describe("generic webhook event (processWebhookEvent)", () => {
 });
 
 describe("Zoho outbound queue (processZohoSyncBatch)", () => {
+  /** What was written to this line, leaving out the look for abandoned ones. */
+  const written = () =>
+    h.zohoJobUpdateMany.mock.calls.map(([call]) => call).filter((call) => call.where.id);
+
   function queueZohoJob(owner: Owner) {
     h.integration = integrationFor(owner, "ZOHO");
     h.zohoJobs = [
@@ -444,6 +448,7 @@ describe("Zoho outbound queue (processZohoSyncBatch)", () => {
         id: "zjob-1",
         userId: owner,
         entityType: "JOB",
+        status: "PENDING",
         payload: { id: "job-1", address: "1 Test St", status: "OPEN", description: "" },
         retryCount: 0,
       },
@@ -455,13 +460,15 @@ describe("Zoho outbound queue (processZohoSyncBatch)", () => {
     const r = await processZohoSyncBatch();
     expect(h.zohoUpsert).not.toHaveBeenCalled();
     // Closed with a compare-and-set, never claimed for delivery.
-    expect(h.zohoJobUpdateMany).toHaveBeenCalledExactlyOnceWith({
-      where: { id: "zjob-1", status: "PENDING" },
-      data: expect.objectContaining({
-        status: "SKIPPED",
-        errorMessage: expect.stringContaining("no integration access"),
-      }),
-    });
+    expect(written()).toEqual([
+      {
+        where: { id: "zjob-1", status: "PENDING" },
+        data: expect.objectContaining({
+          status: "SKIPPED",
+          errorMessage: expect.stringContaining("no integration access"),
+        }),
+      },
+    ]);
     expect(h.zohoJobUpdate).not.toHaveBeenCalled();
     expect(h.integrationUpdateMany).not.toHaveBeenCalled();
     expect(r).toEqual({ processed: 0, failed: 0 });
@@ -471,7 +478,7 @@ describe("Zoho outbound queue (processZohoSyncBatch)", () => {
     queueZohoJob("paid");
     h.userReadFails = true;
     await expect(processZohoSyncBatch()).rejects.toThrow("database unavailable");
-    expect(h.zohoJobUpdateMany).not.toHaveBeenCalled();
+    expect(written()).toEqual([]);
     expect(h.zohoJobUpdate).not.toHaveBeenCalled();
   });
 
@@ -502,7 +509,7 @@ describe("Zoho outbound queue (processZohoSyncBatch)", () => {
     expect(r).toEqual({ processed: 0, failed: 1 });
   });
 
-  it("dead-letters a job with no connection on its last attempt, marking the connection ERROR", async () => {
+  it("dead-letters a job with no connection on its last attempt, and leaves every connection as it is", async () => {
     queueZohoJob("ended-trial");
     h.zohoJobs[0].retryCount = 2;
     h.integrationFindManyQueue = [[]];
@@ -512,10 +519,8 @@ describe("Zoho outbound queue (processZohoSyncBatch)", () => {
       where: expect.objectContaining({ id: "zjob-1", status: "PROCESSING" }),
       data: { status: "FAILED", retryCount: 3, errorMessage: "No active Zoho connection" },
     });
-    expect(h.integrationUpdateMany).toHaveBeenCalledWith({
-      where: { userId: "ended-trial", provider: "ZOHO", status: { in: ["CONNECTED", "ERROR", "SYNCING"] } },
-      data: { status: "ERROR", syncError: "No active Zoho connection" },
-    });
+    // It failed on none of them, and one may have been connected since.
+    expect(h.integrationUpdateMany).not.toHaveBeenCalled();
   });
 
   it("delivers a paid owner's job through the checked row, selected once", async () => {

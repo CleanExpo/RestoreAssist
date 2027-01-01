@@ -21,6 +21,7 @@ import {
   type IntegrationProvider,
 } from "@/lib/integrations/oauth-handler";
 import { apiError, fromException } from "@/lib/api-errors";
+import { readObject } from "@/lib/integrations/import-request";
 import { ConnectionChangedError } from "@/lib/integrations/synced-marks";
 
 export async function POST(
@@ -76,10 +77,17 @@ export async function POST(
 
     // Disconnect integration, and optionally delete what it brought in. Both
     // together, so nothing of a connection made since is deleted.
-    const body = await request.json().catch(() => null);
+    const { deleteData = false } = await readObject(request);
+    if (typeof deleteData !== "boolean") {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "deleteData must be true or false",
+        status: 400,
+      });
+    }
     await disconnectIntegration(integration.id, provider, {
       held: { config: integration.config },
-      deleteData: Boolean(body?.deleteData),
+      deleteData,
     });
 
     return NextResponse.json({

@@ -27,7 +27,7 @@ import {
   BOOKKEEPING_SKU,
   isBookkeepingProvider,
 } from "@/lib/billing/bookkeeping-addon";
-import { readObject } from "@/lib/integrations/import-request";
+import { readObjectOrNothing } from "@/lib/integrations/import-request";
 import { notSavedNote } from "@/lib/integrations/external-sync-client";
 import { ConnectionChangedError } from "@/lib/integrations/synced-marks";
 import { mapXeroUpstreamError } from "@/lib/integrations/xero/upstream-errors";
@@ -116,7 +116,14 @@ export async function POST(
     }
 
     // Parse request body for sync type
-    const body = await readObject(request);
+    const body = await readObjectOrNothing(request);
+    if (!body) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "The request could not be read. Nothing was synced",
+        status: 400,
+      });
+    }
     const { syncClients = true, syncJobs = true } = body;
     if (typeof syncClients !== "boolean" || typeof syncJobs !== "boolean") {
       return apiError(request, {

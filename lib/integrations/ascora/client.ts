@@ -9,6 +9,7 @@ import {
   readWhole,
   type ExternalClientData,
   type ExternalJobData,
+  type CallbackDetails,
   type TokenResponse,
 } from "../base-client";
 import { assertOAuthIntegration } from "../oauth-handler";
@@ -106,8 +107,10 @@ export class AscoraClient extends BaseIntegrationClient {
   async exchangeCodeForTokens(
     code: string,
     redirectUri: string,
+    _codeVerifier?: string,
+    said?: CallbackDetails,
   ): Promise<TokenResponse> {
-    const before = await this.beforeConnecting();
+    const before = await this.beforeConnecting(said);
     const apiKey = getAscoraApiKey();
     const apiSecret = getAscoraApiSecret();
 

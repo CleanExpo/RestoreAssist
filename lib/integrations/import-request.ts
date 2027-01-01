@@ -29,6 +29,23 @@ export async function readObject(request: Request): Promise<Record<string, unkno
     : {};
 }
 
+/** The same, where nothing sent means the usual. null when what was sent is not an object. */
+export async function readObjectOrNothing(
+  request: Request,
+): Promise<Record<string, unknown> | null> {
+  const text = await request.text();
+  if (!text.trim()) return {};
+  try {
+    const body: unknown = JSON.parse(text);
+    if (body === null) return {};
+    return typeof body === "object" && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The row each one was ticked on, as { externalId: row id }. Record numbers are
  * only unique within a company, and the connection may be for another one since.
