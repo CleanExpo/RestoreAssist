@@ -168,6 +168,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
       tokenResponse.refresh_token || tokens.refreshToken,
       tokenResponse.expires_in,
       this.provider,
+      { renews: tokens.storedRefreshToken },
     );
   }
 

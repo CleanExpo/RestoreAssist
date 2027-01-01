@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Integration } from "@prisma/client";
-const state = vi.hoisted(() => ({ row: {} as Record<string, any>, report: null as null | { userId: string; workspaceId: string | null }, writes: [] as Record<string, any>[], beforeRead: null as (() => void) | null }));
+const state = vi.hoisted(() => ({ row: {} as Record<string, any>, writes: [] as Record<string, any>[], beforeRead: null as (() => void) | null }));
 const mocks = vi.hoisted(() => ({ transaction: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), decrypt: vi.fn((v: string) => v.replace(/^cipher:/, "")) }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
   $transaction: mocks.transaction, $executeRaw: vi.fn(async () => 1),
@@ -11,7 +11,7 @@ vi.mock("@/lib/prisma", () => ({ prisma: {
     findUnique: vi.fn(async () => { state.beforeRead?.(); return { ...state.row }; }),
     update: vi.fn(async ({ data }) => { Object.assign(state.row, data); state.writes.push(data); return { ...state.row }; }),
     updateMany: mocks.updateMany,
-  }, user: { findUnique: vi.fn(async () => null) }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert }, report: { findUnique: vi.fn(async () => state.report) }, integrationSyncLog: { create: vi.fn(), findFirst: vi.fn(async () => null) },
+  }, user: { findUnique: vi.fn(async () => null) }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert }, integrationSyncLog: { create: vi.fn(), findFirst: vi.fn(async () => null) },
 } }));
 vi.mock("@/lib/credential-vault", () => ({ encrypt: (v: string) => `cipher:${v}`, decrypt: mocks.decrypt }));
 vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => false, MOCK_CREDENTIALS: {} }));
@@ -25,6 +25,7 @@ import { XeroClient } from "../client";
 import { disconnectIntegration } from "../../oauth-handler";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 vi.mock("../account-code-resolver", () => ({ resolveAccountCodes: vi.fn(async () => new Map()), resolveAccountCodeForItemType: vi.fn() }));
+import { openConnection } from "../../nir-connection";
 import { syncNIRJobToXero } from "../nir-sync";
 import { getXeroInvoice, syncInvoiceToXero } from "../../xero";
 /** Asked in a transaction, the connection answers as it is now. */
@@ -40,7 +41,7 @@ const connection = (tenantId: string) => new Response(JSON.stringify([{ tenantId
 const exchange = (code: string) => new XeroClient("synthetic-xero").exchangeCodeForTokens(code, "https://synthetic.example.test/callback");
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 beforeEach(() => {
-  vi.clearAllMocks(); state.writes = []; state.beforeRead = null; state.report = { userId: "synthetic-owner", workspaceId: "workspace-a" };
+  vi.clearAllMocks(); state.writes = []; state.beforeRead = null;
   state.row = { id: "synthetic-xero", userId: "synthetic-owner", workspaceId: "workspace-a", provider: "XERO", name: "Xero", icon: null, config: null, status: "DISCONNECTED", tenantId: null, accessToken: null, refreshToken: null, tokenExpiresAt: null, updatedAt: new Date("2026-10-01T00:00:00Z") };
   mocks.updateMany.mockImplementation(async ({ where, data }) => {
     const same = Object.entries(where).every(([key, expected]) => expected instanceof Date ? +state.row[key] === +expected : state.row[key] === expected);
@@ -52,6 +53,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("Unexpected synthetic request denied"); }));
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+const openForJob = (scope: { userId: string; workspaceId: string | null }) =>
+  openConnection({ id: "synthetic-xero", provider: "XERO", ...scope });
 function pendingExchange() {
   const entered = deferred<void>(); const release = deferred<Response>();
   vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -190,21 +193,21 @@ describe("Xero binding concurrency", () => {
   });
 
   it.each([
-    null, { userId: "other-owner", workspaceId: "workspace-a" },
+    { userId: "other-owner", workspaceId: "workspace-a" },
     { userId: "synthetic-owner", workspaceId: "workspace-b" },
     { userId: "synthetic-owner", workspaceId: null },
-  ])("refuses direct NIR dispatch outside the source report scope: %j", async report => {
-    state.report = report;
+  ])("refuses to open a connection for a job outside its scope: %j", async scope => {
     Object.assign(state.row, { status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:grant-a", tokenExpiresAt: new Date("2099-01-01") });
-    await expect(syncNIRJobToXero("synthetic-xero", { reportId: "synthetic-report" } as never)).rejects.toThrow();
+    await expect(openForJob(scope)).rejects.toThrow();
     expect(mocks.decrypt).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
   });
   it.each(["workspace-a", null])("uses the matching source scope for NIR invoice dispatch: %s", async workspaceId => {
-    state.report = { userId: "synthetic-owner", workspaceId };
     Object.assign(state.row, { workspaceId, status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:grant-a", tokenExpiresAt: new Date("2099-01-01") });
-    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ Invoices: [{ InvoiceID: "synthetic-invoice", InvoiceNumber: "SYN-1", Status: "DRAFT" }] })));
-    await expect(syncNIRJobToXero("synthetic-xero", { reportId: "synthetic-report", country: "AU", currency: "AUD", scopeItems: [], reportDate: new Date("2026-10-01"), damageType: "WATER" } as never)).resolves.toMatchObject({ xeroInvoiceId: "synthetic-invoice" });
-    const headers = new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ Contacts: [] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ Invoices: [{ InvoiceID: "synthetic-invoice", InvoiceNumber: "SYN-1", Status: "DRAFT" }] })));
+    const connection = await openForJob({ userId: "synthetic-owner", workspaceId });
+    await expect(syncNIRJobToXero("synthetic-xero", { reportId: "synthetic-report", country: "AU", currency: "AUD", scopeItems: [], reportDate: new Date("2026-10-01"), damageType: "WATER", clientName: "Client" } as never, connection)).resolves.toMatchObject({ xeroInvoiceId: "synthetic-invoice" });
+    const headers = new Headers(vi.mocked(fetch).mock.calls[1][1]?.headers);
     expect(headers.get("Authorization")).toBe("Bearer grant-a"); expect(headers.get("Xero-tenant-id")).toBe("tenant-a");
   });
   it.each([{ userId: "other-owner" }, { workspaceId: null }])("refuses source invoice context mismatch: %j", async context => {
@@ -277,8 +280,10 @@ describe("Xero binding concurrency", () => {
   it("a delayed NIR failure cannot mark a replacement connection ERROR", async () => {
     Object.assign(state.row, { status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:grant-a", tokenExpiresAt: new Date("2099-01-01") });
     const entered = deferred<void>(); const release = deferred<Response>();
-    vi.mocked(fetch).mockImplementation(async () => { entered.resolve(); return release.promise; });
-    const result = syncNIRJobToXero("synthetic-xero", { reportId: "synthetic-report", country: "AU", currency: "AUD", scopeItems: [], reportDate: new Date("2026-10-01"), damageType: "WATER" } as never).catch(error => error);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ Contacts: [] })))
+      .mockImplementation(async () => { entered.resolve(); return release.promise; });
+    const connection = await openForJob({ userId: "synthetic-owner", workspaceId: "workspace-a" });
+    const result = syncNIRJobToXero("synthetic-xero", { reportId: "synthetic-report", country: "AU", currency: "AUD", scopeItems: [], reportDate: new Date("2026-10-01"), damageType: "WATER", clientName: "Client" } as never, connection).catch(error => error);
     await entered.promise; Object.assign(state.row, { status: "CONNECTED", tenantId: "tenant-b", accessToken: "cipher:grant-b", syncError: null, updatedAt: new Date(+state.row.updatedAt + 1) });
     release.resolve(new Response("{}", { status: 503 }));
     expect(await result).toBeInstanceOf(Error); expect(state.row).toMatchObject({ status: "CONNECTED", tenantId: "tenant-b", syncError: null });

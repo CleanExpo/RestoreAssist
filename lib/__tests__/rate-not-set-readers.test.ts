@@ -16,6 +16,8 @@ import {
   unsetRates,
 } from "@/lib/pricing/rate-not-set";
 import { getEquipmentDailyRate } from "@/lib/equipment-matrix";
+import { buildEstimateLines } from "@/lib/estimate-lines";
+import { matchEstimate } from "@/lib/estimate-scope-match";
 import { estimateCosts } from "@/lib/nir-cost-estimation";
 
 describe("requireRate", () => {
@@ -54,6 +56,78 @@ describe("requireRate", () => {
       expect((e as Error).message).toMatch(/Rate not set/);
       expect((e as Error).message).not.toMatch(/national range/);
     }
+  });
+});
+
+describe("equipment counted in hours and priced by the day", () => {
+  const line = async (quantity: number, unit: string) => (await estimateCosts([{
+    id: "s1", itemType: "lgr_dehumidifier", description: "Dehumidifier", quantity, unit,
+  } as never], undefined, undefined, null)).items[0];
+  it("isn't charged 5 hours as 5 days", async () => {
+    expect(await line(5, "hr")).toMatchObject({ quantity: 5, unit: "hr", subtotal: 0, warning: "NO_RATE_CONFIGURED" });
+  });
+  it("is charged for its days", async () => {
+    expect((await line(5, "day")).subtotal).toBeGreaterThan(0);
+  });
+});
+
+describe("what an item is counted in, and what there is a rate for", () => {
+  const item = (itemType: string, quantity: number | null, unit: string | null, over = {}) =>
+    ({ id: "s1", itemType, description: "Work", quantity, unit, updatedAt: new Date("2026-01-01"), ...over });
+  const price = (one: ReturnType<typeof item>, rates: unknown = null) =>
+    estimateCosts([one as never], undefined, rates as never, null);
+
+  it("doesn't charge rolls as square metres", async () => {
+    const result = await price(item("containment_setup", 4, "rolls"));
+    expect(result.items[0]).toMatchObject({ unit: "rolls", subtotal: 0, warning: "NO_RATE_CONFIGURED" });
+  });
+
+  it.each([
+    ["lgr_dehumidifier", "unit/day"], ["lgr_dehumidifier", "DAYS"], ["demolish_drywall", "sqm"], ["ppe_deploy", "sets"],
+    ["call_out_fee", "visit"], ["call_out_fee", "each"], ["containment_setup", null],
+  ])("prices %s counted in %s", async (itemType, unit) => {
+    expect((await price(item(itemType, 2, unit))).items[0].subtotal).toBeGreaterThan(0);
+  });
+
+  it("prices a checklist's one job, and not three of them, at a rate for an hour", async () => {
+    expect((await price(item("extract_standing_water", 1, "job"))).items[0].subtotal).toBeGreaterThan(0);
+    expect((await price(item("extract_standing_water", 3, "jobs"))).items[0].subtotal).toBe(0);
+  });
+
+  it("blocks the estimate on an unset company rate, whatever the item is counted in", async () => {
+    const unset = { dehumidifierLGRDailyRate: null };
+    expect(await price(item("lgr_dehumidifier", 5, "hr"), unset)).toMatchObject({ status: "blocked", total: null });
+  });
+
+  const saved = async (one: ReturnType<typeof item>) => {
+    const result = await price(one);
+    return buildEstimateLines(result as never).map((line) => ({ ...line, createdAt: new Date("2026-01-02") }));
+  };
+
+  it("finds an estimate it has just made to be current", async () => {
+    const items = [
+      item("lgr_dehumidifier", 2, "day"),
+      // Its water category can't raise the contingency, as it has no price.
+      item("containment_setup", 4, "rolls", { id: "s2", justification: "Category 3 water" }),
+    ];
+    const result = await estimateCosts(items as never, undefined, undefined, null);
+    const lines = buildEstimateLines(result as never).map((line) => ({ ...line, createdAt: new Date("2026-01-02") }));
+    expect(lines).toHaveLength(3);
+    expect(matchEstimate(lines, items).current).toBe(true);
+  });
+
+  it("doesn't call an old line current that charged hours as days", async () => {
+    const hours = item("lgr_dehumidifier", 5, "hr");
+    const [line] = await saved(item("lgr_dehumidifier", 5, "day"));
+    expect(matchEstimate([line], [hours]).lines[0].match.kind).toBe("changed");
+  });
+
+  it("doesn't call an estimate current that charges the contingency twice", async () => {
+    const one = item("lgr_dehumidifier", 2, "day");
+    const lines = await saved(one);
+    expect(matchEstimate(lines, [one]).current).toBe(true);
+    expect(matchEstimate([...lines, lines[1]], [one]).current).toBe(false);
+    expect(matchEstimate([...lines, { ...lines[1] }], [one]).current).toBe(false);
   });
 });
 

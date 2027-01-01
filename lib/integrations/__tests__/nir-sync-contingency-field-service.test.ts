@@ -21,7 +21,7 @@ vi.mock("../oauth-handler", () => ({
     isExpired: false,
   })),
   markIntegrationError: vi.fn(),
-  logSync: vi.fn(),
+  logSync: vi.fn(async () => {}),
 }));
 
 import type { NIRJobPayload } from "../xero/nir-sync";
@@ -86,7 +86,7 @@ const toCents = (dollars: number) => Math.round(dollars * 100);
 
 describe.each(["AU", "NZ"] as const)("RA-7736 contingency export (%s)", (country) => {
   it("ServiceM8: one Contingency material shaped like the priced lines, lines equal the ex-GST total", async () => {
-    await syncNIRJobToServiceM8("integ_sm8", payload(country));
+    await syncNIRJobToServiceM8("integ_sm8", payload(country), { accessToken: "tok", company: "" });
     const materials = posted
       .filter((p) => p.url.endsWith("/jobmaterial.json"))
       .map((p) => p.body);

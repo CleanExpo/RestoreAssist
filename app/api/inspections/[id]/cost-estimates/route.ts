@@ -17,6 +17,8 @@ import {
   resolveInspectionRates,
 } from "@/lib/nir-cost-estimation";
 import { buildEstimateLines } from "@/lib/estimate-lines";
+import { lockForPricing } from "@/lib/estimate-lock";
+import { PRE_ESTIMATE_INSPECTION_STATUSES } from "@/lib/inspections/active-status";
 import { apiError, fromException } from "@/lib/api-errors";
 import { z } from "zod";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
@@ -117,18 +119,6 @@ export async function POST(
         status: true,
         propertyPostcode: true,
         createdAt: true,
-        scopeItems: {
-          where: { isSelected: true },
-          select: {
-            id: true,
-            itemType: true,
-            description: true,
-            quantity: true,
-            unit: true,
-            specification: true,
-            justification: true,
-          },
-        },
       },
     });
 
@@ -149,15 +139,6 @@ export async function POST(
       // empty body is fine
     }
 
-    if (inspection.scopeItems.length === 0) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message:
-          "Select at least one scope item before generating a cost estimate",
-        status: 400,
-      });
-    }
-
     const region =
       inspection.propertyPostcode?.length >= 4
         ? null // state not on Inspection; NRPG midpoints don't need it
@@ -175,33 +156,44 @@ export async function POST(
       });
     }
 
-    const costEstimate = await estimateCosts(
-      inspection.scopeItems,
-      region,
-      pricing.rates,
-      null,
-    );
-    // RA-8281 (B2): a line whose price-list rate is not set is shown as a
-    // blocked line, and the total is not available. Nothing is saved and the
-    // inspection's status does not move.
-    if (isBlockedResult(costEstimate)) {
-      return blockedPricingResponse(blockedEstimatePricing(costEstimate));
-    }
-
-    // Unpriced item types now come back as $0 warning lines (RA-7708), so
-    // count priced lines: an estimate with nothing priced is still rejected.
-    if (costEstimate.items.every((item) => item.warning)) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message:
-          "No priced lines could be generated from the selected scope items. Check item types against the pricing catalog.",
-        status: 400,
+    // Submitting the job prices it too. Whoever is second waits, and replaces
+    // the first one's lines rather than adding to them.
+    const outcome = await prisma.$transaction(async (tx) => {
+      await lockForPricing(tx, id);
+      const scopeItems = await tx.scopeItem.findMany({
+        where: { inspectionId: id, isSelected: true },
+        select: {
+          id: true,
+          itemType: true,
+          description: true,
+          quantity: true,
+          unit: true,
+          specification: true,
+          justification: true,
+        },
       });
-    }
+      if (scopeItems.length === 0) {
+        return { refused: "Select at least one scope item before generating a cost estimate" };
+      }
+      const costEstimate = await estimateCosts(scopeItems, region, pricing.rates, null);
+      // RA-8281 (B2): a line whose price-list rate is not set is shown as a
+      // blocked line, and the total is not available. Nothing is saved and the
+      // inspection's status does not move.
+      if (isBlockedResult(costEstimate)) return { blocked: costEstimate };
+      // Unpriced item types now come back as $0 warning lines (RA-7708), so
+      // count priced lines: an estimate with nothing priced is still rejected.
+      if (costEstimate.items.every((item) => item.warning)) {
+        return {
+          refused:
+            "No priced lines could be generated from the selected scope items. Check item types against the pricing catalog.",
+        };
+      }
 
-    const costEstimates = await prisma.$transaction(async (tx) => {
       if (replace) {
-        await tx.costEstimate.deleteMany({ where: { inspectionId: id } });
+        await tx.costEstimate.deleteMany({
+          // The project manager's charge is the business's own line, not a price.
+          where: { inspectionId: id, OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] },
+        });
       }
 
       await tx.costEstimate.createMany({
@@ -212,16 +204,10 @@ export async function POST(
       });
 
       // Advance status when still pre-estimate (don't regress later states).
-      if (
-        ["DRAFT", "IN_PROGRESS", "CLASSIFIED", "SCOPED"].includes(
-          inspection.status,
-        )
-      ) {
-        await tx.inspection.update({
-          where: { id },
-          data: { status: "ESTIMATED" },
-        });
-      }
+      await tx.inspection.updateMany({
+        where: { id, status: { in: [...PRE_ESTIMATE_INSPECTION_STATUSES] } },
+        data: { status: "ESTIMATED" },
+      });
 
       await tx.auditLog.create({
         data: {
@@ -237,11 +223,19 @@ export async function POST(
         },
       });
 
-      return tx.costEstimate.findMany({
-        where: { inspectionId: id },
-        orderBy: { createdAt: "asc" },
-      });
+      return {
+        costEstimate,
+        costEstimates: await tx.costEstimate.findMany({
+          where: { inspectionId: id },
+          orderBy: { createdAt: "asc" },
+        }),
+      };
     });
+    if (outcome.refused !== undefined) {
+      return apiError(request, { code: "VALIDATION", message: outcome.refused, status: 400 });
+    }
+    if (outcome.blocked) return blockedPricingResponse(blockedEstimatePricing(outcome.blocked));
+    const { costEstimate, costEstimates } = outcome;
 
     void notifyClientStepChange({ inspectionId: id, fromStatus: inspection.status });
 

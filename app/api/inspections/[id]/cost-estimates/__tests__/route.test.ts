@@ -13,6 +13,16 @@ const mockFindFirst = vi.fn();
 const mockEstimateCosts = vi.fn();
 const mockTransaction = vi.fn();
 const mockResolveInspectionRates = vi.fn();
+/** The job's selected work and its saved lines, as the transaction reads them. */
+const mockScopeItems = vi.fn();
+const mockSaved = vi.fn();
+const tx = {
+  $queryRaw: vi.fn(),
+  scopeItem: { findMany: mockScopeItems },
+  costEstimate: { deleteMany: vi.fn(), createMany: vi.fn(), findMany: mockSaved },
+  inspection: { updateMany: vi.fn() },
+  auditLog: { create: vi.fn() },
+};
 
 vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => mockGetServerSession(...a),
@@ -34,11 +44,17 @@ vi.mock("@/lib/prisma", () => ({
 
 import { POST } from "../route";
 
+const airMovers = {
+  id: "s1", itemType: "install_air_movers", description: "Air movers", quantity: 2, unit: "day",
+  specification: null, justification: null,
+};
+
 describe("cost-estimates POST", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetServerSession.mockResolvedValue({ user: { id: "u1" } });
     mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: null });
+    mockTransaction.mockImplementation((fn: (client: typeof tx) => unknown) => fn(tx));
   });
 
   it("rejects when no selected scope items", async () => {
@@ -46,8 +62,8 @@ describe("cost-estimates POST", () => {
       id: "i1",
       status: "SCOPED",
       propertyPostcode: "4000",
-      scopeItems: [],
     });
+    mockScopeItems.mockResolvedValue([]);
     const req = new NextRequest(
       "http://localhost:3001/api/inspections/i1/cost-estimates",
       {
@@ -65,18 +81,8 @@ describe("cost-estimates POST", () => {
       id: "i1",
       status: "SCOPED",
       propertyPostcode: "4000",
-      scopeItems: [
-        {
-          id: "s1",
-          itemType: "install_air_movers",
-          description: "Air movers",
-          quantity: 2,
-          unit: "day",
-          specification: null,
-          justification: null,
-        },
-      ],
     });
+    mockScopeItems.mockResolvedValue([airMovers]);
     mockEstimateCosts.mockResolvedValue({
       items: [
         {
@@ -108,18 +114,7 @@ describe("cost-estimates POST", () => {
         total: 88,
       },
     ];
-    mockTransaction.mockImplementation(async (fn: (tx: unknown) => unknown) => {
-      const tx = {
-        costEstimate: {
-          deleteMany: vi.fn(),
-          createMany: vi.fn(),
-          findMany: vi.fn().mockResolvedValue(saved),
-        },
-        inspection: { update: vi.fn() },
-        auditLog: { create: vi.fn() },
-      };
-      return fn(tx);
-    });
+    mockSaved.mockResolvedValue(saved);
 
     const req = new NextRequest(
       "http://localhost:3001/api/inspections/i1/cost-estimates",
@@ -134,6 +129,12 @@ describe("cost-estimates POST", () => {
     const json = await res.json();
     expect(json.costEstimates).toHaveLength(1);
     expect(json.summary.total).toBe(88);
+    // The scope is read while nobody else can price the job.
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mockScopeItems.mock.invocationCallOrder[0]);
+    // The project manager's own line stays.
+    expect(tx.costEstimate.deleteMany).toHaveBeenCalledExactlyOnceWith({
+      where: { inspectionId: "i1", OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] },
+    });
   });
 
   describe("RA-7893 business pricing", () => {
@@ -143,17 +144,6 @@ describe("cost-estimates POST", () => {
       status: "SCOPED",
       propertyPostcode: "4000",
       createdAt,
-      scopeItems: [
-        {
-          id: "s1",
-          itemType: "install_air_movers",
-          description: "Air movers",
-          quantity: 2,
-          unit: "day",
-          specification: null,
-          justification: null,
-        },
-      ],
     };
     const post = () =>
       POST(
@@ -167,6 +157,7 @@ describe("cost-estimates POST", () => {
     it("prices at the business's rates, resolved from the creator and creation time", async () => {
       const businessRates = { callOutFee: 150 };
       mockFindFirst.mockResolvedValue(scoped);
+      mockScopeItems.mockResolvedValue([airMovers]);
       mockResolveInspectionRates.mockResolvedValue({
         ok: true,
         rates: businessRates,

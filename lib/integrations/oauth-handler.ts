@@ -55,7 +55,12 @@ export async function storeTokens(
   refreshToken?: string,
   expiresIn?: number, // seconds until expiry
   expectedProvider?: string,
-  options: { status?: "CONNECTED" | "DISCONNECTED"; clearTenantId?: boolean } = {},
+  options: {
+    status?: "CONNECTED" | "DISCONNECTED";
+    clearTenantId?: boolean;
+    /** For a renewal: the sign-in it renews, as stored. Another one is left alone. */
+    renews?: string | null;
+  } = {},
 ): Promise<void> {
   await assertOAuthIntegration(integrationId, expectedProvider);
   const encryptedAccess = encryptToken(accessToken);
@@ -65,17 +70,24 @@ export async function storeTokens(
     ? new Date(Date.now() + expiresIn * 1000)
     : null;
 
-  await prisma.integration.update({
-    where: { id: integrationId },
-    data: {
-      accessToken: encryptedAccess,
-      refreshToken: encryptedRefresh,
-      tokenExpiresAt,
-      status: options.status ?? "CONNECTED",
-      ...(options.clearTenantId ? { tenantId: null } : {}),
-      syncError: null,
-    },
-  });
+  const data = {
+    accessToken: encryptedAccess,
+    refreshToken: encryptedRefresh,
+    tokenExpiresAt,
+    status: options.status ?? ("CONNECTED" as const),
+    ...(options.clearTenantId ? { tenantId: null } : {}),
+    syncError: null,
+  };
+  if (options.renews) {
+    // Somebody may have signed in to another company while this was renewed.
+    const { count } = await prisma.integration.updateMany({
+      where: { id: integrationId, refreshToken: options.renews },
+      data,
+    });
+    if (count === 0) throw new Error("The connection changed while it was being renewed. Try again");
+    return;
+  }
+  await prisma.integration.update({ where: { id: integrationId }, data });
 }
 
 /**
@@ -86,6 +98,10 @@ export async function getTokens(integrationId: string, expectedProvider?: string
   refreshToken: string | null;
   tokenExpiresAt: Date | null;
   isExpired: boolean;
+  /** The company this sign-in is for, read together with it. */
+  company: string | null;
+  /** The refresh token as stored, to tell this sign-in from a later one. */
+  storedRefreshToken: string | null;
 }> {
   const integration = await prisma.integration.findUnique({
     where: { id: integrationId },
@@ -123,6 +139,12 @@ export async function getTokens(integrationId: string, expectedProvider?: string
     refreshToken,
     tokenExpiresAt: integration.tokenExpiresAt,
     isExpired,
+    company:
+      integration.provider === "QUICKBOOKS" ? integration.realmId
+      : integration.provider === "SERVICEM8" ? integration.companyId
+      : integration.provider === "MYOB" || integration.provider === "XERO" ? integration.tenantId
+      : companyOf(integration),
+    storedRefreshToken: integration.refreshToken,
   };
 }
 
