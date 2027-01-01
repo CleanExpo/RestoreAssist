@@ -18,10 +18,13 @@ import {
 describe("normalizeScrapeUrl — planted SSRF / injection cases", () => {
   it("accepts allowlisted https listing URLs", () => {
     expect(
+      normalizeScrapeUrl("https://www.domain.com.au/1-test-st-brisbane-qld-4000-1"),
+    ).toMatch(/^https:\/\/www\.domain\.com\.au\//);
+    expect(
       normalizeScrapeUrl(
         "https://www.realestate.com.au/property-house-qld-brisbane-4000-1",
       ),
-    ).toMatch(/^https:\/\/www\.realestate\.com\.au\//);
+    ).toBeNull();
     expect(isAllowedScrapeUrl("https://www.domain.com.au/sale/1")).toBe(true);
   });
 
@@ -107,7 +110,7 @@ describe("request field clamps", () => {
   it("whitelists fallback sources only", () => {
     expect(
       sanitizeFallbackSources(["domain", "evil", "realestate", "domain"]),
-    ).toEqual(["domain", "realestate"]);
+    ).toEqual(["domain"]);
   });
 
   it("rejects oversized bodies", () => {

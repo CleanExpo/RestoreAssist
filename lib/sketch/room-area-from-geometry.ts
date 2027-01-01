@@ -108,7 +108,10 @@ export function isMeasuredRoom(obj: RoomGeometryObject): boolean {
     dataType === "room-label" ||
     dataType === "dim-label" ||
     dataType === "wall" ||
-    dataType === "wall-band"
+    dataType === "wall-band" ||
+    // 17/12/2026: a building outline from the address is a footprint, never a
+    // room. Even once confirmed it must not bill a floor area.
+    dataType === "building_outline"
   ) {
     return false;
   }

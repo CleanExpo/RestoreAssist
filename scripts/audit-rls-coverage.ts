@@ -215,6 +215,11 @@ export const SERVICE_ONLY = new Set<string>([
   // Content-bound floor-plan reference custody is only read or written by
   // authenticated server routes after explicit inspection tenancy checks.
   "SketchUnderlayReference",
+  // Address to layout (17/12/2026): BYOK property-data keys, the looked-up
+  // building outline and homeowner-supplied plans. Server routes only.
+  "PropertyDataConnection",
+  "InspectionPropertyOutline",
+  "ClientPlanSubmission",
   "SketchRoom",
   "EvidencePin",
   "AscoraIntegration",
