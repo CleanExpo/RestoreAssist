@@ -157,6 +157,23 @@ describe("RA-7968 recovery panel", () => {
     ).toBeInTheDocument();
   });
 
+  it("[recovery-panel] Retry on a screen left open past the day asks first, and sends nothing (RA-9362)", async () => {
+    const app = await boot(() => json({ error: "down" }, 503));
+    await addReading(app, "mutation-env", "environmental-data");
+    for (let n = 0; n < 6; n++) await app.readings.drainQueue();
+    vi.setSystemTime(START + 22 * HOUR);
+    await showPanel();
+    const retry = await screen.findByRole("button", { name: "Retry reading" });
+    expect(screen.queryByText(/may already be on the job/)).not.toBeInTheDocument();
+    const sends = app.posts("/done/").length;
+    vi.setSystemTime(START + 25 * HOUR);
+    fireEvent.click(retry);
+    expect(await screen.findByText(/Check the job's readings\. If it is there, remove this copy/)).toBeInTheDocument();
+    expect(app.posts("/done/")).toHaveLength(sends);
+    fireEvent.click(screen.getByRole("button", { name: "Retry reading" }));
+    await waitFor(() => expect(app.posts("/done/")).toHaveLength(sends + 1));
+  });
+
   it("[recovery-panel] offers to remove a reading only when it may already be on the job, and asks first", async () => {
     const app = await boot((url) =>
       url.includes("environmental") ? finishedJob() : json({ error: "down" }, 503),
