@@ -29,7 +29,12 @@ import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 import { holdDryingReadings } from "@/lib/drying-goal/evidence";
 import { applyRateLimit } from "@/lib/rate-limiter";
-import { groupReadings } from "@/lib/services/ai/group-readings";
+import { groupFigures } from "@/lib/moisture/scale-averages";
+import {
+  groupReadings,
+  type GroupReadingsResult,
+} from "@/lib/services/ai/group-readings";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
@@ -37,21 +42,7 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 
-type GroupResponse = {
-  groups: Array<{
-    name: string;
-    locations: string[];
-    readingIds: string[];
-    averageMoisture: number;
-    elevatedCount: number;
-  }>;
-  unsortedReadingIds: string[];
-};
-
-// Moisture %MC threshold above which a reading is "elevated" for summary badge.
-// 16%MC is a starting guide value for gypsum/timber, not a standard threshold:
-// no IICRC source for the number is cited (RA-8508 / RA-8511).
-const ELEVATED_THRESHOLD = 16;
+type GroupResponse = GroupReadingsResult;
 
 export async function POST(
   request: NextRequest,
@@ -100,18 +91,28 @@ export async function POST(
       });
     }
 
-    const readings = await prisma.moistureReading.findMany({
-      where: { inspectionId },
+    // References, withdrawn readings, humidity and temperature say nothing
+    // about which areas are wet.
+    const rows = await prisma.moistureReading.findMany({
+      // Left out here, not after `take`, or they could crowd out every reading.
+      where: {
+        inspectionId,
+        isBaseline: false,
+        invalidatedAt: null,
+        OR: [{ unit: null }, { unit: { notIn: ["RH", "CELSIUS"] } }],
+      },
       select: {
         id: true,
         location: true,
         surfaceType: true,
         moistureLevel: true,
         depth: true,
+        unit: true,
       },
       orderBy: { recordedAt: "asc" },
       take: 500,
     });
+    const readings = rows.filter((r) => isMoistureContentUnit(r.unit));
 
     if (readings.length === 0) {
       return NextResponse.json({
@@ -129,8 +130,7 @@ export async function POST(
             name: r.location,
             locations: [r.location],
             readingIds: [r.id],
-            averageMoisture: parseFloat(r.moistureLevel.toFixed(2)),
-            elevatedCount: r.moistureLevel >= ELEVATED_THRESHOLD ? 1 : 0,
+            ...groupFigures([r]),
           },
         ],
         unsortedReadingIds: [],
@@ -250,10 +250,7 @@ export async function PATCH(
       });
     }
 
-    let body: {
-      assignments?: Array<{ name?: string; readingIds?: string[] }>;
-      clearUnlisted?: boolean;
-    };
+    let body: { assignments?: unknown; clearUnlisted?: unknown } | null;
     try {
       body = await request.json();
     } catch {
@@ -264,7 +261,7 @@ export async function PATCH(
       });
     }
 
-    const assignments = Array.isArray(body.assignments) ? body.assignments : [];
+    const assignments = Array.isArray(body?.assignments) ? (body.assignments as unknown[]) : [];
     if (assignments.length === 0) {
       return apiError(request, {
         code: "VALIDATION",
@@ -276,17 +273,29 @@ export async function PATCH(
     const touchedIds = new Set<string>();
     type Op = { name: string; ids: string[] };
     const ops: Op[] = [];
+    // One bad group refuses the lot: skipping it would also let clearUnlisted
+    // wipe the labels of the readings it meant to name.
     for (const a of assignments) {
-      const name =
-        typeof a.name === "string" ? a.name.trim().slice(0, 200) : "";
-      const ids = Array.isArray(a.readingIds)
-        ? a.readingIds.filter(
-            (id): id is string => typeof id === "string" && id.length > 0,
-          )
-        : [];
-      if (!name || ids.length === 0) continue;
-      ids.forEach((id) => touchedIds.add(id));
-      ops.push({ name, ids });
+      const { name: rawName, readingIds } = (a ?? {}) as { name?: unknown; readingIds?: unknown };
+      const name = typeof rawName === "string" ? rawName.trim().slice(0, 200) : "";
+      const ids = Array.isArray(readingIds) ? [...new Set(readingIds as unknown[])] : [];
+      const valid = ids.filter((id): id is string => typeof id === "string" && id.length > 0);
+      if (!name || valid.length === 0 || valid.length !== ids.length) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Every group needs a name and at least one reading",
+          status: 400,
+        });
+      }
+      if (valid.some((id) => touchedIds.has(id))) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "A reading can only be in one group",
+          status: 400,
+        });
+      }
+      valid.forEach((id) => touchedIds.add(id));
+      ops.push({ name, ids: valid });
     }
 
     // updateMany with inspectionId guard prevents cross-inspection IDOR.
@@ -294,6 +303,19 @@ export async function PATCH(
       // The same lock, in the same order, as the drying sign-off. Taken in the
       // order the groups arrive, the two could each wait on the other.
       await holdDryingReadings(tx, inspectionId);
+      // A reading deleted or withdrawn since the preview: apply none of it, or
+      // clearUnlisted would wipe labels for a group that no longer stands.
+      const standing = await tx.moistureReading.count({
+        where: {
+          id: { in: [...touchedIds] },
+          inspectionId,
+          invalidatedAt: null,
+          ...(tenancy.data.childInspectionFilter && {
+            inspection: tenancy.data.childInspectionFilter,
+          }),
+        },
+      });
+      if (standing !== touchedIds.size) return null;
       let updated = 0;
       for (const op of ops) {
         const r = await (tx.moistureReading.updateMany as any)({
@@ -309,7 +331,7 @@ export async function PATCH(
         updated += r.count;
       }
       let cleared = 0;
-      if (body.clearUnlisted) {
+      if (body?.clearUnlisted === true) {
         const r = await (tx.moistureReading.updateMany as any)({
           where: {
             inspectionId,
@@ -325,6 +347,13 @@ export async function PATCH(
       }
       return { updated, cleared };
     });
+    if (!result) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "Some of these readings have been removed. Group the readings again.",
+        status: 409,
+      });
+    }
 
     await prisma.auditLog
       .create({
