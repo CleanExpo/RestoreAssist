@@ -335,6 +335,12 @@ export async function POST(
           ) {
             await undo(false, false);
           }
+          // One paid or opened meanwhile keeps its status, but it still wasn't
+          // sent just now.
+          await tx.invoice.updateMany({
+            where: { id, sentDate },
+            data: { sentDate: invoice.sentDate },
+          });
           await tx.invoiceEmail.delete({ where: { id: attempt.emailId } });
           await tx.invoiceAuditLog.delete({ where: { id: attempt.auditId } });
         });

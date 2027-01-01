@@ -23,9 +23,10 @@ vi.mock("next/navigation", () => ({
 
 import toast from "react-hot-toast";
 import { CHECK_LAST_INVOICE, NOT_KEPT, NOT_SIGNED_IN, postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
-import { ANOTHER_CUSTOMER } from "@/lib/invoices/former-customer";
+import { ANOTHER_CUSTOMER, ANSWER_FIRST } from "@/lib/invoices/former-customer";
 import NewInvoicePage from "../page";
 
+let timezone: string | null;
 let sent: Array<{ key: string | null; body: Record<string, unknown> }>;
 let answers: Array<() => Response | Promise<Response>>;
 /** Gives the job's own client, once called. */
@@ -42,12 +43,13 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   address.query = "";
+  timezone = null;
   clientsWait = null;
   vi.spyOn(console, "error").mockImplementation(() => {});
   sent = [];
   answers = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-    if (url === "/api/gst-treatment") return Response.json({ data: { country: "AU" } });
+    if (url === "/api/gst-treatment") return Response.json({ data: timezone ? { country: "NZ", timezone } : { country: "AU" } });
     if (url.startsWith("/api/inspections/")) {
       await new Promise<void>((answer) => (jobAnswers = answer));
       return Response.json({ inspection: { clientId: "client_a" } });
@@ -242,38 +244,62 @@ it("does not put the job's client over someone typed in while the job was loadin
 });
 
 it.each([
-  ["a correction", { "Phone": "07 9999" }, { clientId: "client_a", customerName: "Mock Client", customerPhone: "07 9999", customerAddress: "1 Example St" }],
-  ["someone else", { "Customer Name *": "Jo Mock", "Email *": "jo@example.com" }, { customerName: "Jo Mock", customerEmail: "jo@example.com", customerPhone: null }],
-])("keeps what was typed before the client list came: %s", async (_name, details, expected) => {
+  ["a phone number", { Phone: "07 9999" }],
+  ["a name and an address", { "Customer Name *": "Jo Mock", Address: "9 Mock St" }],
+  ["an email and an address", { "Email *": "jo@example.com", Address: "9 Mock St" }],
+])("mixes nothing of the link's client with %s typed before the list came", async (_name, details) => {
   address.query = "clientId=client_a";
   let listComes!: () => void;
   clientsWait = new Promise((done) => (listComes = done));
   const create = await open();
   for (const [label, value] of Object.entries(details)) type(label, value);
   await act(async () => listComes());
+  for (const label of ["Customer Name *", "Email *", "Phone", "Address"]) {
+    expect(field(label).value).toBe((details as Record<string, string>)[label] ?? "");
+  }
+  expect(toast).toHaveBeenLastCalledWith(expect.stringMatching(/Mock Client's details were not filled in/), expect.anything());
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
   await create();
-  expect(sent[0].body).toMatchObject(expected);
-  if (!("clientId" in expected)) expect(sent[0].body).not.toHaveProperty("clientId");
+  expect(sent[0].body).not.toHaveProperty("clientId");
 });
 
-it.each([
-  [/^same customer/i, { clientId: "client_a", customerPhone: "07 1", customerAddress: "1 Example St" }],
-  [/^another customer/i, { customerPhone: null, customerAddress: null }],
-])("asks whose details to use when another email was typed before the list came: %s", async (answer, expected) => {
-  address.query = "clientId=client_a";
-  let listComes!: () => void;
-  clientsWait = new Promise((done) => (listComes = done));
+it("fills in the client a link named when nothing was typed", async () => {
+  address.query = "clientId=client_a&customerName=Mock";
   const create = await open();
-  type("Customer Name *", "Mock Client");
-  type("Email *", "b@example.com");
-  await act(async () => listComes());
+  await create();
+  expect(sent[0].body).toMatchObject({ clientId: "client_a", customerName: "Mock Client", customerAddress: "1 Example St" });
+});
+
+it("asks whose address it is when the customer a link filled in is typed over", async () => {
+  address.query = "customerName=Mock+A&customerEmail=a%40example.com";
+  const create = await open();
+  type("Address", "1 Example St");
+  fireEvent.blur(field("Address"));
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  // Typed for the new customer, so it is theirs.
+  type("Phone", "07 9999");
   await create();
   expect(sent).toHaveLength(0);
-  expect(field("Address").value).toBe("");
-  fireEvent.click(screen.getByRole("button", { name: answer }));
+  expect(toast.error).toHaveBeenLastCalledWith(ANSWER_FIRST);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
   await create();
-  expect(sent[0].body).toMatchObject({ customerEmail: "b@example.com", ...expected });
-  if (!("clientId" in expected)) expect(sent[0].body).not.toHaveProperty("clientId");
+  expect(sent[0].body).toMatchObject({ customerName: "Jo Mock", customerPhone: "07 9999", customerAddress: null });
+});
+
+it("dates the invoice by the business's own day until another is chosen", async () => {
+  timezone = "Pacific/Auckland";
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-31T11:30:00Z") });
+  try {
+    const create = await open();
+    type("Customer Name *", "Jo Mock");
+    type("Email *", "jo@example.com");
+    await create();
+    expect(sent[0].body).toMatchObject({ invoiceDate: "2027-01-01", dueDate: "2027-01-31" });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("sends an emptied footer as empty, not as none", async () => {
@@ -291,9 +317,9 @@ it("takes the listed client's details off once the form names someone else", asy
   type("Select Client *", "client_a");
   type("Customer Name *", "Someone Else");
   type("Email *", "else@example.com");
-  // It says so first, then sends what is on screen.
   await create();
   expect(sent).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
   expect(toast).toHaveBeenLastCalledWith(ANOTHER_CUSTOMER);
   await create();
   expect(sent[0].body).toMatchObject({

@@ -334,7 +334,8 @@ export async function POST(request: NextRequest) {
       );
       const dueOn = readDay(dueDate, "dueDate");
       if (!dueOn) throw new InvoiceInputError("Due date is required");
-      const invoicedOn = readDay(invoiceDate, "invoiceDate") ?? (await billingToday(userId));
+      const today = await billingToday(userId);
+      const invoicedOn = readDay(invoiceDate, "invoiceDate") ?? today;
       checkDueDate(invoicedOn, dueOn);
       await checkEstimateLines(
         prisma,
@@ -376,7 +377,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const year = new Date().getFullYear();
+      const year = today.getUTCFullYear();
 
       // One number sequence per business, not per staff member.
       const sequenceScope = await invoiceSequenceScope(userId);

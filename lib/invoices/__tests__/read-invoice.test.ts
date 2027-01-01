@@ -248,3 +248,19 @@ it.each(["a:b@example.test", "a(b)@example.test", "a\\b@example.test", "a[b]@exa
 it.each(["jo.o'mock+job@example.test", "jo_mock-1@example.test"])("takes %s", (email) =>
   expect(readEmail(email, "customerEmail")).toBe(email),
 );
+
+it.each([
+  [`${"a".repeat(64)}@example.test`, true],
+  [`${"a".repeat(65)}@example.test`, false],
+  [`a@${"b".repeat(63)}.test`, true],
+  [`a@${"b".repeat(64)}.test`, false],
+  [`a@${`${"b".repeat(60)}.`.repeat(4)}test`, true],
+  [`abcdefghijkl@${`${"b".repeat(60)}.`.repeat(4)}test`, false],
+])("takes only an address a mail system can carry (%#)", (email, fits) => {
+  if (fits) expect(readEmail(email, "customerEmail")).toBe(email);
+  else expect(() => readEmail(email, "customerEmail")).toThrow(InvoiceInputError);
+});
+
+it.each(["0000-12-31", "0026-12-31"])("does not take %s for a date", (day) =>
+  expect(() => readDay(day, "dueDate")).toThrow(InvoiceInputError),
+);

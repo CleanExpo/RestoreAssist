@@ -32,9 +32,10 @@ import {
   isOutstanding,
   type InvoiceStatus,
 } from "@/lib/invoice-status";
-import { toLocalDateInputValue } from "@/lib/invoices/calc";
+import { useOrganizationGst } from "@/hooks/use-organization-gst";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
 import { formatDate } from "@/lib/formatters";
+import { writtenDay } from "@/lib/invoices/written-day";
 import {
   parseApiError,
   type ParsedApiError,
@@ -176,7 +177,8 @@ export default function InvoiceDetailPage({
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("BANK_TRANSFER");
   const [paymentReference, setPaymentReference] = useState("");
-  const [paymentDay, setPaymentDay] = useState(() => toLocalDateInputValue());
+  const [paymentDay, setPaymentDay] = useState("");
+  const { today } = useOrganizationGst();
   const [paymentNotes, setPaymentNotes] = useState("");
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [creatingCheckout, setCreatingCheckout] = useState(false);
@@ -279,12 +281,20 @@ export default function InvoiceDetailPage({
   // As it is now, for an answer that comes back later.
   const typedNow = useRef("");
   typedNow.current = JSON.stringify(typedPayment);
+  // Counts what is typed: the same amount typed again is another payment.
+  const typing = useRef(0);
 
   const clearPaymentForm = () => {
     setPaymentAmount("");
     setPaymentReference("");
     setPaymentNotes("");
-    setPaymentDay(toLocalDateInputValue());
+    setPaymentDay(today());
+  };
+
+  // The day it is now, not the day the page was opened or one left from before.
+  const openPaymentForm = () => {
+    setPaymentDay(today());
+    setShowRecordPayment(true);
   };
 
   /**
@@ -423,6 +433,7 @@ export default function InvoiceDetailPage({
     }
 
     const typed = typedPayment;
+    const typedAt = typing.current;
 
     try {
       setRecordingPayment(true);
@@ -438,7 +449,7 @@ export default function InvoiceDetailPage({
             "check-last-try":
               "Your last try may already have been recorded. Check the payments on this invoice, then try again if it is not there.",
             "not-kept":
-              "Nothing was recorded. This browser is not letting RestoreAssist keep a note of the payment, so it could be recorded twice. Allow site data for RestoreAssist, or use another browser.",
+              "This was not sent. This browser is not letting RestoreAssist keep a note of the payment, so it could be recorded twice. If you tried it before, check the payments on this invoice first. Then allow site data for RestoreAssist, or use another browser.",
           }[chosen.refused],
         );
         return;
@@ -474,7 +485,7 @@ export default function InvoiceDetailPage({
             : "Payment recorded successfully",
         );
         // Another one may have been typed while this was being saved.
-        if (typedNow.current === JSON.stringify(typed)) {
+        if (typing.current === typedAt) {
           setShowRecordPayment(false);
           clearPaymentForm();
         }
@@ -507,7 +518,7 @@ export default function InvoiceDetailPage({
       if (response.ok) {
         // An answer that was cut off may have had something to say.
         const answer = await response.json().catch(() => null);
-        if (!answer?.success) {
+        if (answer?.success !== true) {
           toast.error(
             `We could not confirm how the sync went. Check the invoice here and in ${provider}.`,
           );
@@ -668,7 +679,7 @@ export default function InvoiceDetailPage({
               Invoice {invoice.invoiceNumber}
             </h1>
             <p className="text-slate-600 dark:text-slate-400">
-              Created {formatDate(invoice.invoiceDate)}
+              Created {formatDate(writtenDay(invoice.invoiceDate))}
             </p>
           </div>
         </div>
@@ -714,7 +725,7 @@ export default function InvoiceDetailPage({
                 </button>
               )}
               <button
-                onClick={() => setShowRecordPayment(true)}
+                onClick={openPaymentForm}
                 className="flex items-center gap-2 px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg transition-colors"
               >
                 <DollarSign className="h-4 w-4" />
@@ -823,7 +834,7 @@ export default function InvoiceDetailPage({
         {invoice.paidDate && (
           <div className="flex items-center gap-2 text-sm text-success">
             <CheckCircle className="h-4 w-4" />
-            <span>Paid {formatDate(invoice.paidDate)}</span>
+            <span>Paid {formatDate(writtenDay(invoice.paidDate))}</span>
           </div>
         )}
         {/* External Sync Status */}
@@ -1106,7 +1117,7 @@ export default function InvoiceDetailPage({
                       </div>
                     </div>
                     <div className="text-sm text-slate-600 dark:text-slate-400">
-                      {formatDate(payment.paymentDate)}
+                      {formatDate(writtenDay(payment.paymentDate))}
                     </div>
                   </div>
                 ))}
@@ -1183,7 +1194,7 @@ export default function InvoiceDetailPage({
                             {v.invoiceNumber}
                           </a>
                           <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            {formatDate(v.invoiceDate)}
+                            {formatDate(writtenDay(v.invoiceDate))}
                           </div>
                         </div>
                         <div
@@ -1261,7 +1272,7 @@ export default function InvoiceDetailPage({
                   Due Date
                 </div>
                 <div className="font-medium text-slate-900 dark:text-white">
-                  {formatDate(invoice.dueDate)}
+                  {formatDate(writtenDay(invoice.dueDate))}
                 </div>
               </div>
             </div>
@@ -1313,7 +1324,12 @@ export default function InvoiceDetailPage({
             <h2 className="text-xl font-semibold text-slate-900 dark:text-white mb-4">
               Record Payment
             </h2>
-            <form method="post" onSubmit={handleRecordPayment} className="space-y-4">
+            <form
+              method="post"
+              onSubmit={handleRecordPayment}
+              onChange={() => (typing.current += 1)}
+              className="space-y-4"
+            >
               <div>
                 <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Amount Due: ${(invoice.amountDue / 100).toFixed(2)}
@@ -1343,7 +1359,7 @@ export default function InvoiceDetailPage({
                   id="payment-day"
                   type="date"
                   value={paymentDay}
-                  max={toLocalDateInputValue()}
+                  max={today()}
                   onChange={(e) => setPaymentDay(e.target.value)}
                   required
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"

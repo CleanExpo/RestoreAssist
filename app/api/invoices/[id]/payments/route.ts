@@ -8,7 +8,8 @@ import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { PaymentMethod } from "@prisma/client";
 import { isOutstanding } from "@/lib/invoice-status";
-import { InvoiceInputError, readDate } from "@/lib/invoices/read-invoice";
+import { billingToday } from "@/lib/invoices/billing-day";
+import { InvoiceInputError, readDay } from "@/lib/invoices/read-invoice";
 import {
   MAX_BODY_CACHE_BYTES,
   completeIdempotentSuccessInTransaction,
@@ -180,7 +181,12 @@ export async function POST(
       }
       let paidOn: Date | undefined;
       try {
-        paidOn = readDate(paymentDate, "paymentDate");
+        paidOn = readDay(paymentDate, "paymentDate");
+        if (paidOn && paidOn > (await billingToday(owned.userId))) {
+          throw new InvoiceInputError("The payment date has not come yet", {
+            paymentDate: "Must be today or earlier",
+          });
+        }
       } catch (error) {
         if (!(error instanceof InvoiceInputError)) throw error;
         return apiError(request, {

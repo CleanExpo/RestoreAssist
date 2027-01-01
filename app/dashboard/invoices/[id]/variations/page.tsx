@@ -23,6 +23,7 @@ import { formatDate, formatMoney, getCurrency } from "@/lib/locale/format";
 import toast from "react-hot-toast";
 import { useAsyncAction } from "@/lib/client/use-async-action";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { writtenDay } from "@/lib/invoices/written-day";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -272,7 +273,7 @@ export default function InvoiceVariationsPage({
               {formatMoney(invoice.totalIncGST, country)}
             </span>
           </p>
-          <p>Due: {formatDate(new Date(invoice.dueDate), country)}</p>
+          <p>Due: {formatDate(writtenDay(invoice.dueDate), country)}</p>
         </CardContent>
       </Card>
 

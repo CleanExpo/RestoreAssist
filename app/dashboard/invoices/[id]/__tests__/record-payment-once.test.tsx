@@ -293,7 +293,7 @@ it("sends nothing when the browser cannot keep a note of the payment", async () 
   await open();
   await pay("30");
   expect(keys).toHaveLength(0);
-  expect(toast.error).toHaveBeenLastCalledWith(expect.stringMatching(/^Nothing was recorded/));
+  expect(toast.error).toHaveBeenLastCalledWith(expect.stringMatching(/^This was not sent.*If you tried it before, check the payments/));
 });
 
 it("says the variations could not be loaded, never that there are none", async () => {
@@ -539,8 +539,38 @@ it("keeps another payment typed while the first is being recorded", async () => 
   expect(amountBox()).toHaveValue(45);
 });
 
+it("keeps an equal payment typed while the first is being recorded", async () => {
+  answers = [201];
+  let recorded!: () => void;
+  paymentWait = new Promise((done) => (recorded = done));
+  await open();
+  await pay("30");
+  fireEvent.change(amountBox(), { target: { value: "" } });
+  fireEvent.change(amountBox(), { target: { value: "30.00" } });
+  await act(async () => recorded());
+  expect(toast.success).toHaveBeenCalled();
+  expect(amountBox().value).toBe("30.00");
+});
+
+it("starts each payment on the day it is now", async () => {
+  const day = () => document.querySelector<HTMLInputElement>("#payment-day")!;
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 10, 12) });
+  try {
+    await open();
+    expect(day().value).toBe("2026-12-10");
+    fireEvent.change(day(), { target: { value: "2026-12-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    vi.setSystemTime(new Date(2026, 11, 11, 12));
+    await open();
+    expect(day().value).toBe("2026-12-11");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each([
   ["that it could not be confirmed, when the answer was cut off", null, "error", /could not confirm/],
+  ["that it could not be confirmed, when the answer isn't a yes", { success: "false" }, "error", /could not confirm/],
   ["that it was synced", { success: true }, "success", /synced successfully/],
 ] as const)("says %s", async (_name, answer, kind, message) => {
   syncAnswer = answer;

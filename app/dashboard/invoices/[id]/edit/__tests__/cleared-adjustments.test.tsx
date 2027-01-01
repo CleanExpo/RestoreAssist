@@ -12,7 +12,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import toast from "react-hot-toast";
-import { ANOTHER_CUSTOMER } from "@/lib/invoices/former-customer";
+import { ANOTHER_CUSTOMER, ANSWER_FIRST } from "@/lib/invoices/former-customer";
 import EditInvoicePage from "../page";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -155,6 +155,8 @@ it("takes the last customer's details off once the form names someone else", asy
   fireEvent.change(screen.getByDisplayValue("else@example.com"), { target: { value: "new@example.com" } });
   await save();
   expect(sent).toHaveLength(1);
+  expect(toast.error).toHaveBeenLastCalledWith(ANSWER_FIRST);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
   expect(toast).toHaveBeenLastCalledWith(ANOTHER_CUSTOMER);
   await save();
   expect(sent[1]).toMatchObject({
@@ -170,6 +172,12 @@ it("takes the details off when the email is a namesake's", async () => {
   fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
   await save();
   fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
+  // The name was filled in too, and may not be this person's.
+  await save();
+  expect(sent).toHaveLength(0);
+  fireEvent.change(screen.getByText("Customer Name *", { selector: "label" }).nextElementSibling!, {
+    target: { value: "Mock Customer" },
+  });
   await save();
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({ clientId: null, customerEmail: "else@example.com", customerPhone: null, customerABN: null });
@@ -183,6 +191,7 @@ it("still knows whose details they are after the client list was looked at", asy
   fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
   await save();
   expect(sent).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
   await save();
   expect(sent[0]).toMatchObject({ customerEmail: "else@example.com", customerPhone: null, customerABN: null });
 });
@@ -283,6 +292,7 @@ it("takes the details off even when one of them was corrected first", async () =
   fireEvent.change(box("Customer Name *"), { target: { value: "Someone Else" } });
   fireEvent.change(box("Email *"), { target: { value: "else@example.com" } });
   await save();
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
   await save();
   expect(sent.at(-1)).toMatchObject({ customerName: "Someone Else", customerPhone: null, customerABN: null });
 });
@@ -296,7 +306,27 @@ it("still knows whose details they are when Manual Entry is pressed again", asyn
   fireEvent.change(box("Email *"), { target: { value: "else@example.com" } });
   await save();
   expect(sent).toHaveLength(0);
-  expect(toast).toHaveBeenLastCalledWith(ANOTHER_CUSTOMER);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
   await save();
   expect(sent[0]).toMatchObject({ customerPhone: null, customerABN: null });
+});
+
+it("asks when only the client link could be someone else's, and names nothing that isn't there", async () => {
+  const { sent, save } = await open({ customerABN: null });
+  fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
+  await save();
+  expect(sent).toHaveLength(0);
+  expect(screen.getByRole("alert")).toHaveTextContent(/linked to their client record/);
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/phone|address|ABN/);
+  fireEvent.click(screen.getByRole("button", { name: /^same customer/i }));
+  await save();
+  expect(sent[0]).toMatchObject({ clientId: "client_a", customerConfirmed: true });
+});
+
+it("names only the details that are on the invoice", async () => {
+  const { save } = await open({ clientId: null, customerPhone: "07 1111" });
+  fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
+  await save();
+  expect(screen.getByRole("alert")).toHaveTextContent("Their phone and ABN are on this invoice.");
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/client record/);
 });

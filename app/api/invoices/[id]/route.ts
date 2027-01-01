@@ -458,6 +458,24 @@ export async function PUT(
       checkDueDate(invoicedOn ?? existing.invoiceDate, dueOn ?? existing.dueDate);
     }
 
+    // Another email or client may be another customer. Whatever would stay on
+    // the invoice from the last one has to be said to be theirs.
+    const stays = (sent: string | null | undefined, saved: string | null) =>
+      Boolean(saved?.trim()) && (sent === undefined ? !clientChanged : sent === saved);
+    if (
+      body.customerConfirmed !== true &&
+      (clientChanged || differs(sentEmail, existing.customerEmail)) &&
+      (stays(customerPhone, existing.customerPhone) ||
+        stays(customerAddress, existing.customerAddress) ||
+        stays(customerABN, existing.customerABN) ||
+        (!clientChanged && existing.clientId !== null))
+    ) {
+      throw new InvoiceInputError(
+        "The customer changed, and the phone, address, ABN or client on this invoice may be the last one's. Reload the page, check them, then save again.",
+        { customerConfirmed: "Must be true once the customer's details were checked" },
+      );
+    }
+
     /** A detail not sent stays as it is, unless it was the former client's. */
     const keepOrClear = (value: string | null | undefined) =>
       value === undefined && clientChanged ? null : value;

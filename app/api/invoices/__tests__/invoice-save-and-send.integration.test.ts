@@ -247,6 +247,29 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     });
   });
 
+  it("keeps details through a change of customer only when they are said to be theirs", async () => {
+    const invoice = await draft();
+    const details = { customerPhone: "07 1", customerAddress: "1 Example St", customerABN: "11 111 111 111" };
+    const { updatedAt } = await prisma.invoice.update({ where: { id: invoice.id }, data: details });
+    const customerEmail = "else@example.test";
+    for (const change of [
+      { customerEmail },
+      { customerEmail, customerName: "Someone Else", ...details },
+      { customerEmail, customerPhone: null, customerAddress: "2 Example St" },
+    ]) {
+      const refused = await put(invoice.id, { expectedUpdatedAt: updatedAt, ...change });
+      expect(refused.status).toBe(400);
+    }
+    expect(await saved(invoice.id)).toMatchObject({ customerEmail: invoice.customerEmail, ...details });
+    const own = { customerEmail, customerPhone: null, customerAddress: "2 Example St", customerABN: null };
+    expect((await put(invoice.id, { expectedUpdatedAt: updatedAt, ...own })).status).toBe(200);
+    const next = await saved(invoice.id);
+    expect(next).toMatchObject(own);
+    const confirmed = { customerEmail: "fixed@example.test", customerConfirmed: true };
+    expect((await put(invoice.id, { expectedUpdatedAt: next.updatedAt, ...confirmed })).status).toBe(200);
+    expect(await saved(invoice.id)).toMatchObject({ customerEmail: "fixed@example.test", customerAddress: "2 Example St" });
+  });
+
   it("makes nothing without a key to know a second try by", async () => {
     const request = json("POST", "", {
       customerName: "No Key",
@@ -735,6 +758,19 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     const after = await saved(invoice.id);
     expect(after.status).toBe("VIEWED");
     expect(after.publicToken).toBeTruthy();
+  });
+
+  it("does not say it was sent when it was paid while the email was being refused", async () => {
+    const invoice = await draft();
+    sendTransactionalEmail.mockImplementation(async () => {
+      await prisma.invoice.update({
+        where: { id: invoice.id },
+        data: { status: "PARTIALLY_PAID", amountPaid: 100, amountDue: { decrement: 100 } },
+      });
+      return { data: null, error: { name: "mailtrap_422", message: "no" } };
+    });
+    expect((await send(invoice.id)).status).toBe(503);
+    expect(await saved(invoice.id)).toMatchObject({ status: "PARTIALLY_PAID", amountPaid: 100, sentDate: null, emails: [] });
   });
 
   it.each([

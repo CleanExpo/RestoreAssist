@@ -41,10 +41,27 @@ export function readEmail(value: string, field: string): string {
   // either end of it, or next to another.
   const part = String.raw`[\p{L}\p{N}\p{M}!#$%&'*+/=?^_\x60{|}~-]+`;
   const name = `${part}(?:\\.${part})*`;
-  if (new RegExp(`^${name}@${label}(?:\\.${label})+$`, "u").test(email)) return email;
+  if (new RegExp(`^${name}@${label}(?:\\.${label})+$`, "u").test(email) && fitsMail(email)) return email;
   throw new InvoiceInputError("Customer email must be an email address", {
     [field]: "Must be an email address",
   });
+}
+
+/** As long as a mail system allows, counted the way it is sent. */
+function fitsMail(email: string): boolean {
+  const at = email.lastIndexOf("@");
+  const local = new TextEncoder().encode(email.slice(0, at)).length;
+  let domain: string;
+  try {
+    domain = new URL(`http://${email.slice(at + 1)}`).hostname;
+  } catch {
+    return false;
+  }
+  return (
+    local <= 64 &&
+    domain.split(".").every((part) => part.length <= 63) &&
+    local + 1 + domain.length <= 254
+  );
 }
 
 /** An id, or null when the field was left blank. Undefined when it was not sent. */
@@ -64,6 +81,8 @@ export function readDate(value: unknown, field: string): Date | undefined {
     const onCalendar = new Date(Date.UTC(year, month - 1, day));
     const date = new Date(value as string);
     if (
+      // A year typed short, such as 0026, is a slip.
+      year >= 1900 &&
       onCalendar.getUTCMonth() === month - 1 &&
       onCalendar.getUTCDate() === day &&
       !Number.isNaN(date.getTime())

@@ -21,11 +21,9 @@ import { apiErrorMessage } from "@/lib/api-error-message";
 import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
 import { lineItemsError } from "@/lib/invoices/line-items-error";
 import { USUAL_FOOTER } from "@/lib/invoices/usual-footer";
-import {
-  ANOTHER_CUSTOMER,
-  customerChange,
-  type FormCustomer,
-} from "@/lib/invoices/former-customer";
+import { writtenDay } from "@/lib/invoices/written-day";
+import { ANSWER_FIRST, type CustomerFields } from "@/lib/invoices/former-customer";
+import { useSameCustomer } from "@/hooks/use-same-customer";
 import { SameCustomerQuestion } from "@/components/invoices/SameCustomerQuestion";
 
 interface Client {
@@ -95,9 +93,6 @@ export default function EditInvoicePage({
   });
   // Whose details are in the form, so choosing a client fills them in once.
   const shownClientId = useRef("");
-  // Whoever the details were filled in for.
-  const former = useRef<FormCustomer | null>(null);
-  const [asking, setAsking] = useState(false);
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -117,6 +112,31 @@ export default function EditInvoicePage({
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerAddress, setCustomerAddress] = useState("");
   const [customerABN, setCustomerABN] = useState("");
+
+  const onScreen: CustomerFields = {
+    name: customerName,
+    email: customerEmail,
+    phone: customerPhone,
+    address: customerAddress,
+    abn: customerABN,
+  };
+  const fillIn = (customer: CustomerFields) => {
+    setCustomerName(customer.name);
+    setCustomerEmail(customer.email);
+    setCustomerPhone(customer.phone);
+    setCustomerAddress(customer.address);
+    setCustomerABN(customer.abn);
+  };
+  const { belongsTo, check: checkCustomer, question } = useSameCustomer({
+    now: onScreen,
+    linked: customerType === "client" && selectedClientId !== "",
+    takeOff: (left) => {
+      shownClientId.current = "";
+      setCustomerType("manual");
+      setSelectedClientId("");
+      fillIn(left);
+    },
+  });
 
   const [invoiceDate, setInvoiceDate] = useState(() =>
     toLocalDateInputValue(),
@@ -184,7 +204,7 @@ export default function EditInvoicePage({
           abn: inv.customerABN || "",
         };
         setSavedCustomer(saved);
-        former.current = saved;
+        belongsTo(saved);
         shownClientId.current = linkedId;
         setSelectedClientId(linkedId);
         setCustomerType(linkedId ? "client" : "manual");
@@ -194,25 +214,21 @@ export default function EditInvoicePage({
           setFetchError("Only draft invoices can be edited.");
           return;
         }
-        setCustomerName(inv.customerName || "");
-        setCustomerEmail(inv.customerEmail || "");
-        setCustomerPhone(inv.customerPhone || "");
-        setCustomerAddress(inv.customerAddress || "");
-        setCustomerABN(inv.customerABN || "");
+        fillIn(saved);
         setInvoiceDate(
           inv.invoiceDate
-            ? toLocalDateInputValue(new Date(inv.invoiceDate))
+            ? toLocalDateInputValue(writtenDay(inv.invoiceDate))
             : toLocalDateInputValue(),
         );
         setDueDate(
           inv.dueDate
-            ? toLocalDateInputValue(new Date(inv.dueDate))
+            ? toLocalDateInputValue(writtenDay(inv.dueDate))
             : addDaysLocalDateInputValue(new Date(), 30),
         );
         if (inv.invoiceDate && inv.dueDate) {
           const days = Math.round(
-            (new Date(inv.dueDate).getTime() -
-              new Date(inv.invoiceDate).getTime()) /
+            (writtenDay(inv.dueDate).getTime() -
+              writtenDay(inv.invoiceDate).getTime()) /
               (24 * 60 * 60 * 1000),
           );
           setDueInDays(days >= 0 ? days : 30);
@@ -285,15 +301,17 @@ export default function EditInvoicePage({
         : clients.find((c) => c.id === selectedClientId);
     if (!client) return;
     shownClientId.current = client.id;
-    setCustomerName(client.name);
-    setCustomerEmail(client.email);
-    setCustomerPhone(client.phone || "");
-    setCustomerAddress(client.address || "");
-    // A client has no saved ABN, and the last customer's is not theirs.
-    const abn = client.id === savedCustomer.clientId ? savedCustomer.abn : "";
-    setCustomerABN(abn);
-    former.current = { name: client.name, email: client.email };
-    setAsking(false);
+    const details = {
+      name: client.name,
+      email: client.email,
+      phone: client.phone || "",
+      address: client.address || "",
+      // A client has no saved ABN, and the last customer's is not theirs.
+      abn: client.id === savedCustomer.clientId ? savedCustomer.abn : "",
+    };
+    fillIn(details);
+    belongsTo(details);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each client chosen
   }, [selectedClientId, clients, savedCustomer]);
 
   useEffect(() => {
@@ -303,33 +321,6 @@ export default function EditInvoicePage({
       .catch(() => {})
       .finally(() => setLoadingClients(false));
   }, []);
-
-  /**
-   * Takes the former customer off the form once it names another, and asks when
-   * that isn't clear. True when the form has to be looked at before it is saved.
-   */
-  const noteAnotherCustomer = () => {
-    const change = customerChange(former.current, { name: customerName, email: customerEmail });
-    const details = [customerPhone, customerAddress, customerABN].some((value) => value.trim());
-    const ask = change === "ask" && (details);
-    setAsking(ask);
-    if (ask) return true;
-    if (change !== "another") return false;
-    takeCustomerOff();
-    return true;
-  };
-
-  const takeCustomerOff = () => {
-    former.current = null;
-    shownClientId.current = "";
-    setCustomerType("manual");
-    setSelectedClientId("");
-    setCustomerPhone("");
-    setCustomerAddress("");
-    setCustomerABN("");
-    setAsking(false);
-    toast(ANOTHER_CUSTOMER);
-  };
 
   const addLineItem = () => {
     setLineItems((prev) => [
@@ -403,7 +394,10 @@ export default function EditInvoicePage({
       toast.error("Customer email is required");
       return;
     }
-    if (noteAnotherCustomer()) return;
+    if (checkCustomer()) {
+      toast.error(ANSWER_FIRST);
+      return;
+    }
 
     const lineError = lineItemsError(lineItems);
     if (lineError) {
@@ -415,6 +409,8 @@ export default function EditInvoicePage({
     try {
       const payload: Record<string, unknown> = {
         expectedUpdatedAt: openedAt,
+        // Whose details these are was checked, or asked, just now.
+        customerConfirmed: true,
         customerName: customerName.trim(),
         customerEmail: customerEmail.trim(),
         customerPhone: customerPhone.trim() || null,
@@ -559,14 +555,9 @@ export default function EditInvoicePage({
                     // With no client chosen, the form is for whoever it was for.
                     if (!shownClientId.current) return;
                     // It still shows the client, and this is someone else.
-                    setCustomerName("");
-                    setCustomerEmail("");
-                    setCustomerPhone("");
-                    setCustomerAddress("");
-                    setCustomerABN("");
-                    setAsking(false);
+                    fillIn({ name: "", email: "", phone: "", address: "", abn: "" });
+                    belongsTo(null);
                     shownClientId.current = "";
-                    former.current = null;
                   }}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg border-2 transition-colors ${
                     customerType === "manual"
@@ -615,7 +606,7 @@ export default function EditInvoicePage({
                   type="text"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
-                  onBlur={noteAnotherCustomer}
+                  onBlur={checkCustomer}
                   required
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                 />
@@ -629,7 +620,7 @@ export default function EditInvoicePage({
                     type="email"
                     value={customerEmail}
                     onChange={(e) => setCustomerEmail(e.target.value)}
-                    onBlur={noteAnotherCustomer}
+                    onBlur={checkCustomer}
                     required
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                   />
@@ -642,6 +633,7 @@ export default function EditInvoicePage({
                     type="tel"
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
+                  onBlur={checkCustomer}
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                   />
                 </div>
@@ -653,6 +645,7 @@ export default function EditInvoicePage({
                 <textarea
                   value={customerAddress}
                   onChange={(e) => setCustomerAddress(e.target.value)}
+                  onBlur={checkCustomer}
                   rows={2}
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                 />
@@ -665,19 +658,11 @@ export default function EditInvoicePage({
                   type="text"
                   value={customerABN}
                   onChange={(e) => setCustomerABN(e.target.value)}
+                  onBlur={checkCustomer}
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                 />
               </div>
-              {asking && (
-                <SameCustomerQuestion
-                  email={customerEmail.trim()}
-                  onSame={() => {
-                    former.current = { name: customerName, email: customerEmail };
-                    setAsking(false);
-                  }}
-                  onAnother={takeCustomerOff}
-                />
-              )}
+              {question && <SameCustomerQuestion {...question} />}
             </div>
           </div>
 

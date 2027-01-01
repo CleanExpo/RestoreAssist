@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
+import { billingTimeZone } from "@/lib/invoices/billing-day";
 
 /** Read-only tenant tax treatment for every authenticated organisation member. */
 export async function GET() {
@@ -16,7 +17,8 @@ export async function GET() {
       });
     }
     const treatment = await resolveUserGstTreatment(session.user.id);
-    return NextResponse.json({ data: treatment });
+    const timezone = await billingTimeZone(session.user.id);
+    return NextResponse.json({ data: { ...treatment, timezone } });
   } catch (error) {
     return fromException(undefined, error, { stage: "gst-treatment:get" });
   }

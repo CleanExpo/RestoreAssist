@@ -543,6 +543,18 @@ describe("text someone typed", () => {
     expect(text).toMatch(/Second line - done/);
   });
 
+  it.each([
+    ["12 \u33A7, 3 \u33A5", "12 m/s, 3 m\u00B3"],
+    ["5 \u338D", "5 \u00B5g"],
+    ["1\u215F2 inch", "1 1/2 inch"],
+    ["10\u2081\u2082 and 10\u207F", "10_12 and 10^n"],
+    ["Item 1\u2460", "Item 1?"],
+    ["Cafe\u0301 T\u014Dtara", "Caf\u00E9 Totara"],
+    ["Brand\u2122 \uFB01t, 5\u20116 mm", "Brand(TM) fit, 5-6 mm"],
+  ])("never turns %s into something else", async (typed, printed) => {
+    expect((await pdfText(await withDescription(typed))).replace(/\s+/g, " ").replace("\u03BC", "\u00B5")).toContain(printed);
+  });
+
   it("prints all of a very long word, in good time", async () => {
     const started = performance.now();
     const text = await pdfText(await withDescription("i".repeat(20_000)));
