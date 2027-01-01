@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import {
   MOISTURE_GUIDE_VALUES,
+  materialName,
   dryingGoalProgressMessage,
   type DryingGoalBasis,
 } from "@/lib/iicrc-dry-standards";
@@ -129,7 +130,7 @@ const guideEntry = (row: DryingReading) => {
 };
 
 /** One name per material: "Timber / Hardwood" and "timber" are the same entry. */
-const surface = (row: DryingReading) => guideEntry(row)?.material ?? words(row.surfaceType);
+const surface = (row: DryingReading) => materialName(row.surfaceType);
 
 const surfaceAndScale = (row: DryingReading) =>
   JSON.stringify([surface(row), meterScale(row.unit)]);

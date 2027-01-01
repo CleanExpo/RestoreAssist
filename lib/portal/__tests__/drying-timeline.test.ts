@@ -431,4 +431,23 @@ describe("buildDryingTimeline - meter scales and depth labels (RA-9362)", () => 
     expect(label(ref, row(15, NOW, { unit }))).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
     expect(label(row(15, NOW, { unit }))).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
   });
+
+  it.each([
+    ["Timber / Hardwood", "timber"],
+    ["timber", " Timber /  hardwood "],
+  ])("holds %s's reference against a reading typed as %s", (referenceName, typed) => {
+    const ref = (unit: string | null) =>
+      row(7, FIVE_DAYS_AGO, { location: "Hallway", isBaseline: true, surfaceType: referenceName, unit });
+    const reading = row(11, NOW, { surfaceType: typed });
+    for (const unit of ["PERCENT_MC", "WME", null]) {
+      expect(label(ref(unit), reading)).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+    }
+    expect(label(ref("PERCENT_MC"), row(6, NOW, { surfaceType: typed }))).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+  });
+
+  it("a later dry reading finishes a wet one typed under the guide's other name", () => {
+    expect(label(row(40, FIVE_DAYS_AGO, { surfaceType: "Timber / Hardwood" }), row(8, NOW))).toBe(
+      DRY_COMPLETE_ESTIMATE_LABEL,
+    );
+  });
 });

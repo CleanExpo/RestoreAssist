@@ -22,7 +22,7 @@ it("every screen that saves a reading sends when it was taken", () => {
     .map(({ file, code }) => ({
       file,
       saves: code.match(SAVES)?.length ?? 0,
-      timed: code.match(/\.\.\.takenAtHeader\(/g)?.length ?? 0,
+      timed: code.match(/\bheaders: \{[^}]*\.\.\.takenAtHeader\(/g)?.length ?? 0,
     }))
     .filter(({ saves }) => saves > 0);
   expect(savers.length).toBeGreaterThanOrEqual(4);

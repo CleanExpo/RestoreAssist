@@ -14,6 +14,7 @@
 import { computeTargetCurve } from "@/lib/drying/target-curve";
 import {
   isProgressReading,
+  materialName,
   referencesOnScale,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
@@ -241,7 +242,7 @@ function groupByMaterialDepthAndScale<
   const groups = new Map<string, T[]>();
   for (const r of readings) {
     const key = JSON.stringify([
-      r.surfaceType,
+      materialName(r.surfaceType),
       (r.depth ?? "").trim().toLowerCase(),
       meterScale(r.unit),
     ]);

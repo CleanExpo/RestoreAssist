@@ -221,4 +221,12 @@ describe("the headline covers every spot, not only the last day's (RA-9362)", ()
     expect((await report(readings)).overallDryingStatus).toBe("PROGRESSING");
     expect((await report(readings, { materialTargets: { timber: 21 } })).overallDryingStatus).toBe("ACHIEVED");
   });
+
+  it.each([null, "WME"])("knows a %s reference by the guide's other name for the material", async (unit) => {
+    const r = await report([
+      { ...reference("Timber / Hardwood", unit), moistureLevel: 7 },
+      lounge("timber", "PERCENT_MC", 10, 11),
+    ]);
+    expect(r.overallDryingStatus).toBe("PROGRESSING");
+  });
 });
