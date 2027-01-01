@@ -26,6 +26,7 @@
 import { InvoiceStatus, Prisma, type IntegrationProvider } from "@prisma/client";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { CREDIT_APPLIED_ACTION, type CreditEvidence } from "@/lib/invoices/credit-evidence";
+import { isOutstanding } from "@/lib/invoice-status";
 import { prisma } from "@/lib/prisma";
 
 interface ExternalInvoiceRef {
@@ -309,6 +310,9 @@ export async function applyExternalBalance(
       });
       if (!invoice) throw new Error(`Invoice ${invoiceId} is no longer in scope`);
       if (invoice.status === InvoiceStatus.PAID) return "unchanged";
+      // RA-9211: a part payment never changes a draft, cancelled, written-off or
+      // refunded invoice.
+      if (balance.amountDueCents > 0 && !isOutstanding(invoice.status)) return "unchanged";
       if (payment && (await findRecorded(tx, input, payment.externalPaymentId))) {
         return "unchanged";
       }

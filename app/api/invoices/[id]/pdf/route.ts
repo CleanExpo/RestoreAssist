@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoicePDF } from "@/lib/invoices/pdf-generator";
+import { howToPayForInvoice } from "@/lib/invoices/payment-settings";
 import { uploadPDFToCloudinary } from "@/lib/cloudinary";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
@@ -121,6 +122,7 @@ export async function GET(
       lineItems: invoice.lineItems,
       payments: invoice.payments,
       businessInfo,
+      howToPay: await howToPayForInvoice(invoice),
     });
 
     // Upload PDF to Cloudinary and save URL

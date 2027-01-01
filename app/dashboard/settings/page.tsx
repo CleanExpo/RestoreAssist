@@ -12,7 +12,7 @@ import {
   Trash2,
   Edit,
   RefreshCw,
-  AlertTriangle,
+  AlertTriangle, Wallet
 } from "lucide-react";
 import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
@@ -375,6 +375,25 @@ export default function SettingsPage() {
 
       {/* RA-7432 — the onboarding business_profile step sends paid users here */}
       <BusinessDetailsSetting />
+
+      {/* Founder ruling 17/12/2026 — each business sets how its clients pay */}
+      <a
+        href="/dashboard/settings/payments"
+        className="flex items-center justify-between gap-4 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-100/40 dark:bg-slate-800/40 px-5 py-4 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors"
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="rounded-lg bg-brand-harbour-500/15 p-2 shrink-0">
+            <Wallet className="w-5 h-5 text-brand-harbour-700 dark:text-brand-harbour-400" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-medium text-slate-900 dark:text-white">How clients pay you</p>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+              Bank details and accepted payment methods on your invoices
+            </p>
+          </div>
+        </div>
+        <span className="text-sm text-brand-harbour-700 dark:text-brand-harbour-400 shrink-0">Open →</span>
+      </a>
 
       {/* Workstream C — Connections hub entry */}
       <a

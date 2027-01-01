@@ -48,6 +48,8 @@
  *    (dailyRunSlot), so a late run leaves no gap (RA-8215).
  *  - winback: email ledger key per expiry; the window is the day 30 days
  *    after expiry, opened at the daily slot so a late run leaves no gap.
+ *  - invoice-reminders: once per invoice per stage (unique PaymentReminder
+ *    claim before the send), off per business until switched on.
  *  - pricing-setup-reminders: once per owner (pricingReminderSentAt), off
  *    unless PRICING_REMINDER_ENABLED is "true", lapsed trials skipped.
  *  - founding-trial: email ledger key per business and notice; what is due is
@@ -116,6 +118,8 @@ export const PRODUCTION_ENABLED: readonly ProductionCron[] = [
   { path: "founding-trial-owed", cadence: "hourly", supportsDryRun: true },
   { path: "winback", cadence: "daily@23" },
   { path: "pricing-setup-reminders", cadence: "daily@19" },
+  // 21:00 UTC (07:00 AEST). Sends only for businesses that switched reminders on.
+  { path: "invoice-reminders", cadence: "daily@21", supportsDryRun: true },
 ];
 
 export const PRODUCTION_EXCLUDED: readonly ExcludedCron[] = [

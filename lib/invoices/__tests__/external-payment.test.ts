@@ -10,7 +10,7 @@
  */
 import { isChargeable } from "@/lib/invoices/chargeable";
 import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
-import { recordExternalInvoicePayment } from "@/lib/invoices/external-payment";
+import { applyExternalBalance, recordExternalInvoicePayment } from "@/lib/invoices/external-payment";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import * as PrismaPackage from "@prisma/client";
@@ -45,6 +45,10 @@ vi.mock("@/lib/auth/assert-tenancy", async (original) => ({
   resolveTotalsReach: async () => ({ ok: true, data: { userId: "user-1" } }),
 }));
 vi.mock("@/lib/integrations/sync-queue", () => ({ queueInvoiceSync: vi.fn() }));
+// Sending payments to Xero is proven in payment-push.test.ts.
+vi.mock("@/lib/integrations/xero/payment-push", () => ({
+  pushPaymentsToXero: async () => ({ sent: 0, failed: 0, skipped: 0 }),
+}));
 vi.mock("@/lib/jobs/webhook-reclaim", () => ({
   reclaimStaleWebhookEvents: async () => undefined,
   WebhookReclaimError: class extends Error {},
@@ -280,6 +284,25 @@ describe("each Xero path records the payment it settles", () => {
     expect(await db.invoiceAuditLog.count({ where: { action: "payment_received" } })).toBe(1);
   });
 });
+
+it.each(["DRAFT", "CANCELLED", "WRITTEN_OFF", "REFUNDED"] as const)(
+  "a part payment in Xero leaves a %s invoice as it is (RA-9211)",
+  async (status) => {
+    await db.invoice.updateMany({ data: { status } });
+    const before = await books();
+    await applyExternalBalance({
+      invoiceId: "inv-1",
+      invoiceScope: { externalInvoiceId: XERO_INVOICE, externalSyncProvider: "XERO", userId: "user-1", workspaceId: null },
+      provider: "XERO",
+      externalInvoiceId: XERO_INVOICE,
+      balance: {
+        totalPaidCents: 40_000, amountDueCents: 70_000, paidAt: new Date("2025-12-01"), credit: null, paymentIds: ["pay-1"],
+        payment: { externalPaymentId: "pay-1", amountCents: 40_000, reference: null },
+      },
+    });
+    expect(await books()).toEqual(before);
+  },
+);
 
 it("is paid in full on the day the last of the money came, in whatever order it is heard of", async () => {
   await db.invoicePayment.create({

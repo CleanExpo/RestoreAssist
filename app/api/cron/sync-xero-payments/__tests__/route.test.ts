@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+const pushPaymentsToXero = vi.fn();
 const closeLeftOpenCheckouts = vi.fn();
 const processXeroWebhookBatch = vi.fn();
 const getValidXeroAccessToken = vi.fn();
@@ -22,6 +23,9 @@ const cronJobRunFindFirst = vi.fn();
 const cronJobRunCreate = vi.fn();
 const cronJobRunUpdate = vi.fn();
 
+vi.mock("@/lib/integrations/xero/payment-push", () => ({
+  pushPaymentsToXero: (...a: unknown[]) => pushPaymentsToXero(...a),
+}));
 vi.mock("@/lib/invoices/left-open-checkouts", () => ({
   closeLeftOpenCheckouts: () => closeLeftOpenCheckouts(),
 }));
@@ -107,6 +111,7 @@ beforeEach(() => {
   invoiceFindMany.mockResolvedValue([{ id: "inv-1", externalInvoiceId: "xero-inv-1" }]);
   invoiceUpdate.mockResolvedValue({});
   invoiceTotal = 100_000;
+  pushPaymentsToXero.mockResolvedValue({ sent: 0, failed: 0, skipped: 0 });
   invoicePaymentCreate.mockResolvedValue({ id: "payment-row" });
 });
 
@@ -151,6 +156,12 @@ describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
     expect(invoicePaymentCreate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ amount: 75000 }) }),
     );
+  });
+
+  it("polls invoices the client has viewed, not only sent ones", async () => {
+    await GET(authorisedRequest());
+    const status = invoiceFindMany.mock.calls[0][0].where.status;
+    expect(status.in).toContain("VIEWED");
   });
 
   it("does not touch an invoice Xero still shows as unpaid", async () => {
@@ -233,3 +244,25 @@ describe("readiness comes from the owner", () => {
     expect(invoiceFindMany).toHaveBeenCalled();
   });
 });
+
+describe("payments recorded in RestoreAssist go to Xero (CRM audit fix 2)", () => {
+  it("pushes for each ready integration with its own scope and token, before polling", async () => {
+    await GET(authorisedRequest());
+    expect(pushPaymentsToXero).toHaveBeenCalledWith(
+      { id: "integ-1", userId: "user-1", workspaceId: null, tenantId: "tenant-1" },
+      "xero-token",
+    );
+    expect(pushPaymentsToXero.mock.invocationCallOrder[0]).toBeLessThan(
+      invoiceFindMany.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("a push failure does not stop the poll", async () => {
+    pushPaymentsToXero.mockRejectedValue(new Error("Xero down"));
+    xeroReturns({ Status: "PAID", AmountPaid: 10, AmountDue: 0 });
+    const res = await GET(authorisedRequest());
+    expect(res.status).toBe(200);
+    expect(invoiceUpdate).toHaveBeenCalled();
+  });
+});
+

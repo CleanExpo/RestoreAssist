@@ -36,6 +36,7 @@ vi.mock("@/lib/invoices/online-payment-availability", () => ({
   })),
 }));
 vi.mock("@/lib/lifecycle/subscribers/invoice-paid", () => ({ onInvoicePaid: vi.fn(async () => ({})) }));
+vi.mock("@/lib/invoices/payment-settings", () => ({ howToPayForInvoice: vi.fn(async () => []) }));
 vi.mock("@/lib/prisma", () => {
   const prisma = {
     invoice: {

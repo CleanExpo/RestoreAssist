@@ -16,8 +16,6 @@ import {
   withIdempotency,
 } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { requireAddon } from "@/lib/entitlements";
-import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
 import { resourceBillsToCaller } from "@/lib/organization-credits";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
@@ -68,19 +66,16 @@ export async function POST(
   }
   const userId = session.user.id;
 
-  // RA-6920 B4: manual/bank-deposit payment recording is gated by the
-  // recurring $11/mo PAYMENTS add-on. requireAddon returns a fail-closed 402
-  // (code ADDON_REQUIRED) when the workspace has no ACTIVE FeatureEntitlement.
-  // Existing workspaces that already recorded a manual payment before this
-  // gate shipped are grandfathered by scripts/grandfather-payments-addon.ts
-  // (run in the same deploy window as this PR) so they are not locked out.
-  const addonGate = await requireAddon(userId, PAYMENTS_SKU);
-  if (!addonGate.allowed) return addonGate.response;
+  // Founder ruling, Phill McGurk 17/12/2026: every licence records invoice
+  // payments (bank transfer, cash, cheque and the rest), and each business sets
+  // how it takes payment. The $11 PAYMENTS add-on now covers online card
+  // collection only (checkout and Stripe Connect), so this route no longer
+  // asks for it. RA-6920 B4 gated it here; that gate is removed on purpose.
 
   const { id } = await params;
 
-  // RA-7893: the PAYMENTS gate above reads the caller's CURRENT business, so
-  // the invoice must belong to that business (resourceBillsToCaller): never one
+  // RA-7893: the invoice must belong to the caller's CURRENT business
+  // (resourceBillsToCaller): never one
   // its creator made before joining it. Asked before a kept answer is given
   // back, which holds the invoice and its payments.
   const owned = await prisma.invoice.findUnique({
@@ -96,9 +91,10 @@ export async function POST(
   }
   if (!(await resourceBillsToCaller(userId, owned))) {
     return apiError(request, {
-      code: "PAYMENT_REQUIRED",
-      message: `The "${PAYMENTS_SKU}" add-on is required for this feature`,
-      status: 402,
+      code: "FORBIDDEN",
+      message:
+        "This invoice belongs to a business you no longer work in, so a payment cannot be recorded against it here",
+      status: 403,
     });
   }
   // A page from before this rule could record the same money twice.
@@ -158,6 +154,17 @@ export async function POST(
         return apiError(request, {
           code: "VALIDATION",
           message: `Unknown payment method. Use one of: ${Object.values(PaymentMethod).join(", ")}`,
+          status: 400,
+        });
+      }
+
+      // A card payment taken online arrives through the Stripe webhook, and an
+      // accounting-system payment through its sync. Neither is typed in by hand.
+      if (paymentMethod === "STRIPE" || paymentMethod === "EXTERNAL") {
+        return apiError(request, {
+          code: "VALIDATION",
+          message:
+            "Online card and accounting-system payments are recorded automatically. Choose bank transfer, cash, cheque, card (manual) or other.",
           status: 400,
         });
       }

@@ -11,6 +11,8 @@ import { shownDiscountCents } from "@/lib/invoices/calc";
 import { isChargeable } from "@/lib/invoices/chargeable";
 import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
+import { howToPayForInvoice } from "@/lib/invoices/payment-settings";
+import { reportError } from "@/lib/observability-report";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
 import { getFinancePartnerUrl } from "@/lib/invoices/finance-link";
 import {
@@ -197,8 +199,26 @@ export async function GET(
         online = false;
       }
     }
+    // How to pay: the owner id is read here, server-side, and never emitted.
+    const payee = await prisma.invoice.findUnique({
+      where: { id: dto.id },
+      select: {
+        userId: true,
+        createdAt: true,
+        invoiceNumber: true,
+        status: true,
+        amountDue: true,
+      },
+    });
+    // Best-effort, like the online payment check above.
+    const howToPay = payee
+      ? await howToPayForInvoice(payee).catch((err: unknown) => {
+          reportError(err, { stage: "invoice-public-how-to-pay" });
+          return [];
+        })
+      : [];
     return NextResponse.json({
-      invoice: dto,
+      invoice: { ...dto, howToPay },
       payment: {
         online,
         financeUrl: payable ? getFinancePartnerUrl(dto.amountDue, dto.currency) : null,

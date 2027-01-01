@@ -159,6 +159,8 @@ describe("production cron schedule (RA-7645)", () => {
     expect([...enabled].sort()).toEqual(
       [
         "cron-watchdog",
+        // CRM audit fix 1 (17/12/2026): off per business until switched on.
+        "invoice-reminders",
         "pricing-setup-reminders",
         "retry-failed-webhooks",
         "storage-mirror",
