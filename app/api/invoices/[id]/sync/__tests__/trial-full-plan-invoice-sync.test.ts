@@ -45,6 +45,7 @@ vi.mock("@/lib/prisma", () => ({
     invoice: {
       findUnique: (...a: unknown[]) => h.invoiceFindUnique(...a),
       update: (...a: unknown[]) => h.invoiceUpdate(...a),
+      updateMany: async () => ({ count: 1 }),
     },
     invoiceAuditLog: { create: async () => ({}) },
     integrationSyncLog: { create: async () => ({}) },
@@ -87,6 +88,7 @@ function setup(owner: string, invoiceWorkspaceId: string | null = null) {
   h.sessionUser = owner;
   h.invoiceFindUnique.mockResolvedValue({
     id: "inv-1", status: "SENT", currency: "AUD", workspaceId: invoiceWorkspaceId, lineItems: [],
+    totalIncGST: 11000, amountDue: 11000,
   });
   h.integrationFindMany.mockResolvedValue([{
     id: "xero-1", userId: owner, workspaceId: invoiceWorkspaceId, provider: "XERO", name: "Xero",
@@ -110,7 +112,7 @@ beforeEach(() => {
   h.workspace = null;
   h.grant = null;
   h.invoiceUpdate.mockResolvedValue({});
-  h.syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1" });
+  h.syncInvoiceToXero.mockResolvedValue({ invoiceId: "xero-inv-1", total: 110 });
 });
 
 describe("POST /api/invoices/[id]/sync — interactive integration access", () => {

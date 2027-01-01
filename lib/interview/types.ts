@@ -58,6 +58,8 @@ export interface Question {
 
   // Answer Options
   options?: QuestionOption[];
+  /** The lowest and highest a number can be. */
+  range?: { min: number; max: number };
 
   // Field Mapping
   fieldMappings: FieldMapping[];
@@ -120,6 +122,8 @@ export interface FieldMapping {
  * Question Context for Generation
  */
 export interface QuestionGenerationContext {
+  /** Carrying on an interview: just the questions it started with. */
+  questionIds?: Set<string>;
   formTemplateId: string;
   jobType?: string; // WATER_DAMAGE, MOLD, FIRE, etc.
   waterCategory?: string; // 1, 2, 3

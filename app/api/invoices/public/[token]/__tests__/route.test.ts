@@ -7,19 +7,25 @@ vi.mock("@/lib/rate-limiter", () => ({
   applyRateLimit: vi.fn().mockResolvedValue(null),
 }));
 
-const { invoiceFindFirst, invoiceUpdateMany } = vi.hoisted(() => ({
+const { $transaction, auditFindFirst, invoiceFindFirst, invoiceUpdateMany } = vi.hoisted(() => ({
+  $transaction: vi.fn(),
+  auditFindFirst: vi.fn(),
   invoiceFindFirst: vi.fn(),
   invoiceUpdateMany: vi.fn(),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
     invoice: {
       findFirst: invoiceFindFirst,
       updateMany: invoiceUpdateMany,
     },
-  },
-}));
+    invoiceAuditLog: { findFirst: auditFindFirst },
+    $transaction,
+  };
+  $transaction.mockImplementation((work: (tx: unknown) => unknown) => work(prisma));
+  return { prisma };
+});
 
 import { GET } from "../route";
 
@@ -132,6 +138,38 @@ describe("GET /api/invoices/public/[token]", () => {
     expect(json.invoice.contractor.businessName).toBe("Restore Co");
     expect(json.invoice.lineItems).toHaveLength(1);
     expect(json.invoice.publicToken).toBeUndefined();
+  });
+
+  it("names the discount, shipping and credit, without the columns behind them", async () => {
+    const minted = mintPublicToken();
+    invoiceFindFirst.mockResolvedValue({
+      id: "inv1",
+      status: "SENT",
+      // $200 of lines, 10% off, $50 shipping, and $30 credited.
+      subtotalExGST: 23000,
+      gstAmount: 2300,
+      totalIncGST: 25300,
+      amountPaid: 0,
+      amountDue: 22300,
+      discountAmount: 0,
+      discountPercentage: 10,
+      shippingAmount: 5000,
+      currency: "AUD",
+      publicToken: minted.token,
+      publicTokenExpiresAt: minted.expiresAt,
+      user: { businessName: "Co" },
+      lineItems: [{ id: "li1", subtotal: 20000 }],
+    });
+    auditFindFirst.mockResolvedValueOnce({ metadata: { creditCents: 3000, otherCents: 0 } });
+    const res = await GET(req(minted.token), {
+      params: Promise.resolve({ token: minted.token }),
+    });
+    const { invoice } = await res.json();
+    expect(invoice).toMatchObject({ discountCents: 2000, shippingCents: 5000, creditedCents: 3000 });
+    // Both read at one moment, so a credit cannot land between them.
+    expect($transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "RepeatableRead" });
+    expect(invoice).not.toHaveProperty("discountPercentage");
+    expect(invoice).not.toHaveProperty("shippingAmount");
   });
 
   it("returns 404 for expired token", async () => {

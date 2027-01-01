@@ -22,7 +22,8 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
   $transaction: mocks.transaction,
   user: { findUnique: mocks.user },
-  client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+  $executeRaw: async () => 0,
+    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
   report: { create: mocks.create, findFirst: mocks.reportFind },
   inspection: { findFirst: mocks.inspectionFind, updateMany: mocks.inspectionUpdate },
   idempotencyRecord: { updateMany: mocks.idemComplete, findUnique: mocks.idemFind },
@@ -87,7 +88,8 @@ beforeEach(() => {
   mocks.refund.mockResolvedValue({ refunded: true });
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
     report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate },
-    client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+    $executeRaw: async () => 0,
+    client: { findMany: async (args: unknown) => [await mocks.clientFind(args)].filter(Boolean), create: mocks.clientCreate, update: mocks.clientUpdate },
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
   mocks.idemComplete.mockResolvedValue({ count: 1 });
