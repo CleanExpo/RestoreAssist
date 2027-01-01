@@ -95,6 +95,14 @@ const S500_SEC = /\bS500[-:]\d{4}\s*§\s*(\d+(?:\.\d+)*)/gi;
 const S700_SEC = /\bS700[-:]\d{4}\s*§\s*(\d+)(?:\.\d+)*/gi;
 const IGNORE = "standards-cite-ignore";
 
+// TRANSITIONAL (S500:2025 migration, split of PR #2874): while the parts that
+// rewrite the remaining S500:2021 literals land, both editions pass this check.
+// The final part removes this allowance and adds lib/__tests__/s500-edition.guard.test.ts,
+// which then fails the build on any S500:2021.
+const TRANSITIONAL_YEARS: Record<string, number[]> = { S500: [2021] };
+const yearOk = (key: string, year: number, want: number) =>
+  year === want || (TRANSITIONAL_YEARS[key] ?? []).includes(year);
+
 const expectedYear: Record<string, number> = {};
 for (const [key, v] of Object.entries(STANDARDS_VERSIONS)) {
   expectedYear[key] = v.year;
@@ -192,7 +200,7 @@ function scanText(file: string, text: string): void {
       // which check 1a has already validated against its own registry.
       if (asSpans.some(([lo, hi]) => at >= lo && at < hi)) continue;
       const want = expectedYear[`S${std}`];
-      if (want !== undefined && Number(year) !== want) {
+      if (want !== undefined && !yearOk(`S${std}`, Number(year), want)) {
         violations.push({
           file,
           line: i + 1,
@@ -278,7 +286,7 @@ function scanJsonEditions(dir: string): void {
       const registryKey = std.startsWith("IICRC_") ? std.slice("IICRC_".length) : std;
       const want = expectedYear[registryKey];
       if (want === undefined) return; // not centrally pinned — skip
-      if (Number(edition) !== want) {
+      if (!yearOk(registryKey, Number(edition), want)) {
         violations.push({
           file: `${file} [${idx}]`,
           line: null,
