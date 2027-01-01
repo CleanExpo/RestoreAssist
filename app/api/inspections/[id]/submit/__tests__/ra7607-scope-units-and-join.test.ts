@@ -90,8 +90,9 @@ vi.mock("@/lib/nir-building-codes", () => ({
   getBuildingCodeRequirements: vi.fn().mockResolvedValue(null),
   checkBuildingCodeTriggers: vi.fn().mockReturnValue(null),
 }));
-vi.mock("@/lib/nir-cost-estimation", () => ({
-  estimateCosts: vi.fn().mockResolvedValue({ items: [], contingency: 0 }),
+vi.mock("@/lib/nir-cost-estimation", async (original) => ({
+  ...(await original<typeof import("@/lib/nir-cost-estimation")>()),
+  estimateCosts: vi.fn().mockResolvedValue({ items: [{ description: "Call-out", category: "Other", quantity: 1, unit: "job", rate: 100, subtotal: 100, isEstimated: true }], contingency: 0 }),
   resolveInspectionRates: vi.fn().mockResolvedValue({ ok: true, rates: null }),
 }));
 
@@ -131,13 +132,19 @@ vi.mock("@/lib/prisma", () => ({
           findFirst: async () => null,
           create: (...a: unknown[]) => mockClassificationCreate(...a),
         },
+        $queryRaw: async () => [],
+        inspection: { update: async () => ({}) },
+        scopeItem: {
+          findMany: async () => [],
+          createMany: (...a: unknown[]) => mockScopeItemCreateMany(...a),
+        },
+        costEstimate: {
+          deleteMany: async () => ({ count: 0 }),
+          createMany: (...a: unknown[]) => mockCostEstimateCreateMany(...a),
+        },
       }),
     affectedArea: {
       update: (...a: unknown[]) => mockAffectedAreaUpdate(...a),
-    },
-    scopeItem: { createMany: (...a: unknown[]) => mockScopeItemCreateMany(...a) },
-    costEstimate: {
-      createMany: (...a: unknown[]) => mockCostEstimateCreateMany(...a),
     },
   },
 }));

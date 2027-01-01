@@ -26,6 +26,18 @@ const build = (data: Record<string, unknown> = {}) =>
   } as Parameters<typeof buildStructuredBasicReport>[0]);
 
 describe("buildStructuredBasicReport — envelope & defaults", () => {
+  it("keeps work and hire that were set to none at none", () => {
+    const line = { description: "Air movers", quantity: 0, unit: "day" };
+    const result = build({
+      inspectionData: {
+        scopeItems: [{ ...line, isSelected: true }],
+        costEstimates: [{ ...line, rate: 40, subtotal: 0, total: 0 }],
+      },
+    });
+    expect(result.scopeItems[0].quantity).toBe(0);
+    expect(result.costEstimates[0]).toMatchObject({ quantity: 0, total: 0 });
+  });
+
   it("returns a typed envelope with version and report type", () => {
     const result = build();
     expect(result.type).toBe("restoration_inspection_report");

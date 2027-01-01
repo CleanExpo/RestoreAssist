@@ -550,7 +550,7 @@ export function buildStructuredBasicReport(data: {
       if (item.isSelected) {
         scopeItemsList.push({
           description: item.description || item.itemType || "",
-          quantity: item.quantity || 1,
+          quantity: item.quantity ?? 1,
           unit: item.unit || "JOB",
           justification: item.justification || null,
         });
@@ -575,7 +575,7 @@ export function buildStructuredBasicReport(data: {
     Array.isArray(inspectionData.costEstimates)
   ) {
     inspectionData.costEstimates.forEach((cost: any) => {
-      const quantity = Number(cost.quantity) || 1;
+      const quantity = Number(cost.quantity ?? 1);
       // An unset rate stays null ("Rate not set"), never 0 (printed $0.00).
       // A stored total or subtotal still counts when the rate is missing.
       const rate = setAmount(cost.rate);

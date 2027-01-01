@@ -14,11 +14,13 @@ import { NextRequest } from "next/server";
  * The real engine (estimateCosts) runs; only its rate lookup is replaced.
  */
 
-const { session, findFirst, transaction, inspectionRates, hiddenRanges } =
+const { session, findFirst, transaction, createMany, deleteMany, inspectionRates, hiddenRanges } =
   vi.hoisted(() => ({
     session: vi.fn(),
     findFirst: vi.fn(),
     transaction: vi.fn(),
+    createMany: vi.fn(),
+    deleteMany: vi.fn(),
     inspectionRates: vi.fn(),
     hiddenRanges: new Set<string>(),
   }));
@@ -122,9 +124,17 @@ beforeEach(() => {
     status: "SCOPED",
     propertyPostcode: "4000",
     createdAt: new Date("2026-10-10T00:00:00Z"),
-    scopeItems: SCOPE_ITEMS,
   });
-  transaction.mockResolvedValue([{ id: "ce1" }, { id: "ce2" }]);
+  transaction.mockImplementation((work: (tx: unknown) => unknown) => work({
+    $queryRaw: vi.fn(),
+    scopeItem: { findMany: async () => SCOPE_ITEMS },
+    costEstimate: {
+      deleteMany, createMany,
+      findMany: async () => createMany.mock.calls.flatMap(([{ data }]) => data),
+    },
+    inspection: { updateMany: vi.fn() },
+    auditLog: { create: vi.fn() },
+  }));
 });
 
 describe("POST cost-estimates: a rate that is not set (RA-8281 B2)", () => {
@@ -183,7 +193,8 @@ describe("POST cost-estimates: a rate that is not set (RA-8281 B2)", () => {
     // No partial sum of the priced line, and no summary of any kind.
     expect(body.summary).toBeUndefined();
     expect(body.costEstimates).toBeUndefined();
-    expect(transaction).not.toHaveBeenCalled();
+    expect(createMany).not.toHaveBeenCalled();
+    expect(deleteMany).not.toHaveBeenCalled();
   });
 
   it("never prices the unset rate at $0, the midpoint or a figure from the range", async () => {
@@ -237,6 +248,6 @@ describe("POST cost-estimates: a rate that is not set (RA-8281 B2)", () => {
     // 3 days at $40 and 2 days at $40, plus the 10% contingency.
     expect(body.summary.subtotal).toBe(200);
     expect(body.summary.total).toBe(220);
-    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(createMany).toHaveBeenCalledTimes(1);
   });
 });

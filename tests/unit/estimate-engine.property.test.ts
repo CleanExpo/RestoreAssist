@@ -217,7 +217,7 @@ describe("RA-7708 money oracle: NIR-2026-09-F1C142 fixture", () => {
 });
 
 describe("RA-7708 money oracle: no silent drops", () => {
-  it("4. every required scope item yields a line, priced or an explicit $0 'No rate configured' warning", async () => {
+  it("4. every required scope item yields a line: priced, or an explicit $0 line that says why", async () => {
     const scope = [
       { itemType: "air_mover", description: "Air mover", quantity: 4 },
       {
@@ -243,7 +243,10 @@ describe("RA-7708 money oracle: no silent drops", () => {
     expect(lines).toHaveLength(scope.length);
 
     for (const l of lines) {
-      const warned = l.description.startsWith(NO_RATE);
+      // Air movers asked for twice are the same work, so they are priced once.
+      const warned =
+        l.description.startsWith(NO_RATE) ||
+        l.description === "Counted in another line: Deploy air movers";
       if (warned) {
         expect(l.total).toBe(0);
         expect(l.rate).toBe(0);
@@ -257,7 +260,9 @@ describe("RA-7708 money oracle: no silent drops", () => {
     // Aliased onto the catalog, so priced.
     expect(byDesc("Air mover")?.description).toBe("Air mover");
     expect(byDesc("LGR dehumidifier")?.description).toBe("LGR dehumidifier");
-    expect(byDesc("Deploy air movers")?.description).toBe("Deploy air movers");
+    expect(byDesc("Deploy air movers")?.description).toBe(
+      "Counted in another line: Deploy air movers",
+    );
     // Unknown type: explicit warning line, never dropped.
     expect(byDesc("Mystery item")?.description).toBe(
       `${NO_RATE}: Mystery item`,

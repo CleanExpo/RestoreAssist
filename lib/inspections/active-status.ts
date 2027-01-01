@@ -14,6 +14,12 @@ export const INACTIVE_INSPECTION_STATUSES = [
 /** A job that reached its end. REJECTED never did; IN_BILLING has not yet. */
 export const FINISHED_INSPECTION_STATUSES = ["COMPLETED", "CLOSED"] as const;
 
+/**
+ * Submitted, and without its estimate yet: pricing the job moves it on from
+ * these. A draft stays one, or it could no longer be submitted.
+ */
+export const PRE_ESTIMATE_INSPECTION_STATUSES = ["SUBMITTED", "PROCESSING", "CLASSIFIED", "SCOPED"] as const;
+
 /** Finished, including a finished job since archived (it kept its finish date). */
 export function finishedJobWhere() {
   return {
