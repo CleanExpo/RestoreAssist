@@ -7,7 +7,16 @@ import {
   verifyPlatformSupportOperator,
 } from "@/lib/admin-auth";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
-import { PRICING_CONFIG } from "@/lib/pricing";
+import {
+  addonChange,
+  churn,
+  convertedTrial,
+  endedTrial,
+  everSubscribed,
+  notYetCharged,
+  recurringRevenue,
+  SUBSCRIPTION_HISTORY,
+} from "@/lib/analytics/billing-figures";
 import { fromException } from "@/lib/api-errors";
 
 // RA-1320 — module-scope response cache. billing-overview fires 11
@@ -51,41 +60,43 @@ export async function GET(request: NextRequest) {
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     const sixtyDaysAgo = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
 
-    // Fetch all data in parallel
+    // Every count is read from the database as it stood at one moment. Read one
+    // by one, a person who subscribed in between is in one group and not the other.
     const [
       subscriptionCounts,
-      activeMonthly,
-      activeYearly,
+      activePlans,
+      subscribedInTrial,
       trialsExpiringSoon,
-      canceledLast30,
+      subscriptionHistories,
+      endedTrials,
+      convertedTrials,
       addonRevenue,
       addonRevenuePrev,
       recentAddons,
       totalUsers,
       creditStats,
       monthlyRevenueTrend,
-    ] = await Promise.all([
+    ] = await prisma.$transaction([
       // Subscription distribution
       prisma.user.groupBy({
         by: ["subscriptionStatus"],
+        orderBy: { subscriptionStatus: "asc" },
         _count: { id: true },
         where: { subscriptionStatus: { not: null } },
       }),
 
-      // Active monthly subscribers
-      prisma.user.count({
-        where: {
-          subscriptionStatus: "ACTIVE",
-          subscriptionPlan: "Monthly Plan",
-        },
+      // Active subscribers by the plan name Stripe gave them
+      prisma.user.groupBy({
+        by: ["subscriptionPlan"],
+        orderBy: { subscriptionPlan: "asc" },
+        _count: { id: true },
+        where: { subscriptionStatus: "ACTIVE" },
       }),
 
-      // Active yearly subscribers
-      prisma.user.count({
-        where: {
-          subscriptionStatus: "ACTIVE",
-          subscriptionPlan: "Yearly Plan",
-        },
+      // Those of them whose trial still has days to run, who may not have been charged
+      prisma.user.findMany({
+        where: { subscriptionStatus: "ACTIVE", trialEndsAt: { gt: now } },
+        select: { subscriptionPlan: true, trialEndsAt: true, subscriptionEndsAt: true },
       }),
 
       // RA-1330 — previously fetched up to 1000 trial users just to
@@ -102,13 +113,13 @@ export async function GET(request: NextRequest) {
         },
       }),
 
-      // Users who canceled in last 30 days
-      prisma.user.count({
-        where: {
-          subscriptionStatus: "CANCELED",
-          updatedAt: { gte: thirtyDaysAgo },
-        },
-      }),
+      // When each account's subscription began and ended
+      prisma.user.findMany({ where: everSubscribed, select: SUBSCRIPTION_HISTORY }),
+
+      // Trial conversion: of the trials that are over, how many subscribed. One
+      // group for both counts; a trial still running has not decided yet.
+      prisma.user.count({ where: endedTrial(now) }),
+      prisma.user.count({ where: convertedTrial(now) }),
 
       // Add-on revenue (completed purchases, last 30 days)
       prisma.addonPurchase.aggregate({
@@ -170,24 +181,18 @@ export async function GET(request: NextRequest) {
           AND "purchasedAt" >= NOW() - INTERVAL '6 months'
         GROUP BY to_char("purchasedAt", 'YYYY-MM')
         ORDER BY month ASC
-      `.catch(
-        () =>
-          [] as Array<{
-            month: string;
-            addon_revenue: number;
-            purchase_count: bigint;
-          }>,
-      ),
-    ]);
+      `,
+    ], { isolationLevel: "RepeatableRead" });
 
-    // Calculate MRR. The Yearly SKU was retired from the catalog
-    // (RA-6929/6930/6931 collapse), but grandfathered "Yearly Plan"
-    // subscribers still bill at the legacy $1188/yr — count their MRR from a
-    // stable local constant rather than the removed PRICING_CONFIG.pricing.yearly.
-    const LEGACY_YEARLY_AMOUNT_AUD = 1188;
-    const monthlyMRR = activeMonthly * PRICING_CONFIG.pricing.monthly.amount;
-    const yearlyMRR = activeYearly * (LEGACY_YEARLY_AMOUNT_AUD / 12);
-    const totalMRR = monthlyMRR + yearlyMRR;
+    // Somebody who has subscribed but pays nothing until their free days end
+    // brings nothing in yet: what they have agreed to is given on its own.
+    const waiting = subscribedInTrial.filter((account) => notYetCharged(account, now));
+    const committed = recurringRevenue(waiting.map((account) => ({ name: account.subscriptionPlan, count: 1 })));
+    const recurring = recurringRevenue([
+      ...activePlans.map((plan) => ({ name: plan.subscriptionPlan, count: plan._count.id })),
+      ...waiting.map((account) => ({ name: account.subscriptionPlan, count: -1 })),
+    ]);
+    const totalMRR = recurring.monthly.revenue + recurring.yearly.revenue;
 
     // Calculate ARR
     const totalARR = totalMRR * 12;
@@ -206,46 +211,27 @@ export async function GET(request: NextRequest) {
     const expiredCount = statusMap["EXPIRED"] || 0;
     const pastDueCount = statusMap["PAST_DUE"] || 0;
 
-    // Trial conversion: users who were on trial and are now active
-    // Approximate by looking at active users who have a trialEndsAt in the past
-    const convertedTrials = await prisma.user.count({
-      where: {
-        subscriptionStatus: "ACTIVE",
-        trialEndsAt: { not: null },
-      },
-    });
-    const totalEverTrialed = convertedTrials + trialCount + canceledCount;
     const conversionRate =
-      totalEverTrialed > 0
-        ? Math.round((convertedTrials / totalEverTrialed) * 100)
-        : 0;
+      endedTrials > 0 ? Math.round((convertedTrials / endedTrials) * 100) : 0;
 
-    // Churn rate (canceled last 30 days / active at start of period)
-    const activeAtPeriodStart = activeCount + canceledLast30;
-    const churnRate =
-      activeAtPeriodStart > 0
-        ? Math.round((canceledLast30 / activeAtPeriodStart) * 100 * 10) / 10
-        : 0;
+    // Cancellations in the last 30 days, and the share of those subscribed at
+    // the start of them who left.
+    const { count: canceledLast30, rate: churnRate, undated: undatedSubscribers } = churn(
+      subscriptionHistories,
+      thirtyDaysAgo,
+      now,
+    );
 
     // Add-on revenue change
     const addonRevenueThisMonth = addonRevenue._sum.amount || 0;
     const addonRevenuePrevMonth = addonRevenuePrev._sum.amount || 0;
-    const addonRevenueChange =
-      addonRevenuePrevMonth > 0
-        ? Math.round(
-            ((addonRevenueThisMonth - addonRevenuePrevMonth) /
-              addonRevenuePrevMonth) *
-              100,
-          )
-        : addonRevenueThisMonth > 0
-          ? 100
-          : 0;
+    const addonRevenueChange = addonChange(addonRevenueThisMonth, addonRevenuePrevMonth);
 
     // Trials expiring soon (within 7 days) — resolved at fetch time by the
     // count query above (RA-1330). Kept as a named local for readability.
 
     // Build monthly revenue trend with subscription MRR estimate
-    const revenueTrend = (monthlyRevenueTrend as any[]).map((row: any) => ({
+    const revenueTrend = monthlyRevenueTrend.map((row) => ({
       month: row.month,
       addonRevenue: Number(row.addon_revenue) || 0,
       purchaseCount: Number(row.purchase_count) || 0,
@@ -256,9 +242,14 @@ export async function GET(request: NextRequest) {
     const responseBody = {
       mrr: {
         total: totalMRR,
-        monthly: monthlyMRR,
-        yearly: yearlyMRR,
+        monthly: recurring.monthly.revenue,
+        yearly: recurring.yearly.revenue,
         formatted: `$${totalMRR.toLocaleString("en-AU", { minimumFractionDigits: 2 })}`,
+      },
+      /** Subscribed, with the first charge still to come. */
+      committed: {
+        count: waiting.length,
+        monthly: committed.monthly.revenue + committed.yearly.revenue,
       },
       arr: {
         total: totalARR,
@@ -277,8 +268,10 @@ export async function GET(request: NextRequest) {
           expiredCount +
           pastDueCount,
         byPlan: {
-          monthly: activeMonthly,
-          yearly: activeYearly,
+          monthly: recurring.monthly.count,
+          yearly: recurring.yearly.count,
+          // Counted as active, but with no monthly or yearly price to add.
+          other: recurring.other,
         },
       },
       metrics: {
@@ -286,6 +279,7 @@ export async function GET(request: NextRequest) {
         churnRate,
         trialsExpiringSoon,
         canceledLast30Days: canceledLast30,
+        undatedSubscribers,
       },
       addonRevenue: {
         thisMonth: addonRevenueThisMonth,
