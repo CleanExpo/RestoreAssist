@@ -163,6 +163,22 @@ describe("contractor control of the client's opt-out", () => {
     expect(h.update).not.toHaveBeenCalled();
   });
 
+  it("keeps an apostrophe in an email as typed", async () => {
+    await put({ email: "o'brien@example.test" });
+    expect(written().email).toBe("o'brien@example.test");
+  });
+
+  it.each(["pat\uD800@example.test", "a".repeat(320) + "@example.test"])("refuses an email it would have to alter", async (email) => {
+    expect((await put({ email })).status).toBe(400);
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a form opened before the email was changed elsewhere", async () => {
+    const res = await put({ loadedEmail: "before-the-change@example.test" });
+    expect(res.status).toBe(409);
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
   it("leaves it alone when the field is omitted", async () => {
     await put({});
 

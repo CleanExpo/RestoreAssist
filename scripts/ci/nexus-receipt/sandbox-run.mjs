@@ -11,6 +11,7 @@ import {
   REVIEW_TIMEOUT_SECONDS, TIMEOUT_EXIT,
   configText, packageDirFromBin, reviewArgs, reviewEnv, reviewPrompt,
 } from './sandbox-lib.mjs';
+import { HIDDEN_EXIT, HIDDEN_REFUSAL, hiddenProblems } from './hidden-files.mjs';
 
 const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
 
@@ -126,6 +127,11 @@ export async function runReview({
   if (allowProjectConfig !== true && hasProjectConfig(checkout)) {
     console.log(PROJECT_CONFIG_REFUSAL);
     return PROJECT_CONFIG_EXIT;
+  }
+  // No override, not even for the proof's exec suite (RA-9197).
+  if (hiddenProblems(checkout).length > 0) {
+    console.log(HIDDEN_REFUSAL);
+    return HIDDEN_EXIT;
   }
   const codex = findCodex();
   if (!codex) return 127;

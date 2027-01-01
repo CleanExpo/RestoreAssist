@@ -27,6 +27,13 @@ export async function mirrorClaimProgressLifecycleState(
     previousState: ClaimState;
     currentState: ClaimState;
     closedAt?: Date | null;
+    /**
+     * The version the caller read its `previousState` from. When given, the
+     * update only lands if the row is still at that version, so the audit
+     * trail's fromState can't go stale under a concurrent transition.
+     */
+    expectedVersion?: number;
+    expectedId?: string;
   },
 ): Promise<{ version: number | null }> {
   const row = await tx.claimProgress.findFirst({
@@ -38,13 +45,16 @@ export async function mirrorClaimProgressLifecycleState(
     },
     select: { id: true, version: true },
   });
+  if (args.expectedId !== undefined && row?.id !== args.expectedId) {
+    throw new ClaimProgressMirrorConflict();
+  }
   if (!row) {
     // Nothing to mirror: progress tracking was never started for this job.
     return { version: null };
   }
 
   const updated = await tx.claimProgress.updateMany({
-    where: { id: row.id, version: row.version },
+    where: { id: row.id, version: args.expectedVersion ?? row.version },
     data: {
       previousState: args.previousState,
       currentState: args.currentState,
@@ -55,5 +65,5 @@ export async function mirrorClaimProgressLifecycleState(
   if (updated.count === 0) {
     throw new ClaimProgressMirrorConflict();
   }
-  return { version: row.version + 1 };
+  return { version: (args.expectedVersion ?? row.version) + 1 };
 }

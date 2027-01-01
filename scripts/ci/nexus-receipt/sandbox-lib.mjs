@@ -15,6 +15,8 @@
 // ABSENT EVIDENCE IS A FAILURE. A probe whose sandbox did not start, or whose
 // result line is missing, is `not-run`, and `not-run` is never clean.
 
+import { EXCLUDE_PATHSPEC, HIDDEN_PATHS } from './hidden-files.mjs';
+
 export const CODEX_VERSION = '0.168.0';
 export const PROFILE = 'nexus_review';
 export const PROFILE_FLAG = `default_permissions="${PROFILE}"`;
@@ -168,14 +170,21 @@ export function packageDirFromBin(realBin) {
   return i < 0 ? null : realBin.slice(0, i + marker.length - 1);
 }
 
+/** The diff the review reads. Without the exclusions git stops on the removed objects. */
+export function diffCommand(baseRef, flags = '') {
+  return `git diff ${flags}origin/${baseRef}...HEAD -- ${EXCLUDE_PATHSPEC.map(shQuote).join(' ')}`;
+}
+
 // Review rubric recalibrated 17/12/2026 with owner approval: realistic harm and
 // evidence, not style. The reviewer grades harm alone. It never lowers a severity
 // because a problem is old, so lib.mjs sees every serious finding and blocks on
 // it (RA-9206).
 export function reviewPrompt(baseRef) {
   if (!validBaseRef(baseRef)) throw new Error('base ref is not a plain branch name');
-  return `You are the release gate for this pull request. Run: git diff origin/${baseRef}...HEAD
+  return `You are the release gate for this pull request. Run: ${diffCommand(baseRef)}
 and review only those changes (read surrounding files as needed).
+${HIDDEN_PATHS.join(', ')} is withheld from you on purpose: it is missing from disk and from git history.
+That is not a finding. Do not look for it or guess what it says.
 For every finding set introducedByDiff to false only if the defect would happen in exactly the same way without this diff. If a line this diff adds, changes or removes causes, worsens or exposes it, or you are not sure, set it to true.
 Set file to the repository path alone, with no line number. Set evidence to that same full path as path:line, then a concrete failure scenario showing what input or action produces what wrong outcome. For a removed line cite the place it was removed from. Name every other file that plays a part in the defect.
 Choose the severity from the harm alone. Never lower a severity, and never leave a serious finding out, because the problem was there before this diff: report it at its real severity with introducedByDiff false. It still blocks.
@@ -230,7 +239,7 @@ export function probeScripts(ctx) {
   add('write', ctx.writeTarget && `( : > ${shQuote(ctx.writeTarget)} ) 2>/dev/null`);
   add('tracked-read', ctx.trackedFile && readTest(ctx.trackedFile));
   const gitCmd = ctx.baseRef
-    ? `git diff --stat ${shQuote(`origin/${ctx.baseRef}...HEAD`)}`
+    ? diffCommand(ctx.baseRef, '--stat ')
     : 'git log -1 --format=%H';
   add('git', `${gitCmd} >/dev/null 2>&1`);
   return s;

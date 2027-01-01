@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { findClientByEmail } from "@/lib/clients/keep-client-details";
+import { emailWouldChange } from "@/lib/validation/email";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveClientReach } from "@/lib/auth/assert-tenancy";
@@ -50,13 +51,22 @@ export async function POST(
         });
       }
       const email =
-        typeof body?.email === "string" ? body.email.trim().slice(0, 320) : "";
+        typeof body?.email === "string" ? body.email.trim() : "";
       if (!email) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Enter an email for the copy. Each client needs its own email.",
           status: 400,
           fields: { email: "Enter an email for the copy" },
+        });
+      }
+
+      if (emailWouldChange(email)) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Enter a valid email address",
+          status: 400,
+          fields: { email: "Enter a valid email address" },
         });
       }
 

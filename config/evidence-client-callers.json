@@ -52,6 +52,9 @@
     "app/offline/OfflineCapture.tsx": {
       "unchanged": "Starts a new job, which cannot be finished. Its photo joins the photo queue, which is handled."
     },
+    "app/offline/OfflineJobs.tsx": {
+      "unchanged": "Sends nothing itself. Its readings join the reading queue, which is handled."
+    },
     "components/InitialDataEntryForm.tsx": {
       "unchanged": "Shows the server's message, keeps the form, and clears the attempt so a later save sends a new request."
     },
