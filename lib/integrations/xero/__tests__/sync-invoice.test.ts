@@ -24,6 +24,7 @@ vi.mock("../../gst-treatment-rules", () => ({
 
 import { syncInvoiceToXero } from "../../xero";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
+import { ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE } from "@/lib/invoices/__tests__/fixtures/adjusted-invoice";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -113,6 +114,24 @@ describe("syncInvoiceToXero", () => {
     expect(result.status).toBe("SUBMITTED");
   });
 
+  it("changes the invoice it made before, by its id and not by its number", async () => {
+    const answer = (InvoiceID: string) => ({ Invoices: [{ InvoiceID, InvoiceNumber: "INV-001", Total: 330 }] });
+    const known = makeInvoice({ externalInvoiceId: "xero-1", externalSyncProvider: "XERO" });
+    const fetchMock = mockFetchOnce(200, answer("xero-1"));
+    vi.stubGlobal("fetch", fetchMock);
+    await syncInvoiceToXero(known, makeIntegration());
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].InvoiceID).toBe("xero-1");
+
+    vi.stubGlobal("fetch", mockFetchOnce(200, answer("another")));
+    await expect(syncInvoiceToXero(known, makeIntegration())).rejects.toThrow(/not xero-1/);
+
+    // Its number in another system is not one in this.
+    const elsewhere = mockFetchOnce(200, answer("xero-2"));
+    vi.stubGlobal("fetch", elsewhere);
+    await syncInvoiceToXero(makeInvoice({ externalInvoiceId: "9", externalSyncProvider: "MYOB" }), makeIntegration());
+    expect(JSON.parse(elsewhere.mock.calls[0][1].body).Invoices[0]).not.toHaveProperty("InvoiceID");
+  });
+
   // RA-7650: the category alone would tax a GST-free Rounding line in Xero.
   it("RA-7650: sends a Rounding line's own GST treatment", async () => {
     const fetchMock = mockFetchOnce(200, {
@@ -135,6 +154,51 @@ describe("syncInvoiceToXero", () => {
 
     const sent = JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].LineItems;
     expect(sent.map((l: { TaxType: string }) => l.TaxType)).toEqual(["OUTPUT", "NONE"]);
+  });
+
+  it.each([ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE])(
+    "sends discount and shipping lines that add up to the invoice (%#)",
+    async (adjusted) => {
+      const fetchMock = mockFetchOnce(200, {
+        Invoices: [{ InvoiceID: "x", InvoiceNumber: "INV-001", Status: "SUBMITTED" }],
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await syncInvoiceToXero(makeInvoice(adjusted), makeIntegration());
+
+      const sent = JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].LineItems;
+      expect(
+        sent.map((l: any) => [Number(l.LineAmount), l.TaxAmount, l.TaxType]),
+      ).toEqual([
+        [100, undefined, "OUTPUT"],
+        [100, undefined, "NONE"],
+        [-10, -1, "OUTPUT"],
+        [-10, 0, "NONE"],
+        [50, 5, "OUTPUT"],
+      ]);
+      const cents = (field: string) =>
+        sent.reduce((sum: number, l: any) => sum + Math.round((l[field] ?? 0) * 100), 0);
+      expect(cents("LineAmount")).toBe(adjusted.subtotalExGST);
+      // Xero works out the GST on the first line itself: $10.
+      expect(cents("TaxAmount") + 1000).toBe(adjusted.gstAmount);
+    },
+  );
+
+  it("sends the account chosen for a line, and leaves out one Xero would refuse", async () => {
+    const fetchMock = mockFetchOnce(200, {
+      Invoices: [{ InvoiceID: "x", InvoiceNumber: "INV-001", Status: "SUBMITTED" }],
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const line = (xeroAccountCode: string | null) => ({
+      ...makeInvoice().lineItems![0],
+      xeroAccountCode,
+    });
+    await syncInvoiceToXero(
+      makeInvoice({ lineItems: [line("215"), line(null), line("not an account code")] }),
+      makeIntegration(),
+    );
+    const sent = JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].LineItems;
+    expect(sent.map((l: { AccountCode?: string }) => l.AccountCode)).toEqual(["215", undefined, undefined]);
   });
 
   it("recovers from 409 by updating the existing invoice", async () => {

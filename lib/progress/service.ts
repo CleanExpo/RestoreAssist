@@ -37,9 +37,11 @@ import {
   recordTransitionBlocked,
   recordTransitionSuccess,
 } from "@/lib/telemetry/progress";
-import { classifyGaps } from "./gate-policy";
 import type { GuardContext, GuardResult } from "./guards/types";
+import { classifyGaps } from "./gate-policy";
 import { isCloseConflict, lockCloseEvidence } from "./lock-close-evidence";
+import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
+import { holdDryingReadings } from "@/lib/drying-goal/evidence";
 import {
   assertInspectionTenancy,
   assertReportTenancy,
@@ -96,9 +98,8 @@ export interface TransitionArgs {
  *
  * This function adds the missing WHICH-report dimension. The rule is exactly
  * `assertReportTenancy`'s, and is delegated to it so there is one place to
- * change it: the report owner; an ADMIN — per the database — of the owner's
- * own organisation; or an allowlisted platform-support ADMIN
- * (`PLATFORM_SUPPORT_USER_IDS`, fails closed when unset).
+ * change it: the report owner, or an ADMIN — per the database — of the owner's
+ * own organisation. RestoreAssist staff are no exception (RA-9330).
  *
  * RA-7628: `actorRole` is deliberately NOT consulted. It was a global ADMIN
  * bypass, and every firm that self-registers is ADMIN of its own account, so
@@ -325,7 +326,7 @@ export async function transition(
       };
     }
   }
-  const context = {
+  const guardContext = {
     claimProgressId: cp.id,
     reportId: cp.reportId,
     inspectionId,
@@ -351,17 +352,36 @@ export async function transition(
       ...(financial && { financial: true }),
     };
   };
-  const initial = await runGuard(prisma, context);
-  if (!initial.passed) return guardFailure(initial);
+  let firstCheck: GuardResult;
+  try {
+    firstCheck = await runGuard(prisma, guardContext);
+  } catch (err) {
+    // Nothing was written: the step is safe to try again.
+    console.error("[progress.transition] guard read failed", err);
+    void recordTransitionBlocked({
+      claimProgressId: cp.id,
+      transitionKey: args.key,
+      userId: args.actorUserId,
+      payload: { code: "INTERNAL", stage: "guard" },
+    });
+    return {
+      ok: false,
+      code: "INTERNAL",
+      message: "The checks for this step could not be completed; try again",
+    };
+  }
+  if (!firstCheck.passed) return guardFailure(firstCheck);
 
   // Optimistic-locked write (CLAUDE.md rule 9 analogue — never read-then-write).
   const expectedVersion = args.expectedVersion ?? cp.version;
   try {
     const result = await prisma.$transaction(async (tx) => {
-      let guardSnapshot = initial;
+      let guardSnapshot = firstCheck;
       let linkInspectionId: string | null = null;
       if (readsJob) {
-        const locked = await lockCloseEvidence(tx, context);
+        // Incident writes take this lock before their rows, so it comes first.
+        await lockInspectionIncidents(tx, inspectionId);
+        const locked = await lockCloseEvidence(tx, guardContext);
         if (!locked) throw new StaleVersionError();
         if (locked.wrongReport) {
           return {
@@ -372,7 +392,7 @@ export async function transition(
             } satisfies GuardResult,
           };
         }
-        guardSnapshot = await runGuard(tx, { ...context, inspectionId: locked.inspectionId });
+        guardSnapshot = await runGuard(tx, { ...guardContext, inspectionId: locked.inspectionId });
         if (!guardSnapshot.passed) return { failed: guardSnapshot };
         // The steps after a cleared hold read the claim's own job link, so an
         // older claim that names only its report is linked to its job here.
@@ -393,6 +413,22 @@ export async function transition(
           linkInspectionId = locked.inspectionId;
         }
       }
+      // RA-8808: an incident saved since the first check must still hold the
+      // claim, so steps that depend on incidents are checked again here, in
+      // the transaction that moves the claim and with incident writes queued.
+      if (!readsJob && cp.inspectionId && INCIDENT_CHECKED_STEPS.has(args.key)) {
+        await lockInspectionIncidents(tx, cp.inspectionId);
+        guardSnapshot = await runGuard(tx, guardContext);
+        if (!guardSnapshot.passed) return { failed: guardSnapshot };
+      }
+      // RA-8804: the same for drying. A wet reading saved since the first
+      // check still holds the claim.
+      if (cp.inspectionId && DRYING_CHECKED_STEPS.has(args.key)) {
+        await holdDryingReadings(tx, cp.inspectionId);
+        guardSnapshot = await runGuard(tx, guardContext);
+        if (!guardSnapshot.passed) return { failed: guardSnapshot };
+      }
+
       const updated = await tx.claimProgress.updateMany({
         where: {
           id: cp.id, version: expectedVersion,
@@ -625,7 +661,25 @@ function computeIntegrityHash(args: {
  * Guards implement the Stage × Required Evidence matrix from Board
  * minutes §5.2 — see lib/progress/guards/ for the 20 per-key handlers.
  */
-async function runGuard(db: Prisma.TransactionClient, ctx: GuardContext): Promise<GuardResult> {
+/** Steps that need drying to be met and signed off on the latest readings. */
+const DRYING_CHECKED_STEPS: ReadonlySet<TransitionKey> = new Set<TransitionKey>([
+  "certify_drying",
+  "initiate_closeout",
+]);
+
+/** The steps whose guards read WHS incidents. */
+export const INCIDENT_CHECKED_STEPS: ReadonlySet<TransitionKey> = new Set<TransitionKey>([
+  "attest_stabilisation",
+  "whs_incident_raised",
+  "whs_cleared",
+  "initiate_closeout",
+  "close_claim",
+]);
+
+async function runGuard(
+  db: typeof prisma | Prisma.TransactionClient,
+  ctx: GuardContext,
+): Promise<GuardResult> {
   const { guardFor } = await import("./guards");
   const guard = guardFor(ctx.key);
   return guard(db, ctx);

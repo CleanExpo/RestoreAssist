@@ -39,17 +39,3 @@ export function inheritGstRate(
   }
   return bestRate;
 }
-
-/**
- * Resolve a request line's gstRate: explicit values (including 0) win;
- * nullish falls back to the inherited parent rate. Uses nullish coalescing
- * so `0` is never coerced to 10 (the RA-7096 `|| 10` bug).
- */
-export function resolveLineGstRate(
-  itemGstRate: number | null | undefined,
-  inheritedGstRate: number,
-): number {
-  return itemGstRate === undefined || itemGstRate === null
-    ? inheritedGstRate
-    : Number(itemGstRate);
-}

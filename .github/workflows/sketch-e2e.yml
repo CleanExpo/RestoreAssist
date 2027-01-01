@@ -46,11 +46,15 @@ on:
       - "lib/scheduling/**"
       - "app/api/operations/**"
       - "components/dashboard/SimpleModeExploreBanner.tsx"
+      - "components/dashboard/Today.tsx"
       - "e2e/v1-reference-claim.spec.ts"
       - "e2e/dashboard-connected-journey.spec.ts"
+      - "e2e/demo-floor-plan-restorer.spec.ts"
+      - "tests/helpers/seed-home-page.ts"
       - "e2e/inspection-floor-plan-flow.spec.ts"
       - "lib/dashboard/**"
       - "app/dashboard/page.tsx"
+      - "app/dashboard/DashboardHome.tsx"
       - "app/dashboard/nav-config.ts"
       - "app/dashboard/components/**"
       - "config/vitest.config.js"
@@ -418,6 +422,7 @@ jobs:
           e2e/first-tradie-flow.spec.ts
           e2e/moisture-p2-claim-integrity.spec.ts
           e2e/dashboard-connected-journey.spec.ts
+          e2e/demo-floor-plan-restorer.spec.ts
           e2e/inspection-floor-plan-flow.spec.ts
           e2e/offline-moisture-sync.spec.ts
           e2e/room-observations.spec.ts

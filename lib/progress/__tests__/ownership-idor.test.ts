@@ -149,12 +149,13 @@ describe("assertReportOwnership (RA-1828 tenancy gate)", () => {
     if (!res.ok) expect(res.code).toBe("NOT_FOUND");
   });
 
-  it("RA-7628: allows an allowlisted platform-support ADMIN across organisations", async () => {
+  it("RA-9330: refuses allowlisted RestoreAssist staff across organisations", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "someone_else," + ATTACKER);
     reportFindUnique.mockResolvedValue(reportOwnedByA());
     callerInDb("ADMIN", OTHER_ORG);
     const res = await assertReportOwnership(REPORT_ID, ATTACKER, ADMIN);
-    expect(res.ok).toBe(true);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.code).toBe("NOT_FOUND");
   });
 
   it("RA-7628: refuses that operator when PLATFORM_SUPPORT_USER_IDS is unset", async () => {

@@ -14,6 +14,7 @@
  * Reasons are plain English for the office: they are shown in the UI.
  */
 import type { PrismaClient } from "@prisma/client";
+import { unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
 import type { GuardResult } from "./types";
 
 type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident" | "dryingGoalRecord">;
@@ -29,12 +30,7 @@ export async function closeReadinessChecks(
       where: { inspectionId, status: "PENDING" },
     }),
     prisma.wHSIncident.count({
-      where: {
-        inspectionId,
-        severity: { in: ["HIGH", "CRITICAL"] },
-        // OPEN, UNDER_REVIEW and REQUIRES_ESCALATION are all unresolved.
-        status: { not: "CLOSED" },
-      },
+      where: unresolvedBlockingIncidents(inspectionId),
     }),
     prisma.dryingGoalRecord.findFirst({
       where: { inspectionId },

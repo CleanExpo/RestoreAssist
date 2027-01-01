@@ -34,6 +34,7 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: async () => null,
     },
     invoice: { findMany: async () => [] },
+    invoiceAuditLog: { findMany: async () => [] },
     cronJobRun: {
       findFirst: async () => null,
       create: async () => ({ id: "run_1" }),

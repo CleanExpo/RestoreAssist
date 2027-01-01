@@ -176,28 +176,19 @@ export class ServiceM8Client extends BaseIntegrationClient {
    */
   async fetchClients(): Promise<ExternalClientData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const clients = await this.makeRequest<ServiceM8ClientRecord[]>(
-        "/client.json?%24filter=active%20eq%201",
-      );
+    const clients = await this.makeRequest<ServiceM8ClientRecord[]>(
+      "/client.json?%24filter=active%20eq%201",
+    );
+    if (!Array.isArray(clients)) throw new Error("ServiceM8 clients were not a list");
 
-      const mappedClients: ExternalClientData[] = clients.map((client) => ({
-        externalId: client.uuid,
-        name: client.company_name || `${client.first} ${client.last}`.trim(),
-        email: client.email || undefined,
-        phone: client.phone || client.mobile || undefined,
-        address: this.formatAddress(client),
-        rawData: client as unknown as Record<string, unknown>,
-      }));
-
-      await this.logSyncResult("CLIENTS", mappedClients.length);
-      return mappedClients;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("CLIENTS", 0, 0, errorMessage);
-      throw error;
-    }
+    return clients.map((client) => ({
+      externalId: client.uuid,
+      name: client.company_name || `${client.first} ${client.last}`.trim(),
+      email: client.email || undefined,
+      phone: client.phone || client.mobile || undefined,
+      address: this.formatAddress(client),
+      rawData: client as unknown as Record<string, unknown>,
+    }));
   }
 
   /**
@@ -205,109 +196,20 @@ export class ServiceM8Client extends BaseIntegrationClient {
    */
   async fetchJobs(): Promise<ExternalJobData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const jobs = await this.makeRequest<ServiceM8Job[]>(
-        "/job.json?%24filter=active%20eq%201",
-      );
+    const jobs = await this.makeRequest<ServiceM8Job[]>(
+      "/job.json?%24filter=active%20eq%201",
+    );
+    if (!Array.isArray(jobs)) throw new Error("ServiceM8 jobs were not a list");
 
-      const mappedJobs: ExternalJobData[] = jobs.map((job) => ({
-        externalId: job.uuid,
-        title: job.generated_job_id || `Job ${job.uuid.slice(0, 8)}`,
-        status: this.mapJobStatus(job.status),
-        clientExternalId: job.company_uuid || undefined,
-        address: job.job_address || undefined,
-        description: job.job_description || undefined,
-        rawData: job as unknown as Record<string, unknown>,
-      }));
-
-      await this.logSyncResult("JOBS", mappedJobs.length);
-      return mappedJobs;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("JOBS", 0, 0, errorMessage);
-      throw error;
-    }
-  }
-
-  /**
-   * Sync clients to database
-   */
-  async syncClients(): Promise<number> {
-    const clients = await this.fetchClients();
-    let synced = 0;
-
-    for (const client of clients) {
-      await prisma.externalClient.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: client.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: client.externalId,
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: (client.rawData ?? null) as any,
-        },
-        update: {
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: (client.rawData ?? null) as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      synced++;
-    }
-
-    return synced;
-  }
-
-  /**
-   * Sync jobs to database
-   */
-  async syncJobs(): Promise<number> {
-    const jobs = await this.fetchJobs();
-    let synced = 0;
-
-    for (const job of jobs) {
-      await prisma.externalJob.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: job.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: job.externalId,
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: (job.rawData ?? null) as any,
-        },
-        update: {
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: (job.rawData ?? null) as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      synced++;
-    }
-
-    return synced;
+    return jobs.map((job) => ({
+      externalId: job.uuid,
+      title: job.generated_job_id || `Job ${job.uuid.slice(0, 8)}`,
+      status: this.mapJobStatus(job.status),
+      clientExternalId: job.company_uuid || undefined,
+      address: job.job_address || undefined,
+      description: job.job_description || undefined,
+      rawData: job as unknown as Record<string, unknown>,
+    }));
   }
 
   /**

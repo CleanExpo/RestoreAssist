@@ -203,7 +203,7 @@ describe("whsClearedGuard", () => {
       baseCtx(),
     );
     expect(res.passed).toBe(false);
-    expect(res.reason).toContain("still unresolved");
+    expect(res.reason).toContain("remain unresolved");
   });
 
   it("counts incidents under review or escalated, not only open ones", async () => {

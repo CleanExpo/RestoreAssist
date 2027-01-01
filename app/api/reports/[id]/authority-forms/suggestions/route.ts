@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownsRecord } from "@/lib/auth/own-records";
 import {
   suggestAuthorityForms,
   extractReportAnalysis,
@@ -42,6 +43,7 @@ export async function GET(
         biologicalMouldDetected: true,
         methamphetamineScreen: true,
         userId: true,
+        createdAt: true,
         assignedManagerId: true,
         assignedAdminId: true,
         // The building's age and country decide whether the asbestos and lead
@@ -71,7 +73,7 @@ export async function GET(
 
     // Check permissions - user must own the report or be assigned to it
     if (
-      report.userId !== session.user.id &&
+      !(await ownsRecord(session.user.id, report)) &&
       report.assignedManagerId !== session.user.id &&
       report.assignedAdminId !== session.user.id
     ) {

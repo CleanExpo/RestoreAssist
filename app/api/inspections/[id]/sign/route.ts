@@ -20,6 +20,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { verifyAdminFromDb } from "@/lib/admin-auth";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { withIdempotency } from "@/lib/idempotency";
 import { onNextAction } from "@/lib/lifecycle/subscribers/next-action";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -82,7 +83,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       const result = await prisma.inspection.updateMany({
         where: {
           id: inspectionId,
-          userId: userId,
+          ...(await ownRecords(userId)),
           ...({ signedAt: null } as any),
           status: {
             in: [...SIGN_OFF_INSPECTION_STATUSES],
@@ -111,7 +112,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       if (result.count === 0) {
         // Distinguish "not found" from "already signed" for correct HTTP status
         const exists = await prisma.inspection.findFirst({
-          where: { id: inspectionId, userId: userId },
+          where: { id: inspectionId, ...(await ownRecords(userId)) },
           select: { id: true, status: true, signedAt: true },
         });
         if (!exists) {

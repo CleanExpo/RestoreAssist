@@ -22,6 +22,7 @@ import {
   callAnthropicWithFallback,
   type AnthropicReason,
 } from "./anthropic-gateway";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 const SYSTEM_PROMPT = `You are an expert water damage restoration specialist. Analyze technician field reports and extract structured information accurately. Always return valid JSON.`;
 
@@ -117,7 +118,7 @@ Be thorough and extract all relevant information. If information is not explicit
   }
 
   const response = gatewayResult.data;
-  const firstBlock = response.content[0];
+  const firstBlock = firstTextBlock(response);
   const analysisText = firstBlock?.type === "text" ? firstBlock.text : "";
 
   if (!analysisText) {

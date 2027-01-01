@@ -14,6 +14,7 @@ const { prisma, tx } = vi.hoisted(() => {
   });
   const tx = {
     ...evidence(),
+    $executeRaw: vi.fn(),
     $queryRaw: vi.fn().mockResolvedValue([{ id: "job", reportId: "rep" }]),
     claimProgress: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     progressTransition: { create: vi.fn().mockResolvedValue({ id: "event" }) },

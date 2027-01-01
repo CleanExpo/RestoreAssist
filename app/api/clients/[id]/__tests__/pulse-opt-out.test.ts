@@ -3,24 +3,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   findFirst: vi.fn(),
+  findMany: vi.fn(async (): Promise<unknown[]> => []),
   update: vi.fn(),
   session: vi.fn(),
   recordPulseOptOut: vi.fn(),
   recordPulseAddressLock: vi.fn(),
 }));
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({ getServerSession: h.session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    client: { findFirst: h.findFirst, update: h.update },
-    $transaction: async (
-      fn: (tx: {
-        client: { findFirst: typeof h.findFirst; update: typeof h.update };
-      }) => Promise<unknown>,
-    ) => fn({ client: { findFirst: h.findFirst, update: h.update } }),
-  },
-}));
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    client: { findFirst: h.findFirst, findMany: h.findMany, update: h.update },
+    $executeRaw: async () => 1,
+    $transaction: async (work: (tx: unknown) => Promise<unknown>) => work(prisma),
+  };
+  return { prisma };
+});
 vi.mock("@/lib/pulse/opt-out", () => ({
   recordPulseOptOut: h.recordPulseOptOut,
   recordPulseAddressLock: h.recordPulseAddressLock,
@@ -78,7 +80,17 @@ describe("contractor control of the client's opt-out", () => {
       ownerUserId: "owner_1",
       email: "pat@example.test",
       optOutNamedClient: true,
+      // In the edit's own transaction, so a refused edit records nothing.
+      db: expect.objectContaining({ client: expect.any(Object) }),
     });
+  });
+
+  it("records nothing about an address another client has", async () => {
+    h.findMany.mockResolvedValueOnce([{ id: "client_b", email: "Taken@example.test" }]);
+    const res = await put({ email: "taken@example.test", pulseOptOut: true });
+    expect(res.status).toBe(409);
+    expect(h.recordPulseOptOut).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
   });
 
   it("cannot clear a withdrawal", async () => {

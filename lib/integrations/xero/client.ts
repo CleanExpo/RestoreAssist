@@ -3,6 +3,13 @@
  * OAuth 2.0 with PKCE support
  */
 
+import type { Prisma } from "@prisma/client";
+import {
+  saveEach,
+  saveSyncedClient,
+  saveSyncedJob,
+  type Saved,
+} from "@/lib/integrations/save-synced";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -392,7 +399,7 @@ export class XeroClient extends BaseIntegrationClient {
     return current.data;
   }
 
-  protected async logSyncResult(syncType: "CLIENTS" | "JOBS" | "FULL", processed: number, failed = 0, error?: string): Promise<void> {
+  protected async logSyncResult(syncType: "CLIENTS" | "JOBS" | "FULL", processed: number, failed = 0, error?: string, startedAt?: Date): Promise<void> {
     // Rejected stale clients must not annotate a replacement connection.
     let current: XeroBinding;
     try { current = await this.currentSyncBinding(); } catch { return; }
@@ -400,7 +407,7 @@ export class XeroClient extends BaseIntegrationClient {
     if (!logged.ok) return;
     this.binding = logged.data;
     await prisma.integrationSyncLog.create({ select: { id: true }, data: {
-      integrationId: this.integrationId, syncType,
+      integrationId: this.integrationId, syncType, ...(startedAt ? { startedAt } : {}),
       status: error ? "FAILED" : failed > 0 ? "PARTIAL" : "SUCCESS",
       recordsProcessed: processed, recordsFailed: failed, errorMessage: error, completedAt: new Date(),
     } });
@@ -438,47 +445,46 @@ export class XeroClient extends BaseIntegrationClient {
    */
   async fetchClients(): Promise<ExternalClientData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const allClients: ExternalClientData[] = [];
-      let page = 1;
-      let hasMore = true;
+    const allClients: ExternalClientData[] = [];
+    const seen = new Set<string>();
+    let page = 1;
+    let hasMore = true;
 
-      while (hasMore) {
-        // No `where` — see HighVolumeFilterUnavailableApiException (9191919).
-        // summaryOnly keeps each page inside the 15s AbortSignal budget;
-        // pageSize=100 mirrors the Ascora sync page-size fix.
-        const response = await this.makeRequest<XeroContactsResponse>(
-          `/Contacts?summaryOnly=true&page=${page}&pageSize=${XERO_PAGE_SIZE}`,
-        );
+    while (hasMore) {
+      // No `where` — see HighVolumeFilterUnavailableApiException (9191919).
+      // summaryOnly keeps each page inside the 15s AbortSignal budget;
+      // pageSize=100 mirrors the Ascora sync page-size fix.
+      const response = await this.makeRequest<XeroContactsResponse>(
+        `/Contacts?summaryOnly=true&page=${page}&pageSize=${XERO_PAGE_SIZE}`,
+      );
 
-        if (!response || !Array.isArray(response.Contacts)) {
-          throw new Error("Invalid Xero contacts response: Contacts must be an array");
-        }
-        const contacts = response.Contacts;
-        for (const contact of contacts) {
-          if (!isCustomerContact(contact)) continue;
-          allClients.push({
-            externalId: contact.ContactID,
-            name: contact.Name,
-            email: contact.EmailAddress || undefined,
-            phone: this.getPhoneNumber(contact),
-            address: this.formatAddress(contact),
-            rawData: contact as unknown as Record<string, unknown>,
-          });
-        }
-
-        hasMore = this.hasMoreXeroPages(response.pagination, contacts.length, page);
-        page++;
+      if (!response || !Array.isArray(response.Contacts)) {
+        throw new Error("Invalid Xero contacts response: Contacts must be an array");
+      }
+      const contacts = response.Contacts;
+      for (const contact of contacts) {
+        // One that moved a page while we read is listed twice.
+        if (seen.has(contact.ContactID) || !isCustomerContact(contact)) continue;
+        allClients.push({
+          externalId: contact.ContactID,
+          name: contact.Name,
+          email: contact.EmailAddress || undefined,
+          phone: this.getPhoneNumber(contact),
+          address: this.formatAddress(contact),
+          rawData: contact as unknown as Record<string, unknown>,
+        });
       }
 
-      await this.logSyncResult("CLIENTS", allClients.length);
-      return allClients;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("CLIENTS", 0, 0, errorMessage);
-      throw error;
+      hasMore = this.hasMoreXeroPages(
+        response.pagination,
+        contacts.map((contact) => contact.ContactID),
+        page,
+        seen,
+      );
+      page++;
     }
+
+    return allClients;
   }
 
   /**
@@ -494,155 +500,140 @@ export class XeroClient extends BaseIntegrationClient {
    */
   async fetchJobs(): Promise<ExternalJobData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const allJobs: ExternalJobData[] = [];
-      let page = 1;
-      let hasMore = true;
+    const allJobs: ExternalJobData[] = [];
+    const seen = new Set<string>();
+    let page = 1;
+    let hasMore = true;
 
-      while (hasMore) {
-        const response = await this.makeRequest<XeroInvoicesResponse>(
-          `/Invoices?summaryOnly=true&page=${page}&pageSize=${XERO_PAGE_SIZE}`,
-        );
+    while (hasMore) {
+      const response = await this.makeRequest<XeroInvoicesResponse>(
+        `/Invoices?summaryOnly=true&page=${page}&pageSize=${XERO_PAGE_SIZE}`,
+      );
 
-        if (!response || !Array.isArray(response.Invoices)) {
-          throw new Error("Invalid Xero invoices response: Invoices must be an array");
-        }
-        const invoices = response.Invoices;
-        for (const invoice of invoices) {
-          if (!isSalesInvoice(invoice)) continue;
-          allJobs.push({
-            externalId: invoice.InvoiceID,
-            title:
-              invoice.InvoiceNumber ||
-              `Invoice ${invoice.InvoiceID.slice(0, 8)}`,
-            status: this.mapInvoiceStatus(invoice.Status),
-            clientExternalId: invoice.Contact?.ContactID,
-            description:
-              invoice.Reference || invoice.LineItems?.[0]?.Description,
-            rawData: invoice as unknown as Record<string, unknown>,
-          });
-        }
-
-        hasMore = this.hasMoreXeroPages(response.pagination, invoices.length, page);
-        page++;
+      if (!response || !Array.isArray(response.Invoices)) {
+        throw new Error("Invalid Xero invoices response: Invoices must be an array");
+      }
+      const invoices = response.Invoices;
+      for (const invoice of invoices) {
+        if (seen.has(invoice.InvoiceID) || !isSalesInvoice(invoice)) continue;
+        allJobs.push({
+          externalId: invoice.InvoiceID,
+          title:
+            invoice.InvoiceNumber ||
+            `Invoice ${invoice.InvoiceID.slice(0, 8)}`,
+          status: this.mapInvoiceStatus(invoice.Status),
+          clientExternalId: invoice.Contact?.ContactID,
+          description:
+            invoice.Reference || invoice.LineItems?.[0]?.Description,
+          rawData: invoice as unknown as Record<string, unknown>,
+        });
       }
 
-      await this.logSyncResult("JOBS", allJobs.length);
-      return allJobs;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("JOBS", 0, 0, errorMessage);
-      throw error;
+      hasMore = this.hasMoreXeroPages(
+        response.pagination,
+        invoices.map((invoice) => invoice.InvoiceID),
+        page,
+        seen,
+      );
+      page++;
     }
+
+    return allJobs;
   }
 
-  /** Prefer pagination.pageCount when present; else stop on a short page. */
+  /**
+   * Whether there is another page. Prefers pagination.pageCount; else stops on
+   * a short page. Throws when what came is not the page asked for, or the list
+   * ends with fewer records than it said: part of it must not pass for all.
+   */
   private hasMoreXeroPages(
     pagination: XeroPagination | undefined,
-    itemCount: number,
+    ids: string[],
     page: number,
+    seen: Set<string>,
   ): boolean {
-    if (pagination?.pageCount != null) {
-      return page < pagination.pageCount;
+    if (pagination?.page != null && pagination.page !== page) {
+      throw new Error(`Xero gave page ${pagination.page} of the list for page ${page}`);
     }
-    return itemCount >= XERO_PAGE_SIZE;
+    const before = seen.size;
+    for (const id of ids) seen.add(id);
+    const more =
+      pagination?.pageCount != null
+        ? page < pagination.pageCount
+        : ids.length >= XERO_PAGE_SIZE;
+    if (more && seen.size === before) {
+      throw new Error(`Xero list did not move past page ${page}`);
+    }
+    if (!more && pagination?.itemCount != null && seen.size < pagination.itemCount) {
+      throw new Error(`Xero list gave ${seen.size} of ${pagination.itemCount} records`);
+    }
+    return more;
   }
 
   /**
    * Sync clients to database
    */
   async syncClients(): Promise<number> {
-    const clients = await this.fetchClients();
-    let synced = 0;
-
-    for (let offset = 0; offset < clients.length; offset += 100) {
-      const original = await this.currentSyncBinding();
-      await prisma.$transaction(async tx => {
-        const claimed = await updateXeroBinding(original, {}, tx);
-        if (!claimed.ok) throw new Error(claimed.detail);
-        for (const client of clients.slice(offset, offset + 100)) {
-          await tx.externalClient.upsert({
-            select: { id: true },
-            where: {
-              integrationId_externalId: {
-                integrationId: this.integrationId,
-                externalId: client.externalId,
-              },
-            },
-            create: {
-              integrationId: this.integrationId,
-              externalId: client.externalId,
-              name: client.name,
-              email: client.email,
-              phone: client.phone,
-              address: client.address,
-              rawData: client.rawData as any,
-            },
-            update: {
-              name: client.name,
-              email: client.email,
-              phone: client.phone,
-              address: client.address,
-              rawData: client.rawData as any,
-              lastSyncedAt: new Date(),
-            },
-          });
-          synced++;
-        }
-        this.binding = claimed.data;
-      }, { timeout: 15_000 });
-    }
-
-    return synced;
+    return this.syncList("clients", () => this.fetchClients(), (clients, readFrom, owner) =>
+      this.saveInBatches(clients, (tx, client) =>
+        saveSyncedClient(tx, this.integrationId, owner, client, readFrom),
+      ),
+    );
   }
 
   /**
    * Sync jobs (invoices) to database
    */
   async syncJobs(): Promise<number> {
-    const jobs = await this.fetchJobs();
-    let synced = 0;
+    return this.syncList("jobs", () => this.fetchJobs(), (jobs, readFrom, owner) =>
+      this.saveInBatches(jobs, (tx, job) =>
+        saveSyncedJob(tx, this.integrationId, owner, job, readFrom),
+      ),
+    );
+  }
 
-    for (let offset = 0; offset < jobs.length; offset += 100) {
+  /**
+   * A hundred at a time, each time checking the connection is still this one.
+   * When a hundred cannot be kept together they are tried one by one, so a
+   * record that cannot be kept does not take the others with it.
+   */
+  private async saveInBatches<T extends { externalId: string }>(
+    records: T[],
+    save: (tx: Prisma.TransactionClient, record: T) => Promise<boolean>,
+  ): Promise<Saved> {
+    const saveBatch = async (batch: T[]) => {
       const original = await this.currentSyncBinding();
-      await prisma.$transaction(async tx => {
+      return prisma.$transaction(async tx => {
         const claimed = await updateXeroBinding(original, {}, tx);
         if (!claimed.ok) throw new Error(claimed.detail);
-        for (const job of jobs.slice(offset, offset + 100)) {
-          await tx.externalJob.upsert({
-            select: { id: true },
-            where: {
-              integrationId_externalId: {
-                integrationId: this.integrationId,
-                externalId: job.externalId,
-              },
-            },
-            create: {
-              integrationId: this.integrationId,
-              externalId: job.externalId,
-              title: job.title,
-              status: job.status,
-              clientExternalId: job.clientExternalId,
-              description: job.description,
-              rawData: job.rawData as any,
-            },
-            update: {
-              title: job.title,
-              status: job.status,
-              clientExternalId: job.clientExternalId,
-              description: job.description,
-              rawData: job.rawData as any,
-              lastSyncedAt: new Date(),
-            },
-          });
-          synced++;
-        }
-        this.binding = claimed.data;
+        let saved = 0;
+        for (const record of batch) if (await save(tx, record)) saved++;
+        return { saved, binding: claimed.data };
       }, { timeout: 15_000 });
+    };
+    const sum: Saved = { saved: 0, failed: [] };
+    // In one order everywhere, so two at once never wait for each other.
+    const ordered = [...records].sort((a, b) => (a.externalId < b.externalId ? -1 : 1));
+    for (let offset = 0; offset < ordered.length; offset += 100) {
+      const batch = ordered.slice(offset, offset + 100);
+      try {
+        const done = await saveBatch(batch);
+        this.binding = done.binding;
+        sum.saved += done.saved;
+      } catch {
+        // Stops here when it was the connection that changed.
+        await this.currentSyncBinding();
+        const each = await saveEach(batch, async (record) => {
+          const done = await saveBatch([record]);
+          this.binding = done.binding;
+          return done.saved > 0;
+        });
+        sum.saved += each.saved;
+        sum.failed.push(...each.failed);
+        sum.error ??= each.error;
+      }
     }
-
-    return synced;
+    return sum;
   }
 
   private getPhoneNumber(contact: XeroContact): string | undefined {

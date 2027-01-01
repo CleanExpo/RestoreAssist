@@ -38,7 +38,7 @@ export function TechLicenceBanner() {
   const ctaHref = firstIncomplete?.href ?? "/dashboard/settings/credentials";
 
   return (
-    <div className="border border-brand-navy/30 bg-brand-navy/8 dark:bg-brand-navy/20 rounded-lg p-4 mb-6 flex items-center gap-4">
+    <div className="border border-brand-navy/30 bg-brand-navy/8 dark:bg-brand-navy/20 rounded-lg p-4 mb-6 flex flex-wrap items-center gap-x-4 gap-y-3 sm:flex-nowrap">
       <div className="flex-shrink-0">
         <RAIcon name="shield" size={28} decorative />
       </div>
@@ -47,7 +47,7 @@ export function TechLicenceBanner() {
         <p className="text-xs text-muted-foreground">
           IICRC certificate · WHS White Card · State licence — takes a minute
         </p>
-        <div className="flex flex-wrap gap-1.5 mt-2">
+        <div className="hidden flex-wrap gap-1.5 mt-2 sm:flex">
           {data.steps.map((s) => {
             const short = s.title.replace(/^Add your /, "").replace(/ \(if applicable\)$/, "");
             return (
@@ -73,7 +73,7 @@ export function TechLicenceBanner() {
       </div>
       <Link
         href={ctaHref}
-        className="bg-brand-navy text-white px-4 py-2 rounded-md text-sm font-medium flex-shrink-0"
+        className="inline-flex min-h-11 w-full items-center justify-center bg-brand-navy text-white px-4 rounded-md text-sm font-medium flex-shrink-0 sm:w-auto"
       >
         Add credentials →
       </Link>

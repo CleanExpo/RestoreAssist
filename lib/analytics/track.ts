@@ -43,7 +43,15 @@ export async function track(
     // Fire-and-forget: analytics must never break the user flow.
     console.error("[analytics/track] DB write failed:", err);
   }
+  mirrorToPostHog(userId, eventName, properties);
+}
 
+/** Send a saved event on to PostHog, when it is set up. Never throws. */
+export function mirrorToPostHog(
+  userId: string,
+  eventName: ActivationEventName,
+  properties?: Record<string, unknown>,
+): void {
   const posthogKey = process.env.POSTHOG_API_KEY;
   if (!posthogKey) return;
 
