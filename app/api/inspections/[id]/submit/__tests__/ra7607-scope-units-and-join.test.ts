@@ -302,7 +302,7 @@ describe("submit route — RA-7607 scope units and room join", () => {
     expect(await removed([{ ...carpet, invalidatedAt: new Date() }, dryWall])).toEqual([]);
     const described = () => createdScopeItems().find((item) => item.itemType === "remove_carpet")?.description;
     await removed([carpet, { ...wall, unit: "WME", invalidatedAt: new Date() }]);
-    expect(described()).toContain("only if a reference reading confirms it needs removing");
+    expect(described()).toContain("only if another reading confirms it needs removing");
     await removed([carpet]);
     expect(described()).toBe("Remove Affected Carpet");
     // Neither humidity, a reference nor a wall since dried condemns anything.
@@ -319,6 +319,7 @@ describe("submit route — RA-7607 scope units and room join", () => {
     // Two rooms on the plan share this name, so the later reading may be of the other one.
     sketchRooms.mockResolvedValue([{ name: "Living Room" }, { name: "Living room" }]);
     expect(await removed([carpet, at("dry", 3, { moistureLevel: 1 })])).toEqual(["remove_carpet"]);
+    expect(described()).toContain("only if another reading confirms it needs removing");
     sketchRooms.mockResolvedValue([]);
     expect(await removed([carpet, at("dry", 3, { moistureLevel: 1 })])).toEqual([]);
   });

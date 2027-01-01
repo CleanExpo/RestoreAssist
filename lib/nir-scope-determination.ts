@@ -251,8 +251,8 @@ export function determineScopeItems(
     for (const area of unsure) {
       scopeItems.push({
         ...item,
-        description: `${item.description} only if a reference reading confirms it needs removing: ${area.roomZoneId}`,
-        justification: `${item.justification} Confirm before removing it: the reading can't be compared yet. Take a reference reading of the same material on the same meter scale.`,
+        description: `${item.description} only if another reading confirms it needs removing: ${area.roomZoneId}`,
+        justification: `${item.justification} Confirm before removing it: its reading can't be compared yet, or a later one may be of the same place. Measure it again with the meter scale recorded, and take a reference reading of the same material on that scale.`,
         isRequired: true,
         quantity: area.affectedSquareFootage,
         unit: "m²",

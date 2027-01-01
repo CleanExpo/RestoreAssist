@@ -1,5 +1,6 @@
 import {
   judgeDrying,
+  sameName,
   type DryingReading,
   type JudgedPoint,
 } from "@/lib/drying-goal/evidence";
@@ -26,9 +27,33 @@ export interface MaterialLevel {
   moistureLevel: number;
   /** At the job's own goal for it, so it isn't wet whatever the number says. */
   atGoal: boolean;
-  /** The number can't be trusted against a percentage limit until it is compared with a reference. */
+  /**
+   * The number can't be trusted against a percentage limit until it is compared with
+   * a reference, or a later, drier reading may have been of the same place.
+   */
   unconfirmed: boolean;
 }
+
+/**
+ * A later, drier reading with the same typed place. It stays a separate point only
+ * because rooms on the plan share a name, so nobody can say whether it replaced this one.
+ */
+const mayBeReplaced = ({ row }: JudgedPoint, points: ReadonlyArray<JudgedPoint>) =>
+  !row.sketchRoomId &&
+  points.some(
+    ({ row: later }) =>
+      !later.sketchRoomId &&
+      later.moistureLevel < row.moistureLevel &&
+      later.recordedAt.getTime() > row.recordedAt.getTime() &&
+      sameName(later.location, row.location) &&
+      sameName(later.surfaceType, row.surfaceType) &&
+      sameName(later.depth, row.depth) &&
+      meterScale(later.unit) === meterScale(row.unit) &&
+      later.mapX === row.mapX &&
+      later.mapY === row.mapY &&
+      // Readings sorted into different areas are of different places.
+      (!later.affectedArea || !row.affectedArea || sameName(later.affectedArea, row.affectedArea)),
+  );
 
 /**
  * The wettest of each material: a wet carpet never hides the wet wall beside it,
@@ -38,11 +63,13 @@ export function wettestPerSurface(
   points: ReadonlyArray<JudgedPoint>,
 ): MaterialLevel[] {
   const bySurface = new Map<string, MaterialLevel>();
-  for (const { row, status, why } of points) {
+  for (const point of points) {
+    const { row, status, why } = point;
     const atGoal = status === "at-goal";
     // The limits are % MC, so a % MC figure can be held to them with no reference.
     const unconfirmed =
-      why !== null && why !== "not-in-guide" && meterScale(row.unit) !== "% MC";
+      (why !== null && why !== "not-in-guide" && meterScale(row.unit) !== "% MC") ||
+      mayBeReplaced(point, points);
     const key = JSON.stringify([row.surfaceType.trim().toLowerCase(), atGoal, unconfirmed]);
     const wettest = bySurface.get(key);
     if (!wettest || row.moistureLevel > wettest.moistureLevel) {

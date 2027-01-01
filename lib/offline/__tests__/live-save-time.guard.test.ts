@@ -3,7 +3,7 @@
  * a newer one. Every screen of the web app that saves one must send the time Save was pressed.
  *
  * This catches the ordinary slips: a request, retry or queued write with the time
- * left off. It can't follow an address built from variables, and it doesn't prove
+ * left off. It can't follow an address built from variables or joined from pieces, and it doesn't prove
  * when `taken` was read. Each screen's own tests do that.
  * The separate `mobile/` app isn't released and doesn't send the time yet (RA-9363).
  */

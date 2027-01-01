@@ -112,8 +112,8 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     }).filter((i) => i.itemType === "remove_carpet");
     expect(items.map((i) => [i.description, i.quantity])).toEqual([
       ["Remove Affected Carpet", 4],
-      ["Remove Affected Carpet only if a reference reading confirms it needs removing: Hall", 10],
-      ["Remove Affected Carpet only if a reference reading confirms it needs removing: Den", 6],
+      ["Remove Affected Carpet only if another reading confirms it needs removing: Hall", 10],
+      ["Remove Affected Carpet only if another reading confirms it needs removing: Den", 6],
     ]);
     expect(items[1].description).not.toMatch(/IICRC|S500/);
   });
@@ -152,7 +152,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     const wme = (over: Partial<DryingReading>) => reading({ surfaceType: "Carpet", unit: "WME", ...over });
     const unsure = carpetRemoval([wme({ moistureLevel: 28 })]);
     expect(unsure?.quantity).toBe(10);
-    expect(unsure?.description).toContain("only if a reference reading confirms it needs removing: Hall");
+    expect(unsure?.description).toContain("only if another reading confirms it needs removing: Hall");
 
     const reference = wme({ location: "Study", moistureLevel: 30, isBaseline: true, isMonitoringPoint: false });
     expect(carpetRemoval([reference, wme({ moistureLevel: 28 })])).toBeUndefined();
@@ -224,7 +224,15 @@ describe("RA-8804: work and class from more than one material or meter scale", (
       reading({ surfaceType: "Carpet", moistureLevel: 40, unit: "PERCENT_MC" }),
       reading({ surfaceType: "Carpet", moistureLevel: 1, unit: "PERCENT_MC" }),
     ];
-    expect(carpetRemoval(rows(), ["hall"])?.quantity).toBe(10);
+    // Nor does it prove the carpet still has to go: the later reading may be of the same hall.
+    const unclear = carpetRemoval(rows(), ["hall"]);
+    expect(unclear?.quantity).toBe(10);
+    expect(unclear?.description).toContain("only if another reading confirms");
+    const [wet, dry] = rows();
+    for (const over of [{ location: "Hall window" }, { affectedArea: "Front" }, { depth: "Subfloor" }, { moistureLevel: 41 }]) {
+      const clear = carpetRemoval([{ ...wet, affectedArea: "Back" }, { ...dry, ...over }], ["hall"]);
+      expect(clear?.description, JSON.stringify(over)).toBe("Remove Affected Carpet");
+    }
     expect(carpetRemoval(rows())).toBeUndefined();
   });
 

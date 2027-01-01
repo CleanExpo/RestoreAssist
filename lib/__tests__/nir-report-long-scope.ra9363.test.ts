@@ -27,7 +27,7 @@ it("a scope line too long for one page carries on over the next", async () => {
     environmentalData: null, moistureReadings: [], affectedAreas: [], classifications: [], costEstimates: [], photos: [], floorPlans: [],
     scopeItems: [{
       id: "s1", itemType: "remove_carpet", quantity: 1080, unit: "m²", isRequired: true, isSelected: true,
-      description: `Remove Affected Carpet only if a reference reading confirms it needs removing: ${rooms.join(", ")}`,
+      description: `Remove Affected Carpet only if another reading confirms it needs removing: ${rooms.join(", ")}`,
       justification: "Carpet.",
     }],
   } as never);
