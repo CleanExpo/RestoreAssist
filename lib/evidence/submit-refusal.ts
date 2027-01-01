@@ -80,6 +80,15 @@ function itemFor(
         href: jobTabHref(inspectionId, "photos"),
         action: "Go to photos",
       };
+    case "inspectionDate":
+      // RA-9304: the job page has no date box. Submit takes the date from the
+      // arrival recorded on the site visit, so send them there.
+      return {
+        key,
+        label: "No arrival on site is recorded, so this job has no inspection date",
+        href: `/dashboard/inspections/${inspectionId}/field#visit`,
+        action: "Record the site visit",
+      };
     default:
       return {
         key,

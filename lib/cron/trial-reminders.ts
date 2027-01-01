@@ -1,6 +1,11 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { sendTrialExpiringEmail } from "@/lib/email";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
+import {
+  EmailDeliveryNotAttempted,
+  EmailDeliveryWithdrawn,
+} from "@/lib/email-delivery-errors";
 import {
   DAILY_RUN_MAX_LATENESS_MINUTES,
   dailyRunSlot,
@@ -114,9 +119,16 @@ export async function sendTrialReminders(
         : now.getTime() + win.daysEnd * dayMs,
     );
 
+    const inThisTrial = {
+      subscriptionStatus: "TRIAL",
+      // Founding Trial businesses get their own notices (lib/founding-trial),
+      // and may have turned those off. Asked in this same query, so there is
+      // no second read that could fail and hold everyone's reminders.
+      ownedOrganizations: { none: { foundingTrial: { is: { closedAt: null } } } },
+    } satisfies Prisma.UserWhereInput;
     const candidates = await prisma.user.findMany({
       where: {
-        subscriptionStatus: "TRIAL",
+        ...inThisTrial,
         // RA-8215: half-open [from, to). Windows that touch (the one-day
         // window's end and the three-day window's start, or one run's end
         // and the next run's start) can then never both select a trial.
@@ -160,19 +172,52 @@ export async function sendTrialReminders(
       );
 
       try {
-        await deliverEmailOnce({
-          idempotencyKey: `trial:${user.id}:${user.trialEndsAt.toISOString()}:${win.label}`,
-          kind: `TRIAL_${win.label}`,
-          recipient: user.email,
-          payloadIdentity: `${user.id}|${user.trialEndsAt.toISOString()}|${win.label}|${subscribeUrl}`,
-          send: () =>
-            sendTrialExpiringEmail({
-              recipientEmail: user.email,
-              recipientName: user.name ?? "there",
-              daysRemaining,
-              subscribeUrl,
-            }),
-        });
+        // The list was read before every email ahead of this one was sent. Since
+        // then they may have paid, been given a longer trial or changed address.
+        const stillInTrial = () =>
+          prisma.user.findFirst({
+            where: { ...inThisTrial, id: user.id, trialEndsAt: user.trialEndsAt },
+            select: { email: true, name: true },
+          });
+        const trialEnd = user.trialEndsAt.toISOString();
+        let sent = false;
+        for (let look = 1; !sent; look++) {
+          const current = await stillInTrial();
+          if (!current?.email) break;
+          try {
+            await deliverEmailOnce({
+              idempotencyKey: `trial:${user.id}:${trialEnd}:${win.label}`,
+              kind: `TRIAL_${win.label}`,
+              recipient: current.email,
+              payloadIdentity: `${user.id}|${trialEnd}|${win.label}|${subscribeUrl}`,
+              // The reminder belongs to the account, so a corrected address may
+              // receive one that was never sent.
+              recipientMayChange: true,
+              send: async () => {
+                // The last look before it leaves, once the ledger has claimed it.
+                const latest = await stillInTrial().catch((err) => {
+                  throw new EmailDeliveryNotAttempted(
+                    `Could not check the trial before sending: ${err instanceof Error ? err.message : "unknown"}`,
+                  );
+                });
+                if (latest?.email !== current.email) {
+                  throw new EmailDeliveryWithdrawn("their trial or address has changed");
+                }
+                return sendTrialExpiringEmail({
+                  recipientEmail: current.email,
+                  recipientName: current.name ?? "there",
+                  daysRemaining,
+                  subscribeUrl,
+                });
+              },
+            });
+            sent = true;
+          } catch (err) {
+            // Look again: they may only have a new address.
+            if (!(err instanceof EmailDeliveryWithdrawn) || look === 3) throw err;
+          }
+        }
+        if (!sent) continue;
         sentInWindow++;
 
         // RA-1363: record the send BEFORE the next iteration so a crash between

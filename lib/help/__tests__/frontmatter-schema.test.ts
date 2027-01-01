@@ -4,6 +4,7 @@ import { parseHelpFrontmatter } from "../frontmatter-schema";
 const valid = {
   title: "Your first inspection in 8 minutes",
   slug: "first-inspection",
+  metaDescription: "Your first inspection should take about 8 minutes.",
   category: "getting-started",
   order: 1,
   audience: ["tradie", "admin"],
@@ -36,6 +37,11 @@ describe("parseHelpFrontmatter", () => {
     const { aiSummary: _omit, ...rest } = valid;
     const result = parseHelpFrontmatter(rest);
     expect(result.success).toBe(false);
+  });
+
+  it("rejects a missing metaDescription, so an article cannot fall back to the section's", () => {
+    const { metaDescription: _omit, ...rest } = valid;
+    expect(parseHelpFrontmatter(rest).success).toBe(false);
   });
 
   it("rejects invalid status enum", () => {

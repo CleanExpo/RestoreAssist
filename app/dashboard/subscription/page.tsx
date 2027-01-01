@@ -1,5 +1,6 @@
 "use client";
 
+import { planStatusForLocks } from "@/lib/billing/paid-base-plan-copy";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { standardCite } from "@/lib/nir-standards-mapping";
 import { useState, useEffect } from "react";
@@ -59,6 +60,7 @@ function SubscriptionPageContent() {
   // RA-1252: status-aware hero copy when there's no Stripe subscription
   const [userStatus, setUserStatus] = useState<{
     subscriptionStatus?: string;
+    basePlanIncluded?: boolean;
     creditsRemaining?: number;
     trialEndsAt?: string | null;
     /** Monthly report allowance of the account's plan (profile.planReportAllowance). */
@@ -83,6 +85,7 @@ function SubscriptionPageContent() {
         if (data?.profile) {
           setUserStatus({
             subscriptionStatus: data.profile.subscriptionStatus,
+            basePlanIncluded: data.profile.basePlanIncluded,
             creditsRemaining: data.profile.creditsRemaining,
             trialEndsAt: data.profile.trialEndsAt,
             // RA-7714: the allowance of the plan this account is on.
@@ -313,6 +316,11 @@ function SubscriptionPageContent() {
 
       if (!response.ok) {
         const errorData = await response.json();
+        // Already on a plan: billing is where to change it or settle a payment.
+        if (response.status === 409 && errorData.portalRequired && errorData.url) {
+          window.location.href = errorData.url;
+          return;
+        }
         throw new Error(
           apiErrorMessage(errorData) ?? "Failed to create checkout session",
         );
@@ -411,7 +419,7 @@ function SubscriptionPageContent() {
         />
 
         <PaidPlanFeatureNotice
-          subscriptionStatus={userStatus?.subscriptionStatus}
+          subscriptionStatus={planStatusForLocks(userStatus)}
         />
 
         {loadError && (
@@ -485,16 +493,21 @@ function SubscriptionPageContent() {
                       </div>
                       {/* RA-1250: surface data export before lock-out */}
                       <div className="flex items-center gap-2 text-sm text-brand-slate dark:text-slate-400">
-                        <Download className="w-4 h-4" />
+                        <Download className="w-4 h-4 shrink-0" />
                         <a
                           href="/api/user/export"
-                          className="underline hover:text-brand-harbour-700 dark:hover:text-brand-harbour-300"
+                          className="shrink-0 underline hover:text-brand-harbour-700 dark:hover:text-brand-harbour-300"
                           download
                         >
                           Export your data
                         </a>
                         <span>
                           — we retain cancelled-account data for 90 days.
+                          If you have ever belonged to another business, you
+                          get your profile only. Ask the owner of that business
+                          for job records. The limit is
+                          three downloads every 15 minutes from one internet
+                          connection. After three, wait 15 minutes.
                         </span>
                       </div>
                     </>

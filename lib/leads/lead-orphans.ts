@@ -195,7 +195,7 @@ export async function findLeadOrphans(
   options: { window?: number } = {},
 ): Promise<LeadOutcome<LeadOrphanReport>> {
   const window = options.window ?? ORPHAN_WINDOW;
-  const reach = await resolveLeadReach(session, { singleTenant: true });
+  const reach = await resolveLeadReach(session);
   if (!reach.ok) return reachFailure(reach);
   const jobReach = await resolveInspectionReach(session);
   if (!jobReach.ok) return reachFailure(jobReach);

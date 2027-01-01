@@ -3,10 +3,7 @@ import { getServerSession } from "next-auth";
 import type { Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { verifyAdminFromDb } from "@/lib/admin-auth";
-import {
-  isPlatformSupportOperator,
-  resolveInspectionReach,
-} from "@/lib/auth/assert-tenancy";
+import { resolveInspectionReach } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
 import { fromException } from "@/lib/api-errors";
 import { COUNTABLE_EVIDENCE_WHERE } from "@/lib/evidence/countable-evidence";
@@ -19,8 +16,7 @@ function forbidden() {
  * RA-7566 CLEAR bar: a tenant admin must never receive another organisation's
  * inspection. If a foreign row still reaches this handler (Prisma where
  * missed, search OR overwrite, take-window race), fail closed with 403 and
- * no row payload. Platform-support operators are the only cross-tenant
- * exception, and that allowlist fails closed when unset.
+ * no row payload. RestoreAssist staff are no exception (RA-9330).
  */
 function isForeignTenantInspection(
   caller: { id: string; organizationId: string | null },
@@ -30,7 +26,6 @@ function isForeignTenantInspection(
     workspace: { members: Array<{ userId: string }> } | null;
   },
 ): boolean {
-  if (isPlatformSupportOperator(caller.id)) return false;
   // Same clauses as resolveInspectionReach / ownershipClauses — owner,
   // active workspace member, or same organisation. A workspace-reachable
   // job must not 403 the whole evidence-review list.
@@ -50,9 +45,9 @@ function isForeignTenantInspection(
  * Filters: technician, jobType, status (incomplete/stale/all), search.
  *
  * RA-7566 / D-023: `role: "ADMIN"` means owner of this organisation, not
- * RestoreAssist staff. Reach is the caller's organisation (or an allowlisted
- * platform-support operator). The tenancy clause is merged with AND so the
- * search box cannot erase it.
+ * RestoreAssist staff. Reach is the caller's organisation, for staff too
+ * (RA-9330). The tenancy clause is merged with AND so the search box cannot
+ * erase it.
  */
 
 // Stale threshold: inspections with workflows older than 48 hours without submission
@@ -190,9 +185,7 @@ export async function GET(request: NextRequest) {
       take: 200,
     });
 
-    if (
-      inspections.some((row) => isForeignTenantInspection(adminUser, row))
-    ) {
+    if (inspections.some((row) => isForeignTenantInspection(adminUser, row))) {
       return forbidden();
     }
 

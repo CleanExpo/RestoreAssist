@@ -30,10 +30,14 @@ export interface ModelConfig {
  * https://docs.anthropic.com/en/docs/about-claude/models/whats-new-claude-4-7
  */
 export function modelRejectsSamplingParams(model: string): boolean {
-  // Forward-compatible — matches opus-4-7+ (incl. opus-4-8) and sonnet-5+.
+  // Forward-compatible — matches opus-4-7+, opus-5+, sonnet-5+, haiku-5+
+  // and the Fable / Mythos 5.x line (all reject non-default sampling params).
   return (
     /^claude-opus-4-(7|8|9|1\d)/.test(model) ||
-    /^claude-sonnet-(5|6|7|8|9)(-|$)/.test(model)
+    /^claude-opus-([5-9])(-|$)/.test(model) ||
+    /^claude-sonnet-([5-9])(-|$)/.test(model) ||
+    /^claude-haiku-([5-9])(-|$)/.test(model) ||
+    /^claude-(fable|mythos)-/.test(model)
   );
 }
 

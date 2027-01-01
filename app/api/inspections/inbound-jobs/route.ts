@@ -14,6 +14,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export interface InboundJobSummary {
@@ -44,7 +45,7 @@ export async function GET(request: NextRequest) {
   try {
     const rows = await prisma.inspection.findMany({
       where: {
-        userId,
+        ...(await ownRecords(userId)),
         ...({ source: "DR_NRPG", acceptedAt: null } as any),
       },
       take: MAX_INBOUND_JOBS,

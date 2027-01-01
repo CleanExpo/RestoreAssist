@@ -71,12 +71,14 @@ export function isMarkedRoleChangeAudit(row: InviteAcceptanceShape): boolean {
 
 /**
  * An unmarked row used in the same insert that created it, with no
- * acceptance receipt: a role-change audit or a historical direct add.
+ * acceptance provider: a role-change audit or a historical direct add.
  */
 export function isInstantUnreceiptedInvite(
   row: InviteAcceptanceShape,
 ): boolean {
-  if (row.acceptedUserId || row.acceptanceProvider) return false;
+  // Every real acceptance records its provider. An account without one was
+  // linked later (lib/account/accepted-invites.ts), which says who, not how.
+  if (row.acceptanceProvider) return false;
   if (!row.usedAt || !row.createdAt) return false;
   return (
     Math.abs(row.usedAt.getTime() - row.createdAt.getTime()) < SAME_INSERT_MS

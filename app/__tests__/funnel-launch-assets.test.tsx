@@ -266,10 +266,11 @@ describe("funnel launch assets — render smoke (PR #1303)", () => {
       expect(links.length).toBeGreaterThan(0);
       for (const link of links) {
         const name = link.getAttribute("aria-label");
-        // The visible text is the numeral ("01"); without aria-label a screen
-        // reader announces nothing else. Guards the CodeRabbit finding on #2031.
-        expect(name).toBeTruthy();
-        expect(name).not.toMatch(/^\d+$/);
+        // The visible text is the numeral ("01"). The accessible name has to
+        // be the section title as well, both as aria-label and as text a
+        // reader can find inside the link.
+        expect(name).toMatch(/^\d{2}\s+\S/);
+        expect(link.textContent).toContain(name!.replace(/^\d+\s+/, ""));
       }
       unmount();
     });
