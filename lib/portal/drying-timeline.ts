@@ -14,8 +14,7 @@
 import { computeTargetCurve } from "@/lib/drying/target-curve";
 import {
   isProgressReading,
-  materialKey,
-  pickReferenceReadings,
+  referencesOnScale,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
 import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
@@ -107,7 +106,6 @@ export function buildDryingTimeline(
   const waterClass = input.targetClass ?? DEFAULT_CLASS;
 
   const states: AreaDryingState[] = [];
-  const allReferences = pickReferenceReadings(input.readings);
 
   for (const area of input.areas) {
     const areaReadings = input.readings
@@ -126,15 +124,9 @@ export function buildDryingTimeline(
     // RA-9362: each depth too, so a dry surface never hides a wet subsurface.
     // And each meter scale, held to a reference taken on that scale.
     const materials = groupByMaterialDepthAndScale(areaReadings).map((readings) => {
-      const references = pickReferenceReadings(
-        input.readings.filter((r) => sameScale(r, readings[0])),
-      );
+      const { references, onlyOnAnotherScale } = referencesOnScale(input.readings, readings[0]);
       const assessed = assessMaterial(readings, references, now, category, waterClass);
-      // A reference on another scale says this material has its own goal, but not
-      // what it is on this scale, so the guide value can't call it dry.
-      const key = materialKey(readings[0].surfaceType);
-      const unresolved = key in allReferences && !(key in references);
-      return unresolved ? { ...assessed, isDry: false } : assessed;
+      return onlyOnAnotherScale ? { ...assessed, isDry: false } : assessed;
     });
 
     // Complete only when every monitored material is at its own goal.
@@ -239,9 +231,6 @@ function buildProjectedEstimate(
     ? `Estimate: on track — expected dry by ${formattedDate}.`
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
 }
-
-const sameScale = (a: { unit: string | null }, b: { unit: string | null }) =>
-  meterScale(a.unit) === meterScale(b.unit);
 
 /** Split readings by material, depth and meter scale, each group in chronological order. */
 function groupByMaterialDepthAndScale<

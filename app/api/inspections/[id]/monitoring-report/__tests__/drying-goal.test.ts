@@ -50,7 +50,7 @@ const reading = (over: Record<string, unknown>) => ({
   ...over,
 });
 
-async function report(readings: unknown[]) {
+async function report(readings: unknown[], dryingGoalRecord: unknown = null) {
   m.findUnique.mockResolvedValue({
     id: "insp_1",
     inspectionNumber: "INS-1",
@@ -58,6 +58,7 @@ async function report(readings: unknown[]) {
     technicianName: null,
     inspectionDate: null,
     moistureReadings: readings,
+    dryingGoalRecord,
     affectedAreas: [],
   });
   const res = await GET(new NextRequest("http://localhost/api/inspections/insp_1/monitoring-report"), {
@@ -166,5 +167,58 @@ describe("the headline covers every spot, not only the last day's (RA-9362)", ()
     ]);
     expect(r.dailyLogs.at(-1).dryingStatus).not.toBe("ACHIEVED");
     expect(r.overallDryingStatus).toBe("ACHIEVED");
+  });
+
+  // 9 is under both the reference and the guide for timber, and over the guide for plasterboard.
+  const reference = (surfaceType: string, unit: string | null) =>
+    reading({ id: "ref", location: "Hall", surfaceType, moistureLevel: 12, unit, isBaseline: true, isMonitoringPoint: false, recordedAt: day("1"), createdAt: day("1") });
+  const lounge = (surfaceType: string, unit: string | null, hour: number, moistureLevel: number) =>
+    reading({ id: `l${hour}`, surfaceType, moistureLevel, unit, recordedAt: new Date(Date.UTC(2026, 10, 2, hour)) });
+
+  it.each([
+    ["WME", "PERCENT_MC", "PROGRESSING"],
+    ["PERCENT_MC", "WME", "PROGRESSING"],
+    [null, "PERCENT_MC", "PROGRESSING"],
+    ["PERCENT_MC", "PERCENT_MC", "ACHIEVED"],
+    ["WME", "WME", "ACHIEVED"],
+  ])("a %s reference and %s readings: %s", async (refUnit, unit, expected) => {
+    for (const material of ["timber", "plasterboard"]) {
+      const ref = reference(material, refUnit);
+      const sameDay = await report([ref, lounge(material, unit, 9, 25), lounge(material, unit, 10, 9)]);
+      expect(sameDay.overallDryingStatus).toBe(expected);
+      const dryAllDay = await report([ref, lounge(material, unit, 10, 9)]);
+      expect(dryAllDay.dailyLogs.at(-1).dryingStatus).toBe("ACHIEVED");
+      expect(dryAllDay.overallDryingStatus).toBe(expected);
+    }
+  });
+
+  it("a WME reading with no reference never improves on the last day's answer", async () => {
+    const low = { surfaceType: "timber", unit: "WME" };
+    const wet = reading({ ...low, id: "wet", moistureLevel: 40, recordedAt: day("2") });
+    const dry = reading({ ...low, id: "dry", moistureLevel: 8, recordedAt: new Date("2026-11-02T10:00:00Z") });
+    expect((await report([wet, dry])).overallDryingStatus).toBe("PROGRESSING");
+    expect((await report([dry])).overallDryingStatus).toBe("ACHIEVED");
+  });
+
+  it("a reference with no scale that is drier than the guide still holds the headline back", async () => {
+    const ref = { ...reference("timber", null), moistureLevel: 6 };
+    const r = await report([ref, lounge("timber", "PERCENT_MC", 9, 25), lounge("timber", "PERCENT_MC", 10, 9)]);
+    expect(r.overallDryingStatus).toBe("PROGRESSING");
+  });
+
+  it("holds a room with nothing to compare it to against the daily log's goal", async () => {
+    const wme = { surfaceType: "timber", unit: "WME" };
+    const r = await report([
+      reading({ ...wme, id: "wet", location: "Bath", moistureLevel: 40, recordedAt: day("2") }),
+      reading({ ...wme, id: "dry", moistureLevel: 8, recordedAt: day("3") }),
+    ]);
+    expect(r.dailyLogs.at(-1).dryingStatus).toBe("ACHIEVED");
+    expect(r.overallDryingStatus).toBe("PROGRESSING");
+  });
+
+  it("goes by the guide value kept with the job, as the sign-off does", async () => {
+    const readings = [reading({ id: "m", surfaceType: "timber", unit: "PERCENT_MC", moistureLevel: 20 })];
+    expect((await report(readings)).overallDryingStatus).toBe("PROGRESSING");
+    expect((await report(readings, { materialTargets: { timber: 21 } })).overallDryingStatus).toBe("ACHIEVED");
   });
 });
