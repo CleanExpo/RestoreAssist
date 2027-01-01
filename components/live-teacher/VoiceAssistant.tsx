@@ -31,6 +31,7 @@ import { VoiceNoteButton } from "@/components/voice/voice-note-button";
 import { TranscriptStream } from "./TranscriptStream";
 import { LiveVoiceButton } from "./LiveVoiceButton";
 import {
+  isSavedHazard,
   streamTurn,
   summariseHazardProposal,
   type LiveTeacherProposal,
@@ -327,7 +328,7 @@ export function VoiceAssistant({
         throw new Error(why ?? "Could not record the hazard. Please try again.");
       }
       const { incidentId, hazard } = body?.data ?? {};
-      if (!incidentId || typeof hazard?.hazardType !== "string") {
+      if (!isSavedHazard(incidentId, hazard)) {
         // Cut short. Asking again never records a second one, and says what is saved.
         throw new Error(
           "The hazard was sent, but the answer did not arrive. Confirm it again to see what was recorded.",

@@ -2,6 +2,7 @@
 
 import { signOut, useSession } from "next-auth/react";
 import { Button } from "@/components/ui/button";
+import { forgetInterviewCopies } from "@/lib/interview/device-copies";
 import { TRIAL_SEAT_ENDED_MESSAGE } from "@/lib/billing/trial-seat-copy";
 
 export default function SeatRequiredPage() {
@@ -19,7 +20,13 @@ export default function SeatRequiredPage() {
         >
           Check again
         </Button>
-        <Button variant="outline" onClick={() => signOut({ callbackUrl: "/login" })}>
+        <Button
+          variant="outline"
+          onClick={() => {
+            forgetInterviewCopies();
+            void signOut({ callbackUrl: "/login" });
+          }}
+        >
           Sign out
         </Button>
       </div>

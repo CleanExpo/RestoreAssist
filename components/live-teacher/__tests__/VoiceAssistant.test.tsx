@@ -366,6 +366,13 @@ describe("VoiceAssistant", () => {
     [409, { error: { message: "This hazard was removed from the job." } }, /This hazard was removed from the job/],
     [200, null, /Confirm it again to see what was recorded/],
     [200, { data: { incidentId: "whs-1" } }, /Confirm it again to see what was recorded/],
+    ...[
+      { incidentId: " " }, { hazardType: " " }, { severity: undefined }, { severity: "SEVERE" }, { location: undefined },
+    ].map(({ incidentId = "whs-1", ...part }): [number, object, RegExp] => [
+      200,
+      { data: { incidentId, hazard: { hazardType: "electrical", severity: "LOW", location: null, ...part } } },
+      /Confirm it again to see what was recorded/,
+    ]),
     [503, { error: { message: "Internal detail" } }, /Could not record the hazard. Please try again/],
   ])("says what was saved, or why it was not (%s)", async (status, body, said) => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {

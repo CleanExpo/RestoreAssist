@@ -222,7 +222,7 @@ export function interviewProgress(
   const own = interview.ownQuestions;
   const has = (id: string) => validAnswer(id, answers, own) !== undefined;
   const counted = [...madeOf(interview, answers).asked].filter(
-    (id) => (has(id) || LIBRARY.has(id) || own?.has(id)) && stillApplies(id, answers),
+    (id) => (LIBRARY.has(id) || own?.has(id)) && stillApplies(id, answers),
   );
   const open = counted.filter((id) => !has(id));
   const total = counted.length;
@@ -241,7 +241,7 @@ export function interviewProgress(
  * route that changes one gives this back, read in the same transaction, so what
  * is on the page is never older than what was saved.
  */
-export function interviewForPage(interview: {
+export function interviewForPage(interview: InterviewMakeup & {
   id: string;
   userId: string;
   formTemplateId: string;
@@ -263,6 +263,7 @@ export function interviewForPage(interview: {
     status,
     startedAt,
     completedAt,
+    progress: interviewProgress(interview, answers),
     responses: all.filter((a) => stillApplies(a.questionId, answers)),
     // Answered, then ruled out by a later correction. Kept in case it is
     // corrected back, and never shown as part of the interview.

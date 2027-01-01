@@ -12,6 +12,7 @@ import {
 import { GuidedInterviewPanel } from "../GuidedInterviewPanel";
 import { ProgressRing } from "../ProgressRing";
 import { QuestionCard } from "../QuestionCard";
+import { forgetInterviewCopies, keepOnlyInterviewCopiesOf } from "@/lib/interview/device-copies";
 import { unsavedAnswers } from "../unsaved-answers";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -121,6 +122,19 @@ it("does not show another choice as made while one is being saved", async () => 
   expect(screen.getByRole("radio", { name: "Clean" })).toBeChecked();
   expect(screen.getByRole("radio", { name: "Grey" })).not.toBeChecked();
   await act(async () => done());
+});
+
+it("takes words for a question that has no choices to offer", async () => {
+  const onAnswer = vi.fn();
+  const view = render(<QuestionCard question={question({ type: "multiple_choice" })} onAnswer={onAnswer} />);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Side gate" } });
+  go();
+  await waitFor(() => expect(onAnswer).toHaveBeenLastCalledWith("Side gate"));
+  view.unmount();
+  render(<QuestionCard question={question({ type: "multiselect" })} onAnswer={onAnswer} />);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Side gate\n\n Garage\nSide gate" } });
+  go();
+  await waitFor(() => expect(onAnswer).toHaveBeenLastCalledWith(["Side gate", "Garage"]));
 });
 
 it("promises nothing about the report", () => {
@@ -431,9 +445,13 @@ describe("in an interview", () => {
     const kept = () => window.sessionStorage.getItem("ra-interview-unsaved:u1:s1");
     expect(kept()).toContain("Acme");
     // Another page brought the question back, and answered it.
-    unsavedAnswers.finished({ id: "s1", userId: "u1", responses: [{ questionId: "four" }] });
+    const before = unsavedAnswers.edits({ id: "s1", userId: "u1" });
+    unsavedAnswers.finished({ id: "s1", userId: "u1", responses: [{ questionId: "four" }] }, before);
     expect(kept()).toContain("Acme");
-    unsavedAnswers.finished({ id: "s1", userId: "u1", responses: [{ questionId: "three" }] });
+    // Typed since it was sent to be finished.
+    unsavedAnswers.finished({ id: "s1", userId: "u1", responses: [{ questionId: "three" }] }, new Set(["another edit"]));
+    expect(kept()).toContain("Acme");
+    unsavedAnswers.finished({ id: "s1", userId: "u1", responses: [{ questionId: "three" }] }, before);
     expect(kept()).toBeNull();
     tier2[0] = ask("four", 6);
   });
@@ -442,17 +460,17 @@ describe("in an interview", () => {
     const told = vi.fn();
     const view = await open();
     view.rerender(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onUnsavedChange={told} />);
-    expect(told).toHaveBeenLastCalledWith(false);
+    expect(told).toHaveBeenLastCalledWith(false, false);
     answer = refused;
     type("Tap");
-    expect(told).toHaveBeenLastCalledWith(true);
+    expect(told).toHaveBeenLastCalledWith(true, false);
     go();
     expect(await screen.findByText("Not taken.")).toBeInTheDocument();
-    expect(told).toHaveBeenLastCalledWith(true);
+    expect(told).toHaveBeenLastCalledWith(true, false);
     answer = ({ questionId }) => saved(questionId);
     go();
     await screen.findByText("Interview Complete");
-    expect(told).toHaveBeenLastCalledWith(false);
+    expect(told).toHaveBeenLastCalledWith(false, false);
   });
 
   it("replaces another answer to a follow-up only once it has been shown", async () => {
@@ -476,6 +494,140 @@ describe("in an interview", () => {
     expect(followUpBox()).toHaveValue("Musty");
     fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
     await waitFor(() => expect(sent.map((s) => s.replaces)).toEqual([null, "theirs"]));
+  });
+
+  it("keeps the same words typed again after the first were sent, and the same follow-up", async () => {
+    const replies = later();
+    const first = await open();
+    type("Tap");
+    go();
+    await waitFor(() => expect(replies).toHaveLength(1));
+    first.unmount();
+    const second = await open();
+    type("Sink");
+    type("Tap");
+    await act(async () => replies[0](saved("four")));
+    second.unmount();
+    expect(window.sessionStorage.getItem("ra-interview-unsaved:u1:s1")).toContain("Tap");
+  });
+
+  it("forgets a follow-up that is saved after the page was left, and keeps one changed since", async () => {
+    const view = await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Answer this" }));
+    fireEvent.change(followUpBox(), { target: { value: "Musty" } });
+    const replies = later();
+    fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(replies).toHaveLength(1));
+    view.unmount();
+    const second = await open();
+    fireEvent.change(followUpBox(), { target: { value: "Damp" } });
+    fireEvent.change(followUpBox(), { target: { value: "Musty" } });
+    const whose = { id: "s1", userId: "u1" };
+    const { edit, id } = unsavedAnswers.read(whose).followUp!;
+    await act(async () => replies[0](saved(sent[0].questionId)));
+    expect(unsavedAnswers.read(whose).followUp?.text).toBe("Musty");
+    second.unmount();
+    unsavedAnswers.saved(whose, `ai-suggestion-${id}`, edit);
+    expect(unsavedAnswers.read(whose).followUp).toBeNull();
+  });
+
+  it("says a cleared answer is still saved, asks for it before finishing, and can put it back", async () => {
+    const told = vi.fn();
+    const view = await open();
+    view.rerender(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onUnsavedChange={told} />);
+    back();
+    await screen.findByText("Ask three");
+    type("");
+    expect(told).toHaveBeenLastCalledWith(true, false);
+    expect(screen.getByText(/still saved: was three/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "1" }));
+    await screen.findByText("Ask one");
+    go();
+    // Back to the cleared one first.
+    expect(await screen.findByText(/still saved: was three/)).toBeInTheDocument();
+    expect(sent[0].moreToSave).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "keep the saved answer" }));
+    expect(box()).toHaveValue("was three");
+    expect(told).toHaveBeenLastCalledWith(false, false);
+  });
+
+  it("still says which answer it replaces after an entry was cleared and typed again", async () => {
+    tier2[0] = question({ id: "q5_temperature", sequenceNumber: 6, text: "Ask four", type: "numeric" });
+    given = [...given, { questionId: "q5_temperature", questionText: "Ask four", answer: "0x10", revision: "old" }];
+    await open();
+    const number = (value: string) => fireEvent.change(screen.getByRole("spinbutton"), { target: { value } });
+    number("2");
+    number("");
+    number("21");
+    go();
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ answer: 21, replaces: "old" });
+    tier2[0] = ask("four", 6);
+  });
+
+  it("keeps the newest in the open page when this device has no room, and warns before it is lost", async () => {
+    const told = vi.fn();
+    const view = await open();
+    view.rerender(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onUnsavedChange={told} />);
+    type("The older one");
+    const leave = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(leave()).toBe(false);
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    type("The newest one");
+    expect(told).toHaveBeenLastCalledWith(true, true);
+    expect(leave()).toBe(true);
+    // A reload never brings the older one back as if it were the newest.
+    expect(window.sessionStorage.getItem("ra-interview-unsaved:u1:s1")).toBeNull();
+    view.unmount();
+    expect(leave()).toBe(false);
+    full.mockRestore();
+    await open();
+    expect(box()).toHaveValue("The newest one");
+    type("");
+    expect(unsavedAnswers.read({ id: "s1", userId: "u1" }).answers.size).toBe(0);
+  });
+
+  it.each([
+    ["no reply", () => Promise.reject(new TypeError("offline"))],
+    ["a reply cut short", () => new Response('{"succ', { status: 200 })],
+    ["a gateway's error", () => new Response("", { status: 502 })],
+  ])("does not say an answer was not saved after %s", async (_, lost) => {
+    answer = lost;
+    await open();
+    type("Tap");
+    go();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not tell whether your answer was saved/);
+    expect(box()).toHaveValue("Tap");
+  });
+
+  it("keeps what was typed for the person who is signed in", async () => {
+    const whose = { id: "s1", userId: "u1" };
+    const typed = { answers: new Map([["four", { answer: "Tap", problem: null, seen: null, edit: "e" }]]), followUp: null };
+    unsavedAnswers.write(whose, typed);
+    keepOnlyInterviewCopiesOf("u1");
+    expect(unsavedAnswers.read(whose).answers.size).toBe(1);
+    keepOnlyInterviewCopiesOf("u2");
+    expect(unsavedAnswers.read(whose).answers.size).toBe(0);
+
+    unsavedAnswers.write(whose, typed);
+    window.localStorage.setItem("ra-interview-autosave:s1", "{}");
+    window.sessionStorage.setItem("something-else", "1");
+    forgetInterviewCopies();
+    expect(unsavedAnswers.read(whose).answers.size).toBe(0);
+    expect(window.localStorage.getItem("ra-interview-autosave:s1")).toBeNull();
+    expect(window.sessionStorage.getItem("something-else")).toBe("1");
+
+    // Signed out in another tab, which can't reach this one's.
+    unsavedAnswers.write(whose, typed);
+    window.localStorage.setItem("ra-interview-signed-out", String(Date.now() + 1_000));
+    expect(unsavedAnswers.read(whose).answers.size).toBe(0);
+    window.localStorage.clear();
   });
 
   it("says which question is on the page, going back too", async () => {

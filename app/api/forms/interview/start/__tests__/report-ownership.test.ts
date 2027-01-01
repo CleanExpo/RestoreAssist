@@ -42,6 +42,7 @@ vi.mock("next-auth/next", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/interview", () => ({
   QuestionGenerationEngine: {
+    estimateDuration: () => 10,
     generateQuestions: vi.fn(() => ({
       tieredQuestions: { tier1: [{ id: "q1" }], tier2: [], tier3: [] },
       estimatedDurationMinutes: 10,

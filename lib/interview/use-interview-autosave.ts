@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { InterviewQuestionAnswer } from "@/components/forms/guided-interview";
+import { AUTOSAVE_PREFIX } from "./device-copies";
 
 export type AutosaveStatus = "idle" | "saving" | "saved" | "error";
 
@@ -22,7 +23,7 @@ const DEBOUNCE_MS = 2000;
 const MAX_RETRIES = 3;
 
 export function interviewStorageKey(sessionId: string): string {
-  return `ra-interview-autosave:${sessionId}`;
+  return `${AUTOSAVE_PREFIX}${sessionId}`;
 }
 
 interface SnapshotPayload {
@@ -43,8 +44,19 @@ function writeLocalSnapshot(snapshot: SnapshotPayload): void {
   }
 }
 
-export function clearLocalSnapshot(sessionId: string): void {
-  if (typeof window === "undefined") return;
+/** The copy as it is now, to tell later whether it has changed since. */
+export function localSnapshotNow(sessionId: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(interviewStorageKey(sessionId));
+  } catch {
+    return null;
+  }
+}
+
+/** Forgets the copy, unless a newer one has taken its place. */
+export function clearLocalSnapshot(sessionId: string, was: string | null): void {
+  if (typeof window === "undefined" || localSnapshotNow(sessionId) !== was) return;
   try {
     window.localStorage.removeItem(interviewStorageKey(sessionId));
   } catch {
@@ -114,11 +126,14 @@ export function useInterviewAutosave(): UseInterviewAutosaveResult {
       setLastSavedAt(new Date(snapshot.savedAt));
     } catch (err) {
       if ((err as Error).name === "AbortError") return;
+      // Something newer has its own turn, and this says nothing about it.
+      if (pendingRef.current !== snapshot) return;
       if (attempt + 1 < MAX_RETRIES) {
         setStatus("error");
         // exponential backoff: 2s, 4s, 8s
         const backoff = DEBOUNCE_MS * Math.pow(2, attempt);
-        setTimeout(() => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
           void flush(attempt + 1);
         }, backoff);
       } else {

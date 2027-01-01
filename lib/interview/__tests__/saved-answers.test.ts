@@ -149,3 +149,21 @@ it("takes a zero as an answer, and a blank as none", () => {
   // Ruled out by the area affected.
   expect(missing).not.toContain("q7_structural_damage");
 });
+
+it("counts questions again as each answer brings them in or rules them out", () => {
+  const state = InterviewFlowEngine.restoreSession(
+    "s", "u", "t",
+    { formTemplateId: "t", userId: "u", userTierLevel: "standard", jobType: "WATER_DAMAGE" },
+    { q1_water_source: "clean_water", q2_time_since_loss: "lt_12h" },
+    new Date(),
+  );
+  const count = () => [state.questionsAnsweredCount, state.totalQuestionsCount];
+  const [answered, total] = count();
+  expect(state.currentQuestion?.id).toBe("q3_affected_area");
+  InterviewFlowEngine.recordAnswer(state, "gt_50");
+  expect(count()).toEqual([answered + 1, total + 1]);
+  // Answered again, it counts once.
+  InterviewFlowEngine.jumpToQuestion(state, "q3_affected_area");
+  InterviewFlowEngine.recordAnswer(state, "0_10");
+  expect(count()).toEqual([answered + 1, total]);
+});

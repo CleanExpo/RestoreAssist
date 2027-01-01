@@ -131,7 +131,11 @@ export async function POST(request: NextRequest) {
 
         const before = currentAnswers(interview.answers, interview.responses);
         const earlier = before.get(questionId);
-        const repeated = earlier && sameAnswerTo(question.type, earlier.answer, answer);
+        // One saved that is no answer to its question is corrected by any that is.
+        const repeated =
+          earlier &&
+          !answerProblem(question, earlier.answer) &&
+          sameAnswerTo(question.type, earlier.answer, answer);
         // An id is one follow-up's: the words it was asked in are part of the answer.
         if (extra && earlier && earlier.questionText !== question.text) {
           return "another follow-up" as const;
@@ -191,8 +195,11 @@ export async function POST(request: NextRequest) {
         // A finished interview stays finished when an answer is corrected, as
         // long as every question it now asks has an answer. Saying one again
         // never finishes it: another page can have more to save since.
+        // An older one finished with questions open is only finished by the last
+        // of them, and not while there is more to save.
         const wasFinished = interview.status === "COMPLETED";
-        const finished = progress.finished && (wasFinished || (!moreToSave && !repeated));
+        const wasWhole = wasFinished && interviewProgress(interview, before).finished;
+        const finished = progress.finished && (wasWhole || (!moreToSave && !repeated));
 
         await tx.interviewSession.update({
           where: { id: sessionId },

@@ -246,6 +246,7 @@ export async function POST(request: NextRequest) {
       }
       const allQuestions = Object.values(filteredTieredQuestions).flat();
       const totalAvailable = allQuestions.length;
+      const estimatedDuration = QuestionGenerationEngine.estimateDuration(totalAvailable);
 
       if (totalAvailable === 0) {
         // Safer than 500 — the client renders "Please check your subscription tier"
@@ -290,13 +291,13 @@ export async function POST(request: NextRequest) {
         success: true,
         sessionId: interview.id,
         session: interviewForPage(interview),
-        estimatedDuration: questionResponse.estimatedDurationMinutes,
+        estimatedDuration,
         totalQuestions: total,
         currentTier: 1,
         questions: tier1Questions,
         tieredQuestions: filteredTieredQuestions,
         standardsCovered: questionResponse.standardsCovered || [],
-        message: `Starting guided interview. Tier 1: ${tier1Questions.length} essential questions. Estimated time: ${questionResponse.estimatedDurationMinutes} minutes.`,
+        message: `Starting guided interview. Tier 1: ${tier1Questions.length} essential questions. Estimated time: ${estimatedDuration} minutes.`,
       });
       if (resumed) {
         const opened = await prisma.$transaction(async (tx) => {
@@ -342,7 +343,7 @@ export async function POST(request: NextRequest) {
             status: "STARTED",
             userTierLevel,
             technicianExperience: experienceLevel || "experienced",
-            estimatedTimeMinutes: questionResponse.estimatedDurationMinutes,
+            estimatedTimeMinutes: estimatedDuration,
             totalQuestionsAsked: progress.total,
             standardsReferences,
           },

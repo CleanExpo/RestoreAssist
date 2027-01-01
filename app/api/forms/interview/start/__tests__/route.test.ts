@@ -28,6 +28,7 @@ vi.mock("next-auth/next", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/interview", () => ({
   QuestionGenerationEngine: {
+    estimateDuration: () => 10,
     generateQuestions: (...args: unknown[]) => generateQuestions(...args),
   },
   INTERVIEW_QUESTION_LIBRARY: {},

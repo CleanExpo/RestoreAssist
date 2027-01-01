@@ -30,6 +30,7 @@ import { unsavedAnswers } from "@/components/forms/guided-interview/unsaved-answ
 import type { InterviewQuestionAnswer } from "@/components/forms/guided-interview";
 import {
   clearLocalSnapshot,
+  localSnapshotNow,
   useInterviewAutosave,
   type AutosaveStatus,
 } from "@/lib/interview/use-interview-autosave";
@@ -137,7 +138,12 @@ export default function InterviewPage() {
 
   // RA-1213: debounced autosave + status indicator for in-progress interviews.
   const autosave = useInterviewAutosave();
-  const [unsaved, setUnsaved] = useState(false);
+  const [unsaved, setUnsaved] = useState<"no" | "kept" | "only here">("no");
+  const handleUnsavedChange = useCallback(
+    (waiting: boolean, onlyHere: boolean) =>
+      setUnsaved(!waiting ? "no" : onlyHere ? "only here" : "kept"),
+    [],
+  );
   const { enqueue } = autosave;
   const handleAnswersChange = useCallback(
     (payload: { sessionId: string; answers: InterviewQuestionAnswer[] }) => {
@@ -166,6 +172,8 @@ export default function InterviewPage() {
           return;
         }
         showFinished({ ...session, responses: session.responses ?? [] });
+        // What an earlier try at finishing it said is out of date.
+        setFinishing({ state: "saved" });
         setInterviewStatus("completed");
       } catch {
         if (isCurrent()) setInterviewStatus("error");
@@ -187,8 +195,11 @@ export default function InterviewPage() {
   >({ state: "saved" });
 
   // One panel to an interview. The link can change to another one while this
-  // page stays open; a new interview getting its own link is the same one.
-  const asked = sessionId ?? `new:${formTemplateId}:${reportId ?? ""}:${jobType}`;
+  // page stays open, or from looking at one to answering it; a new interview
+  // getting its own link is the same one.
+  const asked = viewOnly
+    ? `view:${sessionId}`
+    : (sessionId ?? `new:${formTemplateId}:${reportId ?? ""}:${jobType}`);
   const [panel, setPanel] = useState({ key: 0, interview: asked, asked });
   if (panel.asked !== asked) {
     const same = panel.interview === asked;
@@ -198,7 +209,7 @@ export default function InterviewPage() {
       setQuestionsAndAnswers(null);
       setLinkedReportId(null);
       setUnanswered(0);
-      setUnsaved(false);
+      setUnsaved("no");
       setFinishing({ state: "saved" });
     }
   }
@@ -208,8 +219,11 @@ export default function InterviewPage() {
     },
     [panel.key, viewOnly],
   );
+  /** The interview being answered, and whose it is. */
+  const openedRef = useRef<{ id: string; userId: string } | null>(null);
   const handleOpened = useCallback(
-    (opened: { sessionId: string; reportId: string | null }) => {
+    (opened: { sessionId: string; reportId: string | null; userId: string }) => {
+      openedRef.current = { id: opened.sessionId, userId: opened.userId };
       setPanel((now) => ({ ...now, interview: opened.sessionId }));
       setLinkedReportId(opened.reportId);
     },
@@ -225,6 +239,12 @@ export default function InterviewPage() {
       setFinishing(to);
     };
     setFinishing({ state: "saving" });
+    // It can be open again, with something newer typed, before this is answered.
+    const edits =
+      openedRef.current?.id === id
+        ? unsavedAnswers.edits(openedRef.current)
+        : new Set<string>();
+    const copy = localSnapshotNow(id);
     let refused: string | null = null;
     let saved: (FinishedInterview & { userId: string }) | null = null;
     try {
@@ -268,8 +288,8 @@ export default function InterviewPage() {
       return;
     }
     // RA-1213: interview submitted, discard local autosave snapshot.
-    clearLocalSnapshot(id);
-    unsavedAnswers.finished({ id, ...saved });
+    clearLocalSnapshot(id, copy);
+    unsavedAnswers.finished({ id, ...saved }, edits);
     show({ state: "saved" }, saved);
   }, [begin, showFinished]);
 
@@ -392,7 +412,7 @@ export default function InterviewPage() {
                 onCancel={handleCancel}
                 showAutoPopulatedFields={false}
                 onAnswersChange={handleAnswersChange}
-                onUnsavedChange={setUnsaved}
+                onUnsavedChange={handleUnsavedChange}
               />
             </div>
           </div>
@@ -435,9 +455,11 @@ export default function InterviewPage() {
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />
                 <AlertDescription>
-                  <strong>This interview is no longer there.</strong> It may have
-                  been deleted, so the answers below are not saved. Download them
-                  before you leave this page if you need them.
+                  <strong>This interview can&apos;t be opened any more.</strong> It
+                  may have been deleted or moved, so it was not finished.{" "}
+                  <button type="button" className="underline" onClick={handleBackToReports}>
+                    Back to reports
+                  </button>
                 </AlertDescription>
               </Alert>
             )}
@@ -496,19 +518,15 @@ export default function InterviewPage() {
                 questionsAndAnswers={questionsAndAnswers}
               />
             )}
-            <InterviewQuestionAnswerSummary
-              questionsAndAnswers={questionsAndAnswers}
-              onBackToReports={handleBackToReports}
-              onGoToReport={linkedReportId ? handleGoToReport : undefined}
-              onExport={
-                finishing.state === "saved"
-                  ? handleExportSummary
-                  : finishing.state === "gone"
-                    ? () => download({ responses: questionsAndAnswers, reportId: linkedReportId })
-                    : undefined
-              }
-              reportId={linkedReportId}
-            />
+            {finishing.state !== "gone" && (
+              <InterviewQuestionAnswerSummary
+                questionsAndAnswers={questionsAndAnswers}
+                onBackToReports={handleBackToReports}
+                onGoToReport={linkedReportId ? handleGoToReport : undefined}
+                onExport={finishing.state === "saved" ? handleExportSummary : undefined}
+                reportId={linkedReportId}
+              />
+            )}
           </div>
         </div>
       )}
@@ -584,11 +602,11 @@ function AutosaveIndicator({
   status,
   lastSavedAt,
 }: {
-  unsaved: boolean;
+  unsaved: "no" | "kept" | "only here";
   status: AutosaveStatus;
   lastSavedAt: Date | null;
 }) {
-  if (unsaved) {
+  if (unsaved !== "no") {
     return (
       <p
         className="mt-2 inline-flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400"
@@ -596,7 +614,9 @@ function AutosaveIndicator({
         aria-live="polite"
       >
         <CloudOff className="h-3.5 w-3.5" aria-hidden="true" />
-        Something you entered is not saved yet
+        {unsaved === "kept"
+          ? "Something you entered is not saved yet"
+          : "Something you entered is not saved yet, and this device can't keep it. Save it before you close or reload this page."}
       </p>
     );
   }

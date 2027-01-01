@@ -99,6 +99,14 @@ export function isAnswered(answer: unknown): boolean {
   return !Array.isArray(answer) || answer.length > 0;
 }
 
+/** Whether there is nothing on a card: no answer, or a unit with no number. */
+export function isBlank(answer: unknown): boolean {
+  if (answer && typeof answer === "object" && !Array.isArray(answer)) {
+    return !isAnswered((answer as { value?: unknown }).value);
+  }
+  return !isAnswered(answer);
+}
+
 /** An answer in the words the person saw when they chose it. */
 export function answerText(questionId: string, answer: unknown): string {
   if (!isAnswered(answer)) return "No answer provided";

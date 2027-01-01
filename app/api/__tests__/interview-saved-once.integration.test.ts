@@ -895,6 +895,69 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
       expect((await patch(id, { status: "COMPLETED" })).status).toBe(200);
     });
 
+    it("does not stay finished on an older interview's last open question while there is more to save", async () => {
+      const older = { status: "COMPLETED" as const, completedAt: new Date("2026-01-01") };
+      const { id } = await start({ ...older, answers: JSON.stringify({ [q1.id]: "clean_water" }) });
+      const answer = (moreToSave: boolean) =>
+        answerQuestion(post("/api/forms/interview/answer", {
+          sessionId: id, questionId: q2.id, answer: "lt_12h", moreToSave,
+        }));
+      expect(await (await answer(true)).json()).toMatchObject({ totalAnswered: 2, sessionStatus: "IN_PROGRESS" });
+      expect(await read(id)).toMatchObject({ status: "IN_PROGRESS", completedAt: null });
+      expect((await patch(id, { status: "COMPLETED" })).status).toBe(200);
+      const whole = await start({ ...older, ...bothAnswered });
+      const corrected = await answerQuestion(post("/api/forms/interview/answer", {
+        sessionId: whole.id, questionId: q1.id, answer: "grey_water", replaces: "interview", moreToSave: true,
+      }));
+      expect(await corrected.json()).toMatchObject({ sessionStatus: "COMPLETED" });
+    });
+
+    it("lets a yes put right a saved one that is no answer", async () => {
+      const { id } = await start({
+        ...asking("q10_electrical_affected"), answers: JSON.stringify({ q10_electrical_affected: "true" }),
+      });
+      expect(await (await send(id, "q10_electrical_affected", "yes", "interview")).json()).toMatchObject({
+        totalAnswered: 1, sessionStatus: "COMPLETED",
+      });
+      expect(JSON.parse((await read(id)).answers!)).toEqual({ q10_electrical_affected: "yes" });
+    });
+
+    it("says how long it takes with the business's own questions in it", async () => {
+      const own = Array.from({ length: 30 }, (_, i) => `${S}-many-${i}`);
+      await prisma.interviewQuestion.createMany({
+        data: own.map((id) => ({
+          id, text: "Gate code?", type: "TEXT" as const, standardsJustification: "Test question", fieldMappings: "[]",
+        })),
+      });
+      const { id } = await start(asking(q1.id, ...own));
+      const { formTemplateId } = await read(id);
+      expect(
+        await (await startInterview(post("/api/forms/interview/start", { formTemplateId, resumeSessionId: id }))).json(),
+      ).toMatchObject({ totalQuestions: 31, estimatedDuration: 13 });
+    });
+
+    it("counts a question that was withdrawn the same way wherever it is counted", async () => {
+      const own = `${S}-withdrawn`;
+      await prisma.interviewQuestion.create({
+        data: { id: own, text: "Gate code?", type: "TEXT", standardsJustification: "Test question", fieldMappings: "[]" },
+      });
+      const { id } = await start({
+        ...asking(q1.id, q2.id, own), answers: JSON.stringify({ [q1.id]: "clean_water", [own]: "1234" }),
+      });
+      const carryOn = async () => {
+        const { formTemplateId } = await read(id);
+        return (await startInterview(post("/api/forms/interview/start", { formTemplateId, resumeSessionId: id }))).json();
+      };
+      expect((await carryOn()).session.progress).toMatchObject({ answered: 2, total: 3 });
+      await prisma.interviewQuestion.update({ where: { id: own }, data: { isActive: false } });
+      const opened = await carryOn();
+      expect(opened.totalQuestions).toBe(2);
+      expect(Object.values(opened.tieredQuestions).flat()).toHaveLength(2);
+      expect(opened.session.progress).toMatchObject({ answered: 1, total: 2, percentage: 50 });
+      expect(await open(id)).toMatchObject({ totalAnswersGiven: 1, totalQuestionsAsked: 2, unanswered: 1 });
+      expect(await (await send(id, q2.id, "lt_12h")).json()).toMatchObject({ totalAnswered: 2, totalQuestions: 2 });
+    });
+
     it("leaves a saved yes as it was when it is said again another way", async () => {
       const { id } = await start({
         ...asking("q10_electrical_affected"), answers: JSON.stringify({ q10_electrical_affected: true }),

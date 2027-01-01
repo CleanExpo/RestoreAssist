@@ -8,8 +8,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 interface PanelProps {
   onComplete: (qa: object[], id: string) => void;
-  onOpened: (interview: { sessionId: string; reportId: string | null }) => void;
-  onUnsavedChange: (unsaved: boolean) => void;
+  onOpened: (interview: { sessionId: string; reportId: string | null; userId: string }) => void;
+  onUnsavedChange: (unsaved: boolean, onlyHere: boolean) => void;
   onAnswersChange: (payload: { sessionId: string; answers: object[] }) => void;
 }
 let panels = 0;
@@ -32,9 +32,10 @@ vi.mock("@/components/forms/guided-interview", async () => ({
       <>
         <p data-testid="panel">{mount}</p>
         <button type="button" onClick={() => props.onComplete(qa, "s1")}>Finish</button>
-        <button type="button" onClick={() => props.onOpened({ sessionId: "s1", reportId: null })}>Open</button>
+        <button type="button" onClick={() => props.onOpened({ sessionId: "s1", reportId: null, userId: "u1" })}>Open</button>
         <button type="button" onClick={() => props.onAnswersChange({ sessionId: "s1", answers: qa })}>Answer</button>
-        <button type="button" onClick={() => props.onUnsavedChange(true)}>Type</button>
+        <button type="button" onClick={() => props.onUnsavedChange(true, false)}>Type</button>
+        <button type="button" onClick={() => props.onUnsavedChange(true, true)}>Type with no room</button>
       </>
     );
   },
@@ -47,6 +48,7 @@ vi.mock("@/components/forms/guided-interview", async () => ({
   )["InterviewQuestionAnswerSummary" as never],
 }));
 
+import { unsavedAnswers } from "@/components/forms/guided-interview/unsaved-answers";
 import InterviewPage from "../page";
 
 const send = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
@@ -254,18 +256,18 @@ it.each([
   ["at once", () => send.mockResolvedValueOnce(new Response("", { status: 404 }))],
   ["after a lost reply", () =>
     send.mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce(new Response("", { status: 404 }))],
-])("does not say answers are saved when the interview is gone, %s, and lets them be downloaded", async (_, replies) => {
+])("says only that an interview can't be opened when it is not there, %s", async (_, replies) => {
   query = "formTemplateId=t1";
   replies();
   render(<InterviewPage />);
   press("Finish");
-  expect(await screen.findByText(/no longer there/)).toBeInTheDocument();
+  expect(await screen.findByText(/can't be opened any more/)).toBeInTheDocument();
   expect(screen.queryByText(/Your answers are saved/)).not.toBeInTheDocument();
   expect(window.localStorage.getItem("ra-interview-autosave:s1")).toBe("{}");
-  press(EXPORT);
-  expect((await downloaded()).interviewSummary).toEqual([
-    { question: "How much?", answer: "More than 50% (extensive damage)" },
-  ]);
+  expect(screen.queryByText("More than 50% (extensive damage)")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: EXPORT })).not.toBeInTheDocument();
+  press("Back to reports");
+  expect(push).toHaveBeenCalledWith("/dashboard/reports");
 });
 
 it("opens nothing to look at a summary", async () => {
@@ -314,4 +316,61 @@ it("does not say everything is saved beside something that is not", async () => 
   press("Type");
   expect(screen.getByText("Something you entered is not saved yet")).toBeInTheDocument();
   expect(screen.queryByText("Saving…")).not.toBeInTheDocument();
+});
+
+it("says when this device can't keep what was typed", () => {
+  query = "formTemplateId=t1";
+  render(<InterviewPage />);
+  press("Type with no room");
+  expect(screen.getByText(/this device can't keep it/)).toBeInTheDocument();
+});
+
+it("says an interview is completed once it is, whatever an earlier try at finishing it said", async () => {
+  query = "formTemplateId=t1&sessionId=s1";
+  send.mockResolvedValueOnce(
+    Response.json({ error: { message: "One question still needs an answer." } }, { status: 409 }),
+  );
+  const view = render(<InterviewPage />);
+  press("Finish");
+  expect(await screen.findByText(/not finished yet/)).toBeInTheDocument();
+  query = "sessionId=s1";
+  send.mockResolvedValueOnce(finished());
+  view.rerender(<InterviewPage />);
+  expect(await screen.findByText("Interview completed.")).toBeInTheDocument();
+  expect(screen.queryByText(/not finished yet/)).not.toBeInTheDocument();
+});
+
+it("goes from looking at an interview to answering it, and back", async () => {
+  query = "sessionId=s1";
+  send.mockImplementation(async () => finished());
+  const view = render(<InterviewPage />);
+  await screen.findByText("Interview completed.");
+  query = "formTemplateId=t1&sessionId=s1";
+  view.rerender(<InterviewPage />);
+  expect(screen.getByTestId("panel")).toBeInTheDocument();
+  expect(screen.queryByText("Interview completed.")).not.toBeInTheDocument();
+  query = "sessionId=s1";
+  view.rerender(<InterviewPage />);
+  expect(await screen.findByText("Interview completed.")).toBeInTheDocument();
+  expect(screen.queryByTestId("panel")).not.toBeInTheDocument();
+});
+
+it("keeps what was typed, and the newer copy, while a late finish was on its way", async () => {
+  query = "formTemplateId=t1";
+  const whose = { id: "s1", userId: "u1" };
+  const draft = (answer: string, edit: string) => ({ answer, edit, problem: null, seen: null });
+  unsavedAnswers.write(whose, { answers: new Map([["old", draft("Acme", "1")]]), followUp: null });
+  render(<InterviewPage />);
+  press("Open");
+  const arrive = wait();
+  press("Finish");
+  unsavedAnswers.write(whose, {
+    answers: new Map([["old", draft("Acme", "1")], ["new", draft("Typed since", "2")]]),
+    followUp: null,
+  });
+  window.localStorage.setItem("ra-interview-autosave:s1", '{"newer":true}');
+  await arrive(finished({ userId: "u1" }));
+  expect([...unsavedAnswers.read(whose).answers.keys()]).toEqual(["new"]);
+  expect(window.localStorage.getItem("ra-interview-autosave:s1")).toBe('{"newer":true}');
+  window.sessionStorage.clear();
 });

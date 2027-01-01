@@ -110,8 +110,8 @@ export class InterviewFlowEngine {
     state.answers.set(questionId, answer);
     state.confidenceScores.set(questionId, confidence || 100);
 
-    // Update progress
-    state.questionsAnsweredCount += 1;
+    // Any answer can bring questions in or rule them out.
+    this.countQuestions(state);
     state.lastActivityAt = new Date();
     state.status = "IN_PROGRESS";
 
@@ -337,6 +337,14 @@ export class InterviewFlowEngine {
     } else {
       state.currentTier = 4;
     }
+  }
+
+  /** Counts the questions the answers now ask, and those of them answered. */
+  private static countQuestions(state: InterviewSessionState): void {
+    const given = (id: string) => validAnswer(state.allQuestions, id, state.answers.get(id));
+    const shown = state.allQuestions.filter((q) => isQuestionShown(q, given));
+    state.totalQuestionsCount = shown.length;
+    state.questionsAnsweredCount = shown.filter((q) => given(q.id) !== undefined).length;
   }
 
   /**
@@ -576,12 +584,14 @@ export class InterviewFlowEngine {
       actualTimeElapsedMinutes: Math.round(
         (new Date().getTime() - startedAt.getTime()) / 60000,
       ),
-      totalQuestionsCount: shown.length,
-      questionsAnsweredCount: shown.filter((q) => given(q.id) !== undefined).length,
+      totalQuestionsCount: 0,
+      questionsAnsweredCount: 0,
       progressPercentage: 0,
       standardsCovered: questionResponse.standardsCovered,
       autoPopulatedFields: new Map(),
     };
+
+    this.countQuestions(state);
 
     // Re-process field mappings for all answers
     Object.entries(savedAnswers).forEach(([questionId, answer]) => {
