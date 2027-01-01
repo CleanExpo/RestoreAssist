@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { FileText, Loader2, AlertCircle } from "lucide-react";
+import { linkReplyKind, TEMPORARY_LINK_MESSAGE } from "@/lib/public-link-reply";
 import {
   PublicInvoicePayActions,
   type PublicInvoicePayment,
@@ -83,6 +84,8 @@ export default function PublicInvoicePage() {
   const token = typeof params.token === "string" ? params.token : "";
   const [invoice, setInvoice] = useState<PublicInvoice | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // UNI-4169: a 429, a 5xx or a network failure is temporary (see linkReplyKind).
+  const [temporary, setTemporary] = useState(false);
   const [loading, setLoading] = useState(true);
   const [payment, setPayment] = useState<PublicInvoicePayment | null>(null);
 
@@ -100,13 +103,16 @@ export default function PublicInvoicePage() {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          if (!cancelled) {
-            setError(
-              data?.error?.message ||
-                data?.message ||
-                "This invoice link is invalid or has expired.",
-            );
+          if (cancelled) return;
+          if (linkReplyKind(res.status) === "temporary") {
+            setTemporary(true);
+            return;
           }
+          setError(
+            data?.error?.message ||
+              data?.message ||
+              "This invoice link is invalid or has expired.",
+          );
           return;
         }
         if (!cancelled) {
@@ -114,7 +120,8 @@ export default function PublicInvoicePage() {
           setPayment(data.payment ?? null);
         }
       } catch {
-        if (!cancelled) setError("Unable to load invoice. Please try again.");
+        // A fetch that throws (network down) is temporary too.
+        if (!cancelled) setTemporary(true);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -128,6 +135,29 @@ export default function PublicInvoicePage() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
         <Loader2 className="h-8 w-8 animate-spin text-slate-400" />
+      </div>
+    );
+  }
+
+  if (temporary) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4">
+        <div className="max-w-md w-full rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+          <AlertCircle className="mx-auto h-10 w-10 text-amber-500" />
+          <h1 className="mt-4 text-lg font-semibold text-slate-900">
+            Invoice didn’t load
+          </h1>
+          <p className="mt-2 text-sm text-slate-600" role="alert">
+            {TEMPORARY_LINK_MESSAGE}
+          </p>
+          <button
+            type="button"
+            className="mt-4 min-h-11 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white"
+            onClick={() => window.location.reload()}
+          >
+            Try again
+          </button>
+        </div>
       </div>
     );
   }

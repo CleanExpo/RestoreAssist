@@ -1,0 +1,860 @@
+{
+  "config": {
+    "argv": [
+      "/usr/local/lib/node/bin/node",
+      "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/node_modules/.bin/playwright",
+      "test",
+      "-c",
+      "e2e/journeys/playwright.config.ts"
+    ],
+    "configFile": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/playwright.config.ts",
+    "rootDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "desktop",
+        "name": "desktop",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 180000
+      },
+      {
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "tablet",
+        "name": "tablet",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 180000
+      },
+      {
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "phone",
+        "name": "phone",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 180000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "desktop",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "snapshotDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 180000,
+        "use": {
+          "baseURL": "http://localhost:3217",
+          "trace": "retain-on-failure",
+          "screenshot": "only-on-failure",
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.8195.19 Safari/537.36",
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          }
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "webServer": [],
+        "__projectId": "desktop"
+      },
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "tablet",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "snapshotDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 180000,
+        "use": {
+          "baseURL": "http://localhost:3217",
+          "trace": "retain-on-failure",
+          "screenshot": "only-on-failure",
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.8195.19 Safari/537.36",
+          "viewport": {
+            "width": 768,
+            "height": 1024
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": true,
+          "hasTouch": true,
+          "defaultBrowserType": "chromium",
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          }
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "webServer": [],
+        "__projectId": "tablet"
+      },
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "phone",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "snapshotDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 180000,
+        "use": {
+          "baseURL": "http://localhost:3217",
+          "trace": "retain-on-failure",
+          "screenshot": "only-on-failure",
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.8195.19 Safari/537.36",
+          "viewport": {
+            "width": 390,
+            "height": 844
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": true,
+          "hasTouch": true,
+          "defaultBrowserType": "chromium",
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          }
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "webServer": [],
+        "__projectId": "phone"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/results.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.66.0",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "visitor-and-link-journeys.spec.ts",
+      "file": "visitor-and-link-journeys.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "J1 visitor: pricing to sign-up",
+          "file": "visitor-and-link-journeys.spec.ts",
+          "line": 39,
+          "column": 6,
+          "specs": [
+            {
+              "title": "happy: pricing leads to a working sign-up form",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop",
+                  "projectName": "desktop",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 914,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:47:16.668Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "tablet",
+                  "projectName": "tablet",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 788,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:47:42.958Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "phone",
+                  "projectName": "phone",
+                  "results": [
+                    {
+                      "workerIndex": 4,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 803,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:48:08.976Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "6ebe8a79710711ee4cc4-2a09219ad1de98207920",
+              "file": "visitor-and-link-journeys.spec.ts",
+              "line": 40,
+              "column": 3
+            },
+            {
+              "title": "invalid: a bad sign-up is refused on the page and creates nothing",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop",
+                  "projectName": "desktop",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3722,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:47:17.773Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "tablet",
+                  "projectName": "tablet",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3798,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:47:43.858Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "phone",
+                  "projectName": "phone",
+                  "results": [
+                    {
+                      "workerIndex": 4,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3339,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:48:09.900Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "6ebe8a79710711ee4cc4-d8eb584e66334c182f3a",
+              "file": "visitor-and-link-journeys.spec.ts",
+              "line": 56,
+              "column": 3
+            }
+          ]
+        },
+        {
+          "title": "J10 client: token links",
+          "file": "visitor-and-link-journeys.spec.ts",
+          "line": 87,
+          "column": 6,
+          "specs": [
+            {
+              "title": "invalid: a malformed link says so plainly and shows nothing private",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop",
+                  "projectName": "desktop",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 19299,
+                      "error": {
+                        "message": "Error: /invoices/public: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againMargotHi — I'm Margot, your RestoreAssist client help assistant. Ask how to create reports, manage clients, pricing, workflows, or platform features.Drag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /invoices/public: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    6 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m      - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n\u001b[2m    8 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m      - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againMargotHi — I'm Margot, your RestoreAssist client help assistant. Ask how to create reports, manage clients, pricing, workflows, or platform features.Drag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n",
+                        "stack": "Error: /invoices/public: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againMargotHi — I'm Margot, your RestoreAssist client help assistant. Ask how to create reports, manage clients, pricing, workflows, or platform features.Drag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /invoices/public: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    6 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m      - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n\u001b[2m    8 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m      - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againMargotHi — I'm Margot, your RestoreAssist client help assistant. Ask how to create reports, manage clients, pricing, workflows, or platform features.Drag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87",
+                        "location": {
+                          "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                          "column": 87,
+                          "line": 96
+                        },
+                        "snippet": "  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 87,
+                            "line": 96
+                          },
+                          "message": "Error: /invoices/public: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againMargotHi — I'm Margot, your RestoreAssist client help assistant. Ask how to create reports, manage clients, pricing, workflows, or platform features.Drag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /invoices/public: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    6 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m      - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n\u001b[2m    8 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m      - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againMargotHi — I'm Margot, your RestoreAssist client help assistant. Ask how to create reports, manage clients, pricing, workflows, or platform features.Drag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n\n\n  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87"
+                        },
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 87,
+                            "line": 96
+                          },
+                          "message": "Error: /portal: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Portal errorAn unexpected error occurred. Please try again.Try AgainGo Home\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /portal: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Portal errorAn unexpected error occurred. Please try again.Try AgainGo Home\"\u001b[22m\n\n\n  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87"
+                        },
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 87,
+                            "line": 96
+                          },
+                          "message": "Error: /capture: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Your capture session didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try again\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /capture: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Your capture session didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try again\"\u001b[22m\n\n\n  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:47:21.497Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--4ac83-y-and-shows-nothing-private-desktop/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--4ac83-y-and-shows-nothing-private-desktop/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--4ac83-y-and-shows-nothing-private-desktop/trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                        "column": 87,
+                        "line": 96
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                },
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "tablet",
+                  "projectName": "tablet",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 19048,
+                      "error": {
+                        "message": "Error: /invoices/public: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /invoices/public: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n",
+                        "stack": "Error: /invoices/public: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /invoices/public: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87",
+                        "location": {
+                          "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                          "column": 87,
+                          "line": 96
+                        },
+                        "snippet": "  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 87,
+                            "line": 96
+                          },
+                          "message": "Error: /invoices/public: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /invoices/public: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n\n\n  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87"
+                        },
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 87,
+                            "line": 96
+                          },
+                          "message": "Error: /portal: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Portal errorAn unexpected error occurred. Please try again.Try AgainGo Home\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /portal: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Portal errorAn unexpected error occurred. Please try again.Try AgainGo Home\"\u001b[22m\n\n\n  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87"
+                        },
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 87,
+                            "line": 96
+                          },
+                          "message": "Error: /capture: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Your capture session didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try again\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /capture: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Your capture session didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try again\"\u001b[22m\n\n\n  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:47:47.658Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--4ac83-y-and-shows-nothing-private-tablet/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--4ac83-y-and-shows-nothing-private-tablet/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--4ac83-y-and-shows-nothing-private-tablet/trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                        "column": 87,
+                        "line": 96
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                },
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "phone",
+                  "projectName": "phone",
+                  "results": [
+                    {
+                      "workerIndex": 4,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 19138,
+                      "error": {
+                        "message": "Error: /invoices/public: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /invoices/public: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n",
+                        "stack": "Error: /invoices/public: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /invoices/public: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87",
+                        "location": {
+                          "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                          "column": 87,
+                          "line": 96
+                        },
+                        "snippet": "  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 87,
+                            "line": 96
+                          },
+                          "message": "Error: /invoices/public: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /invoices/public: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Invoice didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try againDrag to move Margot out of the way, or press the arrow keys while she is focused.\"\u001b[22m\n\n\n  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87"
+                        },
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 87,
+                            "line": 96
+                          },
+                          "message": "Error: /portal: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Portal errorAn unexpected error occurred. Please try again.Try AgainGo Home\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /portal: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Portal errorAn unexpected error occurred. Please try again.Try AgainGo Home\"\u001b[22m\n\n\n  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87"
+                        },
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 87,
+                            "line": 96
+                          },
+                          "message": "Error: /capture: says the link is not valid\n\n\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoContainText\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m failed\n\nLocator: locator('body')\nExpected pattern: \u001b[32m/not valid|isn.t valid|invalid|not found|expired|no longer available/i\u001b[39m\nReceived string:  \u001b[31m\"Your capture session didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try again\"\u001b[39m\nTimeout: 5000ms\n\nCall log:\n\u001b[2m  - /capture: says the link is not valid locator('body') with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for locator('body')\u001b[22m\n\u001b[2m    14 × locator resolved to <body class=\"geistsans_e19e55f4-module__zOEYua__className\">…</body>\u001b[22m\n\u001b[2m       - unexpected value \"Your capture session didn’t loadThis is a temporary problem on our side. Please wait a minute and try again.Try again\"\u001b[22m\n\n\n  94 |       await page.goto(`${route}/not-a-real-token`);\n  95 |       await page.waitForLoadState(\"networkidle\");\n> 96 |       await expect.soft(page.locator(\"body\"), `${route}: says the link is not valid`).toContainText(saysInvalid);\n     |                                                                                       ^\n  97 |       await expect.soft(page.getByRole(\"button\", { name: /^sign/i }), `${route}: no form to act on`).toHaveCount(0);\n  98 |       await expectNoindex(page);\n  99 |       await saveEvidence(page, info, `J10-client-invalid${route.replace(/\\//g, \"-\")}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:96:87"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:48:13.242Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--4ac83-y-and-shows-nothing-private-phone/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--4ac83-y-and-shows-nothing-private-phone/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--4ac83-y-and-shows-nothing-private-phone/trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                        "column": 87,
+                        "line": 96
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "6ebe8a79710711ee4cc4-c27dca47fe3d6587c451",
+              "file": "visitor-and-link-journeys.spec.ts",
+              "line": 91,
+              "column": 3
+            },
+            {
+              "title": "unexpected: during an outage every link offers a retry, never a dead end",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop",
+                  "projectName": "desktop",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 1384,
+                      "error": {
+                        "message": "Error: /api/capture/ must answer 5xx during the outage, got 429\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m500\u001b[39m\nReceived:    \u001b[31m429\u001b[39m",
+                        "stack": "Error: /api/capture/ must answer 5xx during the outage, got 429\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m500\u001b[39m\nReceived:    \u001b[31m429\u001b[39m\n    at openDuringOutage (/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:114:86)\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:117:5",
+                        "location": {
+                          "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                          "column": 86,
+                          "line": 114
+                        },
+                        "snippet": "  112 |       await page.goto(url);\n  113 |       const status = (await reply).status();\n> 114 |       expect.soft(status, `${api} must answer 5xx during the outage, got ${status}`).toBeGreaterThanOrEqual(500);\n      |                                                                                      ^\n  115 |     }\n  116 |\n  117 |     await openDuringOutage(`/capture/${CAPTURE_TOKEN}`, \"/api/capture/\");"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 86,
+                            "line": 114
+                          },
+                          "message": "Error: /api/capture/ must answer 5xx during the outage, got 429\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m500\u001b[39m\nReceived:    \u001b[31m429\u001b[39m\n\n  112 |       await page.goto(url);\n  113 |       const status = (await reply).status();\n> 114 |       expect.soft(status, `${api} must answer 5xx during the outage, got ${status}`).toBeGreaterThanOrEqual(500);\n      |                                                                                      ^\n  115 |     }\n  116 |\n  117 |     await openDuringOutage(`/capture/${CAPTURE_TOKEN}`, \"/api/capture/\");\n    at openDuringOutage (/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:114:86)\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:117:5"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:47:41.119Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-desktop/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-desktop/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-desktop/trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                        "column": 86,
+                        "line": 114
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                },
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "tablet",
+                  "projectName": "tablet",
+                  "results": [
+                    {
+                      "workerIndex": 3,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 1497,
+                      "error": {
+                        "message": "Error: /api/capture/ must answer 5xx during the outage, got 429\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m500\u001b[39m\nReceived:    \u001b[31m429\u001b[39m",
+                        "stack": "Error: /api/capture/ must answer 5xx during the outage, got 429\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m500\u001b[39m\nReceived:    \u001b[31m429\u001b[39m\n    at openDuringOutage (/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:114:86)\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:117:5",
+                        "location": {
+                          "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                          "column": 86,
+                          "line": 114
+                        },
+                        "snippet": "  112 |       await page.goto(url);\n  113 |       const status = (await reply).status();\n> 114 |       expect.soft(status, `${api} must answer 5xx during the outage, got ${status}`).toBeGreaterThanOrEqual(500);\n      |                                                                                      ^\n  115 |     }\n  116 |\n  117 |     await openDuringOutage(`/capture/${CAPTURE_TOKEN}`, \"/api/capture/\");"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 86,
+                            "line": 114
+                          },
+                          "message": "Error: /api/capture/ must answer 5xx during the outage, got 429\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m500\u001b[39m\nReceived:    \u001b[31m429\u001b[39m\n\n  112 |       await page.goto(url);\n  113 |       const status = (await reply).status();\n> 114 |       expect.soft(status, `${api} must answer 5xx during the outage, got ${status}`).toBeGreaterThanOrEqual(500);\n      |                                                                                      ^\n  115 |     }\n  116 |\n  117 |     await openDuringOutage(`/capture/${CAPTURE_TOKEN}`, \"/api/capture/\");\n    at openDuringOutage (/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:114:86)\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:117:5"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:48:07.014Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-tablet/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-tablet/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-tablet/trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                        "column": 86,
+                        "line": 114
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                },
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "phone",
+                  "projectName": "phone",
+                  "results": [
+                    {
+                      "workerIndex": 5,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 1425,
+                      "error": {
+                        "message": "Error: /api/capture/ must answer 5xx during the outage, got 429\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m500\u001b[39m\nReceived:    \u001b[31m429\u001b[39m",
+                        "stack": "Error: /api/capture/ must answer 5xx during the outage, got 429\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m500\u001b[39m\nReceived:    \u001b[31m429\u001b[39m\n    at openDuringOutage (/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:114:86)\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:117:5",
+                        "location": {
+                          "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                          "column": 86,
+                          "line": 114
+                        },
+                        "snippet": "  112 |       await page.goto(url);\n  113 |       const status = (await reply).status();\n> 114 |       expect.soft(status, `${api} must answer 5xx during the outage, got ${status}`).toBeGreaterThanOrEqual(500);\n      |                                                                                      ^\n  115 |     }\n  116 |\n  117 |     await openDuringOutage(`/capture/${CAPTURE_TOKEN}`, \"/api/capture/\");"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 86,
+                            "line": 114
+                          },
+                          "message": "Error: /api/capture/ must answer 5xx during the outage, got 429\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m500\u001b[39m\nReceived:    \u001b[31m429\u001b[39m\n\n  112 |       await page.goto(url);\n  113 |       const status = (await reply).status();\n> 114 |       expect.soft(status, `${api} must answer 5xx during the outage, got ${status}`).toBeGreaterThanOrEqual(500);\n      |                                                                                      ^\n  115 |     }\n  116 |\n  117 |     await openDuringOutage(`/capture/${CAPTURE_TOKEN}`, \"/api/capture/\");\n    at openDuringOutage (/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:114:86)\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:117:5"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T22:48:32.705Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-phone/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-phone/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/claude/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-phone/trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                        "column": 86,
+                        "line": 114
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "6ebe8a79710711ee4cc4-5e2d18d1ad4cfdfcf99d",
+              "file": "visitor-and-link-journeys.spec.ts",
+              "line": 104,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-20T22:47:16.445Z",
+    "duration": 77897.13500000001,
+    "expected": 6,
+    "skipped": 0,
+    "unexpected": 6,
+    "flaky": 0
+  }
+}
