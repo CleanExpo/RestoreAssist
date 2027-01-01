@@ -150,7 +150,7 @@ describe("a time that can't be trusted", () => {
     at(START + 120 * DAY, 3 * HOUR);
     await app.readings.drainQueue();
     expect(await failed(app)).toHaveLength(1);
-    expect(await app.readings.retryFailedEntry("a", (await failed(app))[0])).toBe(true);
+    expect(await app.readings.retryFailedEntry("a", app.readings.retryQuestions((await failed(app))[0]))).toBe(true);
     await vi.waitFor(() => expect(sentTimes(app)).toEqual([START]));
     await vi.waitFor(async () => expect(await failed(app)).toEqual([]));
   });
@@ -161,7 +161,7 @@ describe("a time that can't be trusted", () => {
     await save(app, "a"); // taken "3 hours from now"
     at(START + HOUR, 0);
     await app.readings.drainQueue();
-    await app.readings.retryFailedEntry("a", (await failed(app))[0]);
+    await app.readings.retryFailedEntry("a", app.readings.retryQuestions((await failed(app))[0]));
     await app.readings.drainQueue();
     expect(app.posts("/job/")).toHaveLength(0);
     const [entry] = await failed(app);
@@ -353,7 +353,7 @@ it("finds it when the clock was put right between saving and the lost send", asy
     });
   });
   expect(await failed(app)).toMatchObject([{ checkTime: true }]);
-  await app.readings.retryFailedEntry("a", (await failed(app))[0]);
+  await app.readings.retryFailedEntry("a", app.readings.retryQuestions((await failed(app))[0]));
   await app.readings.drainQueue();
   const sends = app.posts("/job/moisture").length;
   expect(sends).toBeGreaterThan(0);
@@ -396,7 +396,7 @@ it.each(["moisture-reading", "environmental-data"] as const)(
     // A check with no usable time, then the person confirms, then a good check.
     app.answerWith(() => ({ owner: ownerA }));
     await app.boundary.refreshOfflineOwner();
-    await app.readings.retryFailedEntry("a", shown);
+    await app.readings.retryFailedEntry("a", app.readings.retryQuestions(shown));
     await app.readings.drainQueue();
     expect(app.posts("/job/")).toHaveLength(0);
     app.answerWith(() => ({ owner: ownerA, serverTime: server }));
@@ -419,7 +419,7 @@ it("an old question on another tab can't answer a newer warning", async () => {
   await save(app, "a", {}, "environmental-data");
   at(START + HOUR, 90_000);
   await app.readings.drainQueue();
-  const [otherTab] = await failed(app);
+  const otherTab = app.readings.retryQuestions((await failed(app))[0]);
   const answered = app.fetchMock.getMockImplementation()!;
   app.fetchMock.mockImplementation(async (url, init) => {
     if (init?.method === "POST") throw new TypeError("connection lost");
@@ -436,7 +436,39 @@ it("an old question on another tab can't answer a newer warning", async () => {
   // The other tab still shows the first question, which said nothing about a copy on the job.
   expect(await app.readings.retryFailedEntry("a", otherTab)).toBe(false);
   expect(app.posts("/job/")).toHaveLength(sends);
-  expect(await app.readings.retryFailedEntry("a", now)).toBe(true);
+  expect(await app.readings.retryFailedEntry("a", app.readings.retryQuestions(now))).toBe(true);
+});
+
+it("finds a resend after a slow clock was put right before the live save was lost", async () => {
+  at(START, -3 * HOUR);
+  const app = await boot();
+  at(START + MIN, 0);
+  // The live save: pressed after the clock was put right, and lost.
+  const taken = app.clock.captureMoment();
+  await save(app, "a", {
+    taken: { ...taken, clockOffsetMs: 3 * HOUR },
+    firstSentAt: new Date(Date.now()).toISOString(),
+    payload: { location: "Bedroom", surfaceType: "timber", moistureLevel: 16 },
+  });
+  const arrivedAt = new Date(START + 2 * MIN).toISOString();
+  const answered = app.fetchMock.getMockImplementation()!;
+  app.fetchMock.mockImplementation(async (url, init) => {
+    if (init?.method === "POST") throw new TypeError("connection lost");
+    if (!String(url).endsWith("/export-data")) return answered(url, init);
+    return json({
+      moistureReadings: [{ readingDate: arrivedAt, arrivedAt, location: "Bedroom", material: "timber", moistureContent: 16 }],
+    });
+  });
+  await app.readings.drainQueue();
+  at(START + 2 * MIN);
+  await app.readings.retryFailedEntry("a", app.readings.retryQuestions((await failed(app))[0]));
+  await app.readings.drainQueue();
+  const sends = app.posts("/job/").length;
+  expect(sends).toBeGreaterThan(0);
+  at(START + 25 * HOUR);
+  await app.readings.drainQueue();
+  expect(app.posts("/job/")).toHaveLength(sends);
+  expect(await failed(app)).toMatchObject([{ id: "a", mayBeOnJob: true }]);
 });
 
 it("a retry pressed where the time was never shown leaves it waiting for the answer", async () => {
@@ -446,7 +478,7 @@ it("a retry pressed where the time was never shown leaves it waiting for the ans
   await app.readings.drainQueue();
   expect(await app.readings.retryFailedEntry("a")).toBe(false);
   expect(await failed(app)).toMatchObject([{ checkTime: true }]);
-  expect(await app.readings.retryFailedEntry("a", (await failed(app))[0])).toBe(true);
+  expect(await app.readings.retryFailedEntry("a", app.readings.retryQuestions((await failed(app))[0]))).toBe(true);
 });
 
 it("says a reading may be on the job when its time needs checking after a lost answer", async () => {

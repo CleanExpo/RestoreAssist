@@ -634,6 +634,28 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
         expect((await read(id)).status).toBe("IN_PROGRESS");
       });
 
+      it("keeps the questions it worked out, though it can't be finished yet", async () => {
+        for (const finish of [
+          (id: string) => patch(id, { status: "COMPLETED" }),
+          (id: string) => complete(id).catch(() => null),
+        ]) {
+          const { id } = await start(older);
+          await finish(id);
+          expect(await read(id)).toMatchObject({ status: "STARTED", completedAt: null });
+          expect(Object.keys(JSON.parse((await read(id)).standardsReferences!))).toHaveLength(16);
+        }
+      });
+
+      it("says how many were never answered when it was marked finished", async () => {
+        const { id } = await start({
+          ...older, status: "COMPLETED", completedAt: new Date("2026-01-01"),
+          answers: JSON.stringify({ [q1.id]: "grey_water", [q2.id]: "lt_12h" }),
+        });
+        expect(await open(id)).toMatchObject({
+          status: "COMPLETED", unanswered: 12, totalAnswersGiven: 2, totalQuestionsAsked: 14,
+        });
+      });
+
       it("refuses a question its plan never asked", async () => {
         const { id } = await start(older);
         expect((await send(id, "q16_occupant_health", "yes")).status).toBe(422);
@@ -860,6 +882,29 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
         .toBe("AI follow-up: Any smell?");
     });
 
+    it("is not finished by an answer said again while another page has more to save", async () => {
+      const { id } = await start();
+      const answer = (body: object) =>
+        answerQuestion(post("/api/forms/interview/answer", { sessionId: id, ...body }));
+      await answer({ questionId: q1.id, answer: "clean_water" });
+      await answer({ questionId: q2.id, answer: "lt_12h", moreToSave: true });
+      expect(await (await answer({ questionId: q1.id, answer: "clean_water" })).json()).toMatchObject({
+        totalAnswered: 2, sessionStatus: "IN_PROGRESS",
+      });
+      expect((await read(id)).completedAt).toBeNull();
+      expect((await patch(id, { status: "COMPLETED" })).status).toBe(200);
+    });
+
+    it("leaves a saved yes as it was when it is said again another way", async () => {
+      const { id } = await start({
+        ...asking("q10_electrical_affected"), answers: JSON.stringify({ q10_electrical_affected: true }),
+      });
+      expect((await send(id, "q10_electrical_affected", "yes")).status).toBe(200);
+      const after = await read(id);
+      expect(JSON.parse(after.answers!)).toEqual({ q10_electrical_affected: true });
+      expect(after.responses).toMatchObject([{ answerValue: "true" }]);
+    });
+
     it("waits for an answer that is no answer to its question to be corrected", async () => {
       const { id } = await start({
         ...asking(q1.id, "q5_temperature"),
@@ -880,6 +925,12 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
       expect(await (await send(id, q1.id, "clean_water")).json()).toMatchObject({
         totalAnswered: 1, totalQuestions: 2, sessionStatus: "IN_PROGRESS",
       });
+      // It is waited for, so it is asked.
+      const { formTemplateId } = await read(id);
+      const { tieredQuestions } = await (
+        await startInterview(post("/api/forms/interview/start", { formTemplateId, resumeSessionId: id }))
+      ).json();
+      expect(tieredQuestions.tier4).toMatchObject([{ id: own, text: "Gate code?", type: "text" }]);
       await prisma.interviewQuestion.update({ where: { id: own }, data: { isActive: false } });
       expect((await patch(id, { status: "COMPLETED" })).status).toBe(200);
     });

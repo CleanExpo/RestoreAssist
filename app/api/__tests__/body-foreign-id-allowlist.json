@@ -39,6 +39,8 @@
     { "file": "app/api/live-teacher/hazard/confirm/route.ts", "field": "toolCallId", "status": "covered", "check": "proposal.session.userId" },
     { "file": "app/api/integrations/oauth/[provider]/clients/route.ts", "field": "clientIds", "status": "covered", "check": "integrationId: integration.id" },
     { "file": "app/api/integrations/oauth/[provider]/jobs/route.ts", "field": "jobIds", "status": "covered", "check": "integrationId: integration.id" },
+    { "file": "app/api/live-teacher/live-token/route.ts", "field": "interactionId", "status": "exempt", "reason": "A Google Live interaction id, sent only to Google under the caller's own workspace Gemini key; no RestoreAssist record is read or written with it." },
+    { "file": "app/api/live-teacher/live-tool/route.ts", "field": "inspectionId", "status": "covered", "check": "assertInspectionTenancy", "checkIn": "lib/live-teacher/tools/index.ts" },
     { "file": "app/api/live-teacher/session/route.ts", "field": "inspectionId", "status": "covered", "check": "userId: userId" },
     { "file": "app/api/live-teacher/turn/route.ts", "field": "sessionId", "status": "covered", "check": "userId: session.user.id" },
     { "file": "app/api/live-teacher/utterance/override/route.ts", "field": "utteranceId", "status": "covered", "check": "utterance.session.userId" },

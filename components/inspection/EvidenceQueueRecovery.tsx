@@ -13,6 +13,8 @@ import {
   readingMoment,
   removeFailedEntry,
   retryFailedEntry,
+  retryQuestions,
+  type RetryQuestions,
   type SyncQueueEntry,
 } from "@/lib/nir-sync-queue";
 import {
@@ -173,14 +175,14 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
     }
   }
 
-  async function retryReading(entry: SyncQueueEntry) {
+  async function retryReading(entry: SyncQueueEntry, asked: RetryQuestions) {
     if (!navigator.locks?.request) {
       setError("Automatic retry is unavailable in this browser. Save a backup and enter the reading on the job. The saved copy remains on this device.");
       return;
     }
     setRetrying(entry.id);
     try {
-      if (!(await retryFailedEntry(entry.id, entry))) await refresh();
+      if (!(await retryFailedEntry(entry.id, asked))) await refresh();
     } catch {
       setError("Retry failed. The reading remains saved on this device.");
     } finally {
@@ -227,11 +229,11 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
             <button type="button" onClick={() => saveBackup(entry, entry.blob, entry.filename)} className="rounded border px-2 py-1">Save backup</button>
           </li>
         ))}
-        {readings.map((entry) => (
+        {readings.map((entry) => ({ entry, asked: retryQuestions(entry) })).map(({ entry, asked }) => (
           <li key={entry.id} className="flex flex-wrap items-center gap-2 rounded border border-amber-500/20 p-2">
             <span className="min-w-0 flex-1 truncate">{readingName(entry)}</span>
             <span>{readingStatusMessage(entry)}</span>
-            <button type="button" onClick={() => void retryReading(entry)} disabled={retrying !== null || !navigator.onLine} className="rounded border px-2 py-1 disabled:opacity-50">
+            <button type="button" onClick={() => void retryReading(entry, asked)} disabled={retrying !== null || !navigator.onLine} className="rounded border px-2 py-1 disabled:opacity-50">
               {retrying === entry.id ? "Retrying…" : "Retry reading"}
             </button>
             <button
