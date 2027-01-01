@@ -138,7 +138,7 @@ describe("invokeClaudeCloud — tool layer (RA-1132f)", () => {
         }),
       )
       .mockResolvedValueOnce(
-        makeSuccessResponse("Logged 45% MC in the bathroom [S500:2021 §10.5]."),
+        makeSuccessResponse("Logged 45% MC in the bathroom [S500:2025 §10.5]."),
       );
     dispatchToolMock.mockResolvedValueOnce({
       id: "mr_1",
@@ -209,7 +209,7 @@ describe("invokeClaudeCloud — tool layer (RA-1132f)", () => {
         }),
       )
       .mockResolvedValueOnce(
-        makeSuccessResponse("Added remove-carpet to the scope [S500:2021 §12.2]."),
+        makeSuccessResponse("Added remove-carpet to the scope [S500:2025 §12.2]."),
       );
     dispatchToolMock.mockResolvedValueOnce({
       id: "si_1",
@@ -264,7 +264,7 @@ describe("invokeClaudeCloud — tool layer (RA-1132f)", () => {
         ]),
       )
       .mockResolvedValueOnce(
-        makeSuccessResponse("Logged 45% MC in the bathroom [S500:2021 §10.5]."),
+        makeSuccessResponse("Logged 45% MC in the bathroom [S500:2025 §10.5]."),
       );
     dispatchToolMock.mockResolvedValue({ id: "mr_1", value: 45 });
 
@@ -294,7 +294,7 @@ describe("invokeClaudeCloud — tool layer (RA-1132f)", () => {
           },
         ]),
       )
-      .mockResolvedValueOnce(makeSuccessResponse("Logged both [S500:2021 §10.5]."));
+      .mockResolvedValueOnce(makeSuccessResponse("Logged both [S500:2025 §10.5]."));
     dispatchToolMock.mockResolvedValue({ id: "mr_x" });
 
     const result = await invokeClaudeCloud(baseInput);
@@ -312,7 +312,7 @@ describe("invokeClaudeCloud — tool layer (RA-1132f)", () => {
         toolUseResponse("check_report_gaps", { inspectionId: "SPOOFED" }),
       )
       .mockResolvedValueOnce(
-        makeSuccessResponse("You still need photos [S500:2021 §9]."),
+        makeSuccessResponse("You still need photos [S500:2025 §9]."),
       );
     dispatchToolMock.mockResolvedValueOnce({
       gaps: [{ field: "photos", severity: "warn", description: "No photos" }],
@@ -336,7 +336,7 @@ describe("invokeClaudeCloud — tool layer (RA-1132f)", () => {
 describe("invokeClaudeCloud — readOnlyTools mode", () => {
   it("offers the model only read-only tool definitions", async () => {
     anthropicMock.create.mockResolvedValueOnce(
-      makeSuccessResponse("All good [S500:2021 §10]."),
+      makeSuccessResponse("All good [S500:2025 §10]."),
     );
 
     await invokeClaudeCloud({ ...baseInput, readOnlyTools: true });
@@ -396,7 +396,7 @@ describe("invokeClaudeCloud — readOnlyTools mode", () => {
 
   it("keeps the full Phase-1 tool set when the flag is absent (voice unchanged)", async () => {
     anthropicMock.create.mockResolvedValueOnce(
-      makeSuccessResponse("All good [S500:2021 §10]."),
+      makeSuccessResponse("All good [S500:2025 §10]."),
     );
 
     await invokeClaudeCloud(baseInput);
@@ -417,8 +417,8 @@ describe("invokeClaudeCloud — readOnlyTools mode", () => {
 describe("invokeClaudeCloud", () => {
   it("returns ClaudeCloudResult with clauseRefs parsed from response text", async () => {
     const responseText =
-      "Category 2 water (Grey Water) has a moisture reading above 20% WME [S500:2021 §10.3.2]. " +
-      "Always verify with a penetrating probe meter [S500:2021 §7.1].";
+      "Category 2 water (Grey Water) has a moisture reading above 20% WME [S500:2025 §10.3.2]. " +
+      "Always verify with a penetrating probe meter [S500:2025 §7.1].";
 
     anthropicMock.create.mockResolvedValueOnce(
       makeSuccessResponse(responseText),
@@ -427,8 +427,8 @@ describe("invokeClaudeCloud", () => {
     const result: ClaudeCloudResult = await invokeClaudeCloud(baseInput);
 
     expect(result.content).toBe(responseText);
-    expect(result.clauseRefs).toContain("[S500:2021 §10.3.2]");
-    expect(result.clauseRefs).toContain("[S500:2021 §7.1]");
+    expect(result.clauseRefs).toContain("[S500:2025 §10.3.2]");
+    expect(result.clauseRefs).toContain("[S500:2025 §7.1]");
     expect(result.clauseRefs).toHaveLength(2);
     expect(result.confidence).toBeGreaterThan(0);
     expect(result.toolCalls).toHaveLength(0);
@@ -439,7 +439,7 @@ describe("invokeClaudeCloud", () => {
   it("extracts a clauseRef when the model writes the IICRC-prefixed form", async () => {
     const responseText =
       "Category 2 water (Grey Water) has a moisture reading above 20% WME " +
-      "[IICRC S500:2021 §10.5].";
+      "[IICRC S500:2025 §10.5].";
 
     anthropicMock.create.mockResolvedValueOnce(
       makeSuccessResponse(responseText),
@@ -447,7 +447,7 @@ describe("invokeClaudeCloud", () => {
 
     const result: ClaudeCloudResult = await invokeClaudeCloud(baseInput);
 
-    expect(result.clauseRefs).toContain("[IICRC S500:2021 §10.5]");
+    expect(result.clauseRefs).toContain("[IICRC S500:2025 §10.5]");
     expect(result.clauseRefs).toHaveLength(1);
   });
 
@@ -536,7 +536,7 @@ describe("invokeClaudeCloud", () => {
   it("writes the session cost tally in-window (before invokeClaudeCloud resolves)", async () => {
     updateManyMock.mockClear();
     anthropicMock.create.mockResolvedValueOnce(
-      makeSuccessResponse("Category 2 grey water. [S500:2021 §10.3.2]"),
+      makeSuccessResponse("Category 2 grey water. [S500:2025 §10.3.2]"),
     );
 
     const result = await invokeClaudeCloud(baseInput);
@@ -558,7 +558,7 @@ describe("invokeClaudeCloud", () => {
   it("does not throw or lose the utterance when the cost write fails", async () => {
     updateManyMock.mockRejectedValueOnce(new Error("db unavailable"));
     anthropicMock.create.mockResolvedValueOnce(
-      makeSuccessResponse("Use a penetrating probe meter. [S500:2021 §7.1]"),
+      makeSuccessResponse("Use a penetrating probe meter. [S500:2025 §7.1]"),
     );
 
     const result = await invokeClaudeCloud(baseInput);
@@ -566,7 +566,7 @@ describe("invokeClaudeCloud", () => {
     // Turn still resolves with the assistant content — cost-write failure is
     // logged and swallowed, never rethrown.
     expect(result.content).toContain("penetrating probe meter");
-    expect(result.clauseRefs).toContain("[S500:2021 §7.1]");
+    expect(result.clauseRefs).toContain("[S500:2025 §7.1]");
   });
 
   // -------------------------------------------------------------------------
@@ -659,7 +659,7 @@ describe("invokeClaudeCloud", () => {
       },
       history: [
         { role: "user", content: "We just moved into the kitchen." },
-        { role: "assistant", content: "Noted the kitchen [S500:2021 §10.5]." },
+        { role: "assistant", content: "Noted the kitchen [S500:2025 §10.5]." },
       ],
     });
 

@@ -128,7 +128,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
         ? "Assess habitability: contaminated (Category 3 / mould / biohazard) works under containment generally make the dwelling unsafe to occupy — recommend temporary accommodation / decant for the works."
         : "Assess habitability: contaminated (mould / biohazard / chemical) works under containment generally make the dwelling unsafe to occupy — recommend temporary accommodation / decant for the works.",
       water
-        ? "IICRC S500:2021 §10 / S520:2024 (occupant protection)"
+        ? "IICRC S500:2025 §10 / S520:2024 (occupant protection)"
         : contaminantClause(h),
     );
     add(
@@ -137,7 +137,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       water
         ? "Equipment noise: LGR dehumidifiers and AFD/HEPA scrubbers run 24/7 at ~55–70 dB — over sleeping thresholds. If anyone remains on site, document noise and do not run air movers overnight in occupied rooms."
         : "Equipment noise: AFD/HEPA air scrubbers run 24/7 at ~55–70 dB — over sleeping thresholds. If anyone remains on site, document noise and do not run them overnight in occupied rooms.",
-      water ? "WHS (noise) / S500:2021 §8" : "WHS (noise)",
+      water ? "WHS (noise) / S500:2025 §8" : "WHS (noise)",
     );
     add(
       "habitability",
@@ -201,7 +201,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
         ? "Secure the property during unoccupied drying: lock/board-up any access points opened for works, key register, alarm/monitoring; photo-document pre-existing condition to cap liability."
         : "Secure the property while it is unoccupied for the works: lock/board-up any access points opened for works, key register, alarm/monitoring; photo-document pre-existing condition to cap liability.",
       water
-        ? "IICRC S500:2021 §9 (administrative procedures & risk)"
+        ? "IICRC S500:2025 §9 (administrative procedures & risk)"
         : "General duty of care",
     );
   }
@@ -229,7 +229,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       water
         ? "Pack-out affected/at-risk contents to off-site climate-controlled storage for the works; pack-back and re-place on completion. Porous contents with Category 3 / mould exposure are generally non-restorable."
         : "Pack-out affected/at-risk contents to off-site climate-controlled storage for the works; pack-back and re-place on completion. Porous contents exposed to mould, biohazard or chemical contamination are generally non-restorable.",
-      water ? "IICRC S500:2021 §14 / S520:2024 §12" : contaminantClause(h),
+      water ? "IICRC S500:2025 §14 / S520:2024 §12" : contaminantClause(h),
     );
   }
 
@@ -242,7 +242,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
         ? "Dispose of Category-3-exposed / spoiled food and refrigerator/freezer contents; clean and sanitise the appliances."
         : "Dispose of contaminated or spoiled food and refrigerator/freezer contents; clean and sanitise the appliances.",
       water
-        ? "IICRC S500:2021 §14 / public-health guidance"
+        ? "IICRC S500:2025 §14 / public-health guidance"
         : "Public-health guidance",
     );
     add(
@@ -251,7 +251,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       water
         ? "Medications, cosmetics and makeup exposed to contaminated water are porous/absorbent — dispose; do not attempt to salvage."
         : "Medications, cosmetics and makeup exposed to the contamination are porous/absorbent — dispose; do not attempt to salvage.",
-      water ? "IICRC S500:2021 §12.2 (porous materials)" : contaminantClause(h),
+      water ? "IICRC S500:2025 §12.2 (porous materials)" : contaminantClause(h),
     );
   }
 
@@ -290,7 +290,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
         ? "Uncontrolled moisture will amplify microbial growth within 24–72h and can delaminate engineered materials — maintain drying and containment continuously."
         : "Uncontrolled moisture will amplify microbial growth within 24–72h and can delaminate engineered materials — find and correct the moisture source and keep containment in place continuously.",
       water
-        ? "IICRC S520:2024 §12 / S500:2021 §12.5"
+        ? "IICRC S520:2024 §12 / S500:2025 §12.5"
         : `IICRC ${standardCite("S520")}`,
     );
   }
@@ -311,7 +311,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       "specialty_drying",
       "caution",
       "Cupping/buckling engineered or timber flooring indicates bound water (Class 4) with low evaporation — deploy specialty mat/injection drying and monitor; if cupping is permanent after dry-down, replace rather than sand.",
-      "IICRC S500:2021 §12.2 (specialty drying) / RIA CR Manual (bound water)",
+      "IICRC S500:2025 §12.2 (specialty drying) / RIA CR Manual (bound water)",
     );
   }
   if (!water && h.timberFloorCupping) {
@@ -331,7 +331,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       water
         ? "Remove curtains/blinds; launder or dispose if wicked with contaminated water. Antimicrobial-launder affected clothing, linen and bedding, or dispose where Category 3."
         : "Remove curtains/blinds; clean or dispose if contaminated. Antimicrobial-launder affected clothing, linen and bedding, or dispose where heavily contaminated.",
-      water ? "IICRC S500:2021 §14 / §12.2" : contaminantClause(h),
+      water ? "IICRC S500:2025 §14 / §12.2" : contaminantClause(h),
     );
   }
 
@@ -342,7 +342,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       "advisory",
       "Allow like-for-like replacement of removed non-restorable materials (carpet, underlay, skirting, paint) in addition to structural reinstatement.",
       water
-        ? "IICRC S500:2021 §12 (structural restoration & reinstatement)"
+        ? "IICRC S500:2025 §12 (structural restoration & reinstatement)"
         : `IICRC ${standardCite("S520")}`,
     );
   }

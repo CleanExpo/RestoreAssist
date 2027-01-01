@@ -141,9 +141,9 @@ describe("runContentsInclusionCheck — CONTENTS (RA-5040 PR2)", () => {
     ]);
   });
 
-  it("grounds every CONTENTS prompt at S500:2021 Chapter 14 — chapter level only", () => {
+  it("grounds every CONTENTS prompt at S500:2025 Chapter 14 — chapter level only", () => {
     for (const prompt of CONTENTS_PROMPTS) {
-      expect(prompt.groundedSection).toBe("S500:2021 §14");
+      expect(prompt.groundedSection).toBe("S500:2025 §14");
     }
   });
 

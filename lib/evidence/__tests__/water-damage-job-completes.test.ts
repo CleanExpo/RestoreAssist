@@ -218,7 +218,7 @@ import { createHash } from "node:crypto";
 const params = { params: Promise.resolve({ id: INSPECTION_ID }) };
 
 /**
- * IICRC S500:2021 section 10.2 - five readings is the floor for a water
+ * IICRC S500:2025 section 10.2 - five readings is the floor for a water
  * damage job, and the locked contract forbids lowering it to make a gate
  * pass. Five DISTINCT locations, because one location read five times is
  * not a moisture survey.

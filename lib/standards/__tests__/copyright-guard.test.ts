@@ -40,7 +40,7 @@ describe("guardStandardOutput — report mode (fair-use threshold)", () => {
 
   it("passes a paraphrased-but-cited answer", () => {
     const output =
-      "Under S500:2021 §12.5, confirm affected materials meet the drying target before you take down containment.";
+      "Under S500:2025 §12.5, confirm affected materials meet the drying target before you take down containment.";
     const result = guardStandardOutput(output, SOURCE_CHUNKS, "report");
 
     expect(result.ok).toBe(true);
@@ -74,7 +74,7 @@ describe("guardStandardOutput — marketing mode (zero verbatim tolerance)", () 
 
   it("passes a citation-only reference with no copyrighted prose", () => {
     const output =
-      "Our reports align with the IICRC S500:2021 water damage framework — ask about our CARSI-backed process.";
+      "Our reports align with the IICRC S500:2025 water damage framework — ask about our CARSI-backed process.";
     const marketingResult = guardStandardOutput(output, SOURCE_CHUNKS, "marketing");
     const reportResult = guardStandardOutput(output, SOURCE_CHUNKS, "report");
 

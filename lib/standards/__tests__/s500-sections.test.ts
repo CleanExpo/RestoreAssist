@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { S500_SECTIONS, getS500Section } from "../s500-sections";
 
-describe("getS500Section — verified S500-2021 recall", () => {
+describe("getS500Section — verified S500-2025 recall", () => {
   it("recalls water category at §10.4.1 (verified from the licensed chapter PDF)", () => {
     expect(getS500Section("10.4.1")).toEqual({
-      citationKey: "S500:2021 §10.4.1",
+      citationKey: "S500:2025 §10.4.1",
       title: "Category of Water",
     });
   });
@@ -49,7 +49,7 @@ describe("getS500Section — verified S500-2021 recall", () => {
 
   it("recalls the §10 inspection subsections verified from the licensed chapter PDF", () => {
     // Source: "016 - Inspections, Preliminary Determinations, and Pre-Restoration
-    // Evaluations.pdf" (licensed S500-2021 chapter), read 2026-06-30.
+    // Evaluations.pdf" (licensed S500-2025 chapter), read 2026-06-30.
     expect(getS500Section("10.1")?.title).toBe("Introduction");
     expect(getS500Section("10.3")?.title).toBe("Documentation");
     expect(getS500Section("10.6.6")?.title).toBe(

@@ -5,10 +5,10 @@
  *            (lib/iicrc-dry-standards.ts). Not a published standard (RA-8508).
  * baseK    — exponential decay rate constant (per day) under standard conditions
  *            (Cat 1, Class 2, 50 L/day dehumidifier, ~25 m³ room).
- *            Derived from field data and S500:2021 §12.2.2 drying rate guidance.
+ *            Derived from field data and S500:2025 §12.2.2 drying rate guidance.
  *
  * References:
- *   ANSI/IICRC S500:2021 §12.2.2 — Restoration drying rate factors
+ *   AS-IICRC S500:2025 §12.2.2 — Restoration drying rate factors
  *   (no published source for the end-point values; they are guide values)
  */
 
@@ -25,7 +25,7 @@ export interface MaterialTarget {
 
 /**
  * Lookup table keyed by material string (matches lib/iicrc-dry-standards.ts).
- * S500:2021 §12.2.2 lists drying rate factors; these k values are calibrated
+ * S500:2025 §12.2.2 lists drying rate factors; these k values are calibrated
  * to produce completion days consistent with IICRC Class 2 standard conditions.
  */
 export const MATERIAL_TARGETS: Record<string, MaterialTarget> = {
