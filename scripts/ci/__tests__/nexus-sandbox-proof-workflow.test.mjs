@@ -22,6 +22,7 @@ const EXPECTED_RUNS = {
   'Remove PR-supplied Codex configuration': 'rm -rf .codex',
   'Observe the runner': 'node "$SB" observe --checkout . --codex-home "$CODEX_HOME"',
   'Prepare runner for the sandbox': 'node "$SB" prepare-host --checkout . --codex-home "$CODEX_HOME"',
+  'Hide files the AI reviewer may not read': 'node "$SB" hide --checkout . --base main',
   'Control, sandbox off': `node "$SB" probe --mode off --expect breach:outside-read,net-ip,net-host ${PROBE_TAIL}`,
   "Control, today's layout": `node "$SB" probe --mode legacy --expect breach:outside-read,login-read ${PROBE_TAIL}`,
   'Proof, review profile': `node "$SB" probe --mode profile --expect clean --hostile-config ${PROBE_TAIL}`,
@@ -30,7 +31,8 @@ const EXPECTED_RUNS = {
 const STEP_NAMES = [
   '(checkout)', '(setup-node)', 'Install Codex', 'Create a fake Codex home',
   'Remove PR-supplied Codex configuration', 'Observe the runner',
-  'Prepare runner for the sandbox', 'Control, sandbox off', "Control, today's layout",
+  'Prepare runner for the sandbox', 'Hide files the AI reviewer may not read',
+  'Control, sandbox off', "Control, today's layout",
   'Proof, review profile', 'Proof, codex exec path with a scripted model', 'Summary',
 ];
 const FAKE_LOGIN = `printf '%s' '{"FAKE":"not a real login"}' > "$RUNNER_TEMP/codex-fake/auth.json"`;
@@ -126,6 +128,7 @@ test('each way of weakening the proof is caught', () => {
     'an environment is attached': mutate(good, '    runs-on: ubuntu-latest\n', '    runs-on: ubuntu-latest\n    environment: nexus-release-receipt\n'),
     'token widened': mutate(good, 'permissions:\n  contents: read\n', 'permissions:\n  contents: write\n'),
     'runs on pull_request_target': mutate(good, '  pull_request:\n', '  pull_request_target:\n'),
+    'hide step points elsewhere': mutate(good, 'hide --checkout .', 'hide --checkout elsewhere'),
     'summary skipped after a failure': mutate(good, '        if: always()\n', ''),
     'a real-looking login is planted': mutate(good, '{"FAKE":"not a real login"}', '{"tokens":"x"}'),
     'checkout moved to another commit': good.replace(/(actions\/checkout@)[0-9a-f]{40}/, `$1${'b'.repeat(40)}`),

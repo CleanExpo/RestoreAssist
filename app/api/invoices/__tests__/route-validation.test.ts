@@ -82,6 +82,7 @@ const postReq = (body: unknown) =>
 const validBase = {
   customerName: "Acme",
   customerEmail: "a@acme.test",
+  invoiceDate: "2026-07-01",
   dueDate: "2026-08-01",
 };
 

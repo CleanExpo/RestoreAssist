@@ -32,6 +32,45 @@ export async function ownRecords(
   return { userId, NOT: { createdAt: { gte: left.from, lt: left.until } } };
 }
 
+/** How many people are read at a time. */
+const JOINED_PAGE = 500;
+
+/**
+ * What the people in a business made for another business before joining it.
+ * That work stays with the business it was made for, so a list of everything a
+ * business's people made leaves it out: `NOT: await madeElsewhere(id)`.
+ *
+ * Given the transaction the list itself is read in, it answers for the same
+ * people as the list.
+ */
+export async function madeElsewhere(
+  organizationId: string,
+  db: Prisma.TransactionClient = prisma,
+): Promise<Array<{ userId: string; createdAt: { gte: Date; lt: Date } }>> {
+  const windows: Array<{ userId: string; createdAt: { gte: Date; lt: Date } }> = [];
+  for (let after: string | undefined; ; ) {
+    const joined = await db.user.findMany({
+      where: {
+        organizationId,
+        organizationLeftAt: { not: null },
+        NOT: { organizationLeftId: organizationId },
+      },
+      select: { id: true, email: true, organizationLeftAt: true, organizationLeftId: true },
+      orderBy: { id: "asc" },
+      take: JOINED_PAGE,
+      ...(after ? { cursor: { id: after }, skip: 1 } : {}),
+    });
+    await Promise.all(
+      joined.map(async (user) => {
+        const left = await ownLeftWindow(user.id, user, db);
+        if (left) windows.push({ userId: user.id, createdAt: { gte: left.from, lt: left.until } });
+      }),
+    );
+    if (joined.length < JOINED_PAGE) return windows;
+    after = joined.at(-1)?.id;
+  }
+}
+
 /** `ownRecords` for a record already loaded: is it still the caller's own? */
 export async function ownsRecord(
   userId: string,

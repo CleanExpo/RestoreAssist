@@ -138,7 +138,7 @@ beforeEach(() => {
     gstAmount: 90909,
   });
   job("tech-b");
-  aiSays(`Job complete. Total billed ${OWN_TOTAL} inc GST. IICRC S500:2021.`);
+  aiSays(`Job complete. Total billed ${OWN_TOTAL} inc GST. IICRC S500:2025.`);
 });
 
 describe("RA-8680: the server finds the job's invoice (nothing comes from the browser)", () => {
@@ -297,7 +297,7 @@ describe("RA-8680: the fixed template names a standard only for a water job", ()
     const text = await textOf("tech-b");
 
     expect(text).toContain(
-      "Applicable standard: IICRC S500:2021 (Standard for Professional Water Damage Restoration).",
+      "Applicable standard: IICRC S500:2025 (Standard for Professional Water Damage Restoration).",
     );
     expect(text).not.toContain("carried out");
   });
@@ -404,7 +404,7 @@ describe("RA-8680: the money rule is asked again after the model has answered", 
 
   it("a role lowered while the model was drafting: no total in the reply", async () => {
     demoteDuringModelCall(() => ({
-      text: `Job complete. Total billed ${OWN_TOTAL}. IICRC S500:2021.`,
+      text: `Job complete. Total billed ${OWN_TOTAL}. IICRC S500:2025.`,
     }));
     const text = await textOf("manager-b");
     expect(routeAiRequest).toHaveBeenCalledTimes(1);

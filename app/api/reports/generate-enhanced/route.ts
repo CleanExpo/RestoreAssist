@@ -1,3 +1,4 @@
+import { saveEdit } from "@/lib/reports/record-edit";
 import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { claimProfileById, generateReportNumber } from "@/lib/claims/claim-profiles";
 import { NextRequest, NextResponse } from "next/server";
@@ -358,9 +359,11 @@ export async function POST(request: NextRequest) {
         // let any authenticated caller overwrite another tenant's report.
         // A foreign/missing id now throws P2025, mapped to 404 by the
         // fromException handler below.
-        savedReport = await prisma.report.update({
-          where: { id: reportId, ...(await ownRecords(userId)) },
+        savedReport = await saveEdit(userId, reportId, (edit, own, tx) => tx.report.update({
+          where: own,
           data: {
+            // The notes and the details are somebody's work, unlike a summary.
+            ...edit,
             detailedReport: enhancedReport,
             ...(clientName && { clientName }),
             ...(propertyAddress && { propertyAddress }),
@@ -375,7 +378,7 @@ export async function POST(request: NextRequest) {
             }),
             ...aiDraftResetOnGenerate(),
           },
-        });
+        }));
       } else {
         // RA-6982 — charge BEFORE creating the report. The canCreateReport
         // pre-check above is advisory (and avoids burning AI tokens for an

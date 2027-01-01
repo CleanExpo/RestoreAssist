@@ -264,7 +264,7 @@ describe("GET /api/inspections/[id]/workflow — standards guide (RA-9007)", () 
   it("names the ANSI publication on an NZ job", async () => {
     const guide = await guideFor("NZ");
     expect(guide.moisture_survey.citations[0]).toBe(
-      "ANSI/IICRC S500-2021 §10.6.3",
+      "AS-IICRC S500:2025 §10.6.3",
     );
   });
 

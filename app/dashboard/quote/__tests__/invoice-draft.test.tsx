@@ -165,7 +165,7 @@ describe("RA-7710 quote page — Create Invoice Draft reaches Billing → Invoic
   });
 
   it("makes one draft however often it is pressed, and sends the same dates after midnight", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 3, 23, 59) });
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-03T13:59:00Z") });
     try {
       const reply: Reply = { ok: true, status: 201, body: {} };
       const fetchMock = mockFetch("jane@example.com", reply);
@@ -175,7 +175,7 @@ describe("RA-7710 quote page — Create Invoice Draft reaches Billing → Invoic
         fireEvent.click(screen.getByRole("button", { name: /Create Invoice Draft/i }));
       press();
       await screen.findByRole("alert");
-      vi.setSystemTime(new Date(2026, 9, 4, 0, 1));
+      vi.setSystemTime(new Date("2026-10-03T14:01:00Z"));
       reply.body = { invoice: { id: "inv_1" } };
       press();
       await waitFor(() => expect(push).toHaveBeenCalled());

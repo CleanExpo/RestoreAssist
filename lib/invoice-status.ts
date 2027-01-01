@@ -4,6 +4,8 @@
  * Matches Prisma enum InvoiceStatus.
  */
 
+import { writtenDay } from "@/lib/invoices/written-day";
+
 // ─── Type (matches Prisma InvoiceStatus enum) ───────────────────────────────
 export type InvoiceStatus =
   | "DRAFT"
@@ -179,7 +181,7 @@ export function isOverdueByDate(
 ): boolean {
   if (amountDue <= 0) return false;
   if (!isOutstanding(status)) return false;
-  const due = typeof dueDate === "string" ? new Date(dueDate) : dueDate;
+  const due = writtenDay(dueDate);
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
   return due < startOfToday;

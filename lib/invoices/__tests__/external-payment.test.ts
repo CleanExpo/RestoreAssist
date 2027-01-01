@@ -45,6 +45,8 @@ vi.mock("@/lib/notifications", () => ({ tryCreateNotification: told }));
 vi.mock("@/lib/invoices/invoice-business", () => ({
   invoiceOwnerId: async () => "user-1", worksFor: async () => true, unlinkedInvoiceOwnsAccount: async () => true,
 }));
+// This database has no businesses in it.
+vi.mock("@/lib/invoices/billing-day", () => ({ billingTimeZone: async () => "Australia/Brisbane" }));
 vi.mock("@/lib/auth/assert-tenancy", async (original) => ({
   ...(await original<object>()),
   resolveTotalsReach: async () => ({ ok: true, data: { userId: "user-1" } }),
@@ -74,7 +76,7 @@ const SQL_TYPES: Record<string, string> = {
   DateTime: "timestamp(3)",
   Json: "jsonb",
 };
-const MODELS = ["Invoice", "InvoiceLineItem", "InvoicePayment", "InvoiceAuditLog", "WebhookEvent", "Integration", "Workspace"];
+const MODELS = ["Report", "Invoice", "InvoiceLineItem", "InvoicePayment", "InvoiceAuditLog", "WebhookEvent", "Integration", "Workspace"];
 
 function schemaSql(): string {
   const enums = new Set<string>();

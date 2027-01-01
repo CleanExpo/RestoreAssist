@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
+import { keptCompletion } from "@/lib/analytics/report-period";
 import { ReportStatus } from "@prisma/client";
 import {
   rateLimit,
@@ -126,17 +127,58 @@ export async function PATCH(request: NextRequest) {
     const _errors: Array<{ reportId: string; error: string }> = [];
 
     try {
+      const newStatus = status.toUpperCase() as ReportStatus;
+      const now = new Date();
+      const chosen = {
+        id: { in: ownedIds },
+        ...(await ownRecords(session.user.id)), // Double-check user ownership
+      };
       // Update all reports atomically
-      const updateResult = await prisma.report.updateMany({
-        where: {
-          id: { in: ownedIds },
-          ...(await ownRecords(session.user.id)), // Double-check user ownership
-        },
-        data: {
-          status: status.toUpperCase() as ReportStatus,
-          lastEditedBy: session.user.id,
-          lastEditedAt: new Date(),
-        },
+      const updateResult = await prisma.$transaction(async (tx) => {
+        if (newStatus !== "DRAFT" && newStatus !== "PENDING") {
+          // Finished with no date, or only the one it was due: keep the day the
+          // figures go by, which this change would otherwise move to today. An
+          // archived draft was never finished, so its due date goes.
+          const finished = await tx.report.findMany({
+            where: { ...chosen, status: { in: ["APPROVED", "COMPLETED", "ARCHIVED"] } },
+            select: {
+              id: true,
+              status: true,
+              completionDate: true,
+              lastEditedAt: true,
+              createdAt: true,
+            },
+          });
+          for (const report of finished) {
+            const completionDate = keptCompletion(report);
+            if (completionDate?.getTime() === report.completionDate?.getTime()) continue;
+            // Only while its date is as it was read: one saved meanwhile stands.
+            await tx.report.updateMany({
+              where: { id: report.id, completionDate: report.completionDate },
+              data: { completionDate },
+            });
+          }
+          // Not finished until now, so the date it has is when it was due.
+          // Approving finishes it today, and archiving it never does.
+          await tx.report.updateMany({
+            where: { AND: [chosen, { status: { in: ["DRAFT", "PENDING"] } }] },
+            data: { completionDate: newStatus === "APPROVED" ? now : null },
+          });
+        }
+        if (newStatus === "APPROVED") {
+          await tx.report.updateMany({
+            where: { AND: [chosen, { completionDate: null }] },
+            data: { completionDate: now },
+          });
+        }
+        return tx.report.updateMany({
+          where: chosen,
+          data: {
+            status: newStatus,
+            lastEditedBy: session.user.id,
+            lastEditedAt: now,
+          },
+        });
       });
 
       // 8. Create audit log entries

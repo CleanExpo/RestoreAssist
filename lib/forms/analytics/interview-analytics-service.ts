@@ -8,11 +8,12 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { isAnswered } from "@/lib/interview/answer-value";
-import { completeInterview, finishing } from "@/lib/interview/complete-interview";
+import { completeInterview, finishing, questionsInUse } from "@/lib/interview/complete-interview";
 import {
   FOLLOW_UP_ID,
   currentAnswers,
   extractedFields,
+  inUse,
   stillApplies,
 } from "@/lib/interview/saved-answers";
 
@@ -495,12 +496,21 @@ export class InterviewAnalyticsService {
       { skipCount: number; totalOccurrences: number }
     > = new Map();
 
-    sessions.forEach((session) => {
-      // One to a question, however many times it was corrected. A follow-up
-      // is not one of the template's questions.
-      const answers = currentAnswers(session.answers, session.responses);
+    // One to a question, however many times it was corrected.
+    const answersOf = sessions.map((s) => currentAnswers(s.answers, s.responses));
+    const own = await questionsInUse(prisma, [
+      ...new Set(
+        answersOf
+          .flatMap((answers) => [...answers.keys()])
+          .filter((id) => !inUse(id) && !FOLLOW_UP_ID.test(id)),
+      ),
+    ]);
+
+    answersOf.forEach((answers) => {
       answers.forEach((given, questionId) => {
-        if (FOLLOW_UP_ID.test(questionId)) return;
+        // A follow-up is not one of the template's questions, and nor is one
+        // that has been withdrawn.
+        if (!inUse(questionId, own)) return;
         // Nobody skips a question they were never asked.
         if (!stillApplies(questionId, answers)) return;
         const stats = questionStats.get(questionId) || {

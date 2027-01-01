@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
+import { resolveInvoiceWriteReach } from "@/lib/auth/assert-tenancy";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+
+const MAX_PAYMENTS = 200;
 
 export async function GET(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -31,8 +33,16 @@ export async function GET(request: NextRequest) {
   const reconciled = searchParams.get("reconciled");
 
   try {
+    const reach = await resolveInvoiceWriteReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: "UNAUTHORIZED",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
     const where: any = {
-      invoice: await ownRecords(session.user.id),
+      invoice: reach.data,
     };
     if (from)
       where.paymentDate = { ...(where.paymentDate || {}), gte: new Date(from) };
@@ -54,9 +64,12 @@ export async function GET(request: NextRequest) {
         },
       },
       orderBy: { paymentDate: "desc" },
-      take: 200,
+      take: MAX_PAYMENTS + 1,
     });
-    return NextResponse.json({ payments });
+    return NextResponse.json({
+      payments: payments.slice(0, MAX_PAYMENTS),
+      truncated: payments.length > MAX_PAYMENTS,
+    });
   } catch (error) {
     return fromException(request, error, { stage: "list-payments" });
   }
@@ -91,11 +104,19 @@ export async function PATCH(request: NextRequest) {
         status: 400,
       });
 
-    // Verify ownership via invoice relation
+    const reach = await resolveInvoiceWriteReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: "UNAUTHORIZED",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
+    // Verify the payment is within reach via its invoice
     const existing = await prisma.invoicePayment.findFirst({
       where: {
         id,
-        invoice: { ...(await ownRecords(session.user.id)) },
+        invoice: reach.data,
       },
     });
 
@@ -107,7 +128,7 @@ export async function PATCH(request: NextRequest) {
       });
 
     const updated = await prisma.invoicePayment.update({
-      where: { id, invoice: { ...(await ownRecords(session.user.id)) } },
+      where: { id, invoice: reach.data },
       data: {
         reconciled: reconciled ?? true,
         reconciledAt: reconciled !== false ? new Date() : null,

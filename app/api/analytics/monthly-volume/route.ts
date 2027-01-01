@@ -4,6 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
+import { calendarDay, cents, shownPercent, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
+import { everyRow, askedFilters, askedNow, askedNumber, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 
 interface MonthlyData {
   month: string;
@@ -14,6 +16,12 @@ interface MonthlyData {
   pending: number;
 }
 
+/**
+ * GET /api/analytics/monthly-volume
+ * The months have a window of their own: the last `months` of them, this one
+ * included. A person, hazard and status narrow them; a date range is not read,
+ * and the page sends none.
+ */
 export async function GET(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
@@ -29,91 +37,61 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     // RA-1307 — cap months so ?months=1e9 doesn't aggregate over a gigantic
     // range. Clamp to [1, 60] — 5 years of monthly data is the practical ceiling.
-    const months = Math.min(
-      60,
-      Math.max(1, parseInt(searchParams.get("months") || "12") || 12),
-    );
-    const userIdParam = searchParams.get("userId");
-
-    // Validate user access for team member analytics
-    let targetUserId = session.user.id;
-    if (userIdParam && userIdParam !== session.user.id) {
-      const isAdmin = session.user.role === "ADMIN";
-      const isManager = session.user.role === "MANAGER";
-
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' analytics",
-          status: 403,
-        });
-      }
-
-      const currentUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { organizationId: true },
+    const months = askedNumber(searchParams, "months", { otherwise: 12, most: 60 });
+    const filters = askedFilters(searchParams, ["months", "now"]);
+    const at = askedNow(searchParams);
+    if (!filters || months === null || !at) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: !at
+          ? "now must be an exact moment"
+          : filters
+          ? "months must be a whole number above 0"
+          : "Choose a listed status, and give each filter once, with a value",
+        status: 400,
       });
-
-      if (!currentUser?.organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-
-      const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
-        select: { id: true, organizationId: true, role: true },
-      });
-
-      if (
-        !targetUser ||
-        targetUser.organizationId !== currentUser.organizationId
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User not found or not in your organization",
-          status: 403,
-        });
-      }
-
-      if (isManager && targetUser.role !== "USER") {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "Managers can only view Technicians' analytics",
-          status: 403,
-        });
-      }
-
-      targetUserId = userIdParam;
     }
 
     // Calculate date range
-    const now = new Date();
+    const dayOf = calendarDay(searchParams.get("timeZone"));
+    const now = dayOf(at);
+    // The year's totals and the growth rate, three months against the three
+    // before, don't depend on the months shown.
+    const shownFrom = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
+    const yearStart = new Date(now.getFullYear(), 0, 1);
+    const growthFrom = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+    const recentFrom = new Date(now.getFullYear(), now.getMonth() - 2, 1);
     const startDate = new Date(
-      now.getFullYear(),
-      now.getMonth() - months + 1,
-      1,
+      Math.min(shownFrom.getTime(), yearStart.getTime(), growthFrom.getTime()),
     );
 
     // Fetch reports grouped by month
-    const reports = await prisma.report.findMany({
+    const own = targetReports(session.user.id, searchParams.get("userId"));
+    const { read: reports, asOf } = await readAsOf(own, () => everyRow(own, filters.hazardType, (page, db, where) => db.report.findMany({
       where: {
-        userId: targetUserId,
-        createdAt: {
-          gte: startDate,
-        },
+        ...where,
+        // Two days early: time zones can be 26 hours apart. A report from the
+        // month before has no month below to land in.
+        createdAt: { gte: new Date(startDate.getTime() - 48 * 60 * 60 * 1000), lte: at },
+        ...filters.status,
       },
-      take: 5000, // CLAUDE.md rule 4
+      ...page,
       select: {
         id: true,
+        hazardType: true,
         createdAt: true,
+        updatedAt: true,
+        completionDate: true,
+        lastEditedAt: true,
         status: true,
-      } as any,
-      orderBy: { createdAt: "asc" },
-    });
+        totalCost: true,
+        estimates: {
+          take: 1,
+          orderBy: { createdAt: "desc" },
+          select: { totalIncGST: true },
+        },
+      },
+    })));
 
     // Group by month
     const monthlyMap = new Map<string, MonthlyData>();
@@ -142,22 +120,26 @@ export async function GET(request: NextRequest) {
     }
 
     // Aggregate report data
+    let ytdReports = 0;
+    let ytdRevenue = 0;
+    let recentTotal = 0;
+    let previousTotal = 0;
     reports.forEach((report) => {
-      const date =
-        report.createdAt instanceof Date
-          ? report.createdAt
-          : new Date(report.createdAt as any);
+      const date = dayOf(report.createdAt);
+      if (date >= recentFrom) recentTotal += 1;
+      else if (date >= growthFrom) previousTotal += 1;
+      if (date.getFullYear() === now.getFullYear()) {
+        ytdReports += 1;
+        ytdRevenue += reportRevenue(report);
+      }
       const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 
       const data = monthlyMap.get(monthKey);
       if (data) {
         data.reports += 1;
-        data.revenue += (report as any).totalEstimate || 0;
+        data.revenue += reportRevenue(report);
 
-        if (
-          (report as any).status === "COMPLETED" ||
-          (report as any).status === "APPROVED"
-        ) {
+        if (reportCompletedAt(report)) {
           data.completed += 1;
         } else {
           data.pending += 1;
@@ -166,27 +148,18 @@ export async function GET(request: NextRequest) {
     });
 
     // Convert to array and sort
-    const monthlyData = Array.from(monthlyMap.values()).sort((a, b) =>
-      a.month.localeCompare(b.month),
-    );
+    const monthlyData = Array.from(monthlyMap.values())
+      .map((month) => ({ ...month, revenue: cents(month.revenue) }))
+      .sort((a, b) => a.month.localeCompare(b.month));
 
     // Calculate trends
     const totalReports = monthlyData.reduce((sum, m) => sum + m.reports, 0);
-    const totalRevenue = monthlyData.reduce((sum, m) => sum + m.revenue, 0);
+    const totalRevenue = cents(monthlyData.reduce((sum, m) => sum + m.revenue, 0));
     const avgMonthlyReports = totalReports / months;
     const avgMonthlyRevenue = totalRevenue / months;
 
     // Calculate growth (compare last 3 months to previous 3 months)
-    const recentMonths = monthlyData.slice(-3);
-    const previousMonths = monthlyData.slice(-6, -3);
-
-    const recentTotal = recentMonths.reduce((sum, m) => sum + m.reports, 0);
-    const previousTotal = previousMonths.reduce((sum, m) => sum + m.reports, 0);
-
-    let growthRate = 0;
-    if (previousTotal > 0) {
-      growthRate = ((recentTotal - previousTotal) / previousTotal) * 100;
-    }
+    const growthRate = shownPercent(recentTotal, previousTotal);
 
     // Find best and worst months
     const sortedByReports = [...monthlyData].sort(
@@ -195,22 +168,15 @@ export async function GET(request: NextRequest) {
     const bestMonth = sortedByReports[0];
     const worstMonth = sortedByReports[sortedByReports.length - 1];
 
-    // Year-to-date
-    const currentYear = now.getFullYear();
-    const ytdData = monthlyData.filter((m) =>
-      m.month.startsWith(String(currentYear)),
-    );
-    const ytdReports = ytdData.reduce((sum, m) => sum + m.reports, 0);
-    const ytdRevenue = ytdData.reduce((sum, m) => sum + m.revenue, 0);
-
     return NextResponse.json(await moneySafe(session, {
+      asOf,
       monthlyData,
       summary: {
         totalReports,
         totalRevenue,
         avgMonthlyReports: Math.round(avgMonthlyReports * 10) / 10,
-        avgMonthlyRevenue: Math.round(avgMonthlyRevenue),
-        growthRate: Math.round(growthRate * 10) / 10,
+        avgMonthlyRevenue: cents(avgMonthlyRevenue),
+        growthRate,
         bestMonth: bestMonth
           ? {
               label: bestMonth.monthLabel,
@@ -225,11 +191,12 @@ export async function GET(request: NextRequest) {
           : null,
         ytd: {
           reports: ytdReports,
-          revenue: ytdRevenue,
+          revenue: cents(ytdRevenue),
         },
       },
     }));
   } catch (error) {
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "load" });
   }
 }
