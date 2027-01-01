@@ -177,6 +177,10 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
     // The monitoring form's own names for a figure and its time.
     const form = { location: "Hall", material: "timber", moistureContent: "32", timestamp: "2026-12-01" };
     expect(reportMoisture([form]).rows[0]).toMatchObject({ moistureLevel: 32, date: "2026-12-01", status: "ABOVE GOAL" });
+    // A target kept with the reading may be stricter than the guide, so the guide doesn't judge it.
+    for (const moistureContent of ["15", "40"]) {
+      expect(reportMoisture([{ ...form, moistureContent, targetLevel: "12" }]).rows[0]).toMatchObject({ goalText: "—", status: "—" });
+    }
     expect(reportMoisture([{ material: "timber", wme: 12 }]).rows[0]).toMatchObject({ unit: "WME", status: "—" });
     for (const time of ["recordedAt", "timestamp", "readingDate", "date"]) {
       const reference = (moistureLevel: number, day: string) => ({ material: "timber", moistureLevel, isBaseline: true, [time]: day });

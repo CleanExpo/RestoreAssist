@@ -13,7 +13,7 @@ import { expect, it } from "vitest";
 
 const SAVES = /^`\/api\/inspections\/\$\{[^}]+\}\/(?:moisture|environmental)`$/;
 /** The end of that address inside any piece of text, whatever it is joined to or followed by. */
-const SAVES_PART = /\/(?:moisture|environmental)\/?(?:[?#]|$)/;
+const SAVES_PART = /\/(?:moisture|environmental)\/?\s*(?:[?#]|$)/;
 /** The same before a `${…}`, where a slash means what follows is one saved reading's id. */
 const SAVES_BEFORE_VALUE = /\/(?:moisture|environmental)(?:\/?[?#].*)?$/;
 
@@ -174,6 +174,8 @@ it("refuses the save address written any other way", () => {
     '"/api/inspections/" + id + "/moisture"',
     "'/api/inspections/'.concat(id, '/environmental?again')",
     "`${base}/moisture`",
+    "`/api/inspections/${id}/moisture `",
+    '"/api/inspections/1/environmental\\n"',
     "`/api/inspections/${id}/moisture${query}`",
     "`/api/inspections/${id}/moisture/?retry=${n}`",
   ]) {

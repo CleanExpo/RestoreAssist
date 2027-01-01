@@ -973,6 +973,11 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
   it("the PDF still says a reference was recorded when its figure is all there was, and can't be read (RA-9363)", async () => {
     const row = reportRow({
       moistureReadings: JSON.stringify([{ location: "Hall", material: "timber", moistureLevel: "ask Dave", isBaseline: true }]),
+      // An older copy of the readings doesn't come back in its place.
+      detailedReport: JSON.stringify({
+        type: "restoration_inspection_report",
+        moistureReadings: [{ location: "Old", material: "timber", moistureLevel: 11 }],
+      }),
     });
     (row.inspection as Record<string, unknown>).moistureReadings = [];
     const { toClientReportView, clientReportPdfData } = await import("@/lib/portal/client-report-view");

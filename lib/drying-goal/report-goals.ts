@@ -141,7 +141,8 @@ export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
     isMonitoringPoint: goal.isMonitoringPoint,
     date: row.recordedAt,
     readingText: moistureLevel === null ? row.value : inUnit(moistureLevel, row.unit),
-    ...verdict(goal),
+    // The monitoring form kept a target of its own, which may be stricter. Neither is right to judge by alone.
+    ...(row.savedTarget === null ? verdict(goal) : { goalText: "—", status: "—" as const }),
   }));
 
   /** One row for each material and meter scale; the whole guide when nothing was measured. */
