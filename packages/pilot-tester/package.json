@@ -17,11 +17,11 @@
   },
   "dependencies": {
     "dotenv": "^17.4.2",
-    "tough-cookie": "^6.1.0",
+    "tough-cookie": "^6.1.1",
     "undici": "^6.29.2"
   },
   "devDependencies": {
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   }
