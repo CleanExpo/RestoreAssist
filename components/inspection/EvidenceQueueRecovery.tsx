@@ -83,7 +83,7 @@ function readingStatusMessage(entry: SyncQueueEntry): string {
   if (entry.checkTime) {
     const shown = new Date(readingMoment(entry).takenAt).toLocaleString(undefined, {
       dateStyle: "medium",
-      timeStyle: "short",
+      timeStyle: "medium",
     });
     const message = checkReadingTime(shown);
     return mayAlreadyBeOnJob(entry) ? `${message} ${READING_MAY_BE_ON_JOB}` : message;
@@ -180,7 +180,7 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
     }
     setRetrying(entry.id);
     try {
-      if (!(await retryFailedEntry(entry.id))) await refresh();
+      if (!(await retryFailedEntry(entry.id, entry.checkTime === true))) await refresh();
     } catch {
       setError("Retry failed. The reading remains saved on this device.");
     } finally {

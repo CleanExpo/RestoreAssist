@@ -34,6 +34,12 @@ const reading = (over: Record<string, unknown>) => ({
   surfaceType: "timber",
   moistureLevel: 15,
   depth: "Surface",
+  affectedArea: null,
+  sketchRoomId: null,
+  sketchRoom: null,
+  mapX: null,
+  mapY: null,
+  isMonitoringPoint: true,
   notes: null,
   isBaseline: false,
   unit: null,
@@ -125,5 +131,19 @@ describe("the headline covers every spot, not only the last day's (RA-9362)", ()
       hallDry,
     ]);
     expect(r.overallDryingStatus).toBe("ACHIEVED");
+  });
+
+  it.each([
+    ["a dry surface over a wet subsurface", "PROGRESSING", { depth: "Subsurface" }, {}],
+    ["two rooms with one typed name", "PROGRESSING", { sketchRoomId: "a" }, { sketchRoomId: "b" }],
+    ["a wet and a dry reading at the same moment", "PROGRESSING", {}, { recordedAt: day("2") }],
+    ["the same wall under the guide's other name for it", "ACHIEVED", { surfaceType: "Timber / Hardwood" }, {}],
+  ])("%s: %s", async (_what, expected, wet, dry) => {
+    const r = await report([
+      reading({ id: "wet", moistureLevel: 40, recordedAt: day("2"), ...wet }),
+      reading({ id: "dry", moistureLevel: 8, recordedAt: day("3"), ...dry }),
+      hallDry,
+    ]);
+    expect(r.overallDryingStatus).toBe(expected);
   });
 });

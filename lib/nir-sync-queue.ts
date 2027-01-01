@@ -18,6 +18,7 @@
 
 import { TAKEN_AT_HEADER } from "@/lib/offline/captured-at";
 import {
+  clockOffsetNow,
   captureMoment,
   ReadingTimeUncertainError,
   ServerTimeUnavailableError,
@@ -185,6 +186,8 @@ export interface SyncQueueEntry {
    * `queuedAt` once tried.
    */
   firstSentAt?: string;
+  /** RA-9362 - how far the clock was from the server's at that send, when a drain made it. */
+  firstSentOffsetMs?: number;
   /**
    * RA-7968 - when the user, warned that this reading may already be on the job,
    * chose to send it anyway. It allows that send and its repeats for as long as
@@ -551,12 +554,17 @@ export async function getFailedEntries(
  *
  * RA-7968 - the check and the reset share one transaction, so an entry another
  * tab removed or another account owns is never written back.
+ *
+ * RA-9362 - `timeShown` says this screen showed the time taken and asked about
+ * it. Without that, an entry waiting for the answer stays where it is.
  */
-export async function retryFailedEntry(id: string): Promise<boolean> {
+export async function retryFailedEntry(id: string, timeShown = false): Promise<boolean> {
   const db = await openDatabase();
 
   const reset = await changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, id, (entry) => {
     if (!ownsOfflineEntry(entry) || entry.status !== "failed") return undefined;
+    // RA-9362: pressed on a screen that had not yet asked about the time.
+    if (entry.checkTime && !timeShown) return undefined;
     return {
       ...entry,
       status: "pending",
@@ -733,7 +741,9 @@ function findReading(
   rows: ExportMoistureRow[],
 ): "ambiguous" | "missing" {
   // By the server's clock, like the rows, as far as this device could tell.
-  const sentAt = Date.parse(earliestUncertainSend(entry) ?? entry.queuedAt) + (entry.clockOffsetMs ?? 0);
+  const sentAt =
+    Date.parse(earliestUncertainSend(entry) ?? entry.queuedAt) +
+    (entry.firstSentOffsetMs ?? entry.clockOffsetMs ?? 0);
   // Every comparison allows for the device clock running ahead of the server's.
   const earliest = sentAt - LISTED_READING_CLOCK_SLACK_MS;
   const savedAt = (row: ExportMoistureRow) => Date.parse(row.arrivedAt ?? row.readingDate ?? "");
@@ -795,6 +805,8 @@ function earlierSendOutlivedItsKey(entry: SyncQueueEntry): boolean {
 export function mayAlreadyBeOnJob(entry: SyncQueueEntry): boolean {
   return (
     entry.mayBeOnJob === true ||
+    // Waiting for its time to be checked, with an earlier send nobody heard back from.
+    (entry.checkTime === true && earliestUncertainSend(entry) !== undefined) ||
     (entry.type === "environmental-data" && earlierSendOutlivedItsKey(entry))
   );
 }
@@ -819,6 +831,8 @@ function firstSendStamp(db: IDBDatabase, entry: SyncQueueEntry) {
     changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, entry.id, (current) => ({
       ...current,
       firstSentAt,
+      // Only for a send made now: an older one was made by an unknown clock.
+      firstSentOffsetMs: firstSentAt && entry.retryCount === 0 ? clockOffsetNow() : undefined,
     }));
   return {
     set: async () => {

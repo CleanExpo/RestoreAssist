@@ -36,6 +36,17 @@ describe("buildDryingTimeline", () => {
     expect(states[0].estimateLabel).toMatch(/^Estimate: on track/);
   });
 
+  it("never calls an area complete on a dry surface while the subsurface is wet (RA-9362)", () => {
+    const at = (depth: string, moistureLevel: number, recordedAt: Date) => ({
+      location: "Lounge", surfaceType: "plasterboard", depth, moistureLevel, recordedAt,
+      isBaseline: false, unit: null, invalidatedAt: null,
+    });
+    const complete = (...readings: ReturnType<typeof at>[]) =>
+      isAreaAtDryingGoal(buildDryingTimeline({ areas: [{ id: "a", roomZoneId: "Lounge" }], readings, now: NOW })[0]);
+    expect(complete(at("Subsurface", 40, FIVE_DAYS_AGO), at("Surface", 1, NOW))).toBe(false);
+    expect(complete(at("Surface", 40, FIVE_DAYS_AGO), at("Surface", 1, NOW))).toBe(true);
+  });
+
   it("flags an area needs-attention when it sits well above the expected target curve", () => {
     const states = buildDryingTimeline({
       areas: [{ id: "area_1", roomZoneId: "Master Bedroom" }],

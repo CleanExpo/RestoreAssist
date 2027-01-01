@@ -199,12 +199,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       };
 
       // Read the highest initial moisture reading for this inspection (if any)
-      const readings = await prisma.moistureReading.findMany({
-        where: { inspectionId },
-        select: { moistureLevel: true, surfaceType: true },
-        take: 200,
-        orderBy: { recordedAt: "desc" },
-      });
+      const readings = judged.evidence.rows;
 
       if (readings.length > 0) {
         const maxMC = Math.max(

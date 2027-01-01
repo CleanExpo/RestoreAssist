@@ -28,7 +28,7 @@ import {
   pickReferenceReadings,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
-import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
+import { DRYING_READING_SELECT, judgeAsSigned, type DryingReading } from "@/lib/drying-goal/evidence";
 
 /** Format a Date to a YYYY-MM-DD string in local time */
 function toDateKey(date: Date): string {
@@ -36,18 +36,7 @@ function toDateKey(date: Date): string {
 }
 
 // ── Internal DB row type (matches Prisma select shape) ───────────────────────
-interface RawReading {
-  id: string;
-  location: string;
-  surfaceType: string;
-  moistureLevel: number;
-  depth: string;
-  notes: string | null;
-  isBaseline: boolean;
-  unit: string | null;
-  invalidatedAt: Date | null;
-  recordedAt: Date;
-}
+type RawReading = DryingReading & { notes: string | null };
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -116,19 +105,9 @@ async function buildReport(
       inspectionDate: true,
       moistureReadings: {
         orderBy: { recordedAt: "asc" },
-        select: {
-          id: true,
-          location: true,
-          surfaceType: true,
-          moistureLevel: true,
-          depth: true,
-          notes: true,
-          isBaseline: true,
-          unit: true,
-          invalidatedAt: true,
-          recordedAt: true,
-        },
+        select: { ...DRYING_READING_SELECT, notes: true },
       },
+      dryingGoalRecord: { select: { materialTargets: true, finalReadingsSnapshot: true } },
       affectedAreas: {
         select: {
           roomZoneId: true,
@@ -265,15 +244,24 @@ async function buildReport(
   // Overall status = status of most recent day (or NO_DATA if no readings).
   // RA-9362: a reading that waited for signal is filed on the day it was taken,
   // so a wet spot can sit on an earlier day than the last. The job is only
-  // ACHIEVED when the newest reading at every spot is at its goal.
+  // ACHIEVED when the newest reading at every spot is at its goal. A spot is what
+  // the sign-off calls one: another depth, room or pin is another spot.
   const lastDayStatus: DryingStatus =
     dailyLogs.length > 0
       ? dailyLogs[dailyLogs.length - 1].dryingStatus
       : "NO_DATA";
-  const spotStillWet = latestMonitoringReadingsForDryingGoal(allReadings).some(
-    (r) =>
-      r.moistureLevel >
-      resolveDryingGoal(r.surfaceType, references, undefined, r.unit).target,
+  const { points } = judgeAsSigned(
+    { rows: allReadings, sharedRoomNames: [] },
+    inspection.dryingGoalRecord?.materialTargets,
+    inspection.dryingGoalRecord?.finalReadingsSnapshot,
+  );
+  const spotStillWet = points.some(
+    ({ row, status }) =>
+      status === "above-goal" ||
+      // Nothing fair to hold it to: fall back on the goal the daily log uses.
+      (status === "not-compared" &&
+        row.moistureLevel >
+          resolveDryingGoal(row.surfaceType, references, undefined, row.unit).target),
   );
   const overallDryingStatus: DryingStatus =
     lastDayStatus === "ACHIEVED" && spotStillWet ? "PROGRESSING" : lastDayStatus;

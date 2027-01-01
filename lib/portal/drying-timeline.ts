@@ -66,6 +66,7 @@ export function isAreaAtDryingGoal(
 export interface DryingTimelineReadingInput {
   location: string;
   surfaceType: string;
+  depth: string | null;
   moistureLevel: number;
   recordedAt: Date | string;
   /** RA-8508: a reference reading from unaffected like material (sets the goal). */
@@ -118,7 +119,8 @@ export function buildDryingTimeline(
     // RA-8536: an area can hold readings on several materials (timber floor,
     // plasterboard wall). Each material is judged on its own latest reading
     // against its own drying goal — never against another material's goal.
-    const materials = groupBySurfaceType(areaReadings).map((readings) =>
+    // RA-9362: each depth too, so a dry surface never hides a wet subsurface.
+    const materials = groupByMaterialAndDepth(areaReadings).map((readings) =>
       assessMaterial(readings, references, now, category, waterClass),
     );
 
@@ -225,15 +227,16 @@ function buildProjectedEstimate(
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
 }
 
-/** Split readings by surfaceType, preserving each group's chronological order. */
-function groupBySurfaceType<T extends { surfaceType: string }>(
+/** Split readings by material and depth, preserving each group's chronological order. */
+function groupByMaterialAndDepth<T extends { surfaceType: string; depth: string | null }>(
   readings: T[],
 ): T[][] {
   const groups = new Map<string, T[]>();
   for (const r of readings) {
-    const group = groups.get(r.surfaceType);
+    const key = JSON.stringify([r.surfaceType, r.depth]);
+    const group = groups.get(key);
     if (group) group.push(r);
-    else groups.set(r.surfaceType, [r]);
+    else groups.set(key, [r]);
   }
   return [...groups.values()];
 }

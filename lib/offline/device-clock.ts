@@ -18,6 +18,8 @@ const SLOWEST_CHECK_MS = 20 * 1000;
 interface Anchor {
   /** Server time minus device time. */
   offsetMs: number;
+  /** The server answered at some point in the round trip, so it can be this far out. */
+  errorMs: number;
   /** Device time of the measurement. */
   measuredAt: number;
 }
@@ -39,7 +41,16 @@ export function noteServerTime(serverTime: unknown, sentAt: number, receivedAt =
   const took = receivedAt - sentAt;
   if (typeof serverTime !== "number" || !Number.isFinite(serverTime)) return;
   if (took < 0 || took > SLOWEST_CHECK_MS) return;
-  anchor = { offsetMs: Math.round(serverTime - (sentAt + took / 2)), measuredAt: receivedAt };
+  const offsetMs = Math.round(serverTime - (sentAt + took / 2));
+  const errorMs = Math.ceil(took / 2);
+  // A slow answer that fits a closer one from before adds nothing to it.
+  const before = lastAnchor();
+  const closer =
+    before !== null && before.errorMs < errorMs && Math.abs(before.offsetMs - offsetMs) <= errorMs;
+  anchor = {
+    ...(closer ? { offsetMs: before.offsetMs, errorMs: before.errorMs } : { offsetMs, errorMs }),
+    measuredAt: receivedAt,
+  };
   latest = { ...anchor, elapsedAt: performance.now() };
   try {
     localStorage.setItem(ANCHOR_KEY, JSON.stringify(anchor));
@@ -51,7 +62,7 @@ export function noteServerTime(serverTime: unknown, sentAt: number, receivedAt =
 function lastAnchor(): Anchor | null {
   try {
     const stored = JSON.parse(localStorage.getItem(ANCHOR_KEY) ?? "null");
-    if (Number.isFinite(stored?.offsetMs) && Number.isFinite(stored?.measuredAt)) return stored;
+    if ([stored?.offsetMs, stored?.errorMs, stored?.measuredAt].every(Number.isFinite)) return stored;
   } catch {
     /* fall through */
   }
@@ -68,6 +79,11 @@ export function captureMoment(): CaptureMoment {
     takenAt: new Date(now).toISOString(),
     ...(trusted ? { clockOffsetMs: known.offsetMs } : {}),
   };
+}
+
+/** How far the clock is from the server's now, or undefined when it isn't known. */
+export function clockOffsetNow(): number | undefined {
+  return latest?.offsetMs;
 }
 
 /** The clock changed, or was never checked: the person has to say. */
@@ -87,7 +103,8 @@ export function takenAtOnServer(
   const serverNow = Date.now() + latest.offsetMs;
   const agrees =
     moment.clockOffsetMs !== undefined &&
-    Math.abs(moment.clockOffsetMs - latest.offsetMs) <= CLOCK_TOLERANCE_MS;
+    // Counting what a slow check could have hidden.
+    Math.abs(moment.clockOffsetMs - latest.offsetMs) + latest.errorMs <= CLOCK_TOLERANCE_MS;
   const at = Date.parse(moment.takenAt) + (confirmed ? 0 : (moment.clockOffsetMs ?? 0));
   if ((!confirmed && !agrees) || !(at > 0) || at > serverNow + CLOCK_TOLERANCE_MS) {
     throw new ReadingTimeUncertainError("The time this reading was taken needs checking");

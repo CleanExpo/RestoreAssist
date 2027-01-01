@@ -78,7 +78,7 @@ it("asks for a reading whose clock changed to be checked, then sends the time sh
   await app.readings.drainQueue();
   const { EvidenceQueueRecovery } = await import("../EvidenceQueueRecovery");
   render(<EvidenceQueueRecovery inspectionId="done" />);
-  const shown = new Date(START).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const shown = new Date(START).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
   expect(await screen.findByText(new RegExp(`Saved as taken ${shown.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Remove this copy" })).toBeInTheDocument();
   expect(app.posts("/done/")).toHaveLength(0);

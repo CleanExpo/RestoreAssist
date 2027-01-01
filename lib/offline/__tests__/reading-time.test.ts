@@ -150,7 +150,7 @@ describe("a time that can't be trusted", () => {
     at(START + 120 * DAY, 3 * HOUR);
     await app.readings.drainQueue();
     expect(await failed(app)).toHaveLength(1);
-    expect(await app.readings.retryFailedEntry("a")).toBe(true);
+    expect(await app.readings.retryFailedEntry("a", true)).toBe(true);
     await vi.waitFor(() => expect(sentTimes(app)).toEqual([START]));
     await vi.waitFor(async () => expect(await failed(app)).toEqual([]));
   });
@@ -161,7 +161,7 @@ describe("a time that can't be trusted", () => {
     await save(app, "a"); // taken "3 hours from now"
     at(START + HOUR, 0);
     await app.readings.drainQueue();
-    await app.readings.retryFailedEntry("a");
+    await app.readings.retryFailedEntry("a", true);
     await app.readings.drainQueue();
     expect(app.posts("/job/")).toHaveLength(0);
     const [entry] = await failed(app);
@@ -207,6 +207,22 @@ describe("measuring the clock", () => {
     const old = { queuedAt: new Date(START).toISOString() } as never;
     expect(() => clock.takenAtOnServer(readings.readingMoment(old), false)).toThrow(clock.ReadingTimeUncertainError);
     expect(clock.takenAtOnServer(readings.readingMoment(old), true)).toBe(START);
+  });
+
+  it("keeps a close measurement over a slow one that agrees with it", async () => {
+    const { clock } = await boot();
+    // Nearly all the delay came before the server looked at its clock.
+    clock.noteServerTime(START + 18_000, START, START + 18_000);
+    expect(clock.captureMoment().clockOffsetMs).toBe(0);
+  });
+
+  it("asks when a slow answer could be hiding a changed clock", async () => {
+    const { clock } = await boot();
+    const moment = clock.captureMoment();
+    // 25 s forward since, which a 16 s answer makes look like 17.
+    at(START + MIN, 25_000);
+    clock.noteServerTime(START + MIN, START + MIN + 9_000, START + MIN + 25_000);
+    expect(() => clock.takenAtOnServer(moment, false)).toThrow(clock.ReadingTimeUncertainError);
   });
 });
 
@@ -263,6 +279,55 @@ it("finds a reading whose answer was lost, on a phone whose clock runs hours fas
   await app.readings.drainQueue();
   expect(app.posts("/job/")).toHaveLength(0);
   expect(await failed(app)).toMatchObject([{ id: "a", mayBeOnJob: true }]);
+});
+
+it("finds it when the clock was put right between saving and the lost send", async () => {
+  at(START, -HOUR);
+  const app = await boot();
+  await save(app, "a", { payload: { location: "Bedroom", surfaceType: "timber", moistureLevel: 9 } });
+  at(START + MIN, 0);
+  await app.readings.drainQueue();
+  const answered = app.fetchMock.getMockImplementation()!;
+  app.fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).endsWith("/moisture")) throw new TypeError("connection lost");
+    if (!String(url).endsWith("/export-data")) return answered(url, init);
+    // Taken two hours before it arrived: only the arrival says which send it was.
+    const row = { location: "Bedroom", material: "timber", moistureContent: 9 };
+    return json({
+      moistureReadings: [
+        { ...row, readingDate: new Date(START - HOUR).toISOString(), arrivedAt: new Date(START + MIN).toISOString() },
+      ],
+    });
+  });
+  expect(await failed(app)).toMatchObject([{ checkTime: true }]);
+  await app.readings.retryFailedEntry("a", true);
+  await app.readings.drainQueue();
+  const sends = app.posts("/job/moisture").length;
+  expect(sends).toBeGreaterThan(0);
+  at(START + 25 * HOUR);
+  await app.readings.drainQueue();
+  expect(app.posts("/job/moisture")).toHaveLength(sends);
+  expect(await failed(app)).toMatchObject([{ id: "a", mayBeOnJob: true }]);
+});
+
+it("a retry pressed where the time was never shown leaves it waiting for the answer", async () => {
+  const app = await boot();
+  await save(app, "a");
+  at(START + HOUR, 2 * HOUR);
+  await app.readings.drainQueue();
+  expect(await app.readings.retryFailedEntry("a")).toBe(false);
+  expect(await failed(app)).toMatchObject([{ checkTime: true }]);
+  expect(await app.readings.retryFailedEntry("a", true)).toBe(true);
+});
+
+it("says a reading may be on the job when its time needs checking after a lost answer", async () => {
+  const app = await boot();
+  await save(app, "sent", { firstSentAt: new Date(START).toISOString() });
+  await save(app, "new");
+  at(START + MIN, 2 * HOUR);
+  await app.readings.drainQueue();
+  const byId = new Map((await failed(app)).map((e) => [e.id, app.readings.mayAlreadyBeOnJob(e)]));
+  expect(byId).toEqual(new Map([["sent", true], ["new", false]]));
 });
 
 describe("what the server accepts", () => {
