@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { saveFirstEvent } from "@/lib/analytics/first-event";
 import { mirrorToPostHog } from "@/lib/analytics/track";
 import { ownRecords } from "@/lib/auth/own-records";
@@ -10,6 +10,26 @@ import {
   ownQuestionIds,
 } from "@/lib/interview/saved-answers";
 import type { Question } from "@/lib/interview/types";
+
+/** The business's own questions an interview asks that are still in use, by id. */
+export async function ownQuestionsOf(
+  db: Pick<Prisma.TransactionClient, "interviewQuestion">,
+  standardsReferences: string | null,
+) {
+  const ownIds = ownQuestionIds(standardsReferences);
+  const own = ownIds.length
+    ? await db.interviewQuestion.findMany({
+        where: { id: { in: ownIds }, isActive: true },
+        select: { id: true, text: true, type: true },
+      })
+    : [];
+  return new Map(
+    own.map(({ id, text, type }) => [
+      id,
+      { text, type: type.toLowerCase() as Question["type"] },
+    ]),
+  );
+}
 
 /**
  * Takes an interview for one change at a time and reads it as it then is. Two
@@ -33,19 +53,7 @@ export async function lockInterview(
   });
   if (!interview) return null;
   const { standardsReferences } = interview;
-  const ownIds = ownQuestionIds(standardsReferences);
-  const own = ownIds.length
-    ? await tx.interviewQuestion.findMany({
-        where: { id: { in: ownIds }, isActive: true },
-        select: { id: true, text: true, type: true },
-      })
-    : [];
-  const ownQuestions = new Map(
-    own.map(({ id, text, type }) => [
-      id,
-      { text, type: type.toLowerCase() as Question["type"] },
-    ]),
-  );
+  const ownQuestions = await ownQuestionsOf(tx, standardsReferences);
   if (askedQuestions(standardsReferences)) return { ...interview, ownQuestions };
   const { record } = madeOf(
     interview,
@@ -67,6 +75,28 @@ export class InterviewUnfinishedError extends Error {
         ? ABANDONED_MESSAGE
         : `${open === 1 ? "One question still needs" : `${open} questions still need`} an answer. Open the interview again to finish it.`,
     );
+  }
+}
+
+/**
+ * Runs a change that can finish an interview. A refusal undoes all of it, so an
+ * older interview's questions, worked out on the way, are then saved by
+ * themselves: the next try goes by the same ones.
+ */
+export async function finishing<T>(
+  db: PrismaClient,
+  id: string,
+  owner: string,
+  change: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  try {
+    return await db.$transaction(change);
+  } catch (error) {
+    if (error instanceof InterviewUnfinishedError) {
+      // It was refused either way, and that is what has to be said.
+      await db.$transaction((tx) => lockInterview(tx, id, owner)).catch(() => null);
+    }
+    throw error;
   }
 }
 
