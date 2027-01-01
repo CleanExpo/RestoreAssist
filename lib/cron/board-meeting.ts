@@ -23,6 +23,7 @@
  */
 
 import Anthropic from "@anthropic-ai/sdk";
+import { firstText } from "@/lib/ai/first-text-block";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -221,7 +222,7 @@ Keep each persona's contributions concise (3-5 sentences each). The goal is a de
     ],
   });
 
-  return response.content[0].type === "text" ? response.content[0].text : "";
+  return firstText(response);
 }
 
 // ---------------------------------------------------------------------------

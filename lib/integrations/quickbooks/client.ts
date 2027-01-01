@@ -285,33 +285,63 @@ export class QuickBooksClient extends BaseIntegrationClient {
    */
   async fetchClients(): Promise<ExternalClientData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const response = await this.makeRequest<
-        QuickBooksQueryResponse<QuickBooksCustomer>
-      >(
-        "/query?query=SELECT * FROM Customer WHERE Active = true MAXRESULTS 1000",
+    const customers = await this.listAll<QuickBooksCustomer>(
+      "Customer",
+      " WHERE Active = true",
+    );
+    return customers.map((customer) => ({
+      externalId: customer.Id,
+      name:
+        customer.DisplayName ||
+        customer.CompanyName ||
+        `${customer.GivenName} ${customer.FamilyName}`.trim(),
+      email: customer.PrimaryEmailAddr?.Address || undefined,
+      phone: customer.PrimaryPhone?.FreeFormNumber || undefined,
+      address: this.formatAddress(customer),
+      rawData: customer as unknown as Record<string, unknown>,
+    }));
+  }
+
+  /**
+   * Every record of a kind, in the order of their ids. QuickBooks gives at most
+   * 1,000 at a time and counts places, so one taken off the list while we read
+   * moves the rest up and hides one. Each page therefore begins with the last
+   * record of the page before. When it does not, the list is read again.
+   */
+  private async listAll<T extends { Id: string }>(
+    entity: "Customer" | "Invoice",
+    where = "",
+  ): Promise<T[]> {
+    for (let tries = 0; tries < 3; tries++) {
+      const rows = await this.readList<T>(entity, where);
+      if (rows) return rows;
+    }
+    throw new Error(`QuickBooks ${entity} list kept changing while it was read. Sync again shortly`);
+  }
+
+  /** null when the list moved while it was read. */
+  private async readList<T extends { Id: string }>(
+    entity: "Customer" | "Invoice",
+    where: string,
+  ): Promise<T[] | null> {
+    const most = 1000;
+    const rows = new Map<string, T>();
+    let last: string | undefined;
+    for (let start = 1; ; start += most - 1) {
+      const { QueryResponse } = await this.makeRequest<QuickBooksQueryResponse<T>>(
+        `/query?query=SELECT * FROM ${entity}${where} ORDERBY Id STARTPOSITION ${start} MAXRESULTS ${most}`,
       );
-
-      const customers = response.QueryResponse.Customer || [];
-      const mappedClients: ExternalClientData[] = customers.map((customer) => ({
-        externalId: customer.Id,
-        name:
-          customer.DisplayName ||
-          customer.CompanyName ||
-          `${customer.GivenName} ${customer.FamilyName}`.trim(),
-        email: customer.PrimaryEmailAddr?.Address || undefined,
-        phone: customer.PrimaryPhone?.FreeFormNumber || undefined,
-        address: this.formatAddress(customer),
-        rawData: customer as unknown as Record<string, unknown>,
-      }));
-
-      await this.logSyncResult("CLIENTS", mappedClients.length);
-      return mappedClients;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("CLIENTS", 0, 0, errorMessage);
-      throw error;
+      if (!QueryResponse) throw new Error(`QuickBooks ${entity} answer was not a list`);
+      // Left out altogether when there are none.
+      const page = QueryResponse[entity] ?? [];
+      if (last !== undefined && page[0]?.Id !== last) return null;
+      const before = rows.size;
+      for (const row of page) rows.set(row.Id, row);
+      if (page.length < most) return [...rows.values()];
+      if (rows.size === before) {
+        throw new Error(`QuickBooks ${entity} list did not move past ${start}`);
+      }
+      last = page[page.length - 1].Id;
     }
   }
 
@@ -320,109 +350,15 @@ export class QuickBooksClient extends BaseIntegrationClient {
    */
   async fetchJobs(): Promise<ExternalJobData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    try {
-      const response = await this.makeRequest<
-        QuickBooksQueryResponse<QuickBooksInvoice>
-      >(
-        "/query?query=SELECT * FROM Invoice ORDERBY TxnDate DESC MAXRESULTS 1000",
-      );
-
-      const invoices = response.QueryResponse.Invoice || [];
-      const mappedJobs: ExternalJobData[] = invoices.map((invoice) => ({
-        externalId: invoice.Id,
-        title: invoice.DocNumber || `Invoice ${invoice.Id}`,
-        status: this.mapInvoiceStatus(invoice),
-        clientExternalId: invoice.CustomerRef?.value,
-        description: invoice.PrivateNote || invoice.Line?.[0]?.Description,
-        rawData: invoice as unknown as Record<string, unknown>,
-      }));
-
-      await this.logSyncResult("JOBS", mappedJobs.length);
-      return mappedJobs;
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-      await this.logSyncResult("JOBS", 0, 0, errorMessage);
-      throw error;
-    }
-  }
-
-  /**
-   * Sync clients to database
-   */
-  async syncClients(): Promise<number> {
-    const clients = await this.fetchClients();
-    let synced = 0;
-
-    for (const client of clients) {
-      await prisma.externalClient.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: client.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: client.externalId,
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: client.rawData as any,
-        },
-        update: {
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: client.rawData as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      synced++;
-    }
-
-    return synced;
-  }
-
-  /**
-   * Sync jobs to database
-   */
-  async syncJobs(): Promise<number> {
-    const jobs = await this.fetchJobs();
-    let synced = 0;
-
-    for (const job of jobs) {
-      await prisma.externalJob.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: job.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: job.externalId,
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          description: job.description,
-          rawData: job.rawData as any,
-        },
-        update: {
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          description: job.description,
-          rawData: job.rawData as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      synced++;
-    }
-
-    return synced;
+    const invoices = await this.listAll<QuickBooksInvoice>("Invoice");
+    return invoices.map((invoice) => ({
+      externalId: invoice.Id,
+      title: invoice.DocNumber || `Invoice ${invoice.Id}`,
+      status: this.mapInvoiceStatus(invoice),
+      clientExternalId: invoice.CustomerRef?.value,
+      description: invoice.PrivateNote || invoice.Line?.[0]?.Description,
+      rawData: invoice as unknown as Record<string, unknown>,
+    }));
   }
 
   /**

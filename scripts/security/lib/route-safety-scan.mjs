@@ -264,6 +264,21 @@ const REVIEWED_CAPABILITY_ROUTES = new Map([
       "data: { pulseOptOut: true }",
     ],
   ],
+  // Opened from an email with no session, so the signed token is its
+  // capability. It can only add feedback for the one business it names, or turn
+  // the programme's emails off or on for that business's owner.
+  [
+    "app/api/trial-feedback/route.ts",
+    [
+      "readFeedbackToken(token)",
+      'if (trial && (emails === "stop" || emails === "start")) {',
+      "if (!trial) {",
+      'prefix: "trial-feedback-ip"',
+      'prefix: "trial-feedback-token"',
+      'prefix: "trial-emails-start"',
+      "recordTrialFeedback(prisma, {",
+    ],
+  ],
 ]);
 
 function isReviewedCapabilityRoute(relPath, content) {

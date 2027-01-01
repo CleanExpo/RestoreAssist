@@ -51,7 +51,7 @@ export async function GET(request: NextRequest) {
     if (auth.response) return auth.response;
     // RA-8043c: platform cron history and error text are RestoreAssist staff data. Every firm owner is an ADMIN,
     // so the ADMIN check alone let any firm reach it.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     const { searchParams } = new URL(request.url);

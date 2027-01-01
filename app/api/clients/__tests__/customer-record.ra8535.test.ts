@@ -29,9 +29,10 @@ vi.mock("@/lib/integrations/zoho/queue", () => ({
 }));
 vi.mock("@/lib/prisma", async () => {
   const { fakePrisma } = await import("@/lib/auth/__tests__/helpers/fake-tenant-db");
-  return {
-    prisma: {
+  const prisma = {
       ...fakePrisma,
+      $transaction: (work: (tx: unknown) => unknown) => work(prisma),
+      $executeRaw: vi.fn(async () => 1),
       client: {
         ...fakePrisma.client,
         // Enforces the real @@unique([userId, email]), which is case-sensitive.
@@ -54,8 +55,8 @@ vi.mock("@/lib/prisma", async () => {
         }),
       },
       clientCommsLog: { findMany: vi.fn(async () => []) },
-    },
   };
+  return { prisma };
 });
 
 import { GET as listClients, POST as createClient } from "../route";
