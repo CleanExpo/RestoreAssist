@@ -49,6 +49,8 @@ interface InterviewSessionDetail {
   abandonedAt: string | null;
   totalQuestionsAsked: number;
   totalAnswersGiven: number;
+  /** How many of the questions it asks have no answer. */
+  unanswered?: number;
   estimatedTimeMinutes: number;
   actualTimeMinutes: number | null;
   userTierLevel: string;
@@ -437,7 +439,9 @@ export default function InterviewDetailPage() {
           Back to Interviews
         </Button>
         {(interview.status === "IN_PROGRESS" ||
-          interview.status === "STARTED") && (
+          interview.status === "STARTED" ||
+          // Finished before every question was needed.
+          (interview.status === "COMPLETED" && Boolean(interview.unanswered))) && (
           <Button
             onClick={() =>
               router.push(
@@ -446,7 +450,9 @@ export default function InterviewDetailPage() {
             }
             className="bg-gradient-to-r from-blue-600 to-brand-harbour-600 text-white hover:from-blue-600 hover:to-brand-harbour-600"
           >
-            Resume Interview
+            {interview.status === "COMPLETED"
+              ? "Answer the questions left"
+              : "Resume Interview"}
           </Button>
         )}
       </div>

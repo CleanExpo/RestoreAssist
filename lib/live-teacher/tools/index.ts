@@ -30,6 +30,11 @@ import {
   checkReportGapsSchema,
 } from "./check-report-gaps";
 import {
+  checkRoomGaps,
+  checkRoomGapsDefinition,
+  checkRoomGapsSchema,
+} from "./check-room-gaps";
+import {
   lookupIicrc,
   lookupIicrcDefinition,
   lookupIicrcSchema,
@@ -55,6 +60,7 @@ export const TOOL_DEFINITIONS = [
   fillScopeItemDefinition,
   flagWhsHazardDefinition,
   checkReportGapsDefinition,
+  checkRoomGapsDefinition,
   lookupIicrcDefinition,
   recommendMethodDefinition,
 ] as const;
@@ -98,6 +104,7 @@ export const TOOL_HANDLERS: Record<ToolName, Handler<AnySchema>> = {
     flagWhsHazard(flagWhsHazardSchema.parse(args), context),
   check_report_gaps: (args) =>
     checkReportGaps(checkReportGapsSchema.parse(args)),
+  check_room_gaps: (args) => checkRoomGaps(checkRoomGapsSchema.parse(args)),
   lookup_iicrc: (args) => lookupIicrc(lookupIicrcSchema.parse(args)),
   recommend_method: (args) =>
     recommendMethod(recommendMethodSchema.parse(args)),
