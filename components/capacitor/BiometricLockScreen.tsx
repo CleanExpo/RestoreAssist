@@ -22,7 +22,15 @@ export function BiometricLockScreen() {
   const { status } = useSession();
 
   useEffect(() => {
-    const enabled = localStorage.getItem(STORAGE_KEY) === "true";
+    let enabled: boolean;
+    try {
+      enabled = localStorage.getItem(STORAGE_KEY) === "true";
+    } catch (error) {
+      // A public visit needs no stored lock setting. Recheck on sign-in and
+      // never treat an unreadable authenticated lock preference as disabled.
+      if (status !== "authenticated") return;
+      throw error;
+    }
     if (!enabled) return;
 
     if (

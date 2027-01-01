@@ -10,6 +10,7 @@
 import {
   articleSchema,
   breadcrumbSchema,
+  faqPageSchema,
   organizationSchema,
   softwareApplicationSchema,
   websiteSchema,
@@ -59,4 +60,12 @@ export function BreadcrumbSchema({
 
 export function ArticleSchema(props: ArticleSchemaInput) {
   return <JsonLd data={articleSchema(props)} />;
+}
+
+export function FaqPageSchema({
+  items,
+}: {
+  items: readonly { q: string; a: string }[];
+}) {
+  return <JsonLd data={faqPageSchema(items)} />;
 }

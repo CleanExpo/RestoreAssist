@@ -41,6 +41,7 @@ vi.mock("@/lib/nir-sync-queue", () => ({
 
 vi.mock("@/lib/evidence-upload-queue", () => ({
   getQueuedEvidenceCount: () => Promise.resolve(0),
+  getFinishedJobEvidenceCount: () => Promise.resolve(0),
   initEvidenceSyncOnReconnect: () => () => {},
 }));
 

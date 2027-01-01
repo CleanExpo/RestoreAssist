@@ -6,6 +6,7 @@ import { recordMutationAudit } from "@/lib/audit-log";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { resolvePriceableReport } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 
 /**
  * GET /api/estimates/[id] — fetch a single estimate with full line items
@@ -134,7 +135,7 @@ export async function DELETE(
       });
     }
 
-    await prisma.estimate.delete({ where: { id, userId: session.user.id } });
+    await prisma.estimate.delete({ where: { id, ...(await ownRecords(session.user.id)) } });
 
     await recordMutationAudit({
       resource: "estimate",

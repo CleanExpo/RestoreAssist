@@ -23,10 +23,16 @@ export interface RetryResult {
 }
 
 export function parseRetryAfter(header: string | null): number | null {
-  if (!header) return null;
-  const numeric = Number(header);
-  if (Number.isFinite(numeric) && numeric >= 0) return Math.min(numeric, 60);
-  const date = Date.parse(header);
+  const value = header?.trim();
+  // A negative number is not a wait. Left to Date.parse, "-5" reads as a date
+  // in 2001, which meant "retry now" (RA-9287).
+  if (!value || value.startsWith("-")) return null;
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) return Math.min(numeric, 60);
+  // An HTTP date names its month. Digits alone, such as a doubled "5, 5", would
+  // also read as a date in 2001.
+  if (/^[\d.,+\s-]+$/.test(value)) return null;
+  const date = Date.parse(value);
   if (Number.isFinite(date)) {
     const diff = Math.ceil((date - Date.now()) / 1000);
     return diff > 0 ? Math.min(diff, 60) : 0;

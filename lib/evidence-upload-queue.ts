@@ -31,9 +31,14 @@
  * direct path sends.
  */
 
-import { getOfflineOwner, requireOfflineOwner, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type OfflineOwner } from "@/lib/offline/account-boundary";
+import { getOfflineOwner, requireOfflineOwner, ownerForCapture, ownsOfflineEntry, fetchOfflineReplay, withOfflineDrainLock, type CaptureOwner, type OfflineOwner } from "@/lib/offline/account-boundary";
 import { sameOfflineOwner } from "@/lib/offline/ownership";
+import { changeQueueRow } from "@/lib/offline/queue-row";
 import { notifySyncQueueChanged } from "@/lib/offline/sync-status-event";
+import {
+  FINISHED_JOB_STATUS,
+  isFinishedJobResponse,
+} from "@/lib/inspections/finished-job";
 
 import { compressImageForUpload } from "./image-compression";
 import { computeSha256 } from "./capture/cocoa-client";
@@ -76,12 +81,29 @@ export interface EvidenceQueueEntry {
   /** Server row id from a successful POST — used to verify before re-POST (RA-7862 B15). */
   serverPhotoId?: string;
   /**
-   * RA-7877: when the first POST that could have reached the server was started.
+   * RA-7877: when the first POST that could have reached the server was started,
+   * by a drain or (RA-7968) by the screen before the photo was queued.
    * A lost answer (network error, 5xx) leaves no other trace, so past the
    * server's Idempotency-Key lifetime this is what makes the drain verify on the
-   * listing instead of repeating the POST.
+   * listing instead of repeating the POST. Retry never clears it.
    */
   postAttemptedAt?: string;
+  /**
+   * RA-7968 - when the user, warned that this photo may already be on the job,
+   * chose to send it anyway. It allows that send and its repeats for as long as
+   * the server knows the key, and ends when the job refuses it as finished.
+   */
+  sendAnywayFrom?: string;
+  /**
+   * RA-7968 - the job was finished when this photo was sent. It is kept, but not
+   * sent again or counted as waiting, until the user presses Retry.
+   */
+  finishedJobRefusal?: boolean;
+  /**
+   * RA-7968 - the job holds a photo that may be this one and nothing can tell
+   * them apart. It waits until the user presses Retry, which sends it.
+   */
+  mayBeOnJob?: boolean;
   /** Direct photo POST retry: keep the original request's byte/field shape. */
   directRetry?: boolean;
   /** Exact hash field from the first direct request, if it included one. */
@@ -176,6 +198,15 @@ export async function queueEvidenceUpload(input: {
   directRetryKey?: string;
   directCocoaSha256?: string;
   /**
+   * RA-7968 - when the screen's own upload of this photo first started, if its
+   * answer was lost. It may have arrived, so it counts as the first send.
+   */
+  liveSentAt?: string;
+  /** RA-7968 - from beginCapture(); files the photo under who took it. */
+  capturedBy?: CaptureOwner;
+  /** RA-7968 - a live upload was refused because the job is finished. */
+  finishedJobRefusal?: boolean;
+  /**
    * RA-7877: a caller-chosen stable entry id, which is also the photo POST's
    * Idempotency-Key. Queuing the same id again does nothing (the entry may be
    * waiting) and, if it already uploaded, replays under the same key rather than
@@ -183,7 +214,10 @@ export async function queueEvidenceUpload(input: {
    */
   id?: string;
 }): Promise<string> {
-  const owner = requireOfflineOwner();
+  const owner = input.capturedBy
+    ? ownerForCapture(input.capturedBy)
+    : requireOfflineOwner();
+  const accountChanged = () => !input.capturedBy && !ownsOfflineEntry({ owner });
   const db = await openDatabase();
 
   if (input.directRetryKey && !/^[\x21-\x7e]{8,255}$/.test(input.directRetryKey)) {
@@ -200,7 +234,7 @@ export async function queueEvidenceUpload(input: {
   // not the caller's pre-compression hash — see the RA-6997 module note above.
   const cocoaSha256 = await computeSha256(compressed.blob);
 
-  if (!ownsOfflineEntry({ owner })) throw new Error("Offline account changed; photo was not overwritten");
+  if (accountChanged()) throw new Error("Offline account changed; photo was not overwritten");
   const entry: EvidenceQueueEntry = {
     owner,
     id: input.directRetryKey ?? input.id ?? generateId(),
@@ -215,6 +249,8 @@ export async function queueEvidenceUpload(input: {
     retryCount: 0,
     directRetry: Boolean(input.directRetryKey),
     directCocoaSha256: input.directCocoaSha256,
+    postAttemptedAt: input.liveSentAt,
+    finishedJobRefusal: input.finishedJobRefusal,
     originalSize: compressed.originalSize,
     compressedSize: compressed.compressedSize,
     cocoaSha256,
@@ -237,12 +273,16 @@ export async function queueEvidenceUpload(input: {
     tx.onabort = () => reject(failure ?? tx.error ?? new Error("Photo was not saved; keep this capture open and retry"));
     const read = store.getAll() as IDBRequest<EvidenceQueueEntry[]>;
     read.onsuccess = () => {
-      if (!ownsOfflineEntry({ owner })) return refuse("Offline account changed; photo was not overwritten");
+      if (accountChanged()) return refuse("Offline account changed; photo was not overwritten");
       const entries = read.result;
-      // A stable id already queued: nothing to add, and nothing to refuse.
-      if (input.id !== undefined && entries.some((row) => row.id === input.id)) return;
-      const active = entries.filter((row) => sameOfflineOwner(row.owner, owner) && row.retryCount < MAX_RETRY_COUNT).length;
-      if (active >= MAX_QUEUE_SIZE) return refuse(`Evidence queue full (${MAX_QUEUE_SIZE}) — sync pending uploads before capturing more`);
+      // A stable id this person already queued: nothing to add. Someone else's
+      // row with that id is a different photo, so say this one was not kept.
+      const queued = input.id === undefined ? undefined : entries.find((row) => row.id === input.id);
+      if (queued && sameOfflineOwner(queued.owner, owner)) return;
+      if (queued) return refuse("Another account's photo is already saved on this device under this id. This photo was not saved; keep it open and retry.");
+      const active = entries.filter((row) => sameOfflineOwner(row.owner, owner) && row.retryCount < MAX_RETRY_COUNT && !isHeldBack(row)).length;
+      // RA-7968: the limit is on photos waiting to be sent. One kept back is not.
+      if (!isHeldBack(entry) && active >= MAX_QUEUE_SIZE) return refuse(`Evidence queue full (${MAX_QUEUE_SIZE}) — sync pending uploads before capturing more`);
       const storedBytes = entries.reduce((total, row) => total + (row.blob?.size ?? 0), 0);
       if (entries.length >= MAX_STORED_ENTRIES || storedBytes + entry.blob.size > MAX_STORED_BYTES) {
         return refuse("Device evidence storage is full. Existing photos are preserved; keep this capture open and reconnect to sync your account's uploads.");
@@ -271,16 +311,33 @@ export async function queueEvidenceUpload(input: {
   return entry.id;
 }
 
-/** Count pending evidence uploads — drives the "N pending" badge. */
-export async function getQueuedEvidenceCount(strict = false): Promise<number> {
+/** RA-7968 - kept, but not sent or counted as waiting, until the user retries. */
+function isHeldBack(entry: EvidenceQueueEntry): boolean {
+  return Boolean(entry.finishedJobRefusal || entry.mayBeOnJob);
+}
+
+async function countOwned(
+  strict: boolean,
+  include: (entry: EvidenceQueueEntry) => boolean,
+): Promise<number> {
   if (typeof window === "undefined") return 0;
   try {
     const db = await openDatabase();
-    return (await listAll(db)).filter(ownsOfflineEntry).length;
+    return (await listAll(db)).filter((entry) => ownsOfflineEntry(entry) && include(entry)).length;
   } catch (error) {
     if (strict) throw error;
     return 0;
   }
+}
+
+/** Count pending evidence uploads — drives the "N pending" badge. */
+export function getQueuedEvidenceCount(strict = false): Promise<number> {
+  return countOwned(strict, (entry) => !isHeldBack(entry));
+}
+
+/** RA-7968 - photos kept back until the user acts on them. */
+export function getFinishedJobEvidenceCount(strict = false): Promise<number> {
+  return countOwned(strict, isHeldBack);
 }
 
 /** Owner-scoped, job-scoped pending entries. Never deletes failed evidence. */
@@ -293,7 +350,7 @@ export async function getQueuedEvidenceForInspection(inspectionId: string): Prom
   );
 }
 
-/** Restart an exhausted entry only after an explicit user retry. */
+/** Restart an exhausted or held-back entry only after an explicit user retry. */
 export async function retryQueuedEvidence(id: string, inspectionId: string): Promise<number> {
   const owner = requireOfflineOwner();
   if (!navigator.onLine) throw new Error("Reconnect before retrying this photo. The saved copy remains on this device.");
@@ -304,25 +361,31 @@ export async function retryQueuedEvidence(id: string, inspectionId: string): Pro
   if (!entry || !sameOfflineOwner(entry.owner, owner)) {
     throw new Error("Queued photo is unavailable for this account and job");
   }
-  if (entry.retryCount >= MAX_RETRY_COUNT) {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite");
-      const store = tx.objectStore(STORE);
-      const read = store.get(id) as IDBRequest<EvidenceQueueEntry | undefined>;
-      read.onsuccess = () => {
-        const current = read.result;
-        if (!current || current.inspectionId !== inspectionId || !ownsOfflineEntry(current)) {
-          tx.abort();
-          return;
-        }
-        store.put({ ...current, retryCount: 0, lastStatus: undefined });
+  if (entry.retryCount >= MAX_RETRY_COUNT || isHeldBack(entry)) {
+    const reset = await changeQueueRow<EvidenceQueueEntry>(db, STORE, id, (current) => {
+      if (current.inspectionId !== inspectionId || !ownsOfflineEntry(current)) return undefined;
+      return {
+        ...current,
+        retryCount: 0,
+        lastStatus: undefined,
+        finishedJobRefusal: undefined,
+        // The user saw "may already be on the job" and chose to send. That does
+        // not say whether the earlier send arrived, so its record stays; a photo
+        // held by an older version of the app may have none.
+        ...(current.mayBeOnJob
+          ? {
+              mayBeOnJob: undefined,
+              readbackPending: undefined,
+              postAttemptedAt: current.postAttemptedAt ?? current.queuedAt,
+              sendAnywayFrom: new Date().toISOString(),
+            }
+          : {}),
       };
-      tx.oncomplete = () => { notifySyncQueueChanged(); resolve(); };
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error ?? new Error("Account changed; queued photo was preserved"));
     });
+    if (!reset) throw new Error("Account changed; queued photo was preserved");
+    notifySyncQueueChanged();
   }
-  return withOfflineDrainLock("ra-evidence-drain", () => drainEvidenceQueueImpl(id));
+  return withOfflineDrainLock("ra-evidence-drain", () => drainEvidenceQueueImpl(id), true);
 }
 
 /**
@@ -341,6 +404,7 @@ type ListedPhoto = {
   id?: string;
   url?: string;
   cocoaSha256?: string | null;
+  fileSize?: number | null;
 };
 
 /** `take` on GET /api/inspections/[id]/photos: a full page may hide this photo. */
@@ -371,6 +435,24 @@ function photoHasQueuedBytes(
   return Boolean(hash && photo.cocoaSha256 === hash);
 }
 
+/**
+ * RA-7968 - a direct upload that carried no hash. The server stores such a photo
+ * with no hash and its exact size, which is all there is to look for it by.
+ */
+function hasOnlySizeToMatch(entry: EvidenceQueueEntry): boolean {
+  return Boolean(
+    entry.directRetry && !entry.directCocoaSha256 && !entry.serverPhotoId,
+  );
+}
+
+function photoMayBeUnhashedUpload(
+  photo: ListedPhoto,
+  entry: EvidenceQueueEntry,
+): boolean {
+  if (photo.cocoaSha256) return false;
+  return typeof photo.fileSize !== "number" || photo.fileSize === entry.blob.size;
+}
+
 function photoVisibleForQueuedEntry(
   photo: ListedPhoto,
   entry: EvidenceQueueEntry,
@@ -381,48 +463,63 @@ function photoVisibleForQueuedEntry(
 }
 
 /**
- * "missing" means the listing proves the photo absent. Anything short of that
- * (failed or malformed listing, a full page, a row with no usable URL, nothing
- * to identify the photo by, a listing without the hash a hash-only row needs) is
- * "unverified" and must not re-upload: past the
- * Idempotency-Key lifetime a second POST would insert a duplicate.
+ * What the job's photo list says about a queued photo:
+ *   on-job  - the server's own id for it is listed and it can be opened
+ *   absent  - the list proves it is not there, so it can be sent
+ *   held    - a photo that may be this one is there, and looking again cannot help
+ *   unclear - the list does not settle it; look again, then the user decides
+ * Only "absent" may be re-sent: past the Idempotency-Key lifetime a second POST
+ * would insert a duplicate.
  */
-async function tryClearQueuedPhotoViaListing(
+function placeQueuedPhoto(
+  entry: EvidenceQueueEntry,
+  photos: ListedPhoto[],
+): "on-job" | "absent" | "held" | "unclear" {
+  if (photos.some((photo) => photoVisibleForQueuedEntry(photo, entry))) return "on-job";
+  const fullPage = photos.length >= PHOTO_LISTING_CAP;
+  if (hasOnlySizeToMatch(entry)) {
+    return fullPage || photos.some((photo) => photoMayBeUnhashedUpload(photo, entry))
+      ? "held"
+      : "absent";
+  }
+  const cannotIdentify =
+    !entry.serverPhotoId &&
+    (!queuedEntryHash(entry) || photos.some((photo) => !("cocoaSha256" in photo)));
+  const mayBeListed = photos.some(
+    (photo) => photoIsQueuedUpload(photo, entry) || photoHasQueuedBytes(photo, entry),
+  );
+  return fullPage || cannotIdentify || mayBeListed ? "unclear" : "absent";
+}
+
+/** Looks for the photo on the job and acts on the answer. Only "absent" sends. */
+async function settleOnJob(
   db: IDBDatabase,
   entry: EvidenceQueueEntry,
-): Promise<
-  | { kind: "cleared" }
-  | { kind: "offline" }
-  | { kind: "missing" }
-  | { kind: "unverified"; readbackStatus?: number }
-> {
+): Promise<"uploaded" | "offline" | "absent" | "kept"> {
   const readback = await fetchOfflineReplay(
     entry.owner,
     `/api/inspections/${entry.inspectionId}/photos`,
     { cache: "no-store" },
   );
-  if (!readback) return { kind: "offline" };
+  if (!readback) return "offline";
   const listing = readback.ok ? await readback.json().catch(() => null) : null;
-  const unverified = { kind: "unverified", readbackStatus: readback.status } as const;
-  if (!Array.isArray(listing?.photos)) return unverified;
-  const photos: ListedPhoto[] = listing.photos;
-  if (photos.some((photo) => photoVisibleForQueuedEntry(photo, entry))) {
+  const place = Array.isArray(listing?.photos)
+    ? placeQueuedPhoto(entry, listing.photos)
+    : "unclear";
+  if (place === "on-job") {
     await removeEntry(db, entry.id);
-    return { kind: "cleared" };
+    return "uploaded";
   }
-  if (
-    (!entry.serverPhotoId &&
-      (!queuedEntryHash(entry) ||
-        photos.some((photo) => !("cocoaSha256" in photo)))) ||
-    photos.length >= PHOTO_LISTING_CAP ||
-    photos.some(
-      (photo) =>
-        photoIsQueuedUpload(photo, entry) || photoHasQueuedBytes(photo, entry),
-    )
-  ) {
-    return unverified;
+  if (place === "absent") return "absent";
+  if (place === "held") {
+    await changeEntry(db, entry.id, (current) => ({ ...current, mayBeOnJob: true }));
+    return "kept";
   }
-  return { kind: "missing" };
+  // The user has seen the warning and pressed Retry: that send goes out, and so
+  // may its repeats while the server still knows the key.
+  if (!entry.readbackPending && !firstPostOutlivedItsKey(entry)) return "absent";
+  await incrementRetry(db, entry.id, readback.status, "readback");
+  return "kept";
 }
 
 async function drainEvidenceQueueImpl(onlyId?: string): Promise<number> {
@@ -445,47 +542,22 @@ async function drainEvidenceQueueImpl(onlyId?: string): Promise<number> {
       // Preserve failed uploads for recovery; never delete unsynced evidence.
       continue;
     }
+    if (isHeldBack(entry)) continue;
+    // Before this send: a refusal below proves only that THIS send saved nothing.
+    const sentEarlier = entry.postAttemptedAt !== undefined;
 
     try {
       // RA-7862 B15 — after POST succeeded but readback failed (or the
       // idempotency window expired), verify on the server listing before
       // sending another multipart POST that could duplicate the photo.
       // RA-8131 — a photo proven absent falls through to POST under the same key.
-      if (entry.readbackPending || entry.serverPhotoId) {
-        const verify = await tryClearQueuedPhotoViaListing(db, entry);
-        if (verify.kind === "cleared") {
-          uploaded++;
-          continue;
-        }
-        if (verify.kind === "offline") break;
-        if (verify.kind === "unverified" && entry.readbackPending) {
-          await incrementRetry(db, entry, verify.readbackStatus, "readback");
-          continue;
-        }
-      }
-
-      // RA-7877 — the first POST may have created the photo even though its
-      // answer was lost. Past the server's key lifetime a repeat would insert a
-      // second photo, so verify on the listing first; proven absent falls through.
-      if (!entry.readbackPending && !entry.serverPhotoId) {
-        if (entry.postAttemptedAt === undefined) {
-          entry.postAttemptedAt = new Date().toISOString();
-          await putEntry(db, entry);
-        } else {
-          const first = Date.parse(entry.postAttemptedAt);
-          if (!Number.isFinite(first) || Date.now() - first > POST_KEY_WINDOW_MS) {
-            const verify = await tryClearQueuedPhotoViaListing(db, entry);
-            if (verify.kind === "cleared") {
-              uploaded++;
-              continue;
-            }
-            if (verify.kind === "offline") break;
-            if (verify.kind === "unverified") {
-              await incrementRetry(db, entry, verify.readbackStatus, "readback");
-              continue;
-            }
-          }
-        }
+      // RA-7877 — the same holds when the first POST's answer was lost and the
+      // server's key for it has expired.
+      if (entry.readbackPending || entry.serverPhotoId || firstPostOutlivedItsKey(entry)) {
+        const settled = await settleOnJob(db, entry);
+        if (settled === "offline") break;
+        if (settled === "uploaded") uploaded++;
+        if (settled !== "absent") continue;
       }
 
       const form = new FormData();
@@ -525,6 +597,8 @@ async function drainEvidenceQueueImpl(onlyId?: string): Promise<number> {
           headers: { "Idempotency-Key": entry.id },
           credentials: "same-origin",
         },
+        sentEarlier ? undefined : () => stampFirstPost(db, entry.id, new Date().toISOString()),
+        sentEarlier ? undefined : () => stampFirstPost(db, entry.id, undefined),
       );
 
       if (!response) break;
@@ -537,7 +611,7 @@ async function drainEvidenceQueueImpl(onlyId?: string): Promise<number> {
         if (typeof photoId !== "string" || !photoId) {
           // A malformed success response is uncertain for this row, but must
           // not hold later photos hostage in the same queue drain.
-          await incrementRetry(db, entry, undefined, "readback");
+          await incrementRetry(db, entry.id, undefined, "readback");
           continue;
         }
         const readback = await fetchOfflineReplay(entry.owner, `/api/inspections/${entry.inspectionId}/photos`, { cache: "no-store" });
@@ -549,20 +623,31 @@ async function drainEvidenceQueueImpl(onlyId?: string): Promise<number> {
             photoVisibleForQueuedEntry(photo, { ...entry, serverPhotoId: photoId }),
           )
         ) {
-          await incrementRetry(db, entry, readback.status, "readback", photoId);
+          await incrementRetry(db, entry.id, readback.status, "readback", photoId);
           continue;
         }
         await removeEntry(db, entry.id);
         uploaded++;
+      } else if (await isFinishedJobResponse(response)) {
+        // RA-7968 - refused before anything was saved, so this send left nothing
+        // behind. An earlier one might have: then the stamp stays, and Retry
+        // looks for the photo on the job before sending it again.
+        await changeEntry(db, entry.id, (current) => ({
+          ...current,
+          finishedJobRefusal: true,
+          lastStatus: FINISHED_JOB_STATUS,
+          sendAnywayFrom: undefined,
+          postAttemptedAt: sentEarlier ? current.postAttemptedAt : undefined,
+        }));
       } else if (response.status === 413) {
         // Keep the bytes; a user can recover the original file.
-        await incrementRetry(db, entry, response.status);
+        await incrementRetry(db, entry.id, response.status);
       } else {
-        await incrementRetry(db, entry, response.status);
+        await incrementRetry(db, entry.id, response.status);
       }
     } catch {
       // Network error — still offline or intermittent. Retry next reconnect.
-      if (ownsOfflineEntry(entry)) await incrementRetry(db, entry);
+      if (ownsOfflineEntry(entry)) await incrementRetry(db, entry.id);
     }
   }
 
@@ -623,47 +708,67 @@ function listAll(db: IDBDatabase): Promise<EvidenceQueueEntry[]> {
   });
 }
 
-function removeEntry(db: IDBDatabase, id: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, "readwrite");
-    const req = tx.objectStore(STORE).delete(id);
-    req.onerror = () => reject(req.error);
-    tx.oncomplete = () => { notifySyncQueueChanged(); resolve(); };
-  });
+/** Changes the row as it is now, never a copy read before a request went out. */
+async function changeEntry(
+  db: IDBDatabase,
+  id: string,
+  decide: (current: EvidenceQueueEntry) => EvidenceQueueEntry | "delete",
+): Promise<boolean> {
+  const changed = await changeQueueRow(db, STORE, id, decide);
+  notifySyncQueueChanged();
+  return changed;
+}
+
+async function removeEntry(db: IDBDatabase, id: string): Promise<void> {
+  await changeEntry(db, id, () => "delete");
+}
+
+/** Set just before the first POST, and taken back when it was never processed. */
+async function stampFirstPost(
+  db: IDBDatabase,
+  id: string,
+  postAttemptedAt: string | undefined,
+): Promise<void> {
+  const kept = await changeEntry(db, id, (current) => ({ ...current, postAttemptedAt }));
+  if (!kept) throw new Error("This photo is no longer waiting to be sent");
 }
 
 /** Mirrors the server's Idempotency-Key lifetime (lib/idempotency.ts TTL_MS). */
 const POST_KEY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-function putEntry(db: IDBDatabase, entry: EvidenceQueueEntry): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, "readwrite");
-    const req = tx.objectStore(STORE).put(entry);
-    tx.oncomplete = () => resolve();
-    req.onerror = () => reject(req.error);
-  });
+/**
+ * A first POST was started so long ago that repeating it could save a second
+ * photo. Once the user has chosen to send anyway, only the sends since then count.
+ */
+function firstPostOutlivedItsKey(entry: EvidenceQueueEntry): boolean {
+  const from = entry.sendAnywayFrom ?? entry.postAttemptedAt;
+  if (from === undefined) return false;
+  const first = Date.parse(from);
+  return !Number.isFinite(first) || Date.now() - first > POST_KEY_WINDOW_MS;
 }
 
-function incrementRetry(
+/**
+ * RA-7968 - a photo that may be on the job and still cannot be settled after the
+ * last look-up waits for the user, whose Retry then sends it.
+ */
+async function incrementRetry(
   db: IDBDatabase,
-  entry: EvidenceQueueEntry,
+  id: string,
   status?: number,
   stage: "upload" | "readback" = "upload",
   serverPhotoId?: string,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, "readwrite");
-    const req = tx
-      .objectStore(STORE)
-      .put({
-        ...entry,
-        retryCount: entry.retryCount + 1,
-        lastStatus: stage === "upload" ? status : undefined,
-        readbackPending: stage === "readback" || Boolean(entry.readbackPending),
-        readbackStatus: stage === "readback" ? status : entry.readbackStatus,
-        serverPhotoId: serverPhotoId ?? entry.serverPhotoId,
-      });
-    tx.oncomplete = () => { notifySyncQueueChanged(); resolve(); };
-    req.onerror = () => reject(req.error);
+  await changeEntry(db, id, (current) => {
+    const retryCount = current.retryCount + 1;
+    const readback = stage === "readback";
+    return {
+      ...current,
+      retryCount,
+      lastStatus: readback ? undefined : status,
+      readbackPending: readback || Boolean(current.readbackPending),
+      readbackStatus: readback ? status : current.readbackStatus,
+      serverPhotoId: serverPhotoId ?? current.serverPhotoId,
+      ...(readback && retryCount >= MAX_RETRY_COUNT ? { mayBeOnJob: true } : {}),
+    };
   });
 }

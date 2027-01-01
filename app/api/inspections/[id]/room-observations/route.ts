@@ -23,6 +23,7 @@ import {
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { checkRoomObservationInput } from "@/lib/observations/room-observations";
+import { jsonIfDemoInspection } from "@/lib/inspections/demo-inspection-json";
 
 const ROOM_OBSERVATION_LIST_LIMIT = 500;
 
@@ -58,6 +59,9 @@ export async function GET(
       });
     }
     const { id } = await params;
+
+    const demo = jsonIfDemoInspection(id, "room-observations", session.user.id);
+    if (demo) return demo;
 
     const reach = await resolveInspectionReach(session);
     if (!reach.ok) {
