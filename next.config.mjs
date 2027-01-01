@@ -70,7 +70,6 @@ const nextConfig = {
       { source: "/register", destination: "/signup", permanent: true },
       { source: "/auth/signup", destination: "/signup", permanent: true },
       { source: "/onboarding", destination: "/setup", permanent: true },
-      { source: "/faq", destination: "/help", permanent: true },
       // RA-7552 — client-portal muscle-memory aliases. Bare paths land on
       // the homeowner login (`/portal/login`), not contractor `/login` and
       // not `/dashboard/help`. Token-bearing aliases keep the token so the

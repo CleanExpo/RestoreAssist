@@ -18,6 +18,7 @@ import { assertFinancialWriter, assertInspectionReadable } from "@/lib/auth/asse
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { withIdempotency } from "@/lib/idempotency";
 import { calculateInvoiceTotals } from "@/lib/invoices/calc";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
 import {
   InvoiceNotMutableError,
@@ -213,6 +214,8 @@ export async function POST(
         return { ...updated, linesAdded: lines.length };
       });
 
+      // The balance changed, so a payment page for the old amount must not stay open.
+      await closeStaleCheckouts(id);
       return NextResponse.json({ data: invoice }, { status: 201 });
     } catch (error) {
       if (error instanceof InvoiceNotMutableError) {

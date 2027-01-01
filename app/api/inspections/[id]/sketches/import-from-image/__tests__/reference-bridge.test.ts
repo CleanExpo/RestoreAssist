@@ -77,10 +77,16 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
 }));
 vi.mock("@/lib/ai/budget-guard", () => ({
   checkWorkspaceBudget: (...a: unknown[]) => checkWorkspaceBudget(...a),
+  // The read reserves (check + hold); the same spy decides the outcome.
+  reserveWorkspaceBudget: async (...a: unknown[]) => {
+    const r = await checkWorkspaceBudget(...a);
+    return r?.ok ? { ...r, reservationId: "res_1" } : r;
+  },
 }));
 vi.mock("@/lib/usage/log-usage", () => ({
   estimateCostUsd: () => 0.01,
   logAiUsage: (...a: unknown[]) => logAiUsage(...a),
+  settleAiUsage: (_id: string, usage: unknown) => logAiUsage(usage),
 }));
 vi.mock("@/lib/services/ai/import-sketch-from-image", () => ({
   importSketchFromImage: (...a: unknown[]) => importSketchFromImage(...a),
@@ -213,7 +219,7 @@ beforeEach(() => {
   applyRateLimit.mockReset().mockResolvedValue(null);
   checkWorkspaceBudget.mockReset().mockResolvedValue({ ok: true });
   getWorkspaceForUser.mockReset().mockResolvedValue(null);
-  resolveWorkspaceAiKey.mockReset().mockResolvedValue({ apiKey: "sk-test" });
+  resolveWorkspaceAiKey.mockReset().mockResolvedValue({ apiKey: "sk-test", workspaceId: "ws_1" });
   logAiUsage.mockReset();
   download.mockReset().mockResolvedValue({
     data: new Blob([STORED]),
@@ -785,5 +791,23 @@ describe("reference bridge: a possible charge is never repeated", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("RA-9232 kind lost-refusal-status: an unbilled refusal inside API_ERROR frees the read", () => {
+  it("lets an HTTP 413 refusal be retried and pays once", async () => {
+    importSketchFromImage.mockResolvedValueOnce({
+      ok: false,
+      reason: "API_ERROR",
+      detail: "x",
+      cause: { status: 413 },
+    });
+    expect((await POST(request(), ctx())).status).toBe(500);
+    expect(
+      auditRows.filter((row) => row.action === REFERENCE_PAID_READ_NOT_CHARGED),
+    ).toHaveLength(1);
+    const retry = await POST(request(), ctx());
+    expect(retry.status).toBe(200);
+    expect(importSketchFromImage).toHaveBeenCalledTimes(2);
   });
 });

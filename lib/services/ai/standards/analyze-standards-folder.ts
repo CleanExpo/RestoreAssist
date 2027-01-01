@@ -25,6 +25,7 @@ import {
 import { ok, type ServiceResult } from "@/lib/services/_shared/result";
 import type { RetrievalQuery } from "@/lib/standards-retrieval-types";
 import type { DriveFile, DriveFolder } from "@/lib/google-drive";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 const MODEL = "claude-sonnet-4-6";
 const MAX_TOKENS = 4000;
@@ -134,7 +135,7 @@ export async function analyzeStandardsFolder(
   const metrics = extractCacheMetrics(gatewayResult.data);
   logCacheMetrics("StandardsFolder Analysis", metrics, gatewayResult.data.id);
 
-  const first = gatewayResult.data.content[0];
+  const first = firstTextBlock(gatewayResult.data);
   if (!first || first.type !== "text") {
     return ok({
       relevantFiles: args.folderItems.files.slice(0, DEFAULT_FALLBACK_FILES),

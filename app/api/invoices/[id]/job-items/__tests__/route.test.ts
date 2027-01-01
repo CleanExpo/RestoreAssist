@@ -9,6 +9,7 @@ import { NextRequest } from "next/server";
 vi.mock("@/lib/auth/redact-money");
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/invoices/checkout-session", () => ({ closeStaleCheckouts: vi.fn() }));
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: async (req: NextRequest, _s: string, h: (raw: string) => Promise<Response>) =>
     h(await req.text()),

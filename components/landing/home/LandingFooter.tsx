@@ -1,5 +1,6 @@
 import Link from "next/link";
 import Image from "next/image";
+import { PUBLIC_POSTAL_ADDRESS } from "@/lib/agent/public-postal-address";
 import { BRAND } from "@/lib/brand";
 import { CONTAINER } from "./motion";
 import { FOOTER_COLUMNS as COLUMNS } from "./footer-links";
@@ -40,6 +41,9 @@ export function LandingFooter() {
             <p className="mt-2 max-w-xs text-xs leading-relaxed text-slate-600">
               {BRAND.tagline} Designed for restoration companies across
               Australia and New Zealand.
+            </p>
+            <p className="mt-3 max-w-xs text-xs leading-relaxed text-slate-600">
+              {PUBLIC_POSTAL_ADDRESS.line}
             </p>
           </div>
 
