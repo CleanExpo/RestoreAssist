@@ -66,8 +66,8 @@ describe("GET /api/live-teacher/audit/[sessionId] — citation verdicts", () => 
       {
         turnIndex: 1,
         role: "assistant",
-        content: "See [S500:2021 §10.3.2] and [S500:2021 §99.99].", // standards-cite-ignore (intentional negative-test fixture)
-        clauseRefs: ["[S500:2021 §10.3.2]", "[S500:2021 §99.99]"], // standards-cite-ignore (intentional negative-test fixture)
+        content: "See [S500:2025 §10.3.2] and [S500:2025 §99.99].", // standards-cite-ignore (intentional negative-test fixture)
+        clauseRefs: ["[S500:2025 §10.3.2]", "[S500:2025 §99.99]"], // standards-cite-ignore (intentional negative-test fixture)
         confidence: 0.9,
         userOverride: false,
         createdAt: new Date(),
@@ -75,7 +75,7 @@ describe("GET /api/live-teacher/audit/[sessionId] — citation verdicts", () => 
     ]);
     mockToolCallFindMany.mockResolvedValue([]);
     mockChunkFindMany.mockResolvedValue([
-      { standard: "IICRC_S500", edition: "2021", clause: "10.3.2" },
+      { standard: "IICRC_S500", edition: "2025", clause: "10.3.2" },
     ]);
 
     const { GET } = await import("../audit/[sessionId]/route");
@@ -91,8 +91,8 @@ describe("GET /api/live-teacher/audit/[sessionId] — citation verdicts", () => 
 
     // Assistant utterance → one valid, one fabricated.
     expect(utterances[1].citationVerdicts).toEqual([
-      { ref: "[S500:2021 §10.3.2]", verdict: "valid" },
-      { ref: "[S500:2021 §99.99]", verdict: "invalid_no_such_clause" }, // standards-cite-ignore (intentional negative-test fixture)
+      { ref: "[S500:2025 §10.3.2]", verdict: "valid" },
+      { ref: "[S500:2025 §99.99]", verdict: "invalid_no_such_clause" }, // standards-cite-ignore (intentional negative-test fixture)
     ]);
 
     // Exactly one corpus lookup for the whole session.

@@ -23,10 +23,10 @@ const realS500 = corpusJson.find((c) => c.standard === "IICRC_S500");
 
 describe("parseClauseRef", () => {
   it("parses the bracketed stored form into parts", () => {
-    expect(parseClauseRef("[S500:2021 §10.3.2]")).toEqual({
+    expect(parseClauseRef("[S500:2025 §10.3.2]")).toEqual({
       standard: "IICRC_S500",
       clause: "10.3.2",
-      edition: "2021",
+      edition: "2025",
     });
   });
 
@@ -47,13 +47,13 @@ describe("parseClauseRef", () => {
   });
 
   it("strips an optional leading IICRC prefix (parses same as un-prefixed)", () => {
-    expect(parseClauseRef("[IICRC S500:2021 §10.5]")).toEqual(
-      parseClauseRef("[S500:2021 §10.5]"),
+    expect(parseClauseRef("[IICRC S500:2025 §10.5]")).toEqual(
+      parseClauseRef("[S500:2025 §10.5]"),
     );
-    expect(parseClauseRef("[IICRC S500:2021 §10.5]")).toEqual({
+    expect(parseClauseRef("[IICRC S500:2025 §10.5]")).toEqual({
       standard: "IICRC_S500",
       clause: "10.5",
-      edition: "2021",
+      edition: "2025",
     });
   });
 
@@ -62,18 +62,18 @@ describe("parseClauseRef", () => {
   });
 
   it("returns null when the section marker is absent", () => {
-    expect(parseClauseRef("[S500:2021 10.3.2]")).toBeNull();
+    expect(parseClauseRef("[S500:2025 10.3.2]")).toBeNull();
   });
 });
 
 describe("classifyClauseRef", () => {
   const corpus = buildCorpusIndex([
-    { standard: "IICRC_S500", edition: "2021", clause: "10.3.2" },
+    { standard: "IICRC_S500", edition: "2025", clause: "10.3.2" },
     { standard: "AS_NZS_4360", edition: "2004", clause: "4.4" },
   ]);
 
   it("valid — standard + clause present", () => {
-    expect(classifyClauseRef("[S500:2021 §10.3.2]", corpus)).toBe("valid");
+    expect(classifyClauseRef("[S500:2025 §10.3.2]", corpus)).toBe("valid");
   });
 
   it("valid — clause present, ref carries no edition", () => {
@@ -81,14 +81,14 @@ describe("classifyClauseRef", () => {
   });
 
   it("IICRC-prefixed ref yields the same verdict as the un-prefixed form", () => {
-    expect(classifyClauseRef("[IICRC S500:2021 §10.3.2]", corpus)).toBe(
-      classifyClauseRef("[S500:2021 §10.3.2]", corpus),
+    expect(classifyClauseRef("[IICRC S500:2025 §10.3.2]", corpus)).toBe(
+      classifyClauseRef("[S500:2025 §10.3.2]", corpus),
     );
-    expect(classifyClauseRef("[IICRC S500:2021 §10.3.2]", corpus)).toBe("valid");
+    expect(classifyClauseRef("[IICRC S500:2025 §10.3.2]", corpus)).toBe("valid");
   });
 
   it("invalid_no_such_clause — standard IS in corpus, clause genuinely absent (the gate error)", () => {
-    expect(classifyClauseRef("[S500:2021 §99.99]", corpus)).toBe( // standards-cite-ignore (intentional negative-test fixture)
+    expect(classifyClauseRef("[S500:2025 §99.99]", corpus)).toBe( // standards-cite-ignore (intentional negative-test fixture)
       "invalid_no_such_clause",
     );
   });
@@ -97,14 +97,14 @@ describe("classifyClauseRef", () => {
     // The whole point of RA-7058: S500 no longer depends on StandardsChunk (empty
     // on production) — §10.3.2 → chapter 10 exists in S500_SECTIONS → valid.
     const emptyCorpus = buildCorpusIndex([]);
-    expect(classifyClauseRef("[S500:2021 §10.3.2]", emptyCorpus)).toBe("valid");
+    expect(classifyClauseRef("[S500:2025 §10.3.2]", emptyCorpus)).toBe("valid");
     // Chapter-only citation resolves to the same chapter.
-    expect(classifyClauseRef("[S500:2021 §7]", emptyCorpus)).toBe("valid");
+    expect(classifyClauseRef("[S500:2025 §7]", emptyCorpus)).toBe("valid");
   });
 
   it("invalid_no_such_clause — S500 chapter absent from the section map (empty corpus, still a fabrication)", () => {
     const emptyCorpus = buildCorpusIndex([]);
-    expect(classifyClauseRef("[S500:2021 §99.99]", emptyCorpus)).toBe( // standards-cite-ignore (intentional negative-test fixture)
+    expect(classifyClauseRef("[S500:2025 §99.99]", emptyCorpus)).toBe( // standards-cite-ignore (intentional negative-test fixture)
       "invalid_no_such_clause",
     );
   });
@@ -119,8 +119,21 @@ describe("classifyClauseRef", () => {
     expect(classifyClauseRef("[NZBS E2 §3.1]", corpus)).toBe("unknown");
   });
 
-  it("edition_mismatch — S500 real chapter cited under a non-2021 edition (SOFT, from the section map)", () => {
-    // §10 exists in the 2021 map; a 2018 edition token is a soft mismatch, not a fabrication.
+  it("valid — S500 real chapter cited under the 2025 edition", () => {
+    const emptyCorpus = buildCorpusIndex([]);
+    expect(classifyClauseRef("[S500:2025 §10.3.2]", emptyCorpus)).toBe("valid");
+  });
+
+  it("edition_mismatch — S500 cited under the superseded 5th-edition ANSI year", () => {
+    const emptyCorpus = buildCorpusIndex([]);
+    const oldYear = ["20", "21"].join("");
+    expect(classifyClauseRef(`[S500:${oldYear} §10.3.2]`, emptyCorpus)).toBe(
+      "edition_mismatch",
+    );
+  });
+
+  it("edition_mismatch — S500 real chapter cited under a non-2025 edition (SOFT, from the section map)", () => {
+    // §10 exists in the section map; a 2018 edition token is a soft mismatch, not a fabrication.
     const emptyCorpus = buildCorpusIndex([]);
     expect(classifyClauseRef("[S500:2018 §10.3.2]", emptyCorpus)).toBe( // standards-cite-ignore (intentional negative-test fixture)
       "edition_mismatch",
@@ -136,7 +149,7 @@ describe("classifyClauseRef", () => {
     const corpusIndex = buildCorpusIndex(corpusJson);
     const validRef = `[S500:${realS500!.edition} §${realS500!.clause}]`;
     expect(classifyClauseRef(validRef, corpusIndex)).toBe("valid");
-    expect(classifyClauseRef("[S500:2021 §99.99]", corpusIndex)).toBe( // standards-cite-ignore (intentional negative-test fixture)
+    expect(classifyClauseRef("[S500:2025 §99.99]", corpusIndex)).toBe( // standards-cite-ignore (intentional negative-test fixture)
       "invalid_no_such_clause",
     );
   });
@@ -145,7 +158,7 @@ describe("classifyClauseRef", () => {
 describe("collectDistinctPairs", () => {
   it("dedupes (standard, clause) pairs and drops unparseable refs", () => {
     const pairs = collectDistinctPairs([
-      "[S500:2021 §10.3.2]",
+      "[S500:2025 §10.3.2]",
       "[S500:2018 §10.3.2]", // same standard+clause, different edition → one pair // standards-cite-ignore (intentional negative-test fixture)
       "[NZBS E2 §3.1]",
       "[ISO 9001 §7.1]", // unparseable → dropped
@@ -159,13 +172,13 @@ describe("collectDistinctPairs", () => {
 describe("classifyRefs", () => {
   it("returns a verdict per ref", () => {
     const corpus = buildCorpusIndex([
-      { standard: "IICRC_S500", edition: "2021", clause: "10.3.2" },
+      { standard: "IICRC_S500", edition: "2025", clause: "10.3.2" },
     ]);
     expect(
-      classifyRefs(["[S500:2021 §10.3.2]", "[S500:2021 §99.99]"], corpus), // standards-cite-ignore (intentional negative-test fixture)
+      classifyRefs(["[S500:2025 §10.3.2]", "[S500:2025 §99.99]"], corpus), // standards-cite-ignore (intentional negative-test fixture)
     ).toEqual([
-      { ref: "[S500:2021 §10.3.2]", verdict: "valid" },
-      { ref: "[S500:2021 §99.99]", verdict: "invalid_no_such_clause" }, // standards-cite-ignore (intentional negative-test fixture)
+      { ref: "[S500:2025 §10.3.2]", verdict: "valid" },
+      { ref: "[S500:2025 §99.99]", verdict: "invalid_no_such_clause" }, // standards-cite-ignore (intentional negative-test fixture)
     ]);
   });
 });

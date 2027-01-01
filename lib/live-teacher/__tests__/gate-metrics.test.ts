@@ -49,14 +49,14 @@ describe("computeCostRollup", () => {
 
 describe("computeCitationMetrics", () => {
   const corpus = buildCorpusIndex([
-    { standard: "IICRC_S500", edition: "2021", clause: "10.3.2" },
+    { standard: "IICRC_S500", edition: "2025", clause: "10.3.2" },
   ]);
 
   it("surfaces denominators and the fabricated-clause error rate", () => {
     const metrics = computeCitationMetrics(
       [
-        { clauseRefs: ["[S500:2021 §10.3.2]", "[S500:2021 §99.99]"] }, // 1 valid, 1 fabricated // standards-cite-ignore (intentional negative-test fixture)
-        { clauseRefs: ["[S500:2021 §10.3.2]"] }, // 1 valid
+        { clauseRefs: ["[S500:2025 §10.3.2]", "[S500:2025 §99.99]"] }, // 1 valid, 1 fabricated // standards-cite-ignore (intentional negative-test fixture)
+        { clauseRefs: ["[S500:2025 §10.3.2]"] }, // 1 valid
         { clauseRefs: [] }, // no refs
       ],
       corpus,
@@ -100,8 +100,8 @@ describe("computeCitationMetrics", () => {
       [
         {
           clauseRefs: [
-            "[S500:2021 §10.3.2]", // valid
-            "[S500:2021 §99.99]", // fabricated — standard present, clause absent // standards-cite-ignore (intentional negative-test fixture)
+            "[S500:2025 §10.3.2]", // valid
+            "[S500:2025 §99.99]", // fabricated — standard present, clause absent // standards-cite-ignore (intentional negative-test fixture)
             "[NZBS E2 §3.1]", // unknown — standard absent from corpus
           ],
         },
@@ -124,8 +124,8 @@ describe("computeCitationMetrics", () => {
       [
         {
           clauseRefs: [
-            "[S500:2021 §10.3.2]", // valid — chapter 10 in the section map
-            "[S500:2021 §99.99]", // fabricated — chapter 99 absent // standards-cite-ignore (intentional negative-test fixture)
+            "[S500:2025 §10.3.2]", // valid — chapter 10 in the section map
+            "[S500:2025 §99.99]", // fabricated — chapter 99 absent // standards-cite-ignore (intentional negative-test fixture)
             "[AS/NZS 4360 §4.4]", // unknown — no in-repo section map, empty corpus
           ],
         },
