@@ -1,4 +1,4 @@
-import { AddonSku, Prisma, type PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { COMPLIMENTARY_PRICE_ID, FOUNDING_TRIAL_GRANTED_EVENT } from "@/lib/billing/complimentary";
 import {
   ownerHasFoundingTrial,
@@ -9,6 +9,7 @@ import { ASKED_BY, type AskedBy } from "./answers";
 import { addressMark } from "./feedback-link";
 import { finalWeekEnd } from "./policy";
 import {
+  type ClosedPrior,
   awaitingDecision,
   grantIsFor,
   lockBusiness,
@@ -17,6 +18,7 @@ import {
   saveEmailChoice,
   trialIsOver,
   trialRecords,
+  wasOverWhenClosed,
 } from "./records";
 
 /** Putting a business on the programme, and the founder's decisions about it. */
@@ -98,13 +100,6 @@ export const FOUNDER_DECISIONS: readonly FounderDecision[] = [
 ];
 
 export type DecisionResult = { ok: true; enrolmentId: string } | { ok: false; reason: string };
-
-interface ClosedPrior {
-  ownerId: string;
-  trialEndsAt: string;
-  creditsRemaining: number | null;
-  addons: Array<{ workspaceId: string; sku: AddonSku }>;
-}
 
 /** What the founder was looking at when they pressed a button. */
 export interface StaffView {
@@ -365,7 +360,7 @@ export async function applyFounderDecision(
     async function reopen(): Promise<DecisionResult> {
       const prior = enrolment!.closedPrior as unknown as ClosedPrior | null;
       if (!enrolment!.closedAt || !prior) return refuse("This trial cannot be reopened.");
-      if (new Date(prior.trialEndsAt) <= enrolment!.closedAt) {
+      if (wasOverWhenClosed(enrolment!)) {
         return refuse("This trial had already ended when it was closed. Grant a new trial instead.");
       }
       if (prior.ownerId !== org!.ownerId) {

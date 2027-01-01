@@ -1,4 +1,4 @@
-import { Prisma, type PrismaClient, type SubscriptionStatus } from "@prisma/client";
+import { Prisma, type AddonSku, type PrismaClient, type SubscriptionStatus } from "@prisma/client";
 import { mailHistory, mailKind, type LedgerRow, type MailHistory } from "./delivery";
 import {
   LAST_EXTRA_WEEK_DAYS_LEFT,
@@ -326,6 +326,20 @@ export const silentSinceOf = (record: TrialRecord) =>
     silenceResetAt: record.row.silenceResetAt,
   });
 
+/** What a close took away, so that reopening can give it back. */
+export interface ClosedPrior {
+  ownerId: string;
+  trialEndsAt: string;
+  creditsRemaining: number | null;
+  addons: Array<{ workspaceId: string; sku: AddonSku }>;
+}
+
+/** Whether a trial the founder closed had already reached its own end, so there is nothing to reopen. */
+export function wasOverWhenClosed(row: Pick<EnrolmentRow, "closedAt" | "closedPrior">): boolean {
+  const prior = row.closedPrior as unknown as ClosedPrior | null;
+  return !!row.closedAt && !!prior && new Date(prior.trialEndsAt) <= row.closedAt;
+}
+
 /**
  * Whether a closed trial can be put back: closed by the founder, not moved to
  * another business, and the owner's account still exactly as the close left it.
@@ -336,6 +350,7 @@ export function canReopen(row: Pick<EnrolmentRow, "closedAt" | "closedPrior" | "
   return (
     !!row.closedAt &&
     !!row.closedPrior &&
+    !wasOverWhenClosed(row) &&
     owner.subscriptionStatus === "EXPIRED" &&
     !owner.subscriptionId &&
     !owner.lifetimeAccess &&

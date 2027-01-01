@@ -244,8 +244,13 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await addon()).toMatchObject({ active: true, stripePriceId: COMPLIMENTARY_PRICE_ID });
   });
 
-  it.each(["TRIAL", "EXPIRED"] as const)("closes a trial that has run out (%s), so its free add-ons go off", async (status) => {
-    const b = await business({ endsIn: -3 });
+  it.each([
+    ["TRIAL", 3],
+    ["EXPIRED", 3],
+    // Closed at the very moment it ran out.
+    ["TRIAL", 0],
+  ] as const)("closes a trial that has run out (%s, %i days ago), so its free add-ons go off", async (status, daysAgo) => {
+    const b = await business({ endsIn: -daysAgo });
     // Credits on an EXPIRED account came after the trial, so they are theirs.
     await prisma.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: status, creditsRemaining: 5 } });
     const seen = await view(b.org.id, false);
@@ -260,7 +265,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await addon()).toMatchObject({ active: false, stripePriceId: null });
     expect(await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).toMatchObject({
       subscriptionStatus: "EXPIRED",
-      trialEndsAt: ago(3),
+      trialEndsAt: ago(daysAgo),
       creditsRemaining: status === "TRIAL" ? 0 : 5,
     });
     // There are no days left to give back.

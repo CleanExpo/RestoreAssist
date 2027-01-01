@@ -17,7 +17,7 @@ import {
 import { recordTrialFeedback } from "@/lib/founding-trial/feedback";
 import { fileFeedbackById } from "@/lib/founding-trial/planning";
 import { emailContext } from "@/lib/founding-trial/programme";
-import { hasSubscribed, trialRecords, type TrialRecord } from "@/lib/founding-trial/records";
+import { hasSubscribed, trialRecords, wasOverWhenClosed, type TrialRecord } from "@/lib/founding-trial/records";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
 
@@ -151,9 +151,8 @@ async function emailClosed(organizationId: string, early: boolean, tries = 1): P
     changed = whyNotTold(record);
     if (changed) return changed;
     const closedAt = record.row.closedAt!;
-    const { email: to, trialEndsAt } = record.row.organization.owner;
-    // Closing a running trial ends it at that moment. One already over keeps its own end.
-    const ended = trialEndsAt?.getTime() !== closedAt.getTime();
+    const to = record.row.organization.owner.email;
+    const ended = wasOverWhenClosed(record.row);
     await deliverTrialMail({
       enrolmentId: record.row.id,
       key: `closed:${closedAt.toISOString()}`,

@@ -88,7 +88,7 @@ describe("/api/admin/founding-trial/cohort", () => {
     const closed = (over: object) => ({
       businessName: "Biz",
       jobs: 0,
-      row: { id: "e1", startedAt: new Date(0), closedAt: new Date(1), emailsStoppedAt: null, organization: { timezone: "Australia/Brisbane", owner: { name: "Sam", email: "s@example.test", trialEndsAt: new Date(1) } }, ...over },
+      row: { id: "e1", startedAt: new Date(0), closedAt: new Date(1), closedPrior: { trialEndsAt: new Date(2).toISOString() }, emailsStoppedAt: null, organization: { timezone: "Australia/Brisbane", owner: { name: "Sam", email: "s@example.test", trialEndsAt: new Date(1) } }, ...over },
       lastFeedbackAt: null,
       history: { uncertain: new Set(), mailed: new Map() },
     });
@@ -97,10 +97,12 @@ describe("/api/admin/founding-trial/cohort", () => {
     trialRecords.mockResolvedValue([closed({})]);
     expect(await close()).toBe("sent");
     expect(deliverTrialMail.mock.lastCall![0].mail.subject).toBe("Your RestoreAssist trial has been closed");
-    // Its own end came before the close, so it had already run out.
-    trialRecords.mockResolvedValue([closed({ closedAt: new Date(9) })]);
-    expect(await close()).toBe("sent");
-    expect(deliverTrialMail.mock.lastCall![0].mail.subject).toBe("Your RestoreAssist trial has ended");
+    // Its own end came before the close, or at that very moment, so it had already run out.
+    for (const closedAt of [new Date(9), new Date(1)]) {
+      trialRecords.mockResolvedValue([closed({ closedAt, closedPrior: { trialEndsAt: new Date(1).toISOString() } })]);
+      expect(await close()).toBe("sent");
+      expect(deliverTrialMail.mock.lastCall![0].mail.subject).toBe("Your RestoreAssist trial has ended");
+    }
     vi.spyOn(console, "error").mockImplementation(() => {});
     deliverTrialMail.mockRejectedValueOnce(new EmailDeliveryRejected("550"));
     expect(await close()).toBe("failed");
