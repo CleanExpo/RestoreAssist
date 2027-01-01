@@ -30,6 +30,12 @@ const isText = (node: ts.Node): node is ts.LiteralLikeNode =>
 const isPlain = (p: ts.ObjectLiteralElementLike) =>
   !ts.isSpreadAssignment(p) && !(p.name && ts.isComputedPropertyName(p.name));
 
+/** True when a property is written once, with a value like this one. */
+const onlyValue = (entry: ts.ObjectLiteralExpression, name: string, value: RegExp) => {
+  const named = entry.properties.filter((p) => p.name?.getText().replace(/["']/g, "") === name);
+  return named.length === 1 && ts.isPropertyAssignment(named[0]) && value.test(named[0].initializer.getText());
+};
+
 /** True when the last thing the request's only headers do is add the time. Anything less plain is refused. */
 function sendsTheTime(call: ts.CallExpression): boolean {
   const options = call.arguments[1];
@@ -50,7 +56,10 @@ function sendsTheTime(call: ts.CallExpression): boolean {
   );
 }
 
-/** True for `queueWrite({ endpoint, taken, … })`, which keeps the time with the reading until there is signal. */
+/** The two kinds of queued write that keep the time with the reading until there is signal. The rest drop it. */
+const KEEPS_TIME = /^["'](?:moisture-reading|environmental-data)["']$/;
+
+/** True for `queueWrite({ type: "moisture-reading", endpoint, taken, … })`. */
 function keepsTheTime(use: ts.Node): boolean {
   const entry = use.parent;
   return (
@@ -59,6 +68,7 @@ function keepsTheTime(use: ts.Node): boolean {
     ts.isCallExpression(entry.parent) &&
     entry.parent.expression.getText() === "queueWrite" &&
     entry.properties.every(isPlain) &&
+    onlyValue(entry, "type", KEEPS_TIME) &&
     entry.properties.filter((p) => /^["']?taken["']?$/.test(p.name?.getText() ?? "")).length === 1 &&
     entry.properties.some((p) => ts.isShorthandPropertyAssignment(p) && p.name.text === "taken")
   );
@@ -139,12 +149,15 @@ it("a request can't hide behind another, or lose the time again", () => {
   expect(code(`await fetch(url, { headers: {} }); await fetch(url, ${timed});`)).toEqual([false, true]);
   expect(code(`await fetch(url, ${timed}); if (again) { const url = ${ADDRESS}; await fetch(url, { headers: {} }); }`)).toEqual([true, false]);
   expect(code("send(url);")).toEqual([false]);
-  expect(code("queueWrite({ url, taken });")).toEqual([true]);
-  expect(code("queueWrite({ url, payload });")).toEqual([false]);
-  expect(code("queueWrite({ url, taken, [key]: late });")).toEqual([false]);
-  expect(code("queueWrite({ url, taken, taken: captureMoment() });")).toEqual([false]);
-  expect(code("queueWrite({ url, taken, 'taken': captureMoment() });")).toEqual([false]);
-  expect(code("queueWrite({ url, taken: captureMoment() });")).toEqual([false]);
+  expect(code("queueWrite({ type: \"moisture-reading\", url, taken });")).toEqual([true]);
+  expect(code("queueWrite({ type: \"moisture-reading\", url, payload });")).toEqual([false]);
+  for (const type of ["", "type,", "type: kind,", "type: 'scope-item',", "type: 'inspection-update',", "type: 'moisture-reading', type: 'scope-item',"]) {
+    expect(code(`queueWrite({ ${type} url, taken });`), type).toEqual([false]);
+  }
+  expect(code("queueWrite({ type: \"moisture-reading\", url, taken, [key]: late });")).toEqual([false]);
+  expect(code("queueWrite({ type: \"moisture-reading\", url, taken, taken: captureMoment() });")).toEqual([false]);
+  expect(code("queueWrite({ type: \"moisture-reading\", url, taken, 'taken': captureMoment() });")).toEqual([false]);
+  expect(code("queueWrite({ type: \"moisture-reading\", url, taken: captureMoment() });")).toEqual([false]);
   for (const hidden of ["window.fetch(url, { body })", "fetch(new URL(url, location.origin), { body })", "save({ url })", "fetch(again ? url : url, { body })"]) {
     const found = code(`await fetch(url, ${timed}); await ${hidden};`);
     expect(found[0], hidden).toBe(true);

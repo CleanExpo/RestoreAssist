@@ -236,9 +236,14 @@ export async function generateNIRPDF(
     newPageIfNeeded();
     doc.setFontSize(size);
     doc.setFont("helvetica", bold ? "bold" : "normal");
-    const lines = doc.splitTextToSize(content, contentW);
-    doc.text(lines, align === "center" ? pageW / 2 : margin, y, { align });
-    y += lines.length * (size * 0.4) + 2;
+    const lines: string[] = doc.splitTextToSize(content, contentW);
+    // Line by line, so a long list of rooms carries on over the page instead of running off it.
+    for (const line of lines) {
+      newPageIfNeeded(0);
+      doc.text(line, align === "center" ? pageW / 2 : margin, y, { align });
+      y += size * 0.4;
+    }
+    y += 2;
   };
 
   const rule = () => {

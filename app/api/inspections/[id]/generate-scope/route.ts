@@ -64,10 +64,10 @@ function clauseRefForGeneratedTitle(
   const match =
     determined.find((item) => item.itemType === itemType) ??
     determined.find(
-      // Work still to be confirmed names its rooms after the same words.
+      // Work still to be confirmed says so after the same words.
       (item) =>
         item.description.toLowerCase() === title.toLowerCase() ||
-        item.description.toLowerCase().startsWith(`${title.toLowerCase()} in `),
+        item.description.toLowerCase().startsWith(`${title.toLowerCase()} only if `),
     );
   return match?.clauseRefs?.[0] ?? null;
 }

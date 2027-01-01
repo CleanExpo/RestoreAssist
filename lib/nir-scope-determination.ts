@@ -105,10 +105,10 @@ const DRYWALL_CLAUSE = "IICRC S500:2021 §6";
 
 type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
 
-/** Whether a material, as typed, is of one kind. Separators don't matter: "wall_gypsum", "dry-wall". */
-type MaterialKind = (name: string) => boolean;
-const DRYWALL: MaterialKind = (name) => /dry ?wall|gypsum|gyprock|plaster|sheet ?rock|\bgib\b/.test(name);
-const CARPET: MaterialKind = (name) => /carpet/.test(name);
+/** Whether a material, as typed, is of one kind. */
+type MaterialKind = RegExp;
+const DRYWALL: MaterialKind = /dry ?wall|gyprock|plaster|sheet ?rock|gypsum|\bgib\b/;
+const CARPET: MaterialKind = /carpet/;
 
 /** The area's materials of one kind, each with its own moisture level. */
 const materialsNamed = (area: ScopeArea, kind: MaterialKind): Array<Partial<AreaMaterial>> => {
@@ -117,7 +117,7 @@ const materialsNamed = (area: ScopeArea, kind: MaterialKind): Array<Partial<Area
     ? area.materials.filter((m) => typeof m?.surfaceType === "string" && m.surfaceType.trim())
     : [];
   const ofKind = (from: Array<Partial<AreaMaterial>>) =>
-    from.filter((m) => typeof m.surfaceType === "string" && kind(m.surfaceType.toLowerCase().replace(/[^a-z0-9]+/g, " ")));
+    from.filter((m) => typeof m.surfaceType === "string" && kind.test(m.surfaceType.toLowerCase()));
   const named = ofKind(listed);
   // A name alone says what is there, not how wet it is, so the area's own reading counts too.
   return named.some((m) => Number.isFinite(m.moistureLevel)) ? named : [...named, ...ofKind([area])];
@@ -231,7 +231,7 @@ export function determineScopeItems(
    * The work in two items where it has to be: what is known to need removing, and
    * what rests only on a figure the limit isn't meant for. Leaving the second out
    * would hide what may well be wet. Its description says the work is conditional,
-   * because the description is all a client's copy shows.
+   * because the description is all a client's copy shows, and says so before the rooms.
    */
   const addRemoval = (
     kind: MaterialKind,
@@ -256,8 +256,8 @@ export function determineScopeItems(
         .join(", ");
       scopeItems.push({
         ...item,
-        description: `${item.description} in ${rooms}, only if a reference reading confirms it needs removing`,
-        justification: `${item.justification} Confirm before removing it in ${rooms}: the reading can't be compared yet. Take a reference reading of the same material on the same meter scale.`,
+        description: `${item.description} only if a reference reading confirms it needs removing: ${rooms}`,
+        justification: `${item.justification} Confirm before removing it: the reading can't be compared yet. Take a reference reading of the same material on the same meter scale.`,
         isRequired: true,
         quantity: size(unsure),
         unit: "m²",

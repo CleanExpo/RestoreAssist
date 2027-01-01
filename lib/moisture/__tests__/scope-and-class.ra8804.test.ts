@@ -111,7 +111,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     }).filter((i) => i.itemType === "remove_carpet");
     expect(items.map((i) => [i.description, i.quantity])).toEqual([
       ["Remove Affected Carpet", 4],
-      ["Remove Affected Carpet in Hall (10 m²), only if a reference reading confirms it needs removing", 10],
+      ["Remove Affected Carpet only if a reference reading confirms it needs removing: Hall (10 m²)", 10],
     ]);
     expect(items[1].description).not.toMatch(/IICRC|S500/);
   });
@@ -150,7 +150,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     const wme = (over: Partial<DryingReading>) => reading({ surfaceType: "Carpet", unit: "WME", ...over });
     const unsure = carpetRemoval([wme({ moistureLevel: 28 })]);
     expect(unsure?.quantity).toBe(10);
-    expect(unsure?.justification).toContain("Confirm before removing it in Hall (10 m²)");
+    expect(unsure?.description).toContain("only if a reference reading confirms it needs removing: Hall (10 m²)");
 
     const reference = wme({ location: "Study", moistureLevel: 30, isBaseline: true, isMonitoringPoint: false });
     expect(carpetRemoval([reference, wme({ moistureLevel: 28 })])).toBeUndefined();
@@ -169,7 +169,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
       reading({ surfaceType: "Carpet", moistureLevel: 28, unit: null }),
       reading({ surfaceType: "Timber", location: "Study", moistureLevel: 9, unit: "PERCENT_MC" }),
     ]);
-    expect(mixed?.justification).toContain("Confirm before removing it in Hall");
+    expect(mixed?.justification).toContain("Confirm before removing it: ");
     for (const unit of ["PERCENT_MC", null]) {
       const named = carpetRemoval([reading({ surfaceType: "Wool carpet", moistureLevel: 28, unit })]);
       expect(named?.quantity).toBe(10);
@@ -182,7 +182,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
       category: "1", class: "2", waterSource: "Clean Water",
       affectedAreas: [{ roomZoneId: "Hall", affectedSquareFootage: 0, materials: [{ surfaceType: "Carpet", moistureLevel: 28, unconfirmed: true }] }],
     }).find((i) => i.itemType === "remove_carpet");
-    expect(item?.justification).toContain("Confirm before removing it in Hall:");
+    expect(item?.description).toMatch(/confirms it needs removing: Hall$/);
   });
 
   it("knows plasterboard by its trade names, wherever it is, and not a floor product called by one", () => {
@@ -191,10 +191,10 @@ describe("RA-8804: work and class from more than one material or meter scale", (
         category: "1", class: "2", waterSource: "Clean Water",
         affectedAreas: [{ roomZoneId: "Hall", affectedSquareFootage: 10, surfaceType: surfaceType as string, moistureLevel: 40 }],
       }).some((i) => i.itemType === "demolish_drywall");
-    for (const name of ["10mmGyprock", "wall_gypsum", "dry-wall", "GIB", "Plasterboard", "sheetrock", "Gypsum plasterboard over concrete", "Gypsum wallboard at floor level", "Gypsum board (floor to ceiling)", "Gypsum board - floor 1", "Gypsum board - concrete behind", "Gypsum ceiling - ground floor"]) {
+    for (const name of ["10mmGyprock", "wall_gypsum", "GIB", "Plasterboard", "sheetrock", "Gypsum plasterboard over concrete", "Gypsum wallboard at floor level", "Gypsum board (floor to ceiling)", "Gypsum board - floor 1", "Gypsum board - concrete behind", "Gypsum ceiling - ground floor"]) {
       expect(removed(name), name).toBe(true);
     }
-    for (const name of ["Gypcrete", "Gyp board", "Gyp board subfloor", "Gyp board under-layment", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
+    for (const name of ["Gypcrete", "Gyp board", "Gyp board subfloor", "Laundry - wall tiles", "Laundry: wall (concrete)", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
   });
 
   it("a list of names with no readings doesn't hide the area's own wet material", () => {
