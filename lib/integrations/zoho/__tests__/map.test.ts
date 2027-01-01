@@ -146,6 +146,14 @@ describe("Zoho outbound mapping", () => {
   });
 });
 
+it("keeps which job a deal is from, however long its description is", () => {
+  const [{ Description }] = dealUpsertBody({
+    id: "job-1", number: "1", address: "1 St", status: "DRAFT", description: "x".repeat(40_000),
+  }).data;
+  expect(String(Description)).toMatch(/\n\nRestoreAssist job job-1$/);
+  expect(String(Description).length).toBeLessThanOrEqual(32_000);
+});
+
 describe("Zoho secret redaction", () => {
   it("removes access and refresh tokens from a provider body", () => {
     const raw = '{"access_token":"1000.secret-access","refresh_token":"1000.secret-refresh","error":"invalid_grant"}';

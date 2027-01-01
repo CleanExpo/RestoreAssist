@@ -26,7 +26,7 @@ it("asks for the type of loss, then sends it with the job", async () => {
         json: async () => ({
           connected: true,
           items: [
-            { id: "j1", externalId: "x-1", source: "xero", title: "Burst pipe", canImport: true },
+            { id: "j1", externalId: "x-1", source: "xero", connection: "first", title: "Burst pipe", canImport: true },
           ],
           pagination: { page: 1, pageSize: 10, total: 1, totalPages: 1 },
         }),
@@ -40,7 +40,7 @@ it("asks for the type of loss, then sends it with the job", async () => {
 
   fireEvent.change(screen.getByLabelText(/type of loss/i), { target: { value: "WATER" } });
   fireEvent.click(screen.getByRole("button", { name: "Import Burst pipe" }));
-  await waitFor(() => expect(sent).toEqual([{ jobIds: ["x-1"], rows: { "x-1": "j1" }, jobType: "WATER" }]));
+  await waitFor(() => expect(sent).toEqual([{ jobIds: ["x-1"], rows: { "x-1": "j1" }, connection: "first", jobType: "WATER" }]));
 });
 
 it("does not call an import failed when its answer was lost, and loads the list again", async () => {

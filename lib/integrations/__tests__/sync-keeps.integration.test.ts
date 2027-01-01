@@ -294,16 +294,13 @@ describe.skipIf(!process.env.DATABASE_URL)("what a sync keeps", () => {
     await use(0);
   });
 
-  it("fills a blank in from a customer imported before, and still never replaces", async () => {
-    await sync({ clients: [person("ann")] });
-    await send("clients", ["ann"]);
+  it("does not put back what was cleared on a customer imported before", async () => {
     await sync({ clients: [person("ann", "ann", { phone: "0400 000 000" })] });
-    expect(await send("clients", ["ann"])).toMatchObject({ imported: 1 });
-    const read = () => prisma.client.findFirstOrThrow({ where: { userId: ids.user } });
-    expect((await read()).phone).toBe("0400 000 000");
-    await sync({ clients: [person("ann", "ann", { phone: "0499 999 999" })] });
     await send("clients", ["ann"]);
-    expect((await read()).phone).toBe("0400 000 000");
+    const { id } = await prisma.client.findFirstOrThrow({ where: { userId: ids.user } });
+    await prisma.client.update({ where: { id }, data: { phone: null } });
+    expect(await send("clients", ["ann"])).toMatchObject({ imported: 1 });
+    expect((await prisma.client.findUniqueOrThrow({ where: { id } })).phone).toBeNull();
   });
 
   describe("two customers with one mailbox", () => {

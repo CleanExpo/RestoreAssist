@@ -57,6 +57,7 @@ beforeEach(() => {
     refreshToken: "test-refresh-token",
     tokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
     isExpired: false,
+    tenantId: "cf_1",
   });
 });
 
@@ -112,6 +113,7 @@ describe("MYOBClient.getCustomerPayment", () => {
       "integ_1",
       expect.stringContaining("404"),
       "MYOB",
+      expect.anything(),
     );
 
     fetchSpy.mockRestore();

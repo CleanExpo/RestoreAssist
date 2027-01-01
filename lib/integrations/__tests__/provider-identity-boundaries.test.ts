@@ -8,10 +8,12 @@ const mocks = vi.hoisted(() => ({
   updateMany: vi.fn(),
   log: vi.fn(),
 }));
-vi.mock("@/lib/prisma", () => ({ prisma: {
+vi.mock("@/lib/prisma", () => { const prisma = {
+  $transaction: async (run: (tx: unknown) => unknown) => { const before = { ...state.row }; try { return await run(prisma); } catch (error) { state.row = before; throw error; } },
+  $executeRaw: vi.fn(async () => 0),
   integration: { findUnique: vi.fn(async ({ select }: { select?: Record<string, boolean> }) => select ? Object.fromEntries(Object.keys(select).map(key => [key, state.row[key]])) : state.row), update: mocks.update, updateMany: mocks.updateMany },
   integrationSyncLog: { create: mocks.log },
-} }));
+}; return { prisma }; });
 vi.mock("@/lib/credential-vault", () => ({ decrypt: mocks.decrypt, encrypt: mocks.encrypt }));
 vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => false, MOCK_CREDENTIALS: {} }));
 

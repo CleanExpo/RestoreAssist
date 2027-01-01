@@ -24,6 +24,8 @@ export interface SyncedClientRow {
   id: string;
   externalId: string;
   source: ExternalDataSource;
+  /** The connection it was read from, for an import to say. Another each time. */
+  connection?: string;
   name: string;
   email: string | null;
   phone: string | null;
@@ -42,6 +44,8 @@ export interface SyncedJobRow {
   id: string;
   externalId: string;
   source: ExternalDataSource;
+  /** The connection it was read from, for an import to say. Another each time. */
+  connection?: string;
   title: string;
   status: string | null;
   clientName: string | null;

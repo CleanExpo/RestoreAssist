@@ -23,7 +23,6 @@ import {
   saveSyncedJobs as keepJobs,
   syncOwner,
 } from "@/lib/integrations/save-synced";
-import { importSourceOf } from "@/lib/integrations/synced-marks";
 import { unimportedPage } from "@/lib/integrations/unimported";
 import { ownRecords } from "@/lib/auth/own-records";
 
@@ -51,12 +50,12 @@ const saveSyncedJobs = async (id: string, rows: Parameters<typeof keepJobs>[2]) 
 /** The first page of what is offered from this connection. */
 const listOf = async (
   kind: "clients" | "jobs",
-  connected: Parameters<typeof importSourceOf>[0] & { id: string; workspaceId: string | null },
+  connected: { id: string },
   own: Awaited<ReturnType<typeof ownRecords>>,
 ) =>
   unimportedPage(
     kind,
-    { ...connected, source: importSourceOf(connected, "Xero") },
+    connected.id,
     own,
     { after: null, take: 10 },
     async (_tx, rows) => rows,

@@ -5,19 +5,17 @@
 
 import {
   BaseIntegrationClient,
+  ListMovedError,
+  type CallbackDetails,
+  atLeast,
+  readWhole,
   type ExternalClientData,
   type ExternalJobData,
   type TokenResponse,
   getClientId,
   getClientSecret,
 } from "../base-client";
-import {
-  getTokens,
-  assertOAuthIntegration,
-  storeTokens,
-  markIntegrationError,
-  disconnectIntegration,
-} from "../oauth-handler";
+import { assertOAuthIntegration } from "../oauth-handler";
 import { prisma } from "@/lib/prisma";
 import { isOAuthIntegration } from "../identity";
 
@@ -116,8 +114,13 @@ export class QuickBooksClient extends BaseIntegrationClient {
   async exchangeCodeForTokens(
     code: string,
     redirectUri: string,
+    _codeVerifier?: string,
+    said?: CallbackDetails,
   ): Promise<TokenResponse> {
-    await assertOAuthIntegration(this.integrationId, this.provider);
+    const before = await this.beforeConnecting();
+    // Without it there is no telling whose records would come in.
+    const realmId = said?.realmId?.trim();
+    if (!realmId) throw new Error("QuickBooks company was not named in the sign-in");
     const clientId = getClientId("QUICKBOOKS");
     const clientSecret = getClientSecret("QUICKBOOKS");
 
@@ -141,80 +144,32 @@ export class QuickBooksClient extends BaseIntegrationClient {
     }
 
     const tokenResponse: TokenResponse = await response.json();
-    await this.handleTokenResponse(tokenResponse);
+    await this.keepConnection(before, tokenResponse, { realmId });
+    this.realmId = realmId;
 
     return tokenResponse;
-  }
-
-  /**
-   * Store realm ID from callback
-   */
-  async setRealmId(realmId: string): Promise<void> {
-    await assertOAuthIntegration(this.integrationId, this.provider);
-    this.realmId = realmId;
-    await prisma.integration.update({
-      where: { id: this.integrationId },
-      data: { realmId },
-    });
   }
 
   /**
    * Refresh access token
    */
   async refreshAccessToken(): Promise<void> {
-    const tokens = await getTokens(this.integrationId, this.provider);
-
-    if (!tokens.refreshToken) {
-      throw new Error("No refresh token available");
-    }
-
-    const clientId = getClientId("QUICKBOOKS");
-    const clientSecret = getClientSecret("QUICKBOOKS");
-
-    const response = await fetch(this.config.tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`,
-        Accept: "application/json",
-      },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: tokens.refreshToken,
-      }),
+    await this.renew((refreshToken) => {
+      const clientId = getClientId("QUICKBOOKS");
+      const clientSecret = getClientSecret("QUICKBOOKS");
+      return fetch(this.config.tokenUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`,
+          Accept: "application/json",
+        },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refreshToken,
+        }),
+      });
     });
-
-    if (!response.ok) {
-      const error = await response.text();
-      // RA-1308 — 400 invalid_grant / 401 means the refresh token is
-      // permanently dead (user revoked app, reauth needed). DISCONNECT
-      // so the UI can prompt reconnect. Other failures (5xx, network)
-      // stay in ERROR so retry can recover.
-      const isTerminal =
-        response.status === 401 ||
-        response.status === 403 ||
-        (response.status === 400 && /invalid_grant/i.test(error));
-      if (isTerminal) {
-        await disconnectIntegration(this.integrationId, this.provider);
-      } else {
-        await markIntegrationError(
-          this.integrationId,
-          `Token refresh failed: ${error}`,
-          this.provider,
-        );
-      }
-      throw new Error(`Token refresh failed: ${error}`);
-    }
-
-    const tokenResponse: TokenResponse = await response.json();
-    await storeTokens(
-      this.integrationId,
-      tokenResponse.access_token,
-      tokenResponse.refresh_token || tokens.refreshToken,
-      tokenResponse.expires_in,
-      this.provider,
-      { renews: tokens },
-    );
   }
 
   /**
@@ -224,19 +179,12 @@ export class QuickBooksClient extends BaseIntegrationClient {
     endpoint: string,
     options: RequestInit = {},
   ): Promise<T> {
-    if (!this.realmId) {
-      const integration = await prisma.integration.findUnique({
-        where: { id: this.integrationId },
-        select: { realmId: true },
-      });
-      this.realmId = integration?.realmId || null;
-    }
-
+    let tokens = await this.tokens();
+    // Whose they are is read with them, so the two are of one connection.
+    this.realmId = tokens.realmId ?? this.realmId;
     if (!this.realmId) {
       throw new Error("No QuickBooks realm connected");
     }
-
-    let tokens = await getTokens(this.integrationId, this.provider);
     if (!tokens.accessToken) {
       throw new Error("No access token available");
     }
@@ -250,7 +198,7 @@ export class QuickBooksClient extends BaseIntegrationClient {
     if (needsRefresh && tokens.refreshToken) {
       await this.refreshAccessToken();
       // Re-fetch tokens after refresh so the request uses the NEW access token
-      tokens = await getTokens(this.integrationId, this.provider);
+      tokens = await this.tokens();
       if (!tokens.accessToken) {
         throw new Error("Token refresh failed — no access token after refresh");
       }
@@ -271,11 +219,7 @@ export class QuickBooksClient extends BaseIntegrationClient {
 
     if (!response.ok) {
       const errorText = await response.text();
-      await markIntegrationError(
-        this.integrationId,
-        `API Error ${response.status}: ${errorText}`,
-        this.provider,
-      );
+      await this.noteError(`API Error ${response.status}: ${errorText}`);
       throw new Error(`API request failed: ${response.status} ${errorText}`);
     }
 
@@ -314,43 +258,52 @@ export class QuickBooksClient extends BaseIntegrationClient {
     entity: "Customer" | "Invoice",
     where = "",
   ): Promise<T[]> {
-    for (let tries = 0; tries < 3; tries++) {
-      const rows = await this.readList<T>(entity, where);
-      if (rows) return rows;
-    }
-    throw new Error(`QuickBooks ${entity} list kept changing while it was read. Sync again shortly`);
+    return readWhole(() => this.readList<T>(entity, where));
   }
 
-  /** null when the list moved while it was read. */
   private async readList<T extends { Id: string }>(
     entity: "Customer" | "Invoice",
     where: string,
-  ): Promise<T[] | null> {
+  ): Promise<T[]> {
     const most = 1000;
     const rows = new Map<string, T>();
     let last: string | undefined;
+    let total: number | undefined;
     for (let start = 1; ; start += most - 1) {
       const { QueryResponse } = await this.makeRequest<QuickBooksQueryResponse<T>>(
         `/query?query=SELECT * FROM ${entity}${where} ORDERBY Id STARTPOSITION ${start} MAXRESULTS ${most}`,
       );
-      if (!QueryResponse) throw new Error(`QuickBooks ${entity} answer was not a list`);
-      // Left out altogether when there are none.
-      const page = QueryResponse[entity] ?? [];
-      const { startPosition, maxResults, totalCount } = QueryResponse;
+      // Left out altogether when there are none, and then nothing else is there.
+      const none =
+        typeof QueryResponse === "object" &&
+        QueryResponse !== null &&
+        Object.keys(QueryResponse).every((key) =>
+          ["startPosition", "maxResults", "totalCount"].includes(key),
+        );
+      const page = none ? [] : QueryResponse?.[entity];
+      if (!Array.isArray(page) || !page.every((row) => typeof row?.Id === "string")) {
+        throw new Error(`QuickBooks ${entity} answer was not a list`);
+      }
+      const { startPosition, maxResults } = QueryResponse;
+      // Said on any page, it is for the whole list.
+      total = atLeast(`QuickBooks ${entity}`, total, QueryResponse.totalCount);
       if (
-        !Array.isArray(page) ||
         (startPosition != null && page.length > 0 && startPosition !== start) ||
         (maxResults != null && page.length < maxResults) ||
-        (page.length === 0 && (totalCount ?? 0) > rows.size)
+        (page.length === 0 && (total ?? 0) > rows.size)
       ) {
         throw new Error(`QuickBooks ${entity} answer was not the whole page from ${start}`);
       }
-      if (last !== undefined && page[0]?.Id !== last) return null;
+      if (last !== undefined && page[0]?.Id !== last) {
+        throw new ListMovedError(
+          `QuickBooks ${entity} list kept changing while it was read. Sync again shortly`,
+        );
+      }
       const before = rows.size;
       for (const row of page) rows.set(row.Id, row);
       if (page.length < most) {
-        if (totalCount != null && rows.size < totalCount) {
-          throw new Error(`QuickBooks ${entity} list gave ${rows.size} of ${totalCount} records`);
+        if (total !== undefined && rows.size < total) {
+          throw new Error(`QuickBooks ${entity} list gave ${rows.size} of ${total} records`);
         }
         return [...rows.values()];
       }

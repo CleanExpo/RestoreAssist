@@ -7,6 +7,7 @@
  * Nothing here is awaited by the request that triggered it.
  */
 
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   selectOAuthIntegration,
@@ -25,10 +26,16 @@ import {
   type RaJobPush,
 } from "./map";
 import { ZohoClient } from "./client";
+import { sameName } from "@/lib/clients/keep-client-details";
 import { readConnection } from "../connection";
+import { ConnectionChangedError, heldConnection, holdConnection } from "../synced-marks";
 import { rememberSentDeal } from "./sent-out";
 
 const MAX_ATTEMPTS = 3;
+/** Long enough to be sent. One still being sent after this was cut short. */
+const SENDING_MS = 5 * 60_000;
+const NOT_THIS_CONNECTION =
+  "Zoho was connected again before this was sent, so it was not. Save it again to send it";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -42,19 +49,25 @@ function zohoIdFrom(raw: unknown): string | null {
 /**
  * Zoho's id for this customer, company or job. One noted before Zoho was last
  * connected may be from another business, so Zoho finds it by email or name.
+ * A company's is for that company: a customer who changes employer is not a new
+ * name for the old one, which others work for too.
  */
 async function linkedZohoId(
   connection: SelectedOAuthIntegration,
   externalId: string,
   known?: string | null,
+  company?: string | null,
 ): Promise<string | null> {
-  const query = {
-    where: { integrationId_externalId: { integrationId: connection.id, externalId } },
-    select: { rawData: true, lastSyncedAt: true },
-  };
+  const where = { integrationId_externalId: { integrationId: connection.id, externalId } };
   const link = externalId.startsWith("ra-job:")
-    ? await prisma.externalJob.findUnique(query)
-    : await prisma.externalClient.findUnique(query);
+    ? await prisma.externalJob.findUnique({ where, select: { rawData: true, lastSyncedAt: true } })
+    : await prisma.externalClient.findUnique({
+        where,
+        select: { rawData: true, lastSyncedAt: true, name: true },
+      });
+  if (company !== undefined && !(link && "name" in link && sameName(String(link.name), company ?? ""))) {
+    return null;
+  }
   const { since, pending } = readConnection(connection.config);
   if (pending || (since && (!link || link.lastSyncedAt < since))) return null;
   return known ?? zohoIdFrom(link?.rawData);
@@ -109,6 +122,50 @@ export function scheduleZohoJobPush(userId: string, job: RaJobPush): void {
   });
 }
 
+/** Puts a change in line, in place of an earlier one of the same record. */
+async function putInLine(
+  connection: SelectedOAuthIntegration,
+  entityType: "CUSTOMER" | "JOB",
+  entityId: string,
+  record: object,
+): Promise<void> {
+  const { userId } = connection;
+  const payload = {
+    ...record,
+    // Tells this change from any other, and where it was to go.
+    queued: crypto.randomUUID(),
+    connection: readConnection(connection.config).id,
+  };
+  const sending = await prisma.$transaction(async (tx) => {
+    const [now] = await tx.$queryRaw<Array<{ id: string; status: string; updatedAt: Date }>>(
+      Prisma.sql`SELECT "id", "status", "updatedAt" FROM "ZohoSyncJob"
+        WHERE "userId" = ${userId} AND "entityType" = ${entityType} AND "entityId" = ${entityId} FOR UPDATE`,
+    );
+    if (now?.status === "PROCESSING" && Date.now() - now.updatedAt.getTime() < SENDING_MS) {
+      // The older one is on its way, and must not arrive after this one. Whoever
+      // sends it sees that it changed, and puts it back in line.
+      await tx.zohoSyncJob.update({
+        where: { id: now.id },
+        data: { payload, updatedAt: now.updatedAt },
+      });
+      return true;
+    }
+    await tx.zohoSyncJob.upsert({
+      where: { userId_entityType_entityId: { userId, entityType, entityId } },
+      create: { userId, entityType, entityId, payload, status: "PENDING" },
+      update: { payload, status: "PENDING", errorMessage: null, retryCount: 0 },
+    });
+    return false;
+  });
+  if (!sending) startSending();
+}
+
+function startSending(): void {
+  void processZohoSyncBatch().catch((err) => {
+    console.error("[zoho] outbound batch failed", err instanceof Error ? err.message : "error");
+  });
+}
+
 export async function enqueueZohoCustomer(userId: string, customer: RaCustomerPush): Promise<void> {
   const selection = await selectOAuthIntegration({
     prisma,
@@ -117,7 +174,7 @@ export async function enqueueZohoCustomer(userId: string, customer: RaCustomerPu
     requireReady: true,
   });
   if (!selection.ok) return;
-  const payload = {
+  await putInLine(selection.data, "CUSTOMER", customer.id, {
     ...customer,
     zohoContactId: await linkedZohoId(
       selection.data,
@@ -128,15 +185,8 @@ export async function enqueueZohoCustomer(userId: string, customer: RaCustomerPu
       selection.data,
       `ra-account:${customer.id}`,
       customer.zohoAccountId,
+      customer.company ?? null,
     ),
-  };
-  await prisma.zohoSyncJob.upsert({
-    where: { userId_entityType_entityId: { userId, entityType: "CUSTOMER", entityId: customer.id } },
-    create: { userId, entityType: "CUSTOMER", entityId: customer.id, payload, status: "PENDING" },
-    update: { payload, status: "PENDING", errorMessage: null, retryCount: 0 },
-  });
-  void processZohoSyncBatch().catch((err) => {
-    console.error("[zoho] outbound batch failed", err instanceof Error ? err.message : "error");
   });
 }
 
@@ -148,31 +198,48 @@ export async function enqueueZohoJob(userId: string, job: RaJobPush): Promise<vo
     requireReady: true,
   });
   if (!selection.ok) return;
-  const payload = {
+  await putInLine(selection.data, "JOB", job.id, {
     ...job,
     zohoDealId: await linkedZohoId(selection.data, `ra-job:${job.id}`, job.zohoDealId),
-  };
-  await prisma.zohoSyncJob.upsert({
-    where: { userId_entityType_entityId: { userId, entityType: "JOB", entityId: job.id } },
-    create: { userId, entityType: "JOB", entityId: job.id, payload, status: "PENDING" },
-    update: { payload, status: "PENDING", errorMessage: null, retryCount: 0 },
   });
-  void processZohoSyncBatch().catch((err) => {
-    console.error("[zoho] outbound batch failed", err instanceof Error ? err.message : "error");
+}
+
+/**
+ * Ends the sending of this change. False when the record was changed meanwhile:
+ * then the newer change goes back in line.
+ */
+async function settle(
+  job: { id: string; payload: Prisma.JsonValue },
+  data: Prisma.ZohoSyncJobUpdateManyMutationInput,
+): Promise<boolean> {
+  const { count } = await prisma.zohoSyncJob.updateMany({
+    where: {
+      id: job.id,
+      status: "PROCESSING",
+      payload: { equals: job.payload as Prisma.InputJsonValue },
+    },
+    data,
   });
+  if (count > 0) return true;
+  await prisma.zohoSyncJob.updateMany({
+    where: { id: job.id, status: "PROCESSING" },
+    data: { status: "PENDING", errorMessage: null, retryCount: 0 },
+  });
+  return false;
 }
 
 export async function processZohoSyncBatch(
   maxJobs = 20,
 ): Promise<{ processed: number; failed: number }> {
-  const jobs = await prisma.zohoSyncJob.findMany({
+  let changed = false;
+  const waiting = await prisma.zohoSyncJob.findMany({
     where: { status: "PENDING" },
     orderBy: { createdAt: "asc" },
     take: maxJobs,
   });
   let processed = 0;
   let failed = 0;
-  for (const job of jobs) {
+  for (const { id, userId } of waiting) {
     // D-030: the connection is selected once. The access decision and the
     // Zoho call both use that one row, with no second lookup in between.
     // A connection made during a trial stays CONNECTED after it ends; a
@@ -181,76 +248,110 @@ export async function processZohoSyncBatch(
     // Integration row ERROR, and never left PENDING to block the queue.
     const selection = await selectOAuthIntegration({
       prisma,
-      userId: job.userId,
+      userId,
       provider: "ZOHO",
       requireReady: true,
     });
     if (selection.ok && !(await ownerMayDispatchIntegrationWork(selection.data, "Zoho Queue"))) {
       await prisma.zohoSyncJob.updateMany({
-        where: { id: job.id, status: "PENDING" },
+        where: { id, status: "PENDING" },
         data: { status: "SKIPPED", errorMessage: OWNER_NO_INTEGRATION_ACCESS_MESSAGE },
       });
       continue;
     }
     const locked = await prisma.zohoSyncJob.updateMany({
-      where: { id: job.id, status: "PENDING" },
+      where: { id, status: "PENDING" },
       data: { status: "PROCESSING" },
     });
     if (locked.count === 0) continue;
+    // As it is now: it may have been changed since the line was read.
+    const job = await prisma.zohoSyncJob.findUnique({ where: { id } });
+    if (!job) continue;
     if (!selection.ok) {
       // No ready connection: never call out. Recorded as a failed delivery.
-      await recordZohoJobFailure(job, "No active Zoho connection");
+      if (!(await recordZohoJobFailure(job, "No active Zoho connection"))) changed = true;
       failed++;
       continue;
     }
     const connection = selection.data;
+    const skip = async () => {
+      if (!(await settle(job, { status: "SKIPPED", errorMessage: NOT_THIS_CONNECTION }))) {
+        changed = true;
+      }
+    };
+    const meant = isRecord(job.payload) ? job.payload.connection : undefined;
+    if (meant !== undefined && meant !== readConnection(connection.config).id) {
+      await skip();
+      continue;
+    }
     try {
       await retryWithExponentialBackoff(
         () => deliverZohoJob(connection, job.entityType, job.payload),
         DEFAULT_RETRY_OPTIONS,
       );
-      await prisma.zohoSyncJob.update({
-        where: { id: job.id },
-        data: { status: "COMPLETED", completedAt: new Date(), errorMessage: null },
-      });
+      const done = { status: "COMPLETED", completedAt: new Date(), errorMessage: null };
+      if (!(await settle(job, done))) changed = true;
       await prisma.integration.updateMany({
-        where: { userId: job.userId, provider: "ZOHO", status: { in: ["CONNECTED", "ERROR"] } },
+        where: {
+          id: connection.id,
+          config: connection.config,
+          status: { in: ["CONNECTED", "ERROR"] },
+        },
         data: { syncError: null, status: "CONNECTED" },
       });
       processed++;
     } catch (err) {
+      if (err instanceof ConnectionChangedError) {
+        await skip();
+        continue;
+      }
       const message = err instanceof Error ? err.message : "Zoho upsert failed";
-      await recordZohoJobFailure(job, message);
+      if (!(await recordZohoJobFailure(job, message, connection))) changed = true;
       failed++;
     }
   }
+  if (changed) startSending();
   return { processed, failed };
 }
 
-/** A failed delivery: retry later, or dead-letter on the last attempt. */
+/**
+ * A failed delivery: retry later, or dead-letter on the last attempt. False when
+ * the record was changed meanwhile, so that change is what is sent next.
+ */
 async function recordZohoJobFailure(
-  job: { id: string; userId: string; entityType: string; retryCount: number },
+  job: {
+    id: string;
+    userId: string;
+    entityType: string;
+    retryCount: number;
+    payload: Prisma.JsonValue;
+  },
   message: string,
-): Promise<void> {
+  connection?: SelectedOAuthIntegration,
+): Promise<boolean> {
   const retryCount = job.retryCount + 1;
   const dead = retryCount >= MAX_ATTEMPTS;
-  await prisma.zohoSyncJob.update({
-    where: { id: job.id },
-    data: {
-      status: dead ? "FAILED" : "PENDING",
-      retryCount,
-      errorMessage: message.slice(0, 500),
-    },
+  const settled = await settle(job, {
+    status: dead ? "FAILED" : "PENDING",
+    retryCount,
+    errorMessage: message.slice(0, 500),
   });
+  if (!settled) return false;
   if (dead) {
     console.error(
       `[DEAD-LETTER] [zoho] job ${job.id} failed after ${retryCount} attempts entity=${job.entityType}`,
     );
     await prisma.integration.updateMany({
-      where: { userId: job.userId, provider: "ZOHO", status: { in: ["CONNECTED", "ERROR", "SYNCING"] } },
+      where: {
+        userId: job.userId,
+        provider: "ZOHO",
+        ...(connection ? { id: connection.id, config: connection.config } : {}),
+        status: { in: ["CONNECTED", "ERROR", "SYNCING"] },
+      },
       data: { status: "ERROR", syncError: message.slice(0, 500) },
     });
   }
+  return true;
 }
 
 /**
@@ -263,57 +364,73 @@ async function deliverZohoJob(
   entityType: string,
   payload: unknown,
 ): Promise<void> {
-  const client = new ZohoClient(connection.id);
-  // It may have waited here while Zoho was connected again.
-  const { id: again } = readConnection(connection.config);
-  const still = async (externalId: string, known?: string | null) =>
-    known && again ? linkedZohoId(connection, externalId, known) : known;
+  // Every call, and what is noted of it, is for this one connection.
+  const client = new ZohoClient(connection.id).forConnection(connection.config);
+  const remember = (note: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+    prisma.$transaction(async (tx) => {
+      await holdConnection(tx, connection.id, heldConnection(connection));
+      await note(tx);
+    });
   // What comes back is noted as of now: by then it may be another connection.
   const askedAt = new Date();
   if (entityType === "CUSTOMER") {
     const queued = payload as RaCustomerPush;
     const customer = {
       ...queued,
-      zohoContactId: await still(`ra-customer:${queued.id}`, queued.zohoContactId),
-      zohoAccountId: await still(`ra-account:${queued.id}`, queued.zohoAccountId),
+      // As noted by now: one sent while this waited has its number already.
+      zohoContactId: await linkedZohoId(
+        connection,
+        `ra-customer:${queued.id}`,
+        queued.zohoContactId,
+      ),
+      zohoAccountId: await linkedZohoId(
+        connection,
+        `ra-account:${queued.id}`,
+        queued.zohoAccountId,
+        queued.company ?? null,
+      ),
     };
     const accountBody = accountUpsertBody(customer);
     let zohoAccountId = customer.zohoAccountId ?? null;
     if (accountBody) {
-      zohoAccountId = await client.upsertRecord("Accounts", accountBody);
-      await rememberExternal(connection.id, "client", `ra-account:${customer.id}`, customer.company || "Account", {
-        zohoId: zohoAccountId,
-      }, askedAt);
+      const zohoId = await client.upsertRecord("Accounts", accountBody);
+      zohoAccountId = zohoId;
+      await remember((tx) =>
+        rememberExternal(tx, connection.id, `ra-account:${customer.id}`, customer.company || "Account", zohoId, askedAt),
+      );
     }
     const contactId = await client.upsertRecord(
       "Contacts",
       contactUpsertBody({ ...customer, zohoAccountId }),
     );
-    await rememberExternal(connection.id, "client", `ra-customer:${customer.id}`, customer.name, {
-      zohoId: contactId,
-    }, askedAt);
+    await remember((tx) =>
+      rememberExternal(tx, connection.id, `ra-customer:${customer.id}`, customer.name, contactId, askedAt),
+    );
     return;
   }
   if (entityType === "JOB") {
     const queued = payload as RaJobPush;
-    const job = { ...queued, zohoDealId: await still(`ra-job:${queued.id}`, queued.zohoDealId) };
+    const job = {
+      ...queued,
+      zohoDealId: await linkedZohoId(connection, `ra-job:${queued.id}`, queued.zohoDealId),
+    };
     const dealId = await client.upsertRecord("Deals", dealUpsertBody(job));
-    await prisma.$transaction((tx) => rememberSentDeal(tx, connection.id, job, dealId, askedAt));
+    await remember((tx) => rememberSentDeal(tx, connection.id, job, dealId, askedAt));
     return;
   }
   throw new Error(`Unknown Zoho entity ${entityType}`);
 }
 
 async function rememberExternal(
+  tx: Prisma.TransactionClient,
   integrationId: string,
-  kind: "client",
   externalId: string,
   name: string,
-  rawData: { zohoId: string },
+  zohoId: string,
   lastSyncedAt: Date,
 ): Promise<void> {
-  if (kind !== "client") return;
-  await prisma.externalClient.upsert({
+  const rawData = { zohoId };
+  await tx.externalClient.upsert({
     where: { integrationId_externalId: { integrationId, externalId } },
     create: { integrationId, externalId, name, rawData, lastSyncedAt },
     update: { name, rawData, lastSyncedAt },

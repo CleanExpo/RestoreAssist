@@ -403,6 +403,7 @@ export async function PUT(
     const updatedReport = await prisma.report.update({
       // Its customer still so as it is written.
       where: { id, ...own, ...customer.where },
+      // What was not sent is left as it is, which somebody may have just changed.
       data: {
         // Basic fields (sanitised)
         title: sanitisedTitle,
@@ -412,7 +413,7 @@ export async function PUT(
 
         // IICRC Assessment fields
         // RA-1300 — validated parse above.
-        inspectionDate: inspectionDateParsed ?? existingReport.inspectionDate,
+        inspectionDate: inspectionDateParsed ?? undefined,
         waterCategory: body.waterCategory,
         waterClass: body.waterClass,
         sourceOfWater: body.sourceOfWater,
@@ -435,10 +436,10 @@ export async function PUT(
         // Monitoring data (stored as JSON strings)
         psychrometricReadings: body.monitoringData?.psychrometricReadings
           ? jsonColumn(body.monitoringData.psychrometricReadings, existingReport.psychrometricReadings)
-          : existingReport.psychrometricReadings,
+          : undefined,
         moistureReadings: body.monitoringData?.moistureReadings
           ? jsonColumn(body.monitoringData.moistureReadings, existingReport.moistureReadings)
-          : existingReport.moistureReadings,
+          : undefined,
 
         // Remediation data (stored as JSON strings)
         safetyPlan: body.remediationData?.safetyPlan,
@@ -451,23 +452,23 @@ export async function PUT(
         // Insurance data (stored as JSON strings)
         propertyCover: body.insuranceData?.propertyCover
           ? jsonColumn(body.insuranceData.propertyCover, existingReport.propertyCover)
-          : existingReport.propertyCover,
+          : undefined,
         contentsCover: body.insuranceData?.contentsCover
           ? jsonColumn(body.insuranceData.contentsCover, existingReport.contentsCover)
-          : existingReport.contentsCover,
+          : undefined,
         liabilityCover: body.insuranceData?.liabilityCover
           ? jsonColumn(body.insuranceData.liabilityCover, existingReport.liabilityCover)
-          : existingReport.liabilityCover,
+          : undefined,
         businessInterruption: body.insuranceData?.businessInterruption
           ? jsonColumn(body.insuranceData.businessInterruption, existingReport.businessInterruption)
-          : existingReport.businessInterruption,
+          : undefined,
         additionalCover: body.insuranceData?.additionalCover
           ? jsonColumn(body.insuranceData.additionalCover, existingReport.additionalCover)
-          : existingReport.additionalCover,
+          : undefined,
 
         // Optional fields
-        // RA-1300 — validated parse above; falls back to existing value when not supplied.
-        completionDate: completionDateParsed ?? existingReport.completionDate,
+        // RA-1300 — validated parse above; left as it is when not supplied.
+        completionDate: completionDateParsed ?? undefined,
         // RA-8494: a technician's save never writes money; their copy of the
         // report was served without it.
         totalCost: mayPrice ? body.totalCost : undefined,
@@ -477,17 +478,17 @@ export async function PUT(
         scopeOfWorksDocument:
           body.scopeOfWorksDocument !== undefined
             ? body.scopeOfWorksDocument
-            : existingReport.scopeOfWorksDocument,
+            : undefined,
         costEstimationDocument:
           mayPrice && body.costEstimationDocument !== undefined
             ? body.costEstimationDocument
-            : existingReport.costEstimationDocument,
+            : undefined,
 
         // Detailed Report (inspection report)
         detailedReport:
           body.detailedReport !== undefined
             ? body.detailedReport
-            : existingReport.detailedReport,
+            : undefined,
 
         // Human rewrite after AI draft — enables ownership acknowledgement
         ...(body.detailedReport !== undefined
@@ -503,7 +504,7 @@ export async function PUT(
         reportDepthLevel:
           body.reportDepthLevel !== undefined
             ? body.reportDepthLevel
-            : existingReport.reportDepthLevel,
+            : undefined,
       },
       include: {
         user: {

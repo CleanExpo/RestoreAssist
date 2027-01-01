@@ -21,7 +21,6 @@ import {
   type IntegrationProvider,
 } from "@/lib/integrations/oauth-handler";
 import { createClientForIntegration } from "@/lib/integrations";
-import { companyOf, doneConnecting, startConnecting } from "@/lib/integrations/synced-marks";
 import { isIntegrationDevMode } from "@/lib/integrations/dev-mode";
 import { track, isFirstTime } from "@/lib/analytics/track";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -147,76 +146,25 @@ export async function GET(
       config.redirectUri ||
       `${process.env.NEXTAUTH_URL}/api/integrations/oauth/${providerParam.toLowerCase()}/callback`;
 
-    if (provider === "ZOHO") {
-      const hinted =
-        regionFromAccountsServer(searchParams.get("accounts-server")) ??
-        regionFromLocation(searchParams.get("location"));
-      if (hinted) {
-        await prisma.integration.update({
-          where: { id: integration.id },
-          data: { companyId: hinted },
-        });
-      }
-    }
-
-    // From here nothing is imported or synced until it is settled whose records
-    // are whose.
-    const before = companyOf({ ...integration, provider });
-    const connecting = await startConnecting(prisma, integration.id, before);
-
-    // Create client and exchange code for tokens
-    try {
-      const client = await createClientForIntegration(integration.id);
-      await client.exchangeCodeForTokens(
-        code,
-        redirectUri,
-        stateData.codeVerifier || config.codeVerifier,
-      );
-    } catch (error) {
-      // No new credentials were kept, so it is still the connection it was.
-      await prisma.integration.updateMany({
-        where: {
-          id: integration.id,
-          config: connecting,
-          tokenExpiresAt: integration.tokenExpiresAt,
-          tenantId: integration.tenantId,
-        },
-        data: { config: integration.config },
-      });
-      throw error;
-    }
-
-    // Handle QuickBooks realm ID from callback
-    if (provider === "QUICKBOOKS") {
-      const realmId = searchParams.get("realmId");
-      if (realmId) {
-        await prisma.integration.update({
-          where: { id: integration.id },
-          data: { realmId },
-        });
-      }
-    }
+    // The credentials, whose they are and whose the records here are change
+    // together or not at all: until then it is the connection it was.
+    const client = await createClientForIntegration(integration.id);
+    await client.exchangeCodeForTokens(
+      code,
+      redirectUri,
+      stateData.codeVerifier || config.codeVerifier,
+      {
+        realmId: searchParams.get("realmId"),
+        region:
+          regionFromAccountsServer(searchParams.get("accounts-server")) ??
+          regionFromLocation(searchParams.get("location")),
+      },
+    );
 
     const ready = await selectOAuthIntegration({
       prisma, userId: stateData.userId, provider, integrationId: integration.id, requireReady: true,
     });
     if (!ready.ok) {
-      return redirectWithError(request, "connection_not_ready", providerParam);
-    }
-
-    // Also takes away any stored state and code verifier.
-    const done = await prisma.$transaction(
-      (tx) =>
-        doneConnecting(
-          tx,
-          { id: integration.id, provider },
-          connecting,
-          before,
-          companyOf({ ...ready.data, provider }),
-        ),
-      { timeout: 15_000 },
-    );
-    if (!done) {
       return redirectWithError(request, "connection_not_ready", providerParam);
     }
 

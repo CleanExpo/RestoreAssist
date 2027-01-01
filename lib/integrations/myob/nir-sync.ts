@@ -76,7 +76,7 @@ export async function syncNIRJobToMYOB(
   integrationId: string,
   job: NIRJobPayload,
 ): Promise<{ myobSaleId: string }> {
-  const tokens = await getTokens(integrationId, "MYOB");
+  let tokens = await getTokens(integrationId, "MYOB");
   if (!tokens.accessToken) throw new Error("MYOB not connected");
 
   const integration = await prisma.integration.findUnique({
@@ -90,9 +90,9 @@ export async function syncNIRJobToMYOB(
   if (tokens.isExpired && tokens.refreshToken) {
     const client = new MYOBClient(integrationId);
     await client.refreshAccessToken();
-    const freshTokens = await getTokens(integrationId, "MYOB");
-    if (!freshTokens.accessToken) throw new Error("MYOB token refresh failed");
-    accessToken = freshTokens.accessToken;
+    tokens = await getTokens(integrationId, "MYOB");
+    if (!tokens.accessToken) throw new Error("MYOB token refresh failed");
+    accessToken = tokens.accessToken;
   }
 
   const companyFileUrl = `https://api.myob.com/accountright/${integration.tenantId}`;
@@ -168,7 +168,7 @@ export async function syncNIRJobToMYOB(
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    await markIntegrationError(integrationId, `MYOB error: ${res.statusText}`, "MYOB");
+    await markIntegrationError(integrationId, `MYOB error: ${res.statusText}`, "MYOB", tokens);
     throw new Error(
       `MYOB API error: ${res.statusText} — ${JSON.stringify(err)}`,
     );

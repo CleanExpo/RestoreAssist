@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { beginConnection } from "@/lib/integrations/connection";
+import { noConnection } from "@/lib/integrations/connection";
 import { ConnectionChangedError, companyOf, nameCompany } from "@/lib/integrations/synced-marks";
 import { XERO_BINDING_SELECT, updateXeroBinding } from "@/lib/services/xero/binding";
 /**
@@ -34,6 +34,21 @@ export async function assertOAuthIntegration(
   }
 }
 
+/** The connection something began with. */
+export interface Held {
+  config?: string | null;
+  /** Its renewal token as it is stored, when only that one will do. */
+  sealed?: string | null;
+}
+
+/** The row, while it is still connected and still that connection. */
+const stillHeld = (id: string, held?: Held) => ({
+  id,
+  ...(held ? { config: held.config ?? null } : {}),
+  ...(held?.sealed !== undefined ? { refreshToken: held.sealed } : {}),
+  status: { not: "DISCONNECTED" as const },
+});
+
 /**
  * Encrypt a token for secure storage (delegates to credential vault)
  */
@@ -60,8 +75,9 @@ export async function storeTokens(
   options: {
     status?: "CONNECTED" | "DISCONNECTED";
     clearTenantId?: boolean;
-    /** A refresh: kept only for the connection whose token it renews. */
-    renews?: { config?: string | null };
+    tenantId?: string;
+    /** A refresh: kept only for the connection, and the token, it renews. */
+    renews?: Held;
   } = {},
 ): Promise<void> {
   await assertOAuthIntegration(integrationId, expectedProvider);
@@ -78,15 +94,12 @@ export async function storeTokens(
     tokenExpiresAt,
     status: options.status ?? "CONNECTED",
     ...(options.clearTenantId ? { tenantId: null } : {}),
+    ...(options.tenantId ? { tenantId: options.tenantId } : {}),
     syncError: null,
   };
   if (options.renews) {
     const { count } = await prisma.integration.updateMany({
-      where: {
-        id: integrationId,
-        config: options.renews.config ?? null,
-        status: { not: "DISCONNECTED" },
-      },
+      where: stillHeld(integrationId, options.renews),
       data,
     });
     if (count === 0) throw new ConnectionChangedError();
@@ -103,9 +116,9 @@ export async function getTokens(integrationId: string, expectedProvider?: string
   refreshToken: string | null;
   tokenExpiresAt: Date | null;
   isExpired: boolean;
-  /** Which connection they are for. */
-  config?: string | null;
-}> {
+  tenantId?: string | null;
+  realmId?: string | null;
+} & Held> {
   const integration = await prisma.integration.findUnique({
     where: { id: integrationId },
     select: {
@@ -142,7 +155,10 @@ export async function getTokens(integrationId: string, expectedProvider?: string
     refreshToken,
     tokenExpiresAt: integration.tokenExpiresAt,
     isExpired,
+    tenantId: integration.tenantId,
+    realmId: integration.realmId,
     config: integration.config,
+    sealed: integration.refreshToken,
   };
 }
 
@@ -153,11 +169,13 @@ export async function markIntegrationError(
   integrationId: string,
   error: string,
   expectedProvider?: string,
+  held?: Held,
 ): Promise<void> {
   await assertOAuthIntegration(integrationId, expectedProvider);
-  // A call that fails after somebody disconnected does not connect it again.
+  // A call that fails after somebody disconnected does not connect it again,
+  // and says nothing of a connection it was not for.
   await prisma.integration.updateMany({
-    where: { id: integrationId, status: { not: "DISCONNECTED" } },
+    where: stillHeld(integrationId, held),
     data: {
       status: "ERROR",
       syncError: error,
@@ -303,11 +321,14 @@ async function revokeTokensAtProvider(
 }
 
 /**
- * Mark integration as disconnected
+ * Mark integration as disconnected. Only the connection there is when this
+ * begins: one made while the provider is being told is left alone. `held` is
+ * for a connection read earlier, `deleteData` takes what it brought in with it.
  */
 export async function disconnectIntegration(
   integrationId: string,
   expectedProvider?: string,
+  { held, deleteData = false }: { held?: Held; deleteData?: boolean } = {},
 ): Promise<void> {
   const integration = await prisma.integration.findUnique({
     where: { id: integrationId },
@@ -316,6 +337,14 @@ export async function disconnectIntegration(
 
   if (!integration || !isOAuthIntegration(integration, expectedProvider)) {
     throw new InvalidOAuthIntegrationError();
+  }
+
+  if (
+    held &&
+    ((held.config ?? null) !== (integration.config ?? null) ||
+      (held.sealed !== undefined && held.sealed !== integration.refreshToken))
+  ) {
+    throw new ConnectionChangedError();
   }
 
   if (integration) {
@@ -336,8 +365,6 @@ export async function disconnectIntegration(
     });
   }
 
-  // Whose records these are cannot be told afterwards.
-  await nameCompany(prisma, integrationId, companyOf(integration));
   const data = {
       status: "DISCONNECTED",
       accessToken: null,
@@ -348,14 +375,34 @@ export async function disconnectIntegration(
       companyId: null,
       syncError: null,
       // What is running for it, or comes in late, is for no connection now.
-      config: beginConnection(),
+      config: noConnection(),
   } as const;
-  if (integration.provider === "XERO") {
-    const cleared = await updateXeroBinding(integration, data);
-    if (!cleared.ok) throw new Error(cleared.detail);
-  } else {
-    await prisma.integration.update({ where: { id: integrationId }, data });
-  }
+  await prisma.$transaction(
+    async (tx) => {
+      const cleared =
+        integration.provider === "XERO"
+          ? (await updateXeroBinding(integration, data, tx)).ok
+          : (
+              await tx.integration.updateMany({
+                where: {
+                  id: integrationId,
+                  config: integration.config ?? null,
+                  ...(held?.sealed !== undefined ? { refreshToken: held.sealed } : {}),
+                },
+                data,
+              })
+            ).count > 0;
+      if (!cleared) throw new ConnectionChangedError();
+      if (deleteData) {
+        await tx.externalClient.deleteMany({ where: { integrationId } });
+        await tx.externalJob.deleteMany({ where: { integrationId } });
+        return;
+      }
+      // Whose records these are cannot be told afterwards.
+      await nameCompany(tx, integrationId, companyOf(integration));
+    },
+    { timeout: 15_000 },
+  );
 }
 
 /**
@@ -371,10 +418,20 @@ export async function logSync(
   expectedProvider?: string,
   startedAt?: Date,
   tx?: Prisma.TransactionClient,
+  held?: Held,
 ): Promise<void> {
   // The transaction holds the connection it was begun with.
   if (!tx) await assertOAuthIntegration(integrationId, expectedProvider);
   const db = tx ?? prisma;
+  const lastSync = { lastSyncAt: new Date(), syncError: errorMessage || null };
+  if (held) {
+    const { count } = await db.integration.updateMany({
+      where: stillHeld(integrationId, held),
+      data: lastSync,
+    });
+    // It was for a connection that is no longer there.
+    if (count === 0) return;
+  }
   await db.integrationSyncLog.create({
     data: {
       integrationId,
@@ -389,13 +446,7 @@ export async function logSync(
   });
 
   // Update last sync time on integration
-  await db.integration.update({
-    where: { id: integrationId },
-    data: {
-      lastSyncAt: new Date(),
-      syncError: errorMessage || null,
-    },
-  });
+  if (!held) await db.integration.update({ where: { id: integrationId }, data: lastSync });
 }
 
 /**

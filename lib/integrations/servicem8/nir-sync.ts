@@ -19,17 +19,17 @@ export async function syncNIRJobToServiceM8(
   integrationId: string,
   job: NIRJobPayload,
 ): Promise<{ sm8JobUuid: string; sm8JobNumber?: string }> {
-  const tokens = await getTokens(integrationId, "SERVICEM8");
+  let tokens = await getTokens(integrationId, "SERVICEM8");
   if (!tokens.accessToken) throw new Error("ServiceM8 not connected");
 
   let accessToken = tokens.accessToken;
   if (tokens.isExpired && tokens.refreshToken) {
     const client = new ServiceM8Client(integrationId);
     await client.refreshAccessToken();
-    const freshTokens = await getTokens(integrationId, "SERVICEM8");
-    if (!freshTokens.accessToken)
+    tokens = await getTokens(integrationId, "SERVICEM8");
+    if (!tokens.accessToken)
       throw new Error("ServiceM8 token refresh failed");
-    accessToken = freshTokens.accessToken;
+    accessToken = tokens.accessToken;
   }
 
   const headers = {
@@ -66,6 +66,7 @@ export async function syncNIRJobToServiceM8(
       integrationId,
       `ServiceM8 job create failed: ${jobRes.statusText}`,
       "SERVICEM8",
+      tokens,
     );
     throw new Error(`ServiceM8 error: ${jobRes.statusText}`);
   }

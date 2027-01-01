@@ -19,19 +19,15 @@ import {
 import { sentOutDeals } from "./sent-out";
 import {
   BaseIntegrationClient,
+  type CallbackDetails,
   type ExternalClientData,
   type ExternalJobData,
   type TokenResponse,
   getClientId,
   getClientSecret,
 } from "../base-client";
-import {
-  assertOAuthIntegration,
-  disconnectIntegration,
-  getTokens,
-  markIntegrationError,
-  storeTokens,
-} from "../oauth-handler";
+import { assertOAuthIntegration } from "../oauth-handler";
+import { readMarks } from "@/lib/integrations/synced-marks";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
@@ -133,10 +129,20 @@ export class ZohoClient extends BaseIntegrationClient {
     return `${accountsServerForRegion(region)}/oauth/v2/auth?${params.toString()}`;
   }
 
-  async exchangeCodeForTokens(code: string, redirectUri: string): Promise<TokenResponse> {
-    await assertOAuthIntegration(this.integrationId, this.provider);
-    const binding = await this.binding();
-    const response = await fetch(`${accountsServerForRegion(binding.region)}/oauth/v2/token`, {
+  async exchangeCodeForTokens(
+    code: string,
+    redirectUri: string,
+    _codeVerifier?: string,
+    said?: CallbackDetails,
+  ): Promise<TokenResponse> {
+    const before = await this.beforeConnecting();
+    // Where Zoho says the account is, then what was chosen, then where it was.
+    const region = resolveZohoRegion(
+      said?.region || before.companyId
+        ? { companyId: said?.region || before.companyId }
+        : { apiDomain: before.tenantId },
+    );
+    const response = await fetch(`${accountsServerForRegion(region)}/oauth/v2/token`, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -151,22 +157,11 @@ export class ZohoClient extends BaseIntegrationClient {
       }),
       signal: AbortSignal.timeout(15000),
     });
-    const parsed = await this.readTokenResponse(response, "exchange");
-    await storeTokens(
-      this.integrationId,
-      parsed.access_token,
-      parsed.refresh_token,
-      parsed.expires_in,
-      this.provider,
-    );
-    await prisma.integration.update({
-      where: { id: this.integrationId },
-      data: {
-        tenantId: allowApiDomain(parsed.api_domain) ?? apiDomainForRegion(binding.region),
-        companyId: binding.region,
-        status: "CONNECTED",
-        syncError: null,
-      },
+    const parsed = await this.readTokenResponse(response);
+    if ("error" in parsed) throw httpFailure("Zoho token exchange failed", parsed.status);
+    await this.keepConnection(before, parsed, {
+      tenantId: allowApiDomain(parsed.api_domain) ?? apiDomainForRegion(region),
+      companyId: region,
     });
     return {
       access_token: parsed.access_token,
@@ -177,7 +172,7 @@ export class ZohoClient extends BaseIntegrationClient {
   }
 
   async refreshAccessToken(): Promise<void> {
-    const tokens = await getTokens(this.integrationId, this.provider);
+    const tokens = await this.tokens();
     if (!tokens.refreshToken) {
       throw new Error("No refresh token available");
     }
@@ -196,22 +191,18 @@ export class ZohoClient extends BaseIntegrationClient {
       }),
       signal: AbortSignal.timeout(15000),
     });
-    const parsed = await this.readTokenResponse(response, "refresh");
-    await storeTokens(
-      this.integrationId,
-      parsed.access_token,
-      parsed.refresh_token || tokens.refreshToken,
-      parsed.expires_in,
-      this.provider,
-      { renews: tokens },
-    );
-    const apiDomain = allowApiDomain(parsed.api_domain);
-    if (apiDomain) {
-      await prisma.integration.update({
-        where: { id: this.integrationId },
-        data: { tenantId: apiDomain },
-      });
+    const parsed = await this.readTokenResponse(response);
+    if ("error" in parsed) {
+      return this.renewalFailed(
+        tokens,
+        httpFailure(
+          parsed.terminal ? "Zoho token refresh was rejected" : "Zoho token refresh failed",
+          parsed.status,
+        ),
+        parsed.terminal,
+      );
     }
+    await this.keepRenewed(tokens, parsed, allowApiDomain(parsed.api_domain) ?? undefined);
   }
 
   async fetchClients(): Promise<ExternalClientData[]> {
@@ -291,7 +282,7 @@ export class ZohoClient extends BaseIntegrationClient {
     if (!saved || !contactId) return saved;
 
     // Their jobs that were imported first get them now.
-    const reports = await holdReportsOfSyncedClient(tx, this.integrationId, client.externalId);
+    const reports = await holdReportsOfSyncedClient(tx, this.integrationId, client.externalId, owner);
     if (reports.length === 0) return saved;
     const kept = await tx.client.findUniqueOrThrow({
       where: { id: contactId },
@@ -338,6 +329,26 @@ export class ZohoClient extends BaseIntegrationClient {
     return client && sameName(client.name, name) ? clientId : null;
   }
 
+  /** Whether RestoreAssist sent this company for that client, who has another name. */
+  private async onlyWorksThere(
+    tx: Prisma.TransactionClient,
+    { externalId, name }: ExternalClientData,
+    clientId: string,
+  ): Promise<boolean> {
+    if (!externalId.startsWith("account:")) return false;
+    const sent = await tx.externalClient.findFirst({
+      where: {
+        integrationId: this.integrationId,
+        externalId: `ra-account:${clientId}`,
+        rawData: { path: ["zohoId"], equals: externalId.slice("account:".length) },
+      },
+      select: { id: true },
+    });
+    if (!sent) return false;
+    const client = await tx.client.findUnique({ where: { id: clientId }, select: { name: true } });
+    return client !== null && !sameName(client.name, name);
+  }
+
   /**
    * Pull deals and leads into ExternalJob and HistoricalJob (source `zoho`).
    * The historical id includes the integration id so two organisations cannot
@@ -363,7 +374,11 @@ export class ZohoClient extends BaseIntegrationClient {
               owner,
               job,
               readFrom,
-              sentOut.has(job.externalId),
+              // It may have been sent while the list was being read.
+              async (before) =>
+                sentOut.has(job.externalId) ||
+                ((!before || readMarks(before.rawData).ours === true) &&
+                  (await sentOutDeals(tx, this.integrationId, owner.userId, [job])).size > 0),
             );
             // As a later sync kept it, and so is its history.
             if (!saved) return false;
@@ -398,14 +413,14 @@ export class ZohoClient extends BaseIntegrationClient {
   /**
    * The client this record is, made if there is none yet. Details kept on a
    * client in RestoreAssist are never replaced by a sync: only blanks are
-   * filled in.
+   * filled in. null takes off a link that was wrong, undefined leaves it.
    */
   private async mirrorCustomer(
     tx: Prisma.TransactionClient,
     { userId, workspaceId }: ZohoBinding,
     own: Awaited<ReturnType<typeof ownRecords>>,
     client: ExternalClientData,
-  ): Promise<string | null> {
+  ): Promise<string | null | undefined> {
     const company = zohoCompanyOf(client.rawData);
     const all = { phone: client.phone, address: client.address, company };
     // Linked before: still that client, whatever its email is now.
@@ -427,6 +442,10 @@ export class ZohoClient extends BaseIntegrationClient {
       address: unless(client.address, synced.address),
       company: unless(company, zohoCompanyOf(synced.rawData)),
     };
+    // A company that was taken for somebody who only works there is let go.
+    if (synced?.contactId && (await this.onlyWorksThere(tx, client, synced.contactId))) {
+      return null;
+    }
     const known = synced?.contactId ?? (await this.clientSentOut(tx, client));
     const linked = known
       ? await tx.client.findFirst({
@@ -440,17 +459,17 @@ export class ZohoClient extends BaseIntegrationClient {
     }
     // Without an email there is no telling who they are here.
     const email = client.email ? mailboxOf(client.email) : "";
-    if (!email) return null;
+    if (!email) return undefined;
     const existing = await findClientByEmail(tx, own, email);
     // An email belongs to one client. One in another workspace is not this one.
-    if (existing && existing.workspaceId !== workspaceId) return null;
+    if (existing && existing.workspaceId !== workspaceId) return undefined;
     // One made for a business they have left. It keeps the email, and it is
     // not theirs to link, so this customer waits on the import list.
     if (
       !existing &&
       (await tx.client.findFirst({ where: { userId, email }, select: { id: true } }))
     ) {
-      return null;
+      return undefined;
     }
     // Still there, and nobody has corrected its email since.
     const held = existing && (await lockClient(tx, existing.id));
@@ -462,7 +481,7 @@ export class ZohoClient extends BaseIntegrationClient {
         externalId: client.externalId,
         name: client.name,
       });
-      if (other) return null;
+      if (other) return undefined;
       await fillBlankClientDetails(tx, existing.id, all);
       return existing.id;
     }
@@ -576,7 +595,7 @@ export class ZohoClient extends BaseIntegrationClient {
   private async crmRequest(path: string, init: RequestInit = {}): Promise<unknown> {
     return withRateLimit("ZOHO", () =>
       retryWithExponentialBackoff(async () => {
-        const tokens = await getTokens(this.integrationId, this.provider);
+        const tokens = await this.tokens();
         if (!tokens.accessToken) throw new Error("No access token available");
         const fresh = await this.ensureFreshToken(tokens);
         const binding = await this.binding();
@@ -592,11 +611,7 @@ export class ZohoClient extends BaseIntegrationClient {
         const raw = await response.text();
         if (!response.ok) {
           const safe = redactSecrets(raw).slice(0, 300);
-          await markIntegrationError(
-            this.integrationId,
-            `Zoho API ${response.status}${safe ? `: ${safe}` : ""}`,
-            this.provider,
-          );
+          await this.noteError(`Zoho API ${response.status}${safe ? `: ${safe}` : ""}`);
           throw httpFailure(`Zoho API request failed: ${response.status}`, response.status);
         }
         // 204 is how Zoho says there are none. This says nothing at all.
@@ -626,7 +641,7 @@ export class ZohoClient extends BaseIntegrationClient {
     if (!needsRefresh) return tokens.accessToken || "";
     if (!tokens.refreshToken) throw new Error("No refresh token available");
     await this.refreshAccessToken();
-    const next = await getTokens(this.integrationId, this.provider);
+    const next = await this.tokens();
     if (!next.accessToken) throw new Error("Failed to refresh access token");
     return next.accessToken;
   }
@@ -650,6 +665,8 @@ export class ZohoClient extends BaseIntegrationClient {
     if (!integration || !isOAuthIntegration(integration, "ZOHO")) {
       throw new Error("Invalid Zoho integration");
     }
+    // Where to send the tokens, and whose records they are, is this one's.
+    this.forConnection(integration.config);
     const region = resolveZohoRegion({
       apiDomain: integration.tenantId,
       companyId: integration.companyId,
@@ -662,16 +679,16 @@ export class ZohoClient extends BaseIntegrationClient {
     };
   }
 
-  private async readTokenResponse(
-    response: Response,
-    stage: "exchange" | "refresh",
-  ): Promise<{
-    access_token: string;
-    refresh_token?: string;
-    expires_in?: number;
-    token_type?: string;
-    api_domain?: string;
-  }> {
+  private async readTokenResponse(response: Response): Promise<
+    | {
+        access_token: string;
+        refresh_token?: string;
+        expires_in?: number;
+        token_type?: string;
+        api_domain?: string;
+      }
+    | { error: true; terminal: boolean; status: number }
+  > {
     const raw = await response.text();
     let parsed: Record<string, unknown> = {};
     try {
@@ -681,30 +698,15 @@ export class ZohoClient extends BaseIntegrationClient {
       parsed = {};
     }
     const errorCode = typeof parsed.error === "string" ? parsed.error : "";
-    const failed = !response.ok || Boolean(errorCode) || typeof parsed.access_token !== "string";
-    if (failed) {
+    if (!response.ok || errorCode || typeof parsed.access_token !== "string") {
       const terminal =
         response.status === 401 ||
         response.status === 403 ||
         /invalid_grant|invalid_code|invalid_client/i.test(errorCode || raw);
-      if (stage === "refresh" && terminal) {
-        await disconnectIntegration(this.integrationId, this.provider);
-      } else {
-        await markIntegrationError(
-          this.integrationId,
-          `Zoho token ${stage} failed`,
-          this.provider,
-        );
-      }
-      throw httpFailure(
-        terminal && stage === "refresh"
-          ? "Zoho token refresh was rejected"
-          : `Zoho token ${stage} failed`,
-        terminal ? 400 : response.status || 500,
-      );
+      return { error: true, terminal, status: terminal ? 400 : response.status || 500 };
     }
     return {
-      access_token: parsed.access_token as string,
+      access_token: parsed.access_token,
       refresh_token: typeof parsed.refresh_token === "string" ? parsed.refresh_token : undefined,
       expires_in: typeof parsed.expires_in === "number" ? parsed.expires_in : undefined,
       token_type: typeof parsed.token_type === "string" ? parsed.token_type : undefined,

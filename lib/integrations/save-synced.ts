@@ -19,10 +19,11 @@ import {
   SyncStoppedError,
   heldConnection,
   holdConnection,
-  readMarks,
+  notImportable,
   withMarks,
   type HeldConnection,
 } from "@/lib/integrations/synced-marks";
+import { readConnection } from "@/lib/integrations/connection";
 import { prisma } from "@/lib/prisma";
 import type { ExternalClientData, ExternalJobData } from "./base-client";
 
@@ -32,6 +33,17 @@ export const TX = { timeout: 15_000 };
 export interface SyncOwner extends HeldConnection {
   own: Awaited<ReturnType<typeof ownRecords>>;
 }
+
+/** Whether a record is as this connection last read it, and can be relied on. */
+const isCurrent = (
+  owner: HeldConnection,
+  row: { rawData: unknown; lastSyncedAt: Date },
+): boolean =>
+  notImportable(row, {
+    name: "",
+    company: owner.company,
+    connection: readConnection(owner.config),
+  }) === null;
 
 export type ListType = "CLIENTS" | "JOBS";
 
@@ -74,9 +86,10 @@ export async function stopIfSuperseded(
       status: { in: ["SUCCESS", "PARTIAL"] },
       startedAt: { gt: readFrom },
     },
-    select: { id: true },
+    select: { recordsFailed: true },
+    orderBy: { startedAt: "desc" },
   });
-  if (newer) throw new SupersededError();
+  if (newer) throw new SupersededError(newer.recordsFailed ?? 0);
 }
 
 /** Gives reports that wait for a customer the client that customer is here. */
@@ -124,7 +137,7 @@ async function renameWaitingReports(
  * One synced customer. `readFrom` is when the list they are on began to be
  * read: a slow sync must not put back what a later one has corrected. False
  * when a later one had been. `findContact` gives the client a sync links them
- * to, when it finds one.
+ * to, null to take a link off, or undefined to leave it as it is.
  */
 export async function saveSyncedClient(
   tx: Prisma.TransactionClient,
@@ -132,7 +145,7 @@ export async function saveSyncedClient(
   owner: SyncOwner,
   client: ExternalClientData,
   readFrom: Date,
-  findContact?: () => Promise<string | null>,
+  findContact?: () => Promise<string | null | undefined>,
 ): Promise<boolean> {
   // Also one that is not here yet, so two first readings cannot cross, and a
   // job of theirs being imported is either seen here or finds them here.
@@ -151,7 +164,7 @@ export async function saveSyncedClient(
     address: client.address ?? null,
     rawData: withMarks(client.rawData, { company: owner.company ?? undefined }),
     lastSyncedAt: readFrom,
-    ...(contactId ? { contactId } : {}),
+    ...(contactId !== undefined ? { contactId } : {}),
   };
   const kept = await tx.externalClient.upsert({
     where: key,
@@ -161,12 +174,14 @@ export async function saveSyncedClient(
   });
   // Not known until now, so their jobs were imported without a name.
   const last = before?.name ?? TO_BE_COMPLETED;
-  const wasAway = before !== null && (readMarks(before.rawData).gone || readMarks(before.rawData).stale);
+  const wasAway = before !== null && !isCurrent(owner, before);
   if (last === client.name && !wasAway) return true;
   // The client before the reports, as an import takes them.
   if (kept.contactId) await lockClient(tx, kept.contactId);
-  const reports = await holdReportsOfSyncedClient(tx, integrationId, client.externalId);
+  const reports = await holdReportsOfSyncedClient(tx, integrationId, client.externalId, owner);
   await renameWaitingReports(tx, owner, reports, last, client.name);
+  // While they were away, a job of theirs was given no name either.
+  if (wasAway) await renameWaitingReports(tx, owner, reports, TO_BE_COMPLETED, client.name);
   // While they were away, a job of theirs was given to nobody.
   if (wasAway && kept.contactId) {
     await linkWaitingReports(tx, owner, reports, kept.contactId, [client.name]);
@@ -174,14 +189,17 @@ export async function saveSyncedClient(
   return true;
 }
 
-/** One synced job. False when a later sync had been. */
+/**
+ * One synced job. False when a later sync had been. `isOurs` says whether
+ * RestoreAssist sent it there, asked once nobody can note that meanwhile.
+ */
 export async function saveSyncedJob(
   tx: Prisma.TransactionClient,
   integrationId: string,
   owner: SyncOwner,
   job: ExternalJobData,
   readFrom: Date,
-  ours = false,
+  isOurs?: (before: { rawData: unknown } | null) => Promise<boolean>,
 ): Promise<boolean> {
   // Their customer first, as an import takes the two.
   if (job.clientExternalId) await holdSyncedClient(tx, integrationId, job.clientExternalId);
@@ -189,9 +207,10 @@ export async function saveSyncedJob(
   const key = { integrationId_externalId: { integrationId, externalId: job.externalId } };
   const before = await tx.externalJob.findUnique({
     where: key,
-    select: { lastSyncedAt: true },
+    select: { lastSyncedAt: true, rawData: true },
   });
   if (before && before.lastSyncedAt > readFrom) return false;
+  const ours = (await isOurs?.(before)) ?? false;
   // A report made from it is the business's own by now. The job being given to
   // somebody else there does not change whose report it is here.
   const details = {
@@ -217,9 +236,10 @@ export async function saveSyncedJob(
     where: {
       integrationId_externalId: { integrationId, externalId: job.clientExternalId },
     },
-    select: { name: true, contactId: true, rawData: true },
+    select: { name: true, contactId: true, rawData: true, lastSyncedAt: true },
   });
-  if (!customer || readMarks(customer.rawData).gone || readMarks(customer.rawData).stale) return true;
+  // One not read since this was connected may be somebody else's by now.
+  if (!customer || !isCurrent(owner, customer)) return true;
   if (customer.contactId) {
     await linkWaitingReports(tx, owner, [claimId], customer.contactId, [customer.name]);
   }

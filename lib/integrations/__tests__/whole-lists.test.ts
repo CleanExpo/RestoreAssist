@@ -56,8 +56,8 @@ describe("MYOB", () => {
     expect(ids(await client.fetchJobs())).toEqual(["1", "2"]);
   });
   it.each([
-    ["a link back to a page it gave", { Items: [], NextPageLink: `${HOST}?$skip=1` }],
-    ["a link with no place in it", { Items: [], NextPageLink: HOST }],
+    ["a link back to a page it gave", { Items: [{ UID: "a" }], NextPageLink: `${HOST}?$skip=1` }],
+    ["a link with no place in it", { Items: [{ UID: "a" }], NextPageLink: HOST }],
     ["fewer records than it counts", { Items: [{ UID: "a" }], Count: 2, NextPageLink: null }],
     ["no list", {}],
   ])("fails on %s", async (_, body) => {
@@ -75,7 +75,58 @@ describe("MYOB", () => {
   });
 });
 
+/** One left the list between two pages, and the next moved up past the reader. */
+describe("a list that gets shorter while it is read", () => {
+  const second = (path: string) => /skip=1|STARTPOSITION 1000|[?&]page=2/.test(path);
+  const thousand = Array.from({ length: 1000 }, (_, n) => ({ Id: String(n), DisplayName: "M" }));
+  it.each([
+    ["MYOB", () => new MYOBClient("i"), (path: string, all: boolean) =>
+      second(path)
+        ? { Items: [{ UID: "c" }], Count: 2 + Number(all), NextPageLink: null }
+        : { Items: [{ UID: "a" }, { UID: "b" }], Count: 3, NextPageLink: "https://elsewhere.example/file/Contact/Customer?$skip=1" }, 3],
+    ["Xero", () => new XeroClient("i"), (path: string, all: boolean) => ({
+      Contacts: (second(path) ? ["c"] : ["a", "b"]).map((id) => ({ ContactID: id, Name: id, IsCustomer: true })),
+      pagination: { page: second(path) ? 2 : 1, pageCount: 2, itemCount: second(path) && !all ? 2 : 3 },
+    }), 3],
+    ["QuickBooks", () => new QuickBooksClient("i"), (path: string, all: boolean) => ({
+      QueryResponse: second(path)
+        ? { Customer: ["999", "1000"].map((Id) => ({ Id, DisplayName: "M" })), ...(all ? {} : { totalCount: 1000 }) }
+        : { Customer: thousand, totalCount: 1001 },
+    }), 1001],
+    ["Ascora", () => new AscoraClient("i"), (path: string, all: boolean) => ({
+      data: [{ id: second(path) ? "b" : "a", name: "M" }],
+      meta: { last_page: 2, total: second(path) && !all ? 1 : 2 },
+    }), 2],
+  ] as const)("reads %s again, and gives up when it never holds still", async (_, make, answer, count) => {
+    let reads = 0;
+    const once = answering<{ fetchClients(): Promise<unknown[]> }>(make(), (path) =>
+      answer(path, second(path) && ++reads > 1));
+    expect(await once.client.fetchClients()).toHaveLength(count);
+    expect(once.asked).toHaveLength(4);
+    vi.restoreAllMocks();
+    const never = answering<{ fetchClients(): Promise<unknown[]> }>(make(), (path) => answer(path, false));
+    await expect(never.client.fetchClients()).rejects.toThrow("kept changing");
+  });
+});
+
 describe("QuickBooks", () => {
+  it("remembers how many there are when only the first page says", async () => {
+    const thousand = Array.from({ length: 1000 }, (_, n) => ({ Id: String(n), DisplayName: "M" }));
+    const { client } = answering(new QuickBooksClient("i"), (path) => ({
+      QueryResponse: path.includes("STARTPOSITION 1000")
+        ? { Customer: ["999", "1000"].map((Id) => ({ Id, DisplayName: "M" })) }
+        : { Customer: thousand, totalCount: 1002 },
+    }));
+    await expect(client.fetchClients()).rejects.toThrow("1001 of 1002");
+  });
+  it.each([
+    ["nothing where the customers should be", { Customer: null }],
+    ["another kind of record", { Invoice: [{ Id: "1" }] }],
+    ["words", "unavailable"],
+  ])("does not take %s for an empty list", async (_, QueryResponse) => {
+    const { client } = answering(new QuickBooksClient("i"), () => ({ QueryResponse }));
+    await expect(client.fetchClients()).rejects.toThrow("not a list");
+  });
   const start = (path: string) => Number(/STARTPOSITION (\d+)/.exec(path)?.[1] ?? 1);
   const page = (all: number[], path: string) =>
     all.slice(start(path) - 1, start(path) + 999).map((id) => ({ Id: String(id), DisplayName: "Mock" }));

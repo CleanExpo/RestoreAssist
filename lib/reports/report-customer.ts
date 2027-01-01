@@ -1,3 +1,4 @@
+import type { ReportStatus } from "@prisma/client";
 import type { NextRequest } from "next/server";
 import { apiError } from "@/lib/api-errors";
 import type { ownRecords } from "@/lib/auth/own-records";
@@ -24,7 +25,7 @@ export const customerMovedRefusal = (request: NextRequest) =>
   apiError(request, {
     code: "CONFLICT",
     message:
-      "The customer on this report has changed since you opened it. Reload the page, then make your change again",
+      "This report or its customer has changed since you opened it. Reload the page, then make your change again",
     status: 409,
     stage: "customer-moved",
   });
@@ -40,10 +41,13 @@ export const customerMovedRefusal = (request: NextRequest) =>
  */
 export async function checkReportCustomer(
   request: NextRequest,
-  report: ReportCustomer & { status: string },
+  report: ReportCustomer & { status: ReportStatus },
   own: Awaited<ReturnType<typeof ownRecords>>,
   edit: { clientName?: string | null; shown?: unknown },
-): Promise<{ refusal: ReturnType<typeof apiError> } | { refusal: null; where: ReportCustomer }> {
+): Promise<
+  | { refusal: ReturnType<typeof apiError> }
+  | { refusal: null; where: ReportCustomer & { status?: ReportStatus } }
+> {
   const shown = readShown(edit.shown);
   if (shown && (shown.clientId !== report.clientId || shown.clientName !== report.clientName)) {
     return { refusal: customerMovedRefusal(request) };
@@ -82,7 +86,14 @@ export async function checkReportCustomer(
   }
   return {
     refusal: null,
-    where: { clientId: report.clientId, clientName: report.clientName },
+    where: {
+      clientId: report.clientId,
+      clientName: report.clientName,
+      // A new name is for a report nobody finishes meanwhile.
+      ...(edit.clientName !== undefined && edit.clientName !== report.clientName
+        ? { status: report.status }
+        : {}),
+    },
   };
 }
 

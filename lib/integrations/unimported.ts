@@ -7,7 +7,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
-import { importable, type ImportSource } from "@/lib/integrations/synced-marks";
+import { importable, importSourceOf } from "@/lib/integrations/synced-marks";
 
 const TABLES = {
   clients: {
@@ -35,11 +35,12 @@ export function readPlace(text: string): string | null {
 
 /**
  * The records after `after`. Counting rows to skip would pass over some when
- * others are imported between two pages.
+ * others are imported between two pages. `connection` is the one they are from,
+ * another each time it is connected.
  */
 export async function unimportedPage<Row>(
   kind: keyof typeof TABLES,
-  integration: { id: string; workspaceId?: string | null; source: Omit<ImportSource, "name"> },
+  integrationId: string,
   own: Awaited<ReturnType<typeof ownRecords>>,
   {
     after,
@@ -49,7 +50,14 @@ export async function unimportedPage<Row>(
   }: { after: string | null; take: number; search?: string; status?: string },
   /** The records themselves, read as they were when the page was. */
   read: (tx: Prisma.TransactionClient, ids: string[]) => Promise<Row[]>,
-): Promise<{ rows: Row[]; total: number; version: string; hasMore: boolean; next: string | null }> {
+): Promise<{
+  rows: Row[];
+  total: number;
+  version: string;
+  hasMore: boolean;
+  next: string | null;
+  connection: string;
+}> {
   const { from, searched, copy, link } = TABLES[kind];
   const like = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
   const found = search
@@ -61,25 +69,38 @@ export async function unimportedPage<Row>(
   const left = own.NOT
     ? Prisma.sql`AND NOT (l."createdAt" >= ${own.NOT.createdAt.gte} AND l."createdAt" < ${own.NOT.createdAt.lt})`
     : Prisma.empty;
-  const where = Prisma.sql`${from} e WHERE e."integrationId" = ${integration.id}
-    AND NOT EXISTS (
-      SELECT 1 FROM ${copy} l
-      WHERE l."id" = e.${link} AND l."userId" = ${own.userId}
-        AND l."workspaceId" IS NOT DISTINCT FROM ${integration.workspaceId ?? null} ${left}
-    ) AND ${importable(integration.source)} ${found} ${inStatus}`;
   const next = after ? Prisma.sql`AND e."id" > ${after}` : Prisma.empty;
   // One moment for all of it: a version of another moment would pass off this
-  // page as part of a list it is not on.
+  // page as part of a list it is not on, and another connection's as this one's.
   return prisma.$transaction(
     async (tx) => {
-      const found = await tx.$queryRaw<Array<{ id: string }>>(
+      const integration = await tx.integration.findUniqueOrThrow({
+        where: { id: integrationId },
+        select: {
+          provider: true,
+          status: true,
+          config: true,
+          workspaceId: true,
+          tenantId: true,
+          realmId: true,
+          companyId: true,
+        },
+      });
+      const source = importSourceOf(integration, "");
+      const where = Prisma.sql`${from} e WHERE e."integrationId" = ${integrationId}
+        AND NOT EXISTS (
+          SELECT 1 FROM ${copy} l
+          WHERE l."id" = e.${link} AND l."userId" = ${own.userId}
+            AND l."workspaceId" IS NOT DISTINCT FROM ${integration.workspaceId} ${left}
+        ) AND ${importable(source)} ${found} ${inStatus}`;
+      const listed = await tx.$queryRaw<Array<{ id: string }>>(
         Prisma.sql`SELECT e."id" FROM ${where} ${next} ORDER BY e."id" LIMIT ${take + 1}`,
       );
       const [{ total, version }] = await tx.$queryRaw<Array<{ total: number; version: string }>>(
         Prisma.sql`SELECT COUNT(*)::int AS "total", md5(COALESCE(string_agg(e."id", ',' ORDER BY e."id"), '')) AS "version" FROM ${where}`,
       );
-      const page = found.slice(0, take).map((row) => row.id);
-      const hasMore = found.length > take;
+      const page = listed.slice(0, take).map((row) => row.id);
+      const hasMore = listed.length > take;
       return {
         rows: await read(tx, page),
         total,
@@ -87,6 +108,7 @@ export async function unimportedPage<Row>(
         version,
         hasMore,
         next: hasMore ? (page.at(-1) ?? null) : null,
+        connection: source.connection.id ?? "",
       };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },

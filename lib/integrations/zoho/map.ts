@@ -326,13 +326,11 @@ export function dealUpsertBody(job: RaJobPush): {
 } {
   const number = job.number?.trim();
   const dealName = `${number ? `${number} — ` : ""}${job.address}`.slice(0, 120);
-  const description = [
-    job.description?.trim(),
-    dealSource(job.id),
-  ]
+  // Which job it is stays whole, however long the rest is.
+  const source = dealSource(job.id);
+  const description = [job.description?.trim().slice(0, 32000 - source.length - 2), source]
     .filter(Boolean)
-    .join("\n\n")
-    .slice(0, 32000);
+    .join("\n\n");
   const record: Record<string, unknown> = {
     Deal_Name: dealName || `RestoreAssist ${job.id}`.slice(0, 120),
     Stage: zohoDealStage(job.status),

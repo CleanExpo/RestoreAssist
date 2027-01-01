@@ -117,8 +117,21 @@ export async function POST(
 
     // Parse request body for sync type
     const body = await readObject(request);
-    const syncClients = body.syncClients !== false;
-    const syncJobs = body.syncJobs !== false;
+    const { syncClients = true, syncJobs = true } = body;
+    if (typeof syncClients !== "boolean" || typeof syncJobs !== "boolean") {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "syncClients and syncJobs must be true or false",
+        status: 400,
+      });
+    }
+    if (!syncClients && !syncJobs) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Choose clients, jobs or both to sync",
+        status: 400,
+      });
+    }
 
     if (provider === "XERO") {
       const client = await createXeroClient(integration.id);
@@ -149,6 +162,7 @@ export async function POST(
     try {
       // Create client and sync
       const client = await createClientForIntegration(integration.id);
+      client.forConnection(integration.config);
 
       let clientsCount = 0;
       let jobsCount = 0;

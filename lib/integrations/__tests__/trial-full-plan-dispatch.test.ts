@@ -76,14 +76,16 @@ vi.mock("@/lib/prisma", () => ({
     invoice: { findFirst: (...a: unknown[]) => h.invoiceFindFirst(...a) },
     zohoSyncJob: {
       findMany: async () => h.zohoJobs,
+      findUnique: async () => h.zohoJobs[0],
       updateMany: (...a: unknown[]) => h.zohoJobUpdateMany(...a),
       update: (...a: unknown[]) => h.zohoJobUpdate(...a),
     },
-    externalClient: { upsert: async () => ({}) },
-    externalJob: { upsert: async () => ({}) },
+    externalClient: { upsert: async () => ({}), findUnique: async () => null },
+    externalJob: { upsert: async () => ({}), findUnique: async () => null },
     $transaction: (save: (tx: unknown) => unknown) =>
       save({
-        $queryRaw: async () => [],
+        $queryRaw: async (sql: { sql: string }) =>
+          sql.sql.includes('FROM "Integration"') ? [h.integration] : [],
         $executeRaw: async () => 1,
         externalJob: { upsert: async () => ({}) },
       }),
@@ -105,6 +107,9 @@ vi.mock("@/lib/integrations/zoho/client", () => ({
   ZohoClient: class {
     constructor(id: string) {
       h.zohoClientIds.push(id);
+    }
+    forConnection() {
+      return this;
     }
     upsertRecord(...a: unknown[]) {
       return h.zohoUpsert(...a);
@@ -489,8 +494,8 @@ describe("Zoho outbound queue (processZohoSyncBatch)", () => {
     expect(h.zohoClientIds).toEqual([]);
     expect(h.integrationFindManyCalls).toBe(1);
     // Recorded as the delivery failure path records it.
-    expect(h.zohoJobUpdate).toHaveBeenCalledWith({
-      where: { id: "zjob-1" },
+    expect(h.zohoJobUpdateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "zjob-1", status: "PROCESSING" }),
       data: { status: "PENDING", retryCount: 1, errorMessage: "No active Zoho connection" },
     });
     expect(h.integrationUpdateMany).not.toHaveBeenCalled();
@@ -503,8 +508,8 @@ describe("Zoho outbound queue (processZohoSyncBatch)", () => {
     h.integrationFindManyQueue = [[]];
     await processZohoSyncBatch();
     expect(h.zohoUpsert).not.toHaveBeenCalled();
-    expect(h.zohoJobUpdate).toHaveBeenCalledWith({
-      where: { id: "zjob-1" },
+    expect(h.zohoJobUpdateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "zjob-1", status: "PROCESSING" }),
       data: { status: "FAILED", retryCount: 3, errorMessage: "No active Zoho connection" },
     });
     expect(h.integrationUpdateMany).toHaveBeenCalledWith({

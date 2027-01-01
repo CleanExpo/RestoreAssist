@@ -161,10 +161,9 @@ export async function GET(
           status: 400,
         });
       }
-      const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
-      const { rows: clients, total, version, hasMore, next } = await unimportedPage(
+      const { rows: clients, total, version, hasMore, next, connection } = await unimportedPage(
         "clients",
-        { ...integration, source },
+        integration.id,
         await ownRecords(session.user.id),
         { after, take: limit, search },
         (tx, ids) =>
@@ -180,7 +179,7 @@ export async function GET(
         clients: clients.map((client) => ({ ...client, contactId: null })),
         pagination: { limit, total, version, hasMore, next },
         // Another one each time it is connected.
-        connection: source.connection.id ?? "",
+        connection,
       });
     }
 
@@ -298,7 +297,16 @@ export async function POST(
     }
 
     const workspaceId = integration.workspaceId ?? null;
+    const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
     const body = await readObject(request);
+    // What was ticked was read from the connection the page was shown.
+    if (body.connection !== undefined && body.connection !== (source.connection.id ?? "")) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: `${PROVIDER_CONFIG[provider].name} was connected again since this list was loaded. Load it again, then choose what to import`,
+        status: 409,
+      });
+    }
     const clientIds = readIds(body.clientIds, "clientIds");
     if ("problem" in clientIds) {
       return apiError(request, {
@@ -340,7 +348,6 @@ export async function POST(
     errors.push(...outOfDate);
 
     const own = await ownRecords(session.user.id);
-    const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
     const connection = heldConnection({ ...integration, userId: session.user.id });
     const importRecord = async (
       row: { id: string; externalId: string },
@@ -368,7 +375,12 @@ export async function POST(
           const refused = notImportable(externalClient, source);
           /** Their jobs that were imported without them get them now. */
           const linkReports = async (contactId: string) => {
-            const reports = await holdReportsOfSyncedClient(tx, integration.id, externalId);
+            const reports = await holdReportsOfSyncedClient(
+              tx,
+              integration.id,
+              externalId,
+              connection,
+            );
             if (reports.length === 0) return;
             const client = await tx.client.findUniqueOrThrow({
               where: { id: contactId },
@@ -390,11 +402,9 @@ export async function POST(
             // Held, so it is not deleted just before this says it is here.
             (await lockClient(tx, externalClient.contactId))
           ) {
-            // Asked for again: anything learnt since still fills in a blank.
-            if (!refused) {
-              await fillBlankClientDetails(tx, externalClient.contactId, details);
-              await linkReports(externalClient.contactId);
-            }
+            // Asked for again. Their details were filled in the first time, so
+            // one that is empty now was taken off since and stays off.
+            if (!refused) await linkReports(externalClient.contactId);
             return;
           }
           if (refused) throw new ImportRefusedError(refused);

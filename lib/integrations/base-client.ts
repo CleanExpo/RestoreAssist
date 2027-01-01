@@ -16,12 +16,19 @@ import {
   ConnectionChangedError,
   SupersededError,
   SyncStoppedError,
+  changeCompany,
+  companyOf,
   holdConnection,
   markGone,
   markStale,
   settleCompany,
 } from "@/lib/integrations/synced-marks";
+import { newConnection } from "./connection";
+import { isOAuthIntegration } from "./identity";
 import {
+  InvalidOAuthIntegrationError,
+  disconnectIntegration,
+  encryptToken,
   getTokens,
   assertOAuthIntegration,
   storeTokens,
@@ -61,6 +68,43 @@ export interface TokenResponse {
   token_type?: string;
 }
 
+/** What the provider says beside the code when somebody comes back from it. */
+export interface CallbackDetails {
+  /** The QuickBooks company. */
+  realmId?: string | null;
+  /** Where the Zoho account is. */
+  region?: string | null;
+}
+
+type Tokens = Awaited<ReturnType<typeof getTokens>>;
+
+/** Records left the list while it was read, so some may have been passed over. */
+export class ListMovedError extends Error {}
+
+/** The most a list has said it holds. Throws once it says less. */
+export function atLeast(
+  what: string,
+  before: number | undefined,
+  now: number | null | undefined,
+): number | undefined {
+  if (typeof now !== "number") return before;
+  if (before !== undefined && now < before) {
+    throw new ListMovedError(`${what} list kept changing while it was read. Sync again shortly`);
+  }
+  return now;
+}
+
+/** Reads a whole list again when it moved, a few times at most. */
+export async function readWhole<T>(read: () => Promise<T>): Promise<T> {
+  for (let again = 2; ; again--) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!(error instanceof ListMovedError) || again === 0) throw error;
+    }
+  }
+}
+
 export abstract class BaseIntegrationClient {
   protected integrationId: string;
   protected provider: IntegrationProvider;
@@ -78,12 +122,14 @@ export abstract class BaseIntegrationClient {
   abstract getAuthUrl(redirectUri: string, state: string): string;
 
   /**
-   * Exchange authorization code for tokens
+   * Exchanges the code for tokens and keeps them with whose they are, all at
+   * once: until then it is still the connection it was.
    */
   abstract exchangeCodeForTokens(
     code: string,
     redirectUri: string,
     codeVerifier?: string,
+    said?: CallbackDetails,
   ): Promise<TokenResponse>;
 
   /**
@@ -101,6 +147,164 @@ export abstract class BaseIntegrationClient {
    */
   abstract fetchJobs(): Promise<ExternalJobData[]>;
 
+  /** `Integration.config` of the connection this works for. */
+  private began: string | null | undefined;
+
+  /** Works for this connection and no later one. Otherwise for the first it reads. */
+  forConnection(config: string | null | undefined): this {
+    if (this.began !== undefined && this.began !== (config ?? null)) {
+      throw new ConnectionChangedError();
+    }
+    this.began = config ?? null;
+    return this;
+  }
+
+  /** The tokens there are now, as long as it is still the same connection. */
+  protected async tokens(): Promise<Tokens> {
+    const tokens = await getTokens(this.integrationId, this.provider);
+    this.forConnection(tokens.config);
+    return tokens;
+  }
+
+  /** Notes a failure on the connection it happened on. */
+  protected async noteError(message: string): Promise<void> {
+    await markIntegrationError(this.integrationId, message, this.provider, {
+      config: this.began,
+    });
+  }
+
+  /** The connection as it is before somebody connects it. */
+  protected async beforeConnecting() {
+    const row = await prisma.integration.findUnique({
+      where: { id: this.integrationId },
+      select: {
+        provider: true,
+        name: true,
+        icon: true,
+        config: true,
+        tenantId: true,
+        realmId: true,
+        companyId: true,
+        tokenExpiresAt: true,
+      },
+    });
+    if (!row || !isOAuthIntegration(row, this.provider)) throw new InvalidOAuthIntegrationError();
+    return row;
+  }
+
+  /**
+   * Keeps new credentials together with whose they are and when they came.
+   * Refused when somebody has connected or disconnected since `before` was read.
+   */
+  protected async keepConnection(
+    before: Awaited<ReturnType<BaseIntegrationClient["beforeConnecting"]>>,
+    tokens: TokenResponse,
+    owner: { tenantId?: string; realmId?: string; companyId?: string } = {},
+  ): Promise<void> {
+    if (typeof tokens.access_token !== "string" || !tokens.access_token.trim()) {
+      throw new Error("Token exchange returned invalid credentials");
+    }
+    const config = newConnection();
+    await prisma.$transaction(async (tx) => {
+      const { count } = await tx.integration.updateMany({
+        where: { id: this.integrationId, config: before.config ?? null },
+        data: {
+          accessToken: encryptToken(tokens.access_token),
+          refreshToken: tokens.refresh_token ? encryptToken(tokens.refresh_token) : null,
+          tokenExpiresAt: tokens.expires_in
+            ? new Date(Date.now() + tokens.expires_in * 1000)
+            : null,
+          ...owner,
+          status: "CONNECTED",
+          syncError: null,
+          config,
+        },
+      });
+      if (count === 0) throw new ConnectionChangedError();
+      await changeCompany(
+        tx,
+        { id: this.integrationId, provider: this.provider },
+        companyOf(before),
+        companyOf({ ...before, ...owner }),
+      );
+    }, TX);
+    this.began = config;
+  }
+
+  /**
+   * Renews the tokens. What comes back is only for the connection, and the
+   * token, it was asked with. Another request may have renewed it meanwhile,
+   * and then theirs are the ones to use. `endsIt` is for a provider whose
+   * refusal means somebody must connect again.
+   */
+  protected async renew(
+    ask: (refreshToken: string) => Promise<Response>,
+    endsIt = true,
+  ): Promise<void> {
+    const tokens = await this.tokens();
+    if (!tokens.refreshToken) {
+      throw new Error("No refresh token available");
+    }
+    const response = await ask(tokens.refreshToken);
+    if (!response.ok) {
+      const error = await response.text();
+      // RA-1308 — 400 invalid_grant / 401 / 403 means the refresh token is
+      // permanently dead (user revoked app, reauth needed). DISCONNECT so the
+      // UI can prompt reconnect. Other failures (5xx, network) stay in ERROR
+      // so retry can recover.
+      const isTerminal =
+        response.status === 401 ||
+        response.status === 403 ||
+        (response.status === 400 && /invalid_grant/i.test(error));
+      return this.renewalFailed(
+        tokens,
+        new Error(`Token refresh failed: ${error}`),
+        endsIt && isTerminal,
+      );
+    }
+    await this.keepRenewed(tokens, await response.json());
+  }
+
+  private async renewedMeanwhile(asked: Tokens): Promise<boolean> {
+    const now = await this.tokens();
+    return now.accessToken !== null && now.sealed !== asked.sealed;
+  }
+
+  /** Throws `error`, unless another request has renewed them. */
+  protected async renewalFailed(asked: Tokens, error: Error, isTerminal: boolean): Promise<void> {
+    if (await this.renewedMeanwhile(asked)) return;
+    const held = { config: asked.config, sealed: asked.sealed };
+    if (isTerminal) {
+      await disconnectIntegration(this.integrationId, this.provider, { held });
+    } else {
+      await markIntegrationError(this.integrationId, error.message, this.provider, held);
+    }
+    throw error;
+  }
+
+  protected async keepRenewed(
+    asked: Tokens,
+    answer: TokenResponse,
+    tenantId?: string,
+  ): Promise<void> {
+    if (typeof answer?.access_token !== "string" || !answer.access_token.trim()) {
+      throw new Error("Token refresh returned invalid credentials");
+    }
+    try {
+      await storeTokens(
+        this.integrationId,
+        answer.access_token,
+        answer.refresh_token || asked.refreshToken || undefined,
+        answer.expires_in,
+        this.provider,
+        { renews: { config: asked.config, sealed: asked.sealed }, tenantId },
+      );
+    } catch (error) {
+      if (error instanceof ConnectionChangedError && (await this.renewedMeanwhile(asked))) return;
+      throw error;
+    }
+  }
+
   /**
    * Make an authenticated API request
    */
@@ -108,7 +312,7 @@ export abstract class BaseIntegrationClient {
     endpoint: string,
     options: RequestInit = {},
   ): Promise<T> {
-    const tokens = await getTokens(this.integrationId, this.provider);
+    const tokens = await this.tokens();
 
     if (!tokens.accessToken) {
       throw new Error("No access token available");
@@ -128,7 +332,7 @@ export abstract class BaseIntegrationClient {
     if (needsRefresh && tokens.refreshToken) {
       await this.refreshAccessToken();
       // Re-fetch tokens after refresh
-      const newTokens = await getTokens(this.integrationId, this.provider);
+      const newTokens = await this.tokens();
       if (!newTokens.accessToken) {
         throw new Error("Failed to refresh access token");
       }
@@ -150,30 +354,11 @@ export abstract class BaseIntegrationClient {
 
     if (!response.ok) {
       const errorText = await response.text();
-      await markIntegrationError(
-        this.integrationId,
-        `API Error ${response.status}: ${errorText}`,
-        this.provider,
-      );
+      await this.noteError(`API Error ${response.status}: ${errorText}`);
       throw new Error(`API request failed: ${response.status} ${errorText}`);
     }
 
     return response.json();
-  }
-
-  /**
-   * Store tokens after successful OAuth exchange
-   */
-  protected async handleTokenResponse(
-    tokenResponse: TokenResponse,
-  ): Promise<void> {
-    await storeTokens(
-      this.integrationId,
-      tokenResponse.access_token,
-      tokenResponse.refresh_token,
-      tokenResponse.expires_in,
-      this.provider,
-    );
   }
 
   /**
@@ -199,6 +384,7 @@ export abstract class BaseIntegrationClient {
       this.provider,
       startedAt,
       tx,
+      { config: this.began },
     );
   }
 
@@ -225,17 +411,25 @@ export abstract class BaseIntegrationClient {
     const syncType = kind === "clients" ? "CLIENTS" : "JOBS";
     let kept: Saved = { saved: 0, failed: [] };
     this.unsaved[kind] = 0;
-    const readFrom = new Date();
+    let readFrom = new Date();
     try {
       const owner = await syncOwner(this.integrationId);
+      // The same one for clients and jobs, or nothing of the second.
+      this.forConnection(owner.config);
       await prisma.$transaction(async (tx) => {
         await holdConnection(tx, this.integrationId, owner, true);
         await settleCompany(tx, this.integrationId, owner.company);
+        // No two begin at the same moment, so one of them is always the later:
+        // the connection is held until the moment has passed.
+        readFrom = new Date();
+        await new Promise((resolve) => setTimeout(resolve, 2));
       }, TX);
+      const list = await fetchAll();
+      if (list.some(({ externalId }) => typeof externalId !== "string" || !externalId.trim())) {
+        throw new Error(`${this.config.name} gave a record without its number. Nothing was saved`);
+      }
       // One listed twice is one record, and is counted as one.
-      const records = [
-        ...new Map((await fetchAll()).map((record) => [record.externalId, record])).values(),
-      ];
+      const records = [...new Map(list.map((record) => [record.externalId, record])).values()];
       kept = await save(records, readFrom, owner);
       const { saved, failed, error } = kept;
       await prisma.$transaction(async (tx) => {
@@ -259,7 +453,10 @@ export abstract class BaseIntegrationClient {
     } catch (error) {
       if (error instanceof SyncStoppedError && error.kept) kept = error.kept;
       // The later one says how the list is. This one is not a failure.
-      if (error instanceof SupersededError) return kept.saved;
+      if (error instanceof SupersededError) {
+        this.unsaved[kind] = error.unsaved;
+        return kept.saved;
+      }
       // Nothing is noted on a connection this sync is not for.
       if (error instanceof ConnectionChangedError) throw error;
       await this.logSyncResult(

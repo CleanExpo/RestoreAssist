@@ -8,17 +8,17 @@ export interface Connection {
   id: string | null;
   /** What was read before this is from an earlier connection. */
   since: Date | null;
-  /** Being connected, not finished, or disconnected. Nothing may come in. */
+  /** Disconnected. Nothing may come in. */
   pending: boolean;
 }
 
-/** What `config` holds from when connecting begins until it is finished. */
-export const beginConnection = (): string =>
+/** What `config` holds while nothing is connected, another one each time. */
+export const noConnection = (): string =>
   JSON.stringify({ connection: { id: crypto.randomUUID() } });
 
-/** The same connection, finished now. */
-export const finishConnection = (config: string, now = new Date()): string =>
-  JSON.stringify({ connection: { id: readConnection(config).id, since: now.toISOString() } });
+/** What `config` holds for a connection made now. */
+export const newConnection = (now = new Date()): string =>
+  JSON.stringify({ connection: { id: crypto.randomUUID(), since: now.toISOString() } });
 
 export function readConnection(config: string | null | undefined): Connection {
   const none = { id: null, since: null, pending: false };

@@ -25,11 +25,18 @@ import ImportModal from "../ImportModal";
 
 type JsonBody = Record<string, unknown>;
 
+/** As the server answers: a list always says how many there are. */
+function withTotal(body: JsonBody): JsonBody {
+  const rows = body.clients ?? body.jobs;
+  if (!Array.isArray(rows)) return body;
+  return { ...body, pagination: { total: rows.length, ...(body.pagination as object) } };
+}
+
 function jsonResponse(body: JsonBody, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
-    json: async () => body,
+    json: async () => withTotal(body),
   } as Response;
 }
 
@@ -531,7 +538,11 @@ describe("ImportModal keeps what it still has to say", () => {
     fireEvent.click(screen.getByText("Another business"));
     fireEvent.click(screen.getByText("Import Selected"));
     await waitFor(() => expect(posted).toHaveBeenCalled());
-    expect(posted.mock.calls[0][0]).toMatchObject({ clientIds: ["c-0"], rows: { "c-0": "other-row" } });
+    expect(posted.mock.calls[0][0]).toMatchObject({
+      connection: "second",
+      clientIds: ["c-0"],
+      rows: { "c-0": "other-row" },
+    });
   });
 
   it.each([
@@ -591,6 +602,45 @@ describe("ImportModal keeps what it still has to say", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Same customer/ }));
     await waitFor(() => expect(posted).toHaveLength(2));
     expect(posted[1]).toMatchObject({ rows: { "c-3": "c3" }, sameAs: { "c-3": "proof-c-3" } });
+  });
+
+  it.each([
+    ["ends before all of it was shown", { pagination: { total: 9, hasMore: false, next: null } }],
+    ["counts fewer than none", { pagination: { total: -1, next: null } }],
+    ["counts in parts", { pagination: { total: 1.5, next: null } }],
+    ["has one row twice", { clients: [...page(1), ...page(1)] }],
+  ])("shows nothing of a list that %s", async (_, answer) => {
+    threeClients(() => jsonResponse({}), () => answer as never);
+    render(<ImportModal isOpen onClose={() => {}} />);
+    fireEvent.click(await screen.findByText("ServiceM8"));
+    expect(await screen.findByText(/could not be loaded|unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText("Customer 1")).toBeNull();
+  });
+
+  it("loads the list again for the next page once a question was answered", async () => {
+    let starts = 0;
+    let answered = false;
+    threeClients(
+      () => {
+        if (answered) return jsonResponse({ success: true, imported: 1, failed: 0, errors: [] });
+        answered = true;
+        return jsonResponse({ success: false, imported: 0, failed: 1, errors: [same("c-0", "Kept")] }, 422);
+      },
+      (after) => {
+        if (after) return { clients: page(3), ...total(4, { next: null }) };
+        starts++;
+        return total(4, { next: "x" });
+      },
+    );
+    await openClients();
+    fireEvent.click(screen.getByText("Customer 0"));
+    fireEvent.click(screen.getByText("Import Selected"));
+    fireEvent.click(await screen.findByRole("button", { name: /Same customer/ }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Show more" })).toBeEnabled());
+    const before = starts;
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(starts).toBe(before + 1));
   });
 
   /** As the page holds it: closed when it asks to be. */

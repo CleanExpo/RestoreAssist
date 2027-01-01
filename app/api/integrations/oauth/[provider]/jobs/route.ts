@@ -40,6 +40,7 @@ import { readPlace, stillHere, unimportedPage } from "@/lib/integrations/unimpor
 import { TX } from "@/lib/integrations/save-synced";
 import {
   ConnectionChangedError,
+  customerProblem,
   cameIn,
   heldConnection,
   holdConnection,
@@ -158,10 +159,9 @@ export async function GET(
           status: 400,
         });
       }
-      const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
-      const { rows: jobs, total, version, hasMore, next } = await unimportedPage(
+      const { rows: jobs, total, version, hasMore, next, connection } = await unimportedPage(
         "jobs",
-        { ...integration, source },
+        integration.id,
         await ownRecords(session.user.id),
         { after, take: limit, search, status },
         (tx, ids) =>
@@ -177,7 +177,7 @@ export async function GET(
         jobs: jobs.map((job) => ({ ...job, claimId: null })),
         pagination: { limit, total, version, hasMore, next },
         // Another one each time it is connected.
-        connection: source.connection.id ?? "",
+        connection,
       });
     }
 
@@ -306,7 +306,16 @@ export async function POST(
     }
 
     const workspaceId = integration.workspaceId ?? null;
+    const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
     const body = await readObject(request);
+    // What was ticked was read from the connection the page was shown.
+    if (body.connection !== undefined && body.connection !== (source.connection.id ?? "")) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: `${PROVIDER_CONFIG[provider].name} was connected again since this list was loaded. Load it again, then choose what to import`,
+        status: 409,
+      });
+    }
     const jobIds = readIds(body.jobIds, "jobIds");
     if ("problem" in jobIds) {
       return apiError(request, {
@@ -344,7 +353,6 @@ export async function POST(
     errors.push(...missingFromSync(jobIds, externalJobs), ...outOfDate);
 
     const own = await ownRecords(session.user.id);
-    const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
     const connection = heldConnection({ ...integration, userId: session.user.id });
     // Whose reports are counted: see `deductCreditsAndTrackUsage`.
     const payer = (await getOrganizationOwner(session.user.id)) ?? session.user.id;
@@ -384,7 +392,7 @@ export async function POST(
           : null;
         const isGone = synced !== null && readMarks(synced.rawData).gone === true;
         // Not who they are now, so nothing is given to them.
-        const unread = synced && !isGone ? notImportable(synced, source) : null;
+        const unread = synced && customerProblem(synced, source);
         // Gone means deleted here, so there is no client until they are
         // imported again. One that is there but out of reach is refused.
         // One the other system no longer has is given to nobody.

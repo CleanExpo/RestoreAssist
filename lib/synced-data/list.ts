@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
-import { cameIn, importSourceOf, notImportable, readMarks } from "@/lib/integrations/synced-marks";
+import { cameIn, customerProblem, importSourceOf, notImportable, readMarks } from "@/lib/integrations/synced-marks";
 import { stillHere } from "@/lib/integrations/unimported";
 import type {
   ExternalDataSource,
@@ -96,6 +96,7 @@ async function listXeroClients(
       id: row.id,
       externalId: row.externalId,
       source: "xero" as const,
+      connection: source.connection.id ?? "",
       name: row.name,
       email: row.email,
       phone: row.phone,
@@ -280,12 +281,16 @@ async function listXeroJobs(
             integrationId: integration.id,
             externalId: { in: clientIds },
           },
-          select: { externalId: true, name: true },
+          select: { externalId: true, name: true, rawData: true, lastSyncedAt: true },
           take: clientIds.length,
         })
       : [];
   const clientNameByExternalId = new Map(
     clients.map((c) => [c.externalId, c.name]),
+  );
+  // The import refuses a job whose customer could not be read.
+  const waiting = new Set(
+    clients.filter((c) => customerProblem(c, source)).map((c) => c.externalId),
   );
 
   return {
@@ -295,6 +300,7 @@ async function listXeroJobs(
       id: row.id,
       externalId: row.externalId,
       source: "xero" as const,
+      connection: source.connection.id ?? "",
       title: row.title,
       status: row.status,
       clientName: row.clientExternalId
@@ -308,7 +314,10 @@ async function listXeroJobs(
       importedNativeId: importedAs(row.claimId),
       lastSyncedAt: row.lastSyncedAt.toISOString(),
       goneFromSource: readMarks(row.rawData).gone,
-      canImport: !importedAs(row.claimId) && !notImportable(row, source),
+      canImport:
+        !importedAs(row.claimId) &&
+        !notImportable(row, source) &&
+        !(row.clientExternalId && waiting.has(row.clientExternalId)),
     })),
   };
 }

@@ -150,6 +150,7 @@ export function SyncedClientsPanel({
         body: JSON.stringify({
           clientIds: [row.externalId],
           rows: { [row.externalId]: row.id },
+          connection: row.connection,
           ...(sameAs ? { sameAs: { [row.externalId]: sameAs } } : {}),
         }),
       });

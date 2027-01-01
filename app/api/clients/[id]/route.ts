@@ -169,7 +169,7 @@ export async function PUT(
     const { id } = await params;
     const body = await request.json();
     const name = sanitizeString(body.name, 200);
-    const email = sanitizeString(body.email, 320).toLowerCase();
+    const typedEmail = sanitizeString(body.email, 320).toLowerCase();
     const phone = sanitizeString(body.phone, 50);
     const address = sanitizeString(body.address, 500);
     const company = sanitizeString(body.company, 200);
@@ -187,7 +187,7 @@ export async function PUT(
     }
     const notes = notesResult.value;
 
-    if (!name || !email) {
+    if (!name || !typedEmail) {
       return apiError(request, {
         code: "VALIDATION",
         message: "Name and email are required",
@@ -245,6 +245,28 @@ export async function PUT(
       });
     }
 
+    // The email the form opened with. One nobody typed over is not an edit, and
+    // must not put back what somebody has corrected since.
+    const emailShown =
+      typeof body.emailShown === "string"
+        ? sanitizeString(body.emailShown, 320).toLowerCase()
+        : null;
+    const untouched = emailShown !== null && typedEmail === emailShown;
+    if (
+      emailShown !== null &&
+      !untouched &&
+      emailShown !== existingClient.email.toLowerCase() &&
+      typedEmail !== existingClient.email.toLowerCase()
+    ) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "This client's email has changed since you opened it. Reload the page, then make your change again",
+        status: 409,
+        stage: "client-changed",
+      });
+    }
+    const email = untouched ? existingClient.email : typedEmail;
     const emailChanged = email !== existingClient.email;
     const clientData = {
       name,

@@ -56,7 +56,7 @@ beforeEach(() => {
   disconnectIntegration.mockReset();
 
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
-  integrationFindFirst.mockResolvedValue({ id: "integration_1" });
+  integrationFindFirst.mockResolvedValue({ id: "integration_1", config: "as it was" });
   disconnectIntegration.mockResolvedValue(undefined);
 });
 
@@ -71,7 +71,10 @@ describe("POST /api/integrations/oauth/[provider]/disconnect", () => {
 
     expect(response.status).toBe(200);
     expect(body.success).toBe(true);
-    expect(disconnectIntegration).toHaveBeenCalledWith("integration_1", "XERO");
+    expect(disconnectIntegration).toHaveBeenCalledWith("integration_1", "XERO", {
+      held: expect.objectContaining({ config: "as it was" }),
+      deleteData: false,
+    });
   });
 
   it("still 404s when the user has no integration of that provider", async () => {

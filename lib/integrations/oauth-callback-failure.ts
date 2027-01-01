@@ -86,6 +86,7 @@ export function oauthSuccessToast(code: string | null, provider: string | null):
 
 export type OAuthCallbackFailureKind = Extract<
   OAuthErrorCode,
+  | "connection_not_ready"
   | "multiple_organisations"
   | "no_organisation"
   | "organisation_removed"
@@ -116,7 +117,8 @@ function failureKind(err: unknown): OAuthCallbackFailureKind {
   if (/No Xero organisation is authorised/i.test(text)) return "no_organisation";
   if (/no longer authorised/i.test(text)) return "organisation_removed";
   if (/token exchange failed \(\d{3}\)/i.test(text)) return "provider_rejected";
-  if (/binding changed/i.test(text)) return "connection_changed";
+  if (/company file list|company was not named/i.test(text)) return "connection_not_ready";
+  if (/(binding|connection) changed/i.test(text)) return "connection_changed";
   if (typeof code === "string" && NETWORK_CODES.has(code)) return "network";
   return "unknown";
 }

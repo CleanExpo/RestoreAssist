@@ -13,9 +13,18 @@ import {
   type Saved,
   type SyncOwner,
 } from "@/lib/integrations/save-synced";
-import { SyncStoppedError, holdConnection } from "@/lib/integrations/synced-marks";
+import {
+  SyncStoppedError,
+  changeCompany,
+  companyOf,
+  holdConnection,
+  nameCompany,
+} from "@/lib/integrations/synced-marks";
+import { newConnection, noConnection } from "../connection";
 import {
   BaseIntegrationClient,
+  atLeast,
+  readWhole,
   type ExternalClientData,
   type ExternalJobData,
   type TokenResponse,
@@ -197,21 +206,30 @@ export class XeroClient extends BaseIntegrationClient {
       tenantId = await this.discoverTenant(tokenResponse.access_token, original.data.tenantId);
     } catch (error) {
       // Failed/stale attempts must never change a newer completed connection.
-      await updateXeroBinding(original.data, {
-        tenantId: null, status: "ERROR",
-        syncError: error instanceof Error ? error.message : "Xero organisation lookup failed",
-      });
+      await prisma.$transaction(async tx => {
+        const noted = await updateXeroBinding(original.data, {
+          tenantId: null, status: "ERROR", config: noConnection(),
+          syncError: error instanceof Error ? error.message : "Xero organisation lookup failed",
+        }, tx);
+        // Whose records these are cannot be told afterwards.
+        if (noted.ok) await nameCompany(tx, this.integrationId, companyOf(original.data));
+      }, { timeout: 15_000 });
       throw error;
     }
-    const committed = await updateXeroBinding(original.data, {
-      accessToken: encrypt(tokenResponse.access_token),
-      refreshToken: tokenResponse.refresh_token ? encrypt(tokenResponse.refresh_token) : null,
-      tokenExpiresAt: tokenResponse.expires_in ? new Date(Date.now() + tokenResponse.expires_in * 1000) : null,
-      tenantId, status: "CONNECTED", syncError: null,
-    });
-    if (!committed.ok) throw new Error(committed.detail);
+    // The grant, whose it is and whose the records here are, or none of it.
+    const binding = await prisma.$transaction(async tx => {
+      const committed = await updateXeroBinding(original.data, {
+        accessToken: encrypt(tokenResponse.access_token),
+        refreshToken: tokenResponse.refresh_token ? encrypt(tokenResponse.refresh_token) : null,
+        tokenExpiresAt: tokenResponse.expires_in ? new Date(Date.now() + tokenResponse.expires_in * 1000) : null,
+        tenantId, status: "CONNECTED", syncError: null, config: newConnection(),
+      }, tx);
+      if (!committed.ok) throw new Error(committed.detail);
+      await changeCompany(tx, original.data, companyOf(original.data), companyOf(committed.data));
+      return committed.data;
+    }, { timeout: 15_000 });
     this.tenantId = tenantId;
-    this.binding = committed.data;
+    this.binding = binding;
     return tokenResponse;
   }
 
@@ -449,6 +467,10 @@ export class XeroClient extends BaseIntegrationClient {
    */
   async fetchClients(): Promise<ExternalClientData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
+    return readWhole(() => this.readClients());
+  }
+
+  private async readClients(): Promise<ExternalClientData[]> {
     const allClients: ExternalClientData[] = [];
     const seen = new Set<string>();
     const said: XeroPagination = {};
@@ -508,6 +530,10 @@ export class XeroClient extends BaseIntegrationClient {
    */
   async fetchJobs(): Promise<ExternalJobData[]> {
     await assertOAuthIntegration(this.integrationId, this.provider);
+    return readWhole(() => this.readJobs());
+  }
+
+  private async readJobs(): Promise<ExternalJobData[]> {
     const allJobs: ExternalJobData[] = [];
     const seen = new Set<string>();
     const said: XeroPagination = {};
@@ -569,8 +595,8 @@ export class XeroClient extends BaseIntegrationClient {
       throw new Error(`Xero gave page ${pagination.page} of the list for page ${page}`);
     }
     const promised = said.pageCount != null && page > 1;
-    said.pageCount = pagination?.pageCount ?? said.pageCount;
-    said.itemCount = pagination?.itemCount ?? said.itemCount;
+    said.pageCount = atLeast("Xero", said.pageCount, pagination?.pageCount);
+    said.itemCount = atLeast("Xero", said.itemCount, pagination?.itemCount);
     const more =
       said.pageCount != null ? page < said.pageCount : listed >= XERO_PAGE_SIZE;
     // With no count of pages, an empty one after a full one is the end.

@@ -119,6 +119,7 @@ describe("QuickBooksClient.getPayment", () => {
       "integ_1",
       expect.stringContaining("404"),
       "QUICKBOOKS",
+      expect.anything(),
     );
 
     fetchSpy.mockRestore();

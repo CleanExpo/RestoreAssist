@@ -4,7 +4,8 @@
  */
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { unmarked } from "@/lib/integrations/synced-marks";
+import { readConnection } from "@/lib/integrations/connection";
+import { importable, type HeldConnection } from "@/lib/integrations/synced-marks";
 
 /**
  * Holds the client until the transaction ends, so two synced records with one
@@ -43,16 +44,19 @@ export async function findClientByEmail(
 } | null> {
   const mailbox = mailboxOf(email);
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`client-email:${own.userId}:${mailbox}`}, 0))`;
+  // Ones kept with a space around them, before that was taken off.
+  const spaces = [" ", "\t", "\n", "\r", "\v", "\f", "\u00a0", "\ufeff"];
   // The database would read "_" and "%" in an email as standing for any letters.
   const literal = mailbox.replace(/[\\%_]/g, "\\$&");
   const alike = await tx.client.findMany({
     where: {
       ...own,
-      // Ones kept with a space around them, before that was taken off.
       OR: [
         { email: { equals: literal, mode: "insensitive" } },
-        { email: { contains: ` ${literal}`, mode: "insensitive" } },
-        { email: { contains: `${literal} `, mode: "insensitive" } },
+        ...spaces.flatMap((space) => [
+          { email: { contains: `${space}${literal}`, mode: "insensitive" as const } },
+          { email: { contains: `${literal}${space}`, mode: "insensitive" as const } },
+        ]),
       ],
     },
     select: { id: true, workspaceId: true, email: true, name: true, phone: true },
@@ -167,16 +171,22 @@ export async function lockSyncedClient(
 
 /**
  * The reports made from this synced client's jobs, without any the other system
- * no longer has or the last sync could not read: those may be somebody else's. A sync cannot give those jobs to another client until the
- * transaction ends.
+ * no longer has, the last sync could not read, or nobody has read since this was
+ * connected: those may be somebody else's. A sync cannot give those jobs to
+ * another client until the transaction ends.
  */
 export async function holdReportsOfSyncedClient(
   tx: Prisma.TransactionClient,
   integrationId: string,
   clientExternalId: string,
+  connection: Pick<HeldConnection, "company" | "config">,
 ): Promise<string[]> {
+  const read = importable({
+    company: connection.company,
+    connection: readConnection(connection.config),
+  });
   const jobs = await tx.$queryRaw<Array<{ claimId: string }>>(
-    Prisma.sql`SELECT e."claimId" FROM "ExternalJob" e WHERE "integrationId" = ${integrationId} AND "clientExternalId" = ${clientExternalId} AND "claimId" IS NOT NULL AND ${unmarked} ORDER BY e."id" FOR SHARE`,
+    Prisma.sql`SELECT e."claimId" FROM "ExternalJob" e WHERE "integrationId" = ${integrationId} AND "clientExternalId" = ${clientExternalId} AND "claimId" IS NOT NULL AND ${read} ORDER BY e."id" FOR SHARE`,
   );
   return jobs.map((job) => job.claimId);
 }

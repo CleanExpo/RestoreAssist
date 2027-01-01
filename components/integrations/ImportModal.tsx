@@ -210,12 +210,20 @@ export default function ImportModal({
     const rows: unknown = data[kind];
     if (
       !Array.isArray(rows) ||
-      !rows.every((row) => isText(row?.id) && isText(row?.externalId))
+      !rows.every((row) => isText(row?.id) && isText(row?.externalId)) ||
+      new Set(rows.map((row) => row.id)).size !== rows.length
     ) {
       throw new Error("Invalid import data");
     }
     const total: unknown = data.pagination?.total;
     const cursor: unknown = data.pagination?.next;
+    if (!Number.isSafeInteger(total) || (total as number) < 0) {
+      throw new Error("Invalid import data");
+    }
+    // One that ends before all of it was shown hides the rest.
+    if (!after && !isText(cursor) && rows.length < (total as number)) {
+      throw new Error("Import data is not all of it");
+    }
     // A list that goes on from where it was would never end.
     const used = after ? usedCursors.current[kind] : new Set<string>();
     if (after) used.add(after);
@@ -227,7 +235,7 @@ export default function ImportModal({
     }
     return {
       rows,
-      total: typeof total === "number" ? total : rows.length,
+      total: total as number,
       version: typeof data.pagination?.version === "string" ? data.pagination.version : null,
       next: isText(cursor) ? cursor : null,
       connection: typeof data.connection === "string" ? data.connection : "",
@@ -263,20 +271,16 @@ export default function ImportModal({
       new Set(rows.map((row) => row.id).filter((id) => now.has(id)));
     setLoadingMore(true);
     try {
-      const page = await fetchPage(
-        selectedProvider.toLowerCase(),
-        kind,
-        from,
-      );
+      const page = await fetchPage(selectedProvider.toLowerCase(), kind, from);
       const { rows, total } = page;
       if (version !== requestVersion.current) return;
       if (page.connection !== connection.current) {
         await fetchData(selectedProvider);
         return;
       }
-      const before = versions.current[kind];
-      if (before !== null && page.version !== before) {
+      if (page.version !== versions.current[kind]) {
         // Somebody imported or synced meanwhile, so the rows above may be in.
+        // After an import here nobody can tell what else changed.
         const first = await fetchPage(selectedProvider.toLowerCase(), kind);
         if (version !== requestVersion.current) return;
         if (first.connection !== connection.current) {
@@ -298,7 +302,8 @@ export default function ImportModal({
         toast("The list changed, so it was loaded again from the start.");
         return;
       }
-      versions.current[kind] = page.version;
+      const shown = add<{ id: string }>(kind === "clients" ? clients : jobs, rows).length;
+      if (!page.next && shown < total) throw new Error("Import data is not all of it");
       if (kind === "clients") setClients((now) => add(now, rows as ExternalClient[]));
       else setJobs((now) => add(now, rows as ExternalJob[]));
       setTotals((now) => ({ ...now, [kind]: total }));
@@ -367,6 +372,8 @@ export default function ImportModal({
     }
 
     const slug = selectedProvider.toLowerCase();
+    // What was ticked is from this one, whatever is connected by the time it is sent.
+    const readFrom = connection.current ?? undefined;
     // Closed, or showing another connection, by the time the answers are in.
     const run = Symbol("import");
     importRun.current = run;
@@ -403,6 +410,7 @@ export default function ImportModal({
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+              connection: readFrom,
               rows: Object.fromEntries(ids.map((id) => [id, rowIds.get(`${kind}:${id}`)])),
               ...(kind === "clients"
                 ? {

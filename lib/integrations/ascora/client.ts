@@ -5,11 +5,13 @@
 
 import {
   BaseIntegrationClient,
+  atLeast,
+  readWhole,
   type ExternalClientData,
   type ExternalJobData,
   type TokenResponse,
 } from "../base-client";
-import { getTokens, storeTokens, markIntegrationError, assertOAuthIntegration } from "../oauth-handler";
+import { assertOAuthIntegration } from "../oauth-handler";
 import { prisma } from "@/lib/prisma";
 import { isOAuthIntegration } from "../identity";
 import { fetchAscoraWithRetry } from "./fetch-with-retry";
@@ -105,7 +107,7 @@ export class AscoraClient extends BaseIntegrationClient {
     code: string,
     redirectUri: string,
   ): Promise<TokenResponse> {
-    await assertOAuthIntegration(this.integrationId, this.provider);
+    const before = await this.beforeConnecting();
     const apiKey = getAscoraApiKey();
     const apiSecret = getAscoraApiSecret();
 
@@ -130,41 +132,26 @@ export class AscoraClient extends BaseIntegrationClient {
     }
 
     const tokenResponse: TokenResponse = await response.json();
-    await this.handleTokenResponse(tokenResponse);
-
-    // Fetch and store company ID
-    await this.fetchAndStoreCompanyId();
+    const companyId = await this.companyOfTokens(tokenResponse.access_token);
+    await this.keepConnection(before, tokenResponse, { companyId });
 
     return tokenResponse;
   }
 
-  /**
-   * Fetch and store Ascora company ID
-   */
-  private async fetchAndStoreCompanyId(): Promise<void> {
+  /** The company these tokens are for, when Ascora says. */
+  private async companyOfTokens(accessToken: string): Promise<string | undefined> {
     try {
-      const tokens = await getTokens(this.integrationId, this.provider);
-      if (!tokens.accessToken) return;
-
       const response = await fetch(`${this.config.apiBaseUrl}/me`, {
         headers: {
-          Authorization: `Bearer ${tokens.accessToken}`,
+          Authorization: `Bearer ${accessToken}`,
           Accept: "application/json",
         },
       });
-
-      if (response.ok) {
-        const data = await response.json();
-        if (data.company_id) {
-          this.companyId = data.company_id;
-          await prisma.integration.update({
-            where: { id: this.integrationId },
-            data: { companyId: data.company_id },
-          });
-        }
-      }
+      const data = response.ok ? await response.json() : null;
+      return data?.company_id || undefined;
     } catch {
       // Silently fail - company ID is optional
+      return undefined;
     }
   }
 
@@ -172,47 +159,24 @@ export class AscoraClient extends BaseIntegrationClient {
    * Refresh access token
    */
   async refreshAccessToken(): Promise<void> {
-    const tokens = await getTokens(this.integrationId, this.provider);
-
-    if (!tokens.refreshToken) {
-      throw new Error("No refresh token available");
-    }
-
-    const apiKey = getAscoraApiKey();
-    const apiSecret = getAscoraApiSecret();
-
-    const response = await fetch(this.config.tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: apiKey,
-        client_secret: apiSecret,
-        refresh_token: tokens.refreshToken,
-      }),
-    });
-
-    if (!response.ok) {
-      const error = await response.text();
-      await markIntegrationError(
-        this.integrationId,
-        `Token refresh failed: ${error}`,
-        this.provider,
-      );
-      throw new Error(`Token refresh failed: ${error}`);
-    }
-
-    const tokenResponse: TokenResponse = await response.json();
-    await storeTokens(
-      this.integrationId,
-      tokenResponse.access_token,
-      tokenResponse.refresh_token || tokens.refreshToken,
-      tokenResponse.expires_in,
-      this.provider,
-      { renews: tokens },
+    await this.renew((refreshToken) => {
+      const apiKey = getAscoraApiKey();
+      const apiSecret = getAscoraApiSecret();
+      return fetch(this.config.tokenUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: apiKey,
+          client_secret: apiSecret,
+          refresh_token: refreshToken,
+        }),
+      });
+    },
+      false,
     );
   }
 
@@ -223,7 +187,7 @@ export class AscoraClient extends BaseIntegrationClient {
     endpoint: string,
     options: RequestInit = {},
   ): Promise<T> {
-    let tokens = await getTokens(this.integrationId, this.provider);
+    let tokens = await this.tokens();
     if (!tokens.accessToken) {
       throw new Error("No access token available");
     }
@@ -232,7 +196,7 @@ export class AscoraClient extends BaseIntegrationClient {
       await this.refreshAccessToken();
       // Re-fetch tokens after refresh so the request uses the NEW access token
       // (mirrors base-client.ts:98-106 pattern)
-      tokens = await getTokens(this.integrationId, this.provider);
+      tokens = await this.tokens();
       if (!tokens.accessToken) {
         throw new Error("Token refresh failed — no access token after refresh");
       }
@@ -258,7 +222,7 @@ export class AscoraClient extends BaseIntegrationClient {
       return await response.json();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await markIntegrationError(this.integrationId, message, this.provider);
+      await this.noteError(message);
       throw error;
     }
   }
@@ -279,8 +243,14 @@ export class AscoraClient extends BaseIntegrationClient {
     }));
   }
 
-  private async listPages<T extends { id: string }>(path: string, filter = ""): Promise<T[]> {
+  private listPages<T extends { id: string }>(path: string, filter = ""): Promise<T[]> {
+    return readWhole(() => this.readPages<T>(path, filter));
+  }
+
+  private async readPages<T extends { id: string }>(path: string, filter: string): Promise<T[]> {
     const rows = new Map<string, T>();
+    let total: number | undefined;
+    let pages: number | undefined;
     for (let page = 1; ; page++) {
       const { data, meta } = await this.makeRequest<AscoraPagedResponse<T>>(
         `${path}?page=${page}&per_page=100${filter}`,
@@ -291,16 +261,19 @@ export class AscoraClient extends BaseIntegrationClient {
       if (meta.current_page != null && meta.current_page !== page) {
         throw new Error(`Ascora ${path} gave page ${meta.current_page} for page ${page}`);
       }
+      // Said on any page, it is for the whole list.
+      total = atLeast(`Ascora ${path}`, total, meta.total);
+      pages = atLeast(`Ascora ${path}`, pages, meta.last_page) ?? meta.last_page;
       const before = rows.size;
       for (const row of data) rows.set(row.id, row);
-      const more = page < meta.last_page;
+      const more = page < pages;
       // A page that was promised has something new on it, the last one too.
       if (rows.size === before && (more || page > 1)) {
         throw new Error(`Ascora ${path} list did not move past page ${page}`);
       }
       if (more) continue;
-      if (typeof meta.total === "number" && rows.size < meta.total) {
-        throw new Error(`Ascora ${path} list gave ${rows.size} of ${meta.total} records`);
+      if (total !== undefined && rows.size < total) {
+        throw new Error(`Ascora ${path} list gave ${rows.size} of ${total} records`);
       }
       return [...rows.values()];
     }

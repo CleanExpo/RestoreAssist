@@ -3,7 +3,7 @@
  * answer under a key no provider uses, and never sent to a page.
  */
 import { Prisma } from "@prisma/client";
-import { beginConnection, finishConnection, readConnection, type Connection } from "./connection";
+import { readConnection, type Connection } from "./connection";
 
 const MARKS = "_restoreAssist";
 
@@ -39,24 +39,39 @@ export interface ImportSource {
   connection: Connection;
 }
 
+interface SyncedRow {
+  rawData: unknown;
+  lastSyncedAt: Date;
+}
+
+/** What there is to say against one that an earlier connection read, or null. */
+function notFromHere(row: SyncedRow, { name, company, connection }: ImportSource): string | null {
+  const marks = readMarks(row.rawData);
+  return connection.pending ||
+    (connection.since && row.lastSyncedAt < connection.since) ||
+    (company !== null && marks.company !== undefined && marks.company !== company)
+    ? `Not synced since ${name} was last connected. Sync, then retry`
+    : null;
+}
+
 /** Why this one is not to be imported, or null when it may be. */
-export function notImportable(
-  row: { rawData: unknown; lastSyncedAt: Date },
-  { name, company, connection }: ImportSource,
-): string | null {
+export function notImportable(row: SyncedRow, source: ImportSource): string | null {
+  const { name } = source;
   const marks = readMarks(row.rawData);
   if (marks.gone) return `No longer in ${name}, so it was not imported. Sync again if it should be`;
   if (marks.stale) return `It changed in ${name} and the last sync could not read it. Sync again, then retry`;
   if (marks.ours) return "RestoreAssist sent this one there, so it is here already";
-  if (
-    connection.pending ||
-    (connection.since && row.lastSyncedAt < connection.since) ||
-    (company !== null && marks.company !== undefined && marks.company !== company)
-  ) {
-    return `Not synced since ${name} was last connected. Sync, then retry`;
-  }
-  return null;
+  return notFromHere(row, source);
 }
+
+/**
+ * Why a job cannot be imported because of its customer, or null when it can.
+ * One this connection no longer has does not stop it: it is given to nobody.
+ */
+export const customerProblem = (customer: SyncedRow, source: ImportSource): string | null =>
+  readMarks(customer.rawData).gone
+    ? notFromHere(customer, source)
+    : notImportable(customer, source);
 
 /** A fresh answer, with only the marks that are true of it now. */
 export function withMarks(
@@ -92,7 +107,7 @@ const cameInSql = Prisma.sql`NOT (${Prisma.join(
 )})`;
 
 /** No mark that keeps it from being used, of the row called `e`. */
-export const unmarked = Prisma.sql`NOT ('true' IN (${Prisma.join(
+const unmarked = Prisma.sql`NOT ('true' IN (${Prisma.join(
   ["gone", "stale", "ours"].map((mark) => Prisma.sql`COALESCE(e."rawData"->${MARKS}->>${mark}, '')`),
 )}))`;
 
@@ -176,13 +191,20 @@ export class SyncStoppedError extends Error {
 
 /** Disconnected, or connected again, so nothing more is kept for it. */
 export class ConnectionChangedError extends SyncStoppedError {
+  /** Trying again cannot help: see `isRetryableError`. */
+  readonly status = 409;
   constructor() {
     super("The connection changed while this was running. Nothing more was saved. Try again");
   }
 }
 
 /** One that began later has read the whole list. This one is the older. */
-export class SupersededError extends SyncStoppedError {}
+export class SupersededError extends SyncStoppedError {
+  /** `unsaved` is how many records the later one could not keep. */
+  constructor(readonly unsaved = 0) {
+    super("A later sync has read the whole list");
+  }
+}
 
 /** The company a connection is for. Zoho gives only a region, which is not one. */
 export const companyOf = (connection: {
@@ -204,14 +226,18 @@ export interface HeldConnection {
   workspaceId: string | null;
 }
 
-export const importSourceOf = (
-  integration: Parameters<typeof companyOf>[0] & { config?: string | null },
+export function importSourceOf(
+  integration: Parameters<typeof companyOf>[0] & { config?: string | null; status?: string },
   name: string,
-): ImportSource => ({
-  name,
-  company: companyOf(integration),
-  connection: readConnection(integration.config),
-});
+): ImportSource {
+  const connection = readConnection(integration.config);
+  return {
+    name,
+    company: companyOf(integration),
+    // One disconnected before this was noted does not say so itself.
+    connection: { ...connection, pending: connection.pending || integration.status === "DISCONNECTED" },
+  };
+}
 
 export const heldConnection = (row: {
   provider: string;
@@ -324,40 +350,19 @@ async function putAwayUnnamed(
   }
 }
 
-/** Connecting begins: nothing comes in or out of the lists until it is done. */
-export async function startConnecting(
-  db: Pick<Prisma.TransactionClient, "integration" | "$executeRaw">,
-  integrationId: string,
-  /** The company it is for so far. */
-  company: string | null,
-): Promise<string> {
-  const config = beginConnection();
-  await db.integration.update({
-    where: { id: integrationId },
-    data: { config },
-    select: { id: true },
-  });
-  // Whose records are here already, before the connection can change hands.
-  await nameCompany(db, integrationId, company);
-  return config;
-}
-
-/** Connecting is done. False when another attempt has begun since this one. */
-export async function doneConnecting(
-  tx: Prisma.TransactionClient,
+/**
+ * Settles whose records are whose, in the transaction that connects it: those
+ * here already stay with the company before, and its own earlier ones return.
+ */
+export async function changeCompany(
+  tx: Pick<Prisma.TransactionClient, "$executeRaw">,
   integration: { id: string; provider: string },
-  config: string,
   before: string | null,
-  company: string | null,
-): Promise<boolean> {
-  const { count } = await tx.integration.updateMany({
-    where: { id: integration.id, config, status: { not: "DISCONNECTED" } },
-    data: { config: finishConnection(config) },
-  });
-  if (count === 0) return false;
+  now: string | null,
+): Promise<void> {
+  await nameCompany(tx, integration.id, before);
   if (before === null && integration.provider === "QUICKBOOKS") {
     await putAwayUnnamed(tx, integration.id);
   }
-  await settleCompany(tx, integration.id, company);
-  return true;
+  await settleCompany(tx, integration.id, now);
 }

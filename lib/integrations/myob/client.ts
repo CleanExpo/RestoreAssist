@@ -5,19 +5,15 @@
 
 import {
   BaseIntegrationClient,
+  atLeast,
+  readWhole,
   type ExternalClientData,
   type ExternalJobData,
   type TokenResponse,
   getClientId,
   getClientSecret,
 } from "../base-client";
-import {
-  getTokens,
-  assertOAuthIntegration,
-  storeTokens,
-  markIntegrationError,
-  disconnectIntegration,
-} from "../oauth-handler";
+import { assertOAuthIntegration } from "../oauth-handler";
 import { prisma } from "@/lib/prisma";
 import { isOAuthIntegration } from "../identity";
 
@@ -120,7 +116,7 @@ export class MYOBClient extends BaseIntegrationClient {
     code: string,
     redirectUri: string,
   ): Promise<TokenResponse> {
-    await assertOAuthIntegration(this.integrationId, this.provider);
+    const before = await this.beforeConnecting();
     const clientId = getClientId("MYOB");
     const clientSecret = getClientSecret("MYOB");
 
@@ -144,99 +140,61 @@ export class MYOBClient extends BaseIntegrationClient {
     }
 
     const tokenResponse: TokenResponse = await response.json();
-    await this.handleTokenResponse(tokenResponse);
-
-    // Fetch company files and store the first one
-    await this.fetchAndStoreCompanyFile();
+    const file = await this.companyFileOf(tokenResponse.access_token, before.tenantId);
+    await this.keepConnection(before, tokenResponse, { tenantId: file.Id });
+    this.companyFileUri = file.Uri;
 
     return tokenResponse;
   }
 
   /**
-   * Fetch and store MYOB company file
+   * The company file these tokens are for: the one connected before when they
+   * still open it, otherwise the first. Without one there is no telling whose
+   * records would come in, so nothing is connected.
    */
-  private async fetchAndStoreCompanyFile(): Promise<void> {
-    const tokens = await getTokens(this.integrationId, this.provider);
-    if (!tokens.accessToken) return;
-
-    const clientId = getClientId("MYOB");
+  private async companyFileOf(
+    accessToken: string,
+    connectedBefore: string | null,
+  ): Promise<MYOBCompanyFile> {
     const response = await fetch(`${this.config.apiBaseUrl}/`, {
       headers: {
-        Authorization: `Bearer ${tokens.accessToken}`,
-        "x-myobapi-key": clientId,
+        Authorization: `Bearer ${accessToken}`,
+        "x-myobapi-key": getClientId("MYOB"),
         "x-myobapi-version": "v2",
       },
     });
-
-    if (response.ok) {
-      const companyFiles: MYOBCompanyFile[] = await response.json();
-      if (companyFiles.length > 0) {
-        this.companyFileUri = companyFiles[0].Uri;
-        await prisma.integration.update({
-          where: { id: this.integrationId },
-          data: { tenantId: companyFiles[0].Id },
-        });
-      }
+    if (!response.ok) {
+      throw new Error(`MYOB company file list was not available (${response.status})`);
     }
+    const listed: unknown = await response.json();
+    const files = (Array.isArray(listed) ? (listed as MYOBCompanyFile[]) : []).filter(
+      (file) => typeof file?.Id === "string" && file.Id.trim() && file.Uri,
+    );
+    const file = files.find(({ Id }) => Id === connectedBefore) ?? files[0];
+    if (!file) throw new Error("MYOB company file list had none for this sign-in");
+    return file;
   }
 
   /**
    * Refresh access token
    */
   async refreshAccessToken(): Promise<void> {
-    const tokens = await getTokens(this.integrationId, this.provider);
-
-    if (!tokens.refreshToken) {
-      throw new Error("No refresh token available");
-    }
-
-    const clientId = getClientId("MYOB");
-    const clientSecret = getClientSecret("MYOB");
-
-    const response = await fetch(this.config.tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: tokens.refreshToken,
-      }),
+    await this.renew((refreshToken) => {
+      const clientId = getClientId("MYOB");
+      const clientSecret = getClientSecret("MYOB");
+      return fetch(this.config.tokenUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: clientId,
+          client_secret: clientSecret,
+          refresh_token: refreshToken,
+        }),
+      });
     });
-
-    if (!response.ok) {
-      const error = await response.text();
-      // RA-6942 — 400 invalid_grant / 401 / 403 means the refresh token is
-      // permanently dead (user revoked app, reauth needed). DISCONNECT so the
-      // UI can prompt reconnect. Other failures (5xx, network) stay in ERROR
-      // so retry can recover.
-      const isTerminal =
-        response.status === 401 ||
-        response.status === 403 ||
-        (response.status === 400 && /invalid_grant/i.test(error));
-      if (isTerminal) {
-        await disconnectIntegration(this.integrationId, this.provider);
-      } else {
-        await markIntegrationError(
-          this.integrationId,
-          `Token refresh failed: ${error}`,
-          this.provider,
-        );
-      }
-      throw new Error(`Token refresh failed: ${error}`);
-    }
-
-    const tokenResponse: TokenResponse = await response.json();
-    await storeTokens(
-      this.integrationId,
-      tokenResponse.access_token,
-      tokenResponse.refresh_token || tokens.refreshToken,
-      tokenResponse.expires_in,
-      this.provider,
-      { renews: tokens },
-    );
   }
 
   /**
@@ -246,24 +204,14 @@ export class MYOBClient extends BaseIntegrationClient {
     endpoint: string,
     options: RequestInit = {},
   ): Promise<T> {
-    if (!this.companyFileUri) {
-      // Try to get from company files list
-      const integration = await prisma.integration.findUnique({
-        where: { id: this.integrationId },
-        select: { tenantId: true },
-      });
-
-      if (integration?.tenantId) {
-        // Reconstruct URI from tenant ID
-        this.companyFileUri = `${this.config.apiBaseUrl}/${integration.tenantId}`;
-      }
+    let tokens = await this.tokens();
+    // Whose they are is read with them, so the two are of one connection.
+    if (!this.companyFileUri && tokens.tenantId) {
+      this.companyFileUri = `${this.config.apiBaseUrl}/${tokens.tenantId}`;
     }
-
     if (!this.companyFileUri) {
       throw new Error("No MYOB company file connected");
     }
-
-    let tokens = await getTokens(this.integrationId, this.provider);
     if (!tokens.accessToken) {
       throw new Error("No access token available");
     }
@@ -271,7 +219,7 @@ export class MYOBClient extends BaseIntegrationClient {
     if (tokens.isExpired && tokens.refreshToken) {
       await this.refreshAccessToken();
       // Re-fetch tokens after refresh so the request uses the NEW access token
-      tokens = await getTokens(this.integrationId, this.provider);
+      tokens = await this.tokens();
       if (!tokens.accessToken) {
         throw new Error("Token refresh failed — no access token after refresh");
       }
@@ -295,11 +243,7 @@ export class MYOBClient extends BaseIntegrationClient {
 
     if (!response.ok) {
       const errorText = await response.text();
-      await markIntegrationError(
-        this.integrationId,
-        `API Error ${response.status}: ${errorText}`,
-        this.provider,
-      );
+      await this.noteError(`API Error ${response.status}: ${errorText}`);
       throw new Error(`API request failed: ${response.status} ${errorText}`);
     }
 
@@ -329,7 +273,11 @@ export class MYOBClient extends BaseIntegrationClient {
    * Every page of a list. Only the query of MYOB's link to the next page is
    * used, so the sign-in is never sent anywhere but the company file.
    */
-  private async listAll<T extends { UID: string }>(path: string, first = ""): Promise<T[]> {
+  private listAll<T extends { UID: string }>(path: string, first = ""): Promise<T[]> {
+    return readWhole(() => this.readList<T>(path, first));
+  }
+
+  private async readList<T extends { UID: string }>(path: string, first: string): Promise<T[]> {
     const rows = new Map<string, T>();
     const seen = new Set<string>();
     let next = first;
@@ -341,7 +289,7 @@ export class MYOBClient extends BaseIntegrationClient {
       const before = rows.size;
       for (const row of page.Items) rows.set(row.UID, row);
       // Said on any page, it is for the whole list.
-      if (typeof page.Count === "number") expected = page.Count;
+      expected = atLeast(`MYOB ${path}`, expected, page.Count);
       const whole = expected !== undefined && rows.size >= expected;
       // Part of a list must not pass for all of it.
       if (rows.size === before && !whole && (page.NextPageLink || seen.size > 1)) {

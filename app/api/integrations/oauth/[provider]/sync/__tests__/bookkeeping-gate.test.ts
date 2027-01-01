@@ -21,6 +21,7 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
 }));
 vi.mock("@/lib/integrations", () => ({
   createClientForIntegration: vi.fn(async () => ({
+    forConnection: vi.fn(),
     syncClients: vi.fn(async () => 3),
     syncJobs: vi.fn(async () => 5),
   })),
