@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 interface PanelProps {
   onComplete: (qa: object[], id: string) => void;
   onOpened: (interview: { sessionId: string; reportId: string | null }) => void;
+  onUnsavedChange: (unsaved: boolean) => void;
   onAnswersChange: (payload: { sessionId: string; answers: object[] }) => void;
 }
 let panels = 0;
@@ -33,10 +34,14 @@ vi.mock("@/components/forms/guided-interview", async () => ({
         <button type="button" onClick={() => props.onComplete(qa, "s1")}>Finish</button>
         <button type="button" onClick={() => props.onOpened({ sessionId: "s1", reportId: null })}>Open</button>
         <button type="button" onClick={() => props.onAnswersChange({ sessionId: "s1", answers: qa })}>Answer</button>
+        <button type="button" onClick={() => props.onUnsavedChange(true)}>Type</button>
       </>
     );
   },
-  InterviewValidationPanel: () => <p>Checked</p>,
+  InterviewValidationPanel: function Checks() {
+    const [ran, setRan] = useState(false);
+    return ran ? <p>Looks consistent</p> : <button type="button" onClick={() => setRan(true)}>Checked</button>;
+  },
   InterviewQuestionAnswerSummary: (
     await vi.importActual<object>("@/components/forms/guided-interview/InterviewQuestionAnswerSummary")
   )["InterviewQuestionAnswerSummary" as never],
@@ -205,4 +210,108 @@ it("shows a finished interview as it was answered, after a failed load", async (
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
   expect(await screen.findByText("12345678901234567")).toBeInTheDocument();
   expect(screen.queryByText("Ruled out?")).not.toBeInTheDocument();
+});
+
+const wait = () => {
+  let arrive = (_: Response) => {};
+  send.mockImplementationOnce(() => new Promise<Response>((resolve) => { arrive = resolve; }));
+  return (r: Response) => act(async () => arrive(r));
+};
+
+it("keeps to the interview on the page when a download for another arrives late", async () => {
+  query = "sessionId=s1";
+  send.mockResolvedValueOnce(finished());
+  const view = render(<InterviewPage />);
+  await screen.findByText("saved-report");
+  const arrive = wait();
+  press(EXPORT);
+  query = "sessionId=s2";
+  send.mockResolvedValueOnce(finished({ reportId: "second-report" }));
+  view.rerender(<InterviewPage />);
+  await screen.findByText("second-report");
+  await arrive(finished());
+  expect(screen.getByText("second-report")).toBeInTheDocument();
+  expect(screen.queryByText("saved-report")).not.toBeInTheDocument();
+  expect(files).toHaveLength(0);
+});
+
+it("keeps to the interview on the page when another one's second try arrives late", async () => {
+  query = "sessionId=s1";
+  send.mockResolvedValueOnce(new Response("", { status: 503 }));
+  const view = render(<InterviewPage />);
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  const arrive = wait();
+  fireEvent.click(retry);
+  query = "sessionId=s2";
+  send.mockResolvedValueOnce(finished({ reportId: "second-report" }));
+  view.rerender(<InterviewPage />);
+  await screen.findByText("second-report");
+  await arrive(finished());
+  expect(screen.getByText("second-report")).toBeInTheDocument();
+});
+
+it.each([
+  ["at once", () => send.mockResolvedValueOnce(new Response("", { status: 404 }))],
+  ["after a lost reply", () =>
+    send.mockRejectedValueOnce(new TypeError("offline")).mockResolvedValueOnce(new Response("", { status: 404 }))],
+])("does not say answers are saved when the interview is gone, %s, and lets them be downloaded", async (_, replies) => {
+  query = "formTemplateId=t1";
+  replies();
+  render(<InterviewPage />);
+  press("Finish");
+  expect(await screen.findByText(/no longer there/)).toBeInTheDocument();
+  expect(screen.queryByText(/Your answers are saved/)).not.toBeInTheDocument();
+  expect(window.localStorage.getItem("ra-interview-autosave:s1")).toBe("{}");
+  press(EXPORT);
+  expect((await downloaded()).interviewSummary).toEqual([
+    { question: "How much?", answer: "More than 50% (extensive damage)" },
+  ]);
+});
+
+it("opens nothing to look at a summary", async () => {
+  query = "sessionId=s1";
+  const arrive = wait();
+  render(<InterviewPage />);
+  expect(handlers).toHaveLength(0);
+  await arrive(finished({ status: "ABANDONED" }));
+  expect(push).toHaveBeenCalledWith("/dashboard/reports");
+  expect(handlers).toHaveLength(0);
+});
+
+it("says how many questions an older finished interview left, in the download too", async () => {
+  query = "sessionId=s1";
+  send.mockImplementation(async () => finished({ unanswered: 12 }));
+  render(<InterviewPage />);
+  expect(await screen.findByText(/finished with 12 questions not answered/)).toBeInTheDocument();
+  expect(screen.queryByText("Interview completed.")).not.toBeInTheDocument();
+  press(EXPORT);
+  await waitFor(() => expect(files).toHaveLength(1));
+  expect(await downloaded()).toMatchObject({ questionsNotAnswered: 12 });
+  press(/Open it to answer them/);
+  expect(push).toHaveBeenCalledWith("/dashboard/interviews/s1");
+});
+
+it("does not keep what was found about answers that have changed since", async () => {
+  query = "sessionId=s1";
+  send.mockResolvedValueOnce(finished());
+  render(<InterviewPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Checked" }));
+  expect(screen.getByText("Looks consistent")).toBeInTheDocument();
+  send.mockResolvedValueOnce(
+    finished({ responses: [{ questionId: "q3_affected_area", questionText: "How much?", answer: "gt_50" }] }),
+  );
+  press(EXPORT);
+  expect(await screen.findByText("More than 50% (extensive damage)")).toBeInTheDocument();
+  expect(screen.queryByText("Looks consistent")).not.toBeInTheDocument();
+});
+
+it("does not say everything is saved beside something that is not", async () => {
+  query = "formTemplateId=t1";
+  render(<InterviewPage />);
+  press("Open");
+  press("Answer");
+  expect(screen.getByText("Saving…")).toBeInTheDocument();
+  press("Type");
+  expect(screen.getByText("Something you entered is not saved yet")).toBeInTheDocument();
+  expect(screen.queryByText("Saving…")).not.toBeInTheDocument();
 });

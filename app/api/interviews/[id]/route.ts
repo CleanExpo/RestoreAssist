@@ -8,11 +8,14 @@ import {
   ABANDONED_MESSAGE,
   InterviewUnfinishedError,
   completeInterview,
+  finishing,
   lockInterview,
+  ownQuestionsOf,
 } from "@/lib/interview/complete-interview";
 import {
   currentAnswers,
   interviewForPage,
+  interviewProgress,
   savedAnswers,
   type CurrentAnswer,
 } from "@/lib/interview/saved-answers";
@@ -87,8 +90,23 @@ export async function GET(
       });
     }
 
+    // Counted now. One finished before every question was needed still says
+    // that it was finished, and how many were never answered.
+    const progress = interviewProgress(
+      {
+        ...interviewSession,
+        ownQuestions: await ownQuestionsOf(prisma, interviewSession.standardsReferences),
+      },
+      currentAnswers(interviewSession.answers, interviewSession.responses),
+    );
     return NextResponse.json({
-      session: { ...interviewSession, ...interviewForPage(interviewSession) },
+      session: {
+        ...interviewSession,
+        ...interviewForPage(interviewSession),
+        totalAnswersGiven: progress.answered,
+        totalQuestionsAsked: progress.total,
+        unanswered: progress.open.length,
+      },
     });
   } catch (error) {
     // RA-786: do not leak error.message to clients (fromException emits a
@@ -222,7 +240,7 @@ export async function PATCH(
       });
     }
 
-    const saved = await prisma.$transaction(async (tx) => {
+    const saved = await finishing(prisma, id, user.id, async (tx) => {
       const interview = await lockInterview(tx, id, user.id);
       if (!interview) return "missing" as const;
       // A page left open must not reopen a finished interview.
