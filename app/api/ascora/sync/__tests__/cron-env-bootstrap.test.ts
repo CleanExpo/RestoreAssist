@@ -48,9 +48,9 @@ vi.mock("@/lib/prisma", () => ({
       create: vi.fn(),
       update: vi.fn(),
     },
-    ascoraJob: { upsert: vi.fn(), findMany: vi.fn() },
+    ascoraJob: { updateMany: vi.fn(), create: vi.fn(), findMany: vi.fn() },
     ascoraLineItem: { create: vi.fn() },
-    historicalJob: { upsert: vi.fn() },
+    historicalJob: { updateMany: vi.fn(), create: vi.fn() },
     scopePricingDatabase: {
       findUnique: vi.fn(),
       create: vi.fn(),
@@ -146,12 +146,12 @@ describe("RA-7026 — cron-path env bootstrap on /api/ascora/sync", () => {
     }));
     p.ascoraIntegration.update.mockResolvedValue({});
     const prismaAll = prisma as any;
-    prismaAll.ascoraJob.upsert.mockResolvedValue({});
+    prismaAll.ascoraJob.updateMany.mockResolvedValue({ count: 1 });
     prismaAll.ascoraJob.findMany.mockResolvedValue([
       { id: "dbjob_1", ascoraJobId: "aj_1" },
     ]);
     prismaAll.ascoraLineItem.create.mockResolvedValue({});
-    prismaAll.historicalJob.upsert.mockResolvedValue({});
+    prismaAll.historicalJob.updateMany.mockResolvedValue({ count: 0 }); prismaAll.historicalJob.create.mockResolvedValue({});
     prismaAll.scopePricingDatabase.findUnique.mockResolvedValue(null);
     prismaAll.scopePricingDatabase.create.mockResolvedValue({});
     prismaAll.scopePricingDatabase.upsert.mockResolvedValue({});
@@ -246,9 +246,9 @@ describe("RA-7026 — cron-path env bootstrap on /api/ascora/sync", () => {
       }),
     );
     // Combined narrative reached HistoricalJob
-    expect(prismaAll.historicalJob.upsert).toHaveBeenCalledWith(
+    expect(prismaAll.historicalJob.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({
+        data: expect.objectContaining({
           scopeOfWorks: expect.stringContaining("Work undertaken: Dried structure"),
         }),
       }),

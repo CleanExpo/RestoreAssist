@@ -28,6 +28,10 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ruleBasedClassify } from "@/lib/ai/auto-classify";
 import { verifyCronAuth } from "@/lib/cron/auth";
+import {
+  upsertOwnedAscoraJob,
+  upsertOwnedHistoricalJob,
+} from "@/lib/ascora/owned-upserts";
 import { apiError, fromException } from "@/lib/api-errors";
 import { encrypt, decrypt } from "@/lib/credential-vault";
 import { isEncryptedToken } from "@/lib/auth/account-tokens";
@@ -834,17 +838,19 @@ export async function POST(request: NextRequest) {
 
     // Upsert job records
     let jobsImported = 0;
+    const foreignJobIds = new Set<string>();
 
     if (!dryRun) {
       for (const job of filteredJobs) {
         const jobTypeName = getJobTypeName(job.jobType);
         const claimType = mapClaimType(jobTypeName);
 
-        await (prisma as any).ascoraJob.upsert({
-          where: { ascoraJobId: job.jobId },
+        // A job id another business already holds is skipped, never updated:
+        // the table's unique key has no tenant in it (lib/ascora/owned-upserts.ts).
+        const written = await upsertOwnedAscoraJob(prisma as any, {
+          integrationId: integration.id,
+          ascoraJobId: job.jobId,
           create: {
-            integrationId: integration.id,
-            ascoraJobId: job.jobId,
             ascoraJobNumber: job.jobNumber ?? null,
             jobType: jobTypeName ?? null,
             claimType,
@@ -862,6 +868,10 @@ export async function POST(request: NextRequest) {
             jobType: getJobTypeName(job.jobType) ?? undefined,
           },
         });
+        if (written === "foreign") {
+          foreignJobIds.add(job.jobId);
+          continue;
+        }
         jobsImported++;
       }
     } else {
@@ -899,7 +909,9 @@ export async function POST(request: NextRequest) {
     }
 
     // Filter to only line items belonging to our imported job set
-    const importedJobIdSet = new Set(filteredJobs.map((j) => j.jobId));
+    const importedJobIdSet = new Set(
+      filteredJobs.map((j) => j.jobId).filter((id) => !foreignJobIds.has(id)),
+    );
     const relevantLineItems = allLineItems.filter(
       (li) => li.jobId && importedJobIdSet.has(li.jobId),
     );
@@ -908,7 +920,10 @@ export async function POST(request: NextRequest) {
     if (relevantLineItems.length > 0 && !dryRun) {
       // Build jobId (Ascora string) → DB row id map for FK
       const dbJobRows = await (prisma as any).ascoraJob.findMany({
-        where: { ascoraJobId: { in: [...importedJobIdSet] } },
+        where: {
+          ascoraJobId: { in: [...importedJobIdSet] },
+          integrationId: integration.id,
+        },
         select: { id: true, ascoraJobId: true },
         orderBy: { ascoraJobId: "asc" },
         take: importedJobIdSet.size,
@@ -994,13 +1009,7 @@ export async function POST(request: NextRequest) {
           job.siteCustomer?.name || job.billingCustomer?.name || null;
 
         const upsertArgs = {
-          where: {
-            source_externalId: { source: "ascora", externalId: job.jobId },
-          },
           create: {
-            tenantId,
-            source: "ascora",
-            externalId: job.jobId,
             jobNumber: job.jobNumber ?? job.jobId,
             jobName: job.jobName ?? `Job ${job.jobNumber ?? job.jobId}`,
             description,
@@ -1042,8 +1051,16 @@ export async function POST(request: NextRequest) {
           },
         };
         try {
-          await (prisma as any).historicalJob.upsert(upsertArgs);
-          historicalJobsUpserted++;
+          // Only this business's own row is updated; a row another business
+          // holds under the same (source, externalId) is left alone.
+          const written = await upsertOwnedHistoricalJob(prisma as any, {
+            tenantId,
+            source: "ascora",
+            externalId: job.jobId,
+            ...upsertArgs,
+          });
+          if (written === "written") historicalJobsUpserted++;
+          else historicalJobErrors++;
         } catch (err) {
           historicalJobErrors++;
           // One malformed job (e.g. an un-strippable byte in a narrative) must
