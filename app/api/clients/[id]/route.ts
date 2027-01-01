@@ -424,9 +424,18 @@ export async function DELETE(
       });
     }
 
-    await prisma.client.delete({
-      where: { id, ...(await ownRecords(session.user.id)) },
-    });
+    // The job keeps its row (SetNull), so end its text consent with the client:
+    // otherwise their mobile and an "on" switch outlive them.
+    const own = await ownRecords(session.user.id);
+    await prisma.$transaction([
+      prisma.inspection.updateMany({
+        where: { clientId: id },
+        data: { smsUpdatesEnabled: false, smsConsentMobile: null },
+      }),
+      prisma.client.delete({
+        where: { id, ...own },
+      }),
+    ]);
 
     return NextResponse.json({ success: true });
   } catch (error) {

@@ -166,6 +166,7 @@ async function main() {
     where: { inspectionNumber: INSPECTION_NUMBER },
     create: {
       inspectionNumber: INSPECTION_NUMBER,
+      isSample: true,
       propertyAddress: "12 Sample Street, Brisbane City",
       propertyPostcode: "4000",
       technicianName: "Demo Technician",
@@ -177,6 +178,7 @@ async function main() {
         "Demo CAT 2 water-damage scenario for Play Store reviewer.",
     },
     update: {
+      isSample: true,
       status: "SUBMITTED",
       propertyAddress: "12 Sample Street, Brisbane City",
       propertyPostcode: "4000",

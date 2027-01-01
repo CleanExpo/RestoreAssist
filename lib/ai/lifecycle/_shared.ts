@@ -10,6 +10,7 @@
  * Spec ref: docs/superpowers/specs/2026-05-14-signin-jobclose-audit-design.md §5.
  */
 import { prisma } from "@/lib/prisma";
+import { OPERATING_PROVIDERS } from "@/lib/workspace/provider-connections";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import {
   getEffectiveSubscriptionForResource,
@@ -159,8 +160,10 @@ async function detectByok(orgId: string | null | undefined): Promise<boolean> {
   // ProviderConnection is keyed by workspaceId in this codebase; org ↔ workspace
   // is 1:1 for tradies today. If the org has any ACTIVE provider connection,
   // route through BYOK.
+  // Only an AI key counts: a voice (ElevenLabs) or SMS (Twilio) connection
+  // must not route AI work through BYOK.
   const conn = await prisma.providerConnection.findFirst({
-    where: { workspaceId: orgId, status: "ACTIVE" },
+    where: { workspaceId: orgId, status: "ACTIVE", provider: { in: OPERATING_PROVIDERS } },
     select: { id: true },
   });
   return Boolean(conn);

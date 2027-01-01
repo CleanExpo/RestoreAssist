@@ -59,8 +59,9 @@ describe("configured AI connection metadata", () => {
     });
     expect(mocks.findMany).toHaveBeenCalledWith(expect.objectContaining({
       select: { id: true, provider: true, status: true, lastValidatedAt: true, createdAt: true, updatedAt: true },
-      take: 7,
     }));
+    // No row cap: a fixed number dropped a connection when providers grew.
+    expect(mocks.findMany.mock.calls[0][0]).not.toHaveProperty("take");
     expect(mocks.decrypt).not.toHaveBeenCalled();
   });
 

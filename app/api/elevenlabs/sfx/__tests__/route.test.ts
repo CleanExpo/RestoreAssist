@@ -133,6 +133,8 @@ describe("POST /api/elevenlabs/sfx — workspace BYOK (RA-6920)", () => {
 
     expect(res.status).toBe(200);
     expect(requireAddon).toHaveBeenCalledWith("user-1", "VOICE");
+    // The key comes from the workspace the add-on was checked on, never another.
+    expect(resolveWorkspaceElevenLabsKey).toHaveBeenCalledWith("user-1", "ws-1");
     expect(generateSFX).toHaveBeenCalledTimes(1);
   });
 

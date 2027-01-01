@@ -1,9 +1,9 @@
 /**
  * RA-8220: one client's history across every job, newest first: jobs opened
- * and completed, and the update emails the client was sent.
+ * and completed, and the emails and texts the client was sent.
  */
 
-export type TimelineEventKind = "job_opened" | "job_completed" | "email_sent";
+export type TimelineEventKind = "job_opened" | "job_completed" | "email_sent" | "sms_sent";
 
 export interface TimelineEvent {
   kind: TimelineEventKind;
@@ -26,6 +26,9 @@ export interface TimelineComms {
   createdAt: Date;
   status: string;
   eventType: string;
+  /** "EMAIL" (default) or "SMS". */
+  channel?: string | null;
+  inspection?: { inspectionNumber: string };
 }
 
 const CLAIM_LABEL: Record<string, string> = {
@@ -47,6 +50,16 @@ const EMAIL_LABEL: Record<string, string> = {
   DAILY_DIGEST: "Daily summary emailed",
   REVIEW_ASK: "Review request emailed",
 };
+
+const SMS_LABEL: Record<string, string> = {
+  SMS_ON_THE_WAY: "technician on the way",
+};
+
+function smsTitle(c: TimelineComms): string {
+  const label = SMS_LABEL[c.eventType];
+  if (c.status === "SUBMITTED") return label ? `Text handed to Twilio: ${label}` : "Text handed to Twilio";
+  return label ? `Text sent: ${label}` : "Update texted";
+}
 
 export const MAX_TIMELINE_EVENTS = 100;
 
@@ -71,12 +84,16 @@ export function buildClientTimeline(inspections: TimelineInspection[], comms: Ti
     }
   }
   for (const c of comms) {
-    const job = byId.get(c.inspectionId);
-    if (!job || c.status !== "SENT") continue; // suppressed emails never reached the client
+    const sms = c.channel === "SMS";
+    // Recipient-filtered texts can predate a change of job client.
+    const job = byId.get(c.inspectionId) ?? (sms ? c.inspection : undefined);
+    if (!job || (c.status !== "SENT" && !(sms && c.status === "SUBMITTED"))) continue;
     events.push({
-      kind: "email_sent",
+      kind: sms ? "sms_sent" : "email_sent",
       at: c.createdAt.toISOString(),
-      title: `${EMAIL_LABEL[c.eventType] ?? "Update emailed"} (${job.inspectionNumber})`,
+      title: sms
+        ? `${smsTitle(c)} (${job.inspectionNumber})`
+        : `${EMAIL_LABEL[c.eventType] ?? "Update emailed"} (${job.inspectionNumber})`,
       inspectionId: c.inspectionId,
     });
   }

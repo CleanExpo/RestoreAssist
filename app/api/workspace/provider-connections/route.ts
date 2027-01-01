@@ -39,6 +39,7 @@ import { authorizeProviderWorkspace } from "@/lib/workspace/provider-connection-
 import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { parseTwilioDetails, parseVoiceId } from "@/lib/sms/twilio-credentials";
 
 const VALID_PROVIDERS: AiProvider[] = [
   "ANTHROPIC",
@@ -47,6 +48,9 @@ const VALID_PROVIDERS: AiProvider[] = [
   "GEMMA",
   "OPENROUTER",
   "META",
+  // Voice & SMS add-on: the client's own accounts.
+  "ELEVENLABS",
+  "TWILIO",
 ];
 
 function isValidProvider(value: unknown): value is AiProvider {
@@ -131,7 +135,7 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      const { provider, apiKey, model } = body as Record<string, unknown>;
+      const { provider, apiKey, model, voiceId, accountSid, fromNumber } = body as Record<string, unknown>;
 
       if (!isValidProvider(provider)) {
         return apiError(req, {
@@ -192,6 +196,24 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // Voice & SMS add-on details, checked before anything is stored.
+      let twilio: { accountSid: string; fromNumber: string } | undefined;
+      if (provider === "TWILIO") {
+        const parsed = parseTwilioDetails({ accountSid, fromNumber });
+        if (!parsed.ok) {
+          return apiError(req, { code: "VALIDATION", message: parsed.error, status: 400 });
+        }
+        twilio = parsed.value;
+      }
+      let elevenLabsVoiceId: string | undefined;
+      if (provider === "ELEVENLABS") {
+        const parsed = parseVoiceId(voiceId);
+        if (!parsed.ok) {
+          return apiError(req, { code: "VALIDATION", message: parsed.error, status: 400 });
+        }
+        elevenLabsVoiceId = parsed.value;
+      }
+
       const member = await prisma.workspaceMember.findFirst({
         where: { userId: userId, workspaceId: workspace.id },
         select: { id: true },
@@ -211,6 +233,9 @@ export async function POST(req: NextRequest) {
         provider,
         plaintextApiKey: trimmedKey,
         model: modelSlug,
+        voiceId: elevenLabsVoiceId,
+        accountSid: twilio?.accountSid,
+        fromNumber: twilio?.fromNumber,
         memberId: member?.id,
       });
 

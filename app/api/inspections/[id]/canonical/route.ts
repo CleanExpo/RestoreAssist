@@ -7,6 +7,7 @@ import { readOptionalBodyId } from "@/lib/auth/body-id";
 import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 import {
+  inspectionClientChange,
   linkInspectionToReport,
   userOwnsClient,
 } from "@/lib/canonical/link-report-inspection";
@@ -61,28 +62,16 @@ export async function PATCH(
       }
     }
     const reportId = (reportRef.ok && reportRef.id) || "";
-    const requestedClientId = !clientRef.ok
-      ? undefined
-      : clientRef.id === null
-        ? ""
-        : clientRef.id;
+    const requestedClientId = clientRef.ok ? clientRef.id : undefined;
 
     const data: Record<string, unknown> = {};
 
-    if (requestedClientId !== undefined) {
-      if (requestedClientId) {
-        // The same rule linkInspectionToReport applies inside the transaction.
-        if (!(await userOwnsClient(prisma, userId, requestedClientId))) {
-          return apiError(request, {
-            code: "NOT_FOUND",
-            message: "Client not found",
-            status: 404,
-          });
-        }
-        data.clientId = requestedClientId;
-      } else {
-        data.clientId = null;
-      }
+    if (requestedClientId && !(await userOwnsClient(prisma, userId, requestedClientId))) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Client not found",
+        status: 404,
+      });
     }
 
     if (typeof body.claimNumber === "string") {
@@ -119,6 +108,8 @@ export async function PATCH(
           clientId: requestedClientId,
         });
         if (!linked.linked) return { refused: true as const };
+      } else {
+        Object.assign(data, await inspectionClientChange(tx, id, userId, requestedClientId));
       }
       if (Object.keys(data).length > 0) {
         await tx.inspection.updateMany({

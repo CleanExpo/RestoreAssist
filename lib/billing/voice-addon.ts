@@ -36,8 +36,10 @@ export const VOICE_ADDON_SUBSCRIPTION_TYPE = "voice_addon" as const;
  */
 export const VOICE_ADDON = {
   sku: VOICE_SKU,
-  name: "ElevenLabs Voice",
-  description: "Generate voiceovers and sound effects with your own ElevenLabs key.",
+  // Owner decision 17/12/2026: "Voice + Phone + SMS". Shown on Stripe receipts.
+  name: "Voice + Phone + SMS",
+  description:
+    "Voiceovers and sound effects with your own ElevenLabs account, and texts to clients from your own Twilio number.",
   /** Dollars, AUD, GST-inclusive. */
   amount: 11.0,
   currency: "AUD",

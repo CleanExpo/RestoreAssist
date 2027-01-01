@@ -10,6 +10,7 @@
  * missing, the list it sends back is shown next to the form.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { cn } from "@/lib/utils";
 import {
   EQUIPMENT_OUTCOME_LABEL,
@@ -140,6 +141,9 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  // Voice + Phone + SMS add-on: "on my way" text to the client.
+  const [texting, setTexting] = useState(false);
+  const [textNote, setTextNote] = useState<string | null>(null);
   const base = `/api/inspections/${inspectionId}/visits`;
 
   const load = useCallback(async () => {
@@ -208,6 +212,29 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
   // highest one shown, never the count of rows (the server numbers it the same).
   const nextVisitNumber =
     (visits ?? []).reduce((n, v) => Math.max(n, v.visitNumber), 0) + 1;
+
+  async function textOnMyWay() {
+    setTexting(true);
+    setTextNote(null);
+    try {
+      const res = await fetch(`/api/inspections/${inspectionId}/on-the-way`, { method: "POST" });
+      if (res.status === 429) {
+        setTextNote("Too many texts just now. Wait a minute and try again.");
+        return;
+      }
+      const json = await res.json().catch(() => null);
+      setTextNote(
+        json?.data?.message ??
+          apiErrorMessage(json) ??
+          "We couldn't confirm whether the text went. Check with the client before trying again.",
+      );
+    } catch {
+      // The request may have reached the server and sent before the line dropped.
+      setTextNote("We couldn't confirm whether the text went. Check with the client before trying again.");
+    } finally {
+      setTexting(false);
+    }
+  }
 
   async function startVisit() {
     setBusy(true);
@@ -527,6 +554,14 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
           </p>
           <button
             type="button"
+            disabled={texting}
+            onClick={() => void textOnMyWay()}
+            className="w-full min-h-[48px] rounded-xl border border-brand-navy/20 dark:border-white/20 font-semibold disabled:opacity-60"
+          >
+            {texting ? "Texting…" : "Text client: on my way"}
+          </button>
+          <button
+            type="button"
             disabled={busy}
             onClick={() => void startVisit()}
             className="w-full min-h-[48px] rounded-xl bg-brand-gold text-brand-navy font-semibold disabled:opacity-60"
@@ -536,6 +571,13 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
               : `Start visit ${nextVisitNumber}`}
           </button>
         </div>
+      )}
+
+      {/* Outside the visit card: the answer can arrive after a visit has started. */}
+      {textNote && (
+        <p role="status" className="text-sm text-brand-slate dark:text-white/70">
+          {textNote}
+        </p>
       )}
 
       {submitted.length > 0 && (

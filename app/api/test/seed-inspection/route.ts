@@ -174,6 +174,7 @@ export async function POST(req: NextRequest) {
     create: {
       id,
       inspectionNumber,
+      isSample: true,
       propertyAddress: "1 Test St, Testville QLD 4000",
       propertyPostcode: "4000",
       status,

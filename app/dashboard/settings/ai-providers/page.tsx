@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import toast from "react-hot-toast";
 import { META_PROVIDER_DESCRIPTION } from "./meta-provider-copy";
+import { VoiceSmsConnections } from "@/components/settings/VoiceSmsConnections";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -583,6 +584,9 @@ export default function AiProvidersPage() {
           })}
         </div>
       )}
+
+      {/* Voice add-on: the business's own ElevenLabs and Twilio accounts */}
+      <VoiceSmsConnections />
 
       {/* Info footer */}
       <div className="text-xs text-brand-slate dark:text-neutral-400 border-t pt-4 space-y-1 dark:border-slate-700">

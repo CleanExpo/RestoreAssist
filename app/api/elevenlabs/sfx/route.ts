@@ -68,7 +68,8 @@ export async function POST(request: NextRequest) {
     // when absent. Never fall through to a platform env key.
     let workspaceKey: { apiKey: string };
     try {
-      workspaceKey = await resolveWorkspaceElevenLabsKey(session.user.id);
+      // The key of the workspace the add-on was checked on, never another.
+      workspaceKey = await resolveWorkspaceElevenLabsKey(session.user.id, addonGate.workspaceId);
     } catch (err) {
       if (err instanceof NoWorkspaceKeyError) {
         return NextResponse.json(

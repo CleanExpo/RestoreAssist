@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Pool } from "pg";
 import { PG_POOL_CONNECTION_TIMEOUT_MS, pgPoolTls } from "./prisma-pool-config";
@@ -34,13 +34,18 @@ function createPrismaClient(): PrismaClient {
   const pool = globalThis.pgPool ?? createPool(connectionString);
   if (process.env.NODE_ENV !== "production") globalThis.pgPool = pool;
 
-  return new PrismaClient({
+  const options: Prisma.PrismaClientOptions = {
     adapter: new PrismaPg(pool),
+    // The client's mobile that texts were approved for. Many routes return a
+    // whole job row, some to a technician or a share link, so it is left out of
+    // every read that does not name it in `select` (lib/sms/client-texts.ts).
+    omit: { inspection: { smsConsentMobile: true } },
     log:
       process.env.NODE_ENV === "development"
         ? ["query", "error", "warn"]
         : ["error"],
-  });
+  };
+  return new PrismaClient(options);
 }
 
 /**

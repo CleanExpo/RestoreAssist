@@ -1,0 +1,15 @@
+-- Reverse of 20261217130000_provider_twilio. Owner-gated (RULES.md 29).
+--
+-- PostgreSQL cannot remove a value from an enum. Leaving 'TWILIO' in place is
+-- harmless once the code that writes it is reverted, so the normal rollback is
+-- to revert the code only. If the value truly must go:
+--   1. Revert and deploy the code.
+--   2. DELETE FROM "ProviderConnection" WHERE "provider" = 'TWILIO';
+--      (export first; these are clients' encrypted Twilio details) and check
+--      "AiUsageLog" and "AiRunnerReceipt" have no 'TWILIO' rows.
+--   3. Recreate the type without the value and swap every column that uses it
+--      ("ProviderConnection"."provider", "AiUsageLog"."provider",
+--      "AiRunnerReceipt"."provider"), in one
+--      transaction, with the owner present.
+-- Then delete this migration's row from "_prisma_migrations".
+SELECT 1;

@@ -148,6 +148,7 @@ export async function seedReferenceClaim(
     create: {
       id,
       inspectionNumber: `V1-${id}`,
+      isSample: true,
       propertyAddress: "42 Seed St, Brisbane QLD 4000",
       propertyPostcode: "4000",
       status: "CLASSIFIED",
@@ -159,6 +160,7 @@ export async function seedReferenceClaim(
       technicianId: technicianUserId,
     },
     update: {
+      isSample: true,
       reportId,
       clientId,
       claimNumber: "REF-2026-001",
@@ -315,13 +317,14 @@ export async function seedReferenceClaim(
     create: {
       id: gapInspectionId,
       inspectionNumber: `GAP-${id}`,
+      isSample: true,
       propertyAddress: "99 Incomplete St, Brisbane QLD 4000",
       propertyPostcode: "4000",
       status: "DRAFT",
       claimType: "WATER",
       userId,
     },
-    update: { userId },
+    update: { userId, isSample: true },
   });
 
   return {

@@ -27,7 +27,7 @@ const SYNTHETIC_KEY = "LLM_1607358788850350_synthetic";
 
 beforeEach(() => {
   findUnique.mockReset();
-  updateMany.mockReset();
+  updateMany.mockReset().mockResolvedValue({ count: 1 });
   decrypt.mockReset();
   encrypt.mockReset();
   vi.unstubAllGlobals();

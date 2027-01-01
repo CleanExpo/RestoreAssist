@@ -69,6 +69,7 @@ const NO_PRICE: Record<Model, Record<string, string>> = {
     insuredName: CONTACT,
     insuredPhone: CONTACT,
     insuredEmail: CONTACT,
+    smsConsentMobile: CONTACT,
     source: "set by code to MANUAL, OFFICE_INTAKE or DR_NRPG",
     propertyWallMaterial: FIXED,
     propertyWallConstruction: FIXED,
