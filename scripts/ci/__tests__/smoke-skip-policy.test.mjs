@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
+
+import ts from "typescript";
 
 import {
   assessSkips,
@@ -124,4 +127,145 @@ test("an unreadable report is UNPROVEN, never a pass", () => {
   // Absence of evidence about coverage is not evidence of coverage.
   assert.throws(() => collectSkipped(null), /report/i);
   assert.throws(() => collectSkipped({}), /report/i);
+});
+
+/** True when the condition is certain to hold wherever ALLOW_TEST_HELPERS is off. */
+function skipsWithoutHelpers(node) {
+  if (ts.isParenthesizedExpression(node)) {
+    return skipsWithoutHelpers(node.expression);
+  }
+  if (ts.isBinaryExpression(node)) {
+    const operator = node.operatorToken.kind;
+    if (operator === ts.SyntaxKind.BarBarToken) {
+      return skipsWithoutHelpers(node.left) || skipsWithoutHelpers(node.right);
+    }
+    if (operator === ts.SyntaxKind.AmpersandAmpersandToken) {
+      return skipsWithoutHelpers(node.left) && skipsWithoutHelpers(node.right);
+    }
+    return (
+      operator === ts.SyntaxKind.ExclamationEqualsEqualsToken &&
+      node.left.getText() === "process.env.ALLOW_TEST_HELPERS" &&
+      ts.isStringLiteralLike(node.right) &&
+      node.right.text === "true"
+    );
+  }
+  return false;
+}
+
+/**
+ * Titles of the @smoke tests in a spec that always skip when ALLOW_TEST_HELPERS is off.
+ *
+ * Limit: it reads `test.skip(...)` conditions written in the spec itself. A skip decided
+ * inside a helper at run time (trial-no-paywall.spec.ts) is seen only by the smoke run.
+ */
+function helperGatedSmokeTitles(source) {
+  const file = ts.createSourceFile(
+    "spec.ts",
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const titles = [];
+
+  const calls = (statements) =>
+    statements
+      .filter(ts.isExpressionStatement)
+      .map((statement) => statement.expression)
+      .filter(ts.isCallExpression);
+
+  function visit(statements, inheritedSmoke, inheritedGate) {
+    const found = calls(statements);
+    const gated =
+      inheritedGate ||
+      found.some(
+        (call) =>
+          call.expression.getText() === "test.skip" &&
+          call.arguments.length > 0 &&
+          skipsWithoutHelpers(call.arguments[0]),
+      );
+    for (const call of found) {
+      const isTest = call.expression.getText() === "test";
+      const isGroup = /^test\.describe(\.\w+)?$/.test(
+        call.expression.getText(),
+      );
+      const body = call.arguments.at(-1);
+      if (!(isTest || isGroup) || !body || !ts.isFunctionLike(body)) continue;
+
+      // The tag can sit in the title or in the `{ tag: "@smoke" }` details argument.
+      const smoke =
+        inheritedSmoke ||
+        call.arguments
+          .slice(0, -1)
+          .some((argument) => argument.getText().includes("@smoke"));
+      const inner = ts.isBlock(body.body) ? body.body.statements : [];
+      if (isGroup) {
+        visit(inner, smoke, gated);
+      } else if (
+        smoke &&
+        (gated ||
+          calls(inner).some(
+            (skip) =>
+              skip.expression.getText() === "test.skip" &&
+              skip.arguments.length > 0 &&
+              skipsWithoutHelpers(skip.arguments[0]),
+          ))
+      ) {
+        const title = call.arguments[0];
+        titles.push(
+          ts.isStringLiteralLike(title) ? title.text : title.getText(),
+        );
+      }
+    }
+  }
+
+  visit(file.statements, false, false);
+  return titles;
+}
+
+test("helperGatedSmokeTitles reports only smoke tests that must skip without helpers", () => {
+  const off = 'process.env.ALLOW_TEST_HELPERS !== "true"';
+  const titles = helperGatedSmokeTitles(`
+    test.describe("gated group @smoke", () => {
+      test.skip(${off}, "reason");
+      test("in describe", async () => {});
+    });
+    test.describe.serial("open group @smoke", () => {
+      test("in test", async () => { test.skip(${off}, "reason"); });
+      test("either reason", async () => { test.skip(${off} || !process.env.X, "r"); });
+      test("has another login", async () => { test.skip(${off} && !process.env.X, "r"); });
+      test("always runs", async () => {});
+    });
+    test("tag in details", { tag: "@smoke" }, async () => { test.skip(${off}, "r"); });
+    test("not smoke", async () => { test.skip(${off}, "reason"); });
+  `);
+  assert.deepEqual(titles, [
+    "in describe",
+    "in test",
+    "either reason",
+    "tag in details",
+  ]);
+});
+
+test("every smoke test that needs ALLOW_TEST_HELPERS is declared for production", () => {
+  // RA-9377: production smoke runs only after merge, so an undeclared skip used to be
+  // found there, as a red run on main. This finds it in the pull request instead.
+  const root = new URL("../../../e2e/", import.meta.url);
+  const gated = readdirSync(root, { recursive: true })
+    .filter((name) => name.endsWith(".spec.ts"))
+    .flatMap((name) =>
+      helperGatedSmokeTitles(readFileSync(new URL(name, root), "utf8")),
+    );
+  assert.ok(gated.length > 0, "found no helper-gated smoke test to check");
+
+  const manifest = JSON.parse(
+    readFileSync(
+      new URL("../smoke-skip-manifest.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert.deepEqual(
+    gated.filter((title) => !Object.hasOwn(manifest.production, title)),
+    [],
+    "declare these under `production` in scripts/ci/smoke-skip-manifest.json",
+  );
 });
