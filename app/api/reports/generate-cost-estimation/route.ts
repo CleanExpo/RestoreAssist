@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { withCurrentEquipment } from "@/lib/reports/report-equipment-response";
 import { resolveStateInfo } from "@/lib/state-detection";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -134,7 +135,7 @@ export async function POST(request: NextRequest) {
 
       // Get the complete report with all data
       const report = await prisma.report.findUnique({
-        where: { id: reportId, userId: user.id },
+        where: { id: reportId, ...(await ownRecords(user.id)) },
         // RA-7006: pull the captured power assessment so the safety
         // reconciliation uses the real site supply, not the 2×20A assumption.
         include: {

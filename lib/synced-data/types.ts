@@ -34,6 +34,8 @@ export interface SyncedClientRow {
   lastSyncedAt: string | null;
   /** True when Import via OAuth clients POST is available for this row. */
   canImport: boolean;
+  /** The other system no longer had it when it was last read in full. */
+  goneFromSource?: boolean;
 }
 
 export interface SyncedJobRow {
@@ -52,6 +54,8 @@ export interface SyncedJobRow {
   importedNativeId: string | null;
   lastSyncedAt: string | null;
   canImport: boolean;
+  /** The other system no longer had it when it was last read in full. */
+  goneFromSource?: boolean;
 }
 
 export interface SyncedListPagination {

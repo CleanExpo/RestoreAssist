@@ -203,7 +203,7 @@ describe("whsClearedGuard", () => {
       baseCtx(),
     );
     expect(res.passed).toBe(false);
-    expect(res.reason).toContain("remain OPEN");
+    expect(res.reason).toContain("remain unresolved");
   });
 });
 

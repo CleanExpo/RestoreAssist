@@ -316,6 +316,12 @@ export function estimateRoutingSavings(
     "claude-sonnet-5": 6.0,
     "claude-opus-4-8": 15.0,
     "claude-haiku-4-5-20251001": 3.0,
+    // Claude 5.5 family (avg of input+output per MTok): fable $8/$40,
+    // opus $4/$20, sonnet $2/$10, haiku $0.10/$0.50 (prompts <=100K).
+    "claude-fable-5-2": 24.0,
+    "claude-opus-5-5": 12.0,
+    "claude-sonnet-5-5": 6.0,
+    "claude-haiku-5-5": 0.3,
     "gemini-3.1-pro": 3.0,
     "gemini-3.1-flash": 0.5,
     "gpt-5.4": 10.0,

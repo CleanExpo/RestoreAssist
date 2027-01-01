@@ -4,6 +4,21 @@
  */
 
 import {
+  TX,
+  saveSyncedClients,
+  saveSyncedJobs,
+  syncOwner,
+  type Saved,
+  type SyncOwner,
+} from "@/lib/integrations/save-synced";
+import {
+  ConnectionChangedError,
+  holdCompany,
+  markGone,
+  markStale,
+  settleCompany,
+} from "@/lib/integrations/synced-marks";
+import {
   getTokens,
   assertOAuthIntegration,
   storeTokens,
@@ -165,6 +180,7 @@ export abstract class BaseIntegrationClient {
     processed: number,
     failed: number = 0,
     error?: string,
+    startedAt?: Date,
   ): Promise<void> {
     const status = error ? "FAILED" : failed > 0 ? "PARTIAL" : "SUCCESS";
     await logSync(
@@ -175,7 +191,80 @@ export abstract class BaseIntegrationClient {
       failed,
       error,
       this.provider,
+      startedAt,
     );
+  }
+
+  private unsaved = { clients: 0, jobs: 0 };
+
+  /** Records of the last run that could not be kept, for whoever started it. */
+  get notSaved(): number {
+    return this.unsaved.clients + this.unsaved.jobs;
+  }
+
+  /**
+   * Reads a whole list, keeps it, then says how that went. Success is noted
+   * only once the records are saved, and records the other system no longer
+   * has are noted only when the list was read to its end. Each step ends when
+   * the connection has been given to another company meanwhile.
+   */
+  protected async syncList<T extends { externalId: string }>(
+    kind: "clients" | "jobs",
+    fetchAll: () => Promise<T[]>,
+    save: (records: T[], readFrom: Date, owner: SyncOwner) => Promise<Saved>,
+    idKinds?: string[],
+  ): Promise<number> {
+    const syncType = kind === "clients" ? "CLIENTS" : "JOBS";
+    let kept: Saved = { saved: 0, failed: [] };
+    this.unsaved[kind] = 0;
+    const readFrom = new Date();
+    try {
+      const owner = await syncOwner(this.integrationId);
+      await prisma.$transaction((tx) => settleCompany(tx, this.integrationId, owner.company), TX);
+      const records = await fetchAll();
+      // One that began later has read it all since. This list is the older one.
+      const newer = await prisma.integrationSyncLog.findFirst({
+        where: {
+          integrationId: this.integrationId,
+          syncType,
+          status: { in: ["SUCCESS", "PARTIAL"] },
+          startedAt: { gt: readFrom },
+        },
+        select: { id: true },
+      });
+      if (newer) return 0;
+      kept = await save(records, readFrom, owner);
+      const { saved, failed, error } = kept;
+      await prisma.$transaction(async (tx) => {
+        await holdCompany(tx, this.integrationId, owner.company);
+        await markStale(tx, kind, this.integrationId, failed, readFrom);
+        // Not one could be kept, so it is not the records, and nothing is known
+        // to be gone.
+        if (saved === 0 && failed.length > 0) return;
+        await markGone(
+          tx,
+          kind,
+          this.integrationId,
+          records.map((record) => record.externalId),
+          readFrom,
+          idKinds,
+        );
+      }, TX);
+      if (saved === 0 && failed.length > 0) throw error;
+      this.unsaved[kind] = failed.length;
+      await this.logSyncResult(syncType, saved, failed.length, undefined, readFrom);
+      return saved;
+    } catch (error) {
+      if (error instanceof ConnectionChangedError && error.kept) kept = error.kept;
+      await this.logSyncResult(
+        syncType,
+        kept.saved,
+        kept.failed.length,
+        error instanceof Error ? error.message : String(error),
+        readFrom,
+      );
+      throw error;
+    }
   }
 
   /**
@@ -183,44 +272,12 @@ export abstract class BaseIntegrationClient {
    */
   async syncClients(): Promise<number> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    if (isIntegrationDevMode()) {
-      return this.syncMockClients();
-    }
-
-    const clients = await this.fetchClients();
-    let processed = 0;
-
-    for (const client of clients) {
-      await prisma.externalClient.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: client.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: client.externalId,
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: (client.rawData || {}) as any,
-        },
-        update: {
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: (client.rawData || {}) as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      processed++;
-    }
-
-    await this.logSyncResult("CLIENTS", processed);
-    return processed;
+    return this.syncList(
+      "clients",
+      async () => (isIntegrationDevMode() ? this.mocked(MOCK_CLIENTS) : this.fetchClients()),
+      (clients, readFrom, owner) =>
+        saveSyncedClients(this.integrationId, owner, clients, readFrom),
+    );
   }
 
   /**
@@ -228,126 +285,18 @@ export abstract class BaseIntegrationClient {
    */
   async syncJobs(): Promise<number> {
     await assertOAuthIntegration(this.integrationId, this.provider);
-    if (isIntegrationDevMode()) {
-      return this.syncMockJobs();
-    }
-
-    const jobs = await this.fetchJobs();
-    let processed = 0;
-
-    for (const job of jobs) {
-      await prisma.externalJob.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: job.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: job.externalId,
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: (job.rawData || {}) as any,
-        },
-        update: {
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: (job.rawData || {}) as any,
-          lastSyncedAt: new Date(),
-        },
-      });
-      processed++;
-    }
-
-    await this.logSyncResult("JOBS", processed);
-    return processed;
+    return this.syncList(
+      "jobs",
+      async () => (isIntegrationDevMode() ? this.mocked(MOCK_JOBS) : this.fetchJobs()),
+      (jobs, readFrom, owner) => saveSyncedJobs(this.integrationId, owner, jobs, readFrom),
+    );
   }
 
-  /**
-   * Sync mock clients for development mode
-   */
-  private async syncMockClients(): Promise<number> {
-    let processed = 0;
-
-    for (const client of MOCK_CLIENTS) {
-      await prisma.externalClient.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: client.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: client.externalId,
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: { mock: true, provider: this.provider },
-        },
-        update: {
-          name: client.name,
-          email: client.email,
-          phone: client.phone,
-          address: client.address,
-          rawData: { mock: true, provider: this.provider },
-          lastSyncedAt: new Date(),
-        },
-      });
-      processed++;
-    }
-
-    await this.logSyncResult("CLIENTS", processed);
-    return processed;
-  }
-
-  /**
-   * Sync mock jobs for development mode
-   */
-  private async syncMockJobs(): Promise<number> {
-    let processed = 0;
-
-    for (const job of MOCK_JOBS) {
-      await prisma.externalJob.upsert({
-        where: {
-          integrationId_externalId: {
-            integrationId: this.integrationId,
-            externalId: job.externalId,
-          },
-        },
-        create: {
-          integrationId: this.integrationId,
-          externalId: job.externalId,
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: { mock: true, provider: this.provider },
-        },
-        update: {
-          title: job.title,
-          status: job.status,
-          clientExternalId: job.clientExternalId,
-          address: job.address,
-          description: job.description,
-          rawData: { mock: true, provider: this.provider },
-          lastSyncedAt: new Date(),
-        },
-      });
-      processed++;
-    }
-
-    await this.logSyncResult("JOBS", processed);
-    return processed;
+  private mocked<T extends object>(records: T[]) {
+    return records.map((record) => ({
+      ...record,
+      rawData: { mock: true, provider: this.provider },
+    }));
   }
 }
 

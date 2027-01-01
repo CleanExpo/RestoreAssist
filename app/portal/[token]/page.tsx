@@ -27,6 +27,7 @@ import {
   ClientPortalShell,
 } from "@/components/portal/ClientPortalShell";
 import { ClientPortalReportReady } from "@/components/portal/ClientPortalReportReady";
+import { PortalPaySection } from "@/components/portal/PortalPaySection";
 import { ClientPortalPanel } from "@/components/portal/ClientPortalPanel";
 import { clientPortalPanelPadding } from "@/lib/portal/client-portal-theme";
 import { formatAttendanceDateEnAuLong } from "@/lib/inspections/format-attendance-date";
@@ -193,8 +194,9 @@ export default async function ClientPortalPage({ params }: PageProps) {
       )}
 
       {reportReady && (
-        <div id={PORTAL_SECTION_IDS.report} className="scroll-mt-6">
+        <div id={PORTAL_SECTION_IDS.report} className="scroll-mt-6 space-y-5">
           <ClientPortalReportReady token={token} />
+          <PortalPaySection token={token} />
         </div>
       )}
 

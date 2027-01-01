@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export async function GET(request: NextRequest) {
@@ -24,7 +25,7 @@ export async function GET(request: NextRequest) {
     // Fetch PropertyLookup records linked to the user's inspections
     const lookups = await prisma.propertyLookup.findMany({
       where: {
-        inspection: { userId: session.user.id },
+        inspection: { ...(await ownRecords(session.user.id)) },
       },
       orderBy: { lookupDate: "desc" },
       take: 50,
@@ -73,7 +74,7 @@ export async function DELETE(request: NextRequest) {
     const now = new Date();
     const deleted = await prisma.propertyLookup.deleteMany({
       where: {
-        inspection: { userId: session.user.id },
+        inspection: { ...(await ownRecords(session.user.id)) },
         expiresAt: { lt: now },
       },
     });

@@ -1,0 +1,485 @@
+/**
+ * What an import or a sync must refuse, and what must not get lost, against a
+ * real database. Runs only when DATABASE_URL is set.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+
+const ids = vi.hoisted(() => ({ user: "", integration: "" }));
+vi.mock("next-auth", () => ({
+  getServerSession: async () => ({ user: { id: ids.user, role: "ADMIN" } }),
+}));
+vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/integrations/zoho/queue", () => ({ scheduleZohoCustomerPush: vi.fn() }));
+
+import { prisma } from "@/lib/prisma";
+import * as clientsRoute from "@/app/api/integrations/oauth/[provider]/clients/route";
+import * as jobsRoute from "@/app/api/integrations/oauth/[provider]/jobs/route";
+import { POST as syncNow } from "@/app/api/integrations/oauth/[provider]/sync/route";
+import { POST as createClient } from "@/app/api/clients/route";
+import { PUT as saveClient } from "@/app/api/clients/[id]/route";
+import { PUT as saveReport } from "@/app/api/reports/[id]/route";
+import { PATCH as saveSection } from "@/app/api/reports/[id]/sections/route";
+import { canCreateReport, deductCreditsAndTrackUsage, getUserReportLimits } from "@/lib/report-limits";
+import { ServiceM8Client } from "@/lib/integrations/servicem8/client";
+import { ZohoClient } from "@/lib/integrations/zoho/client";
+import type { ExternalClientData, ExternalJobData } from "@/lib/integrations/base-client";
+
+const S = `safely-${Date.now().toString(36)}`;
+type Kind = "clients" | "jobs";
+const URL_BASE = "http://localhost/api/integrations/oauth";
+const at = (provider: string) => ({ params: Promise.resolve({ provider }) });
+const routeOf = (kind: Kind) => (kind === "clients" ? clientsRoute : jobsRoute);
+
+const rowOf = async (kind: Kind, externalId: string) => {
+  const where = { integrationId: ids.integration, externalId };
+  return kind === "clients"
+    ? prisma.externalClient.findFirstOrThrow({ where })
+    : prisma.externalJob.findFirstOrThrow({ where });
+};
+const sendRows = async (kind: Kind, rows: Record<string, string>, extra: object = {}, provider = "servicem8") => {
+  const res = await routeOf(kind).POST(
+    new NextRequest(`${URL_BASE}/${provider}/${kind}`, {
+      method: "POST",
+      body: JSON.stringify({
+        ...(kind === "clients" ? { clientIds: Object.keys(rows) } : { jobIds: Object.keys(rows), jobType: "WATER" }),
+        rows,
+        ...extra,
+      }),
+    }),
+    at(provider),
+  );
+  return { status: res.status, ...(await res.json()) };
+};
+const send = async (kind: Kind, externalId: string, extra: object = {}, provider = "servicem8") =>
+  sendRows(kind, { [externalId]: (await rowOf(kind, externalId)).id }, extra, provider);
+const offered = async (kind: Kind) => {
+  const res = await routeOf(kind).GET(new NextRequest(`${URL_BASE}/servicem8/${kind}?unimported=1`), at("servicem8"));
+  return ((await res.json())[kind] as Array<{ externalId: string }>).map((row) => row.externalId).sort();
+};
+
+const sync = async (rows: { clients?: ExternalClientData[]; jobs?: ExternalJobData[] }) => {
+  const client = new ServiceM8Client(ids.integration);
+  if (rows.clients) {
+    vi.spyOn(client, "fetchClients").mockResolvedValue(rows.clients);
+    await client.syncClients();
+  }
+  if (rows.jobs) {
+    vi.spyOn(client, "fetchJobs").mockResolvedValue(rows.jobs);
+    await client.syncJobs();
+  }
+  return client;
+};
+const person = (externalId: string, name = externalId, more: object = {}) => ({
+  externalId,
+  name,
+  email: `${externalId}@example.com`,
+  rawData: {},
+  ...more,
+});
+const job = (externalId: string, clientExternalId?: string) => ({
+  externalId,
+  title: externalId,
+  clientExternalId,
+  rawData: {},
+});
+const reportOf = async (externalId: string) => {
+  const row = await prisma.externalJob.findFirstOrThrow({ where: { integrationId: ids.integration, externalId } });
+  return prisma.report.findUniqueOrThrow({
+    where: { id: row.claimId! },
+    select: { id: true, clientName: true, clientId: true, propertyAddress: true },
+  });
+};
+const connectTo = (companyId: string | null) =>
+  prisma.integration.update({ where: { id: ids.integration }, data: { companyId } });
+/** Holds a change open while `act` begins, then saves it. */
+async function meanwhile<T>(
+  change: (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0]) => Promise<unknown>,
+  act: () => Promise<T>,
+): Promise<T> {
+  let begun!: Promise<T>;
+  await prisma.$transaction(async (tx) => {
+    await change(tx);
+    begun = act();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  });
+  return begun;
+}
+
+describe.skipIf(!process.env.DATABASE_URL)("importing safely", () => {
+  beforeAll(async () => {
+    const user = await prisma.user.create({
+      data: { email: `${S}@test.local`, role: "ADMIN", subscriptionStatus: "ACTIVE", monthlyResetDate: new Date(Date.now() + 86_400_000) },
+    });
+    ids.user = user.id;
+  });
+  beforeEach(async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const made = await prisma.integration.create({
+      data: { userId: ids.user, provider: "SERVICEM8", name: "ServiceM8", status: "CONNECTED", companyId: "first" },
+    });
+    ids.integration = made.id;
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await prisma.report.deleteMany({ where: { userId: ids.user } });
+    await prisma.historicalJob.deleteMany({ where: { tenantId: ids.user } });
+    await prisma.integration.deleteMany({ where: { userId: ids.user } });
+    await prisma.client.deleteMany({ where: { userId: ids.user } });
+  });
+  afterAll(async () => {
+    if (ids.user) await prisma.user.delete({ where: { id: ids.user } });
+  });
+
+  describe("when the connection is given to another company", () => {
+    it("keeps the two companies' records apart, though their numbers are the same", async () => {
+      await sync({ clients: [person("7", "First Ann", { email: "first@example.com" })], jobs: [job("7", "7")] });
+      await send("clients", "7");
+      const old = { client: (await rowOf("clients", "7")).id, job: (await rowOf("jobs", "7")).id };
+      await connectTo("second");
+      await sync({ clients: [person("7", "Second Bob", { email: "second@example.com" })], jobs: [job("7", "7")] });
+
+      // Ticked while the first company was still connected.
+      const stale = await sendRows("jobs", { "7": old.job });
+      expect(stale).toMatchObject({ status: 422, imported: 0, failed: 1 });
+      expect(stale.errors[0].error).toMatch(/out of date/);
+      expect(await prisma.report.count({ where: { userId: ids.user } })).toBe(0);
+
+      const bob = await rowOf("clients", "7");
+      expect(bob).toMatchObject({ name: "Second Bob", contactId: null });
+      expect(await send("jobs", "7")).toMatchObject({ imported: 1 });
+      expect(await reportOf("7")).toMatchObject({ clientName: "Second Bob", clientId: null });
+
+      // Back again: the first company's customer is still linked.
+      await connectTo("first");
+      await sync({ clients: [person("7", "First Ann", { email: "first@example.com" })] });
+      expect(await rowOf("clients", "7")).toMatchObject({ id: old.client, contactId: expect.any(String) });
+    });
+
+    it("keeps nothing from a sync that began with the company before", async () => {
+      const client = new ServiceM8Client(ids.integration);
+      vi.spyOn(client, "fetchClients").mockImplementation(async () => {
+        await connectTo("second");
+        return [person("1")];
+      });
+      await expect(client.syncClients()).rejects.toThrow(/connection changed/);
+      expect(await prisma.externalClient.count({ where: { integrationId: ids.integration } })).toBe(0);
+    });
+
+    it("refuses what is chosen once it is disconnected", async () => {
+      await sync({ clients: [person("ann")], jobs: [job("a")] });
+      await prisma.integration.update({ where: { id: ids.integration }, data: { status: "DISCONNECTED" } });
+      for (const [kind, id] of [["clients", "ann"], ["jobs", "a"]] as const) {
+        expect((await send(kind, id)).status).toBe(409);
+      }
+      expect(await prisma.client.count({ where: { userId: ids.user } })).toBe(0);
+    });
+  });
+
+  it("asks for the row each one was ticked on", async () => {
+    await sync({ clients: [person("ann")] });
+    expect(await sendRows("clients", { ann: "another-row" })).toMatchObject({ imported: 0, failed: 1 });
+  });
+
+  it("does not offer or import one whose new details could not be read", async () => {
+    await sync({ jobs: [job("a"), job("b")] });
+    await sync({ jobs: [{ ...job("a"), title: "x\0y" }, job("b")] });
+    expect(await offered("jobs")).toEqual(["b"]);
+    const refused = await send("jobs", "a");
+    expect(refused.errors[0].error).toMatch(/last sync could not read it/);
+    await sync({ jobs: [job("a"), job("b")] });
+    expect(await offered("jobs")).toEqual(["a", "b"]);
+  });
+
+  it("does not bring back what a later list no longer had", async () => {
+    await sync({ clients: [person("ann"), person("bob")] });
+    const slow = new ServiceM8Client(ids.integration);
+    vi.spyOn(slow, "fetchClients").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await sync({ clients: [person("ann")] });
+      return [person("ann"), person("bob")];
+    });
+    await slow.syncClients();
+    expect(await offered("clients")).toEqual(["ann"]);
+  });
+
+  it("counts for each sync only what that one could not keep", async () => {
+    const client = new ServiceM8Client(ids.integration);
+    const list = vi.spyOn(client, "fetchClients");
+    list.mockResolvedValue([person("one"), person("bad", "a\0b")]);
+    await client.syncClients();
+    expect(client.notSaved).toBe(1);
+    await client.syncClients();
+    expect(client.notSaved).toBe(1);
+    list.mockResolvedValue([person("one")]);
+    await client.syncClients();
+    expect(client.notSaved).toBe(0);
+  });
+
+  it("gives a job to nobody the other system has since removed", async () => {
+    await sync({ clients: [person("ann"), person("bob")], jobs: [job("a", "ann")] });
+    await send("clients", "ann");
+    await sync({ clients: [person("bob")] });
+    expect(await send("jobs", "a")).toMatchObject({ imported: 1 });
+    expect(await reportOf("a")).toMatchObject({ clientId: null, clientName: "ann" });
+  });
+
+  it("gives no owner to the report of a job that is gone", async () => {
+    await sync({ clients: [person("ann")], jobs: [job("a", "ann"), job("b")] });
+    await send("jobs", "a");
+    await sync({ jobs: [job("b")] });
+    await send("clients", "ann");
+    expect((await reportOf("a")).clientId).toBeNull();
+    // Nor when the job itself is asked for again.
+    await send("jobs", "a");
+    expect((await reportOf("a")).clientId).toBeNull();
+  });
+
+  it("fills nothing in from a customer that is gone", async () => {
+    await sync({ clients: [person("ann"), person("bob")] });
+    await send("clients", "ann");
+    await sync({ clients: [person("bob")] });
+    await prisma.externalClient.updateMany({ where: { externalId: "ann", integrationId: ids.integration }, data: { phone: "0400" } });
+    await send("clients", "ann");
+    expect((await prisma.client.findFirstOrThrow({ where: { userId: ids.user } })).phone).toBeNull();
+  });
+
+  it("does not take a yes for two people who are no longer the two there are", async () => {
+    await prisma.client.create({ data: { userId: ids.user, name: "Ann", email: "one@example.com" } });
+    await sync({ clients: [person("1", "Bob", { email: "one@example.com" })] });
+    const { match } = (await send("clients", "1")).errors[0];
+    expect(match).toMatchObject({ name: "Ann", incoming: "Bob" });
+    // Corrected in the other system before the answer.
+    await sync({ clients: [person("1", "Bob", { email: "two@example.com" })] });
+    expect(await send("clients", "1", { sameAs: { "1": match.proof } })).toMatchObject({ imported: 0, failed: 1 });
+    expect(await prisma.client.count({ where: { userId: ids.user } })).toBe(1);
+  });
+
+  it("does not say one is here that was deleted meanwhile", async () => {
+    await sync({ clients: [person("ann")], jobs: [job("a")] });
+    await send("clients", "ann");
+    await send("jobs", "a");
+    const { contactId } = await prisma.externalClient.findFirstOrThrow({ where: { externalId: "ann", integrationId: ids.integration } });
+    const { id: reportId } = await reportOf("a");
+    expect(
+      await meanwhile((tx) => tx.client.delete({ where: { id: contactId! } }), () => send("clients", "ann")),
+    ).toMatchObject({ imported: 1 });
+    expect(
+      await meanwhile((tx) => tx.report.delete({ where: { id: reportId } }), () => send("jobs", "a")),
+    ).toMatchObject({ imported: 1 });
+    // So they were made again.
+    expect(await prisma.client.count({ where: { userId: ids.user } })).toBe(1);
+    expect(await prisma.report.count({ where: { userId: ids.user } })).toBe(1);
+  });
+
+  it("does not list which copy it is when this import cannot reach it", async () => {
+    await sync({ jobs: [job("a")] });
+    await prisma.externalJob.updateMany({ where: { integrationId: ids.integration }, data: { claimId: "somebody-elses" } });
+    for (const query of ["", "?unimported=1"]) {
+      const res = await jobsRoute.GET(new NextRequest(`${URL_BASE}/servicem8/jobs${query}`), at("servicem8"));
+      expect((await res.json()).jobs).toEqual([expect.objectContaining({ externalId: "a", claimId: null })]);
+    }
+  });
+
+  it("syncs both kinds when it is asked with nothing in particular", async () => {
+    await prisma.integration.update({
+      where: { id: ids.integration },
+      data: { accessToken: "synthetic", refreshToken: "synthetic" },
+    });
+    vi.spyOn(ServiceM8Client.prototype, "fetchClients").mockResolvedValue([person("ann")]);
+    vi.spyOn(ServiceM8Client.prototype, "fetchJobs").mockResolvedValue([job("a")]);
+    const res = await syncNow(
+      new NextRequest(`${URL_BASE}/servicem8/sync`, { method: "POST", body: "null" }),
+      at("servicem8"),
+    );
+    expect(await res.json()).toMatchObject({ success: true, clientsSynced: 1, jobsSynced: 1 });
+  });
+
+  it.each([5, " ", {}])("does not make a client with the name %j", async (name) => {
+    const res = await createClient(
+      new NextRequest("http://localhost/api/clients", {
+        method: "POST",
+        body: JSON.stringify({ name, email: "named@example.com" }),
+      }),
+    );
+    expect(res.status).toBe(400);
+  });
+
+  describe("counting reports", () => {
+    beforeEach(() => account(usual));
+    const account = (data: object) => prisma.user.update({ where: { id: ids.user }, data });
+    const usual = {
+      subscriptionStatus: "ACTIVE" as const,
+      subscriptionPlan: null,
+      lifetimeAccess: false,
+      monthlyReportsUsed: 0,
+      monthlyResetDate: new Date(Date.now() + 86_400_000),
+    };
+    afterEach(() => account(usual));
+
+    it("counts a lifetime plan's jobs, though it is stored as cancelled", async () => {
+      await account({ ...usual, subscriptionStatus: "CANCELED", lifetimeAccess: true });
+      expect((await canCreateReport(ids.user)).allowed).toBe(true);
+      await sync({ jobs: [job("a")] });
+      expect(await send("jobs", "a")).toMatchObject({ imported: 1 });
+      const { monthlyReportsUsed } = await prisma.user.findUniqueOrThrow({ where: { id: ids.user } });
+      expect(monthlyReportsUsed).toBe(1);
+    });
+
+    it("does not lose one counted as another request begins the month", async () => {
+      await account({ monthlyReportsUsed: 9, monthlyResetDate: new Date(Date.now() - 86_400_000) });
+      // Reads the old month, then waits while the first report of the new one is counted.
+      const find = prisma.user.findUnique.bind(prisma.user);
+      let first = true;
+      const spy = vi.spyOn(prisma.user, "findUnique").mockImplementation(((args: never) => {
+        const read = find(args);
+        const isLimits = "monthlyResetDate" in ((args as { select?: object }).select ?? {});
+        if (!first || !isLimits) return read;
+        first = false;
+        return read.then(async (row: unknown) => {
+          await deductCreditsAndTrackUsage(ids.user);
+          return row;
+        });
+      }) as never);
+      const limits = await getUserReportLimits(ids.user);
+      spy.mockRestore();
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: ids.user } })).monthlyReportsUsed).toBe(1);
+      expect(limits).toBeTruthy();
+    });
+  });
+
+  describe("a report and its customer", () => {
+    const put = (id: string, body: object) =>
+      saveReport(
+        new NextRequest(`http://localhost/api/reports/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+        { params: Promise.resolve({ id }) },
+      );
+    const patch = (id: string, data: object, extra: object = {}) =>
+      saveSection(
+        new NextRequest(`http://localhost/api/reports/${id}/sections`, {
+          method: "PATCH",
+          body: JSON.stringify({ section: "claim details", data, ...extra }),
+        }),
+        { params: Promise.resolve({ id }) },
+      );
+    const linkedReport = async () => {
+      await sync({ clients: [person("ann", "Ann")], jobs: [job("a", "ann")] });
+      await send("clients", "ann");
+      await send("jobs", "a");
+      return reportOf("a");
+    };
+
+    it("keeps the name of the client it belongs to", async () => {
+      const before = await linkedReport();
+      expect(before.clientId).toBeTruthy();
+      for (const save of [put(before.id, { clientName: "Bob" }), patch(before.id, { clientName: "Bob" })]) {
+        expect((await save).status).toBe(409);
+      }
+      expect(await reportOf("a")).toEqual(before);
+      // The client was renamed since, and the report may follow.
+      await prisma.client.update({ where: { id: before.clientId! }, data: { name: "Ann Marie" } });
+      expect((await put(before.id, { clientName: "Ann Marie" })).status).toBe(200);
+      expect((await patch(before.id, { propertyAddress: "2 New St" })).status).toBe(200);
+    });
+
+    it("does not put an address on a report that has just been given to someone else", async () => {
+      await sync({ jobs: [job("a")] });
+      await send("jobs", "a");
+      const { id, propertyAddress, clientName } = await reportOf("a");
+      const other = await prisma.client.create({ data: { userId: ids.user, name: "Other", email: "other@example.com" } });
+      const give = (tx: { report: { update: typeof prisma.report.update } }) =>
+        tx.report.update({ where: { id }, data: { clientId: other.id, clientName: "Other" } });
+      const free = () => prisma.report.update({ where: { id }, data: { clientId: null, clientName } });
+      for (const save of [
+        () => put(id, { clientName, propertyAddress: "9 Wrong St" }),
+        () => patch(id, { clientName, propertyAddress: "9 Wrong St" }),
+      ]) {
+        expect((await meanwhile(give, save)).status).toBe(409);
+        expect((await reportOf("a")).propertyAddress).toBe(propertyAddress);
+        await free();
+      }
+    });
+  });
+
+  describe("editing a client", () => {
+    const put = (id: string, body: object) =>
+      saveClient(
+        new NextRequest(`http://localhost/api/clients/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+        { params: Promise.resolve({ id }) },
+      );
+
+    it("leaves an email alone that somebody else is correcting", async () => {
+      const { id } = await prisma.client.create({ data: { userId: ids.user, name: "Ann", email: "typo@example.com" } });
+      const correct = (tx: { client: { update: typeof prisma.client.update } }) =>
+        tx.client.update({ where: { id }, data: { email: "right@example.com" } });
+      expect(
+        (await meanwhile(correct, () => put(id, { name: "Ann", email: "typo@example.com", phone: "1" }))).status,
+      ).toBe(200);
+      expect(await prisma.client.findUniqueOrThrow({ where: { id } })).toMatchObject({ email: "right@example.com", phone: "1" });
+    });
+
+    it("does not replace an email that was replaced meanwhile", async () => {
+      const { id } = await prisma.client.create({ data: { userId: ids.user, name: "Ann", email: "typo@example.com" } });
+      const correct = (tx: { client: { update: typeof prisma.client.update } }) =>
+        tx.client.update({ where: { id }, data: { email: "right@example.com" } });
+      expect((await meanwhile(correct, () => put(id, { name: "Ann", email: "mine@example.com" }))).status).toBeGreaterThanOrEqual(400);
+      expect((await prisma.client.findUniqueOrThrow({ where: { id } })).email).toBe("right@example.com");
+    });
+  });
+
+  describe("Zoho", () => {
+    const zoho = async () => {
+      const made = await prisma.integration.create({
+        data: {
+          userId: ids.user,
+          provider: "ZOHO",
+          name: "Zoho CRM",
+          icon: "/integrations/zoho-logo.svg",
+          status: "CONNECTED",
+          tenantId: "https://www.zohoapis.com.au",
+          companyId: "AU",
+        },
+      });
+      ids.integration = made.id;
+      return new ZohoClient(made.id);
+    };
+
+    it("does not offer back the deals RestoreAssist sent there", async () => {
+      const client = await zoho();
+      const inspection = await prisma.inspection.create({
+        data: { userId: ids.user, inspectionNumber: `${S}-1`, propertyAddress: "1 St", propertyPostcode: "4000" },
+      });
+      await prisma.externalJob.create({
+        data: {
+          integrationId: ids.integration,
+          externalId: `ra-job:${inspection.id}`,
+          title: "Sent",
+          rawData: { zohoId: "555" },
+        },
+      });
+      vi.spyOn(client, "fetchJobs").mockResolvedValue([job("deal:555"), job("deal:556")]);
+      await client.syncJobs();
+      const refused = await send("jobs", "deal:555", {}, "zoho");
+      expect(refused).toMatchObject({ imported: 0, failed: 1 });
+      expect(refused.errors[0].error).toMatch(/here already/);
+      expect(await send("jobs", "deal:556", {}, "zoho")).toMatchObject({ imported: 1 });
+      await prisma.inspection.delete({ where: { id: inspection.id } });
+    });
+
+    it("keeps the business a customer belongs to, and a deal's customer in the history", async () => {
+      const client = await zoho();
+      await prisma.client.create({ data: { userId: ids.user, name: "Other", email: "shared@example.com" } });
+      vi.spyOn(client, "fetchClients").mockResolvedValue([
+        person("contact:1", "Ann", { email: "shared@example.com", rawData: { Account_Name: { name: "Acme", id: "9" } } }),
+      ]);
+      await client.syncClients();
+      await prisma.client.deleteMany({ where: { userId: ids.user } });
+      expect(await send("clients", "contact:1", {}, "zoho")).toMatchObject({ imported: 1 });
+      expect(await prisma.client.findFirstOrThrow({ where: { userId: ids.user } })).toMatchObject({ company: "Acme" });
+      vi.spyOn(client, "fetchJobs").mockResolvedValue([{ ...job("deal:1"), customerName: "Acme" } as ExternalJobData]);
+      await client.syncJobs();
+      expect(await prisma.historicalJob.findFirstOrThrow({ where: { tenantId: ids.user } })).toMatchObject({ customerName: "Acme" });
+    });
+  });
+});

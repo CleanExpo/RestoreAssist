@@ -1,0 +1,47 @@
+[
+  {
+    "id": "learned.bio-disinfection.nz@1",
+    "domain": "biohazard",
+    "title": "Learned: Clean, then disinfect with a product whose specific claim is listed on the ARTG",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "fact": "bloodOrBodyFluids",
+      "op": "truthy"
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "bio_disinfection",
+      "description": "Clean, then disinfect with a product whose specific claim is listed on the ARTG"
+    },
+    "mechanism": "Learned in round 1 from 626 judged NZ jobs: reviewers required this line whenever bloodOrBodyFluids is yes (precision 96.3%, recall 98.9%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s540"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.sewage-disinfection.nz@1",
+    "domain": "sewage",
+    "title": "Learned: Clean, then apply a disinfectant whose label claim (e.g. virucidal) is listed on the ARTG",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "fact": "waterCategory",
+      "op": "eq",
+      "value": "3"
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "sewage_disinfection",
+      "description": "Clean, then apply a disinfectant whose label claim (e.g. virucidal) is listed on the ARTG"
+    },
+    "mechanism": "Learned in round 1 from 481 judged NZ jobs: reviewers required this line whenever waterCategory is 3 (precision 94.4%, recall 98.3%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s500"
+    ],
+    "tier": "field_outcome"
+  }
+]
