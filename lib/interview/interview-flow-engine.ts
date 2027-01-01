@@ -4,13 +4,21 @@
  * Orchestrates the flow through tiers based on user responses
  */
 
-import { isAnswered } from "./answer-value";
+import { answerProblem, isAnswered } from "./answer-value";
 import { isQuestionShown } from "./conditions";
 import { QuestionGenerationEngine } from "./question-generation-engine";
 import { Question, QuestionGenerationContext, InterviewState } from "./types";
 
 // Type alias for interview response (not yet in types.ts)
 type _InterviewResponse = Record<string, unknown>;
+
+/** An answer that counts, or undefined when it is none to its question. */
+function validAnswer(questions: Question[], id: string, answer: unknown): unknown {
+  const question = questions.find((q) => q.id === id);
+  return isAnswered(answer) && !(question && answerProblem(question, answer))
+    ? answer
+    : undefined;
+}
 
 /**
  * Represents the current state of an interview session
@@ -547,6 +555,10 @@ export class InterviewFlowEngine {
   ): InterviewSessionState {
     const questionResponse =
       QuestionGenerationEngine.generateQuestions(context);
+    // A blank is no answer, nor is a reading no instrument gives. Questions the
+    // answers rule out are neither asked nor counted.
+    const given = (id: string) => validAnswer(questionResponse.questions, id, savedAnswers[id]);
+    const shown = questionResponse.questions.filter((q) => isQuestionShown(q, given));
     const state: InterviewSessionState = {
       sessionId,
       userId,
@@ -564,13 +576,8 @@ export class InterviewFlowEngine {
       actualTimeElapsedMinutes: Math.round(
         (new Date().getTime() - startedAt.getTime()) / 60000,
       ),
-      totalQuestionsCount: questionResponse.totalQuestionsCount,
-      // A blank is no answer, and one that is ruled out is not asked for.
-      questionsAnsweredCount: questionResponse.questions.filter(
-        (q) =>
-          isAnswered(savedAnswers[q.id]) &&
-          isQuestionShown(q, (field) => savedAnswers[field]),
-      ).length,
+      totalQuestionsCount: shown.length,
+      questionsAnsweredCount: shown.filter((q) => given(q.id) !== undefined).length,
       progressPercentage: 0,
       standardsCovered: questionResponse.standardsCovered,
       autoPopulatedFields: new Map(),
@@ -578,21 +585,14 @@ export class InterviewFlowEngine {
 
     // Re-process field mappings for all answers
     Object.entries(savedAnswers).forEach(([questionId, answer]) => {
-      const question = state.allQuestions.find((q) => q.id === questionId);
-      if (
-        question &&
-        isAnswered(answer) &&
-        isQuestionShown(question, (field) => savedAnswers[field])
-      ) {
+      const question = shown.find((q) => q.id === questionId);
+      if (question && given(questionId) !== undefined) {
         this.processFieldMappings(state, question, answer, 100);
       }
     });
 
     // Find current question (next unanswered)
-    const shown = questionResponse.questions.filter((q) =>
-      isQuestionShown(q, (field) => savedAnswers[field]),
-    );
-    const currentQuestion = shown.find((q) => !isAnswered(savedAnswers[q.id]));
+    const currentQuestion = shown.find((q) => given(q.id) === undefined);
     if (currentQuestion) {
       state.currentQuestionIndex = questionResponse.questions.findIndex(
         (q) => q.id === currentQuestion.id,
@@ -613,10 +613,9 @@ export class InterviewFlowEngine {
     isComplete: boolean;
     missingQuestions: Question[];
   } {
+    const given = (id: string) => validAnswer(state.allQuestions, id, state.answers.get(id));
     const missingQuestions = state.allQuestions.filter(
-      (q) =>
-        !isAnswered(state.answers.get(q.id)) &&
-        isQuestionShown(q, (field) => state.answers.get(field)),
+      (q) => given(q.id) === undefined && isQuestionShown(q, given),
     );
 
     return {
