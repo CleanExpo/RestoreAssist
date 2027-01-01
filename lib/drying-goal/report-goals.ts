@@ -67,9 +67,9 @@ const unitOf = (raw: Record<string, unknown>, unit: string | null) =>
   unit ?? (raw.wme !== null && raw.wme !== undefined && raw.wme !== "" ? "WME" : null);
 
 /**
- * The guide's own materials, as the forms spell them. The sign-off still asks
- * for a reference for these names, which is stricter; a report must not hold
- * them to the looser general value.
+ * The guide's own materials, as the office form spells them. A report must not
+ * hold them to the looser general value. This only picks the guide's value: as in
+ * the sign-off, a reference saved under one name never sets a goal for the other.
  */
 const SPELT: Record<string, string> = { drywall: "plasterboard", "particle board": "particleboard" };
 const guideName = (typed: string) => {
@@ -88,7 +88,7 @@ export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
     const surfaceType = typeof raw.surfaceType === "string" ? raw.surfaceType.trim() || null : null;
     const moistureLevel = figure(row.value);
     const goal: GoalReading = {
-      surfaceType: guideName(surfaceType ?? row.material ?? ""),
+      surfaceType: surfaceType ?? row.material ?? "",
       moistureLevel: moistureLevel ?? Number.NaN,
       unit: row.unit,
       isBaseline: row.isBaseline === true,
@@ -113,9 +113,13 @@ export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
   /** The sign-off asks for a reference for a material the guide doesn't name. A report shows the general guide value. */
   const goalIn = (reading: GoalReading) => {
     const { goal, why } = goalOf(reading);
-    return why === "not-in-guide"
-      ? { target: getDryStandard(reading.surfaceType).dryThreshold, basis: "guide" as const }
-      : goal;
+    if (goal?.basis === "reference") return goal;
+    const name = guideName(reading.surfaceType);
+    // A reference that can't be used, or is saved under the guide's other name, still says the guide isn't the goal.
+    const passedOver = (r: GoalReading) =>
+      isReference(r) && (usable(r) ? name !== reading.surfaceType && materialOf(r) === name : materialOf(r) === materialOf(reading));
+    if (read.some((r) => passedOver(r.goal))) return null;
+    return why === "not-in-guide" ? { target: getDryStandard(name).dryThreshold, basis: "guide" as const } : goal;
   };
 
   const verdict = (reading: GoalReading): { goalText: string; status: MoistureRowStatus } => {
@@ -126,7 +130,7 @@ export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
       // Held to the goal printed beside it. The guide only says how far above it counts as wet.
       status: isReference(reading)
         ? "REFERENCE"
-        : VERDICT[getMoistureStatus(reading.moistureLevel, materialOf(reading), goal.target)],
+        : VERDICT[getMoistureStatus(reading.moistureLevel, guideName(materialOf(reading)), goal.target)],
     };
   };
   const rows = read.map(({ row, surfaceType, moistureLevel, goal }): ReportMoistureRow => ({

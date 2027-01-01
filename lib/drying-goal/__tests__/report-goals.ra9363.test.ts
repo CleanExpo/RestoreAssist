@@ -56,15 +56,25 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
       const point = row({ surfaceType, unit: null, moistureLevel: dryThreshold + 2 });
       expect(first(point).goalText, surfaceType).toBe(`≤${dryThreshold}%`);
       expect(first(point).status, surfaceType).not.toBe("WITHIN GOAL");
-      // A reference saved under the guide's name is the same material.
-      const reference = row({ surfaceType: guide, unit: null, isBaseline: true, moistureLevel: 1 });
-      expect(first(point, reference).goalText, surfaceType).toBe("≤1%");
+      // As in the sign-off, a reference saved under the guide's name doesn't set this one's goal, or the other way round.
+      for (const moistureLevel of [1, 28]) {
+        const reference = (name: string) => row({ surfaceType: name, unit: null, isBaseline: true, moistureLevel });
+        expect(first(point, reference(guide)), surfaceType).toEqual({ goalText: "—", status: "—" });
+        expect(first(row({ surfaceType: guide, unit: null }), reference(surfaceType)).goalText).toBe(`≤${dryThreshold}%`);
+      }
+      const old = row({ surfaceType: guide, unit: null, isBaseline: true, moistureLevel: 1 });
+      const newer = row({ surfaceType, unit: null, isBaseline: true, moistureLevel: 28, date: "2026-12-09T00:00:00.000Z" });
+      expect(first(row({ surfaceType: guide, unit: null, moistureLevel: 20 }), old, newer).goalText).toBe("≤1%");
     }
   });
 
   it("says a reference was recorded even when its figure can't be read", () => {
     const reference = row({ isBaseline: true, moistureLevel: "bad" });
     expect(reportMoisture([row({}), reference]).referenceRecorded).toBe(true);
+    // The guide can't stand in for it, on either scale.
+    expect(first(row({}), reference)).toEqual({ goalText: "—", status: "—" });
+    expect(first(row({}), { ...reference, unit: "WME" })).toEqual({ goalText: "—", status: "—" });
+    expect(first(row({}), { ...reference, surfaceType: "carpet" }).status).toBe("WITHIN GOAL");
     expect(reportMoisture([row({})]).referenceRecorded).toBe(false);
   });
 
@@ -150,8 +160,10 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
     expect([read(""), read(null)]).toEqual([undefined, undefined]);
     expect([read(20, "WME"), read(45, "CELSIUS"), read(60, "%RH"), read(25, 12)].map((r) => r?.[1])).toEqual(["20% WME", "45 CELSIUS", "60%RH", "25 12"]);
     for (const slip of [-1, "1garbage"]) expect(first(row({ moistureLevel: slip }))).toEqual({ goalText: "—", status: "—" });
-    // A slip marked as the reference sets no goal.
-    expect(first(row({}), row({ isBaseline: true, moistureLevel: -1 })).goalText).toBe(`≤${GUIDE}%`);
+    // A slip marked as the reference sets no goal, and the guide can't stand in for it. A usable one can.
+    const slip = row({ isBaseline: true, moistureLevel: -1 });
+    expect(first(row({}), slip)).toEqual({ goalText: "—", status: "—" });
+    expect(first(row({}), slip, row({ isBaseline: true, moistureLevel: 11 })).goalText).toBe("≤11%");
     // A reference saved without its leading zero still sets the goal.
     const board = { surfaceType: "plasterboard" };
     expect(first(row({ ...board, moistureLevel: 1.3 }), row({ ...board, moistureLevel: ".5", isBaseline: true }))).toEqual({ goalText: "≤0.5%", status: "MONITORING" });

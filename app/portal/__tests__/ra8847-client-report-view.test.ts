@@ -970,6 +970,17 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     }
   });
 
+  it("the PDF still says a reference was recorded when its figure is all there was, and can't be read (RA-9363)", async () => {
+    const row = reportRow({
+      moistureReadings: JSON.stringify([{ location: "Hall", material: "timber", moistureLevel: "ask Dave", isBaseline: true }]),
+    });
+    (row.inspection as Record<string, unknown>).moistureReadings = [];
+    const { toClientReportView, clientReportPdfData } = await import("@/lib/portal/client-report-view");
+    const { moistureTable } = clientReportPdfData(toClientReportView(row));
+    expect(moistureTable).toMatchObject({ rows: [], referenceRecorded: true });
+    expect(JSON.stringify(moistureTable)).not.toContain("Dave");
+  });
+
   it("the default material on the office form is held to the plasterboard value on both copies (RA-9363)", async () => {
     const row = reportRow({
       moistureReadings: JSON.stringify([{ location: "Hall", surfaceType: "Drywall", moistureLevel: 10, depth: "Surface" }]),

@@ -397,14 +397,16 @@ function moisture(
     column,
     structured.moistureReadings,
   ];
+  let referenceRecorded = false;
   for (const source of sources) {
     // RA-8508: the same reader, goal and status as the PDF. Text that isn't a
     // figure could be anyone's note, so a client copy leaves it out.
     const judged = reportMoisture(source, scaleNamed);
     const rows = judged.rows.filter((r) => r.moistureLevel !== null);
+    referenceRecorded ||= judged.referenceRecorded;
     if (rows.length > 0) return { ...judged, rows };
   }
-  return reportMoisture([]);
+  return { ...reportMoisture([]), referenceRecorded };
 }
 
 function psychrometric(
