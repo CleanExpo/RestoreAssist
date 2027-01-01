@@ -1,11 +1,17 @@
 import { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { getAllResources, getResourceBySlug } from "@/lib/resources";
+import {
+  getAllResources,
+  getResourceBySlug,
+  getResourceSeoTitle,
+} from "@/lib/resources";
+import { getRelatedGuides } from "@/lib/resource-topics";
+import { ResourceBody } from "@/components/resources/ResourceBody";
 import { MarketingShell } from "@/components/landing/home";
 import { CONTAINER } from "@/components/landing/home/motion";
-import { OG_SHARE_IMAGE } from "@/lib/og/constants";
-import { BreadcrumbSchema } from "@/components/seo/JsonLd";
+import { OG_SHARE_IMAGE, OG_SHARE_PATH } from "@/lib/og/constants";
+import { ArticleSchema, BreadcrumbSchema } from "@/components/seo/JsonLd";
 
 const CTA =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-brand-navy px-7 py-3.5 text-[15px] font-semibold tracking-tight text-white shadow-[0_1px_2px_rgba(11,31,58,0.1)] transition-colors hover:bg-brand-navy-hover";
@@ -31,7 +37,7 @@ export async function generateMetadata({
   );
 
   return {
-    title: `${resource.title} | RestoreAssist`,
+    title: `${getResourceSeoTitle(resource)} | RestoreAssist`,
     description: resource.description,
     keywords: resource.keywords,
     openGraph: {
@@ -42,6 +48,7 @@ export async function generateMetadata({
       ],
       type: "article",
       publishedTime: resource.uploadDate,
+      ...(resource.updatedDate ? { modifiedTime: resource.updatedDate } : {}),
     },
     alternates: { canonical: `/resources/${resource.slug}` },
   };
@@ -56,7 +63,7 @@ export default async function ResourceArticlePage({
   const resource = await getResourceBySlug(slug);
   if (!resource) notFound();
 
-  const sections = parseTranscript(resource.transcript);
+  const related = getRelatedGuides(resource.slug);
 
   return (
     <MarketingShell>
@@ -67,9 +74,18 @@ export default async function ResourceArticlePage({
           { name: resource.title, path: `/resources/${resource.slug}` },
         ]}
       />
+      <ArticleSchema
+        title={resource.title}
+        description={resource.description}
+        path={`/resources/${resource.slug}`}
+        datePublished={resource.uploadDate}
+        dateModified={resource.updatedDate}
+        authorName={resource.author}
+        imagePath={OG_SHARE_PATH}
+      />
       <div className="border-b border-slate-200/90 bg-white">
         <div className={`${CONTAINER} py-10 sm:py-14`}>
-          <nav className="text-sm text-slate-500">
+          <nav className="flex min-w-0 text-sm text-slate-500">
             <Link
               href="/resources"
               className="transition-colors hover:text-brand-navy"
@@ -77,7 +93,7 @@ export default async function ResourceArticlePage({
               Resources
             </Link>
             <span className="mx-2 opacity-40">/</span>
-            <span className="truncate text-brand-navy">{resource.title}</span>
+            <span className="min-w-0 truncate text-brand-navy">{resource.title}</span>
           </nav>
 
           <article className="mt-8">
@@ -87,7 +103,8 @@ export default async function ResourceArticlePage({
 
             <div className="mt-4 flex flex-wrap items-center gap-3 text-sm text-slate-500">
               <span>
-                {new Date(resource.uploadDate).toLocaleDateString("en-AU", {
+                {resource.updatedDate ? "Updated " : ""}
+                {new Date(resource.updatedDate ?? resource.uploadDate).toLocaleDateString("en-AU", {
                   day: "numeric",
                   month: "long",
                   year: "numeric",
@@ -97,22 +114,30 @@ export default async function ResourceArticlePage({
               <span>{resource.author}</span>
             </div>
 
-            <div className="mt-10 space-y-6">
-              {sections.map((section, i) => (
-                <div key={i}>
-                  {section.heading ? (
-                    <h2 className="font-[family-name:var(--font-landing-display)] mb-3 mt-10 text-xl font-semibold tracking-tight text-brand-navy sm:text-2xl">
-                      {section.heading}
-                    </h2>
-                  ) : null}
-                  {section.body ? (
-                    <p className="leading-relaxed text-slate-600">
-                      {section.body}
-                    </p>
-                  ) : null}
-                </div>
-              ))}
-            </div>
+            <ResourceBody resource={resource} />
+
+            {related.length > 0 ? (
+              <nav aria-labelledby="related-guides" className="mt-12">
+                <h2
+                  id="related-guides"
+                  className="font-[family-name:var(--font-landing-display)] text-xl font-semibold tracking-tight text-brand-navy"
+                >
+                  Related guides
+                </h2>
+                <ul className="mt-3 grid gap-x-8 sm:grid-cols-2">
+                  {related.map((guide) => (
+                    <li key={guide.slug}>
+                      <Link
+                        href={`/resources/${guide.slug}`}
+                        className="flex min-h-11 items-center py-2 text-slate-600 underline decoration-slate-300 underline-offset-4 transition-colors hover:text-brand-navy"
+                      >
+                        {guide.label}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </nav>
+            ) : null}
 
             <div className="mt-16 rounded-2xl border border-slate-200/90 bg-[#F3F5F7] p-8 text-center sm:p-10">
               <h3 className="font-[family-name:var(--font-landing-display)] text-xl font-semibold text-brand-navy">
@@ -131,25 +156,4 @@ export default async function ResourceArticlePage({
       </div>
     </MarketingShell>
   );
-}
-
-function parseTranscript(
-  transcript: string,
-): { heading?: string; body: string }[] {
-  const blocks = transcript.split(/\n## /);
-  return blocks
-    .map((block, i) => {
-      if (i === 0) {
-        const trimmed = block.startsWith("## ") ? block.slice(3) : block;
-        const lines = trimmed.split("\n");
-        if (block.startsWith("## ")) {
-          const [heading, ...rest] = lines;
-          return { heading: heading.trim(), body: rest.join("\n").trim() };
-        }
-        return { body: trimmed.trim() };
-      }
-      const [heading, ...rest] = block.split("\n");
-      return { heading: heading.trim(), body: rest.join("\n").trim() };
-    })
-    .filter((s) => s.body || s.heading);
 }

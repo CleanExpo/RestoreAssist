@@ -93,6 +93,9 @@ const AS_CITE = /\bAS[-\s]?IICRC\s+S(100|500|520|540|700)[-:](\d{4})\b/g;
 // Capture the FULL dotted section number so subsection depth can be validated.
 const S500_SEC = /\bS500[-:]\d{4}\s*§\s*(\d+(?:\.\d+)*)/gi;
 const S700_SEC = /\bS700[-:]\d{4}\s*§\s*(\d+)(?:\.\d+)*/gi;
+// A web address is not a citation: a source link keeps whatever the publisher put in
+// its slug, old edition years included. Text around it is still checked.
+const URL = /https?:\/\/[^\s"'<>)\]]+/gi;
 const IGNORE = "standards-cite-ignore";
 
 // TRANSITIONAL (S500:2025 migration, split of PR #2874): while the parts that
@@ -192,6 +195,10 @@ function scanText(file: string, text: string): void {
       }
     }
 
+    const urlSpans = [...line.matchAll(URL)].map(
+      (m): [number, number] => [m.index ?? 0, (m.index ?? 0) + m[0].length],
+    );
+
     // Check 1 — stale edition literals (`:` or `-` form).
     for (const m of line.matchAll(CITE)) {
       const [literal, std, year] = m;
@@ -199,6 +206,7 @@ function scanText(file: string, text: string): void {
       // Skip the ANSI-form match nested inside an `AS-IICRC S###:YYYY` literal,
       // which check 1a has already validated against its own registry.
       if (asSpans.some(([lo, hi]) => at >= lo && at < hi)) continue;
+      if (urlSpans.some(([lo, hi]) => at >= lo && at < hi)) continue;
       const want = expectedYear[`S${std}`];
       if (want !== undefined && !yearOk(`S${std}`, Number(year), want)) {
         violations.push({
