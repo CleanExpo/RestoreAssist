@@ -176,7 +176,7 @@ function buildPortalUrl(token: string | null): string {
 
 function render(
   event: PulseEvent,
-  portalUrl: string,
+  portalUrl: string | null,
   unsubscribeUrl?: string,
 ): RenderedPulseEmail {
   switch (event.type) {
@@ -230,7 +230,7 @@ export async function dispatchPulseNotification(
       userId: true,
       createdAt: true,
       pulseEnabled: true,
-      report: { select: { client: { select: clientSelect } } },
+      report: { select: { clientContactDetails: true, client: { select: clientSelect } } },
       client: { select: clientSelect },
     },
   });
@@ -245,6 +245,7 @@ export async function dispatchPulseNotification(
   const resolved = resolveClientRecipient({
     reportClient: job.report?.client,
     inspectionClient: job.client,
+    reportContactDetails: job.report?.clientContactDetails,
   });
   const client = resolved?.client ?? null;
   const recipient = resolved?.email ?? "";
@@ -334,8 +335,11 @@ export async function dispatchPulseNotification(
     return suppress("MISSING_ENV");
   }
 
-  const token = pickPortalToken(client.portalAccounts, inspectionId);
-  const rendered = render(event, buildPortalUrl(token), unsubscribeUrl);
+  // A portal link opens on the report's client. Without one it leads nowhere.
+  const portalUrl = job.report?.client
+    ? buildPortalUrl(pickPortalToken(client.portalAccounts, inspectionId))
+    : null;
+  const rendered = render(event, portalUrl, unsubscribeUrl);
 
   // Reserve the logical event atomically. The unique idempotencyKey guarantees
   // at most one send per logical event, so a duplicate dispatch cannot send a
