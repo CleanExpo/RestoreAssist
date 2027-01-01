@@ -27,7 +27,7 @@ Cards v1 (CARSI Certified course, not an IICRC or ATFA certification).
 
 ## Not in this PR (follow-ups)
 
-- **Persistence:** Prisma models for the client record, visits, captures and pH log. Needs a migration — owner-gated for production (RULES.md #29).
+- **Persistence (read side done):** `HardFloorRecord` and `HardFloorVisit` with migration `20261217140000_hardfloor_records`, and `lib/hardfloor/repository.ts` reads them into the domain record, scoped by workspace and bounded. Applying the migration to production is owner-gated (RULES.md #29). Writes follow once the add-on's billing SKU exists.
 - **Routes and UI:** dashboard walkthrough screens, handover PDF and care sheets.
 - **Billing:** an `AddonSku` entry in `lib/billing/addon-registry.ts`. Price is a founder decision.
 - **Credential badge:** show the tech's CARSI Hard Floor level (L1–L3) from CARSI training records.
