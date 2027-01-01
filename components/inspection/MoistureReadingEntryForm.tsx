@@ -380,7 +380,11 @@ export function MoistureReadingEntryForm({
           <input
             type="checkbox"
             checked={isBaseline}
-            onChange={(e) => setIsBaseline(e.target.checked)}
+            // A point being dried can't be its own reference.
+            onChange={(e) => {
+              setIsBaseline(e.target.checked);
+              setIsMonitoringPoint(false);
+            }}
             className="mt-0.5 rounded border-slate-300"
           />
           <span>
@@ -391,7 +395,10 @@ export function MoistureReadingEntryForm({
           <input
             type="checkbox"
             checked={isMonitoringPoint}
-            onChange={(e) => setIsMonitoringPoint(e.target.checked)}
+            onChange={(e) => {
+              setIsMonitoringPoint(e.target.checked);
+              setIsBaseline(false);
+            }}
             className="mt-0.5 rounded border-slate-300"
           />
           <span>Fixed monitoring point (track this location across visits)</span>

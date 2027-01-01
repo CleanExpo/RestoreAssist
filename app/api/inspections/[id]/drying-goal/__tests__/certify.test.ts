@@ -36,6 +36,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
           moistureReading: {
             findMany: async () => (await m.inspectionFindFirst()).moistureReadings,
           },
+          sketchRoom: { findMany: async () => [] },
         })
       : null,
 }));
@@ -43,6 +44,10 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findFirst: m.inspectionFindFirst },
     dryingGoalRecord: { findUnique: m.recordFindUnique },
+    moistureReading: {
+      findMany: async () => (await m.inspectionFindFirst()).moistureReadings,
+    },
+    sketchRoom: { findMany: async () => [] },
   },
 }));
 
@@ -77,7 +82,9 @@ const put = (body: unknown) =>
 const sign = async (signedOffBy: unknown) => {
   const { id, moistureReadings } = await m.inspectionFindFirst();
   const { materialTargets } = await m.recordFindUnique();
-  const shown = evidenceVersion(judgeDrying(moistureReadings, materialTargets));
+  const shown = evidenceVersion(
+    judgeDrying({ rows: moistureReadings, sharedRoomNames: [] }, materialTargets),
+  );
   return id && put({ signedOffBy, evidenceVersion: shown });
 };
 
@@ -96,7 +103,7 @@ beforeEach(() => {
         recordedAt: new Date("2026-10-10T00:00:00Z"),
         createdAt: new Date("2026-10-10T00:00:00Z"),
       },
-      { id: "r0", location: "Study", surfaceType: "Drywall", moistureLevel: 6, isBaseline: true, recordedAt: new Date("2026-10-10T00:00:00Z") },
+      { id: "r0", location: "Study", surfaceType: "Drywall", moistureLevel: 6, isBaseline: true, recordedAt: new Date("2026-10-10T00:00:00Z"), createdAt: new Date("2026-10-10T00:00:00Z") },
     ],
   });
   m.recordFindUnique.mockResolvedValue({

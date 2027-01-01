@@ -5,6 +5,7 @@ export const dryingRow = (over: Record<string, unknown>) => ({
   location: "Hall",
   surfaceType: "timber",
   depth: "Surface",
+  affectedArea: null,
   sketchRoomId: null,
   mapX: null,
   mapY: null,
@@ -14,6 +15,7 @@ export const dryingRow = (over: Record<string, unknown>) => ({
   isMonitoringPoint: false,
   invalidatedAt: null,
   recordedAt: new Date("2026-12-01T00:00:00Z"),
+  createdAt: new Date("2026-12-01T00:00:00Z"),
   ...over,
 });
 
@@ -29,9 +31,12 @@ export function signedDrying(rows = [
         goalAchieved: true,
         signedOffBy: "u_senior",
         signedOffAt: new Date(),
-        finalReadingsSnapshot: signOffRecord(judgeDrying(rows as never, undefined)),
+        finalReadingsSnapshot: signOffRecord(
+          judgeDrying({ rows: rows as never, sharedRoomNames: [] }, undefined),
+        ),
       }),
     },
     moistureReading: { findMany: async (): Promise<unknown[]> => rows },
+    sketchRoom: { findMany: async () => [] },
   };
 }

@@ -10,8 +10,6 @@ import {
   getDryStandard,
   getMoistureStatus,
   pickReferenceReadings,
-  referencedSurfaceCount,
-  readingGoalStatus,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
 import { buildDryingTimeline, isAreaAtDryingGoal } from "@/lib/portal/drying-timeline";
@@ -32,52 +30,7 @@ describe("pickReferenceReadings", () => {
       { surfaceType: "carpet", moistureLevel: 55, isBaseline: true, unit: "RH" },
       { surfaceType: "concrete", moistureLevel: 2.2, isBaseline: true, unit: "PERCENT_MC" },
     ]);
-    expect(refs).toEqual({ timber: 12.5, "concrete (% MC)": 2.2 });
-  });
-});
-
-describe("references and meter scales (RA-8804)", () => {
-  const base = (moistureLevel: number, unit: string | null, surfaceType = "drywall") =>
-    ({ surfaceType, moistureLevel, unit, isBaseline: true, invalidatedAt: null });
-  const target = (rows: ReturnType<typeof base>[], unit: string | null, surfaceType = "drywall") =>
-    resolveDryingGoal(surfaceType, pickReferenceReadings(rows), undefined, unit);
-
-  it("keeps one reference per scale, whichever was taken last", () => {
-    for (const rows of [[base(1, "PERCENT_MC"), base(12, "WME")], [base(12, "WME"), base(1, "PERCENT_MC")]]) {
-      expect(target(rows, "PERCENT_MC").target).toBe(1);
-      expect(target(rows, "WME").target).toBe(12);
-      // No scale recorded: held to the lowest it could be meant for.
-      expect(target(rows, null).target).toBe(1);
-    }
-  });
-
-  it("a reference with no scale never sets the goal for a reading that names one", () => {
-    expect(target([base(9, null)], "WME")).toMatchObject({ basis: "guide", otherScale: true });
-    expect(target([base(9, null)], null)).toEqual({ target: 9, basis: "reference" });
-    expect(target([base(9, null), base(12, "WME")], "WME").target).toBe(12);
-  });
-
-  it("a like material's reference on the same scale is used, never an unscaled one on the same surface", () => {
-    const rows = [base(10, "WME", "timber"), base(18, null, "timber floor")];
-    expect(resolveDryingGoal("Timber floor", pickReferenceReadings(rows), undefined, "WME").target).toBe(10);
-    expect(resolveDryingGoal("Timber floor", pickReferenceReadings(rows), undefined, "PERCENT_MC")).toMatchObject({ otherScale: true });
-  });
-
-  it("a reading with no scale is held to the lower of its goals on each scale", () => {
-    const rows = [base(10, "WME", "timber"), base(18, "PERCENT_MC", "timber floor")];
-    expect(resolveDryingGoal("Timber floor", pickReferenceReadings(rows), undefined, null).target).toBe(10);
-  });
-
-  it("is never dry when the only reference is on another scale", () => {
-    const refs = pickReferenceReadings([base(10, "WME", "timber")]);
-    const { goal, status } = readingGoalStatus({ surfaceType: "timber", moistureLevel: 5, unit: "PERCENT_MC" }, refs);
-    expect(goal).toMatchObject({ basis: "guide", otherScale: true });
-    expect(status).toBe("unresolved");
-  });
-
-  it("counts surfaces, not scales", () => {
-    const refs = pickReferenceReadings([base(1, "PERCENT_MC"), base(12, "WME"), base(12, null, "timber")]);
-    expect(referencedSurfaceCount(refs)).toBe(2);
+    expect(refs).toEqual({ timber: 12.5, concrete: 2.2 });
   });
 });
 
@@ -122,24 +75,14 @@ describe("client portal drying timeline", () => {
     areas: [{ id: "a1", roomZoneId: "Lounge" }],
     now: t("2026-11-05T00:00:00Z"),
   };
-  const row = {
-    id: "r1",
-    depth: null,
-    sketchRoomId: null,
-    mapX: null,
-    mapY: null,
-    unit: null,
-    isBaseline: false,
-    invalidatedAt: null,
-  };
-  const reading = { ...row, location: "Lounge", surfaceType: "timber", moistureLevel: 15, recordedAt: t("2026-11-04T00:00:00Z") };
+  const reading = { location: "Lounge", surfaceType: "timber", moistureLevel: 15, recordedAt: t("2026-11-04T00:00:00Z") };
 
   it("is not at its drying goal when the reference reading is lower than the guide", () => {
     const [state] = buildDryingTimeline({
       ...base,
       readings: [
         reading,
-        { ...row, id: "ref", location: "Hallway", surfaceType: "timber", moistureLevel: 12.5, recordedAt: t("2026-11-01T00:00:00Z"), isBaseline: true },
+        { location: "Hallway", surfaceType: "timber", moistureLevel: 12.5, recordedAt: t("2026-11-01T00:00:00Z"), isBaseline: true },
       ],
     });
     expect(isAreaAtDryingGoal(state)).toBe(false);

@@ -49,7 +49,6 @@ describe("Margot claim prompt follows the claim type's pack (RA-8337)", () => {
     claimType: "FIRE",
     missingFields: ["claimNumber", "waterCategoryClass", "baselineReading"],
     wetReadingCount: 0,
-    unresolvedReadingCount: 0,
     baselineCaptured: false,
     monitoringPointCount: 0,
     completenessHint: null,

@@ -18,8 +18,6 @@ import {
   clientStepRank,
 } from "@/lib/portal/client-status-feed";
 import { buildDryingTimeline } from "@/lib/portal/drying-timeline";
-import { PORTAL_READING_SELECT } from "@/lib/portal/drying-progress";
-import { resolveTimeZone } from "@/lib/calendar/zoned-time";
 import { auDateKey } from "./au-date";
 import {
   dispatchPulseNotification,
@@ -206,15 +204,21 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     where: { id: inspectionId },
     select: {
       affectedAreas: { select: { id: true, roomZoneId: true } },
-      user: { select: { organization: { select: { timezone: true } } } },
       moistureReadings: {
         // A voided reading must never be what the client is told about.
         where: { invalidatedAt: null },
-        select: PORTAL_READING_SELECT,
+        select: {
+          location: true,
+          surfaceType: true,
+          moistureLevel: true,
+          recordedAt: true,
+          isBaseline: true,
+          unit: true,
+          invalidatedAt: true,
+        },
         // Newest first, so the bound can only ever drop the oldest readings.
         orderBy: { recordedAt: "desc" },
-        // One more than the limit, so a job holding exactly that many is whole.
-        take: MAX_READINGS + 1,
+        take: MAX_READINGS,
       },
     },
   });
@@ -223,23 +227,15 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     return;
   }
 
-  if (job.moistureReadings.length > MAX_READINGS) {
-    // Part of the readings can't say how the job stands, so nothing is claimed.
-    logOutcome(inspectionId, "drying", "skipped:too_many_readings");
-    return;
-  }
-
   const goal = await prisma.dryingGoalRecord.findUnique({
     where: { inspectionId },
-    select: { targetCategory: true, targetClass: true, materialTargets: true },
+    select: { targetCategory: true, targetClass: true },
   });
   const areas = buildDryingTimeline({
     areas: job.affectedAreas,
     readings: [...job.moistureReadings].reverse(),
     targetCategory: goal?.targetCategory,
     targetClass: goal?.targetClass,
-    materialTargets: goal?.materialTargets,
-    timeZone: resolveTimeZone(job.user?.organization?.timezone),
     now,
   });
   if (areas.length === 0) {

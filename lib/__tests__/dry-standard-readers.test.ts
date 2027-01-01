@@ -33,22 +33,6 @@ import { buildDryingTimeline, isAreaAtDryingGoal } from "@/lib/portal/drying-tim
 
 const t = (iso: string) => new Date(iso);
 
-/** The fields every reader selects, as a plain reading has them. */
-const row = (over: Record<string, unknown>) =>
-  ({
-    id: Math.random().toString(36),
-    location: "Lounge",
-    surfaceType: "timber",
-    depth: null,
-    sketchRoomId: null,
-    mapX: null,
-    mapY: null,
-    unit: null,
-    isBaseline: false,
-    invalidatedAt: null,
-    ...over,
-  }) as never;
-
 describe("kind 2: one rule for which readings count", () => {
   it("a progress reading is neither a reference nor invalidated", () => {
     expect(isProgressReading({ isBaseline: false })).toBe(true);
@@ -70,7 +54,7 @@ describe("kind 2: one rule for which readings count", () => {
         { surfaceType: "timber", moistureLevel: 12, isBaseline: true, unit: "WME" },
         { surfaceType: "carpet", moistureLevel: 55, isBaseline: true, unit: "RH" },
       ]),
-    ).toEqual({ "timber (WME)": 12 });
+    ).toEqual({ timber: 12 });
   });
 
   it("a reference never sets the goal for a non-moisture-content reading", () => {
@@ -87,10 +71,10 @@ describe("kind 2: one rule for which readings count", () => {
       areas: [{ id: "a1", roomZoneId: "Lounge" }],
       now: t("2026-11-05T00:00:00Z"),
       readings: [
-        row({ location: "Lounge", surfaceType: "timber", moistureLevel: 22, recordedAt: t("2026-11-03T00:00:00Z") }),
+        { location: "Lounge", surfaceType: "timber", moistureLevel: 22, recordedAt: t("2026-11-03T00:00:00Z") },
         // later reading, invalidated: it must not make the area look dry
-        row({ location: "Lounge", surfaceType: "timber", moistureLevel: 10, recordedAt: t("2026-11-04T00:00:00Z"), invalidatedAt: t("2026-11-04T01:00:00Z") }),
-        row({ location: "Hallway", surfaceType: "timber", moistureLevel: 12.5, recordedAt: t("2026-11-01T00:00:00Z"), isBaseline: true }),
+        { location: "Lounge", surfaceType: "timber", moistureLevel: 10, recordedAt: t("2026-11-04T00:00:00Z"), invalidatedAt: t("2026-11-04T01:00:00Z") },
+        { location: "Hallway", surfaceType: "timber", moistureLevel: 12.5, recordedAt: t("2026-11-01T00:00:00Z"), isBaseline: true },
       ],
     });
     expect(isAreaAtDryingGoal(state)).toBe(false);
@@ -133,40 +117,6 @@ describe("kind 1: every reader gets the goal from the owner", () => {
     expect(result.failing[0]).toMatchObject({ target: 1.5, basis: "guide" });
   });
 
-  it.each([
-    ["Wood-look vinyl", "vinyl"],
-    ["wood fibre insulation", "insulation"],
-    ["Plasterboard on timber frame", "plasterboard"],
-    ["Dry wall", "plasterboard"],
-    ["plaster-board", "plasterboard"],
-    ["Plaster  board", "plasterboard"],
-    ["Softwood", "softwood"],
-    ["Plywood", "timber"],
-    ["Tile", "other"],
-  ])("%s uses the %s guide row (RA-8804)", (name, material) => {
-    expect(getDryStandard(name).material).toBe(material);
-  });
-
-  it.each([
-    ["Plasterboard", "Plaster  board"],
-    ["Gyprock", "gyprock wall"],
-    ["Timber", "timber floor"],
-    ["Timber wall", "Timber-floor"],
-    ["Gyprock (plasterboard)", "drywall"],
-  ])("a %s reference sets the goal for %s", (reference, monitored) => {
-    const refs = pickReferenceReadings([
-      { surfaceType: reference, moistureLevel: 1, isBaseline: true, unit: null, invalidatedAt: null },
-    ]);
-    expect(resolveDryingGoal(monitored, refs)).toEqual({ target: 1, basis: "reference" });
-  });
-
-  it("the same surface's reference wins, then the lowest of the same material, never another product", () => {
-    const refs = { "timber floor": 12, "timber wall": 9, plywood: 5 };
-    expect(resolveDryingGoal("Timber floor", refs).target).toBe(12);
-    expect(resolveDryingGoal("Timber ceiling", refs).target).toBe(9);
-    expect(resolveDryingGoal("Plywood", { timber: 12 }).basis).toBe("guide");
-  });
-
   it("PDF Section 4 rows judge a reading against the job's reference, not fixed bands", () => {
     const refs = { timber: 12.5 };
     const row = moistureRowGoal({ material: "timber", moistureLevel: 15 }, refs);
@@ -188,8 +138,8 @@ describe("kind 1: every reader gets the goal from the owner", () => {
       { surfaceType: "carpet", moistureLevel: 8 },
     ]);
     expect(rows).toEqual([
-      { material: "timber", target: 12.5, scale: null, basis: "reference" },
-      { material: "carpet", target: getDryStandard("carpet").dryThreshold, scale: null, basis: "guide" },
+      { material: "timber", target: 12.5, basis: "reference" },
+      { material: "carpet", target: getDryStandard("carpet").dryThreshold, basis: "guide" },
     ]);
   });
 
@@ -201,12 +151,12 @@ describe("kind 1: every reader gets the goal from the owner", () => {
 
   it("PDF rows keep the unit, so an RH baseline never becomes a moisture goal (verdict round)", () => {
     const rows = relationalMoistureToPdfRows([
-      row({ location: "Hallway", surfaceType: "timber", moistureLevel: 55, unit: "RH", isBaseline: true }),
-      row({ location: "Lounge", surfaceType: "timber", moistureLevel: 20, unit: null }),
+      { location: "Hallway", surfaceType: "timber", moistureLevel: 55, unit: "RH", isBaseline: true },
+      { location: "Lounge", surfaceType: "timber", moistureLevel: 20, unit: null },
     ]);
     expect(rows[0].unit).toBe("RH");
     const goal = dryingGoalTableRows(rows as never);
-    expect(goal).toEqual([{ material: "timber", target: getDryStandard("timber").dryThreshold, scale: null, basis: "guide" }]);
+    expect(goal).toEqual([{ material: "timber", target: getDryStandard("timber").dryThreshold, basis: "guide" }]);
   });
 
   it("water assessment counts readings with the owner's status, not its own comparison", () => {
@@ -217,7 +167,7 @@ describe("kind 1: every reader gets the goal from the owner", () => {
   });
 
   it("resolveDryingGoal applies a reference only to moisture-content readings", () => {
-    expect(resolveDryingGoal("timber", { "timber (WME)": 12.5 }, undefined, "WME").basis).toBe("reference");
+    expect(resolveDryingGoal("timber", { timber: 12.5 }, undefined, "WME").basis).toBe("reference");
     expect(resolveDryingGoal("timber", { timber: 12.5 }, undefined, "RH").basis).toBe("guide");
   });
 });

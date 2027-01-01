@@ -17,7 +17,6 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 const mockMoistureFindMany = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    dryingGoalRecord: { findUnique: async () => null },
     moistureReading: {
       findMany: (...a: unknown[]) => mockMoistureFindMany(...a),
     },
@@ -40,7 +39,6 @@ describe("GET /api/inspections/[id]/drying-status — RA-7610 room link", () => 
     mockAssertTenancy.mockResolvedValue({ ok: true });
     mockMoistureFindMany.mockResolvedValue([
       {
-        id: "ref",
         location: "Ref",
         sketchRoomId: null,
         sketchRoom: null,
@@ -50,7 +48,6 @@ describe("GET /api/inspections/[id]/drying-status — RA-7610 room link", () => 
         isBaseline: true,
       },
       {
-        id: "wall",
         location: "North Wall",
         sketchRoomId: "sr-living",
         sketchRoom: { name: "Living room" },

@@ -28,7 +28,6 @@ export function formatClaimContextForPrompt(args: {
   if (isWater) {
     lines.push(
       `Wet monitoring points (latest): ${context.wetReadingCount}`,
-      `Points that can't be compared yet, so not known to be dry: ${context.unresolvedReadingCount}`,
       `Baseline captured: ${context.baselineCaptured ? "yes" : "no"}`,
     );
   }

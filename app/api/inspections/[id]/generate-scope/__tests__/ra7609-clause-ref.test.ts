@@ -47,8 +47,9 @@ vi.mock("@/lib/prisma", () => ({
       }),
   },
 }));
+const scopePrompt = vi.fn((_input: any) => "scope user message");
 vi.mock("@/lib/scope-narrative-prompts", () => ({
-  buildScopeUserMessage: () => "scope user message",
+  buildScopeUserMessage: (input: unknown) => scopePrompt(input),
 }));
 vi.mock("@/lib/ai/rag-context", () => ({
   safeRetrieveSimilarJobs: (...args: unknown[]) =>
@@ -196,5 +197,39 @@ describe("POST /api/inspections/[id]/generate-scope — RA-7609 clauseRef", () =
     expect(extract).toBeDefined();
     expect(extract?.clauseRef).toBe(expectedClauseRef);
     expect(extract?.justification).toBe("AI-generated per IICRC S500:2021");
+  });
+
+  it("gives every wet material its own clause, and the prompt each point's latest reading (RA-8804)", async () => {
+    const reading = (id: string, minute: number, over: object) => ({
+      id, location: "Lounge", surfaceType: "Carpet", depth: "Surface", affectedArea: null,
+      sketchRoomId: null, sketchRoom: null, mapX: null, mapY: null, moistureLevel: 40, unit: "PERCENT_MC",
+      isBaseline: false, isMonitoringPoint: true, invalidatedAt: null,
+      recordedAt: new Date(minute * 60_000), createdAt: new Date(minute * 60_000), ...over,
+    });
+    inspectionFindFirst.mockResolvedValue({
+      propertyAddress: "1 Test St, Brisbane, QLD",
+      inspectionDate: new Date("2026-07-01T00:00:00.000Z"),
+      moistureReadings: [
+        reading("old", 1, { moistureLevel: 60 }),
+        reading("carpet", 2, {}),
+        reading("wall", 3, { surfaceType: "Drywall", moistureLevel: 30 }),
+        reading("humid", 4, { moistureLevel: 85, unit: "RH" }),
+      ],
+      dryingGoalRecord: null,
+      environmentalData: [],
+      classifications: [{ category: "1", class: "2" }],
+      scopeItems: [],
+    });
+    generateScopeStream.mockResolvedValueOnce({
+      ok: true,
+      data: streamMarkdown("## 1. Demolish Affected Drywall\n\nRemove it.\n\n## 2. Remove Affected Carpet\n\nRemove it."),
+    });
+    const response = await POST(postRequest(), { params: Promise.resolve({ id: "inspection_1" }) });
+    await response.text();
+    const clauseOf = (title: string) => createdScopeItems().find((i) => i.description === title)?.clauseRef;
+    expect(clauseOf("Demolish Affected Drywall")).toBeTruthy();
+    expect(clauseOf("Remove Affected Carpet")).toBeTruthy();
+    const { moistureReadings } = scopePrompt.mock.calls.at(-1)![0];
+    expect(moistureReadings.map((r: { reading: string }) => r.reading).sort()).toEqual(["30% MC", "40% MC"]);
   });
 });

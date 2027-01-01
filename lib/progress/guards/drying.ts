@@ -16,15 +16,14 @@
 
 import type { PrismaClient } from "@prisma/client";
 import {
-  DRYING_READING_ORDER,
-  DRYING_READING_SELECT,
-  signOffLapsedBecause,
-  judgeDrying,
+  judgeAsSigned,
+  loadDryingEvidence,
   signOffCovers,
+  signOffLapsedBecause,
 } from "@/lib/drying-goal/evidence";
 import type { GuardFn } from "./types";
 
-type Db = Pick<PrismaClient, "dryingGoalRecord" | "moistureReading">;
+type Db = Pick<PrismaClient, "dryingGoalRecord" | "moistureReading" | "sketchRoom">;
 
 export const commenceDryingGuard: GuardFn = async (_db, _ctx) => {
   // No DB evidence requirement. The state-machine edge from SCOPE_APPROVED
@@ -46,7 +45,7 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
   }
   const prisma = db as Db;
 
-  const [goalRecord, rows] = await Promise.all([
+  const [goalRecord, evidence] = await Promise.all([
     prisma.dryingGoalRecord.findFirst({
       where: { inspectionId: ctx.inspectionId },
       orderBy: { createdAt: "desc" },
@@ -59,11 +58,7 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
         finalReadingsSnapshot: true,
       },
     }),
-    prisma.moistureReading.findMany({
-      where: { inspectionId: ctx.inspectionId },
-      select: DRYING_READING_SELECT,
-      orderBy: DRYING_READING_ORDER,
-    }),
+    loadDryingEvidence(prisma, ctx.inspectionId),
   ]);
 
   if (!goalRecord) {
@@ -87,8 +82,12 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
       snapshot: { goalRecordId: goalRecord.id },
     };
   }
-  const judged = judgeDrying(rows, goalRecord.materialTargets);
-  const baselineCount = judged.referenceCount;
+  const judged = judgeAsSigned(
+    evidence,
+    goalRecord.materialTargets,
+    goalRecord.finalReadingsSnapshot,
+  );
+  const baselineCount = judged.references.length;
   const monitoringCount = judged.monitoringPointCount;
   if (baselineCount === 0) {
     return {
@@ -115,7 +114,7 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
     return {
       passed: false,
       reason: `Drying is signed off, but it is no longer met. ${judged.outstanding.join(" ")}`,
-      snapshot: { goalRecordId: goalRecord.id, failing: judged.evaluation.failing.length },
+      snapshot: { goalRecordId: goalRecord.id, failing: judged.above.length },
     };
   }
   if (!signOffCovers(goalRecord.finalReadingsSnapshot, judged)) {

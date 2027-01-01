@@ -40,10 +40,9 @@ describe("PDF Section 9 wording (RA-8517 item 7)", () => {
         { location: "Kitchen", material: "Timber", surfaceType: "Timber", moistureLevel: 22, unit: null },
       ]),
     );
-    // The PDF font drops "≤" on extraction, so match the number only. A reading
-    // with no scale recorded gets a goal with none (RA-8804).
-    expect(s9).toMatch(/Timber \S*19% (?!MC)/);
-    expect(s9).not.toMatch(/\btimber \S*19%/);
+    // The PDF font drops "≤" on extraction, so match the number only.
+    expect(s9).toMatch(/Timber \S*19% MC/);
+    expect(s9).not.toMatch(/\btimber \S*19% MC/);
   });
 
   it("with a reference reading, the reference row is capitalised and its wording unchanged", async () => {
@@ -54,6 +53,6 @@ describe("PDF Section 9 wording (RA-8517 item 7)", () => {
       ]),
     );
     expect(s9).toContain("Reference readings were taken on unaffected like material in the same building.");
-    expect(s9).toMatch(/Timber \S*12% Reference reading/);
+    expect(s9).toMatch(/Timber \S*12% MC Reference reading/);
   });
 });

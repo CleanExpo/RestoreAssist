@@ -28,9 +28,7 @@ import {
   dryingGoalCertificate,
 } from "@/lib/iicrc-dry-standards";
 import { resolveTimeZone } from "@/lib/calendar/zoned-time";
-import { forecastPoint } from "@/lib/drying/forecast";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
-import { judgeReadings } from "@/lib/moisture/judged-readings";
 import {
   INACTIVE_INSPECTION_STATUSES,
   isActiveInspectionStatus,
@@ -39,20 +37,20 @@ import { FINISHED_JOB_CODE, FINISHED_JOB_STATUS } from "@/lib/inspections/finish
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
-  DRYING_READING_ORDER,
-  DRYING_READING_SELECT,
   READINGS_CHANGED_SINCE_MET,
   READINGS_CHANGED_WHILE_SIGNING,
   SIGN_OFF_UNPROVEN,
   attestedReadings,
   evidenceVersion,
   holdDryingReadings,
+  judgeAsSigned,
   judgeDrying,
+  loadDryingEvidence,
   signOffCovers,
   signOffLapsedBecause,
   signOffRecord,
-  type AttestedReading,
   type DryingJudgement,
+  type MeasuredAgain,
 } from "@/lib/drying-goal/evidence";
 
 // Guide snapshot stored on the record at POST. At evaluation time a job's
@@ -67,21 +65,30 @@ function buildMaterialTargets(): Record<string, number> {
 
 /** The answer for a goal that is not met: nothing recorded, and what is outstanding. */
 function notMetResponse(judged: DryingJudgement) {
-  const { readings, evaluation, failing, outstanding } = judged;
   return NextResponse.json({
     status: "IN_PROGRESS",
-    message: outstanding.join(" "),
-    readingsChecked: readings.length,
-    failingReadings: failing,
+    message: judged.outstanding.join(" "),
+    readingsChecked: judged.points.length,
+    failingReadings: judged.above.map(({ row, goal }) => ({
+      location: row.location,
+      surfaceType: row.surfaceType,
+      moistureLevel: row.moistureLevel,
+      target: goal!.target,
+      basis: goal!.basis,
+      gap: parseFloat((row.moistureLevel - goal!.target).toFixed(2)),
+    })),
     // Names the readings this answer is about, so the screen can drop it when
     // they change.
     evidenceVersion: evidenceVersion(judged),
-    goalBases: evaluation.bases,
+    goalBases: judged.bases,
   });
 }
 
 const isObject = (body: unknown): body is Record<string, unknown> =>
   typeof body === "object" && body !== null && !Array.isArray(body);
+
+const isAnswers = (value: unknown): value is MeasuredAgain =>
+  isObject(value) && Object.values(value).every((id) => typeof id === "string");
 
 const notAnObject = (request: NextRequest) =>
   apiError(request, {
@@ -162,28 +169,22 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     // (technicians can pass them as query params for a more precise curve).
     let targetCurve = null;
     let projectedCompletion = null;
-    let current: {
-      signOffCurrent: boolean;
-      signOffUnproven: boolean;
-      timeZone: string;
-      evidenceVersion: string;
-      evidence: AttestedReading[];
-    } | null = null;
+
+    let current = null;
 
     if (record) {
-      const rows = await prisma.moistureReading.findMany({
-        where: { inspectionId },
-        select: DRYING_READING_SELECT,
-        orderBy: DRYING_READING_ORDER,
-      });
+      // RA-8804: a sign-off covers the readings it was made on. The screen
+      // asks for a new one when they have changed since.
+      const judged = judgeAsSigned(
+        await loadDryingEvidence(prisma, inspectionId),
+        record.materialTargets,
+        record.finalReadingsSnapshot,
+      );
       const job = await prisma.inspection.findUnique({
         where: { id: inspectionId },
         select: { user: { select: { organization: { select: { timezone: true } } } } },
       });
-      const judged = judgeDrying(rows, record.materialTargets);
       current = {
-        // RA-8804: a sign-off covers the readings it was made on. The screen
-        // asks for a new one when they have changed since.
         signOffCurrent: Boolean(
           record.signedOffBy && signOffCovers(record.finalReadingsSnapshot, judged),
         ),
@@ -194,56 +195,55 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         timeZone: resolveTimeZone(job?.user?.organization?.timezone),
         evidenceVersion: evidenceVersion(judged),
         evidence: attestedReadings(judged),
+        outstanding: judged.outstanding,
       };
 
-      // Optional query params for more precise curve
-      const url = new URL(request.url);
-      const positive = (name: string, fallback: number) => {
-        // Number, not parseFloat: "25 litres" is not a figure someone meant.
-        const value = Number(url.searchParams.get(name) ?? "");
-        return Number.isFinite(value) && value > 0 ? value : fallback;
-      };
-      const conditions = {
-        category: record.targetCategory ?? "Category 2",
-        waterClass: record.targetClass ?? "Class 2",
-        roomVolumeM3: positive("roomVolumeM3", 25),
-        dehumidifierCapacityLpd: positive("dehumidifierCapacityLpd", 50),
-      };
-      // Only what is still drying is forecast, each point against its own goal:
-      // never a reference, a withdrawn reading, or a humidity or temperature
-      // one. A finished job has its real date (goalAchievedAt) and no forecast.
-      const outstanding = judgeReadings(rows, record.materialTargets).points.filter(
-        ([newest]) => newest.status !== "dry",
-      );
-      const plans = outstanding.map((point) => {
-        const forecast = forecastPoint(point, conditions, new Date());
-        const [newest] = point;
-        return (
-          forecast?.dryOn && {
-            dryOn: forecast.dryOn,
-            curve: computeTargetCurve({
-              ...conditions,
-              initialMC: newest.row.moistureLevel,
-              materialType: newest.row.surfaceType,
-              goalMC: newest.goal!.target,
-            }),
-          }
-        );
+      // Read the highest initial moisture reading for this inspection (if any)
+      const readings = await prisma.moistureReading.findMany({
+        where: { inspectionId },
+        select: { moistureLevel: true, surfaceType: true },
+        take: 200,
+        orderBy: { recordedAt: "desc" },
       });
-      // The job is dry when its slowest point is. One point without an honest
-      // date leaves the job without one, and without a curve that implies one.
-      const dated = plans.filter((plan) => !!plan);
-      if (dated.length > 0 && dated.length === outstanding.length) {
-        const slowest = dated.reduce((a, b) => (b.dryOn > a.dryOn ? b : a));
-        const { daily, effectiveK, finalMC, standardsRef } = slowest.curve;
-        // From that point's latest reading. The day the model ran to is left
-        // out: it reads as a second finish date.
-        targetCurve = { daily, effectiveK, finalMC, standardsRef };
+
+      if (readings.length > 0) {
+        const maxMC = Math.max(
+          ...readings.map((r: { moistureLevel: number }) => r.moistureLevel),
+        );
+        // Derive material from most common surfaceType in readings
+        const surfaceCounts: Record<string, number> = {};
+        for (const r of readings) {
+          surfaceCounts[r.surfaceType] =
+            (surfaceCounts[r.surfaceType] || 0) + 1;
+        }
+        const primarySurface =
+          Object.entries(surfaceCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ??
+          "other";
+
+        // Optional query params for more precise curve
+        const url = new URL(request.url);
+        const roomVolumeM3 = parseFloat(
+          url.searchParams.get("roomVolumeM3") ?? "25",
+        );
+        const dehumidifierCapacityLpd = parseFloat(
+          url.searchParams.get("dehumidifierCapacityLpd") ?? "50",
+        );
+
+        const curve = computeTargetCurve({
+          initialMC: maxMC,
+          materialType: primarySurface,
+          category: record.targetCategory ?? "Category 2",
+          waterClass: record.targetClass ?? "Class 2",
+          roomVolumeM3: isNaN(roomVolumeM3) ? 25 : roomVolumeM3,
+          dehumidifierCapacityLpd: isNaN(dehumidifierCapacityLpd)
+            ? 50
+            : dehumidifierCapacityLpd,
+        });
+
+        targetCurve = curve;
         projectedCompletion = {
-          date: slowest.dryOn.toISOString(),
-          // Counted from the start of drying, as totalDryingDays is.
-          day: Math.max(0, Math.ceil((slowest.dryOn.getTime() - record.startedAt.getTime()) / 86_400_000)),
-          standardsRef,
+          day: curve.projectedCompletionDay,
+          standardsRef: curve.standardsRef,
         };
       }
     }
@@ -421,14 +421,16 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     if (!isObject(body)) return notAnObject(request);
     // `signedOffBy: true` asks for sign-off; older callers send a name instead.
     // The signatory recorded is always the signed-in user, never that name.
-    const { signedOffBy, evidenceVersion: shownVersion } = body;
+    const { signedOffBy, evidenceVersion: shownVersion, measuredAgain = null } = body;
     const valid =
       (signedOffBy == null || typeof signedOffBy === "boolean" || typeof signedOffBy === "string") &&
-      (shownVersion == null || typeof shownVersion === "string");
+      (shownVersion == null || typeof shownVersion === "string") &&
+      (measuredAgain === null || isAnswers(measuredAgain));
     if (!valid) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "signedOffBy must be true, and evidenceVersion must be text",
+        message:
+          "signedOffBy must be true, evidenceVersion must be text, and measuredAgain must name readings",
         status: 400,
       });
     }
@@ -457,9 +459,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
     const inspection = await prisma.inspection.findFirst({
       where: tenancy.data.inspectionManyWhere,
-      include: {
-        moistureReadings: { select: DRYING_READING_SELECT, orderBy: DRYING_READING_ORDER },
-      },
+      select: { id: true, status: true },
     });
     if (!inspection) {
       return apiError(request, {
@@ -482,8 +482,18 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       });
     }
 
-    const firstLook = judgeDrying(inspection.moistureReadings, record.materialTargets);
-    const unchanged = signOffCovers(record.finalReadingsSnapshot, firstLook);
+    type Evidence = Awaited<ReturnType<typeof loadDryingEvidence>>;
+    const asSigned = (evidence: Evidence) =>
+      judgeAsSigned(evidence, record.materialTargets, record.finalReadingsSnapshot);
+    // A sign-off needs its own answers: one sent without any never reuses the
+    // answers from an earlier signature. A plain check keeps the signed ones.
+    const judge = (evidence: Evidence) =>
+      measuredAgain === null && !signOffRequested
+        ? asSigned(evidence)
+        : judgeDrying(evidence, record.materialTargets, measuredAgain ?? {});
+    const seen = await loadDryingEvidence(prisma, inspectionId);
+    const firstLook = judge(seen);
+    const unchanged = signOffCovers(record.finalReadingsSnapshot, asSigned(seen));
     // Nothing to do when the goal was met on these same readings, unless it
     // still lacks the sign-off this request asks for.
     if (record.goalAchieved && unchanged && (record.signedOffBy || !signOffRequested)) {
@@ -532,14 +542,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       whileActive(tenancy.data.inspectionManyWhere),
       { updatedAt: now },
       async (tx) => {
-        const judged = judgeDrying(
-          await tx.moistureReading.findMany({
-            where: { inspectionId },
-            select: DRYING_READING_SELECT,
-            orderBy: DRYING_READING_ORDER,
-          }),
-          record.materialTargets,
-        );
+        const judged = judge(await loadDryingEvidence(tx as unknown as typeof prisma, inspectionId));
         if (!judged.met) throw new SignOffRefused(judged);
         // Dry, but not the readings the signer was shown.
         if (evidenceVersion(judged) !== (shownVersion ?? evidenceVersion(firstLook))) {
@@ -555,7 +558,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             goalAchieved: true,
             // Signing a goal already met on these same readings keeps the date
             // it was met. Changed readings are a new certification.
-            ...(record.goalAchieved && signOffCovers(record.finalReadingsSnapshot, judged)
+            ...(record.goalAchieved && signOffCovers(record.finalReadingsSnapshot, asSigned(judged.evidence))
               ? {}
               : { goalAchievedAt: now, totalDryingDays: daysToNow }),
             finalReadingsSnapshot: signOffRecord(judged),
@@ -600,8 +603,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     if (!outcome?.record) return writeRefused(request, tenancy.data.inspectionManyWhere, gone);
 
     const { record: updated } = outcome;
-    const { readings, evaluation } = outcome.judged;
+    const { points, bases } = outcome.judged;
     const totalDryingDays = updated.totalDryingDays ?? daysToNow;
+    const measuredAgainCount = points.filter((p) => p.status === "measured-again").length;
 
     void notifyClientDryingChange(inspectionId);
 
@@ -609,8 +613,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       status: "ACHIEVED",
       goalAchievedAt: updated.goalAchievedAt,
       totalDryingDays: updated.totalDryingDays,
-      readingsChecked: readings.length,
-      goalBases: evaluation.bases,
+      readingsChecked: points.length,
+      goalBases: bases,
       signedOffBy: updated.signedOffBy,
       // Plain statement of the basis; never names a standard (RA-8508).
       // Null until someone signs: met is not certified (RA-8804).
@@ -619,13 +623,13 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         dryingGoalCertificate(
           updated.goalAchievedAt?.toISOString(),
           totalDryingDays,
-          evaluation.bases,
+          bases,
         ),
-      message: dryingGoalAchievedMessage(
-        readings.length,
-        totalDryingDays,
-        evaluation.bases,
-      ),
+      message:
+        dryingGoalAchievedMessage(points.length - measuredAgainCount, totalDryingDays, bases) +
+        (measuredAgainCount > 0
+          ? ` ${measuredAgainCount} earlier reading(s) above goal were measured again.`
+          : ""),
     });
   } catch (error) {
     return fromException(request, error, { stage: "drying-goal-put" });

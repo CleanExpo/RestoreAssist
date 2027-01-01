@@ -20,7 +20,7 @@ function stubClaimContext(blocking: string[]) {
       ok: true,
       json: async () => ({
         data: {
-          context: { stage: "DRAFT", missingFields: [], wetReadingCount: 0, unresolvedReadingCount: 0 },
+          context: { stage: "DRAFT", missingFields: [], wetReadingCount: 0 },
           completeness: { completionPercent: 0, blocking },
         },
       }),

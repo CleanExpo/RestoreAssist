@@ -29,6 +29,13 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@/lib/scope-narrative-prompts", () => ({
   buildScopeUserMessage: () => "scope user message",
 }));
+vi.mock("@/lib/iicrc-dry-standards", () => ({
+  getDryStandard: () => ({ dryThreshold: 16 }),
+  getMoistureStatus: () => "dry",
+  isProgressReading: (r: { isBaseline?: boolean; invalidatedAt?: unknown }) => !r.isBaseline && !r.invalidatedAt,
+  pickReferenceReadings: () => ({}),
+  resolveDryingGoal: () => ({ target: 16, basis: "guide" }),
+}));
 vi.mock("@/lib/ai/rag-context", () => ({
   safeRetrieveSimilarJobs: (...args: unknown[]) =>
     safeRetrieveSimilarJobs(...args),

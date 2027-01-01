@@ -9,9 +9,10 @@
  * held until someone signed it.
  */
 import { apiErrorMessage } from "@/lib/api-error-message";
-import type { AttestedReading } from "@/lib/drying-goal/evidence";
+import type { AttestedReading, MeasuredAgain } from "@/lib/drying-goal/evidence";
+import { CaptureAccountChangedError, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
 
-export type { AttestedReading };
+export type { AttestedReading, MeasuredAgain };
 
 export const DRYING_CATEGORIES = ["Category 1", "Category 2", "Category 3"] as const;
 export const DRYING_CLASSES = ["Class 1", "Class 2", "Class 3", "Class 4"] as const;
@@ -35,28 +36,13 @@ export interface DryingGoal {
   evidenceVersion: string;
   /** The references and latest point readings the sign-off is made on. */
   evidence: AttestedReading[];
-}
-
-export interface FailingReading {
-  location: string;
-  surfaceType: string;
-  depth?: string | null;
-  /** The plan floor, 0 for the ground floor; null when not linked to a room. */
-  floor?: number | null;
-  /** Where it is pinned on the plan, 0 to 1; null when it isn't. */
-  mapX?: number | null;
-  mapY?: number | null;
-  unit?: string | null;
-  /** The scale was worked out from the point's other readings. */
-  unitAssumed?: true;
-  moistureLevel: number;
-  target: number;
+  /** What is still to do before a sign-off, in plain words. */
+  outstanding: string[];
 }
 
 export interface CertifyResult {
   status: "ACHIEVED" | "IN_PROGRESS";
   message: string;
-  failingReadings: FailingReading[];
   /** Names the readings a "not yet" answer is about. */
   evidenceVersion?: string;
 }
@@ -81,11 +67,18 @@ async function call<T>(
   inspectionId: string,
   init: RequestInit,
   fallback: string,
+  request: typeof fetch = fetch,
 ): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(address(inspectionId), init);
-  } catch {
+    res = await request(address(inspectionId), init);
+  } catch (err) {
+    // Refused before anything was recorded, so the outcome is known.
+    if (err instanceof CaptureAccountChangedError) {
+      throw new Error(
+        "Nothing was signed, because we couldn't confirm that the account on this device is still yours. Check the readings and sign again.",
+      );
+    }
     throw init.method
       ? new OutcomeUnknownError()
       : new Error("No connection. Try again.");
@@ -125,22 +118,25 @@ export async function startDryingGoal(
 
 /**
  * Asks the server to check every reading and, only if all are dry and they are
- * still the ones named by `evidenceVersion`, sign off.
+ * still the ones named by `evidenceVersion`, sign off. Only sent as `signer`,
+ * the person who gave the answers and the tick.
  */
 export async function certifyDryingGoal(
   inspectionId: string,
   evidenceVersion: string,
+  measuredAgain: MeasuredAgain,
+  signer: CaptureOwner,
 ): Promise<CertifyResult> {
   // The server records the signed-in person; the value only asks for sign-off.
   const data = await call<Partial<CertifyResult>>(
     inspectionId,
-    send("PUT", { signedOffBy: true, evidenceVersion }),
+    send("PUT", { signedOffBy: true, evidenceVersion, measuredAgain }),
     "Drying could not be certified.",
+    sendAs(signer),
   );
   return {
     status: data.status === "ACHIEVED" ? "ACHIEVED" : "IN_PROGRESS",
     message: data.message ?? "",
-    failingReadings: data.failingReadings ?? [],
     evidenceVersion: data.evidenceVersion,
   };
 }

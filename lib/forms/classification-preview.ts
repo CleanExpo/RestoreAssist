@@ -9,7 +9,8 @@
  * Areas carry their size in `affectedSquareFootage`, which in the form holds
  * m² (see lib/forms/affected-area-payload.ts).
  */
-import { isMoistureProgress } from "@/lib/moisture/judged-readings";
+import { isProgressReading } from "@/lib/iicrc-dry-standards";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { averagesByScale, type ScaleAverage } from "@/lib/moisture/scale-averages";
 import { classifyInspection } from "@/lib/nir-classification-engine";
 
@@ -56,12 +57,10 @@ export interface ClassificationPreview {
  * temperature and withdrawn readings say nothing about it.
  */
 const wetnessReadings = (readings: ClassificationPreviewInput["moistureReadings"]) =>
-  readings.filter((r) =>
-    isMoistureProgress({
-      unit: r.unit,
-      isBaseline: r.isBaseline ?? false,
-      invalidatedAt: r.invalidatedAt ?? null,
-    }),
+  readings.filter(
+    (r) =>
+      isMoistureContentUnit(r.unit) &&
+      isProgressReading({ isBaseline: r.isBaseline ?? false, invalidatedAt: r.invalidatedAt ?? null }),
   );
 
 /** The average a suggested class is based on: the wettest meter scale's own. */

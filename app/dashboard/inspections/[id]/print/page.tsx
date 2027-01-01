@@ -3,11 +3,6 @@
 import { useState, useEffect, use } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import {
-  judgeScreenReadings,
-  printedReading,
-  verdictText,
-} from "@/lib/moisture/judged-readings";
 import { resolveAreaSqm } from "@/lib/units";
 import { computeGstCents } from "@/lib/gst-rules";
 import { useOrganizationGst } from "@/hooks/use-organization-gst";
@@ -34,14 +29,6 @@ interface MoistureReading {
   moistureLevel: number;
   depth: string;
   notes: string | null;
-  sketchRoomId?: string | null;
-  mapX?: number | null;
-  mapY?: number | null;
-  unit?: string | null;
-  isBaseline?: boolean | null;
-  invalidatedAt?: string | null;
-  recordedAt?: string | null;
-  createdAt?: string | null;
 }
 
 interface AffectedArea {
@@ -101,7 +88,6 @@ interface Inspection {
   createdAt: string;
   submittedAt: string | null;
   environmentalData: EnvironmentalReading | EnvironmentalReading[] | null;
-  dryingGoalRecord?: { materialTargets?: unknown } | null;
   moistureReadings: MoistureReading[];
   affectedAreas: AffectedArea[];
   scopeItems: ScopeItem[];
@@ -110,6 +96,12 @@ interface Inspection {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+function moistureLabel(level: number): string {
+  if (level < 15) return "Dry";
+  if (level < 25) return "Borderline";
+  return "Wet";
+}
 
 function fmtCurrency(val: number): string {
   return val.toLocaleString("en-AU", {
@@ -267,11 +259,6 @@ export default function InspectionPrintPage({
 
   const classification = inspection.classifications?.[0] ?? null;
   const selectedScope = inspection.scopeItems.filter((s) => s.isSelected);
-  // Judged as the drying sign-off judges them (RA-8804).
-  const printed = judgeScreenReadings(
-    inspection.moistureReadings,
-    inspection.dryingGoalRecord?.materialTargets,
-  ).readings;
   const waterClaim = moistureReadingsRequired(
     inspection.claimType as IicrcClaimType | null | undefined,
   );
@@ -490,10 +477,10 @@ export default function InspectionPrintPage({
                       Material
                     </th>
                     <th className="px-3 py-2 text-xs font-semibold text-neutral-500 uppercase tracking-wider">
-                      Reading
+                      Reading %
                     </th>
                     <th className="px-3 py-2 text-xs font-semibold text-neutral-500 uppercase tracking-wider">
-                      Drying goal
+                      Standard
                     </th>
                     <th className="px-3 py-2 text-xs font-semibold text-neutral-500 uppercase tracking-wider">
                       Depth
@@ -504,42 +491,40 @@ export default function InspectionPrintPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {printed.map((judged, i) => (
+                  {inspection.moistureReadings.map((reading, i) => (
                     <tr
-                      key={judged.row.id}
+                      key={reading.id}
                       className={i % 2 === 0 ? "bg-white" : "bg-neutral-50"}
                     >
                       <td className="px-3 py-2 text-brand-slate dark:text-neutral-400">{i + 1}</td>
                       <td className="px-3 py-2 font-medium text-neutral-900">
-                        {judged.row.location}
+                        {reading.location}
                       </td>
                       <td className="px-3 py-2 capitalize text-neutral-700">
-                        {judged.row.surfaceType}
+                        {reading.surfaceType}
                       </td>
                       <td className="px-3 py-2">
                         <span
                           className={[
                             "px-2 py-0.5 rounded-full text-xs font-semibold",
-                            judged.status === "dry"
+                            reading.moistureLevel < 15
                               ? "bg-success-subtle text-success-subtle-foreground"
-                              : judged.status === "drying"
+                              : reading.moistureLevel < 25
                                 ? "bg-warning-subtle text-warning-subtle-foreground"
-                                : judged.status === "wet"
-                                  ? "bg-destructive-subtle text-destructive-subtle-foreground"
-                                  : "bg-neutral-100 text-neutral-700",
+                                : "bg-destructive-subtle text-destructive-subtle-foreground",
                           ].join(" ")}
                         >
-                          {printedReading(judged).readingText}
+                          {reading.moistureLevel}%
                         </span>
                       </td>
                       <td className="px-3 py-2 text-neutral-700">
-                        {verdictText(judged)}
+                        {moistureLabel(reading.moistureLevel)}
                       </td>
                       <td className="px-3 py-2 text-neutral-700">
-                        {judged.row.depth}
+                        {reading.depth}
                       </td>
                       <td className="px-3 py-2 text-neutral-500 max-w-[160px] truncate">
-                        {judged.row.notes ?? "—"}
+                        {reading.notes ?? "—"}
                       </td>
                     </tr>
                   ))}

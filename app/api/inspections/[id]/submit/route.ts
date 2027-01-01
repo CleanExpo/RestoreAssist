@@ -50,8 +50,8 @@ import { InspectionStatus } from "@prisma/client";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
 import { notifyOfficeOfSubmittedVisit } from "@/lib/office-notice/submit-notice";
 import { attendanceDateFromVisits } from "@/lib/site-visits/attendance-date";
-import { currentReadings, judgeReadings, wettestNow, wettestPerSurface } from "@/lib/moisture/judged-readings";
-import type { MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
+import { DRYING_READING_SELECT, type DryingReading } from "@/lib/drying-goal/evidence";
+import { currentReadings, wettestPerSurface } from "@/lib/moisture/current-readings";
 import { linkedReadingsAreaConflict, readingMatchesArea, unlinkedReadingsAreaAmbiguity } from "@/lib/moisture/reading-room-join";
 
 // POST - Submit inspection for processing
@@ -110,20 +110,8 @@ export async function POST(
             // reading's record out of that count.
             where: { invalidatedAt: null },
             select: {
-              id: true,
-              location: true,
-              sketchRoomId: true,
-              isBaseline: true,
-              sketchRoom: { select: { id: true, name: true } },
-              surfaceType: true,
-              moistureLevel: true,
-              depth: true,
-              mapX: true,
-              mapY: true,
-              unit: true,
-              invalidatedAt: true,
-              recordedAt: true,
-              createdAt: true,
+              ...DRYING_READING_SELECT,
+              sketchRoom: { select: { id: true, name: true, floorNumber: true } },
             },
           },
           affectedAreas: {
@@ -645,10 +633,6 @@ export async function POST(
 }
 
 // Process complete inspection: classification, scope determination, and cost estimation
-type SubmittedReading = MoistureReadingRow & {
-  sketchRoom?: { id: string; name: string } | null;
-};
-
 async function processInspectionComplete(
   inspectionId: string,
   inspection: any,
@@ -746,10 +730,10 @@ async function processInspectionComplete(
 
   // Step 3: Check building code triggers
   // Only material readings count: never a reference, humidity or temperature.
-  const judged = judgeReadings<SubmittedReading>(inspection.moistureReadings);
-  const maxMoisture = wettestNow(judged, () => true)?.moistureLevel ?? 0;
+  const points = currentReadings(inspection.moistureReadings as DryingReading[]);
+  const maxMoisture = Math.max(...points.map(({ row }) => row.moistureLevel), 0);
 
-  const hasDrywall = currentReadings(judged).some(
+  const hasDrywall = points.some(
     ({ row: r }) =>
       r.surfaceType?.toLowerCase().includes("drywall") ||
       r.surfaceType?.toLowerCase().includes("gyprock"),
@@ -778,9 +762,7 @@ async function processInspectionComplete(
         affectedSquareFootage: resolveAreaSqm(area),
         // Every wet material in the room, or the wettest one's work is all
         // that gets scoped.
-        materials: wettestPerSurface(judged, (r) => readingMatchesArea(r, area)).map(
-          ({ surfaceType, moistureLevel }) => ({ surfaceType, moistureLevel }),
-        ),
+        materials: wettestPerSurface(points.filter(({ row }) => readingMatchesArea(row, area))),
       };
     }),
     buildingCodeRequirements: buildingCodeRequirements || undefined,

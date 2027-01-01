@@ -316,6 +316,7 @@ const NO_DRAFT_FIELDS: Record<string, string> = {
   "app/dashboard/inspections/[id]/capture/page.tsx": "holds a finished file; its details are typed in MetadataCaptureForm",
   "app/dashboard/inspections/[id]/voice/page.tsx": "holds one spoken note as it was heard",
   "components/inspection/ContentsItemPhoto.tsx": "holds one chosen photo",
+  "components/inspection/DryingGoalPanel.tsx": "holds a sign-off's answers and tick, cleared when someone else signs in",
   "components/inspection/InspectionPhotoUploadControl.tsx": "holds the chosen photos",
   "components/sketch/SketchEditorV2.tsx": "a shared drawing; an unsent edit is saved for its author when the account changes",
 };
@@ -358,6 +359,7 @@ const discardProblems = (files: Map<string, string>) =>
 const FRESH_STARTS: Record<string, string> = {
   "app/dashboard/inspections/[id]/capture/page.tsx": "refuses a new capture while a photo or a form is open",
   "app/dashboard/inspections/[id]/voice/page.tsx": "each spoken note is kept beside the others",
+  "components/inspection/DryingGoalPanel.tsx": "a tick is the signer's own; another person's has already been cleared",
   "components/inspection/InspectionPhotoUploadControl.tsx": "chosen photos are added to the list",
   "components/sketch/SketchEditorV2.tsx": "refuses a new pin while one is waiting; edits are saved for their author",
 };

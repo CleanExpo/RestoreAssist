@@ -1,6 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { DRYING_READING_ORDER, DRYING_READING_SELECT } from "@/lib/drying-goal/evidence";
-import { judgeReadings, printedReading } from "@/lib/moisture/judged-readings";
 import { getServerSession } from "next-auth";
 import { inspectionStatusAllowsNirReport } from "@/lib/inspections/active-status";
 import { authOptions } from "@/lib/auth";
@@ -112,12 +110,15 @@ export async function GET(
           },
         },
         moistureReadings: {
-          // A withdrawn reading is kept for audit; it is not evidence.
-          where: { invalidatedAt: null },
-          orderBy: DRYING_READING_ORDER,
-          select: DRYING_READING_SELECT,
+          select: {
+            id: true,
+            location: true,
+            surfaceType: true,
+            moistureLevel: true,
+            depth: true,
+            recordedAt: true,
+          },
         },
-        dryingGoalRecord: { select: { materialTargets: true } },
         affectedAreas: {
           select: {
             id: true,
@@ -258,10 +259,6 @@ export async function GET(
       ...inspection,
       // RA-9123: stored rows use other names and arrive as an array; the cast
       // below cannot see that, so map them here, once.
-      moistureReadings: judgeReadings(
-        inspection.moistureReadings,
-        inspection.dryingGoalRecord?.materialTargets,
-      ).readings.map((r) => ({ ...r.row, ...printedReading(r) })),
       environmentalData: toNirEnvironmentalData(inspection.environmentalData),
       report: inspection.report && {
         ...inspection.report,
@@ -1069,9 +1066,7 @@ async function generateExcelReport(inspection: NirReportInspectionData) {
     moistureSheet.columns = [
       { header: "Location", key: "location", width: 25 },
       { header: "Surface Type", key: "surfaceType", width: 20 },
-      { header: "Reading", key: "readingText", width: 24 },
-      { header: "Drying Goal", key: "goalText", width: 26 },
-      { header: "Status", key: "status", width: 16 },
+      { header: "Moisture Level %", key: "moistureLevel", width: 18 },
       { header: "Depth", key: "depth", width: 15 },
       { header: "Recorded At", key: "recordedAt", width: 22 },
     ];
@@ -1080,9 +1075,7 @@ async function generateExcelReport(inspection: NirReportInspectionData) {
       moistureSheet.addRow({
         location: r.location,
         surfaceType: r.surfaceType ?? "—",
-        readingText: r.readingText,
-        goalText: r.goalText,
-        status: r.status,
+        moistureLevel: r.moistureLevel,
         depth: r.depth ?? "—",
         recordedAt: r.recordedAt ? AU_DATETIME(r.recordedAt) : "—",
       });

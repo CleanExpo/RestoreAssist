@@ -33,12 +33,8 @@ import {
   type EquipmentItemInput,
 } from "@/lib/scope-narrative-prompts";
 import { DRYING_READING_SELECT } from "@/lib/drying-goal/evidence";
-import {
-  currentReadings,
-  judgeReadings,
-  printedReading,
-  wettestNow,
-} from "@/lib/moisture/judged-readings";
+import { currentReadings, wettestPerSurface } from "@/lib/moisture/current-readings";
+import { moistureText } from "@/lib/moisture/units";
 import { safeRetrieveSimilarJobs } from "@/lib/ai/rag-context";
 import { canSeeMoney } from "@/lib/auth/redact-money";
 import {
@@ -243,18 +239,18 @@ export async function POST(
     // Build moisture readings input
     // RA-8508: the goal is the job's reference reading for the material where
     // one was recorded; otherwise a guide value, labelled as such in the prompt.
-    const judged = judgeReadings(
+    const points = currentReadings(
       inspection.moistureReadings,
       inspection.dryingGoalRecord?.materialTargets,
     );
     // The latest reading of each point: an older one says nothing about now.
-    const moistureInputs: MoistureReadingInput[] = currentReadings(judged).map((r) => ({
-      location: r.row.location,
-      surfaceType: r.row.surfaceType,
-      reading: printedReading(r).readingText,
-      goal: printedReading(r).goalText,
-      targetBasis: r.goal!.basis,
-      status: r.status!.toUpperCase() as MoistureReadingInput["status"],
+    const moistureInputs: MoistureReadingInput[] = points.map(({ row, goal, status }) => ({
+      location: row.location,
+      surfaceType: row.surfaceType,
+      reading: moistureText(row.moistureLevel, row.unit),
+      goal: goal && { text: `≤${moistureText(goal.target, row.unit)}`, basis: goal.basis },
+      status:
+        status === "at-goal" ? "AT GOAL" : status === "not-compared" ? "NOT COMPARED" : "ABOVE GOAL",
     }));
 
     // Build equipment input from ScopeItems
@@ -504,25 +500,19 @@ export async function POST(
               // RA-7609: stamp clauseRef from determineScopeItems, not from the
               // AI narrative. Justification stays the existing workaround text
               // until every reader of that field has been checked.
-              const materials = [
-                ...new Set(currentReadings(judged).map(({ row }) => row.surfaceType)),
-              ];
+              const materials = wettestPerSurface(points);
               const determinedScopeItems = determineScopeItems({
                 category: classification.category,
                 class: classification.class,
                 waterSource: lossSourceDescription || "Clean Water",
-                // One entry per wet material, so each brings its own clause.
-                // They share the area out: only clauses are read from here,
-                // and the total must stay the job's.
-                affectedAreas: (materials.length > 0 ? materials : [undefined]).map(
-                  (surfaceType) => ({
+                // Every material, so each one brings its own clause.
+                affectedAreas: [
+                  {
                     roomZoneId: affectedRooms?.[0] ?? "default",
-                    affectedSquareFootage: affectedAreaM2 / Math.max(materials.length, 1),
-                    surfaceType,
-                    moistureLevel: wettestNow(judged, (r) => r.surfaceType === surfaceType)
-                      ?.moistureLevel,
-                  }),
-                ),
+                    affectedSquareFootage: affectedAreaM2,
+                    materials,
+                  },
+                ],
                 environmentalData: inspection.environmentalData[0]
                   ? {
                       ambientTemperature:

@@ -42,22 +42,6 @@ const baseInput = {
 };
 
 describe("waterDomain — happy path", () => {
-  it("says only reference readings exist, rather than none", async () => {
-    inspectionFindUnique.mockResolvedValueOnce({
-      id: "i_1",
-      propertyAddress: "12 Smith St, Brisbane QLD 4000",
-      classifications: [{ category: "2", class: "2" }],
-      affectedAreas: [{ affectedAreaSqm: 18 }],
-      moistureReadings: [{ location: "Study", surfaceType: "timber", moistureLevel: 12, isBaseline: true }],
-    });
-    const r = await waterDomain.generate(baseInput);
-    if (!r.ok) throw new Error("the report was refused");
-    const text = r.data.report.sections.map((s) => s.body).join(" ");
-    expect(text).toContain("only reference readings are recorded");
-    expect(text).toContain("(1 surface)");
-    expect(text).not.toContain("No moisture readings have been logged");
-  });
-
   it("generates report + scope + estimate from a Cat-2 / Class-2 inspection", async () => {
     inspectionFindUnique.mockResolvedValueOnce({
       id: "i_1",
@@ -69,11 +53,11 @@ describe("waterDomain — happy path", () => {
       ],
       moistureReadings: [
         // timber dryThreshold 19, wetThreshold 25
-        { location: "Hall", surfaceType: "timber", moistureLevel: 28 }, // WET
+        { surfaceType: "timber", moistureLevel: 28 }, // WET
         // carpet dryThreshold 3, wetThreshold 10
-        { location: "Hall", surfaceType: "carpet", moistureLevel: 6 }, // DRYING
+        { surfaceType: "carpet", moistureLevel: 6 }, // DRYING
         // plasterboard dryThreshold 1.5, wetThreshold 5
-        { location: "Hall", surfaceType: "plasterboard", moistureLevel: 0.8 }, // DRY
+        { surfaceType: "plasterboard", moistureLevel: 0.8 }, // DRY
       ],
     });
 
@@ -218,7 +202,6 @@ describe("waterDomain — moisture summary", () => {
   });
 
   it("counts WET / DRYING / DRY status accurately", async () => {
-    const point = (n: number) => ({ id: `r${n}`, location: `Room ${n}`, depth: null, sketchRoomId: null, mapX: null, mapY: null, unit: null, isBaseline: false, invalidatedAt: null });
     inspectionFindUnique.mockResolvedValueOnce({
       id: "i_1",
       propertyAddress: "x",
@@ -226,12 +209,12 @@ describe("waterDomain — moisture summary", () => {
       affectedAreas: [{ affectedAreaSqm: 10 }],
       moistureReadings: [
         // timber: dryThreshold 19, wetThreshold 25
-        { ...point(1), surfaceType: "timber", moistureLevel: 30 }, // WET (> 25)
-        { ...point(2), surfaceType: "timber", moistureLevel: 28 }, // WET (> 25)
-        { ...point(3), surfaceType: "timber", moistureLevel: 22 }, // DRYING (19–25)
-        { ...point(4), surfaceType: "timber", moistureLevel: 12 }, // DRY (≤ 19)
-        { ...point(5), surfaceType: "timber", moistureLevel: 14 }, // DRY
-        { ...point(6), surfaceType: "timber", moistureLevel: 18 }, // DRY
+        { surfaceType: "timber", moistureLevel: 30 }, // WET (> 25)
+        { surfaceType: "timber", moistureLevel: 28 }, // WET (> 25)
+        { surfaceType: "timber", moistureLevel: 22 }, // DRYING (19–25)
+        { surfaceType: "timber", moistureLevel: 12 }, // DRY (≤ 19)
+        { surfaceType: "timber", moistureLevel: 14 }, // DRY
+        { surfaceType: "timber", moistureLevel: 18 }, // DRY
       ],
     });
 
@@ -241,7 +224,7 @@ describe("waterDomain — moisture summary", () => {
     const evidence = r.data.report.sections.find(
       (s) => s.heading === "Evidence — moisture mapping",
     );
-    expect(evidence?.body).toContain("6 moisture points");
+    expect(evidence?.body).toContain("6 moisture readings");
     expect(evidence?.body).toContain("2 wet");
     expect(evidence?.body).toContain("1 drying");
     expect(evidence?.body).toContain("3 at or below");

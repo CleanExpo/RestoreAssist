@@ -4,8 +4,6 @@ import { prisma } from "@/lib/prisma";
 import { lookupPortalAccount } from "@/lib/portal/lookup-portal-account";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { buildClientStatusFeed } from "@/lib/portal/client-status-feed";
-import { PORTAL_READING_SELECT } from "@/lib/portal/drying-progress";
-import { resolveTimeZone } from "@/lib/calendar/zoned-time";
 import { buildDryingTimeline } from "@/lib/portal/drying-timeline";
 import { plainStatusSentence } from "@/lib/portal/consumer-plain-language";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -54,14 +52,21 @@ export async function GET(
         status: true,
         report: { select: { id: true, status: true } },
         affectedAreas: { select: { id: true, roomZoneId: true } },
-        user: { select: { organization: { select: { timezone: true } } } },
         // RA-8476: a voided reading stays on the job for audit, but the
         // client must not see it.
         moistureReadings: {
           // RA-8476: a voided reading never reaches the portal.
           // RA-8508: baselines set the drying goal.
           where: { invalidatedAt: null },
-          select: PORTAL_READING_SELECT,
+          select: {
+            location: true,
+            surfaceType: true,
+            moistureLevel: true,
+            recordedAt: true,
+            isBaseline: true,
+            unit: true,
+            invalidatedAt: true,
+          },
         },
       },
     });
@@ -87,7 +92,7 @@ export async function GET(
         : Promise.resolve([]),
       prisma.dryingGoalRecord.findUnique({
         where: { inspectionId: inspection.id },
-        select: { targetCategory: true, targetClass: true, materialTargets: true },
+        select: { targetCategory: true, targetClass: true },
       }),
     ]);
 
@@ -103,8 +108,6 @@ export async function GET(
       readings: inspection.moistureReadings,
       targetCategory: dryingGoal?.targetCategory,
       targetClass: dryingGoal?.targetClass,
-      materialTargets: dryingGoal?.materialTargets,
-      timeZone: resolveTimeZone(inspection.user?.organization?.timezone),
     });
 
     return NextResponse.json({
