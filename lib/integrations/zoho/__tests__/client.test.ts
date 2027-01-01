@@ -5,19 +5,46 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ row: {} as Record<string, unknown> }));
+const { externalUpsert, externalFind, clientFind, clientCreate } = vi.hoisted(() => ({
+  externalUpsert: vi.fn(),
+  externalFind: vi.fn(),
+  clientFind: vi.fn(),
+  clientCreate: vi.fn(),
+}));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (save: (tx: unknown) => unknown) => save(prisma),
+    $executeRaw: vi.fn(async () => 1),
+    $queryRaw: vi.fn(async (query: { sql: string }) =>
+      query.sql.includes('"Integration"')
+        ? [{ ...state.row }]
+        : query.sql.includes('"Client"')
+          ? [{ id: "client-1", email: "one@example.com", name: "One" }]
+          : [],
+    ),
+    user: { findUnique: vi.fn(async () => null) },
     integration: {
       findUnique: vi.fn(async ({ select }: { select?: Record<string, boolean> }) =>
         select
           ? Object.fromEntries(Object.keys(select).map((key) => [key, state.row[key]]))
           : state.row,
       ),
+      findUniqueOrThrow: vi.fn(async () => state.row),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => Object.assign(state.row, data)),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
-  },
-}));
+    externalClient: { upsert: externalUpsert, findUnique: externalFind, findMany: vi.fn(async () => []) },
+    integrationSyncLog: { create: vi.fn(), findFirst: vi.fn(async () => null) },
+    client: {
+      findFirst: clientFind,
+      findMany: vi.fn(async () => []),
+      updateMany: vi.fn(async () => ({ count: 0 })),
+      create: clientCreate,
+    },
+  };
+  return { prisma };
+});
 vi.mock("@/lib/credential-vault", () => ({
   decrypt: (value: string) => value.replace(/^encrypted:/, ""),
   encrypt: (value: string) => `encrypted:${value}`,
@@ -164,6 +191,119 @@ describe("Zoho CRM reads and upserts", () => {
     expect(logged).not.toContain(SECRET_ACCESS);
   });
 
+  /** Contacts answered by position; every other module is empty. */
+  const listContacts = (answer: (position: string) => object) =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const { pathname, searchParams } = new URL(String(url));
+        if (!pathname.endsWith("/Contacts")) return new Response(null, { status: 204 });
+        expect(searchParams.has("page") && searchParams.has("page_token")).toBe(false);
+        return new Response(
+          JSON.stringify(answer(searchParams.get("page_token") ?? searchParams.get("page")!)),
+          { status: 200 },
+        );
+      }),
+    );
+  const row = (n: number | string) => ({ id: `90000${n}`, Last_Name: `Mock ${n}` });
+  const names = async () =>
+    (await new ZohoClient("zoho-1").fetchClients()).map((c) => c.externalId);
+
+  it("follows Zoho's page tokens and returns every record once, in order", async () => {
+    const pages: Record<string, object> = {
+      "1": { data: [row(1), row(2)], info: { more_records: true, next_page_token: "t2" } },
+      // Record 2 moved down a page while the list was being read.
+      t2: { data: [row(2), row(3)], info: { more_records: true, next_page_token: "t3" } },
+      t3: { data: [row(4)], info: { more_records: false } },
+    };
+    listContacts((position) => pages[position]);
+    expect(await names()).toEqual([1, 2, 3, 4].map((n) => `contact:90000${n}`));
+    expect(await names()).toEqual([1, 2, 3, 4].map((n) => `contact:90000${n}`));
+  });
+
+  it("stops when Zoho hands back a page token from any earlier page", async () => {
+    let n = 0;
+    listContacts((position) => ({
+      data: [row(++n)],
+      info: { more_records: true, next_page_token: position === "t2" ? "t3" : "t2" },
+    }));
+    await expect(names()).rejects.toThrow("did not move past page 3");
+  });
+
+  it("stops when a page brings nothing new, whatever its token says", async () => {
+    let n = 0;
+    listContacts(() => ({
+      data: [row(1)],
+      info: { more_records: true, next_page_token: `t${++n}` },
+    }));
+    await expect(names()).rejects.toThrow("did not move past page 2");
+  });
+
+  it("does not ask past 2,000 records by page number", async () => {
+    listContacts((position) => ({ data: [row(`-${position}`)], info: { more_records: true } }));
+    await expect(names()).rejects.toThrow("no way past page 10");
+    expect(fetch).toHaveBeenCalledTimes(10);
+  });
+
+  it.each([{ info: { more_records: true } }, { info: {} }, { unexpected: [] }])(
+    "fails a list that is not a list of records (%o)",
+    async (body) => {
+      listContacts(() => body);
+      await expect(names()).rejects.toThrow("not a record list");
+    },
+  );
+
+  it.each([
+    ["a row that is not a record", { data: [row(1), "row"], info: { more_records: false } }],
+    ["a row without an id", { data: [row(1), { Email: "a@example.com" }], info: { more_records: false } }],
+    ["no word on whether there is more", { data: [row(1)], info: {} }],
+    ["a word that is not yes or no", { data: [row(1)], info: { more_records: "true" } }],
+    ["a bare list", [row(1)]],
+  ])("does not pass off part of a list as all of it: %s", async (_, body) => {
+    listContacts(() => body as never);
+    await expect(names()).rejects.toThrow("on page 1");
+  });
+
+  it.each([
+    ["nothing at all", ""],
+    ["null", "null"],
+    ["a count that is not how many it gave", JSON.stringify({ data: [row(1)], info: { more_records: false, count: 2 } })],
+    ["records and no count of them", JSON.stringify({ data: [], info: { more_records: false, count: 3 } })],
+  ])("does not take an answer of %s for a list", async (_, body) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).includes("/Contacts")
+          ? new Response(body, { status: 200 })
+          : new Response(null, { status: 204 }),
+      ),
+    );
+    await expect(names()).rejects.toThrow();
+  });
+
+  it("does not take nothing for the page after one that promised more", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).includes("/Contacts?") && !String(url).includes("page_token")
+          ? new Response(
+              JSON.stringify({ data: [row(1)], info: { more_records: true, next_page_token: "t2" } }),
+              { status: 200 },
+            )
+          : new Response(null, { status: 204 }),
+      ),
+    );
+    await expect(names()).rejects.toThrow("promised more");
+  });
+
+  it("knows a record by its id without the spaces around it", async () => {
+    listContacts(() => ({
+      data: [{ ...row(1), id: " 900001 " }, row(1)],
+      info: { more_records: false },
+    }));
+    expect(await names()).toEqual(["contact:900001"]);
+  });
+
   it("upserts a contact and returns the Zoho record id", async () => {
     vi.stubGlobal(
       "fetch",
@@ -192,6 +332,39 @@ describe("Zoho CRM reads and upserts", () => {
     expect(sent.duplicate_check_fields).toEqual(["Email"]);
     expect(sent.data[0].Email).toBe("pat@example.com");
     expect(JSON.stringify(sent)).not.toContain(SECRET_ACCESS);
+  });
+
+  it("puts a synced client in the connection's workspace, and keeps a link when the email goes", async () => {
+    state.row = { ...genuine(), workspaceId: "ws-1" };
+    externalUpsert.mockReset();
+    externalFind.mockReset().mockResolvedValue(null);
+    clientFind.mockReset().mockResolvedValue(null);
+    clientCreate.mockReset().mockResolvedValue({ id: "client-1" });
+    let email: string | undefined = "one@example.com";
+    listContacts(() => ({ data: [{ ...row(1), Email: email }], info: { more_records: false } }));
+    await new ZohoClient("zoho-1").syncClients();
+    expect(clientCreate.mock.calls[0][0].data).toMatchObject({ userId: "owner-1", workspaceId: "ws-1" });
+    expect(externalUpsert.mock.calls[0][0].update.contactId).toBe("client-1");
+
+    // Linked by now, and then the email is taken off in Zoho.
+    externalFind.mockResolvedValue({ contactId: "client-1", name: "One", lastSyncedAt: new Date(0) });
+    clientFind.mockResolvedValue({ id: "client-1" });
+    email = undefined;
+    externalUpsert.mockClear();
+    await new ZohoClient("zoho-1").syncClients();
+    expect(externalUpsert.mock.calls[0][0].update).toMatchObject({ email: null, contactId: "client-1" });
+    expect(clientCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not take a promised page with nothing on it for the end of the list", async () => {
+    listContacts((page) =>
+      page === "1"
+        ? { data: [row(1)], info: { more_records: true } }
+        : { data: [], info: { count: 0, more_records: false } },
+    );
+    await expect(new ZohoClient("zoho-1").fetchClients()).rejects.toThrow(/gave none/);
+    listContacts(() => ({ data: [row(1)], info: { count: "5", more_records: false } }));
+    await expect(new ZohoClient("zoho-1").fetchClients()).rejects.toThrow(/count/);
   });
 
   it("refuses an api_domain that is not a Zoho host", async () => {

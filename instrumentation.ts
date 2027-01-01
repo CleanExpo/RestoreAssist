@@ -11,15 +11,13 @@
  */
 import type { Instrumentation } from "next";
 import { isNodeRuntime } from "@/lib/env";
-import {
-  installProcessErrorHandlers,
-  redactRoutePath,
-  reportError,
-} from "@/lib/observability";
+import { redactRoutePath, reportError } from "@/lib/observability-report";
 
 export async function register() {
   if (!isNodeRuntime()) return;
   // Errors nobody caught still leave one structured line behind.
+  const { installProcessErrorHandlers } =
+    await import("@/lib/observability-process");
   installProcessErrorHandlers();
   // RA-8843: the live web service watches that the production jobs are still
   // running. A watch that cannot start must not stop the server.

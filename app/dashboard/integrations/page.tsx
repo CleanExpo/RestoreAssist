@@ -62,6 +62,7 @@ import { PRICING_CONFIG } from "@/lib/pricing";
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
 import { DashboardPageFrame } from "@/app/dashboard/components/DashboardPageFrame";
 import { ADVANCED_WORKSPACE_EYEBROW } from "@/lib/dashboard/simple-dashboard-theme";
+import { notSavedNote } from "@/lib/integrations/external-sync-client";
 import { workspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
 
 interface ExternalIntegration {
@@ -576,7 +577,7 @@ function AccountIntegrationsPage({ sessionStatus }: { sessionStatus: "authentica
             toast.error("Sync returned an incomplete result. Refresh its status before retrying.");
             return;
           }
-          toast.success(`Synced ${data.clientsSynced} clients and ${data.jobsSynced} jobs`);
+          toast.success(`Synced ${data.clientsSynced} clients and ${data.jobsSynced} jobs${notSavedNote(data.notSaved)}`);
         }
         fetchExternalIntegrations();
       } else if (response.status === 403) {

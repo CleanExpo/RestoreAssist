@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { withCurrentEquipment } from "@/lib/reports/report-equipment-response";
 import { resolveStateInfo } from "@/lib/state-detection";
 import { buildScopeOfWorksData } from "@/lib/restoration/scope-of-works-builder";
@@ -119,7 +120,7 @@ export async function POST(request: NextRequest) {
       }
 
       const report = await prisma.report.findUnique({
-        where: { id: reportId, userId: user.id },
+        where: { id: reportId, ...(await ownRecords(user.id)) },
         // RA-7003 store convergence: NIR-captured ScopeItems (the inspection
         // store) previously never reached this document — a scope captured on
         // site was invisible to the client-facing scope of works.

@@ -30,7 +30,7 @@ export default async function ProgressTelemetryPage() {
   // are RestoreAssist staff data. `role: "ADMIN"` is every firm owner; only the
   // platform support allowlist may see them.
   const admin = await requireAdminPage();
-  if (!isAllowlistedPlatformSupportOperator(admin.id)) {
+  if (!(await isAllowlistedPlatformSupportOperator(admin.id))) {
     redirect("/dashboard");
   }
 
