@@ -440,6 +440,42 @@ jobs:
           STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder
           GOOGLE_MAPS_API_KEY: ci_placeholder
 
+      # A clean local CI mirror may leave the production build to GitHub.
+      # This consumer still needs a real build in its own checkout.
+      - name: Ensure a production build for marketing consent
+        run: |
+          if [ ! -s .next/BUILD_ID ]; then
+            npm run build
+          fi
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          SKIP_ENV_VALIDATION: true
+          NEXTAUTH_SECRET: ci-placeholder
+          NEXTAUTH_URL: http://localhost:3000
+          STRIPE_SECRET_KEY: sk_test_ci_placeholder
+          STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder
+          GOOGLE_MAPS_API_KEY: ci_placeholder
+
+      - name: Install Chromium system dependencies
+        run: npx playwright install-deps chromium
+
+      - name: Install Chromium for the isolated marketing consent check
+        run: npx --no-install playwright install chromium
+
+      - name: Check marketing consent before hydration
+        run: npx --no-install playwright test -c config/playwright.marketing-local.config.ts e2e/browser/marketing-cookie-head.spec.ts
+        env:
+          SKIP_ENV_VALIDATION: true
+          NEXTAUTH_URL: http://127.0.0.1:3158
+          NEXTAUTH_SECRET: ci-placeholder
+          DATABASE_URL: postgresql://127.0.0.1:1/marketing_ci_unavailable?connect_timeout=1
+          CREDENTIAL_ENCRYPTION_KEY: ci-not-a-real-key
+          GOOGLE_CLIENT_ID: ci-marketing.invalid
+          GOOGLE_CLIENT_SECRET: ci-placeholder
+          NEXT_PUBLIC_GOOGLE_ANDROID_WEB_CLIENT_ID: ci-android.invalid
+          STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder
+          CLIENT_PORTAL_JWT_SECRET: ci-marketing-fixture-never-used
+
       # RA-1594 — dependency advisory audit. Surface high / critical CVEs
       # on every PR so they're visible before merge.
       # RA-6719 (2026-06-17): promoted to ENFORCING — a new high prod CVE now

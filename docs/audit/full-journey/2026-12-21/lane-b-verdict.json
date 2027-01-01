@@ -1,0 +1,146 @@
+{
+  "verifier": "lane-b",
+  "sha": "5414ec6987779c408de9e03359f0df9d58a2d693",
+  "url": "https://restoreassist.app",
+  "journeys": {
+    "J1a": {
+      "result": "PASS",
+      "devices": {
+        "desktop": "PASS",
+        "tablet": "PASS",
+        "mobile": "PASS"
+      },
+      "evidence": [
+        "evidence/lane-b/J1a-desktop.jpg",
+        "evidence/lane-b/J1a-tablet.jpg",
+        "evidence/lane-b/J1a-mobile.jpg"
+      ],
+      "reason": "Pricing trial CTA reaches a usable signup form that survives refresh, with no sideways scroll, console errors, or 5xx."
+    },
+    "J1b": {
+      "result": "PASS",
+      "devices": {
+        "desktop": "PASS",
+        "tablet": "PASS",
+        "mobile": "PASS"
+      },
+      "evidence": [
+        "evidence/lane-b/J1b-desktop.jpg",
+        "evidence/lane-b/J1b-tablet.jpg",
+        "evidence/lane-b/J1b-mobile.jpg"
+      ],
+      "reason": "Bad email, mismatched passwords, and a short password are each refused on the page, and no signup write was sent."
+    },
+    "J1c": {
+      "result": "FAIL",
+      "devices": {
+        "desktop": "FAIL",
+        "tablet": "FAIL",
+        "mobile": "FAIL"
+      },
+      "evidence": [
+        "evidence/lane-b/J1c-desktop.jpg",
+        "evidence/lane-b/J1c-tablet.jpg",
+        "evidence/lane-b/J1c-mobile.jpg"
+      ],
+      "reason": "Pricing and signup have no control that switches the page to New Zealand."
+    },
+    "J1d": {
+      "result": "FAIL",
+      "devices": {
+        "desktop": "FAIL",
+        "tablet": "FAIL",
+        "mobile": "FAIL"
+      },
+      "evidence": [
+        "evidence/lane-b/J1d-desktop.jpg",
+        "evidence/lane-b/J1d-tablet.jpg",
+        "evidence/lane-b/J1d-mobile.jpg"
+      ],
+      "reason": "Pricing and signup promise 50 trial report credits, not 10."
+    },
+    "J3a": {
+      "result": "PASS",
+      "devices": {
+        "desktop": "PASS",
+        "tablet": "PASS",
+        "mobile": "PASS"
+      },
+      "evidence": [
+        "evidence/lane-b/J3a-desktop.jpg",
+        "evidence/lane-b/J3a-tablet.jpg",
+        "evidence/lane-b/J3a-mobile.jpg"
+      ],
+      "reason": "Signed-out dashboard, inspections, reports, and invoices all send the visitor to login with the original path kept."
+    },
+    "J8a": {
+      "result": "PASS",
+      "devices": {
+        "desktop": "PASS",
+        "tablet": "PASS",
+        "mobile": "PASS"
+      },
+      "evidence": [
+        "evidence/lane-b/J8a-desktop.jpg",
+        "evidence/lane-b/J8a-tablet.jpg",
+        "evidence/lane-b/J8a-mobile.jpg"
+      ],
+      "reason": "Signed-out /subscribe sends the visitor to login with callbackUrl=/dashboard/subscription."
+    },
+    "J10": {
+      "result": "PASS",
+      "devices": {
+        "desktop": "PASS",
+        "tablet": "PASS",
+        "mobile": "PASS"
+      },
+      "evidence": [
+        "evidence/lane-b/J10-desktop.jpg",
+        "evidence/lane-b/J10-tablet.jpg",
+        "evidence/lane-b/J10-mobile.jpg"
+      ],
+      "reason": "Never-issued sign, capture, invite, public invoice, and portal links show an unusable-link message, no form, and noindex."
+    },
+    "J10z": {
+      "result": "FAIL",
+      "devices": {
+        "desktop": "FAIL",
+        "tablet": "FAIL",
+        "mobile": "FAIL"
+      },
+      "evidence": [
+        "evidence/lane-b/J10z-desktop.jpg",
+        "evidence/lane-b/J10z-tablet.jpg",
+        "evidence/lane-b/J10z-mobile.jpg"
+      ],
+      "reason": "After ten seconds the public invoice page still shows Margot, the vendor help assistant."
+    }
+  },
+  "missed": [
+    {
+      "what": "Homepage trial copy promises 50 report credits, not 10.",
+      "where": "https://restoreassist.app/",
+      "severity": "S2"
+    },
+    {
+      "what": "A never-issued portal link says the job link has expired rather than that it is invalid.",
+      "where": "https://restoreassist.app/portal/never-issued-lane-b-final",
+      "severity": "S4"
+    },
+    {
+      "what": "Repeated opens of the same never-issued signing link return Too many requests instead of invalid or expired.",
+      "where": "https://restoreassist.app/sign/never-issued-lane-b",
+      "severity": "S3"
+    },
+    {
+      "what": "Never-issued client links log 404 console errors while showing the unusable-link page.",
+      "where": "https://restoreassist.app/sign/, /capture/, /invite/, /invoices/public/, /portal/",
+      "severity": "S4"
+    },
+    {
+      "what": "Opening pricing with country=NZ still shows Australian AUD pricing and no New Zealand switch.",
+      "where": "https://restoreassist.app/pricing?country=NZ",
+      "severity": "S2"
+    }
+  ]
+}

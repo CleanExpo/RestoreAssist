@@ -4,6 +4,10 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { FileText, Loader2, AlertCircle } from "lucide-react";
 import { linkReplyKind, TEMPORARY_LINK_MESSAGE } from "@/lib/public-link-reply";
+import {
+  PublicInvoicePayActions,
+  type PublicInvoicePayment,
+} from "@/components/invoices/PublicInvoicePayActions";
 
 interface PublicLineItem {
   id: string;
@@ -29,6 +33,9 @@ interface PublicInvoice {
   subtotalExGST: number;
   gstAmount: number;
   totalIncGST: number;
+  discountCents: number;
+  shippingCents: number;
+  creditedCents: number;
   amountPaid: number;
   amountDue: number;
   currency: string;
@@ -79,6 +86,7 @@ export default function PublicInvoicePage() {
   // UNI-4169: a 429, a 5xx or a network failure is temporary (see linkReplyKind).
   const [temporary, setTemporary] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [payment, setPayment] = useState<PublicInvoicePayment | null>(null);
 
   useEffect(() => {
     if (!token) {
@@ -106,7 +114,10 @@ export default function PublicInvoicePage() {
           );
           return;
         }
-        if (!cancelled) setInvoice(data.invoice);
+        if (!cancelled) {
+          setInvoice(data.invoice);
+          setPayment(data.payment ?? null);
+        }
       } catch {
         // A fetch that throws (network down) is temporary too.
         if (!cancelled) setTemporary(true);
@@ -297,30 +308,59 @@ export default function PublicInvoicePage() {
           <div className="w-64 space-y-2 text-sm">
             <div className="flex justify-between text-slate-600">
               <span>Subtotal (ex GST)</span>
-              <span>{cents(invoice.subtotalExGST, currency)}</span>
+              {/* What the lines above add up to, as on the PDF. */}
+              <span>
+                {cents(
+                  invoice.subtotalExGST +
+                    invoice.discountCents -
+                    invoice.shippingCents,
+                  currency,
+                )}
+              </span>
             </div>
             <div className="flex justify-between text-slate-600">
               <span>GST</span>
               <span>{cents(invoice.gstAmount, currency)}</span>
             </div>
+            {invoice.discountCents > 0 && (
+              <div className="flex justify-between text-slate-600">
+                <span>Discount</span>
+                <span>-{cents(invoice.discountCents, currency)}</span>
+              </div>
+            )}
+            {invoice.shippingCents > 0 && (
+              <div className="flex justify-between text-slate-600">
+                <span>Shipping</span>
+                <span>{cents(invoice.shippingCents, currency)}</span>
+              </div>
+            )}
             <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-bold text-slate-900">
               <span>Total</span>
               <span>{cents(invoice.totalIncGST, currency)}</span>
             </div>
             {invoice.amountPaid > 0 && (
-              <>
-                <div className="flex justify-between text-slate-600">
-                  <span>Amount paid</span>
-                  <span>{cents(invoice.amountPaid, currency)}</span>
-                </div>
-                <div className="flex justify-between font-semibold text-slate-900">
-                  <span>Amount due</span>
-                  <span>{cents(invoice.amountDue, currency)}</span>
-                </div>
-              </>
+              <div className="flex justify-between text-slate-600">
+                <span>Amount paid</span>
+                <span>{cents(invoice.amountPaid, currency)}</span>
+              </div>
+            )}
+            {invoice.creditedCents > 0 && (
+              <div className="flex justify-between text-slate-600">
+                <span>Credit applied</span>
+                <span>-{cents(invoice.creditedCents, currency)}</span>
+              </div>
+            )}
+            {/* A credit also lowers it, with nothing paid. */}
+            {invoice.amountDue !== invoice.totalIncGST && (
+              <div className="flex justify-between font-semibold text-slate-900">
+                <span>Amount due</span>
+                <span>{cents(invoice.amountDue, currency)}</span>
+              </div>
             )}
           </div>
         </div>
+
+        <PublicInvoicePayActions token={token} payment={payment} />
 
         {(invoice.terms || invoice.footer) && (
           <div className="border-t border-slate-100 px-6 py-5 sm:px-8 space-y-2 text-xs text-slate-500">

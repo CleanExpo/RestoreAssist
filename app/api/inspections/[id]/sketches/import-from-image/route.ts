@@ -34,6 +34,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { Prisma } from "@prisma/client";
 import {
   reserveWorkspaceBudget,
@@ -159,7 +160,7 @@ export async function POST(
 
     // Verify ownership
     const inspection = await prisma.inspection.findFirst({
-      where: { id: inspectionId, userId },
+      where: { id: inspectionId, ...(await ownRecords(userId)) },
       select: { id: true },
     });
     if (!inspection) {

@@ -172,7 +172,7 @@ export const HOME = {
       {
         lane: "Desk",
         title: "Reports that hold up at audit",
-        body: "Produce S500:2021-aligned report drafts that cut hours of writing. Every document stays under your review — professional judgement never leaves the operator.",
+        body: "Produce S500:2021-aligned report drafts from what you captured on site. Every document stays under your review — professional judgement never leaves the operator.",
       },
       {
         lane: "Field",
@@ -187,7 +187,7 @@ export const HOME = {
       {
         lane: "Client",
         title: "Fewer chase-ups with homeowners",
-        body: "Give homeowners a clear path to track progress, approve scopes, and download documents — fewer phone chases, faster sign-off.",
+        body: "Give homeowners a clear path to track progress, approve scopes, and download documents — all in one place.",
       },
       {
         lane: "Standards",
@@ -295,11 +295,11 @@ export const HOME = {
     eyebrow: "Who we answer to",
     title: "Who your software works for tells you everything.",
     paragraphs: [
-      "The established platforms are owned by, funded by, or sold to insurance interests. Their job is to make the claim cheaper. That's a legitimate business — it just isn't yours.",
+      "Every platform is designed around the people it answers to. RestoreAssist is built by restorers, for restorers.",
       "When the software is designed around the carrier's workflow, you spend your day feeding their system instead of running your job. Your scope gets questioned by a tool you paid for. Your evidence sits in someone else's database.",
     ] as const,
     close:
-      "RestoreAssist has one customer: the restorer. We make your documentation faster, your scope defensible, and your client informed. If that makes your claims run smoother, good. But you're who we answer to.",
+      "RestoreAssist has one customer: the restorer. Your crew captures the job once, your scope is built from that evidence, and your client can see where the job is at. You're who we answer to.",
   },
 
   faq: {

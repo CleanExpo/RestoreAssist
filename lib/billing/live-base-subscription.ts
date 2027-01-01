@@ -8,7 +8,7 @@ import { subscriptionStatusFromStripe } from "./stripe-status";
  *
  * "active" keeps its existing meaning. "trialing" is admitted ONLY for the base
  * $99 plan: a Founding Trial customer who subscribes early is trialing until
- * day 60 (create-checkout-session trial_end). A trialing add-on must never be
+ * day 90 (create-checkout-session trial_end). A trialing add-on must never be
  * recorded as the plan — the webhook routes add-ons to entitlements instead
  * (app/api/webhooks/stripe/route.ts applyRecurringAddonSubscription).
  */

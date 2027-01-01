@@ -20,7 +20,7 @@ export async function beginOfflineIdentity(operationFetch: typeof fetch) {
   });
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
     if (input === "/api/auth/offline-context") {
-      return Promise.resolve(new Response(JSON.stringify({ owner: SYNTHETIC_OFFLINE_OWNER })));
+      return Promise.resolve(new Response(JSON.stringify({ owner: SYNTHETIC_OFFLINE_OWNER, serverTime: Date.now() })));
     }
     return operationFetch(input, init);
   });

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   generateContentsManifest,
   estimateManifestCost,
@@ -110,7 +111,7 @@ export async function POST(request: NextRequest) {
     const inspection = await prisma.inspection.findFirst({
       where: {
         id: body.inspectionId,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
       select: {
         id: true,
@@ -213,7 +214,7 @@ export async function POST(request: NextRequest) {
     // reload don't lose AI-from-photos results (technician SSOT).
     const draft = visionManifestToDraft(manifest);
     await prisma.inspection.update({
-      where: { id: inspection.id, userId: session.user.id },
+      where: { id: inspection.id, ...(await ownRecords(session.user.id)) },
       data: { contentsManifestDraft: JSON.stringify(draft) },
     });
 
