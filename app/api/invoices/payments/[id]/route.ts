@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
+import { resolveInvoiceWriteReach } from "@/lib/auth/assert-tenancy";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 export async function PATCH(
@@ -32,11 +32,19 @@ export async function PATCH(
     const body = await request.json();
     const reconciled = body.reconciled ?? true;
 
-    // Verify the payment belongs to this user via the invoice relation
+    const reach = await resolveInvoiceWriteReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: "UNAUTHORIZED",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
+    // Verify the payment is within reach via its invoice
     const existing = await prisma.invoicePayment.findFirst({
       where: {
         id,
-        invoice: { ...(await ownRecords(session.user.id)) },
+        invoice: reach.data,
       },
     });
 
@@ -48,7 +56,7 @@ export async function PATCH(
       });
 
     const updated = await prisma.invoicePayment.update({
-      where: { id, invoice: { ...(await ownRecords(session.user.id)) } },
+      where: { id, invoice: reach.data },
       data: {
         reconciled,
         reconciledAt: reconciled ? new Date() : null,

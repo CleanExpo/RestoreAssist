@@ -71,7 +71,7 @@ const SQL_TYPES: Record<string, string> = {
   DateTime: "timestamp(3)",
   Json: "jsonb",
 };
-const MODELS = ["Invoice", "InvoicePayment", "InvoiceAuditLog", "WebhookEvent", "Integration", "Workspace"];
+const MODELS = ["Report", "Invoice", "InvoicePayment", "InvoiceAuditLog", "WebhookEvent", "Integration", "Workspace"];
 
 function schemaSql(): string {
   const enums = new Set<string>();
