@@ -22,6 +22,7 @@ import type { MessageCreateParams } from "@anthropic-ai/sdk/resources/messages";
 import type { MessageStreamParams } from "@anthropic-ai/sdk/resources/messages/messages";
 import type { MessageStream } from "@anthropic-ai/sdk/lib/MessageStream";
 import { getAnthropicApiKey } from "@/lib/ai-provider";
+import { retryUnbilledRefusals } from "@/lib/ai/call-cost";
 import {
   tryClaudeModels,
   type ModelConfig,
@@ -48,6 +49,16 @@ export interface AnthropicGatewayRequest {
   request: MessageCreateParams;
   /** SDK per-call limits. Omit to keep the SDK defaults. */
   requestOptions?: { timeout?: number; maxRetries?: number };
+  /** For a call under a budget hold: retry only refusals that are never
+   *  billed (429, 529), not the timeouts and server errors the SDK repeats. */
+  retryUnbilledOnly?: boolean;
+}
+
+/** The one client this gateway builds for a resolved key (and optional vendor host). */
+function gatewayClient(apiKey: string, baseURL?: string): Anthropic {
+  return new Anthropic(
+    baseURL ? { apiKey, baseURL } : { apiKey },
+  );
 }
 
 export async function callAnthropic(
@@ -73,12 +84,14 @@ export async function callAnthropic(
     });
   }
 
-  const client = new Anthropic(
-    args.baseURL ? { apiKey, baseURL: args.baseURL } : { apiKey },
-  );
+  const client = gatewayClient(apiKey, args.baseURL);
 
   try {
-    const message = args.requestOptions
+    const message = args.retryUnbilledOnly
+      ? await retryUnbilledRefusals(() =>
+          client.messages.create(args.request, { ...args.requestOptions, maxRetries: 0 }),
+        )
+      : args.requestOptions
       ? await client.messages.create(args.request, args.requestOptions)
       : await client.messages.create(args.request);
     return ok(message as Anthropic.Message);
@@ -104,6 +117,37 @@ export async function callAnthropic(
         cause: err,
       });
     }
+    return fail("API_ERROR", {
+      detail: err instanceof Error ? err.message : String(err),
+      cause: err,
+    });
+  }
+}
+
+/**
+ * Counts the input tokens a request would use, without running it (RA-9232):
+ * a document such as a PDF has no fixed per-page token bound, so a budget hold
+ * can only be shown to cover it by counting first. The provider does not bill
+ * token counting (https://platform.claude.com/docs/en/build-with-claude/token-counting).
+ * Never throws; any failure is a refusal the caller treats as "not counted".
+ */
+export async function countAnthropicInputTokens(args: {
+  apiKey: string;
+  request: Pick<MessageCreateParams, "model" | "system" | "messages">;
+  timeoutMs?: number;
+}): Promise<ServiceResult<number, "API_ERROR">> {
+  try {
+    const client = gatewayClient(args.apiKey);
+    const counted = await client.messages.countTokens(
+      { model: args.request.model, system: args.request.system, messages: args.request.messages },
+      { timeout: args.timeoutMs ?? 15_000, maxRetries: 1 },
+    );
+    const tokens = counted?.input_tokens;
+    if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens <= 0) {
+      return fail("API_ERROR", { detail: "Token count returned no usable figure" });
+    }
+    return ok(tokens);
+  } catch (err) {
     return fail("API_ERROR", {
       detail: err instanceof Error ? err.message : String(err),
       cause: err,

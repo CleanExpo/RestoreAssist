@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const DAY = 24 * 60 * 60 * 1000;
-const NOW = new Date("2026-12-21T00:00:00Z").getTime();
+const NOW = Date.now();
 const at = (days: number) => new Date(NOW + days * DAY);
 
 const { users, getEffectiveSubscription } = vi.hoisted(() => ({
@@ -220,12 +220,14 @@ describe("R6 — every path that creates a report is held to the limit", () => {
     expect(before).toMatch(/chargeTrialReport\(\s*userId,\s*tx\s*\)/);
   });
 
-  it("a report imported from an integration job is charged, and refunded if the create fails", () => {
+  it("a report imported from an integration job is charged in the transaction that saves it", () => {
     const src = read("app/api/integrations/oauth/[provider]/jobs/route.ts");
-    const create = src.indexOf("const report = await prisma.report.create");
+    const create = src.indexOf("const report = await tx.report.create");
     expect(create).toBeGreaterThan(0);
-    expect(src.slice(Math.max(0, create - 600), create)).toMatch(/chargeTrialReport\(/);
-    expect(src).toMatch(/refundCreditsAndTrackUsage\(/);
+    // One transaction, so a create that fails takes the charge back with it.
+    expect(src.slice(Math.max(0, create - 600), create)).toMatch(
+      /deductCreditsAndTrackUsage\(session\.user\.id, tx\)/,
+    );
   });
 
   it("no create path keeps the trial full-plan credit bypass", () => {

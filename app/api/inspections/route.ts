@@ -22,6 +22,7 @@ import {
   resolveClientReach,
   resolveReportReach,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords, ownsRecord } from "@/lib/auth/own-records";
 import { MAX_SEARCH_LENGTH, escapeLike } from "@/lib/search-utils";
 import { parseInspectionDate } from "@/lib/parse-date";
 import {
@@ -139,7 +140,7 @@ export async function GET(request: NextRequest) {
 
       // Find all reportIds for this client
       const clientReports = await prisma.report.findMany({
-        where: { clientId, userId: session.user.id },
+        where: { clientId, ...(await ownRecords(session.user.id)) },
         select: { id: true },
         orderBy: { createdAt: "desc" },
         take: 500,
@@ -147,7 +148,7 @@ export async function GET(request: NextRequest) {
       const reportIds = clientReports.map((r: { id: string }) => r.id);
 
       const where: Prisma.InspectionWhereInput = {
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
         OR: [{ clientId }, { reportId: { in: reportIds } }],
       };
 
@@ -605,7 +606,7 @@ export async function POST(request: NextRequest) {
       const requestedClientId: string | null = body.clientId?.trim() ?? null;
       const client = requestedClientId
         ? await prisma.client.findFirst({
-            where: { id: requestedClientId, userId },
+            where: { id: requestedClientId, ...(await ownRecords(userId)) },
             select: { id: true, name: true },
           })
         : null;
@@ -626,6 +627,7 @@ export async function POST(request: NextRequest) {
           select: {
             id: true,
             userId: true,
+            createdAt: true,
             clientId: true,
             propertyAddress: true,
             propertyPostcode: true,
@@ -663,7 +665,7 @@ export async function POST(request: NextRequest) {
         // The client lookup above is caller-scoped, so linking would attach the
         // caller's client to a colleague's report. Refuse that with the reason
         // rather than letting the owner-scoped write fail as "client changed".
-        if (needsClientLink && report.userId !== userId) {
+        if (needsClientLink && !(await ownsRecord(userId, report))) {
           return apiError(request, {
             code: "CONFLICT",
             message: "Only the report's creator can set its client",
@@ -692,7 +694,7 @@ export async function POST(request: NextRequest) {
           }
           if (needsClientLink) {
             const linked = await prisma.report.updateMany({
-              where: { id: report.id, userId, clientId: null },
+              where: { id: report.id, ...(await ownRecords(userId)), clientId: null },
               data: { clientId: requestedClientId },
             });
             if (linked.count !== 1) {
@@ -766,7 +768,7 @@ export async function POST(request: NextRequest) {
         }
         if (reportId && needsClientLink) {
           const linked = await tx.report.updateMany({
-            where: { id: reportId, userId, clientId: null },
+            where: { id: reportId, ...(await ownRecords(userId)), clientId: null },
             data: { clientId: requestedClientId },
           });
           if (linked.count !== 1) throw new ReportClientChangedError();

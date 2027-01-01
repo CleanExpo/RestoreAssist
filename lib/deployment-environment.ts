@@ -16,6 +16,8 @@ import { isProductionBuild, readEnv, vercelDeploymentTarget } from "@/lib/env";
 export const PRODUCTION_APP_HOSTS: readonly string[] = [
   "restoreassist.app",
   "www.restoreassist.app",
+  "restoreassist.com.au",
+  "www.restoreassist.com.au",
 ];
 
 /**

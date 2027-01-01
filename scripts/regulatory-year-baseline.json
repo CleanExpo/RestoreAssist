@@ -1,6 +1,6 @@
 {
   "note": "Lines asserting a regulatory year outside lib/compliance/regulatory-registry/. Ratchet DOWN by moving each into the registry; never up.",
-  "total": 60,
+  "total": 57,
   "files": {
     "app/api/inspections/[id]/australian-compliance/route.ts": 1,
     "components/inspection/NIRClaimAssessmentPanel.tsx": 1,
@@ -10,7 +10,6 @@
     "lib/ai/claim-type-prompts.ts": 5,
     "lib/anz/materials.ts": 1,
     "lib/anz/whs-gate.ts": 2,
-    "lib/auto-triggers.ts": 3,
     "lib/claim-analysis-engine.ts": 2,
     "lib/compliance/safework-notification-gate.ts": 3,
     "lib/evidence/workflow-definitions.ts": 1,

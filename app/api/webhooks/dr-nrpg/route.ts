@@ -29,6 +29,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { createHmac, timingSafeEqual, randomBytes } from "crypto";
 import { prisma } from "@/lib/prisma";
 import { recordWebhookFailure } from "@/lib/webhook-audit";
@@ -129,6 +130,228 @@ function mapEventToStatus(
 }
 
 // ============================================================
+// Saving an event (RA-9286)
+// ============================================================
+
+/**
+ * What may be logged about a failure. Prisma can put the rejected values
+ * (address, policy holder, claim number) in the error message, so only the
+ * error's name and code are kept.
+ */
+function describeError(err: unknown): string {
+  const name = err instanceof Error ? err.name : "UnknownError";
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? `${name} ${code}` : name;
+}
+
+/** The unique marker says this event was already saved. */
+class AlreadySavedError extends Error {
+  constructor(readonly jobSyncId: string | null) {
+    super("event already saved");
+  }
+}
+
+/** Only the inspection failed; the job itself can still be saved. */
+class InspectionFailedError extends Error {
+  constructor(readonly reason: string) {
+    super("inspection failed");
+  }
+}
+
+/**
+ * Saves the marker, the job and its inspection together or not at all, so a
+ * process stopped at any point leaves nothing behind and the sender's retry
+ * starts clean. The lock takes events for one job one at a time, so the
+ * staleness check still holds when the job row is written.
+ */
+async function saveEvent(opts: {
+  integrationId: string;
+  payload: DrNrpgWebhookPayload;
+  withInspection: boolean;
+}): Promise<{ jobSyncId: string; duplicate: boolean }> {
+  const { integrationId, payload, withInspection } = opts;
+  const { event, jobId } = payload;
+  const eventTime = new Date(payload.timestamp);
+  const eventTimeMs = eventTime.getTime();
+  const jobKey = {
+    integrationId_drNrpgJobId: { integrationId, drNrpgJobId: jobId },
+  };
+
+  return prisma.$transaction(
+    async (transaction) => {
+      const tx = transaction as any;
+      const lockKey = `dr-nrpg:${integrationId}:${jobId}`;
+      await tx.$executeRaw(
+        Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+      );
+
+      // ── Idempotency / replay check ──
+      // The (integrationId, drNrpgJobId) row records the last processed event's
+      // timestamp in `lastEventAt`. DR-NRPG retries redeliver an identical
+      // signed body — same timestamp — so an event whose timestamp is strictly
+      // older than the last one we recorded is a stale, out-of-order
+      // redelivery: an idempotent no-op. An event at the SAME instant is only a
+      // replay if it is also the SAME event type — two distinct events (e.g.
+      // job.updated then job.completed) can legitimately land in the same
+      // second and must not be dropped. `lastEventType` is the tiebreaker;
+      // legacy rows that predate it fall back to equal-timestamp-is-a-replay.
+      const existing = await tx.drNrpgJobSync.findUnique({
+        where: jobKey,
+        select: {
+          id: true,
+          lastEventAt: true,
+          lastEventType: true,
+          inspectionId: true,
+          status: true,
+        },
+      });
+      const lastEventAtMs = existing?.lastEventAt
+        ? new Date(existing.lastEventAt).getTime()
+        : null;
+      const isOlder = lastEventAtMs !== null && eventTimeMs < lastEventAtMs;
+      const isReplay =
+        eventTimeMs === lastEventAtMs &&
+        (!existing.lastEventType || existing.lastEventType === event);
+
+      // A dispatch whose first delivery was cut short can be retried after a
+      // newer event has saved the job. The contractor only sees a job through
+      // its inspection, so the late dispatch still opens one; it does not touch
+      // the job's newer details.
+      const fillsMissingInspection =
+        isOlder &&
+        event === "job.dispatched" &&
+        !!payload.propertyAddress &&
+        !existing.inspectionId &&
+        existing.status !== "cancelled" &&
+        existing.status !== "completed";
+
+      if (isReplay || (isOlder && !fillsMissingInspection)) {
+        return { jobSyncId: existing.id, duplicate: true };
+      }
+
+      // ── RA-6988: DB unique marker ──
+      // One row per (integrationId, drNrpgJobId, eventTimestamp, eventType).
+      // The check above only remembers the LAST event; this also catches the
+      // replay of an earlier one of two same-second events.
+      try {
+        await tx.drNrpgWebhookEvent.create({
+          data: {
+            integrationId,
+            drNrpgJobId: jobId,
+            eventTimestamp: eventTime,
+            eventType: event,
+          },
+        });
+      } catch (err) {
+        if (!isUniqueConstraintError(err)) throw err;
+        throw new AlreadySavedError(existing?.id ?? null);
+      }
+
+      // ── Upsert DrNrpgJobSync (tenant-scoped compound key) ──
+      const newStatus = mapEventToStatus(event, payload);
+      const jobSync: { id: string; inspectionId?: string | null } =
+        fillsMissingInspection
+          ? existing
+          : await tx.drNrpgJobSync.upsert({
+              where: jobKey,
+              create: {
+                integrationId,
+                drNrpgJobId: jobId,
+                claimNumber: payload.claimNumber,
+                insurer: payload.insurer ?? null,
+                policyHolder: payload.policyHolder ?? null,
+                propertyAddress: payload.propertyAddress ?? null,
+                lossType: payload.lossType ?? null,
+                status: newStatus,
+                lastEventAt: eventTime,
+                lastEventType: event,
+              },
+              update: {
+                // Merge in any new fields that arrived (address, insurer can update)
+                insurer: payload.insurer ?? undefined,
+                policyHolder: payload.policyHolder ?? undefined,
+                propertyAddress: payload.propertyAddress ?? undefined,
+                lossType: payload.lossType ?? undefined,
+                status: newStatus,
+                lastEventAt: eventTime,
+                lastEventType: event,
+                updatedAt: new Date(),
+              },
+              select: { id: true, inspectionId: true },
+            });
+
+      // ── Auto-create Inspection for new dispatched jobs ──
+      // Only for job.dispatched and only if an inspection doesn't already exist
+      if (
+        withInspection &&
+        event === "job.dispatched" &&
+        payload.propertyAddress &&
+        !jobSync.inspectionId
+      ) {
+        try {
+          await createInspection(tx, integrationId, jobSync.id, payload);
+        } catch (err) {
+          throw new InspectionFailedError(describeError(err));
+        }
+      }
+
+      return { jobSyncId: jobSync.id, duplicate: false };
+    },
+    { maxWait: 5_000, timeout: 15_000 },
+  );
+}
+
+async function createInspection(
+  tx: any,
+  integrationId: string,
+  jobSyncId: string,
+  payload: DrNrpgWebhookPayload,
+): Promise<void> {
+  // Find the user for this integration to create the inspection under
+  const integration = await tx.drNrpgIntegration.findUnique({
+    where: { id: integrationId },
+    select: { userId: true },
+  });
+  if (!integration?.userId) return;
+
+  const mapped = mapPayloadToInspection({
+    payload,
+    randomHex: randomBytes(2).toString("hex"),
+  });
+  if (!mapped) return;
+
+  if (mapped.needsPostcodeReview) {
+    // Address had no extractable AU postcode — propertyPostcode fell back to
+    // the sentinel "0000", which detectJurisdiction reads as NSW. Flag for
+    // operator correction; do NOT guess the postcode.
+    console.warn(
+      "[dr-nrpg webhook] Inspection has sentinel postcode (needs review):",
+      { jobId: payload.jobId, inspectionNumber: mapped.inspectionNumber },
+    );
+  }
+  const inspection = await tx.inspection.create({
+    data: {
+      userId: integration.userId,
+      inspectionNumber: mapped.inspectionNumber,
+      propertyAddress: mapped.propertyAddress,
+      propertyPostcode: mapped.propertyPostcode,
+      inspectionDate: mapped.inspectionDate,
+      status: mapped.status,
+      source: mapped.source,
+      claimType: mapped.claimType ?? undefined,
+      // claimNumber, insurer, policyHolder live on DrNrpgJobSync — not duplicated here
+    },
+    select: { id: true },
+  });
+
+  // Link inspection to job sync
+  await tx.drNrpgJobSync.update({
+    where: { id: jobSyncId },
+    data: { inspectionId: inspection.id },
+  });
+}
+
+// ============================================================
 // Route handler
 // ============================================================
 
@@ -212,7 +435,7 @@ export async function POST(request: NextRequest) {
     console.error("[dr-nrpg webhook] Missing required fields:", {
       event,
       jobId,
-      claimNumber,
+      hasClaimNumber: Boolean(claimNumber),
     });
     return apiError(request, {
       code: "VALIDATION",
@@ -245,301 +468,85 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  // ── Idempotency / replay marker ──
-  // The (integrationId, drNrpgJobId) row records the last processed event's
-  // timestamp in `lastEventAt`. DR-NRPG retries redeliver an identical signed
-  // body — same timestamp — so an event whose timestamp is strictly older
-  // than the last one we recorded is a stale, out-of-order redelivery.
-  // Reject it as an idempotent no-op. An event at the SAME instant is only a
-  // replay if it is also the SAME event type — two distinct events (e.g.
-  // job.updated then job.completed) can legitimately land in the same
-  // second and must not be dropped. `lastEventType` is the tiebreaker;
-  // legacy rows that predate it (no lastEventType stored) fall back to the
-  // old equal-timestamp-is-a-replay behaviour. Combined with the
-  // tenant-scoped compound upsert below, this makes redelivery safe rather
-  // than a double-apply. `lastEventAt` is the durable marker — no extra table.
-  const existingJob = await (prisma as any).drNrpgJobSync.findUnique({
-    where: {
-      integrationId_drNrpgJobId: {
-        integrationId: matchedIntegration.id,
-        drNrpgJobId: jobId,
-      },
-    },
-    select: { id: true, lastEventAt: true, lastEventType: true },
-  });
+  // ── Save the event ──
+  let saved: { jobSyncId: string | null; duplicate: boolean };
+  const input = { integrationId: matchedIntegration.id as string, payload };
+  try {
+    try {
+      saved = await saveEvent({ ...input, withInspection: true });
+    } catch (err) {
+      if (!(err instanceof InspectionFailedError)) throw err;
+      // Non-fatal — inspection auto-creation is best-effort. The whole save
+      // was undone, so save the job again without it.
+      console.warn(
+        "[dr-nrpg webhook] Auto-inspection creation failed (non-fatal):",
+        { jobId, reason: err.reason },
+      );
+      saved = await saveEvent({ ...input, withInspection: false });
+    }
+  } catch (err) {
+    if (err instanceof AlreadySavedError) {
+      saved = { jobSyncId: err.jobSyncId, duplicate: true };
+    } else {
+      const reason = describeError(err);
+      console.error("[dr-nrpg webhook] Saving the event failed:", {
+        jobId,
+        reason,
+      });
+      await recordWebhookFailure({
+        provider: "dr-nrpg",
+        externalEventId: jobId,
+        stage: "jobsync-upsert",
+        error: new Error(reason),
+        request,
+        details: { event },
+      });
 
-  const lastEventAtMs = existingJob?.lastEventAt
-    ? new Date(existingJob.lastEventAt).getTime()
-    : null;
-  const isStaleReplay =
-    lastEventAtMs !== null &&
-    (eventTimeMs < lastEventAtMs ||
-      (eventTimeMs === lastEventAtMs &&
-        (!existingJob!.lastEventType || existingJob!.lastEventType === event)));
+      // Nothing was saved. Return 500 so DR-NRPG retries.
+      return NextResponse.json({ error: "Failed to sync job" }, { status: 500 });
+    }
+  }
 
-  if (isStaleReplay) {
+  const { jobSyncId, duplicate } = saved;
+  if (duplicate) {
     console.warn(
       "[dr-nrpg webhook] Duplicate/stale event ignored (idempotency):",
       { jobId, timestamp: payload.timestamp },
     );
+  }
 
-    // RA-6974: write the audit trail for the deduped delivery too — a
-    // replay previously returned before this write, leaving no record that
-    // DR-NRPG ever redelivered the event.
+  // ── Log to DrNrpgWebhookLog ──
+  // RA-6974: a deduplicated delivery is logged too, or there is no record that
+  // DR-NRPG ever redelivered the event.
+  if (jobSyncId) {
     await (prisma as any).drNrpgWebhookLog
       .create({
         data: {
-          jobSyncId: existingJob!.id,
+          jobSyncId,
           direction: "inbound",
           eventType: event,
           payload: payload as unknown as Record<string, unknown>,
           responseStatus: 200,
-          responseBody: "duplicate_ignored",
+          responseBody: duplicate ? "duplicate_ignored" : "received",
           deliveredAt: new Date(),
         },
       })
-      .catch((e: any) =>
-        console.warn("[dr-nrpg webhook] Dedup log write failed:", e),
+      .catch((e: unknown) =>
+        console.warn("[dr-nrpg webhook] Log write failed:", {
+          jobId,
+          reason: describeError(e),
+        }),
       );
+  }
 
+  if (duplicate) {
     return NextResponse.json({
       received: true,
       eventType: event,
-      jobSyncId: existingJob!.id,
+      jobSyncId,
       status: "duplicate_ignored",
       deduplicated: true,
     });
-  }
-
-  // ── RA-6988: DB unique backstop — closes the dedup TOCTOU ──
-  // The findUnique + isStaleReplay guard above is read-then-decide, not atomic:
-  // two concurrent redeliveries of the SAME event can both read no/stale prior
-  // row and both fall through to the upsert + inspection.create below, writing
-  // TWO Inspection rows for one job. Claim the event atomically here FIRST, on
-  // a NEW empty table keyed on (integrationId, drNrpgJobId, eventTimestamp,
-  // eventType). eventTimestamp is the immutable payload.timestamp, so a true
-  // replay of one event collides (P2002) and the loser takes the same
-  // duplicate_ignored path as a stale replay — before ever reaching
-  // inspection.create; two distinct same-second events differ by eventType and
-  // both succeed. Mirrors the merged MYOB/Xero P2002 backstop (RA-1265). The
-  // retained staleness check above still rejects out-of-order OLDER
-  // redeliveries that this unique key alone would admit (different key).
-  try {
-    await (prisma as any).drNrpgWebhookEvent.create({
-      data: {
-        integrationId: matchedIntegration.id,
-        drNrpgJobId: jobId,
-        eventTimestamp: new Date(payload.timestamp),
-        eventType: event,
-      },
-    });
-  } catch (dedupErr) {
-    if (!isUniqueConstraintError(dedupErr)) throw dedupErr;
-
-    console.warn(
-      "[dr-nrpg webhook] Concurrent duplicate ignored (unique backstop):",
-      { jobId, timestamp: payload.timestamp },
-    );
-
-    // Audit the deduped delivery when we already have the job row to hang it
-    // off. In the concurrent-new-job race the loser has no prior jobSync yet
-    // (existingJob is null) — the winner owns the row + its logs — so skip.
-    if (existingJob) {
-      await (prisma as any).drNrpgWebhookLog
-        .create({
-          data: {
-            jobSyncId: existingJob.id,
-            direction: "inbound",
-            eventType: event,
-            payload: payload as unknown as Record<string, unknown>,
-            responseStatus: 200,
-            responseBody: "duplicate_ignored",
-            deliveredAt: new Date(),
-          },
-        })
-        .catch((e: any) =>
-          console.warn("[dr-nrpg webhook] Dedup log write failed:", e),
-        );
-    }
-
-    return NextResponse.json({
-      received: true,
-      eventType: event,
-      jobSyncId: existingJob?.id ?? null,
-      status: "duplicate_ignored",
-      deduplicated: true,
-    });
-  }
-
-  const newStatus = mapEventToStatus(event as DrNrpgEventType, payload);
-
-  // ── Upsert DrNrpgJobSync (tenant-scoped compound key) ──
-  let jobSync: { id: string };
-  try {
-    jobSync = await (prisma as any).drNrpgJobSync.upsert({
-      where: {
-        integrationId_drNrpgJobId: {
-          integrationId: matchedIntegration.id,
-          drNrpgJobId: jobId,
-        },
-      },
-      create: {
-        integrationId: matchedIntegration.id,
-        drNrpgJobId: jobId,
-        claimNumber,
-        insurer: payload.insurer ?? null,
-        policyHolder: payload.policyHolder ?? null,
-        propertyAddress: payload.propertyAddress ?? null,
-        lossType: payload.lossType ?? null,
-        status: newStatus,
-        lastEventAt: new Date(payload.timestamp),
-        lastEventType: event,
-      },
-      update: {
-        // Merge in any new fields that arrived (address, insurer can update)
-        insurer: payload.insurer ?? undefined,
-        policyHolder: payload.policyHolder ?? undefined,
-        propertyAddress: payload.propertyAddress ?? undefined,
-        lossType: payload.lossType ?? undefined,
-        status: newStatus,
-        lastEventAt: new Date(payload.timestamp),
-        lastEventType: event,
-        updatedAt: new Date(),
-      },
-      select: { id: true },
-    });
-  } catch (upsertErr) {
-    console.error("[dr-nrpg webhook] DrNrpgJobSync upsert failed:", upsertErr);
-
-    // RA-6988 fix-forward: the dedup marker (drNrpgWebhookEvent) was committed
-    // as a standalone claim BEFORE this durable upsert, not bound to it in a
-    // transaction. We return 500 below so DR-NRPG retries — but the retry
-    // redelivers the identical signed body, which now collides with the
-    // orphaned marker (same integrationId, drNrpgJobId, eventTimestamp,
-    // eventType) → P2002 → the loser branch returns duplicate_ignored (200)
-    // and the jobSync + any job.dispatched Inspection are NEVER written. That
-    // is silent, permanent event loss on a single transient DB hiccup — no
-    // concurrency needed — and it regresses the pre-backstop self-healing
-    // (500 → retry → upsert succeeds). Release the claim before returning so
-    // the retry can re-claim and re-process. deleteMany (not delete) is a
-    // no-op if the marker is already gone, so it never throws on its own.
-    await (prisma as any).drNrpgWebhookEvent
-      .deleteMany({
-        where: {
-          integrationId: matchedIntegration.id,
-          drNrpgJobId: jobId,
-          eventTimestamp: new Date(payload.timestamp),
-          eventType: event,
-        },
-      })
-      .catch((releaseErr: any) =>
-        console.warn(
-          "[dr-nrpg webhook] Failed to release dedup marker after upsert failure — retry may be deduped:",
-          releaseErr,
-        ),
-      );
-
-    await recordWebhookFailure({
-      provider: "dr-nrpg",
-      externalEventId: jobId,
-      stage: "jobsync-upsert",
-      error: upsertErr,
-      request,
-      details: { event, claimNumber },
-    });
-
-    // Log the failure and return 500 so DR-NRPG retries
-    return NextResponse.json({ error: "Failed to sync job" }, { status: 500 });
-  }
-
-  // ── Log to DrNrpgWebhookLog ──
-  await (prisma as any).drNrpgWebhookLog
-    .create({
-      data: {
-        jobSyncId: jobSync.id,
-        direction: "inbound",
-        eventType: event,
-        payload: payload as unknown as Record<string, unknown>,
-        responseStatus: 200,
-        responseBody: "received",
-        deliveredAt: new Date(),
-      },
-    })
-    .catch((e: any) => console.warn("[dr-nrpg webhook] Log write failed:", e));
-
-  // ── Auto-create Inspection for new dispatched jobs ──
-  // Only for job.dispatched and only if an inspection doesn't already exist
-  if (event === "job.dispatched" && payload.propertyAddress) {
-    const existingSync = await (prisma as any).drNrpgJobSync.findUnique({
-      where: { id: jobSync.id },
-      select: { inspectionId: true },
-    });
-
-    if (!existingSync?.inspectionId) {
-      try {
-        // Find the user for this integration to create the inspection under
-        const integration = await (prisma as any).drNrpgIntegration.findUnique({
-          where: { id: matchedIntegration.id },
-          select: { userId: true },
-        });
-
-        if (integration?.userId) {
-          const mapped = mapPayloadToInspection({
-            payload,
-            randomHex: randomBytes(2).toString("hex"),
-          });
-
-          if (mapped) {
-            if (mapped.needsPostcodeReview) {
-              // Address had no extractable AU postcode — propertyPostcode fell
-              // back to the sentinel "0000", which detectJurisdiction reads as
-              // NSW. Flag for operator correction; do NOT guess the postcode.
-              console.warn(
-                "[dr-nrpg webhook] Inspection created with sentinel postcode (needs review):",
-                {
-                  jobId,
-                  inspectionNumber: mapped.inspectionNumber,
-                  propertyAddress: mapped.propertyAddress,
-                },
-              );
-            }
-            const inspection = await prisma.inspection.create({
-              data: {
-                userId: integration.userId,
-                inspectionNumber: mapped.inspectionNumber,
-                propertyAddress: mapped.propertyAddress,
-                propertyPostcode: mapped.propertyPostcode,
-                inspectionDate: mapped.inspectionDate,
-                status: mapped.status,
-                // source + claimType land via `as any` because the Prisma
-                // client types lag the schema until the next generate runs
-                // in CI. Migration 20260514110000 adds both columns.
-                ...({
-                  source: mapped.source,
-                  claimType: mapped.claimType ?? undefined,
-                } as any),
-                // claimNumber, insurer, policyHolder live on DrNrpgJobSync — not duplicated here
-              },
-              select: { id: true },
-            });
-
-            // Link inspection to job sync
-            await (prisma as any).drNrpgJobSync.update({
-              where: { id: jobSync.id },
-              data: { inspectionId: inspection.id },
-            });
-          }
-        }
-      } catch (inspectionErr) {
-        // Non-fatal — job sync succeeded, inspection auto-creation is best-effort
-        console.warn(
-          "[dr-nrpg webhook] Auto-inspection creation failed (non-fatal):",
-          inspectionErr instanceof Error
-            ? inspectionErr.message
-            : inspectionErr,
-        );
-      }
-    }
   }
 
   // ── Update integration lastSyncAt ──
@@ -553,8 +560,8 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({
     received: true,
     eventType: event,
-    jobSyncId: jobSync.id,
-    status: newStatus,
+    jobSyncId,
+    status: mapEventToStatus(event, payload),
   });
 }
 

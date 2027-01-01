@@ -3,14 +3,15 @@ import type { Integration } from "@prisma/client";
 const state = vi.hoisted(() => ({ row: {} as Record<string, any>, report: null as null | { userId: string; workspaceId: string | null }, writes: [] as Record<string, any>[], beforeRead: null as (() => void) | null }));
 const mocks = vi.hoisted(() => ({ transaction: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), decrypt: vi.fn((v: string) => v.replace(/^cipher:/, "")) }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
-  $transaction: mocks.transaction,
+  $transaction: mocks.transaction, $executeRaw: vi.fn(async () => 1),
   integration: {
     findMany: vi.fn(async () => [{ ...state.row }]),
     findFirst: vi.fn(async () => state.row.accessToken ? { id: state.row.id } : null),
+    findUniqueOrThrow: vi.fn(async () => ({ ...state.row })),
     findUnique: vi.fn(async () => { state.beforeRead?.(); return { ...state.row }; }),
     update: vi.fn(async ({ data }) => { Object.assign(state.row, data); state.writes.push(data); return { ...state.row }; }),
     updateMany: mocks.updateMany,
-  }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert }, report: { findUnique: vi.fn(async () => state.report) }, integrationSyncLog: { create: vi.fn() },
+  }, user: { findUnique: vi.fn(async () => null) }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert }, report: { findUnique: vi.fn(async () => state.report) }, integrationSyncLog: { create: vi.fn(), findFirst: vi.fn(async () => null) },
 } }));
 vi.mock("@/lib/credential-vault", () => ({ encrypt: (v: string) => `cipher:${v}`, decrypt: mocks.decrypt }));
 vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => false, MOCK_CREDENTIALS: {} }));
@@ -26,6 +27,14 @@ import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 vi.mock("../account-code-resolver", () => ({ resolveAccountCodes: vi.fn(async () => new Map()), resolveAccountCodeForItemType: vi.fn() }));
 import { syncNIRJobToXero } from "../nir-sync";
 import { getXeroInvoice, syncInvoiceToXero } from "../../xero";
+/** Asked in a transaction, the connection answers as it is now. */
+const transactionClient = () => ({
+  $queryRaw: async (query: { sql: string }) => (query.sql.includes('"Integration"') ? [{ ...state.row }] : []),
+  $executeRaw: async () => 1,
+  integration: { updateMany: mocks.updateMany },
+  externalClient: { upsert: mocks.upsert, findUnique: async () => null },
+  externalJob: { upsert: mocks.upsert, findUnique: async () => null },
+});
 const token = (value: string) => new Response(JSON.stringify({ access_token: value, refresh_token: `refresh-${value}`, expires_in: 3600 }));
 const connection = (tenantId: string) => new Response(JSON.stringify([{ tenantId }]));
 const exchange = (code: string) => new XeroClient("synthetic-xero").exchangeCodeForTokens(code, "https://synthetic.example.test/callback");
@@ -38,7 +47,7 @@ beforeEach(() => {
     if (!same) return { count: 0 };
     Object.assign(state.row, data, { updatedAt: data.updatedAt ?? new Date(+state.row.updatedAt + 1) }); state.writes.push(data); return { count: 1 };
   });
-  mocks.transaction.mockImplementation(async callback => callback({ integration: { updateMany: mocks.updateMany }, externalClient: { upsert: mocks.upsert }, externalJob: { upsert: mocks.upsert } }));
+  mocks.transaction.mockImplementation(async callback => callback(transactionClient()));
   vi.stubEnv("XERO_CLIENT_ID", "synthetic-client"); vi.stubEnv("XERO_CLIENT_SECRET", "synthetic-secret");
   vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("Unexpected synthetic request denied"); }));
 });
@@ -230,16 +239,18 @@ describe("Xero binding concurrency", () => {
     const Contacts = Array.from({ length: 101 }, (_, index) => ({ ContactID: `contact-${index}`, Name: `Synthetic client ${index}`, IsCustomer: true }));
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ Contacts, pagination: { pageCount: 1 } })));
     await expect(new XeroClient("synthetic-xero", "tenant-a").syncWithLifecycle({ syncClients: true, syncJobs: false }, { expectedWorkspaceId: "workspace-a" })).resolves.toEqual({ clientsCount: 101, jobsCount: 0 });
-    expect(mocks.transaction).toHaveBeenCalledTimes(2); expect(mocks.upsert).toHaveBeenCalledTimes(101);
+    // Two batches, with one before and one after them for the whole list.
+    expect(mocks.transaction).toHaveBeenCalledTimes(4); expect(mocks.upsert).toHaveBeenCalledTimes(101);
     expect(state.row.status).toBe("CONNECTED");
     expect(mocks.transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 15_000 });
   });
   it("refuses an import batch when its binding changes just before the transaction claim", async () => {
     Object.assign(state.row, { status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:grant-a", tokenExpiresAt: new Date("2099-01-01") });
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ Contacts: [{ ContactID: "old-contact", Name: "Old company contact", IsCustomer: true }] })));
+    mocks.transaction.mockImplementationOnce(async callback => callback(transactionClient()));
     mocks.transaction.mockImplementationOnce(async callback => {
       Object.assign(state.row, { tenantId: "tenant-b", accessToken: "cipher:grant-b", updatedAt: new Date(+state.row.updatedAt + 1) });
-      return callback({ integration: { updateMany: mocks.updateMany }, externalClient: { upsert: mocks.upsert } });
+      return callback(transactionClient());
     });
     await expect(new XeroClient("synthetic-xero", "tenant-a").syncClients()).rejects.toThrow(/changed/);
     expect(mocks.upsert).not.toHaveBeenCalled();
