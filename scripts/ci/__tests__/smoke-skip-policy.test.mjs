@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -139,8 +141,9 @@ test("an unreadable report is UNPROVEN, never a pass", () => {
  * ordinary way of writing a test (RA-9377), so the whole record is compared instead and a
  * new, moved or renamed test fails until someone records it.
  *
- * Limit: a skip decided only while a test runs, or by something this listing cannot see,
- * is still found by the production run and not here.
+ * Limit: a skip decided only while a test runs, or only under a setting that the listing
+ * below does not set (a manual run, a job name), is still found by the production run and
+ * not here.
  *
  * @param {object} listing Playwright's JSON listing, collected with production's settings.
  * @param {Record<string,string>} reasons the manifest's `production` section.
@@ -259,7 +262,7 @@ test("smokeRecord keeps every file, group and title apart", () => {
   );
 });
 
-test("smoke-skip-manifest.json records every production smoke test", () => {
+test("smoke-skip-manifest.json records every production smoke test", (t) => {
   // RA-9377: production smoke runs only after merge, so an undeclared skip used to be
   // found there, as a red run on main. This asks the question in the pull request.
   const raw = readFileSync(
@@ -273,6 +276,10 @@ test("smoke-skip-manifest.json records every production smoke test", () => {
     "smoke-skip-manifest.json repeats a name, or is not formatted by prettier",
   );
 
+  // A file of its own, so a log line from a spec cannot spoil the listing.
+  const folder = mkdtempSync(join(tmpdir(), "smoke-listing-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const listing = join(folder, "listing.json");
   // `--list` loads the specs and prints them. It opens no browser and no connection.
   const listed = spawnSync(
     process.execPath,
@@ -290,7 +297,7 @@ test("smoke-skip-manifest.json records every production smoke test", () => {
     ],
     {
       cwd: fileURLToPath(new URL("../../../", import.meta.url)),
-      // What smoke-prod.yml gives the specs, and nothing from the caller but the basics.
+      // A scheduled production run, and nothing from the caller but the basics.
       env: {
         ...Object.fromEntries(
           ["PATH", "HOME", "TMPDIR", "TEMP", "SystemRoot"]
@@ -307,6 +314,7 @@ test("smoke-skip-manifest.json records every production smoke test", () => {
         PLAYWRIGHT_BASE_URL: "https://restoreassist.app",
         EXPECTED_DEPLOYMENT_SHA: "0".repeat(40),
         EXPECTED_DATABASE_FINGERPRINT: "placeholder",
+        PLAYWRIGHT_JSON_OUTPUT_NAME: listing,
       },
       encoding: "utf8",
       timeout: 120_000,
@@ -319,7 +327,7 @@ test("smoke-skip-manifest.json records every production smoke test", () => {
   );
 
   const { record, problems } = smokeRecord(
-    JSON.parse(listed.stdout),
+    JSON.parse(readFileSync(listing, "utf8")),
     manifest.production,
   );
   assert.deepEqual(problems, []);
