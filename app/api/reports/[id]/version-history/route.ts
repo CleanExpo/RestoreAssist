@@ -131,8 +131,9 @@ export async function POST(
           reportVersion: newVersion,
           lastEditedBy: user.id,
           lastEditedAt: new Date(),
-          // Finished without a date: keep the one its figures go by.
-          completionDate: report.completionDate ?? reportCompletedAt(report),
+          // Finished without a date, or with only the one it was due: keep the
+          // one its figures go by.
+          completionDate: reportCompletedAt(report) ?? report.completionDate,
         },
       });
       return { updatedHistory, newVersion };

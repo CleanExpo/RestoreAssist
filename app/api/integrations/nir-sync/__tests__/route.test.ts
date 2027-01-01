@@ -247,6 +247,20 @@ describe("POST /api/integrations/nir-sync what it is asked and what it sends", (
     expect(syncAll.mock.calls[0][1].propertyState).toBe(state);
   });
 
+  it("goes by the address, and the report's own postcode, before an older inspection's", async () => {
+    mockGst.mockResolvedValue(getGstTreatment("AU"));
+    const job = report();
+    for (const [over, state] of [
+      [{ propertyAddress: "1 Test St, Brisbane QLD 4000" }, "QLD"],
+      [{ propertyAddress: "1 Test St", propertyPostcode: "4000" }, "QLD"],
+    ] as const) {
+      syncAll.mockClear();
+      reportFindUnique.mockResolvedValue({ ...job, ...over, inspection: { ...job.inspection, propertyPostcode: "3000" } });
+      expect((await ask('{"reportId":"rep-1"}')).status).toBe(200);
+      expect(syncAll.mock.calls[0][1].propertyState).toBe(state);
+    }
+  });
+
   it("asks for a second delivery only when told to", async () => {
     mockGst.mockResolvedValue(getGstTreatment("AU"));
     await ask('{"reportId":"rep-1"}');

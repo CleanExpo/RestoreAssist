@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   duringReadOf: new Map<string, () => void>(),
   // Runs while Stripe is being asked, so a test can change the account row.
   duringRead: null as null | (() => void),
+  // Runs between a look for an entry in the history and the save that follows.
+  afterLookup: null as null | (() => void),
   tellPaymentFailed: vi.fn(async () => {}),
   activationEmail: vi.fn(async () => {}),
 }));
@@ -79,8 +81,14 @@ vi.mock("@/lib/prisma", () => {
       },
     },
     subscriptionEvent: {
-      findUnique: async ({ where }: Row) => mocks.history.get(where.stripeEventId) ?? null,
+      findUnique: async ({ where }: Row) => {
+        const found = mocks.history.get(where.stripeEventId) ?? null;
+        mocks.afterLookup?.();
+        return found;
+      },
       create: async ({ data }: Row) => {
+        if (data.stripeEventId && mocks.history.has(data.stripeEventId))
+          throw Object.assign(new Error("unique"), { code: "P2002" });
         mocks.history.set(data.stripeEventId, { id: data.stripeEventId, ...data });
         return { id: data.stripeEventId };
       },
@@ -88,11 +96,13 @@ vi.mock("@/lib/prisma", () => {
   };
   client.$transaction = async (work: (tx: unknown) => Promise<unknown>) => {
     const before = [...mocks.history];
+    const people = mocks.users.map((row) => ({ ...row }));
     try {
       return await work(client);
     } catch (err) {
       mocks.history.clear();
       for (const [k, v] of before) mocks.history.set(k, v);
+      mocks.users.forEach((row, i) => Object.assign(row, people[i]));
       throw err;
     }
   };
@@ -683,6 +693,43 @@ describe("when a subscription began is on record once, whichever event says so f
     stripeHolds("active");
     for (const event of events()) expect(await deliver(event)).toBe(200);
     expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
+    expect(starts()).toEqual([["SUBSCRIPTION_ACTIVATED", "sub_x"]]);
+  });
+
+  it("counts one start when Stripe's own event is saved while the checkout is", async () => {
+    account({ subscriptionId: null, subscriptionStatus: "TRIAL" });
+    stripeHolds("active");
+    const event = checkout();
+    const kept = () => {
+      mocks.afterLookup = null;
+      mocks.history.set("started:sub_x", {
+        id: "started:sub_x", stripeEventId: "started:sub_x", userId: "u1",
+        eventType: "SUBSCRIPTION_ACTIVATED", payload: { subscriptionId: "sub_x" },
+      });
+    };
+    mocks.afterLookup = kept;
+    // Whichever is second fails whole, and Stripe sends it again.
+    if ((await deliver(event)) !== 200) {
+      kept(); // the other event's own save isn't undone by this one failing
+      expect(await deliver(event)).toBe(200);
+    }
+    expect(starts()).toEqual([["SUBSCRIPTION_ACTIVATED", "sub_x"]]);
+    // What was bought is still on record, as a change and not another start.
+    expect([...mocks.history.values()].map((row: Row) => row.eventType)).toContain("TIER_CHANGED");
+  });
+
+  it("keeps no start for a checkout whose account couldn't be saved, and one once it can", async () => {
+    account({ subscriptionId: null, subscriptionStatus: "TRIAL" });
+    stripeHolds("active");
+    const event = checkout();
+    // The account changes while Stripe is being read, so the save is refused.
+    mocks.duringRead = () => void (mocks.users[0].subscriptionStatus = "CANCELED");
+    expect(await deliver(event)).toBe(500);
+    expect([...mocks.history.keys()]).toEqual([]);
+    mocks.duringRead = null;
+    mocks.users[0].subscriptionStatus = "TRIAL";
+    expect(await deliver(event)).toBe(200);
+    expect(mocks.users[0]).toMatchObject({ subscriptionStatus: "ACTIVE", subscriptionId: "sub_x" });
     expect(starts()).toEqual([["SUBSCRIPTION_ACTIVATED", "sub_x"]]);
   });
 

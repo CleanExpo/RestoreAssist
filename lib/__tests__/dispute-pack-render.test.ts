@@ -16,6 +16,7 @@ import { describe, it, expect, vi } from "vitest";
 import { inflateSync } from "zlib";
 import { matches } from "./helpers/where-matches";
 import { generateDisputePack } from "../dispute-pack";
+import { generateIICRCReportPDF } from "../generate-iicrc-report-pdf";
 import { buildEstimateLines } from "../estimate-lines";
 import { estimateCosts, type CostEstimateResult } from "../nir-cost-estimation";
 
@@ -120,6 +121,23 @@ async function drawnTextFor(inspection: unknown, prices = true): Promise<string[
   const bytes = await generateDisputePack("i1", "u1", fakePrisma(inspection), { prices });
   return extractDrawnText(bytes);
 }
+
+describe("the report PDF's completion date", () => {
+  const ago = (days: number) => new Date(Date.now() - days * 86_400_000);
+  it.each([
+    ["finished", "COMPLETED", ago(2), ago(2), "Completion Date:"],
+    ["reopened", "DRAFT", ago(2), ago(1), null],
+    ["sent back", "PENDING", ago(2), ago(1), null],
+    ["past the day it was due", "COMPLETED", ago(2), ago(5), null],
+    ["still to be finished", "DRAFT", ago(-5), ago(1), "Expected Completion:"],
+  ])("is right for a report that is %s", async (_what, status, completionDate, lastEditedAt, label) => {
+    const drawn = extractDrawnText(
+      await generateIICRCReportPDF({ id: "r1", hazardType: "Water", status, completionDate, lastEditedAt, updatedAt: new Date() }),
+    );
+    expect(drawn.length).toBeGreaterThan(20);
+    expect(drawn.filter((text) => /Complet(ion|ed)( Date)?:/.test(text))).toEqual(label ? [label] : []);
+  });
+});
 
 describe("dispute pack rendering — server receipt time (MUST-FIX A)", () => {
   it("RENDERS the receipt time on the page for a backdated signed capture", async () => {
@@ -382,6 +400,13 @@ describe("dispute pack rendering: an estimate and the scope it was made for", ()
     expect(text).toContain("$0.08");
     expect(text).toContain("$0.83");
     expect(text).not.toContain("$0.82");
+  });
+
+  it("prints every part of a cent a rate has, so that the line adds up", async () => {
+    const [line] = await estimateOf([item("hall")]);
+    const text = await pack([item("hall")], [{ ...line, rate: 65.004, quantity: 5, subtotal: 325.02, total: 325.02 }]);
+    expect(text).toContain("$65.004");
+    expect(text).toContain("$325.02");
   });
 
   it("prints a line of $50.65 with its GST as $55.72, in the table and in the summary", async () => {

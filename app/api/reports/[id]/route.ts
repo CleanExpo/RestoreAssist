@@ -392,14 +392,19 @@ export async function PUT(
         ? sanitizeString(body.description, 5000)
         : undefined;
 
-    // A finished report with no date gets the one its figures go by, so this
-    // edit doesn't move it. One saved since the report was read stands.
+    // A finished report with no date, or only the one it was due, gets the one
+    // its figures go by, so this edit doesn't move it. One saved since the
+    // report was read stands.
     const finishedAt = reportCompletedAt(existingReport);
-    if (!completionDateParsed && !existingReport.completionDate && finishedAt) {
+    if (finishedAt && finishedAt.getTime() !== existingReport.completionDate?.getTime()) {
       await prisma.report.updateMany({
-        where: { id, completionDate: null },
+        where: { id, completionDate: existingReport.completionDate },
         data: { completionDate: finishedAt },
       });
+    }
+    // A finished report can't be finished on a day still to come.
+    if (finishedAt && completionDateParsed && completionDateParsed > new Date()) {
+      completionDateParsed = null;
     }
 
     // Update the report with the same field mapping as POST
@@ -470,6 +475,8 @@ export async function PUT(
         // Optional fields
         // RA-1300 — validated parse above; falls back to existing value when not supplied.
         completionDate: completionDateParsed ?? undefined,
+        // Someone giving a date is an edit: it is told from a due date by it.
+        ...(completionDateParsed && { lastEditedAt: new Date(), lastEditedBy: session.user.id }),
         // RA-8494: a technician's save never writes money; their copy of the
         // report was served without it.
         totalCost: mayPrice ? body.totalCost : undefined,

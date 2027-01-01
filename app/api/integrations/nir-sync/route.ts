@@ -34,9 +34,8 @@ import {
 } from "@/lib/integrations/nir-sync-orchestrator";
 import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 import { computeGstCents } from "@/lib/gst-rules";
-import { cents } from "@/lib/analytics/report-period";
+import { cents, reportState } from "@/lib/analytics/report-period";
 import { matchEstimate } from "@/lib/estimate-scope-match";
-import { stateFromPostcode } from "@/lib/anz/postcode-state";
 
 const syncRequest = z.object({
   reportId: z.string().trim().min(1),
@@ -182,7 +181,10 @@ export async function POST(request: NextRequest) {
       propertyAddress: report.propertyAddress,
       propertyState:
         (gstTreatment.country === "AU" &&
-          stateFromPostcode(inspection?.propertyPostcode ?? report.propertyPostcode)) ||
+          reportState({
+            propertyAddress: report.propertyAddress,
+            propertyPostcode: report.propertyPostcode || inspection?.propertyPostcode || null,
+          })) ||
         undefined,
       reportNumber: report.reportNumber ?? report.id,
       damageType: mapDamageType(report.hazardType),

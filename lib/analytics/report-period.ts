@@ -205,8 +205,13 @@ export function analyticsQuery(filters: {
   );
 }
 
-/** To the cent. Adding amounts leaves a residue, and a credit of nothing is $0. */
-export const cents = (amount: number) => Math.round(amount * 100) / 100 + 0;
+/**
+ * To the cent, half a cent away from zero. It is rounded as a decimal: $1.005
+ * times 100 is 100.49999999999999 in binary. Adding amounts leaves a residue,
+ * and a credit of nothing is $0.
+ */
+export const cents = (amount: number) =>
+  (Math.sign(amount) * Math.round(Number(`${Math.abs(amount).toFixed(8)}e2`))) / 100 + 0;
 
 /**
  * An amount in few characters: "$12.4K", or its dollars when it is less than a
@@ -250,9 +255,9 @@ export function totalRevenue(reports: Array<Parameters<typeof reportRevenue>[0]>
 
 /**
  * Whether a date is when the work was due, not when it was finished. One still
- * to come is. So is one that was still to come when the report was last saved:
- * its day going by finishes nothing. A date stamped by a save is a moment
- * before it.
+ * to come is. So is one that was still to come when someone last worked on the
+ * report: neither its day going by nor a background save finishes anything. A
+ * date stamped by a save is a moment before it.
  */
 export function isDueDate(date: Date, savedAt: Date): boolean {
   return date > new Date() || date.getTime() > savedAt.getTime() + 60_000;
@@ -273,23 +278,26 @@ export function reportCompletedAt(report: {
   updatedAt: Date;
 }): Date | null {
   if (report.status === "DRAFT" || report.status === "PENDING") return null;
-  if (report.completionDate && !isDueDate(report.completionDate, report.updatedAt)) return report.completionDate;
+  const { completionDate, lastEditedAt, updatedAt } = report;
+  if (completionDate && !isDueDate(completionDate, lastEditedAt ?? updatedAt)) return completionDate;
   return report.status === "COMPLETED" || report.status === "APPROVED"
     ? (report.lastEditedAt ?? report.createdAt)
     : null;
 }
 
 /**
- * The completion date to show a reader. A date still to come is when the work
- * is due, and work that was reopened isn't finished, so neither is one.
+ * The completion date to show a reader. The day the work was due isn't one,
+ * before it comes or after, and work that was reopened isn't finished.
  */
 export function shownCompletionDate<T extends Date | string>(report: {
   status: string;
   completionDate?: T | null;
+  lastEditedAt?: Date | string | null;
+  updatedAt: Date | string;
 }): T | null {
-  const { status, completionDate } = report;
+  const { status, completionDate, lastEditedAt, updatedAt } = report;
   if (status === "DRAFT" || status === "PENDING" || !completionDate) return null;
-  return new Date(completionDate) <= new Date() ? completionDate : null;
+  return isDueDate(new Date(completionDate), new Date(lastEditedAt ?? updatedAt)) ? null : completionDate;
 }
 
 /**

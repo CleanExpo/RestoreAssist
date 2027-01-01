@@ -14,7 +14,8 @@ import { PRICING_CONFIG } from "@/lib/pricing";
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    subscriptionEvent: { findUnique: vi.fn().mockResolvedValue(null) },
+    // One client for all of it: what is rolled back isn't modelled here.
+    $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work((await import("@/lib/prisma")).prisma)),
     user: {
       findUnique: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),

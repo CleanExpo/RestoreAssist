@@ -141,7 +141,7 @@ export async function GET(request: NextRequest) {
     if (!filters) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "Choose a listed status, and give each filter once",
+        message: "Choose a listed status, and give each filter once, with a value",
         status: 400,
       });
     }

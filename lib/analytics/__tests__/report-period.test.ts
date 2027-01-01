@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { clientReportPdfData, toClientReportView } from "@/lib/portal/client-report-view";
 import {
   analyticsQuery,
   calendarDay,
+  cents,
   changePercent,
   clientNamer,
   dayKey,
@@ -153,6 +155,17 @@ it.each([
   expect(shortMoney(amount)).toBe(shown);
 });
 
+it.each([
+  [2.01 / 2, 1.01],
+  [-2.01 / 2, -1.01],
+  [1.004, 1],
+  [0.1 + 0.2, 0.3],
+  [-0.0000001, 0],
+  [123456789.125, 123456789.13],
+])("rounds %s to the cent as %s", (amount, shown) => {
+  expect(cents(amount)).toBe(shown);
+});
+
 describe("calendarDay", () => {
   const morning = new Date("2026-11-30T22:00:00Z"); // 8 am on 1 December in Brisbane
   it("uses the reader's day, not the server's", () => {
@@ -190,6 +203,12 @@ describe("completion", () => {
     expect(isDueDate(new Date(Date.now() + 86_400_000), new Date())).toBe(true);
     // A save stamps the date a moment before the row is written.
     expect(isDueDate(new Date("2026-12-20T00:00:01Z"), new Date("2026-12-20T00:00:00Z"))).toBe(false);
+  });
+  it("doesn't move the finish to the due date when a later save comes after it", () => {
+    const due = new Date("2026-12-25T00:00:00Z");
+    for (const later of ["2026-12-26T09:00:00Z", "2027-01-20T09:00:00Z"]) {
+      expect(reportCompletedAt({ ...report("COMPLETED", due), updatedAt: new Date(later) })).toEqual(lastEditedAt);
+    }
   });
   it("shows a report as finished, changed or made", () => {
     expect(reportEvent(report("COMPLETED"))).toEqual({ type: "completed", at: lastEditedAt });
@@ -283,6 +302,23 @@ describe("shownCompletionDate", () => {
     ["PENDING", past, null],
     ["COMPLETED", null, null],
   ])("%s with %s shows %s", (status, completionDate, shown) => {
-    expect(shownCompletionDate({ status, completionDate })).toBe(shown);
+    expect(shownCompletionDate({ status, completionDate, updatedAt: new Date() })).toBe(shown);
+  });
+  it("never shows a due date that has gone by as the day it was finished", () => {
+    const worked = new Date(Date.now() - 3 * 86_400_000);
+    expect(shownCompletionDate({ status: "COMPLETED", completionDate: past, updatedAt: worked })).toBeNull();
+    // A background save since then finished nothing.
+    expect(
+      shownCompletionDate({ status: "COMPLETED", completionDate: past, lastEditedAt: worked, updatedAt: new Date() }),
+    ).toBeNull();
+  });
+  it.each([
+    ["DRAFT", past, null],
+    ["COMPLETED", past, past],
+    // Still to come: the PDF says it is expected then.
+    ["DRAFT", future, future],
+  ])("gives a client's %s report with %s the date %s", (status, completionDate, shown) => {
+    const view = toClientReportView({ id: "r1", status, completionDate, updatedAt: new Date() } as never);
+    expect(clientReportPdfData(view).completionDate).toEqual(shown);
   });
 });

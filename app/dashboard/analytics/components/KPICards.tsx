@@ -29,8 +29,9 @@ interface KPIData {
     formatted: string;
     change: string;
   } | null;
+  /** The value is null while no report is finished: there is no average. */
   avgCompletion: {
-    value: number;
+    value: number | null;
     formatted: string;
     change: string;
   };
@@ -71,7 +72,7 @@ export default function KPICards({ data, loading = false }: KPICardsProps) {
     totalReports: { value: 0, change: "0%" },
     totalRevenue: { value: 0, formatted: "$0", change: "0%" },
     avgReportValue: { value: 0, formatted: "$0", change: "0%" },
-    avgCompletion: { value: 0, formatted: "0 hrs", change: "0%" },
+    avgCompletion: { value: null, formatted: "—", change: "0%" },
   };
 
   const kpis = data || defaultData;

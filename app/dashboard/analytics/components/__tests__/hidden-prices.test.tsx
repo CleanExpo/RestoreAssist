@@ -15,6 +15,7 @@ vi.mock("recharts", async (original) => ({
 
 import { cloneElement, type ReactElement } from "react";
 import ActivityByDay from "../ActivityByDay";
+import CompletionMetrics from "../CompletionMetrics";
 import InsightsMovers from "../InsightsMovers";
 import KPICards from "../KPICards";
 import MonthlyVolumeChart from "../MonthlyVolumeChart";
@@ -63,6 +64,14 @@ it("shows no change as neither good nor bad", () => {
   const same = { value: 1, formatted: "$1", change: "0%" };
   render(<KPICards data={{ totalReports: same, totalRevenue: same, avgReportValue: same, avgCompletion: { ...same, value: "1" } }} />);
   for (const change of screen.getAllByText("0%")) expect(change).toHaveClass("text-muted-foreground");
+});
+
+it("shows no time, and no zero, while nothing is finished", () => {
+  const { container } = render(<CompletionMetrics byHazardType={[]} timeSeries={[]} trend="stable" overall={{
+    avgDays: null, medianDays: null, p95Days: null, totalReports: 2, completedReports: 0, completionRate: 0,
+  }} />);
+  expect(screen.getAllByText("—")).toHaveLength(3);
+  expect(container.textContent).not.toContain("0.0");
 });
 
 it("shows the forecast totals it was given, not the rounded days added up", () => {

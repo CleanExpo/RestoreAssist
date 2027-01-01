@@ -50,6 +50,8 @@ let exported: Record<string, unknown> | null = null;
 let exportStatus = 500;
 let analytics: unknown = ANALYTICS;
 let analyticsStatus = 200;
+/** Cards whose request never gets an answer. */
+let lost: string[] = [];
 beforeEach(() => {
   vi.clearAllMocks();
   asked = [];
@@ -57,11 +59,13 @@ beforeEach(() => {
   exportStatus = 500;
   analytics = ANALYTICS;
   analyticsStatus = 200;
+  lost = [];
   Object.assign(signedIn, { status: "authenticated", data: { user: { id: "boss", role: "ADMIN" } } });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
     asked.push(url);
+    if (lost.includes(url.pathname)) throw new TypeError("Failed to fetch");
     const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     if (url.pathname === "/api/analytics") return reply(analytics, analyticsStatus);
     if (url.pathname === "/api/team/members") {
@@ -463,6 +467,24 @@ it.each([
   const said = screen.getByText(new RegExp(`${what} couldn't be loaded`));
   fireEvent.click(within(said.parentElement!).getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(loads(card)).toBe(before + 1));
+});
+
+it("keeps the page when one card's request gets no answer, and says which", async () => {
+  lost = ["/api/analytics/completion-metrics", "/api/analytics/insights"];
+  render(<AnalyticsPage />);
+  await ready();
+  expect(await screen.findByText(/completion times couldn't be loaded/)).toBeInTheDocument();
+  expect(screen.queryByText(/Failed to load analytics/)).not.toBeInTheDocument();
+  expect(toast.error).not.toHaveBeenCalledWith("Error loading analytics");
+});
+
+it("gives no efficiency score while nothing is finished", async () => {
+  analytics = { ...ANALYTICS, kpis: { ...ANALYTICS.kpis, avgCompletion: { value: null, formatted: "None finished", change: "—" } } };
+  render(<AnalyticsPage />);
+  await ready();
+  const card = (await screen.findByText("Efficiency score")).parentElement!;
+  expect(card).toHaveTextContent("—");
+  expect(card).not.toHaveTextContent("%");
 });
 
 it("keeps the cards with a window or people of their own when the person has no reports", async () => {

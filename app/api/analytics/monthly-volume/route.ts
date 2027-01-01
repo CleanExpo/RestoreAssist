@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
         code: "VALIDATION",
         message: filters
           ? "months must be a whole number above 0"
-          : "Choose a listed status, and give each filter once",
+          : "Choose a listed status, and give each filter once, with a value",
         status: 400,
       });
     }

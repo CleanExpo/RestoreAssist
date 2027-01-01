@@ -123,7 +123,7 @@ export async function GET(request: NextRequest) {
         code: "VALIDATION",
         message: filters
           ? "Choose a listed date range, or a start date on or before the end date"
-          : "Choose a listed status, and give each filter once",
+          : "Choose a listed status, and give each filter once, with a value",
         status: 400,
       });
     }
@@ -170,9 +170,9 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({
         asOf,
         overall: {
-          avgDays: 0,
-          medianDays: 0,
-          p95Days: 0,
+          avgDays: null,
+          medianDays: null,
+          p95Days: null,
           totalReports,
           completedReports: 0,
           completionRate: 0,
@@ -208,6 +208,8 @@ export async function GET(request: NextRequest) {
     const medianDays = median(completionTimes);
     const percentiles = calculatePercentiles(completionTimes, [95]);
     const p95Days = percentiles[95] || 0;
+    const shown = (days: number) =>
+      completionTimes.length > 0 ? Math.round(days * 10) / 10 : null;
 
     // Group by hazard type
     const hazardMetrics = new Map<
@@ -272,9 +274,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       asOf,
       overall: {
-        avgDays: Math.round(avgDays * 10) / 10,
-        medianDays: Math.round(medianDays * 10) / 10,
-        p95Days: Math.round(p95Days * 10) / 10,
+        // Reports dated before they began are finished, but took no known time.
+        avgDays: shown(avgDays),
+        medianDays: shown(medianDays),
+        p95Days: shown(p95Days),
         totalReports: totalReports,
         completedReports: completedReports,
         completionRate: completionRate,

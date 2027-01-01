@@ -190,6 +190,11 @@ function fmtCurrency(n: number): string {
   return `$${n.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+/** A rate with every part of a cent it has: quantity times what is printed is the line's total. */
+function fmtRate(n: number): string {
+  return `$${n.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
+}
+
 /** First 8 chars of a SHA-256 hash or "N/A" */
 function shortHash(hash: string | null | undefined): string {
   if (!hash) return "N/A";
@@ -1224,7 +1229,7 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
       line.description,
       line.quantity.toString(),
       line.unit,
-      ...(data.prices ? [fmtCurrency(line.rate), fmtCurrency(line.total)] : []),
+      ...(data.prices ? [fmtRate(line.rate), fmtCurrency(line.total)] : []),
       match.kind === "job" ? "-" : item?.justification?.trim() || "Not recorded",
     ], [LINE_NOTES[match.kind], allWhole(line.description, line.unit, item?.justification) ? null : NOT_WHOLE]
       .filter(Boolean).join(". ") || null);

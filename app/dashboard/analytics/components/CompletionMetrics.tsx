@@ -36,9 +36,10 @@ interface TimeSeriesPoint {
 
 interface CompletionMetricsProps {
   overall?: {
-    avgDays: number;
-    medianDays: number;
-    p95Days: number;
+    /** Null while no report has a time to measure. */
+    avgDays: number | null;
+    medianDays: number | null;
+    p95Days: number | null;
     totalReports: number;
     completedReports?: number;
     completionRate?: number;
@@ -154,7 +155,7 @@ export default function CompletionMetrics({
                   "text-foreground",
                 )}
               >
-                {overall.avgDays.toFixed(1)}
+                {overall.avgDays?.toFixed(1) ?? "—"}
               </p>
               <p
                 className={cn(
@@ -187,7 +188,7 @@ export default function CompletionMetrics({
                   "text-foreground",
                 )}
               >
-                {overall.medianDays.toFixed(1)}
+                {overall.medianDays?.toFixed(1) ?? "—"}
               </p>
               <p
                 className={cn(
@@ -220,7 +221,7 @@ export default function CompletionMetrics({
                   "text-foreground",
                 )}
               >
-                {overall.p95Days.toFixed(1)}
+                {overall.p95Days?.toFixed(1) ?? "—"}
               </p>
               <p
                 className={cn(

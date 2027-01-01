@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import type { Role } from "@prisma/client";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export type ActivityType =
@@ -29,6 +30,25 @@ export interface ActivityItem {
   metadata?: Record<string, unknown>;
 }
 
+const PAGE = 1000;
+
+/** Every matching record, read a page at a time. */
+async function everyPage<T extends { id: string }>(
+  read: (at: { take: number; orderBy: { id: "asc" }; skip?: number; cursor?: { id: string } }) => Promise<T[]>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (;;) {
+    const last = rows.at(-1);
+    const page = await read({
+      take: PAGE,
+      orderBy: { id: "asc" },
+      ...(last ? { skip: 1, cursor: { id: last.id } } : {}),
+    });
+    rows.push(...page);
+    if (page.length < PAGE) return rows;
+  }
+}
+
 export async function GET(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
@@ -42,8 +62,8 @@ export async function GET(request: NextRequest) {
     }
 
     const searchParams = request.nextUrl.searchParams;
-    const limit = Math.min(parseInt(searchParams.get("limit") || "25"), 100);
-    const page = Math.max(parseInt(searchParams.get("page") || "1"), 1);
+    const limit = Math.min(Math.max(parseInt(searchParams.get("limit") || "25") || 25, 1), 100);
+    const page = Math.max(parseInt(searchParams.get("page") || "1") || 1, 1);
     const dateRange = searchParams.get("dateRange") || "30"; // 7, 30, 90 days
     const roleFilter = searchParams.get("roleFilter") || "ALL"; // ALL, MANAGER, USER
     const userIdParam = searchParams.get("userId") || "";
@@ -78,127 +98,109 @@ export async function GET(request: NextRequest) {
     }
 
     // Team scope: Admin sees MANAGER + USER (not other ADMINs). Manager sees USER only.
-    const roleCondition: any =
-      currentUser.role === "ADMIN"
-        ? { role: { in: ["MANAGER", "USER"] as const } }
-        : { role: "USER" as const };
-    const teamMembers = await prisma.user.findMany({
-      where: { organizationId: currentUser.organizationId, ...roleCondition },
-      select: { id: true, name: true, email: true, role: true },
-      take: 500, // CLAUDE.md rule 4: bound all findMany
-    });
+    const { organizationId } = currentUser;
+    const roles: Role[] = currentUser.role === "ADMIN" ? ["MANAGER", "USER"] : ["USER"];
+    const teamMembers = await everyPage((at) =>
+      prisma.user.findMany({
+        where: { organizationId, role: { in: roles } },
+        select: { id: true, name: true, email: true, role: true, createdAt: true },
+        ...at,
+      }),
+    );
 
-    let memberIds = teamMembers.map((m) => m.id);
-    if (roleFilter === "MANAGER")
-      memberIds = teamMembers
-        .filter((m) => m.role === "MANAGER")
-        .map((m) => m.id);
-    else if (roleFilter === "USER")
-      memberIds = teamMembers.filter((m) => m.role === "USER").map((m) => m.id);
-    if (userIdParam && memberIds.includes(userIdParam))
-      memberIds = [userIdParam];
+    // Someone who isn't in the team has done nothing in it: asking for them
+    // isn't asking for everyone.
+    const narrowed = roleFilter !== "ALL" || userIdParam !== "";
+    const memberIds = teamMembers
+      .filter((m) => roleFilter === "ALL" || m.role === roleFilter)
+      .map((m) => m.id)
+      .filter((id) => !userIdParam || id === userIdParam);
+    const chosen = new Set(memberIds);
 
     const memberMap = new Map(teamMembers.map((m) => [m.id, m]));
-    const fetchLimit = Math.max(limit * 3, 100);
     // The business's own work: not the sample it was given to look at, nor what
     // someone made before joining it.
-    const elsewhere = await madeElsewhere(currentUser.organizationId);
+    const elsewhere = await madeElsewhere(organizationId);
     const ownWork = { userId: { in: memberIds }, NOT: elsewhere };
+    const inPeriod = { gte: since };
+    /** Whether any of these kinds of event is asked for. */
+    const wanted = (...types: ActivityType[]) =>
+      !activityTypeFilter || types.some((type) => type === activityTypeFilter);
 
-    const [
-      recentReports,
-      recentInvites,
-      recentMembers,
-      recentInspections,
-      recentInterviews,
-    ] = await Promise.all([
-      prisma.report.findMany({
-        // A report made earlier can still have been finished in this period.
-        where: { ...ownWork, isSample: false, updatedAt: { gte: since } },
-        orderBy: { updatedAt: "desc" },
-        take: fetchLimit,
-        select: {
-          id: true,
-          jobNumber: true,
-          title: true,
-          clientName: true,
-          status: true,
-          createdAt: true,
-          updatedAt: true,
-          completionDate: true,
-          lastEditedAt: true,
-          userId: true,
-          hazardType: true,
-        },
-      }),
+    // Every record of the period is read before the events are chosen, counted
+    // and cut into pages. Cut first, the newest hundred saves would hide events
+    // of the kind asked for, and the last page would come too soon.
+    const [recentReports, recentInvites, recentInspections, recentInterviews] = await Promise.all([
+      wanted("report_created", "report_updated", "report_completed")
+        ? everyPage((at) =>
+            prisma.report.findMany({
+              // A report made earlier can still have been finished in this period.
+              where: { ...ownWork, isSample: false, updatedAt: inPeriod },
+              select: {
+                id: true,
+                jobNumber: true,
+                title: true,
+                clientName: true,
+                status: true,
+                createdAt: true,
+                updatedAt: true,
+                completionDate: true,
+                lastEditedAt: true,
+                userId: true,
+                hazardType: true,
+              },
+              ...at,
+            }),
+          )
+        : [],
 
-      prisma.userInvite.findMany({
-        where: {
-          organizationId: currentUser.organizationId,
-          createdAt: { gte: since },
-        },
-        orderBy: { createdAt: "desc" },
-        take: fetchLimit,
-        select: {
-          id: true,
-          email: true,
-          role: true,
-          usedAt: true,
-          createdAt: true,
-          createdById: true,
-        },
-      }),
+      wanted("invite_sent", "invite_accepted")
+        ? everyPage((at) =>
+            prisma.userInvite.findMany({
+              where: { organizationId, OR: [{ createdAt: inPeriod }, { usedAt: inPeriod }] },
+              select: {
+                id: true,
+                email: true,
+                role: true,
+                usedAt: true,
+                createdAt: true,
+                createdById: true,
+              },
+              ...at,
+            }),
+          )
+        : [],
 
-      prisma.user.findMany({
-        where: {
-          organizationId: currentUser.organizationId,
-          createdAt: { gte: since },
-          role: { not: "ADMIN" },
-        },
-        orderBy: { createdAt: "desc" },
-        take: fetchLimit,
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          role: true,
-          createdAt: true,
-        },
-      }),
+      wanted("inspection_started", "inspection_submitted")
+        ? everyPage((at) =>
+            prisma.inspection.findMany({
+              where: { ...ownWork, OR: [{ createdAt: inPeriod }, { submittedAt: inPeriod }] },
+              select: {
+                id: true,
+                inspectionNumber: true,
+                createdAt: true,
+                submittedAt: true,
+                userId: true,
+              },
+              ...at,
+            }),
+          )
+        : [],
 
-      prisma.inspection
-        .findMany({
-          where: { ...ownWork, updatedAt: { gte: since } },
-          orderBy: { updatedAt: "desc" },
-          take: fetchLimit,
-          select: {
-            id: true,
-            title: true,
-            status: true,
-            createdAt: true,
-            updatedAt: true,
-            userId: true,
-          } as any,
-        })
-        .catch(() => []),
-
-      prisma.interviewSession
-        .findMany({
-          where: {
-            ...ownWork,
-            status: "COMPLETED",
-            completedAt: { not: null, gte: since },
-          },
-          orderBy: { completedAt: "desc" },
-          take: fetchLimit,
-          select: {
-            id: true,
-            userId: true,
-            completedAt: true,
-            formTemplateId: true,
-          },
-        })
-        .catch(() => []),
+      wanted("interview_completed")
+        ? everyPage((at) =>
+            prisma.interviewSession.findMany({
+              where: { ...ownWork, status: "COMPLETED", completedAt: inPeriod },
+              select: {
+                id: true,
+                userId: true,
+                completedAt: true,
+                formTemplateId: true,
+              },
+              ...at,
+            }),
+          )
+        : [],
     ]);
 
     const activities: ActivityItem[] = [];
@@ -233,8 +235,9 @@ export async function GET(request: NextRequest) {
 
       const updatedLater =
         report.updatedAt.getTime() - report.createdAt.getTime() > 60_000;
+      // Approving a report finishes it too, and archiving it doesn't undo that.
       const completedAt = reportCompletedAt(report);
-      if (report.status === "COMPLETED" && completedAt) {
+      if (completedAt) {
         addActivity({
           id: `report-completed-${report.id}`,
           type: "report_completed",
@@ -272,30 +275,27 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    const chosenEmails = new Set(
+      teamMembers.filter((m) => chosen.has(m.id)).map((m) => m.email.toLowerCase()),
+    );
     for (const invite of recentInvites) {
       const sender = memberMap.get(invite.createdById);
       if (!sender && currentUser.role !== "ADMIN") continue;
-      const actor = sender || {
-        id: invite.createdById,
-        name: "Team",
-        email: "",
-        role: "ADMIN" as const,
-      };
-      if (sender) {
+      if (sender && chosen.has(sender.id)) {
         addActivity({
           id: `invite-sent-${invite.id}`,
           type: "invite_sent",
-          actorId: actor.id,
-          actorName: actor.name || actor.email || "Team",
-          actorEmail: actor.email || "",
-          actorRole: actor.role,
+          actorId: sender.id,
+          actorName: sender.name || sender.email || "Team",
+          actorEmail: sender.email || "",
+          actorRole: sender.role,
           description: `invited ${invite.email} as ${invite.role === "USER" ? "Technician" : invite.role === "MANAGER" ? "Manager" : invite.role}`,
           timestamp: invite.createdAt.toISOString(),
           metadata: { inviteEmail: invite.email, inviteRole: invite.role },
         });
       }
 
-      if (invite.usedAt) {
+      if (invite.usedAt && (!narrowed || chosenEmails.has(invite.email.toLowerCase()))) {
         addActivity({
           id: `invite-accepted-${invite.id}`,
           type: "invite_accepted",
@@ -310,7 +310,8 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    for (const newMember of recentMembers) {
+    for (const newMember of teamMembers) {
+      if (!chosen.has(newMember.id)) continue;
       addActivity({
         id: `member-joined-${newMember.id}`,
         type: "member_joined",
@@ -323,42 +324,33 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    for (const inspection of recentInspections as any[]) {
+    for (const inspection of recentInspections) {
       const member = memberMap.get(inspection.userId);
       if (!member) continue;
-
-      addActivity({
-        id: `inspection-started-${inspection.id}`,
-        type: "inspection_started",
+      const { id, inspectionNumber, createdAt, submittedAt } = inspection;
+      const actor = {
         actorId: member.id,
         actorName: member.name || member.email,
         actorEmail: member.email,
         actorRole: member.role,
-        description: `started inspection "${(inspection as any).title || inspection.id.slice(0, 8)}"`,
-        timestamp: inspection.createdAt.toISOString(),
-        metadata: {
-          inspectionId: inspection.id,
-          title: (inspection as any).title,
-        },
-      });
+        metadata: { inspectionId: id, inspectionNumber },
+      };
 
-      if (
-        inspection.status === "SUBMITTED" &&
-        inspection.updatedAt > inspection.createdAt
-      ) {
+      addActivity({
+        id: `inspection-started-${id}`,
+        type: "inspection_started",
+        ...actor,
+        description: `started inspection ${inspectionNumber}`,
+        timestamp: createdAt.toISOString(),
+      });
+      // From when it was submitted, whatever has become of it since.
+      if (submittedAt) {
         addActivity({
-          id: `inspection-submitted-${inspection.id}`,
+          id: `inspection-submitted-${id}`,
           type: "inspection_submitted",
-          actorId: member.id,
-          actorName: member.name || member.email,
-          actorEmail: member.email,
-          actorRole: member.role,
-          description: `submitted inspection "${(inspection as any).title || inspection.id.slice(0, 8)}"`,
-          timestamp: inspection.updatedAt.toISOString(),
-          metadata: {
-            inspectionId: inspection.id,
-            title: (inspection as any).title,
-          },
+          ...actor,
+          description: `submitted inspection ${inspectionNumber}`,
+          timestamp: submittedAt.toISOString(),
         });
       }
     }
@@ -385,7 +377,8 @@ export async function GET(request: NextRequest) {
 
     activities.sort(
       (a, b) =>
-        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
+        // Two at the same moment keep one order, so no page repeats or skips one.
+        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime() || (a.id < b.id ? -1 : 1),
     );
 
     const total = activities.length;

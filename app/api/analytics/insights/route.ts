@@ -111,7 +111,7 @@ export async function GET(request: NextRequest) {
         code: "VALIDATION",
         message: filters
           ? "Choose a listed date range, or a start date on or before the end date"
-          : "Choose a listed status, and give each filter once",
+          : "Choose a listed status, and give each filter once, with a value",
         status: 400,
       });
     }

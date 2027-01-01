@@ -127,12 +127,10 @@ export function churn(accounts: SubscriptionHistory[], since: Date, now: Date) {
     if (current && !events.some((event) => event.eventType !== ENDED)) undated += 1;
     // Subscribed at the start if the last thing before it was a beginning, or
     // the first thing after it an end. With no history, it goes by the account.
-    const subscribed = before
-      ? before.eventType !== ENDED
-      : after
-        ? after.eventType === ENDED
-        : account.createdAt < since &&
-          (stamped || current);
+    // An account that wasn't there at the start wasn't subscribed then.
+    const subscribed =
+      account.createdAt < since &&
+      (before ? before.eventType !== ENDED : after ? after.eventType === ENDED : stamped || current);
     if (left) count += 1;
     if (subscribed) atStart += 1;
     if (subscribed && left) lost += 1;

@@ -241,6 +241,14 @@ describe("what the panel counts", () => {
     expect(metrics).toMatchObject({ canceledLast30Days: 1, churnRate: 0 });
   });
 
+  it("doesn't count an account made since as subscribed at the start, whatever its history holds", async () => {
+    const { metrics } = await over([
+      // Only its end is on record.
+      user({ subscriptionStatus: "CANCELED", createdAt: daysAgo(10), subscriptionEndsAt: daysAgo(2), subscriptionEvents: [ended(2)] }),
+    ]);
+    expect(metrics).toMatchObject({ canceledLast30Days: 1, churnRate: 0 });
+  });
+
   it("reads every count as the database stood at one moment", async () => {
     await over([]);
     expect(transaction).toHaveBeenCalledTimes(1);

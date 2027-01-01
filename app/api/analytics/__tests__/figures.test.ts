@@ -283,7 +283,29 @@ describe("analytics figures", () => {
       completedReports: 0,
       completionRate: 0,
     });
-    expect((await get(main)).body.kpis.avgCompletion).toMatchObject({ value: 0, formatted: "0.0 hrs" });
+    expect((await get(main)).body.kpis.avgCompletion).toMatchObject({ value: null, formatted: "None finished", count: 0 });
+  });
+
+  it("gives no average, and no fall, for a period with nothing finished in it", async () => {
+    const finished = (days: number) =>
+      report(daysAgo(days), { status: "COMPLETED", completionDate: daysAgo(days - 1), updatedAt: daysAgo(days - 1) });
+    db.reports = [finished(40), report(daysAgo(5), { updatedAt: daysAgo(5) })];
+    expect((await get(main, "dateRange=30days")).body.kpis.avgCompletion).toEqual({
+      value: null, formatted: "None finished", change: "—", count: 0,
+    });
+    // Nor a rise, when it is the period before that has nothing.
+    db.reports = [finished(5)];
+    expect((await get(main, "dateRange=30days")).body.kpis.avgCompletion).toMatchObject({ value: 24, change: "—", count: 1 });
+    db.reports = [];
+    expect((await get(completion)).body.overall).toMatchObject({ avgDays: null, medianDays: null, p95Days: null });
+  });
+
+  it("refuses a filter left blank, instead of answering for everything", async () => {
+    for (const route of [main, completion, insights, monthly, projections, narrative, activity]) {
+      for (const name of ["status", "hazardType", "userId", "dateRange", "timeZone"]) {
+        expect((await get(route, `${name}=`)).status, `${name} on ${route.name}`).toBe(400);
+      }
+    }
   });
 
   it("puts revenue in the state the address ends with", async () => {
@@ -761,7 +783,7 @@ describe("recent activity", () => {
       report(daysAgo(4), { title: "Other admin's", userId: "partner" }),
     ];
     expect(await titles("")).toEqual(expected);
-    expect(await titles("userId=")).toEqual(expected);
+    expect((await get(activity, "userId=")).status).toBe(400);
     expect((await get(activity)).body.wholeBusiness).toBe(expected.length > 1);
     for (const [id, title] of [["tech", "Technician's"], ["lead", "Manager's"], ["partner", "Other admin's"]]) {
       expect((await get(activity, `userId=${id}`)).status).toBe(expected.includes(title) ? 200 : 403);

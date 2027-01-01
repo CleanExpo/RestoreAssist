@@ -85,8 +85,15 @@ const REPORTS_COLOUR = CHART_SERIES[1];
 /** How many times the page loads again by itself while reports are changing. */
 const MOST_RELOADS = 2;
 
-/** The figures of an answer that came, or null. */
-const figuresIn = async (res: Response) => (res.ok ? res.json() : null);
+/** The figures of an answer that came, or null. One card's answer going missing takes only that card. */
+const figuresIn = async (answer: Promise<Response>) => {
+  try {
+    const res = await answer;
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+};
 
 interface AnalyticsData {
   /** What the figures were read from: cards that agree carry the same stamp. */
@@ -95,7 +102,7 @@ interface AnalyticsData {
     totalReports: { value: number; change: string };
     totalRevenue: { value: number; formatted: string; change: string } | null;
     avgReportValue: { value: number; formatted: string; change: string } | null;
-    avgCompletion: { value: number; formatted: string; change: string };
+    avgCompletion: { value: number | null; formatted: string; change: string };
   };
   period?: { from: string; to: string };
   /** What the figures were read from, for the export to be checked against. */
@@ -324,12 +331,12 @@ function AnalyticsForReader() {
     // Calculate efficiency metrics
     const avgCompletionHours = data.kpis.avgCompletion.value;
     const efficiencyScore =
-      avgCompletionHours > 0
-        ? Math.min(100, (168 / avgCompletionHours) * 100)
-        : 0; // 168 hours = 1 week
+      avgCompletionHours !== null && avgCompletionHours > 0
+        ? Math.round(Math.min(100, (168 / avgCompletionHours) * 100))
+        : null; // 168 hours = 1 week. None finished: nothing to score.
 
     return {
-      efficiencyScore: Math.round(efficiencyScore),
+      efficiencyScore,
       avgValuePerReport: avgValue,
       totalValue: totalRevenue,
       reportCount: totalReports,
@@ -389,19 +396,15 @@ function AnalyticsForReader() {
         // The cards are read one by one. If a report changed between two of
         // them they would disagree, so they are all read again.
         for (;;) {
-          const answers = await Promise.all([
+          const [main, projections, completion, activityFeed, movers] = await Promise.all([
             load("/api/analytics"),
             load("/api/analytics/revenue-projections", { days: "90" }, ownWindow),
             load("/api/analytics/completion-metrics"),
             load("/api/analytics/activity-feed", { limit: "50" }),
             load("/api/analytics/insights"),
-          ]);
+          ].map(figuresIn));
           if (!current) return;
-          if (!answers[0].ok) throw new Error("Failed to load analytics");
-          const [main, projections, completion, activityFeed, movers] = await Promise.all(
-            answers.map(figuresIn),
-          );
-          if (!current) return;
+          if (!main) throw new Error("Failed to load analytics");
 
           const stamps = [main, projections, completion, activityFeed, movers].flatMap(
             (answer) => answer?.asOf ?? [],
@@ -751,7 +754,7 @@ function AnalyticsForReader() {
                       Efficiency score
                     </p>
                     <p className="text-2xl font-semibold text-foreground tabular-nums mt-1">
-                      {insights.efficiencyScore}%
+                      {insights.efficiencyScore === null ? "—" : `${insights.efficiencyScore}%`}
                     </p>
                   </div>
                   <Zap className="h-7 w-7 text-muted-foreground shrink-0" />

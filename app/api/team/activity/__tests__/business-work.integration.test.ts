@@ -67,16 +67,75 @@ afterAll(async () => {
   await prisma.interviewSession.deleteMany({ where: { userId: { in: people } } });
   await prisma.formTemplate.deleteMany({ where: { userId: { in: people } } });
   await prisma.report.deleteMany({ where: { userId: { in: people } } });
+  await prisma.inspection.deleteMany({ where: { userId: { in: people } } });
   await prisma.user.updateMany({ where: { id: { in: people } }, data: { organizationId: null } });
   await prisma.organization.deleteMany({ where: { id: { in: orgs } } });
   await prisma.user.deleteMany({ where: { id: { in: people } } });
 });
 
-it.skipIf(!process.env.DATABASE_URL)("shows this business's work in the period, by when it happened", async () => {
-  const res = await GET(new NextRequest("http://localhost/api/team/activity?dateRange=30&limit=100"));
+interface Feed {
+  activities: Array<{ id: string; type: string; description: string; actorId: string; timestamp: string }>;
+  total: number;
+  hasMore: boolean;
+}
+const ask = async (query: string): Promise<Feed> => {
+  const res = await GET(new NextRequest(`http://localhost/api/team/activity?dateRange=30&${query}`));
   expect(res.status).toBe(200);
-  const { activities } = (await res.json()) as { activities: Array<{ type: string; description: string }> };
+  return (await res.json()) as Feed;
+};
+
+it.skipIf(!process.env.DATABASE_URL)("shows this business's work in the period, by when it happened", async () => {
+  const { activities } = await ask("limit=100");
   const reports = activities.filter((a) => a.type.startsWith("report_")).map((a) => a.description.replace(`${S}-`, ""));
   expect(reports.sort()).toEqual(["completed report finished", "created report ours (WATER)"]);
   expect(activities.filter((a) => a.type === "interview_completed")).toHaveLength(1);
+});
+
+it.skipIf(!process.env.DATABASE_URL)("finds every event of the kind asked for, however many newer saves there are", async () => {
+  const userId = people[3];
+  const row = (n: number) => ({
+    id: `${S}-many-${String(n).padStart(4, "0")}`, title: "Many", clientName: "C", propertyAddress: "1 Test St",
+    hazardType: "WATER", insuranceType: "HOME", userId, createdAt: day(60),
+  });
+  await prisma.report.createMany({
+    data: [
+      // Finished first, then hidden behind more than a page of newer drafts.
+      ...Array.from({ length: 30 }, (_, n) => ({
+        ...row(n), status: (["COMPLETED", "APPROVED", "ARCHIVED"] as const)[n % 3], completionDate: day(20), updatedAt: day(20),
+      })),
+      ...Array.from({ length: 1100 }, (_, n) => ({ ...row(100 + n), status: "DRAFT" as const, updatedAt: day(1) })),
+    ],
+  });
+  const seen: string[] = [];
+  for (let page = 1; ; page++) {
+    const { activities, total, hasMore } = await ask(`activityType=report_completed&userId=${userId}&limit=10&page=${page}`);
+    expect(total).toBe(31); // these and the one finished in the first test
+    seen.push(...activities.map((a) => a.id));
+    if (!hasMore) break;
+  }
+  expect(new Set(seen).size).toBe(31);
+  expect((await ask(`activityType=report_updated&userId=${userId}`)).total).toBe(1100);
+});
+
+it.skipIf(!process.env.DATABASE_URL)("names an inspection, and keeps when it was submitted whatever follows", async () => {
+  const userId = people[2];
+  const submittedAt = day(5);
+  await prisma.inspection.create({
+    data: {
+      inspectionNumber: `${S}-NIR`, propertyAddress: "1 Test St", propertyPostcode: "4000", userId,
+      status: "COMPLETED", createdAt: day(6), submittedAt,
+    },
+  });
+  const { activities } = await ask(`userId=${userId}&activityType=inspection_submitted`);
+  expect(activities).toMatchObject([
+    { description: `submitted inspection ${S}-NIR`, timestamp: submittedAt.toISOString(), actorId: userId },
+  ]);
+  expect((await ask(`userId=${userId}&activityType=inspection_started`)).activities).toHaveLength(1);
+});
+
+it.skipIf(!process.env.DATABASE_URL)("shows nothing for someone outside the team, not everyone's", async () => {
+  expect((await ask(`userId=${people[1]}`)).total).toBe(0);
+  const one = await ask(`userId=${people[3]}&limit=100`);
+  expect(one.total).toBeGreaterThan(0);
+  for (const { actorId } of one.activities) expect(actorId).toBe(people[3]);
 });

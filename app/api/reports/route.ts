@@ -467,8 +467,10 @@ export async function POST(request: NextRequest) {
           // Optional fields
           // RA-1300 — use validated parse; null if unparseable.
           // It is saved as completed, so it is dated: without one, when it was
-          // finished would have to be guessed from later changes.
-          completionDate: completionDateParsed ?? new Date(),
+          // finished would have to be guessed from later changes. One still to
+          // come is when it was due, so it was finished now.
+          completionDate:
+            completionDateParsed && completionDateParsed <= new Date() ? completionDateParsed : new Date(),
           totalCost: body.totalCost,
           description: body.description,
 

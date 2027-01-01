@@ -75,15 +75,15 @@ const STATUSES = ["DRAFT", "PENDING", "APPROVED", "COMPLETED", "ARCHIVED"] as co
  * out would answer for every report.
  */
 export function statusFilter(asked: string | null | undefined): Prisma.ReportWhereInput | null {
-  if (!asked) return {};
+  if (asked === null || asked === undefined) return {};
   const status = STATUSES.find((s) => s === asked);
   return status ? { status } : null;
 }
 
 /**
  * The hazard and status a request asks for. Null for a status there isn't, or
- * for any filter given twice: only the first would be read, and the answer
- * would be for reports nobody asked about.
+ * for any filter given twice or left blank: only the first would be read, or
+ * none, and the answer would be for reports nobody asked about.
  */
 export function askedFilters(
   params: URLSearchParams,
@@ -91,6 +91,7 @@ export function askedFilters(
   const names = [...params.keys()];
   const status = statusFilter(params.get("status"));
   if (!status || new Set(names).size < names.length) return null;
+  if ([...params.values()].some((value) => value.trim() === "")) return null;
   return { hazardType: params.get("hazardType"), status };
 }
 

@@ -47,6 +47,7 @@ import {
   verificationHandoffRows,
 } from "@/lib/reports/independent-verification-handoff";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { shownCompletionDate } from "@/lib/analytics/report-period";
 import {
   hexToRgb,
   RA_DEFAULT_PRIMARY_COLOR,
@@ -99,6 +100,10 @@ export interface IICRCReportData {
   propertyPostcode?: string | null;
   inspectionDate?: Date | string | null;
   completionDate?: Date | string | null;
+  /** With these, a reopened report prints no completion date. */
+  status?: string | null;
+  updatedAt?: Date | string | null;
+  lastEditedAt?: Date | string | null;
   waterCategory?: string | null;
   waterClass?: string | null;
   sourceOfWater?: string | null;
@@ -626,9 +631,14 @@ export async function generateIICRCReportPDF(
     data.insurerClaimNumber ?? "(To be completed by insurer)",
   );
   w.kv("Date of Inspection:", fmtDate(data.inspectionDate));
-  if (data.completionDate) {
-    const due = new Date(data.completionDate) > new Date();
-    w.kv(due ? "Expected Completion:" : "Completion Date:", fmtDate(data.completionDate));
+  const { completionDate, status, updatedAt, lastEditedAt } = data;
+  if (completionDate && new Date(completionDate) > new Date()) {
+    w.kv("Expected Completion:", fmtDate(completionDate));
+  } else if (
+    completionDate &&
+    (!status || !updatedAt || shownCompletionDate({ status, completionDate, updatedAt, lastEditedAt }))
+  ) {
+    w.kv("Completion Date:", fmtDate(completionDate));
   }
   w.kv("Hazard Type:", data.hazardType ?? claimProfile.shortLabel);
   w.gap(6);

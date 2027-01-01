@@ -704,7 +704,8 @@ async function writeCurrentStatus(
   data: Omit<Prisma.UserUpdateManyMutationInput, "subscriptionStatus"> & {
     subscriptionId?: string;
   },
-  startRecorded = false,
+  /** The caller's transaction, when it records the start itself. */
+  db?: Pick<Prisma.TransactionClient, "user">,
 ): Promise<void> {
   const { account, subscription, status } = reading;
   const unchanged: Prisma.UserWhereInput[] = [
@@ -727,7 +728,8 @@ async function writeCurrentStatus(
     });
     if (result.count === 0) throw new AccountChanged(account.id);
   };
-  if (!subscription || startRecorded || !begins(account.subscriptionStatus, status)) return write(prisma);
+  if (db) return write(db);
+  if (!subscription || !begins(account.subscriptionStatus, status)) return write(prisma);
   await prisma.$transaction(async (tx) => {
     await write(tx);
     await recordStart(tx, account, subscription.id);
@@ -874,16 +876,11 @@ export async function handleCheckoutCompleted(
     ).take;
 
   // Reactivation and first-time activation are distinct lifecycle signals
-  // downstream; a checkout that activates nothing is neither, nor is one whose
-  // start Stripe's "created" event has already recorded.
-  const startOnRecord =
-    live &&
-    subscriptionId !== null &&
-    (await prisma.subscriptionEvent.findUnique({
-      where: { stripeEventId: `started:${subscriptionId}` },
-      select: { id: true },
-    })) !== null;
-  const eventType = !live || startOnRecord ? "TIER_CHANGED" : startOf(account.subscriptionStatus);
+  // downstream; a checkout that activates nothing is neither. The start of a
+  // subscription is kept under the key Stripe's "created" event shares, so the
+  // checkout's own entry says only what was bought.
+  const startsHere = live && subscriptionId !== null;
+  const eventType = live && !startsHere ? startOf(account.subscriptionStatus) : "TIER_CHANGED";
 
   let dedupedReplay = false;
   if (keepsHeld) {
@@ -898,41 +895,55 @@ export async function handleCheckoutCompleted(
       },
     );
   } else {
-    // Idempotency: record event first.
-    const recorded = await recordSubscriptionEvent({
-      userId: metadataUserId,
-      eventType,
-      stripeEventId: event.id,
-      payload: {
-        tier,
-        sessionId: session.id,
-        subscriptionId,
-        stripeStatus: subscription?.status ?? null,
-      },
-    });
-    // RA-6962 (review): on a genuine reprocess (the OUTER webhook row was
-    // FAILED/stale) the inner SubscriptionEvent row may already exist from the
-    // failed first delivery, so recordSubscriptionEvent reports "deduped". The
-    // activation + signup-bonus writes below are idempotent (updateMany with an
-    // atomic signupBonusApplied guard), so we must still apply them. Only a
-    // NORMAL replay (not a reprocess) short-circuits here.
-    dedupedReplay = recorded.kind === "deduped";
-    if (dedupedReplay && !reprocessing) return;
+    // The history and the account are saved together or not at all: an entry
+    // that stood alone would say a subscription began when none did.
+    const replay = new Error("already recorded");
+    try {
+      await prisma.$transaction(async (tx) => {
+        if (startsHere) await recordStart(tx, account, subscriptionId);
+        // Idempotency: record event first.
+        const recorded = await recordSubscriptionEvent(
+          {
+            userId: metadataUserId,
+            eventType,
+            stripeEventId: event.id,
+            payload: {
+              tier,
+              sessionId: session.id,
+              subscriptionId,
+              stripeStatus: subscription?.status ?? null,
+            },
+          },
+          tx,
+        );
+        // RA-6962 (review): on a genuine reprocess (the OUTER webhook row was
+        // FAILED/stale) the inner SubscriptionEvent row may already exist from the
+        // failed first delivery, so recordSubscriptionEvent reports "deduped". The
+        // activation + signup-bonus writes below are idempotent (updateMany with an
+        // atomic signupBonusApplied guard), so we must still apply them. Only a
+        // NORMAL replay (not a reprocess) short-circuits here.
+        dedupedReplay = recorded.kind === "deduped";
+        if (dedupedReplay && !reprocessing) throw replay;
 
-    await writeCurrentStatus(
-      reading,
-      { id: metadataUserId },
-      {
-        stripeCustomerId: customerId ?? undefined,
-        subscriptionId: subscriptionId ?? undefined,
-        subscriptionPlan: subscriptionPlan ?? tier ?? undefined,
-        subscriptionEndsAt: subscriptionEndsAt ?? undefined,
-        nextBillingDate: subscriptionEndsAt ?? undefined,
-        lastBillingDate: new Date(),
-        creditsRemaining: live ? 999999 : undefined,
-      },
-      true,
-    );
+        await writeCurrentStatus(
+          reading,
+          { id: metadataUserId },
+          {
+            stripeCustomerId: customerId ?? undefined,
+            subscriptionId: subscriptionId ?? undefined,
+            subscriptionPlan: subscriptionPlan ?? tier ?? undefined,
+            subscriptionEndsAt: subscriptionEndsAt ?? undefined,
+            nextBillingDate: subscriptionEndsAt ?? undefined,
+            lastBillingDate: new Date(),
+            creditsRemaining: live ? 999999 : undefined,
+          },
+          tx,
+        );
+      });
+    } catch (error) {
+      if (error === replay) return;
+      throw error;
+    }
   }
 
   // RA-6962: grant the advertised first-signup bonus (+10 reports) exactly

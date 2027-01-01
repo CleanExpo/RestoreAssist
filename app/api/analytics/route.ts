@@ -162,7 +162,7 @@ export async function GET(request: NextRequest) {
         code: "VALIDATION",
         message: filters
           ? "Choose a listed date range, or a start date on or before the end date"
-          : "Choose a listed status, and give each filter once",
+          : "Choose a listed status, and give each filter once, with a value",
         status: 400,
       });
     }
@@ -192,11 +192,10 @@ export async function GET(request: NextRequest) {
       .map(turnaroundHours)
       .filter((hours) => hours !== null);
 
-    const avgCompletionTime =
-      turnaroundTimes.length > 0
-        ? turnaroundTimes.reduce((sum, h) => sum + h, 0) /
-          turnaroundTimes.length
-        : 0;
+    // With none finished there is no average, which isn't an average of nothing.
+    const averageOf = (hours: number[]) =>
+      hours.length > 0 ? hours.reduce((sum, h) => sum + h, 0) / hours.length : null;
+    const avgCompletionTime = averageOf(turnaroundTimes);
 
     // Report trends over time
     const trendMap = new Map<
@@ -416,11 +415,7 @@ export async function GET(request: NextRequest) {
       .map(turnaroundHours)
       .filter((hours) => hours !== null);
 
-    const prevAvgCompletion =
-      prevTurnaroundTimes.length > 0
-        ? prevTurnaroundTimes.reduce((sum, h) => sum + h, 0) /
-          prevTurnaroundTimes.length
-        : 0;
+    const prevAvgCompletion = averageOf(prevTurnaroundTimes);
 
     const periodComparison = {
       current: { reports: totalReports, revenue: totalRevenue },
@@ -452,8 +447,13 @@ export async function GET(request: NextRequest) {
         },
         avgCompletion: {
           value: avgCompletionTime,
-          formatted: `${shownHours(avgCompletionTime)} hrs`,
-          change: changeText(avgCompletionTime, prevAvgCompletion),
+          formatted: avgCompletionTime === null ? "None finished" : `${shownHours(avgCompletionTime)} hrs`,
+          change:
+            avgCompletionTime === null || prevAvgCompletion === null
+              ? "—"
+              : changeText(avgCompletionTime, prevAvgCompletion),
+          /** How many finished reports the average is over. */
+          count: turnaroundTimes.length,
         },
       },
       // The export asks for exactly this period, and for these same figures.
