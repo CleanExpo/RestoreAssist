@@ -169,19 +169,23 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
     expect(first(row({ ...board, moistureLevel: 1.3 }), row({ ...board, moistureLevel: ".5", isBaseline: true }))).toEqual({ goalText: "≤0.5%", status: "MONITORING" });
   });
 
-  it("reads every shape a report was saved in", () => {
+  it("reads the shapes a report has always judged, and no others", () => {
     const office = { location: "Office", surfaceType: "carpet", moistureLevel: 32 };
-    for (const source of [[office], { moistureReadings: [office], photos: [] }, { a: office }, JSON.stringify([office]), JSON.stringify({ a: office })]) {
+    for (const source of [[office], { a: office }, JSON.stringify([office]), JSON.stringify({ a: office })]) {
       expect(reportMoisture(source).rows.map((r) => [r.location, r.moistureLevel, r.status])).toEqual([["Office", 32, "ABOVE GOAL"]]);
     }
-    // The monitoring form's own names for a figure and its time.
-    const form = { location: "Hall", material: "timber", moistureContent: "32", timestamp: "2026-12-01" };
-    expect(reportMoisture([form]).rows[0]).toMatchObject({ moistureLevel: 32, date: "2026-12-01", status: "ABOVE GOAL" });
-    // A target kept with the reading may be stricter than the guide, so the guide doesn't judge it.
-    for (const moistureContent of ["15", "40"]) {
-      expect(reportMoisture([{ ...form, moistureContent, targetLevel: "12" }]).rows[0]).toMatchObject({ goalText: "—", status: "—" });
+    for (const key of ["moistureLevel", "value", "reading", "moisture"]) {
+      expect(reportMoisture([{ material: "carpet", [key]: 32 }]).rows[0], key).toMatchObject({ moistureLevel: 32, status: "ABOVE GOAL" });
     }
-    expect(reportMoisture([{ material: "timber", wme: 12 }]).rows[0]).toMatchObject({ unit: "WME", status: "—" });
+    // The office's first report keeps a blank as 0, and the monitoring form can keep a target of its own.
+    const blank = { location: "Hall", surfaceType: "Drywall", moistureLevel: 0, depth: "Surface" };
+    const form = { location: "Hall", material: "Oak", moistureContent: "14", targetLevel: "10", timestamp: "2026-12-01" };
+    for (const source of [{ moistureReadings: [blank], affectedAreas: [], photos: [] }, [form], [{ material: "timber", wme: 12 }]]) {
+      const report = reportMoisture(JSON.stringify(source));
+      expect(report.rows).toEqual([]);
+      // Nothing was judged, so the goals are the whole guide and no one material's.
+      expect(report.goals).toHaveLength(MOISTURE_GUIDE_VALUES.length);
+    }
     for (const time of ["recordedAt", "timestamp", "readingDate", "date"]) {
       const reference = (moistureLevel: number, day: string) => ({ material: "timber", moistureLevel, isBaseline: true, [time]: day });
       expect(first({ material: "timber", moistureLevel: 16 }, reference(10, "2026-12-01"), reference(18, "2026-12-03")).goalText, time).toBe("≤18%");

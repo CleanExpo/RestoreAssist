@@ -14,7 +14,7 @@ import {
   type MoistureRowStatus,
 } from "@/lib/iicrc-dry-standards";
 import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
-import { parseJson, reportMoistureItems, toMoisture } from "@/lib/reports/saved-readings";
+import { parseJson, toMoisture } from "@/lib/reports/saved-readings";
 
 export interface ReportMoistureRow {
   location: string | null;
@@ -54,17 +54,19 @@ function inUnit(level: number, unit: string | null): string {
   return `${level}${unit?.startsWith("%") ? "" : " "}${unit ?? ""}`;
 }
 
-/** Every saved record: an array, the initial-entry envelope, or rows keyed by name. */
+/**
+ * The rows a report has always judged: a list, or readings keyed by name, each
+ * with its figure under one of the usual names. The office's first report and the
+ * monitoring form save theirs another way, where a blank is kept as 0 and a row
+ * can carry a target of its own, so those stay out of this table.
+ */
 function records(source: unknown): Record<string, unknown>[] {
   const parsed = parseJson(source);
-  const items = reportMoistureItems(parsed);
-  const keyed = items.length === 0 && parsed && typeof parsed === "object" ? Object.values(parsed) : items;
-  return keyed.filter((r): r is Record<string, unknown> => r !== null && typeof r === "object" && !Array.isArray(r));
+  const items = parsed && typeof parsed === "object" ? Object.values(parsed) : [];
+  return items
+    .filter((r): r is Record<string, unknown> => r !== null && typeof r === "object" && !Array.isArray(r))
+    .map((r) => ({ ...r, moistureContent: undefined, wme: undefined }));
 }
-
-/** A figure saved under the name "wme" was read on that scale. */
-const unitOf = (raw: Record<string, unknown>, unit: string | null) =>
-  unit ?? (raw.wme !== null && raw.wme !== undefined && raw.wme !== "" ? "WME" : null);
 
 /**
  * The guide's own materials, as the office form spells them. A report must not
@@ -81,9 +83,8 @@ const guideName = (typed: string) => {
 export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
   const saved = records(source);
   const read = saved.flatMap((raw) => {
-    const found = toMoisture(raw, "report");
-    if (!found) return [];
-    const row = { ...found, unit: unitOf(raw, found.unit) };
+    const row = toMoisture(raw, "report");
+    if (!row) return [];
     const at = new Date(row.recordedAt ?? Number.NaN);
     const surfaceType = typeof raw.surfaceType === "string" ? raw.surfaceType.trim() || null : null;
     const moistureLevel = figure(row.value);
@@ -107,7 +108,7 @@ export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
     read.map((r) => r.goal).filter(usable),
     {},
     // A row with no figure, or a withdrawn one, still says which scales the job used.
-    scaleNamedElsewhere || saved.some((raw) => meterScale(unitOf(raw, typeof raw.unit === "string" ? raw.unit : null)) !== null),
+    scaleNamedElsewhere || saved.some((raw) => meterScale(typeof raw.unit === "string" ? raw.unit : null) !== null),
   );
 
   /** The sign-off asks for a reference for a material the guide doesn't name. A report shows the general guide value. */
@@ -141,8 +142,7 @@ export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
     isMonitoringPoint: goal.isMonitoringPoint,
     date: row.recordedAt,
     readingText: moistureLevel === null ? row.value : inUnit(moistureLevel, row.unit),
-    // The monitoring form kept a target of its own, which may be stricter. Neither is right to judge by alone.
-    ...(row.savedTarget === null ? verdict(goal) : { goalText: "—", status: "—" as const }),
+    ...verdict(goal),
   }));
 
   /** One row for each material and meter scale; the whole guide when nothing was measured. */

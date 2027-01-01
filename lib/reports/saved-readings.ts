@@ -184,7 +184,7 @@ function asArray(value: unknown): unknown[] {
 }
 
 /** Report.moistureReadings: a bare array, or the NIR envelope. */
-export function reportMoistureItems(raw: unknown): unknown[] {
+function reportMoistureItems(raw: unknown): unknown[] {
   const parsed = parseJson(raw);
   if (Array.isArray(parsed)) return parsed;
   if (isRec(parsed)) return asArray(parsed.moistureReadings);
