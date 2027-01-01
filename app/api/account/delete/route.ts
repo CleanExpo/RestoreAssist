@@ -22,6 +22,7 @@
  */
 
 import { businessWorkBlocksDeletion } from "@/lib/account/business-work-guard";
+import { deleteKeepingPilotCosts } from "@/lib/pilot-tester/check-cost";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -189,7 +190,8 @@ export async function POST(request: NextRequest) {
         where: { userId: user.id },
         data: { userId: RETENTION_OWNER_USER_ID },
       };
-      const publicPhotos = await prisma.$transaction(async (tx) => {
+      // The inspections go with the user.
+      const publicPhotos = await deleteKeepingPilotCosts({ userId: user.id }, async (tx) => {
         // RA-7893: deleting this user cascades any organisation they own and
         // its UserInvites, and sets each member's organizationId to null.
         // Stamp each member's leave date and the organisation they left

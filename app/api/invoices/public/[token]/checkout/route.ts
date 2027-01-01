@@ -27,6 +27,7 @@ import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { isChargeable } from "@/lib/invoices/chargeable";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { openInvoiceCheckout } from "@/lib/invoices/checkout-session";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
@@ -88,7 +89,7 @@ export async function POST(
     if (invoice.status === "PAID") {
       return apiError(request, { code: "VALIDATION", message: "This invoice has already been paid.", status: 400 });
     }
-    if (!isChargeable(invoice)) {
+    if (!isChargeable(await withAppliedCredit(prisma, invoice))) {
       return apiError(request, { code: "VALIDATION", message: NOT_AVAILABLE, status: 400 });
     }
 

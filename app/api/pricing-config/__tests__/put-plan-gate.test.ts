@@ -16,7 +16,8 @@ import { NextRequest } from "next/server";
 
 const db = vi.hoisted(() => ({
   users: {} as Record<string, Record<string, unknown>>,
-  foundingGrant: null as { id: string } | null,
+  featureEntitlementFindFirst: vi.fn(),
+  subscriptionEventFindFirst: vi.fn(),
 }));
 const session = vi.hoisted(() => vi.fn());
 const writes = vi.hoisted(() => ({
@@ -40,13 +41,18 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: async ({ where }: { where: { id: string } }) =>
         where.id === "org-a" ? { ownerId: "owner-a" } : null,
     },
-    featureEntitlement: { findFirst: async () => db.foundingGrant },
+    featureEntitlement: { findFirst: db.featureEntitlementFindFirst },
+    subscriptionEvent: { findFirst: db.subscriptionEventFindFirst },
     companyPricingConfig: { upsert: writes.company },
     organizationPricingConfig: { upsert: writes.organization },
   },
 }));
 
 import { PUT } from "../route";
+import {
+  COMPLIMENTARY_PRICE_ID,
+  FOUNDING_TRIAL_GRANTED_EVENT,
+} from "@/lib/billing/founding-trial-grant";
 
 function seed(ownerStatus: string | null) {
   const base = {
@@ -90,7 +96,8 @@ const put = () =>
 
 beforeEach(() => {
   session.mockReset().mockResolvedValue({ user: { id: "tech-a", role: "USER" } });
-  db.foundingGrant = null;
+  db.featureEntitlementFindFirst.mockReset().mockResolvedValue(null);
+  db.subscriptionEventFindFirst.mockReset().mockResolvedValue(null);
   writes.company.mockReset();
   writes.organization.mockReset();
 });
@@ -103,14 +110,55 @@ const asOwner = () =>
 const expectPlanLocked = async () => {
   const res = await put();
   expect(res.status).toBe(403);
-  expect((await res.json()).error?.message).toMatch(/locked for free users/);
+  const { error } = await res.json();
+  expect(error.code).toBe("FORBIDDEN");
+  expect(error.message).toMatch(/locked for free users/);
   expect(writes.company).not.toHaveBeenCalled();
   expect(writes.organization).not.toHaveBeenCalled();
 };
 
+function expectOwnerGrantLookup() {
+  expect(db.featureEntitlementFindFirst).toHaveBeenCalledExactlyOnceWith({
+    where: {
+      stripePriceId: COMPLIMENTARY_PRICE_ID,
+      active: true,
+      workspace: { ownerId: "owner-a" },
+    },
+    select: { id: true },
+  });
+  expect(db.subscriptionEventFindFirst).toHaveBeenCalledExactlyOnceWith({
+    where: { userId: "owner-a", eventType: FOUNDING_TRIAL_GRANTED_EVENT },
+    select: { id: true },
+  });
+}
+
 // The owner passes the DB role check, so these reach the paid-plan lock
 // itself. Without the lock an empty body would fall through to 400.
 describe("PUT /api/pricing-config — paid-plan lock for an ADMIN owner", () => {
+  it("locks an owner on an unexpired ordinary trial without a grant", async () => {
+    seed("TRIAL");
+    db.users["owner-a"].trialEndsAt = new Date(Date.now() + 60_000);
+    asOwner();
+    await expectPlanLocked();
+    expectOwnerGrantLookup();
+  });
+
+  it("lets an unexpired event-only grant reach empty-body validation", async () => {
+    seed("TRIAL");
+    db.users["owner-a"].trialEndsAt = new Date(Date.now() + 60_000);
+    db.subscriptionEventFindFirst.mockResolvedValue({ id: "event" });
+    asOwner();
+    const res = await put();
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatchObject({
+      code: "VALIDATION",
+      message: expect.stringMatching(/Missing required field/),
+    });
+    expectOwnerGrantLookup();
+    expect(writes.company).not.toHaveBeenCalled();
+    expect(writes.organization).not.toHaveBeenCalled();
+  });
+
   it("locks an owner on a TRIAL", async () => {
     seed("TRIAL");
     asOwner();
@@ -120,15 +168,16 @@ describe("PUT /api/pricing-config — paid-plan lock for an ADMIN owner", () => 
   it("lets a Founding Trial owner set their own rates while the trial runs", async () => {
     seed("TRIAL");
     db.users["owner-a"].trialEndsAt = new Date(Date.now() + 60_000);
-    db.foundingGrant = { id: "grant" };
+    db.featureEntitlementFindFirst.mockResolvedValue({ id: "grant" });
     asOwner();
     expect((await put()).status).toBe(400); // past the lock, empty body
+    expect(db.subscriptionEventFindFirst).not.toHaveBeenCalled();
   });
 
   it("locks a Founding Trial owner once the trial has ended", async () => {
     seed("TRIAL");
     db.users["owner-a"].trialEndsAt = new Date(Date.now() - 60_000);
-    db.foundingGrant = { id: "grant" };
+    db.featureEntitlementFindFirst.mockResolvedValue({ id: "grant" });
     asOwner();
     await expectPlanLocked();
   });

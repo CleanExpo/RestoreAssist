@@ -8,6 +8,7 @@ import { getStatusConfig, isDraft, isFinal } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isChargeable } from "@/lib/invoices/chargeable";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { openInvoiceCheckout } from "@/lib/invoices/checkout-session";
 import {
   INVOICE_ONLINE_PAYMENT_UNAVAILABLE_MESSAGE,
@@ -109,7 +110,7 @@ export async function POST(
         });
       }
 
-      if (!isChargeable(invoice)) {
+      if (!isChargeable(await withAppliedCredit(prisma, invoice))) {
         return apiError(request, {
           code: "VALIDATION",
           message:

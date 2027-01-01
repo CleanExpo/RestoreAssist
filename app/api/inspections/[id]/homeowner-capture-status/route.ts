@@ -6,6 +6,7 @@ import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { summarizePendingHomeownerCapture } from "@/lib/sketch/pending-homeowner-summary";
 import { collectRoomsNeedingMeasurement } from "@/lib/sketch/rooms-needing-measurement";
+import { jsonIfDemoInspection } from "@/lib/inspections/demo-inspection-json";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +24,10 @@ export async function GET(
       });
     }
     const { id } = await params;
+
+    const demo = jsonIfDemoInspection(id, "homeowner-capture-status", session.user.id);
+    if (demo) return demo;
+
     const tenancy = await assertInspectionReadable(session, id);
     if (!tenancy.ok) {
       return apiError(request, {

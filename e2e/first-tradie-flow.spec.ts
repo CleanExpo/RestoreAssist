@@ -468,6 +468,7 @@ test("first tradie tomorrow: signup → setup → inspection → report → invo
     const due = new Date();
     due.setDate(due.getDate() + 14);
     const invoiceRes = await page.request.post("/api/invoices", {
+      headers: { "Idempotency-Key": `first-tradie-${stamp}` },
       data: {
         reportId: newReportId,
         customerName: "First Tradie Test Client",

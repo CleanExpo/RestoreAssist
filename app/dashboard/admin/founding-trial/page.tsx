@@ -27,6 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import Cohort from "./Cohort";
 
 interface Outcome {
   status: string;
@@ -157,6 +158,9 @@ export default function FoundingTrialPage() {
   const [overrideReason, setOverrideReason] = useState("");
   const [previewOverride, setPreviewOverride] = useState<string | null>(null);
 
+  // Bumped after a grant so the list below shows the new business.
+  const [granted, setGranted] = useState(0);
+
   const trimmed = lookup.trim();
   const isAbn = /^[\d\s]+$/.test(trimmed);
 
@@ -199,6 +203,7 @@ export default function FoundingTrialPage() {
         setOutcome(null);
       } else if (data.outcome) {
         setOutcome(data.outcome as Outcome);
+        if (data.outcome.status === "granted") setGranted((n) => n + 1);
         if (!apply) {
           setCurrent((data.current as CurrentState | null | undefined) ?? null);
           setCurrentError(typeof data.currentError === "string" ? data.currentError : null);
@@ -260,7 +265,9 @@ export default function FoundingTrialPage() {
           </h1>
           <p className="text-neutral-600 dark:text-neutral-400">
             Every technician seat and add-on free, and the base plan free for
-            90 days. Preview first; nothing changes until you apply.
+            90 days. Preview first; nothing changes until you apply. Applying
+            also starts the business&apos;s weekly feedback and end-of-trial
+            emails.
           </p>
         </div>
         <Badge className="gap-1 bg-amber-500/10 text-amber-700 dark:text-amber-400">
@@ -437,6 +444,8 @@ export default function FoundingTrialPage() {
           )}
         </CardContent>
       </Card>
+
+      <Cohort refreshKey={granted} />
     </div>
   );
 }

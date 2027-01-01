@@ -261,6 +261,9 @@ export async function linearCreateIssue(
     team?: string;
     project?: string;
     priority?: number;
+    /** UUID v4 chosen by the caller, so a repeated create cannot duplicate. */
+    id?: string;
+    labelIds?: string[];
   },
 ): Promise<LinearCreateIssueResult | LinearToolError> {
   const teamId = await resolveTeamId(apiKey, params.team);
@@ -276,6 +279,8 @@ export async function linearCreateIssue(
   if (params.description) input.description = params.description;
   if (projectId) input.projectId = projectId;
   if (typeof params.priority === "number") input.priority = params.priority;
+  if (params.id) input.id = params.id;
+  if (params.labelIds?.length) input.labelIds = params.labelIds;
 
   const query = `mutation MargotIssueCreate($input: IssueCreateInput!) {
     issueCreate(input: $input) {
@@ -295,6 +300,22 @@ export async function linearCreateIssue(
   }
 
   return res.data.issueCreate.issue;
+}
+
+/** The issue with this id, or null when Linear has none (or cannot say). */
+export async function linearFindIssue(
+  apiKey: string,
+  id: string,
+): Promise<LinearCreateIssueResult | null> {
+  const query = `query FindIssue($id: String!) {
+    issue(id: $id) { id identifier url }
+  }`;
+  const res = await linearFetch<{ issue: LinearCreateIssueResult | null }>(
+    apiKey,
+    query,
+    { id },
+  );
+  return "error" in res ? null : res.data.issue;
 }
 
 // ---------------------------------------------------------------------------
