@@ -196,7 +196,7 @@ describe("POST /api/inspections/[id]/generate-scope — RA-7609 clauseRef", () =
     );
     expect(extract).toBeDefined();
     expect(extract?.clauseRef).toBe(expectedClauseRef);
-    expect(extract?.justification).toBe("AI-generated per IICRC S500:2021");
+    expect(extract?.justification).toBe("AI-generated per AS-IICRC S500:2025"); // founder ruling R4
   });
 
   it("gives every wet material its own clause, and the prompt each point's latest reading (RA-8804)", async () => {

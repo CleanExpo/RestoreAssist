@@ -8,7 +8,10 @@ import {
   STANDARD_DESIGNATION_IN_PROSE,
 } from "../authority-catalogue";
 import { buildProvenanceBlock, provenanceLines } from "../provenance";
-import { STANDARDS_VERSIONS } from "../../nir-standards-mapping";
+import {
+  AS_IICRC_ADOPTIONS,
+  STANDARDS_VERSIONS,
+} from "../../nir-standards-mapping";
 
 /**
  * The IICRC standards are a SECOND source of truth with the SAME jurisdiction
@@ -35,24 +38,26 @@ describe("the certificate names the standard that governs THIS job", () => {
     expect(resolved.every((r) => r.isAustralianAdoption)).toBe(true);
   });
 
-  it("uses the ANSI publication on a New Zealand job", () => {
-    // New Zealand has no adoption. Serving it the Australian designation would
-    // name a document that does not govern the job.
+  // Founder rulings R7 and R8 (21/12/2026): NZ cites the same standards as
+  // AU, AS-IICRC S500:2025 for water and AS-IICRC S520:2025 for mould. (R8
+  // replaces "cites AS-IICRC S500:2025 for water and the ANSI S520 on a New
+  // Zealand job" and "keeps the countries' designations different where the
+  // rulings differ".)
+  it("cites the Australian adoptions on a New Zealand job, the same as AU (R7, R8)", () => {
     const resolved = citedStandards(cert(), "NZ");
     expect(resolved.map((r) => r.designation)).toEqual([
-      STANDARDS_VERSIONS.S500.designation,
-      STANDARDS_VERSIONS.S520.designation,
+      AS_IICRC_ADOPTIONS.S500.designation,
+      AS_IICRC_ADOPTIONS.S520.designation,
     ]);
-    expect(resolved.some((r) => r.isAustralianAdoption)).toBe(false);
+    expect(resolved.map((r) => r.designation)).not.toContain(STANDARDS_VERSIONS.S520.designation);
   });
 
-  it("keeps the two countries' designations genuinely different", () => {
-    // The property, not just the strings: if these ever coincide, the test
-    // above would pass while proving nothing about jurisdiction-awareness.
+  it("still resolves by jurisdiction: an INTL job keeps the ANSI publications", () => {
     const au = citedStandards(cert(), "AU").map((r) => r.designation);
     const nz = citedStandards(cert(), "NZ").map((r) => r.designation);
-    expect(au).not.toEqual(nz);
-    for (let i = 0; i < au.length; i++) expect(au[i]).not.toBe(nz[i]);
+    const intl = citedStandards(cert(), "INTL").map((r) => r.designation);
+    expect(nz).toEqual(au);
+    expect(intl).not.toEqual(au);
   });
 
   it("names nothing when the job's country was never recorded", () => {

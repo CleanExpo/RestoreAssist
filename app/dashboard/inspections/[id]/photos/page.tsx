@@ -4,7 +4,7 @@
  * RA-448: Inspection photo evidence screen
  * /dashboard/inspections/[id]/photos
  *
- * Photo grid with S500:2021 label display, inline label editing,
+ * Photo grid with AS-IICRC S500:2025 label display, inline label editing,
  * asbestos stop-work banner, and filter bar.
  * Depends on: RA-446 (types), RA-447 (PATCH endpoint)
  */

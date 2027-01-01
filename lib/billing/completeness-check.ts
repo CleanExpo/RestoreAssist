@@ -73,7 +73,7 @@ export function checkBillingCompleteness(
       code: "MISSING_MOBILISATION",
       severity: "warning",
       message:
-        "No mobilisation / site attendance line item. Every job should carry a mobilisation fee (IICRC S500:2021 §4.1).",
+        "No mobilisation / site attendance line item. Every job should carry a mobilisation fee (AS-IICRC S500:2025 §4.1).",
       suggestedRate: 180,
     });
   }
@@ -86,7 +86,7 @@ export function checkBillingCompleteness(
       code: "MISSING_MONITORING",
       severity: "warning",
       message:
-        "No daily monitoring visit line item. Multi-day drying jobs require documented daily psychrometric readings (S500:2021 §8.3).",
+        "No daily monitoring visit line item. Multi-day drying jobs require documented daily psychrometric readings (AS-IICRC S500:2025 §8.3).",
       suggestedRate: 165,
     });
   }

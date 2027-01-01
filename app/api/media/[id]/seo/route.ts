@@ -29,7 +29,7 @@ import {
 } from "@/lib/media/seo-output";
 import {
   alignedStandardForClaimType,
-  standardCite,
+  standardLabel
 } from "@/lib/nir-standards-mapping";
 
 // ── GET — fetch SEO structured data ───────────────────────────────────────
@@ -322,7 +322,7 @@ function buildSocialMeta(params: {
   const std = alignedStandardForClaimType(asset.inspection?.claimType);
   const description = asset.altText
     ? asset.altText
-    : `Professional restoration inspection documentation${location ? ` in ${location}` : ""}.${std ? ` Inspection photos recorded on a job aligned to IICRC ${standardCite(std)}.` : ""}`;
+    : `Professional restoration inspection documentation${location ? ` in ${location}` : ""}.${std ? ` Inspection photos recorded on a job aligned to ${standardLabel(std)}.` : ""}`;
 
   return {
     ogTitle: title,

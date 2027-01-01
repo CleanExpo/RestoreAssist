@@ -261,7 +261,7 @@ export async function POST(
         quantity: s.quantity ?? 1,
         iicrcReference:
           s.justification?.match(/IICRC S500:(?:2021|2025) §[\d.]+/)?.[0] ??
-          "IICRC S500:2021",
+          "AS-IICRC S500:2025",
         justification: s.justification ?? s.description,
         estimatedAmpsTotal: parseFloat(
           s.specification?.match(/(\d+\.?\d*)A total/)?.[1] ?? "0",
@@ -540,7 +540,7 @@ export async function POST(
                   description: title,
                   autoDetermined: false,
                   source: AI_SCOPE_SOURCE,
-                  justification: iicrcRef ?? "AI-generated per IICRC S500:2021",
+                  justification: iicrcRef ?? "AI-generated per AS-IICRC S500:2025",
                   clauseRef: clauseRefForGeneratedTitle(
                     title,
                     determinedScopeItems,

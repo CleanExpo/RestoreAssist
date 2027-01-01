@@ -11,6 +11,7 @@ vi.mock("@/app/api/test/_helpers", () => ({ testHelpersBlocked: () => blocked.va
 import Page, { metadata } from "@/app/dev/report-experience/canary/page";
 import { REPORT_THEMES } from "@/lib/report-experience/catalog";
 import { findAxeViolations, findMoneyLeaks, findUncitedStandards, hasSentinelPrice } from "@/lib/report-experience/canary/checks";
+import { standardCite } from "@/lib/nir-standards-mapping";
 import { CANARY_AUDIENCES, CANARY_EVIDENCE, CANARY_SEES_MONEY, CANARY_SENTINEL_CENTS, canarySnapshot } from "@/lib/report-experience/canary/scenario";
 import { ReportDesignStudio } from "@/components/report-experience/ReportDesignStudio";
 
@@ -86,7 +87,8 @@ describe("citations on the rendered canary page", () => {
     blocked.value = false;
     const { container } = render(await Page({ searchParams: Promise.resolve({ audience: "owner" }) }));
     const text = container.textContent ?? "";
-    expect(text).toContain("S500:2021");
+    // Founder ruling R4: the page names the water standard as the owner prints it.
+    expect(text).toContain(standardCite("S500"));
     for (const theme of REPORT_THEMES) {
       fireEvent.click(screen.getByRole("button", { name: new RegExp(theme.label, "i") }));
       expect(findUncitedStandards(container.textContent ?? ""), theme.id).toEqual([]);

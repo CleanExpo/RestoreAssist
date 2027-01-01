@@ -1,4 +1,9 @@
 import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
+import {
+  chargeDeferredReport,
+  deferredReportRefusal,
+  reportLimitResponseBody,
+} from "@/lib/report-limits";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -56,6 +61,8 @@ import { moneySafe } from "@/lib/auth/redact-money";
 
 // POST - Generate complete professional inspection report with all 13 sections
 export async function POST(request: NextRequest) {
+  // Whose report limit a refused charge names, for the 402 in the catch.
+  let chargedUserId: string | null = null;
   try {
     const session = await getServerSession(authOptions);
 
@@ -230,6 +237,25 @@ export async function POST(request: NextRequest) {
     );
     if (claimWriterRefusal) return claimWriterRefusal;
 
+    // Founder rulings R9 and R10 (21/12/2026): a job's shell report is charged
+    // when its report is first generated. Refuse early, before any work, when
+    // the account has no report left; the atomic charge is at the save below.
+    chargedUserId = user.id;
+    const owed = report.reportChargePending
+      ? await deferredReportRefusal(report.reportChargePending, user.id)
+      : null;
+    if (owed) {
+      return NextResponse.json(
+        {
+          error: owed.reason,
+          code: owed.code,
+          payRoute: owed.payRoute,
+          upgradeRequired: true,
+        },
+        { status: 402 },
+      );
+    }
+
     // Parse all stored data
     const analysis = report.technicianReportAnalysis
       ? JSON.parse(report.technicianReportAnalysis)
@@ -393,16 +419,25 @@ export async function POST(request: NextRequest) {
         businessInfo: workspaceBusiness(user),
       });
 
-      // Save the structured report as JSON
-      await prisma.report.update({
+      // Save the structured report as JSON, taking a job shell's first-report
+      // charge in the same transaction (R10).
+      const structuredWrite = {
         where: { id: reportId },
         data: {
           detailedReport: JSON.stringify(structuredReportData),
           reportDepthLevel: reportType === "basic" ? "Basic" : "Enhanced",
-          status: "PENDING",
+          status: "PENDING" as const,
           ...aiDraftResetOnGenerate(),
         },
-      });
+      };
+      if (report.reportChargePending) {
+        await prisma.$transaction(async (tx) => {
+          await chargeDeferredReport(report.id, user.id, tx);
+          await tx.report.update(structuredWrite);
+        });
+      } else {
+        await prisma.report.update(structuredWrite);
+      }
 
       return NextResponse.json({
         report: {
@@ -584,7 +619,7 @@ export async function POST(request: NextRequest) {
       });
       if (citationChunks.length > 0) {
         standardsContext += [
-          "\n\n--- CITABLE STANDARD PASSAGES (authoritative tier — cite as edition + section, e.g. S500:2021 §12.5; paraphrase, never reproduce) ---\n",
+          "\n\n--- CITABLE STANDARD PASSAGES (authoritative tier — cite as edition + section, e.g. AS-IICRC S500:2025 §12.5; paraphrase, never reproduce) ---\n",
           formatChunksAsContext(citationChunks),
         ].join("");
         standardsSourceTexts.push(...citationChunks.map((c) => c.content));
@@ -733,7 +768,7 @@ export async function POST(request: NextRequest) {
             safetyPlanContext += [
               "\n\n--- STANDARDS GROUNDING (S500/S520/RIA — apply + cite edition + section, paraphrase, never reproduce) ---\n",
               formatChunksAsContext(groundingChunks),
-              "\nGround the drying-sequence and equipment reasoning above in these passages; cite the clause (e.g. S500:2021 §12.5).",
+              "\nGround the drying-sequence and equipment reasoning above in these passages; cite the clause (e.g. AS-IICRC S500:2025 §12.5).",
             ].join("");
           }
         } catch {
@@ -877,16 +912,25 @@ BUSINESS INFORMATION: If business information is provided in the REPORT DATA sec
     // cross-references, product terms, AU English spelling.
     inspectionReport = localiseForAUNZ(inspectionReport).text;
 
-    // Save the generated report
-    await prisma.report.update({
+    // Save the generated report, taking a job shell's first-report charge in
+    // the same transaction (R10).
+    const generatedWrite = {
       where: { id: reportId },
       data: {
         detailedReport: inspectionReport,
         reportDepthLevel: report.reportDepthLevel || "Enhanced",
-        status: "PENDING",
+        status: "PENDING" as const,
         ...aiDraftResetOnGenerate(),
       },
-    });
+    };
+    if (report.reportChargePending) {
+      await prisma.$transaction(async (tx) => {
+        await chargeDeferredReport(report.id, user.id, tx);
+        await tx.report.update(generatedWrite);
+      });
+    } else {
+      await prisma.report.update(generatedWrite);
+    }
 
     return NextResponse.json({
       // RA-8494: the narrative is written from priced equipment lines.
@@ -897,6 +941,17 @@ BUSINESS INFORMATION: If business information is provided in the REPORT DATA sec
       message: "Inspection report generated successfully",
     });
   } catch (error) {
+    if (
+      chargedUserId &&
+      error instanceof Error &&
+      error.message === "INSUFFICIENT_CREDITS"
+    ) {
+      // R9/R10: the account reached its report limit between the early check
+      // and the save. Nothing was written.
+      return NextResponse.json(await reportLimitResponseBody(chargedUserId), {
+        status: 402,
+      });
+    }
     return fromException(request, error, {
       stage: "generate-inspection-report",
     });

@@ -108,7 +108,7 @@ describe("export pipeline — AU end to end", () => {
     const md = buildScopeNarrative(structured);
     for (const needle of [
       "# Scope of Works",
-      "ANSI/IICRC S500:2021",
+      "AS-IICRC S500:2025", // founder ruling R4
       "SUSPECTED ASBESTOS",
       "Category 3",
       "NOT YET DRY",

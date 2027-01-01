@@ -70,7 +70,7 @@ export interface InclusionCheckResult {
 
 /**
  * Recall a verified S500 section's full citation string
- * ("S500:2021 §12.5.7") by its lib/standards/s500-sections.ts key. Throws
+ * ("AS-IICRC S500:2025 §12.5.7") by its lib/standards/s500-sections.ts key. Throws
  * at module load if the key isn't in that verified index — fail fast
  * rather than silently citing nothing.
  */
@@ -139,7 +139,7 @@ const FIRE_PROMPTS: readonly InclusionPrompt[] = [
     // No verified S700_FIELD_MAP clause covers suppression-water linkage —
     // the clearest gap in the matrix. Edition-level only.
     prompt:
-      "Review prompt: consider whether suppression water present at this fire scene has had its S500:2021 Category and Class recorded as a linked consideration under S700:2025.",
+      "Review prompt: consider whether suppression water present at this fire scene has had its AS-IICRC S500:2025 Category and Class recorded as a linked consideration under S700:2025.",
     checksFields: ["suppressionWaterCategory"],
     severity: "flag",
   },
@@ -148,7 +148,7 @@ const FIRE_PROMPTS: readonly InclusionPrompt[] = [
     claimType: "FIRE",
     standard: "S700",
     prompt:
-      "Standard-aligned consideration: confirm both S700:2025 fire and smoke requirements and S500:2021 water requirements have been considered where suppression water was used.",
+      "Standard-aligned consideration: confirm both S700:2025 fire and smoke requirements and AS-IICRC S500:2025 water requirements have been considered where suppression water was used.",
     checksFields: ["crossStandardBothConsidered"],
     severity: "reminder",
   },
@@ -171,7 +171,7 @@ const BIOHAZARD_PROMPTS: readonly InclusionPrompt[] = [
 ];
 
 /**
- * CONTENTS review prompts (RA-5040 PR2). Grounded at IICRC S500:2021
+ * CONTENTS review prompts (RA-5040 PR2). Grounded at AS-IICRC S500:2025
  * Chapter 14 ("Contents Evaluation, Restoration, and Remediation") — the
  * chapter level only, per lib/standards/s500-sections.ts. CONTENTS has no
  * dedicated field map (no sub-clause has been verified for these specific
@@ -190,7 +190,7 @@ export const CONTENTS_PROMPTS: readonly InclusionPrompt[] = [
     standard: "S500",
     groundedSection: s500Section("14"), // "Contents Evaluation, Restoration, and Remediation"
     prompt:
-      "Review prompt: consider whether a contents inventory and disposition record (keep / clean / dispose) was documented under S500:2021 Chapter 14.",
+      "Review prompt: consider whether a contents inventory and disposition record (keep / clean / dispose) was documented under AS-IICRC S500:2025 Chapter 14.",
     checksFields: ["contentsInventoryDocumented"],
     severity: "flag",
   },
@@ -200,7 +200,7 @@ export const CONTENTS_PROMPTS: readonly InclusionPrompt[] = [
     standard: "S500",
     groundedSection: s500Section("14"),
     prompt:
-      "Standard-aligned consideration: a restorability determination for affected contents should be documented under S500:2021 Chapter 14.",
+      "Standard-aligned consideration: a restorability determination for affected contents should be documented under AS-IICRC S500:2025 Chapter 14.",
     checksFields: ["contentsRestorabilityDetermination"],
     severity: "reminder",
   },
@@ -364,7 +364,7 @@ export function runInclusionCheck(
 
 /**
  * Evaluate the CONTENTS review prompts (contents inventory/disposition +
- * restorability determination, S500:2021 Chapter 14) against a report-like
+ * restorability determination, AS-IICRC S500:2025 Chapter 14) against a report-like
  * data bag. Not reachable via runInclusionCheck's claimType dispatch — see
  * CONTENTS_PROMPTS' doc comment and the PR body's founder-decision section.
  */

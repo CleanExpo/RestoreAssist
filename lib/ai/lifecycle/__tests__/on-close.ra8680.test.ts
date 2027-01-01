@@ -297,7 +297,7 @@ describe("RA-8680: the fixed template names a standard only for a water job", ()
     const text = await textOf("tech-b");
 
     expect(text).toContain(
-      "Applicable standard: IICRC S500:2021 (Standard for Professional Water Damage Restoration).",
+      "Applicable standard: AS-IICRC S500:2025 (Standard for Professional Water Damage Restoration).", // founder ruling R4
     );
     expect(text).not.toContain("carried out");
   });

@@ -314,7 +314,7 @@ export function planDrying(
     phases.push({
       phase: 1,
       label:
-        "Structural drying — air movers + dehumidifiers together (no mould; S500:2021 §12.5).",
+        "Structural drying — air movers + dehumidifiers together (no mould; AS-IICRC S500:2025 §12.5).",
       airMoversAllowed: true,
       lines: single.lines,
       packing: single.packing,

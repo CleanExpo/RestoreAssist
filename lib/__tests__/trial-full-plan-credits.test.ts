@@ -153,7 +153,7 @@ describe("a refund after the owner's plan changes between charge and refund", ()
 
   it("an uncharged charge (a paid plan's trial-only charge) never takes back a monthly slot", async () => {
     // R6: a trial can no longer be let through uncharged; the only uncharged
-    // charge is chargeTrialReport on a plan that is not a trial.
+    // charge is chargeDeferredReport on a report that owed nothing (R10).
     const charge = { charged: false, counter: null } as const;
     owner({ subscriptionStatus: "ACTIVE", trialEndsAt: null }, 0);
     updateMany.mockClear();

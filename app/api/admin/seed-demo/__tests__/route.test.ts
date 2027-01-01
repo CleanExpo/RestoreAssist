@@ -314,7 +314,7 @@ describe("the seeded demo claim", () => {
     const cited = items.filter((i) => typeof i.clauseRef === "string");
     expect(cited.length).toBeGreaterThanOrEqual(4);
     for (const item of cited) {
-      expect(String(item.clauseRef)).toMatch(/^IICRC S500:2021 §\d/);
+      expect(String(item.clauseRef)).toMatch(/^AS-IICRC S500:2025 §\d/); // founder ruling R4
     }
   });
 

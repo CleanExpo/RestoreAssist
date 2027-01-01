@@ -35,6 +35,7 @@ import {
   applicableStandard,
   standardCite,
   type StandardKey,
+  standardLabel
 } from "@/lib/nir-standards-mapping";
 import {
   claimRecommendations,
@@ -192,7 +193,7 @@ export function composePathway(facts: ClaimFacts): ClaimPathway {
   if (mould || claimType === "MOULD") addStd("S520");
   if (hz.biohazard) addStd("S540");
   const lead = standards[0];
-  const leadCite = lead ? `IICRC ${standardCite(lead)}` : null;
+  const leadCite = lead ? `${standardLabel(lead)}` : null;
 
   const ppe = requiredPpe(hazard);
   const drafts: Draft[] = [];
@@ -309,8 +310,10 @@ export function composePathway(facts: ClaimFacts): ClaimPathway {
 
   // ── Standards ────────────────────────────────────────────────────────────
   for (const k of standards) {
-    const adoption = state ? applicableStandard(k, "AU") : null;
-    const cite = `IICRC ${standardCite(k)}`;
+    // Water already names the Australian adoption (founder ruling R4).
+    const governing = applicableStandard(k, "AU");
+    const adoption = state && governing !== standardCite(k) ? governing : null;
+    const cite = standardLabel(k);
     push({
       id: `standards.${k}`,
       section: "standards",
@@ -529,7 +532,7 @@ export function composePathway(facts: ClaimFacts): ClaimPathway {
 
   // ── Fire and smoke checks (defect 4) ─────────────────────────────────────
   if (fire) {
-    const s700 = `IICRC ${standardCite("S700")}`;
+    const s700 = `${standardLabel("S700")}`;
     const roomCount = Math.max(1, rooms.length);
     push(
       {
@@ -786,7 +789,7 @@ export function composePathway(facts: ClaimFacts): ClaimPathway {
         action:
           "Take final moisture readings at the drying goal in every wet area before sign-off.",
         why: "Water is present on this job, so completion must prove materials are dry.",
-        basis: [`IICRC ${standardCite("S500")}`],
+        basis: [`${standardLabel("S500")}`],
         evidence: [ev("MOISTURE_READING", 1)],
         guidance: {
           apprentice:
@@ -1073,10 +1076,14 @@ function buildCustomerBrief(b: BriefInput): CustomerBrief {
 
   // What the standards expect.
   const stds: string[] = b.standards.map((k) => {
-    const adoption = b.state
-      ? ` In Australia, ${applicableStandard(k, "AU")} governs.`
-      : "";
-    return `IICRC ${standardCite(k)}: the industry standard for ${STANDARD_TOPIC[k]}.${adoption}`;
+    // Water already names the Australian adoption (founder ruling R4), so
+    // only a standard cited by its ANSI form gets the extra sentence.
+    const governing = applicableStandard(k, "AU");
+    const adoption =
+      b.state && governing !== standardCite(k)
+        ? ` In Australia, ${governing} governs.`
+        : "";
+    return `${standardLabel(k)}: the industry standard for ${STANDARD_TOPIC[k]}.${adoption}`;
   });
   for (const key of [...b.whsUsed].sort()) {
     stds.push(`Work health and safety: ${whsCustomerLabel(key)}.`);

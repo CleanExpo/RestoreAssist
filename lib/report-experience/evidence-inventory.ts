@@ -77,6 +77,8 @@ export const REPORT_FIELDS: Readonly<Record<string, FieldUse>> = {
   structureChangesSinceLastInspection: "finding",
   previousLeakage: "finding",
   emergencyRepairPerformed: "finding",
+  // R10 billing bookkeeping: does the job shell still owe its first-report charge.
+  reportChargePending: "system",
   reportDepthLevel: "system",
   reportVersion: "shown",
   technicianReportAnalysis: "finding",

@@ -38,7 +38,13 @@ import {
 import { readPlace, stillHere, unimportedPage } from "@/lib/integrations/unimported";
 import { cameIn, isSentOut, notImportable, readMarks } from "@/lib/integrations/synced-marks";
 import { asTicked, countParam, readIds, readObject, readRows, searchParam } from "@/lib/integrations/import-request";
-import { canCreateReport, deductCreditsAndTrackUsage } from "@/lib/report-limits";
+import {
+  MONTHLY_REPORT_LIMIT_CODE,
+  TRIAL_REPORT_LIMIT_CODE,
+  canCreateReport,
+  deductCreditsAndTrackUsage,
+  reportLimitRefusalFor,
+} from "@/lib/report-limits";
 import { saveFirstReportEvent } from "@/lib/analytics/first-report-saved";
 import { mirrorToPostHog } from "@/lib/analytics/track";
 
@@ -323,6 +329,7 @@ export async function POST(
     // Import to reports/claims
     const imported: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];
+    let limitReached = null as Awaited<ReturnType<typeof reportLimitRefusalFor>> | null;
     const { ticked, errors: outOfDate } = asTicked(externalJobs, readRows(body.rows));
     errors.push(...missingFromSync(jobIds, externalJobs), ...outOfDate);
 
@@ -412,6 +419,13 @@ export async function POST(
 
         // Counted like any other new report, and undone with it if it fails.
         if (!allowance.allowed) {
+          // Founder rulings R6 and R9: at the plan's limit, say so below.
+          if (
+            allowance.code === TRIAL_REPORT_LIMIT_CODE ||
+            allowance.code === MONTHLY_REPORT_LIMIT_CODE
+          ) {
+            throw new Error("INSUFFICIENT_CREDITS");
+          }
           throw new ImportRefusedError(allowance.reason || "Cannot create report");
         }
         await deductCreditsAndTrackUsage(session.user.id, tx);
@@ -479,10 +493,8 @@ export async function POST(
           return;
         }
         if (err instanceof Error && err.message === "INSUFFICIENT_CREDITS") {
-          errors.push({
-            id: externalId,
-            error: "No reports left on this plan. Please subscribe to continue",
-          });
+          limitReached = await reportLimitRefusalFor(session.user.id);
+          errors.push({ id: externalId, error: limitReached.reason });
           return;
         }
         // This job's failure alone: the rest are still to be imported.
@@ -505,9 +517,25 @@ export async function POST(
         errors,
         message:
           `Imported ${imported.length} jobs as reports from ${PROVIDER_CONFIG[provider].name}` +
-          (failed > 0 ? `; ${failed} could not be imported` : ""),
+          (failed > 0 ? `; ${failed} could not be imported` : "") +
+          (limitReached ? `. ${limitReached.reason}` : ""),
+        // R9: at the report limit the caller gets the reason, a code and the
+        // upgrade / top-up path, never a silently shortened import.
+        ...(limitReached
+          ? {
+              upgradeRequired: true,
+              limitReached: {
+                code: limitReached.code,
+                reason: limitReached.reason,
+                payRoute: limitReached.payRoute,
+              },
+            }
+          : {}),
       },
-      { status: nothingImported ? 422 : 200 },
+      {
+        status:
+          nothingImported && limitReached ? 402 : nothingImported ? 422 : 200,
+      },
     );
   } catch (error) {
     return fromException(request, error, { stage: "integration-jobs-import" });

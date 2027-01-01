@@ -23,6 +23,7 @@ import {
   JURISDICTIONAL_MATRIX,
   NZ_JURISDICTIONAL_MATRIX,
 } from "@/lib/nir-jurisdictional-matrix";
+import { WATER_STANDARD } from "@/lib/nir-standards-mapping";
 
 /**
  * The legacy year-less form: "S500" directly followed by a space and the section
@@ -31,7 +32,9 @@ import {
  */
 const LEGACY_YEARLESS_S500 = /S500 §/;
 
-describe("IICRC S500 citations carry the :2021 edition year", () => {
+// Founder ruling R4 (21/12/2026): the edition every water citation carries is
+// now the owner's, AS-IICRC S500:2025 (WATER_STANDARD), not S500:2021.
+describe("IICRC S500 citations carry the edition year (the owner's, R4)", () => {
   it("every tiered-completion clauseRef that cites S500 includes the edition year", () => {
     const clauseRefs = [...CRITICAL_FIELDS, ...SUPPLEMENTARY_FIELDS]
       .map((f) => f.clauseRef)
@@ -44,7 +47,7 @@ describe("IICRC S500 citations carry the :2021 edition year", () => {
       expect(ref, `${ref} must cite the S500:2021 edition`).not.toMatch(
         LEGACY_YEARLESS_S500,
       );
-      expect(ref).toContain("S500:2021");
+      expect(ref).toContain(WATER_STANDARD);
     }
   });
 
@@ -52,7 +55,7 @@ describe("IICRC S500 citations carry the :2021 edition year", () => {
     const s500Refs = [
       ...collectStrings(JURISDICTIONAL_MATRIX),
       ...collectStrings(NZ_JURISDICTIONAL_MATRIX),
-    ].filter((s) => s.includes("S500 §") || s.includes("S500:2021 §"));
+    ].filter((s) => s.includes("S500 §") || s.includes(`${WATER_STANDARD} §`));
 
     // Sanity: at least one S500 citation exists in the matrices.
     expect(s500Refs.length).toBeGreaterThan(0);

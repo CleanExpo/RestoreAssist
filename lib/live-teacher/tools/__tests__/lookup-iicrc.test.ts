@@ -31,7 +31,8 @@ describe("lookup_iicrc", () => {
     expect(matches.length).toBeGreaterThan(0);
     expect(matches.some((m) => m.section.startsWith("8.4"))).toBe(true);
     for (const m of matches) {
-      expect(m.citation).toMatch(/^S\d{3}:\d{4} §/u);
+      // R4: water cites AS-IICRC S500:2025; other standards keep "S520:2024".
+      expect(m.citation).toMatch(/^(AS-IICRC )?S\d{3}:\d{4} §/u);
     }
   });
 
@@ -70,7 +71,7 @@ describe("lookup_iicrc", () => {
   it("field-map anchored lookup agrees with the canonical S500 map", async () => {
     const { matches } = await lookupIicrc({
       inspectionId: "insp_1",
-      query: S500_FIELD_MAP.waterCategory.clauseRef.replace(/^S500:2021 §/u, ""),
+      query: S500_FIELD_MAP.waterCategory.clauseRef.replace(/^.*§\s*/u, ""),
     });
     expect(matches[0].citation).toBe(S500_FIELD_MAP.waterCategory.clauseRef);
   });

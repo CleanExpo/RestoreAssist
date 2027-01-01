@@ -74,7 +74,7 @@ describe("evidence inventory", () => {
   }
 
   it("keeps the silent list narrow: keys, bookkeeping timestamps and settings switches only", () => {
-    const SWITCHES = ["isSample", "lastEditedBy", "includeRegulatoryCitations", "reportDepthLevel", "pulseEnabled"];
+    const SWITCHES = ["isSample", "lastEditedBy", "includeRegulatoryCitations", "reportDepthLevel", "pulseEnabled", "reportChargePending"];
     for (const fields of [REPORT_FIELDS, INSPECTION_FIELDS]) {
       for (const [name, use] of Object.entries(fields)) {
         if (use !== "system") continue;

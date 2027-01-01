@@ -49,7 +49,7 @@ const SAFEWORK_BIOHAZARD = "Safe Work Australia — Biological hazards CoP";
 const SAFEWORK_PPE = "Safe Work Australia — PPE Model Code of Practice";
 const ISO_31000_RISK =
   "ISO 31000:2018 risk controls (historically AS/NZS 4360:2004 §3.2)";
-const S500_CAT3 = "S500:2021 §6.3 (Category 3 treatment)";
+const S500_CAT3 = "AS-IICRC S500:2025 §6.3 (Category 3 treatment)";
 const S540_TRAUMA = "IICRC S540:2023 §5";
 const S520_HEPA = "S520:2024 §6.1";
 
@@ -134,7 +134,7 @@ export function generateBiohazardScope(params: {
       itemType: "cat3_sanitation",
       description: "Category 3 sanitation (sewage)",
       justification:
-        "Sewage overflow is Category 3 water per IICRC S500:2021 §6.3 — full sanitation treatment of all affected surfaces.",
+        "Sewage overflow is Category 3 water per AS-IICRC S500:2025 §6.3 — full sanitation treatment of all affected surfaces.",
       iicrcReference: S500_CAT3,
       quantity: area,
       unit: "m²",
@@ -146,7 +146,7 @@ export function generateBiohazardScope(params: {
       itemType: "antimicrobial_pass_1",
       description: "Antimicrobial treatment — first pass",
       justification:
-        "Initial antimicrobial application reduces surface bioburden ahead of mechanical cleaning per S500:2021 §6.3.",
+        "Initial antimicrobial application reduces surface bioburden ahead of mechanical cleaning per AS-IICRC S500:2025 §6.3.",
       iicrcReference: S500_CAT3,
       quantity: area,
       unit: "m²",
@@ -158,7 +158,7 @@ export function generateBiohazardScope(params: {
       itemType: "antimicrobial_pass_2",
       description: "Antimicrobial treatment — second pass",
       justification:
-        "Secondary antimicrobial application after mechanical cleaning, per S500:2021 §6.3 two-pass sewage protocol.",
+        "Secondary antimicrobial application after mechanical cleaning, per AS-IICRC S500:2025 §6.3 two-pass sewage protocol.",
       iicrcReference: S500_CAT3,
       quantity: area,
       unit: "m²",

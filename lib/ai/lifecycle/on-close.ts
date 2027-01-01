@@ -17,7 +17,10 @@ import {
   jobInvoiceOwnerIds,
 } from "@/lib/lifecycle/inspection-invoice";
 import { formatMoney } from "@/lib/locale/format";
-import { standardCite } from "@/lib/nir-standards-mapping";
+import {
+  rewriteLegacyWaterCitations,
+  standardLabel,
+} from "@/lib/nir-standards-mapping";
 import { runLifecycleHook, type LifecycleHookResult } from "./_shared";
 
 export interface BuildCloseSummaryArgs {
@@ -157,7 +160,7 @@ export async function buildCloseSummary(
 const SYSTEM_PROMPT = `You are RestoreAssist's close-summary assistant.
 Draft a concise, client-facing summary (max 200 words) for a completed water
 damage / restoration inspection in Australia. Be warm but professional.
-Cite IICRC S500:2021 §X.Y where relevant. Include: scope completed, the total
+Cite AS-IICRC S500:2025 §X.Y where relevant. Include: scope completed, the total
 billed (including GST) when one is given, warranty period. Never state a
 dollar amount that is not given to you. No internal jargon.`;
 
@@ -209,11 +212,14 @@ function fallbackTemplate(i: BuildInput): string {
 function waterStandardLine(claimType: string | null): string[] {
   if (claimType?.toUpperCase() !== "WATER") return [];
   return [
-    `Applicable standard: IICRC ${standardCite("S500")} (Standard for Professional Water Damage Restoration).`,
+    `Applicable standard: ${standardLabel("S500")} (Standard for Professional Water Damage Restoration).`,
   ];
 }
 
 function applyCitationGuard(text: string, claimType: string | null): string {
+  // Founder ruling R4: a model that still writes the 2021 edition is rewritten
+  // to the owner's citation before anything is shown.
+  text = rewriteLegacyWaterCitations(text);
   // A water draft the model wrote without the standard gets the neutral line.
   if (text.includes("S500:")) return text;
   return [text.trimEnd(), ...waterStandardLine(claimType)].join("\n\n");

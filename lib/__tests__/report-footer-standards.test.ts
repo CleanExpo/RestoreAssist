@@ -34,7 +34,9 @@ describe("report footer standards line tracks the registries", () => {
 
   it("reflects the S500/S520/S700 editions from the registry", () => {
     const line = reportStandardsFooterLine("AU", "VIC", "2026-08-31");
-    expect(line).toContain(`S500:${STANDARDS_VERSIONS.S500.year}`);
+    // Founder ruling R4: water is cited as the Australian adoption only.
+    expect(line).toContain(AS_IICRC_ADOPTIONS.S500.designation);
+    expect(line).not.toContain(`S500:${STANDARDS_VERSIONS.S500.year}`);
     expect(line).toContain(
       `S520 ${STANDARDS_VERSIONS.S520.edition} Ed (${STANDARDS_VERSIONS.S520.year})`,
     );
@@ -69,9 +71,11 @@ describe("the footer NCC citation depends on jurisdiction", () => {
     vi.stubEnv("NCC_EDITION", "");
     const line = reportStandardsFooterLine("NZ");
     expect(line).not.toContain("NCC");
-    // and does not smuggle the Australian adoption in either
-    expect(line).not.toContain("AS-IICRC");
-    expect(line).toContain(`S500:${STANDARDS_VERSIONS.S500.year}`);
+    // Founder rulings R7 and R8: NZ cites the same water and mould
+    // standards as AU. (R8 replaces "not.toContain(S520 adoption)".)
+    expect(line).toContain(AS_IICRC_ADOPTIONS.S500.designation);
+    expect(line).toContain(AS_IICRC_ADOPTIONS.S520.designation);
+    expect(line).not.toContain(`S500:${STANDARDS_VERSIONS.S500.year}`);
   });
 
   it("never prints a bare 'NCC 2022' — superseded nationally since 29/07/2025", () => {

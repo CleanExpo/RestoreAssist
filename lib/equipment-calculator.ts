@@ -2,15 +2,15 @@
  * IICRC S500 Equipment Calculator
  * Converts room dimensions + damage classification → defensible equipment list.
  *
- * Quantities use industry-standard area ratios consistent with IICRC S500:2021
+ * Quantities use industry-standard area ratios consistent with AS-IICRC S500:2025
  * drying practice, rounded UP (ceiling). Ratio subsection numbers are NOT cited
  * because they are not present in the verified section corpus
  * (lib/standards/s500-sections.ts) — citations degrade to the nearest
  * corpus-verified section instead of fabricating subsection numbers:
- *   - Dehumidification sizing  → S500:2021 §12.4.2 (Controlling Humidity and Stabilization)
- *   - Airflow / drying         → S500:2021 §12.5 (Drying)
- *   - AFD / negative air       → S500:2021 §12.3.2 (Engineering Controls)
- *   - Category / Class         → S500:2021 §10.4 (Definitions of Category and Class)
+ *   - Dehumidification sizing  → AS-IICRC S500:2025 §12.4.2 (Controlling Humidity and Stabilization)
+ *   - Airflow / drying         → AS-IICRC S500:2025 §12.5 (Drying)
+ *   - AFD / negative air       → AS-IICRC S500:2025 §12.3.2 (Engineering Controls)
+ *   - Category / Class         → AS-IICRC S500:2025 §10.4 (Definitions of Category and Class)
  *
  * Electrical data comes from lib/equipment-matrix.ts (sourced 230 V specs).
  * Electrical load validation per AS/NZS 3012:2019 80% continuous-load rule,
@@ -41,7 +41,7 @@ export interface EquipmentLineItem {
   label: string;
   quantity: number;
   iicrcRatio: string; // e.g. "1 per 15m²"
-  iicrcReference: string; // e.g. "IICRC S500:2021 §12.4.2"
+  iicrcReference: string; // e.g. "AS-IICRC S500:2025 §12.4.2"
   justification: string; // e.g. "23.5m² ÷ 15m² = 2 air movers required"
   suggestedModel: string; // from equipment-matrix.ts (sourced 230V models)
   estimatedAmpsEach: number; // amp draw per unit @ 230V (equipment-matrix)
@@ -106,7 +106,7 @@ export interface EquipmentCalculatorResult {
 // degrade to the nearest corpus-verified section (see file header).
 // ============================================================
 
-// Air mover ratios (m² per unit) — S500:2021 §12.5 (Drying)
+// Air mover ratios (m² per unit) — AS-IICRC S500:2025 §12.5 (Drying)
 // Exported so other equipment-sizing surfaces (e.g. components/EquipmentSizingGuidelines.tsx,
 // components/DryingPlanTemplates.tsx) delegate to these figures instead of maintaining
 // their own divergent (and previously imperial sq-ft-based) copies.
@@ -117,7 +117,7 @@ export const AIR_MOVER_RATIO: Record<DamageClass, number> = {
   CLASS_4: 10, // 1 per 10m² (specialty drying)
 };
 
-// Dehumidifier ratios (m² per unit) — S500:2021 §12.4.2 (Controlling Humidity
+// Dehumidifier ratios (m² per unit) — AS-IICRC S500:2025 §12.4.2 (Controlling Humidity
 // and Stabilization)
 export const DEHU_RATIO: Record<DamageClass, number> = {
   CLASS_1: 40,
@@ -126,7 +126,7 @@ export const DEHU_RATIO: Record<DamageClass, number> = {
   CLASS_4: 30,
 };
 
-// Air scrubber (AFD) ratios (m² per unit) — S500:2021 §12.3.2 (Engineering
+// Air scrubber (AFD) ratios (m² per unit) — AS-IICRC S500:2025 §12.3.2 (Engineering
 // Controls). Required for all Cat 2/3; optional for Cat 1 at Class 3/4.
 export const AIR_SCRUBBER_RATIO: Record<DamageClass, number> = {
   CLASS_1: 100,
@@ -135,7 +135,7 @@ export const AIR_SCRUBBER_RATIO: Record<DamageClass, number> = {
   CLASS_4: 50,
 };
 
-// Negative air required for Cat 3 — S500:2021 §12.3.2 (Engineering Controls)
+// Negative air required for Cat 3 — AS-IICRC S500:2025 §12.3.2 (Engineering Controls)
 export const NEGATIVE_AIR_RATIO_M2_PER_UNIT = 50;
 
 /** LGRs lose extraction efficiency in cool spaces; desiccants are rated to
@@ -267,7 +267,7 @@ export function calculateEquipment(
       airMoverQty,
       airMoverRatio,
       areaM2,
-      "IICRC S500:2021 §12.5 (Drying)",
+      "AS-IICRC S500:2025 §12.5 (Drying)",
     ),
   );
 
@@ -292,7 +292,7 @@ export function calculateEquipment(
         dehuQty,
         dehuRatio,
         areaM2,
-        "IICRC S500:2021 §12.4.2 (Controlling Humidity and Stabilization)",
+        "AS-IICRC S500:2025 §12.4.2 (Controlling Humidity and Stabilization)",
         reason,
       ),
     );
@@ -303,7 +303,7 @@ export function calculateEquipment(
         dehuQty,
         dehuRatio,
         areaM2,
-        "IICRC S500:2021 §12.4.2 (Controlling Humidity and Stabilization)",
+        "AS-IICRC S500:2025 §12.4.2 (Controlling Humidity and Stabilization)",
       ),
     );
   }
@@ -324,7 +324,7 @@ export function calculateEquipment(
         scrubberQty,
         scrubberRatio,
         areaM2,
-        "IICRC S500:2021 §12.3.2 (Engineering Controls)",
+        "AS-IICRC S500:2025 §12.3.2 (Engineering Controls)",
       ),
     );
   }
@@ -341,7 +341,7 @@ export function calculateEquipment(
         negAirQty,
         NEGATIVE_AIR_RATIO_M2_PER_UNIT,
         areaM2,
-        "IICRC S500:2021 §12.3.2 (Engineering Controls)",
+        "AS-IICRC S500:2025 §12.3.2 (Engineering Controls)",
       ),
     );
   }
@@ -389,7 +389,7 @@ export function calculateEquipment(
     ` · ${totalKwhPerDay} kWh/day`;
   const summary = `${fieldSummary} ≈ $${energyCostPerDay.toFixed(2)}/day electricity`;
 
-  // Category/Class definitions per S500:2021 §10.4
+  // Category/Class definitions per AS-IICRC S500:2025 §10.4
   const iicrcClassification = `Category ${catNum} (${
     catNum === "1"
       ? "Clean Water"

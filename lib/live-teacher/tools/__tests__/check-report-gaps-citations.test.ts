@@ -62,7 +62,8 @@ describe("check_report_gaps clause citations", () => {
     for (const gap of gaps) {
       expect(gap.clauseRef).toBeTruthy();
       expect(gap.clauseRef).not.toBe("Standards reference not found");
-      expect(gap.clauseRef).toMatch(/^S\d{3}:\d{4} §/u);
+      // R4: water cites AS-IICRC S500:2025; other standards keep "S520:2024".
+      expect(gap.clauseRef).toMatch(/^(AS-IICRC )?S\d{3}:\d{4} §/u);
     }
   });
 

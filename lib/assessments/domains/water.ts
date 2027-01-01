@@ -14,7 +14,7 @@
  * Output is **rule-based and deterministic** — no AI required for V1.
  * AI prose enhancement is a follow-up wired through the budget guard.
  *
- * Reference: IICRC S500:2021 (Standard for Professional Water Damage
+ * Reference: AS-IICRC S500:2025 (Standard for Professional Water Damage
  * Restoration) Categories 1–3, Classes 1–4, dry-standards table.
  */
 
@@ -126,7 +126,7 @@ export function buildWaterReport(args: {
   referenceMaterials: number;
 }): { report: AssessmentReport; citations: StandardCitation[] } {
   const cite = (section: string, note?: string): StandardCitation => ({
-    standard: "IICRC S500:2021",
+    standard: "AS-IICRC S500:2025",
     section,
     note,
   });
@@ -307,7 +307,7 @@ export const waterDomain: DomainPlugin = {
         // line on the scope has a defensible standard reference.
         iicrcRef: d.iicrcReference?.trim()
           ? d.iicrcReference
-          : "IICRC S500:2021 §12.5",
+          : "AS-IICRC S500:2025 §12.5",
         notes: d.justification,
       }));
 

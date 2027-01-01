@@ -14,15 +14,18 @@ import {
   getStandardsCitation,
   getFieldMapForClaimType,
   CLAIM_TYPE_PICKER_OPTIONS,
+  standardCite,
 } from "@/lib/nir-standards-mapping";
 
-describe("S500_FIELD_MAP — IICRC S500:2021 edition standardisation (RA-6793)", () => {
-  it("every S500 clause reference uses the canonical 'S500:2021 §X' format", () => {
+// Founder ruling R4 (21/12/2026): the canonical water citation is now
+// "AS-IICRC S500:2025 §X" (WATER_STANDARD), replacing "S500:2021 §X".
+describe("S500_FIELD_MAP — edition standardisation (RA-6793; R4 edition)", () => {
+  it("every S500 clause reference uses the canonical 'AS-IICRC S500:2025 §X' format", () => {
     for (const [key, field] of Object.entries(S500_FIELD_MAP)) {
       expect(
         field.clauseRef,
-        `${key}.clauseRef must cite the S500:2021 edition (RA-6793)`,
-      ).toMatch(/^S500:2021 §/);
+        `${key}.clauseRef must cite the owner's edition (RA-6793, R4)`,
+      ).toMatch(/^AS-IICRC S500:2025 §/);
     }
   });
 
@@ -32,8 +35,8 @@ describe("S500_FIELD_MAP — IICRC S500:2021 edition standardisation (RA-6793)",
     }
   });
 
-  it("the moisture-content clause is exactly 'S500:2021 §10' (assessed in Inspections, not §12.3)", () => {
-    expect(S500_FIELD_MAP.moistureContent.clauseRef).toBe("S500:2021 §10");
+  it("the moisture-content clause is exactly the owner's '§10' citation (assessed in Inspections, not §12.3)", () => {
+    expect(S500_FIELD_MAP.moistureContent.clauseRef).toBe(standardCite("S500", "10"));
   });
 });
 
