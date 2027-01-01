@@ -6,10 +6,9 @@
  * Auto find-or-create Customer.
  */
 
-import { markIntegrationError, logSync } from "../oauth-handler";
-import { confirming, createFailed, noted } from "../nir-delivery";
-import type { Connection } from "../nir-connection";
-import { customerFor, forgetCustomer, rememberCustomer, SAME_NAME_LIMIT, type Customer } from "../nir-customer";
+import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
+import { QuickBooksClient } from "./client";
+import { prisma } from "@/lib/prisma";
 import type { NIRJobPayload } from "../xero/nir-sync";
 import { getGstTreatment } from "@/lib/gst-rules";
 
@@ -20,40 +19,31 @@ function cents(c: number): number {
   return Math.round(c) / 100;
 }
 
-interface QuickBooksCustomer {
-  Id: string;
-  PrimaryEmailAddr?: { Address?: string };
-  PrimaryPhone?: { FreeFormNumber?: string };
-  AlternatePhone?: { FreeFormNumber?: string };
-  Mobile?: { FreeFormNumber?: string };
-}
-
-/** The customers with exactly this name. */
-async function customersNamed(name: string, base: string, headers: Record<string, string>): Promise<Customer[]> {
-  const q = encodeURIComponent(
-    `SELECT * FROM Customer WHERE DisplayName = '${name.replace(/[\\']/g, "\\$&")}' MAXRESULTS ${SAME_NAME_LIMIT}`,
-  );
-  const res = await fetch(`${base}/query?query=${q}`, { headers });
-  if (!res.ok) throw new Error(`QuickBooks couldn't be asked for the customer (${res.status}), so nothing was sent.`);
-  const data = (await res.json()) as { QueryResponse?: { Customer?: QuickBooksCustomer[] } };
-  return (data.QueryResponse?.Customer ?? []).map((c) => ({
-    id: c.Id,
-    emails: [c.PrimaryEmailAddr?.Address],
-    phones: [c.PrimaryPhone, c.Mobile, c.AlternatePhone].map((p) => p?.FreeFormNumber),
-  }));
-}
-
-async function createCustomer(
-  name: string,
+async function findOrCreateCustomer(
+  accessToken: string,
+  realmId: string,
   job: NIRJobPayload,
-  base: string,
-  headers: Record<string, string>,
 ): Promise<string> {
-  const res = await fetch(`${base}/customer`, {
+  const base = `https://quickbooks.api.intuit.com/v3/company/${realmId}`;
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+  const q = encodeURIComponent(
+    `SELECT * FROM Customer WHERE DisplayName = '${job.clientName.replace(/'/g, "''")}'  MAXRESULTS 1`,
+  );
+  const searchRes = await fetch(`${base}/query?query=${q}`, { headers });
+  if (searchRes.ok) {
+    const d = await searchRes.json();
+    const existing = d?.QueryResponse?.Customer?.[0];
+    if (existing?.Id) return existing.Id;
+  }
+  const createRes = await fetch(`${base}/customer`, {
     method: "POST",
     headers,
     body: JSON.stringify({
-      DisplayName: name,
+      DisplayName: job.clientName,
       ...(job.clientEmail && {
         PrimaryEmailAddr: { Address: job.clientEmail },
       }),
@@ -62,33 +52,53 @@ async function createCustomer(
       }),
     }),
   });
-  if (!res.ok) throw new Error(`QBO customer create failed: ${res.statusText}`);
-  const id = (await res.json())?.Customer?.Id;
-  if (!id) throw new Error("QBO customer create: no id in response");
-  return id;
+  if (!createRes.ok)
+    throw new Error(`QBO customer create failed: ${createRes.statusText}`);
+  const created = await createRes.json();
+  return created.Customer.Id;
 }
 
 export async function syncNIRJobToQuickBooks(
   integrationId: string,
   job: NIRJobPayload,
-  { accessToken, company }: Connection,
 ): Promise<{ qboInvoiceId: string; qboDocNumber: string; status: string }> {
-  const base = `https://quickbooks.api.intuit.com/v3/company/${company}`;
+  const tokens = await getTokens(integrationId, "QUICKBOOKS");
+  if (!tokens.accessToken) throw new Error("QuickBooks not connected");
+
+  const integration = await prisma.integration.findUnique({
+    where: { id: integrationId },
+    select: { realmId: true },
+  });
+  if (!integration?.realmId)
+    throw new Error("QuickBooks realm ID missing. Re-connect.");
+
+  let accessToken = tokens.accessToken;
+  if (tokens.isExpired && tokens.refreshToken) {
+    const client = new QuickBooksClient(integrationId, integration.realmId);
+    await client.refreshAccessToken();
+    const freshTokens = await getTokens(integrationId, "QUICKBOOKS");
+    if (!freshTokens.accessToken)
+      throw new Error("QuickBooks token refresh failed");
+    accessToken = freshTokens.accessToken;
+  }
+
+  const customerId = await findOrCreateCustomer(
+    accessToken,
+    integration.realmId,
+    job,
+  );
+  const base = `https://quickbooks.api.intuit.com/v3/company/${integration.realmId}`;
   const headers = {
     Authorization: `Bearer ${accessToken}`,
     Accept: "application/json",
     "Content-Type": "application/json",
   };
-  const books = { integrationId, company, name: "QuickBooks" };
-  const customer = await customerFor(job, books, () => customersNamed(job.clientName, base, headers));
-  const customerId = "id" in customer ? customer.id : await createCustomer(customer.createAs, job, base, headers);
-  await noted(() => rememberCustomer(job.clientId, books, customerId));
   const dueDate = new Date(job.reportDate);
   dueDate.setDate(dueDate.getDate() + 14);
   const jurisdiction = getGstTreatment(job.country);
 
   const invoice = {
-    CustomerRef: { value: customerId },
+    CustomerRef: { value: customerId, name: job.clientName },
     TxnDate: formatDate(job.reportDate),
     DueDate: formatDate(dueDate),
     DocNumber: job.reportNumber,
@@ -135,23 +145,24 @@ export async function syncNIRJobToQuickBooks(
     GlobalTaxCalculation: "TaxExcluded",
   };
 
-  const res = await confirming(() =>
-    fetch(`${base}/invoice`, { method: "POST", headers, body: JSON.stringify(invoice) }),
-  );
+  const res = await fetch(`${base}/invoice`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(invoice),
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    await noted(() => forgetCustomer(job.clientId, books, JSON.stringify(err)));
-    await noted(() => markIntegrationError(integrationId, `QBO error: ${res.statusText}`, "QUICKBOOKS"));
-    throw createFailed(res.status, `QBO API error: ${res.statusText} — ${JSON.stringify(err)}`);
+    await markIntegrationError(integrationId, `QBO error: ${res.statusText}`, "QUICKBOOKS");
+    throw new Error(
+      `QBO API error: ${res.statusText} — ${JSON.stringify(err)}`,
+    );
   }
 
-  const created = await confirming(async () => {
-    const { Id, DocNumber, EmailStatus } = (await res.json())?.Invoice ?? {};
-    if (!Id) throw new Error("QuickBooks took the invoice but didn't say which it is.");
-    return { qboInvoiceId: Id, qboDocNumber: DocNumber, status: EmailStatus || "NeedToSend" };
-  });
-  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "QUICKBOOKS").catch((error) =>
-    console.error("[QuickBooks NIR] sync not logged:", error),
-  );
-  return created;
+  const data = await res.json();
+  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "QUICKBOOKS");
+  return {
+    qboInvoiceId: data.Invoice.Id,
+    qboDocNumber: data.Invoice.DocNumber,
+    status: data.Invoice.EmailStatus || "NeedToSend",
+  };
 }

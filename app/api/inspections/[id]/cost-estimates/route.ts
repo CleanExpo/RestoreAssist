@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 import {
   blockedEstimatePricing,
   estimateCosts,
+  nothingPriced,
   resolveInspectionRates,
 } from "@/lib/nir-cost-estimation";
 import { buildEstimateLines } from "@/lib/estimate-lines";
@@ -27,9 +28,20 @@ import { resolveInspectionFinancialReach } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 
 const postSchema = z.object({
-  /** When true, regenerate even if estimates already exist (default true). */
+  /** Left out or true, the estimate is made again. False keeps the one there is. */
   replace: z.boolean().optional().default(true),
 });
+
+/** What the saved lines come to, the project manager's charge included. */
+function totals(lines: Array<{ subtotal: number; contingency: number | null; total: number }>) {
+  const sum = (amount: (line: (typeof lines)[number]) => number) =>
+    lines.reduce((cents, line) => cents + Math.round(amount(line) * 100), 0) / 100;
+  return {
+    subtotal: sum((line) => line.subtotal),
+    contingency: sum((line) => line.contingency ?? 0),
+    total: sum((line) => line.total),
+  };
+}
 
 export async function GET(
   request: NextRequest,
@@ -130,14 +142,23 @@ export async function POST(
       });
     }
 
-    let replace = true;
+    // No body at all is fine. One that can't be read isn't a yes to replacing.
+    const sent = await request.text();
+    let raw: unknown = {};
     try {
-      const raw = await request.json().catch(() => ({}));
-      const parsed = postSchema.safeParse(raw ?? {});
-      if (parsed.success) replace = parsed.data.replace;
+      if (sent.trim()) raw = JSON.parse(sent);
     } catch {
-      // empty body is fine
+      raw = null;
     }
+    const parsed = postSchema.safeParse(raw);
+    if (!parsed.success) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "replace must be true or false, or be left out",
+        status: 400,
+      });
+    }
+    const { replace } = parsed.data;
 
     const region =
       inspection.propertyPostcode?.length >= 4
@@ -160,6 +181,17 @@ export async function POST(
     // the first one's lines rather than adding to them.
     const outcome = await prisma.$transaction(async (tx) => {
       await lockForPricing(tx, id);
+      const saved = () => tx.costEstimate.findMany({
+        where: { inspectionId: id },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+      // The project manager's charge is the business's own line, not a price.
+      const prices = { inspectionId: id, OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] };
+      if (!replace && (await tx.costEstimate.count({ where: prices })) > 0) {
+        return { kept: await saved() };
+      }
+      // What is changed after the scope is read is newer than its lines.
+      const createdAt = new Date();
       const scopeItems = await tx.scopeItem.findMany({
         where: { inspectionId: id, isSelected: true },
         select: {
@@ -170,7 +202,11 @@ export async function POST(
           unit: true,
           specification: true,
           justification: true,
+          areaId: true,
+          roomId: true,
+          sketchRoomId: true,
         },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       });
       if (scopeItems.length === 0) {
         return { refused: "Select at least one scope item before generating a cost estimate" };
@@ -182,26 +218,23 @@ export async function POST(
       if (isBlockedResult(costEstimate)) return { blocked: costEstimate };
       // Unpriced item types now come back as $0 warning lines (RA-7708), so
       // count priced lines: an estimate with nothing priced is still rejected.
-      if (costEstimate.items.every((item) => item.warning)) {
+      if (nothingPriced(costEstimate)) {
         return {
           refused:
             "No priced lines could be generated from the selected scope items. Check item types against the pricing catalog.",
         };
       }
 
-      if (replace) {
-        await tx.costEstimate.deleteMany({
-          // The project manager's charge is the business's own line, not a price.
-          where: { inspectionId: id, OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] },
-        });
-      }
+      await tx.costEstimate.deleteMany({ where: prices });
 
       await tx.costEstimate.createMany({
         data: buildEstimateLines(costEstimate).map((line) => ({
           inspectionId: id,
+          createdAt,
           ...line,
         })),
       });
+      const costEstimates = await saved();
 
       // Advance status when still pre-estimate (don't regress later states).
       await tx.inspection.updateMany({
@@ -217,24 +250,21 @@ export async function POST(
           userId: session.user.id,
           changes: JSON.stringify({
             itemCount: costEstimate.items.length,
-            total: costEstimate.total,
+            total: totals(costEstimates).total,
             pricingSource: costEstimate.pricingSource,
           }),
         },
       });
 
-      return {
-        costEstimate,
-        costEstimates: await tx.costEstimate.findMany({
-          where: { inspectionId: id },
-          orderBy: { createdAt: "asc" },
-        }),
-      };
+      return { costEstimate, costEstimates };
     });
     if (outcome.refused !== undefined) {
       return apiError(request, { code: "VALIDATION", message: outcome.refused, status: 400 });
     }
     if (outcome.blocked) return blockedPricingResponse(blockedEstimatePricing(outcome.blocked));
+    if (outcome.kept) {
+      return NextResponse.json({ costEstimates: outcome.kept, summary: totals(outcome.kept) });
+    }
     const { costEstimate, costEstimates } = outcome;
 
     void notifyClientStepChange({ inspectionId: id, fromStatus: inspection.status });
@@ -243,9 +273,7 @@ export async function POST(
       {
         costEstimates,
         summary: {
-          subtotal: costEstimate.subtotal,
-          contingency: costEstimate.contingency,
-          total: costEstimate.total,
+          ...totals(costEstimates),
           pricingSource: costEstimate.pricingSource,
           nrpgCompliant: costEstimate.nrpgCompliant,
         },

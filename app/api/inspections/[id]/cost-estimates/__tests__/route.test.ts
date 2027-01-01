@@ -19,7 +19,7 @@ const mockSaved = vi.fn();
 const tx = {
   $queryRaw: vi.fn(),
   scopeItem: { findMany: mockScopeItems },
-  costEstimate: { deleteMany: vi.fn(), createMany: vi.fn(), findMany: mockSaved },
+  costEstimate: { deleteMany: vi.fn(), createMany: vi.fn(), findMany: mockSaved, count: vi.fn() },
   inspection: { updateMany: vi.fn() },
   auditLog: { create: vi.fn() },
 };
@@ -28,7 +28,8 @@ vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => mockGetServerSession(...a),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/nir-cost-estimation", () => ({
+vi.mock("@/lib/nir-cost-estimation", async (original) => ({
+  ...(await original<typeof import("@/lib/nir-cost-estimation")>()),
   estimateCosts: (...a: unknown[]) => mockEstimateCosts(...a),
   resolveInspectionRates: (...a: unknown[]) => mockResolveInspectionRates(...a),
 }));
@@ -134,6 +135,48 @@ describe("cost-estimates POST", () => {
     // The project manager's own line stays.
     expect(tx.costEstimate.deleteMany).toHaveBeenCalledExactlyOnceWith({
       where: { inspectionId: "i1", OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] },
+    });
+  });
+
+  describe("an estimate that is there already", () => {
+    const ask = (body?: string) =>
+      POST(new NextRequest("http://localhost:3001/api/inspections/i1/cost-estimates", { method: "POST", body }), {
+        params: Promise.resolve({ id: "i1" }),
+      });
+    const line = { id: "ce-1", lineKind: null, subtotal: 200, contingency: 0, total: 200 };
+    const contingency = { id: "ce-2", lineKind: null, subtotal: 0, contingency: 20, total: 20 };
+    const manager = { id: "ce-3", lineKind: "SPM", subtotal: 150, contingency: 0, total: 150 };
+    beforeEach(() => {
+      mockFindFirst.mockResolvedValue({ id: "i1", status: "DRAFT", propertyPostcode: "4000" });
+      mockScopeItems.mockResolvedValue([airMovers]);
+      mockEstimateCosts.mockResolvedValue({ items: [{ description: "Air movers", subtotal: 200 }], contingency: 20, total: 220 });
+      mockSaved.mockResolvedValue([manager, line, contingency]);
+      tx.costEstimate.count.mockResolvedValue(2);
+    });
+
+    it("stays as it is when it isn't to be replaced", async () => {
+      const res = await ask(JSON.stringify({ replace: false }));
+      expect(res.status).toBe(200);
+      expect((await res.json()).summary).toMatchObject({ total: 370 });
+      expect(tx.costEstimate.deleteMany).not.toHaveBeenCalled();
+      expect(tx.costEstimate.createMany).not.toHaveBeenCalled();
+    });
+
+    it.each(['{"replace":"false"}', "{replace", "null"])("isn't replaced on a request that says %s", async (body) => {
+      expect((await ask(body)).status).toBe(400);
+      expect(mockTransaction).not.toHaveBeenCalled();
+    });
+
+    it("counts the project manager's charge in what it says the job comes to", async () => {
+      const res = await ask();
+      expect(res.status).toBe(201);
+      expect((await res.json()).summary).toMatchObject({ subtotal: 350, contingency: 20, total: 370 });
+      expect(JSON.parse(tx.auditLog.create.mock.calls[0][0].data.changes).total).toBe(370);
+    });
+
+    it("leaves a draft one that can still be submitted", async () => {
+      await ask();
+      expect(tx.inspection.updateMany.mock.calls[0][0].where.status.in).not.toContain("DRAFT");
     });
   });
 

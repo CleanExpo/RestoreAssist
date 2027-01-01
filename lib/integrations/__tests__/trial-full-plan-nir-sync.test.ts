@@ -8,7 +8,6 @@
  * provider, once its trial has ended. A Founding Trial allowance covers only
  * the report in the workspace its grant is bound to.
  */
-import { deliveryRecords } from "./helpers/delivery-records";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -26,10 +25,8 @@ vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => fals
 vi.mock("@/lib/entitlements/require-addon", () => ({
   getReadyWorkspaceOwnedBy: async () => h.workspace,
 }));
-const deliveries = deliveryRecords();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    get idempotencyRecord() { return deliveries; },
     user: { findUnique: async ({ where }: { where: { id: string } }) => h.users[where.id] ?? null },
     featureEntitlement: { findUnique: async () => h.grant },
     report: {
@@ -45,9 +42,6 @@ vi.mock("@/lib/prisma", () => ({
       ],
     },
   },
-}));
-vi.mock("../nir-connection", () => ({
-  openConnection: async (i: { tenantId?: string }) => ({ accessToken: "synthetic", company: i.tenantId ?? "" }),
 }));
 vi.mock("../xero/nir-sync", () => ({ syncNIRJobToXero: (...a: unknown[]) => h.syncXero(...a) }));
 vi.mock("../quickbooks/nir-sync", () => ({ syncNIRJobToQuickBooks: vi.fn() }));
@@ -76,8 +70,6 @@ const payload = {
   clientName: "Client",
   propertyAddress: "1 Test Street",
   reportNumber: "NIR-1",
-  priced: true,
-  stage: "estimate" as const,
   damageType: "WATER" as const,
   scopeItems: [],
   totalExGST: 0,
@@ -97,7 +89,6 @@ const OWNERS: Record<string, Record<string, unknown>> = {
 };
 
 beforeEach(() => {
-  deliveries.rows.length = 0;
   vi.clearAllMocks();
   h.users = Object.fromEntries(
     Object.entries(OWNERS).map(([id, plan]) => [
@@ -143,7 +134,7 @@ describe("NIR sync — interactive integration access", () => {
     expect(decideIntegrationWork).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: "xero-1", userId: "paid", provider: "XERO", workspaceId: "ws-a" }),
     );
-    expect(h.syncXero).toHaveBeenCalledWith("xero-1", payload, expect.objectContaining({ company: "org-1" }));
+    expect(h.syncXero).toHaveBeenCalledWith("xero-1", payload);
   });
 
   describe("Founding Trial binding", () => {

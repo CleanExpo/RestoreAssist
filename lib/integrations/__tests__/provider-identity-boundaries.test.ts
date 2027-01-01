@@ -22,14 +22,13 @@ import { QuickBooksClient, createQuickBooksClient } from "../quickbooks/client";
 import { MYOBClient, createMYOBClient } from "../myob/client";
 import { ServiceM8Client, createServiceM8Client } from "../servicem8/client";
 import { AscoraClient, createAscoraClient } from "../ascora/client";
-import { openConnection } from "../nir-connection";
+import { syncNIRJobToQuickBooks } from "../quickbooks/nir-sync";
 import { syncNIRJobToMYOB } from "../myob/nir-sync";
+import { syncNIRJobToServiceM8 } from "../servicem8/nir-sync";
 import { syncNIRJobToAscora } from "../ascora/nir-sync";
 import { getValidQuickBooksAccessToken } from "@/lib/services/quickbooks/credentials";
 import { getValidMYOBAccessToken } from "@/lib/services/myob/credentials";
 
-const open = (provider: string) =>
-  openConnection({ id: "synthetic-connection", provider, userId: "synthetic-owner", workspaceId: null });
 const genuine = (provider = "XERO") => ({
   id: "synthetic-connection", userId: "synthetic-owner", workspaceId: null, updatedAt: new Date("2026-10-01"), config: null, provider, name: "Our accounts", icon: null,
   status: "CONNECTED", accessToken: "encrypted:synthetic-access", refreshToken: "encrypted:synthetic-refresh",
@@ -74,32 +73,6 @@ describe("OAuth token and mutation boundaries", () => {
     await expect(getTokens("synthetic-connection", "XERO")).resolves.toMatchObject({ accessToken: "synthetic-access" });
     await storeTokens("synthetic-connection", "synthetic-new", undefined, 3600, "XERO");
     expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ accessToken: "encrypted:synthetic-new" }) }));
-  });
-});
-
-describe.each([
-  ["QUICKBOOKS", () => new QuickBooksClient("synthetic-connection"), "realmId"],
-  ["MYOB", () => new MYOBClient("synthetic-connection"), "tenantId"],
-  ["SERVICEM8", () => new ServiceM8Client("synthetic-connection"), "companyId"],
-] as const)("renewing a %s sign-in", (provider, client, company) => {
-  const renewed = () => new Response(JSON.stringify({ access_token: "renewed", refresh_token: "next", expires_in: 3600 }));
-  beforeEach(() => {
-    for (const key of ["CLIENT_ID", "CLIENT_SECRET", "API_KEY"]) vi.stubEnv(`${provider}_${key}`, "synthetic");
-    state.row = { ...genuine(provider), tokenExpiresAt: new Date("2020-01-01") };
-  });
-
-  it("keeps the new one and its company together", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(renewed());
-    expect(await open(provider)).toEqual({ accessToken: "renewed", company: state.row[company] });
-  });
-
-  it("doesn't put it over another company that was signed in to meanwhile", async () => {
-    vi.mocked(fetch).mockImplementationOnce(async () => {
-      Object.assign(state.row, { accessToken: "encrypted:theirs", refreshToken: "encrypted:theirs-too", [company]: "other" });
-      return renewed();
-    });
-    await expect(open(provider)).rejects.toThrow(/changed/);
-    expect(state.row).toMatchObject({ accessToken: "encrypted:theirs", refreshToken: "encrypted:theirs-too", [company]: "other" });
   });
 });
 
@@ -160,10 +133,10 @@ describe("Xero organisation readiness on OAuth completion", () => {
 
 describe("provider factory and direct-construction boundaries", () => {
   it.each([
-    ["QUICKBOOKS", () => open("QUICKBOOKS")], ["MYOB", () => open("MYOB")], ["SERVICEM8", () => open("SERVICEM8")],
-    ["ASCORA", () => syncNIRJobToAscora("synthetic-connection", {} as never)],
-  ] as const)("refuses to open %s for a job using another provider ID", async (_provider, dispatch) => {
-    await expect(dispatch()).rejects.toThrow(/integration/i);
+    ["QUICKBOOKS", syncNIRJobToQuickBooks], ["MYOB", syncNIRJobToMYOB],
+    ["SERVICEM8", syncNIRJobToServiceM8], ["ASCORA", syncNIRJobToAscora],
+  ] as const)("refuses direct %s NIR dispatch using another provider ID", async (_provider, dispatch) => {
+    await expect(dispatch("synthetic-connection", {} as never)).rejects.toThrow(/integration/i);
     expect(mocks.decrypt).not.toHaveBeenCalled(); expect(mocks.update).not.toHaveBeenCalled(); expect(mocks.updateMany).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
   });
   it("QuickBooks credential service rejects another provider before tokens", async () => {
@@ -187,13 +160,12 @@ describe("provider factory and direct-construction boundaries", () => {
     state.row = { ...genuine("MYOB"), name: "MYOB", tenantId: "canonical-company", companyId: "wrong-company" };
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ Items: [{ UID: "synthetic-customer" }] })))
       .mockResolvedValueOnce(new Response(null, { status: 201, headers: { Location: "https://api.myob.com/accountright/canonical-company/Sale/Invoice/Service/synthetic-sale" } }));
-    const connection = await open("MYOB");
-    await expect(syncNIRJobToMYOB("synthetic-connection", { country: "AU", clientName: "Synthetic client", damageType: "WATER", scopeItems: [], reportDate: new Date("2026-10-01"), reportId: "synthetic-report", reportNumber: "SYN-1", propertyAddress: "Synthetic address" } as never, connection)).resolves.toMatchObject({ myobSaleId: "synthetic-sale" });
+    await expect(syncNIRJobToMYOB("synthetic-connection", { country: "AU", clientName: "Synthetic client", damageType: "WATER", scopeItems: [], reportDate: new Date("2026-10-01"), reportId: "synthetic-report", reportNumber: "SYN-1", propertyAddress: "Synthetic address" } as never)).resolves.toMatchObject({ myobSaleId: "synthetic-sale" });
     for (const [url] of vi.mocked(fetch).mock.calls) expect(String(url)).toContain("/accountright/canonical-company/");
   });
   it("MYOB NIR refuses companyId-only metadata without its canonical company binding", async () => {
     state.row = { ...genuine("MYOB"), name: "MYOB", tenantId: null, companyId: "wrong-company" };
-    await expect(open("MYOB")).rejects.toThrow(/company is missing/i);
+    await expect(syncNIRJobToMYOB("synthetic-connection", {} as never)).rejects.toThrow(/company file ID missing/i);
     expect(fetch).not.toHaveBeenCalled();
   });
   it.each(rejectedRows.slice(0, 3))("rejects legacy AI rows from all generic/direct Xero paths: $name", async row => {

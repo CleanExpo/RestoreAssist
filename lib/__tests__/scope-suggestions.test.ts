@@ -10,7 +10,7 @@ const job = {
   ],
 };
 const on = (itemType: string, over: Partial<ScopedAlready> = {}): ScopedAlready => ({
-  itemType, quantity: 3, isSelected: true, areaId: null, roomId: null, ...over,
+  itemType, quantity: 3, unit: null, isSelected: true, areaId: null, roomId: null, sketchRoomId: null, ...over,
 });
 const suggested = (existing: ScopedAlready[]) =>
   new Map(suggestScopeItems(job, existing).map((item) => [item.itemType, item.quantity]));
@@ -41,7 +41,7 @@ describe("suggested scope items", () => {
   it.each([
     ["area", { areaId: "lounge" }],
     ["room", { roomId: "room-1" }],
-    ["drawn room", { sketchRoom: { name: "lounge " } }],
+    ["drawn room", { sketchRoomId: "drawn", sketchRoom: { name: "lounge " } }],
   ])("cover the other rooms when the work is there for one %s", (_, place) => {
     expect(suggested([on("remove_carpet", place)]).get("remove_carpet")).toBe(5);
   });
@@ -49,5 +49,20 @@ describe("suggested scope items", () => {
   it("add nothing once every room has the work", () => {
     const both = [on("remove_carpet", { areaId: "lounge" }), on("remove_carpet", { areaId: "hall" })];
     expect(suggested(both).has("remove_carpet")).toBe(false);
+  });
+
+  it("go by the area's own record before a drawn room's name", () => {
+    const mixed = on("remove_carpet", { areaId: "lounge", sketchRoomId: "drawn", sketchRoom: { name: "Hall" } });
+    expect(suggested([mixed]).get("remove_carpet")).toBe(5);
+  });
+
+  it("cover every room when the work is for one that is no longer on the job", () => {
+    expect(suggested([on("remove_carpet", { areaId: "gone" })]).get("remove_carpet")).toBe(25);
+  });
+
+  it("measure what a checklist only asks for, unless it was taken off", () => {
+    const asked = { quantity: 1, unit: "job" };
+    expect(suggested([on("antimicrobial_treatment", asked)]).get("apply_antimicrobial")).toBe(25);
+    expect(suggested([on("antimicrobial_treatment", { ...asked, isSelected: false })]).has("apply_antimicrobial")).toBe(false);
   });
 });

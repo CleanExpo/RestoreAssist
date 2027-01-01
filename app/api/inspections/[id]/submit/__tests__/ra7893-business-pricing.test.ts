@@ -87,6 +87,7 @@ vi.mock("@/lib/nir-building-codes", () => ({
   checkBuildingCodeTriggers: vi.fn().mockReturnValue(null),
 }));
 
+const PRICED = { items: [{ description: "Call-out", category: "Other", quantity: 1, unit: "job", rate: 100, subtotal: 100, isEstimated: true }], contingency: 0 };
 const mockEstimateCosts = vi.fn();
 const mockResolveInspectionRates = vi.fn();
 vi.mock("@/lib/nir-cost-estimation", async (original) => ({
@@ -96,7 +97,6 @@ vi.mock("@/lib/nir-cost-estimation", async (original) => ({
 }));
 
 const mockInspectionFindUnique = vi.fn();
-const mockNotificationCreate = vi.fn().mockResolvedValue({});
 const mockInspectionUpdateMany = vi.fn();
 const mockInspectionUpdate = vi.fn().mockResolvedValue({});
 const mockLiveTeacherFindFirst = vi.fn().mockResolvedValue(null);
@@ -120,18 +120,18 @@ vi.mock("@/lib/prisma", () => ({
     },
     pilotObservation: { create: vi.fn().mockResolvedValue({}) },
     auditLog: { create: vi.fn().mockResolvedValue({}) },
-    notification: { create: (...a: unknown[]) => mockNotificationCreate(...a) },
     classification: {
       findFirst: async () => null,
       create: (...a: unknown[]) => mockClassificationCreate(...a),
     },
-    $transaction: (fn: ((tx: unknown) => unknown) | Promise<unknown>[]) =>
-      Array.isArray(fn) ? Promise.all(fn) : fn({
+    $transaction: (fn: (tx: unknown) => unknown) =>
+      fn({
         classification: {
           findFirst: async () => null,
           create: (...a: unknown[]) => mockClassificationCreate(...a),
         },
         $queryRaw: (...a: unknown[]) => mockLock(...a),
+        inspection: { update: (...a: unknown[]) => mockInspectionUpdate(...a) },
         scopeItem: {
           createMany: (...a: unknown[]) => mockScopeItemCreateMany(...a),
           findMany: (...a: unknown[]) => mockScopeItemFindMany(...a),
@@ -228,7 +228,7 @@ describe("submit route — RA-7893 business pricing", () => {
     mockCostEstimateDeleteMany.mockResolvedValue({ count: 0 });
     mockCostEstimateCreateMany.mockResolvedValue({ count: 0 });
     mockLiveTeacherFindFirst.mockResolvedValue(null);
-    mockEstimateCosts.mockResolvedValue({ items: [], contingency: 0 });
+    mockEstimateCosts.mockResolvedValue(PRICED);
   });
 
   it("estimates at the business's rates, resolved from the creator and creation time", async () => {
@@ -305,42 +305,30 @@ describe("submit route — RA-7893 business pricing", () => {
   });
 
   it.each([
-    ["refused", { status: "error", error: "MYOB said no." }, "MYOB said no."],
-    ["took part of", { status: "success", warning: "Add Drying there." }, "Add Drying there."],
-    ["has an older copy of", { status: "skipped", alreadySent: true, error: "It has changed since." }, "It has changed since."],
-    ["named", { provider: "MYOB", status: "skipped", error: "Not ready." }, "MYOB: Not ready."],
-    ["took", { status: "success" }, null],
-  ])("tells the person who submitted when a connected system %s the job", async (_what, result, message) => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch")
-      .mockImplementation(async () => new Response(JSON.stringify({ results: [result] })));
-    mockInspectionFindUnique.mockResolvedValue({ ...inspection, reportId: "report-1" });
+    ["no scope item has a rate", [{ description: "No rate configured: Odd job", warning: "NO_RATE_CONFIGURED", subtotal: 0 }]],
+    ["there is nothing to price", []],
+  ])("keeps what was saved and stays SCOPED when %s", async (_what, items) => {
     mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: BUSINESS_RATES });
+    mockEstimateCosts.mockResolvedValue({ items, contingency: 0 });
     const { POST } = await import("../route");
-    expect((await POST(submit(), params)).status).toBe(200);
-    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const told = mockNotificationCreate.mock.calls.map(([{ data }]) => data).filter((d) => d.type === "WARNING");
-    expect(told).toEqual(message ? [expect.objectContaining({ userId: "member-1", message })] : []);
-    fetchSpy.mockRestore();
+    expect((await (await POST(submit(), params)).json()).status).toBe("SCOPED");
+    expect(mockCostEstimateDeleteMany).not.toHaveBeenCalled();
+    expect(mockCostEstimateCreateMany).not.toHaveBeenCalled();
+    expect(statusesWritten()).not.toContain("ESTIMATED");
   });
 
-  it.each([
-    ["couldn't be reached", () => Promise.reject(new TypeError("no connection")), "couldn't be reached"],
-    ["refused it", async () => new Response(JSON.stringify({ error: { message: "The scope has changed." } }), { status: 409 }), "The scope has changed."],
-    ["failed on it", async () => new Response(JSON.stringify({ error: { message: "P2024 pool" } }), { status: 500 }), "may not have reached"],
-  ])("tells the person who submitted when the sync %s", async (_what, answer, message) => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(answer);
-    mockInspectionFindUnique.mockResolvedValue({ ...inspection, reportId: "report-1" });
+  it("dates the lines from before the scope was read", async () => {
     mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: BUSINESS_RATES });
-    const { POST } = await import("../route");
-    expect((await POST(submit(), params)).status).toBe(200);
-    await vi.waitFor(() => {
-      const [told, ...more] = mockNotificationCreate.mock.calls.map(([{ data }]) => data).filter((d) => d.type === "WARNING");
-      expect(told.message).toContain(message);
-      expect(told.message).not.toContain("P2024");
-      expect(more).toEqual([]);
+    let changed = new Date(0);
+    mockEstimateCosts.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      changed = new Date();
+      return PRICED;
     });
-    fetchSpy.mockRestore();
+    const { POST } = await import("../route");
+    await POST(submit(), params);
+    const [line] = mockCostEstimateCreateMany.mock.calls[0][0].data;
+    expect(line.createdAt.getTime()).toBeLessThan(changed.getTime());
   });
 
   // RA-8281 (B2): a blocked estimate (a price-list rate is not set) is not

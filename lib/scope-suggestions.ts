@@ -5,7 +5,7 @@
  * work on the job already, under another name. Adding it again charges for it
  * twice, and an item they took off or set to nothing was taken off on purpose.
  */
-import { resolveScopeItemType } from "@/lib/nir-cost-estimation";
+import { isMeasured, workOf } from "@/lib/nir-cost-estimation";
 import {
   determineScopeItems,
   type ScopeDeterminationInput,
@@ -15,9 +15,11 @@ import {
 export interface ScopedAlready {
   itemType: string;
   quantity: number | null;
+  unit: string | null;
   isSelected: boolean;
   areaId: string | null;
   roomId: string | null;
+  sketchRoomId: string | null;
   /** The drawn room it is for, which an area goes by the name of. */
   sketchRoom?: { name: string } | null;
 }
@@ -28,18 +30,26 @@ export type PlacedArea = ScopeDeterminationInput["affectedAreas"][number] & {
   roomId?: string | null;
 };
 
-/** Another way of doing the same job, priced at a rate of its own. */
-const SAME_WORK: Record<string, string> = {
-  desiccant_dehumidifier: "install_dehumidification",
-  extract_standing_water_truck: "extract_standing_water",
-};
-
-function workOf(itemType: string): string {
-  const type = resolveScopeItemType(itemType);
-  return SAME_WORK[type] ?? type;
-}
-
 const plain = (name: string) => name.trim().toLowerCase();
+
+/**
+ * The areas an item is for, by the surest thing it says: the area's own record,
+ * then the room's, then the drawn room's name. All of them when it names none.
+ * An item for a room that is no longer on the job leaves these rooms to do.
+ */
+function areasOf(item: ScopedAlready, areas: PlacedArea[]): PlacedArea[] {
+  if (!item.areaId && !item.roomId && !item.sketchRoomId) return areas;
+  const { sketchRoom } = item;
+  for (const is of [
+    (area: PlacedArea) => area.id === item.areaId,
+    (area: PlacedArea) => area.roomId != null && area.roomId === item.roomId,
+    (area: PlacedArea) => sketchRoom != null && plain(area.roomZoneId) === plain(sketchRoom.name),
+  ]) {
+    const found = areas.filter(is);
+    if (found.length > 0) return found;
+  }
+  return [];
+}
 
 export function suggestScopeItems(
   input: Omit<ScopeDeterminationInput, "affectedAreas"> & { affectedAreas: PlacedArea[] },
@@ -48,24 +58,15 @@ export function suggestScopeItems(
   return determineScopeItems(input).flatMap((suggested) => {
     const work = workOf(suggested.itemType);
     const already = existing.filter((item) => workOf(item.itemType) === work);
-    if (already.length === 0) return [suggested];
     // Work that isn't measured by area is done once for the whole job.
-    if (suggested.quantity == null) return [];
+    if (suggested.quantity == null) return already.length > 0 ? [] : [suggested];
 
-    // An item for one room leaves the other rooms to do. One that names no
-    // room, or a room that isn't among these, is taken to be all of it.
-    const done = new Set<string>();
-    for (const item of already) {
-      const area = input.affectedAreas.find(
-        ({ id, roomId, roomZoneId }) =>
-          id === item.areaId ||
-          (roomId && roomId === item.roomId) ||
-          (item.sketchRoom && plain(roomZoneId) === plain(item.sketchRoom.name)),
-      );
-      if (!area) return [];
-      done.add(area.id);
-    }
-    const left = input.affectedAreas.filter(({ id }) => !done.has(id));
+    // A checklist's "1 job" says the work is needed, not how much of it there
+    // is. What is measured here is added, and priced in its place.
+    const settled = already.filter((item) => !item.isSelected || isMeasured(item));
+    const done = new Set(settled.flatMap((item) => areasOf(item, input.affectedAreas)));
+    if (done.size === 0) return [suggested];
+    const left = input.affectedAreas.filter((area) => !done.has(area));
     if (left.length === 0) return [];
     return determineScopeItems({ ...input, affectedAreas: left }).filter(
       (item) => item.itemType === suggested.itemType,

@@ -5,10 +5,9 @@
  * Company-file-scoped. GST/FRE tax codes. 4-xxxx account routing.
  */
 
-import { markIntegrationError, logSync } from "../oauth-handler";
-import { confirming, createFailed, noted } from "../nir-delivery";
-import type { Connection } from "../nir-connection";
-import { customerFor, forgetCustomer, rememberCustomer, SAME_NAME_LIMIT, type Customer } from "../nir-customer";
+import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
+import { MYOBClient } from "./client";
+import { prisma } from "@/lib/prisma";
 import type { NIRJobPayload } from "../xero/nir-sync";
 import { getGstTreatment } from "@/lib/gst-rules";
 
@@ -32,39 +31,30 @@ function getAccountDisplayId(damageType: NIRJobPayload["damageType"]): string {
   }
 }
 
-interface MYOBContact {
-  UID: string;
-  Addresses?: Array<{ Email?: string; Phone1?: string; Phone2?: string; Phone3?: string }> | null;
-}
-
-/** The customers with exactly this name. */
-async function customersNamed(name: string, url: string, headers: Record<string, string>): Promise<Customer[]> {
-  const filter = encodeURIComponent(`CompanyName eq '${name.replace(/'/g, "''")}'`);
-  const res = await fetch(`${url}/Contact/Customer?$filter=${filter}&$top=${SAME_NAME_LIMIT}`, { headers });
-  if (!res.ok) throw new Error(`MYOB couldn't be asked for the customer (${res.status}), so nothing was sent.`);
-  const { Items } = (await res.json()) as { Items?: MYOBContact[] };
-  return (Items ?? []).map(({ UID, Addresses }) => ({
-    id: UID,
-    emails: (Addresses ?? []).map((a) => a.Email),
-    phones: (Addresses ?? []).flatMap((a) => [a.Phone1, a.Phone2, a.Phone3]),
-  }));
-}
-
-/** The id at the end of the address MYOB gives a new record. */
-const newId = (res: Response) => (res.headers.get("Location") || "").split("/").pop() || null;
-
-async function createCustomer(
-  name: string,
+async function findOrCreateCustomer(
+  accessToken: string,
+  companyFileUrl: string,
   job: NIRJobPayload,
-  url: string,
-  headers: Record<string, string>,
 ): Promise<string> {
-  const res = await fetch(`${url}/Contact/Customer`, {
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    "x-myobapi-version": "v2",
+  };
+  const searchUrl = `${companyFileUrl}/Contact/Customer?$filter=CompanyName eq '${encodeURIComponent(job.clientName)}'&$top=1`;
+  const searchRes = await fetch(searchUrl, { headers });
+  if (searchRes.ok) {
+    const d = await searchRes.json();
+    const existing = d?.Items?.[0];
+    if (existing?.UID) return existing.UID;
+  }
+  const createRes = await fetch(`${companyFileUrl}/Contact/Customer`, {
     method: "POST",
     headers,
     body: JSON.stringify({
       IsIndividual: false,
-      CompanyName: name,
+      CompanyName: job.clientName,
       IsActive: true,
       Addresses: [
         {
@@ -75,8 +65,9 @@ async function createCustomer(
       ],
     }),
   });
-  if (!res.ok) throw new Error(`MYOB customer create failed: ${res.statusText}`);
-  const uid = newId(res);
+  if (!createRes.ok)
+    throw new Error(`MYOB customer create failed: ${createRes.statusText}`);
+  const uid = (createRes.headers.get("Location") || "").split("/").pop();
   if (!uid) throw new Error("MYOB customer create: no UID in response");
   return uid;
 }
@@ -84,25 +75,43 @@ async function createCustomer(
 export async function syncNIRJobToMYOB(
   integrationId: string,
   job: NIRJobPayload,
-  { accessToken, company }: Connection,
 ): Promise<{ myobSaleId: string }> {
-  const companyFileUrl = `https://api.myob.com/accountright/${company}`;
+  const tokens = await getTokens(integrationId, "MYOB");
+  if (!tokens.accessToken) throw new Error("MYOB not connected");
+
+  const integration = await prisma.integration.findUnique({
+    where: { id: integrationId },
+    select: { tenantId: true },
+  });
+  if (!integration?.tenantId)
+    throw new Error("MYOB company file ID missing. Re-connect.");
+
+  let accessToken = tokens.accessToken;
+  if (tokens.isExpired && tokens.refreshToken) {
+    const client = new MYOBClient(integrationId);
+    await client.refreshAccessToken();
+    const freshTokens = await getTokens(integrationId, "MYOB");
+    if (!freshTokens.accessToken) throw new Error("MYOB token refresh failed");
+    accessToken = freshTokens.accessToken;
+  }
+
+  const companyFileUrl = `https://api.myob.com/accountright/${integration.tenantId}`;
   const accountDisplayId = getAccountDisplayId(job.damageType);
   const jurisdiction = getGstTreatment(job.country);
+  const customerId = await findOrCreateCustomer(
+    accessToken,
+    companyFileUrl,
+    job,
+  );
   const headers = {
     Authorization: `Bearer ${accessToken}`,
     Accept: "application/json",
     "Content-Type": "application/json",
     "x-myobapi-version": "v2",
   };
-  const books = { integrationId, company, name: "MYOB" };
-  const customer = await customerFor(job, books, () => customersNamed(job.clientName, companyFileUrl, headers));
-  const customerId =
-    "id" in customer ? customer.id : await createCustomer(customer.createAs, job, companyFileUrl, headers);
-  await noted(() => rememberCustomer(job.clientId, books, customerId));
 
   const sale = {
-    Customer: { UID: customerId },
+    Customer: { UID: customerId, Name: job.clientName },
     Date: formatDate(job.reportDate),
     CustomerPurchaseOrderNumber: job.reportNumber,
     IsTaxInclusive: false,
@@ -152,23 +161,21 @@ export async function syncNIRJobToMYOB(
       .join(" | "),
   };
 
-  const res = await confirming(() =>
-    fetch(`${companyFileUrl}/Sale/Invoice/Service`, { method: "POST", headers, body: JSON.stringify(sale) }),
-  );
+  const res = await fetch(`${companyFileUrl}/Sale/Invoice/Service`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(sale),
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    await noted(() => forgetCustomer(job.clientId, books, JSON.stringify(err)));
-    await noted(() => markIntegrationError(integrationId, `MYOB error: ${res.statusText}`, "MYOB"));
-    throw createFailed(res.status, `MYOB API error: ${res.statusText} — ${JSON.stringify(err)}`);
+    await markIntegrationError(integrationId, `MYOB error: ${res.statusText}`, "MYOB");
+    throw new Error(
+      `MYOB API error: ${res.statusText} — ${JSON.stringify(err)}`,
+    );
   }
 
-  const myobSaleId = await confirming(async () => {
-    const id = newId(res);
-    if (!id) throw new Error("MYOB took the sale but didn't say which it is.");
-    return id;
-  });
-  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "MYOB").catch((error) =>
-    console.error("[MYOB NIR] sync not logged:", error),
-  );
+  const myobSaleId =
+    (res.headers.get("Location") || "").split("/").pop() || "unknown";
+  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "MYOB");
   return { myobSaleId };
 }

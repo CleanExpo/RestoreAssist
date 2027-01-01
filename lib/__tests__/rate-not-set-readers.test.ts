@@ -16,8 +16,6 @@ import {
   unsetRates,
 } from "@/lib/pricing/rate-not-set";
 import { getEquipmentDailyRate } from "@/lib/equipment-matrix";
-import { buildEstimateLines } from "@/lib/estimate-lines";
-import { matchEstimate } from "@/lib/estimate-scope-match";
 import { estimateCosts } from "@/lib/nir-cost-estimation";
 
 describe("requireRate", () => {
@@ -97,37 +95,6 @@ describe("what an item is counted in, and what there is a rate for", () => {
   it("blocks the estimate on an unset company rate, whatever the item is counted in", async () => {
     const unset = { dehumidifierLGRDailyRate: null };
     expect(await price(item("lgr_dehumidifier", 5, "hr"), unset)).toMatchObject({ status: "blocked", total: null });
-  });
-
-  const saved = async (one: ReturnType<typeof item>) => {
-    const result = await price(one);
-    return buildEstimateLines(result as never).map((line) => ({ ...line, createdAt: new Date("2026-01-02") }));
-  };
-
-  it("finds an estimate it has just made to be current", async () => {
-    const items = [
-      item("lgr_dehumidifier", 2, "day"),
-      // Its water category can't raise the contingency, as it has no price.
-      item("containment_setup", 4, "rolls", { id: "s2", justification: "Category 3 water" }),
-    ];
-    const result = await estimateCosts(items as never, undefined, undefined, null);
-    const lines = buildEstimateLines(result as never).map((line) => ({ ...line, createdAt: new Date("2026-01-02") }));
-    expect(lines).toHaveLength(3);
-    expect(matchEstimate(lines, items).current).toBe(true);
-  });
-
-  it("doesn't call an old line current that charged hours as days", async () => {
-    const hours = item("lgr_dehumidifier", 5, "hr");
-    const [line] = await saved(item("lgr_dehumidifier", 5, "day"));
-    expect(matchEstimate([line], [hours]).lines[0].match.kind).toBe("changed");
-  });
-
-  it("doesn't call an estimate current that charges the contingency twice", async () => {
-    const one = item("lgr_dehumidifier", 2, "day");
-    const lines = await saved(one);
-    expect(matchEstimate(lines, [one]).current).toBe(true);
-    expect(matchEstimate([...lines, lines[1]], [one]).current).toBe(false);
-    expect(matchEstimate([...lines, { ...lines[1] }], [one]).current).toBe(false);
   });
 });
 

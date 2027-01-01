@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { deliveryRecords } from "./helpers/delivery-records";
 
 const { findFirst, findMany, reportFindFirst, syncXero } = vi.hoisted(() => ({
   findFirst: vi.fn(),
@@ -8,10 +7,8 @@ const { findFirst, findMany, reportFindFirst, syncXero } = vi.hoisted(() => ({
   syncXero: vi.fn(),
 }));
 
-const deliveries = deliveryRecords();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    get idempotencyRecord() { return deliveries; },
     integration: { findFirst, findMany },
     report: { findFirst: reportFindFirst },
     // D-030: the dispatcher asks checkIntegrationAccess before calling a
@@ -25,9 +22,6 @@ vi.mock("@/lib/prisma", () => ({
       }),
     },
   },
-}));
-vi.mock("../nir-connection", () => ({
-  openConnection: async (i: { tenantId?: string }) => ({ accessToken: "synthetic", company: i.tenantId ?? "" }),
 }));
 vi.mock("../xero/nir-sync", () => ({ syncNIRJobToXero: syncXero }));
 vi.mock("../quickbooks/nir-sync", () => ({ syncNIRJobToQuickBooks: vi.fn() }));
@@ -47,8 +41,6 @@ const payload = {
   clientName: "Client",
   propertyAddress: "1 Test Street",
   reportNumber: "NIR-1",
-  priced: true,
-  stage: "estimate" as const,
   damageType: "WATER" as const,
   scopeItems: [],
   totalExGST: 0,
@@ -61,7 +53,6 @@ const payload = {
 describe("NIR specific integration tenant boundary", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    deliveries.rows.length = 0;
     reportFindFirst.mockResolvedValue({ id: "report-1", userId: "owner-user", workspaceId: "workspace-a" });
   });
 
@@ -97,7 +88,7 @@ describe("NIR specific integration tenant boundary", () => {
     findFirst.mockResolvedValue({ id: "synthetic-id", provider: "XERO", name: "Company books", tenantId: "synthetic-org", status: "CONNECTED" });
     syncXero.mockResolvedValue({ xeroInvoiceId: "synthetic-invoice", xeroInvoiceNumber: "SYN-1" });
     await expect(syncNIRToSpecificIntegration("owner-user", "synthetic-id", payload, "XERO")).resolves.toMatchObject({ status: "success" });
-    expect(syncXero).toHaveBeenCalledWith("synthetic-id", payload, { accessToken: "synthetic", company: "synthetic-org" });
+    expect(syncXero).toHaveBeenCalledWith("synthetic-id", payload);
   });
 
   it.each(["workspace-a", null])("fan-out stays inside the source report workspace %s including exact null", async workspaceId => {
@@ -115,7 +106,7 @@ describe("NIR specific integration tenant boundary", () => {
       userId: "owner-user", workspaceId,
       status: { in: ["CONNECTED", "SYNCING", "ERROR"] }, accessToken: { not: null, notIn: [""] },
     } }));
-    expect(syncXero).toHaveBeenCalledExactlyOnceWith("allowed", payload, { accessToken: "synthetic", company: "org-a" });
+    expect(syncXero).toHaveBeenCalledExactlyOnceWith("allowed", payload);
   });
 
   it("rejects an explicit ID from another workspace for the same user", async () => {
@@ -158,7 +149,7 @@ describe("NIR specific integration tenant boundary", () => {
       rowsAre([{ id: "busy", provider: "XERO", name: "Xero", status: "SYNCING", tenantId: "org-a" }]);
       const result = await syncNIRToAllConnectedIntegrations("owner-user", payload);
       expect(result).toMatchObject([{ integrationId: "busy", status: "success" }]);
-      expect(syncXero).toHaveBeenCalledExactlyOnceWith("busy", payload, { accessToken: "synthetic", company: "org-a" });
+      expect(syncXero).toHaveBeenCalledExactlyOnceWith("busy", payload);
     });
 
     it("skips an explicit row with no stored credentials", async () => {

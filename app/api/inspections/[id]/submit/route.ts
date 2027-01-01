@@ -16,6 +16,7 @@ import { suggestScopeItems } from "@/lib/scope-suggestions";
 import { lockForPricing } from "@/lib/estimate-lock";
 import {
   estimateCosts,
+  nothingPriced,
   resolveInspectionRates,
 } from "@/lib/nir-cost-estimation";
 import { isBlockedResult } from "@/lib/pricing/blocked-line";
@@ -35,7 +36,6 @@ import { detectMoistureTrendAnomalies } from "@/lib/compliance/moisture-trend-an
 import { detectDuplicateJob } from "@/lib/compliance/duplicate-detector";
 import { withIdempotency } from "@/lib/idempotency";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
-import { createNotification } from "@/lib/notifications";
 import { onNextAction } from "@/lib/lifecycle/subscribers/next-action";
 import { scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
 import { validateSubmissionPayload } from "@/lib/services/inspection/validate-submission";
@@ -584,24 +584,9 @@ export async function POST(
               Cookie: request.headers.get("cookie") || "",
             },
             body: JSON.stringify(syncPayload),
-          })
-            .then(syncProblems, (err) => {
-              console.error("[NIR Sync] Auto-trigger failed:", err);
-              return ["The connected systems couldn't be reached. Look whether the job is there before syncing it again."];
-            })
-            .then(async (problems) => {
-              if (problems.length === 0) return;
-              await createNotification({
-                userId,
-                type: "WARNING",
-                title: "A job didn't fully reach a connected system",
-                message: problems.join(" "),
-                link: `/dashboard/inspections/${id}`,
-              });
-            })
-            .catch((err) =>
-              console.error("[NIR Sync] Problem not reported:", err),
-            );
+          }).catch((err) =>
+            console.error("[NIR Sync] Auto-trigger failed:", err),
+          );
         } catch (syncErr) {
           console.error(
             "[NIR Sync] Could not trigger integration sync:",
@@ -661,36 +646,6 @@ export async function POST(
     }
   });
 }
-
-/** What the person who submitted has to know of the sync's answer, if anything. */
-async function syncProblems(res: Response): Promise<string[]> {
-  const body = (await res.json().catch(() => null)) as {
-    error?: string | { message?: string };
-    message?: string;
-    results?: Array<{ provider?: string; error?: string; warning?: string }>;
-  } | null;
-  if (!res.ok || !body) {
-    console.error("[NIR Sync] Auto-trigger refused:", res.status);
-    const reason = typeof body?.error === "string" ? body.error : body?.error?.message ?? body?.message;
-    // A fault of ours comes with words nobody outside can use.
-    return [
-      reason && res.status < 500
-        ? `This job wasn't sent to your connected systems. ${reason}`
-        : "This job may not have reached your connected systems. Look there before syncing it again.",
-    ];
-  }
-  // It answers for each system, so a job that one of them refused, left out or
-  // took only in part is still an answer of 200.
-  return (body.results ?? []).flatMap((r) =>
-    [...new Set([r.warning, r.error])]
-      .filter((text): text is string => Boolean(text))
-      .map((text) => (r.provider ? `${SYSTEM_NAMES[r.provider] ?? r.provider}: ${text}` : text)),
-  );
-}
-
-const SYSTEM_NAMES: Record<string, string> = {
-  XERO: "Xero", QUICKBOOKS: "QuickBooks", MYOB: "MYOB", SERVICEM8: "ServiceM8",
-};
 
 // Process complete inspection: classification, scope determination, and cost estimation
 async function processInspectionComplete(
@@ -836,8 +791,8 @@ async function processInspectionComplete(
     const existing = await tx.scopeItem.findMany({
       where: { inspectionId },
       select: {
-        itemType: true, quantity: true, isSelected: true, areaId: true, roomId: true,
-        sketchRoom: { select: { name: true } },
+        itemType: true, quantity: true, unit: true, isSelected: true,
+        areaId: true, roomId: true, sketchRoomId: true, sketchRoom: { select: { name: true } },
       },
     });
     // Each gets its id here, so the cost worked out for it below can name it.
@@ -898,6 +853,9 @@ async function processInspectionComplete(
   // an estimate generated on the job page at the same moment isn't added to.
   const costEstimate = await prisma.$transaction(async (tx) => {
     await lockForPricing(tx, inspectionId);
+    // The lines carry the time the scope was read: what is changed after it,
+    // even while this runs, is newer than they are.
+    const createdAt = new Date();
     const estimate = await estimateCosts(
       await tx.scopeItem.findMany({
         where: { inspectionId, isSelected: true },
@@ -907,7 +865,7 @@ async function processInspectionComplete(
       pricing.rates,
       null,
     );
-    if (isBlockedResult(estimate)) return estimate;
+    if (isBlockedResult(estimate) || nothingPriced(estimate)) return estimate;
     // Rows built by the shared line helper (RA-7708). They take the place of an
     // estimate made before submitting, which priced some of the same work.
     await tx.costEstimate.deleteMany({
@@ -917,8 +875,21 @@ async function processInspectionComplete(
     await tx.costEstimate.createMany({
       data: buildEstimateLines(estimate).map((line) => ({
         inspectionId,
+        createdAt,
         ...line,
       })),
+    });
+    // ESTIMATED is the terminal state of the AI submit pipeline, and saved with
+    // the estimate itself, so that neither stands without the other. Promotion
+    // to the COMPLETED terminal state is owned by the explicit user
+    // CloseJobPrompt flow (SP-A close gate, S500:2021 §5.3 Editability
+    // invariant); auto-promoting here races the user's close action and strips
+    // editability before they confirm. Do NOT re-introduce a terminal-state
+    // write in this route — guarded by
+    // app/api/inspections/[id]/submit/__tests__/no-auto-complete.test.ts.
+    await tx.inspection.update({
+      where: { id: inspectionId },
+      data: { status: "ESTIMATED" },
     });
     return estimate;
   });
@@ -935,17 +906,13 @@ async function processInspectionComplete(
     return { pricingRefused: true as const };
   }
 
-  // Update status to ESTIMATED — terminal state of the AI submit
-  // pipeline. Promotion to the COMPLETED terminal state is owned by
-  // the explicit user CloseJobPrompt flow (SP-A close gate, S500:2021
-  // §5.3 Editability invariant); auto-promoting here races the user's
-  // close action and strips editability before they confirm. Do NOT
-  // re-introduce a terminal-state write in this route — guarded by
-  // app/api/inspections/[id]/submit/__tests__/no-auto-complete.test.ts.
-  await prisma.inspection.update({
-    where: { id: inspectionId },
-    data: { status: "ESTIMATED" },
-  });
+  // An estimate in which nothing has a price isn't one. Whatever was saved
+  // before stays, and the job waits for its prices.
+  if (nothingPriced(costEstimate)) {
+    console.warn(`[submit] ${inspectionId}: no scope item could be priced; cost estimate skipped`);
+    return { pricingRefused: true as const };
+  }
+
   // P1 #11.1 — fire-and-forget next-action nudge.
   void onNextAction(inspectionId, InspectionStatus.ESTIMATED).catch((err) =>
     console.error("[next-action] ESTIMATED nudge failed:", err),

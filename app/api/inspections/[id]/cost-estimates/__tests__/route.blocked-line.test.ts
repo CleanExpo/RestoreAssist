@@ -14,12 +14,13 @@ import { NextRequest } from "next/server";
  * The real engine (estimateCosts) runs; only its rate lookup is replaced.
  */
 
-const { session, findFirst, transaction, createMany, inspectionRates, hiddenRanges } =
+const { session, findFirst, transaction, createMany, deleteMany, inspectionRates, hiddenRanges } =
   vi.hoisted(() => ({
     session: vi.fn(),
     findFirst: vi.fn(),
     transaction: vi.fn(),
     createMany: vi.fn(),
+    deleteMany: vi.fn(),
     inspectionRates: vi.fn(),
     hiddenRanges: new Set<string>(),
   }));
@@ -127,7 +128,10 @@ beforeEach(() => {
   transaction.mockImplementation((work: (tx: unknown) => unknown) => work({
     $queryRaw: vi.fn(),
     scopeItem: { findMany: async () => SCOPE_ITEMS },
-    costEstimate: { deleteMany: vi.fn(), createMany, findMany: async () => [{ id: "ce1" }, { id: "ce2" }] },
+    costEstimate: {
+      deleteMany, createMany,
+      findMany: async () => createMany.mock.calls.flatMap(([{ data }]) => data),
+    },
     inspection: { updateMany: vi.fn() },
     auditLog: { create: vi.fn() },
   }));
@@ -190,6 +194,7 @@ describe("POST cost-estimates: a rate that is not set (RA-8281 B2)", () => {
     expect(body.summary).toBeUndefined();
     expect(body.costEstimates).toBeUndefined();
     expect(createMany).not.toHaveBeenCalled();
+    expect(deleteMany).not.toHaveBeenCalled();
   });
 
   it("never prices the unset rate at $0, the midpoint or a figure from the range", async () => {

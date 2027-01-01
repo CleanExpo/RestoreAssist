@@ -13,15 +13,32 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { computeGstCents, getGstTreatment, type Country } from "@/lib/gst-rules";
 
 vi.mock("../oauth-handler", () => ({
-  getTokens: vi.fn(),
+  getTokens: vi.fn(async () => ({
+    accessToken: "tok",
+    refreshToken: "ref",
+    isExpired: false,
+  })),
   markIntegrationError: vi.fn(),
-  logSync: vi.fn(async () => {}),
+  logSync: vi.fn(),
 }));
 
 vi.mock("@/lib/prisma", () => ({
-  prisma: { integrationSyncLog: { create: vi.fn() } },
+  prisma: {
+    integrationSyncLog: { create: vi.fn() },
+    report: { findUnique: vi.fn(async () => ({ userId: "synthetic-owner", workspaceId: null })) },
+    integration: {
+      findUnique: vi.fn(async () => ({ tenantId: "cf_1", realmId: "realm_1" })),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+  },
 }));
 
+vi.mock("@/lib/services/xero/credentials", () => ({
+  getValidXeroCredentials: vi.fn(async () => ({ ok: true, data: { accessToken: "tok", tenantId: "tenant_1", binding: { id: "synthetic-integration", userId: "synthetic-owner", workspaceId: null, provider: "XERO", status: "CONNECTED", tenantId: "tenant_1", updatedAt: new Date("2026-10-01") } } })),
+}));
+vi.mock("@/lib/services/xero/tenant", () => ({
+  getXeroTenantId: vi.fn(async () => ({ ok: true, data: "tenant_1" })),
+}));
 vi.mock("../xero/account-code-resolver", () => ({
   resolveAccountCodes: vi.fn(async () => new Map()),
   resolveAccountCodeForItemType: vi.fn(),
@@ -32,7 +49,6 @@ import { syncNIRJobToXero } from "../xero/nir-sync";
 import { syncNIRJobToMYOB } from "../myob/nir-sync";
 import { syncNIRJobToQuickBooks } from "../quickbooks/nir-sync";
 
-const connection = { accessToken: "tok", company: "company_1" };
 const PRICED_CENTS = [32500, 17500, 22500, 48400, 105000];
 const CONTINGENCY_CENTS = 27108;
 const EX_GST_CENTS = 253008;
@@ -85,9 +101,8 @@ beforeEach(() => {
     const url = String(input);
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(init.body) : undefined;
-    if (method !== "GET") posted.push({ url, body });
+    if (method === "POST") posted.push({ url, body });
 
-    if (url.includes("/Contacts?")) return jsonResponse({ Contacts: [] });
     if (url.includes("api.xero.com")) {
       return jsonResponse({
         Invoices: [{ InvoiceID: "x1", InvoiceNumber: "INV-1", Status: "DRAFT" }],
@@ -133,7 +148,7 @@ describe.each(["AU", "NZ"] as const)("RA-7736 contingency export (%s)", (country
   const t = getGstTreatment(country);
 
   it("Xero: the contingency is its own line and the lines equal the invoice total", async () => {
-    await syncNIRJobToXero("integ_xero", payload(country), connection);
+    await syncNIRJobToXero("integ_xero", payload(country));
     const invoice = posted.find((p) => p.url.includes("/Invoices"))!.body.Invoices[0];
     expectReconciles(
       country,
@@ -147,7 +162,7 @@ describe.each(["AU", "NZ"] as const)("RA-7736 contingency export (%s)", (country
   });
 
   it("MYOB: the contingency is its own line and the lines equal the invoice total", async () => {
-    await syncNIRJobToMYOB("integ_myob", payload(country), connection);
+    await syncNIRJobToMYOB("integ_myob", payload(country));
     const sale = posted.find((p) => p.url.includes("/Sale/Invoice/Service"))!.body;
     expectReconciles(
       country,
@@ -161,7 +176,7 @@ describe.each(["AU", "NZ"] as const)("RA-7736 contingency export (%s)", (country
   });
 
   it("QuickBooks: the contingency is its own line and the lines equal the invoice total", async () => {
-    await syncNIRJobToQuickBooks("integ_qbo", payload(country), connection);
+    await syncNIRJobToQuickBooks("integ_qbo", payload(country));
     const invoice = posted.find((p) => p.url.endsWith("/invoice"))!.body;
     expectReconciles(
       country,
@@ -174,18 +189,3 @@ describe.each(["AU", "NZ"] as const)("RA-7736 contingency export (%s)", (country
     );
   });
 });
-
-it.each([["VIC", ["Damage Type", "State"]], [undefined, ["Damage Type"]]])(
-  "Xero: a job in %s is tracked by %o, and never by a state that isn't its own",
-  async (propertyState, names) => {
-    await syncNIRJobToXero("integ_xero", { ...payload("AU"), propertyState }, connection);
-    const [invoice] = posted.find((p) => p.url.endsWith("/Invoices"))!.body.Invoices;
-    // Every line that carries an amount, the contingency included.
-    const priced = invoice.LineItems.filter((line: any) => line.LineAmount > 0);
-    expect(priced).toHaveLength(PRICED_CENTS.length + 1);
-    for (const line of priced) {
-      expect(line.TrackingCategories.map((t: any) => t.Name)).toEqual(names);
-      if (propertyState) expect(line.TrackingCategories[1].Option).toBe(propertyState);
-    }
-  },
-);

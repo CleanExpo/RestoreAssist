@@ -16,9 +16,6 @@ import {
   resolveAccountCodeForItemType,
 } from "./account-code-resolver";
 import { isKnownItemType } from "@/lib/progress/integrations/xero-category";
-import { confirming, createFailed, noted } from "../nir-delivery";
-import type { Connection } from "../nir-connection";
-import { customerFor, forgetCustomer, rememberCustomer, SAME_NAME_LIMIT, type Customer } from "../nir-customer";
 import { getGSTTreatment } from "../../gst-treatment-rules";
 import { getGstTreatment, type Country } from "@/lib/gst-rules";
 
@@ -78,15 +75,13 @@ export interface NIRJobPayload {
   reportId: string;
   country: Country;
   currency: "AUD" | "NZD";
-  /** The client's own record, which keeps the customer they were given. */
-  clientId?: string;
   clientName: string;
   clientEmail?: string;
   clientPhone?: string;
   clientAddress?: string;
   clientABN?: string; // RA-870: ABN → Xero Contact.TaxNumber for ATO reporting
   propertyAddress: string;
-  propertyState?: string; // RA-855: Australian state for the Xero tracking category; left out when it isn't known
+  propertyState?: string; // RA-855: Australian state for Xero Tracking Category (defaults to QLD)
   reportNumber: string;
   damageType:
     | "WATER"
@@ -105,12 +100,6 @@ export interface NIRJobPayload {
    * accounting sync exports it as its own taxable line.
    */
   contingencyExGST?: number;
-  /** False before there is a cost estimate: there is nothing to invoice yet. */
-  priced: boolean;
-  /** How far the job is. "work" is under way or being billed, "finished" is closed. */
-  stage: "estimate" | "work" | "finished";
-  /** When it was finished, if that is known. */
-  finishedAt?: Date;
   totalExGST: number; // cents
   gstAmount: number; // cents
   totalIncGST: number; // cents
@@ -128,46 +117,32 @@ function cents(c: number): number {
   return Math.round(c) / 100;
 }
 
-/** The contacts with exactly this name. */
-async function contactsNamed(name: string, headers: Record<string, string>): Promise<Customer[]> {
-  const where = `Name=="${name.replace(/["\\]/g, "\\$&")}"`;
-  const res = await fetch(
-    `https://api.xero.com/api.xro/2.0/Contacts?where=${encodeURIComponent(where)}&page=1&pageSize=${SAME_NAME_LIMIT}`,
-    { headers },
-  );
-  if (!res.ok) throw new Error(`Xero couldn't be asked for the customer (${res.status}), so nothing was sent.`);
-  const { Contacts = [] } = (await res.json()) as {
-    Contacts?: Array<{
-      ContactID: string;
-      EmailAddress?: string;
-      Phones?: Array<{ PhoneAreaCode?: string; PhoneNumber?: string }>;
-    }>;
-  };
-  return Contacts.map((contact) => ({
-    id: contact.ContactID,
-    emails: [contact.EmailAddress],
-    phones: (contact.Phones ?? []).map((p) => `${p.PhoneAreaCode ?? ""}${p.PhoneNumber ?? ""}`),
-  }));
-}
-
 export async function syncNIRJobToXero(
   integrationId: string,
   job: NIRJobPayload,
-  connection: Connection,
 ): Promise<{
   xeroInvoiceId: string;
   xeroInvoiceNumber: string;
   status: string;
 }> {
-  const { accessToken, company: tenantId, binding } = connection;
-  const headers = {
-    Authorization: `Bearer ${accessToken}`,
-    "Xero-tenant-id": tenantId,
-    "Content-Type": "application/json",
-    Accept: "application/json",
-  };
-  const books = { integrationId, company: tenantId, name: "Xero" };
-  const customer = await customerFor(job, books, () => contactsNamed(job.clientName, headers));
+  const report = await prisma.report.findUnique({
+    where: { id: job.reportId }, select: { userId: true, workspaceId: true },
+  });
+  if (!report) throw new Error("Xero NIR source report is unavailable");
+  // Service-layer credentials result — preserve throw-based contract for this
+  // module (callers rely on the existing reject semantics on token failure).
+  const credResult = await getValidXeroCredentials(integrationId, { expectedUserId: report.userId, expectedWorkspaceId: report.workspaceId });
+  if (!credResult.ok) {
+    console.error("[XeroNirSync]", {
+      integrationId,
+      reason: credResult.reason,
+      detail: credResult.detail,
+    });
+    throw new Error(
+      `Xero credentials unavailable (${credResult.reason}): ${credResult.detail ?? "no detail"}`,
+    );
+  }
+  const { accessToken, tenantId, binding } = credResult.data;
   // RA-869: Per-category account code routing (cached per integration, 5-min TTL).
   // Supports client-configured mappings in XeroAccountCodeMapping; falls back to
   // built-in defaults for canonical categories (LABOUR/EQUIPMENT/MATERIALS/
@@ -207,11 +182,6 @@ export async function syncNIRJobToXero(
   // RA-855: Damage-type account code fallback (STORM→203, BIOHAZARD→204, etc.)
   const damageAccountCode = getDamageTypeAccountCode(job.damageType);
   const jurisdiction = getGstTreatment(job.country);
-  // RA-855: Tracking categories — Xero reports can filter by Damage Type + State
-  const trackingCategories = [
-    { Name: "Damage Type", Option: job.damageType },
-    ...(job.propertyState ? [{ Name: "State", Option: job.propertyState }] : []),
-  ];
 
   const lineItems = [
     ...job.scopeItems.map((item, idx) => {
@@ -238,7 +208,11 @@ export async function syncNIRJobToXero(
         AccountCode: resolved.accountCode,
         TaxType: taxType,
         LineAmount: cents(item.subtotalExGST),
-        TrackingCategories: trackingCategories,
+        // RA-855: Tracking categories — Xero reports can filter by Damage Type + State
+        TrackingCategories: [
+          { Name: "Damage Type", Option: job.damageType },
+          { Name: "State", Option: job.propertyState ?? "QLD" },
+        ],
       };
     }),
     // RA-7736: taxed at the jurisdiction rate, as on the invoice.
@@ -251,7 +225,10 @@ export async function syncNIRJobToXero(
             AccountCode: damageAccountCode,
             TaxType: jurisdiction.xeroTaxType,
             LineAmount: cents(job.contingencyExGST),
-            TrackingCategories: trackingCategories,
+            TrackingCategories: [
+              { Name: "Damage Type", Option: job.damageType },
+              { Name: "State", Option: job.propertyState ?? "QLD" },
+            ],
           },
         ]
       : []),
@@ -270,9 +247,8 @@ export async function syncNIRJobToXero(
 
   const invoice = {
     Type: "ACCREC",
-    // Only a new contact brings details. Those of one that is there are theirs.
-    Contact: "id" in customer ? { ContactID: customer.id } : {
-      Name: customer.createAs,
+    Contact: {
+      Name: job.clientName,
       ...(job.clientEmail && { EmailAddress: job.clientEmail }),
       ...(job.clientPhone && {
         Phones: [{ PhoneType: "DEFAULT", PhoneNumber: job.clientPhone }],
@@ -289,47 +265,36 @@ export async function syncNIRJobToXero(
     CurrencyCode: job.currency,
   };
 
-  const res = await confirming(() => fetch("https://api.xero.com/api.xro/2.0/Invoices", {
-    // POST would change whichever invoice already has this number. PUT only
-    // makes a new one, and is refused when the number is taken.
-    method: "PUT",
-    headers,
+  const res = await fetch("https://api.xero.com/api.xro/2.0/Invoices", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Xero-tenant-id": tenantId,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
     body: JSON.stringify({ Invoices: [invoice] }),
-  }));
+  });
 
   if (!res.ok) {
-    const said = await res.text().catch(() => "");
-    const message = /must be unique/i.test(said)
-      ? `Xero already has an invoice numbered ${job.reportNumber}. Change its number there, or remove it, then send this job again.`
-      : `Xero invoice request failed (${res.status})`;
-    await noted(() => forgetCustomer(job.clientId, books, said));
-    if (binding) await noted(() => updateXeroBinding(binding, { status: "ERROR", syncError: message }));
-    await noted(() => prisma.integrationSyncLog.create({ select: { id: true }, data: {
+    const message = `Xero invoice request failed (${res.status})`;
+    await updateXeroBinding(binding, { status: "ERROR", syncError: message });
+    await prisma.integrationSyncLog.create({ select: { id: true }, data: {
       integrationId, syncType: "FULL", status: "FAILED", recordsProcessed: 0,
       recordsFailed: 1, errorMessage: message, completedAt: new Date(),
-    } }));
-    throw createFailed(res.status, message);
+    } });
+    throw new Error(message);
   }
 
-  const created = await confirming(async () => {
-    const data = await res.json();
-    if (!data.Invoices?.[0]?.InvoiceID) throw new Error("Xero returned empty invoice response");
-    return data.Invoices[0];
-  });
+  const data = await res.json();
+  const created = data.Invoices?.[0];
+  if (!created) throw new Error("Xero returned empty invoice response");
 
-  // The invoice is in Xero now. A note about it that can't be saved here
-  // doesn't make it a failure.
-  await noted(async () => {
-    const contactId = "id" in customer ? customer.id : created.Contact?.ContactID;
-    if (contactId) await rememberCustomer(job.clientId, books, contactId);
-  });
-  await confirming(async () => {
-    if (binding) await updateXeroBinding(binding, { lastSyncAt: new Date(), syncError: null });
-    await prisma.integrationSyncLog.create({ select: { id: true }, data: {
-      integrationId, syncType: "FULL", status: "SUCCESS", recordsProcessed: 1,
-      recordsFailed: 0, completedAt: new Date(),
-    } });
-  }).catch((error) => console.error("[XeroNirSync] sync not logged:", error));
+  await updateXeroBinding(binding, { lastSyncAt: new Date(), syncError: null });
+  await prisma.integrationSyncLog.create({ select: { id: true }, data: {
+    integrationId, syncType: "FULL", status: "SUCCESS", recordsProcessed: 1,
+    recordsFailed: 0, completedAt: new Date(),
+  } });
   return {
     xeroInvoiceId: created.InvoiceID,
     xeroInvoiceNumber: created.InvoiceNumber,
