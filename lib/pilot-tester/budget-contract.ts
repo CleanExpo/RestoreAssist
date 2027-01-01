@@ -6,7 +6,8 @@
  * reconciliation value from persisted server receipts.
  */
 import { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/prisma";
+import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
+import { pilotPrisma as prisma } from "@/lib/pilot-tester/turns";
 import { hasPermission } from "@/lib/workspace/permissions";
 
 export const PILOT_SANDBOX_MARKER = "RESTOREASSIST_PILOT_SANDBOX_V1";
@@ -60,6 +61,13 @@ export async function approvePilotNoChargeInTransaction(
   }
   const approvalCount = new Set(approvals.map((approval) => approval.approvedById)).size;
   return { approved: approvalCount >= 2, approvalCount };
+}
+
+/** The least an unsettled receipt can be settled at: the part of its charge that
+ * is proven. It is kept where the reply goes when the request succeeds. */
+export function provenPilotCostUsd(reply: Prisma.JsonValue): number {
+  const proven = reply && typeof reply === "object" && !Array.isArray(reply) ? reply.provenCostUsd : 0;
+  return typeof proven === "number" ? proven : 0;
 }
 
 export function startOfTodayUtc(now = new Date()): Date {
@@ -133,11 +141,13 @@ export async function requirePilotWorkspaceActorInTransaction(
 /** Keep the mutable workspace/RBAC rows locked for the complete provider
  * operation. Revocation writers must update/delete one of these rows and will
  * therefore serialize after the provider request. Re-check after acquiring
- * the RBAC locks so a revocation racing the first read cannot slip through. */
+ * the RBAC locks so a revocation racing the first read cannot slip through.
+ * This holds a connection until the operation ends, so the operation must be
+ * the provider request alone, or database work that uses its `tx`. */
 export async function withPilotWorkspaceProviderAuthority<T>(
   actorUserId: string,
   workspaceId: string,
-  operation: () => Promise<T>,
+  operation: (tx: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T> {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`);
@@ -156,7 +166,7 @@ export async function withPilotWorkspaceProviderAuthority<T>(
       FOR UPDATE OF wm, mrb, wr, rp, p
     `);
     await requirePilotWorkspaceActorInTransaction(tx, actorUserId, workspaceId);
-    return operation();
+    return operation(tx);
   }, {
     isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     maxWait: 5_000,
@@ -388,20 +398,12 @@ export async function claimPilotGeneration(input: {
     }
     const reservation = await tx.pilotBudgetReservation.findFirst({
       where: { id: input.reservationId, workspaceId: input.workspaceId, reconciledAt: null, expiresAt: { gt: new Date() } },
-      include: {
-        assessmentGenerations: { select: { costEstimateUsd: true } },
-        generationReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-        judgeReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-        adjusterReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-      },
+      include: PILOT_COMMITTED_ROWS,
     });
     if (!reservation) throw new PilotContractError(404, "NOT_FOUND", "Active pilot reservation not found");
-    const committed = reservation.assessmentGenerations.reduce((sum, row) => sum + Number(row.costEstimateUsd ?? 0), 0) +
-      Number(reservation.judgeCostUsd ?? 0) + Number(reservation.adjusterCostUsd ?? 0) + Number(reservation.failedAttemptCostUsd ?? 0) +
-      reservation.generationReceipts.reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0) +
-      reservation.judgeReceipts.reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0) +
-      reservation.adjusterReceipts.reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0);
-    if (Number(reservation.reservedUsd) - committed + 1e-9 < input.authorisedMaxCostUsd) {
+    const committed = pilotCommittedUsd(reservation);
+    const remaining = Number(reservation.reservedUsd) - committed;
+    if (!Number.isFinite(remaining) || remaining + 1e-9 < input.authorisedMaxCostUsd) {
       throw new PilotContractError(409, "PILOT_RESERVATION_EXCEEDED", "Pilot reservation cannot guarantee the generation maximum cost");
     }
     const row = await tx.pilotGenerationReceipt.create({ data: {
@@ -449,6 +451,8 @@ export async function markPilotGenerationUnresolved(input: { receiptId: string; 
 export async function resolveUnresolvedPilotGeneration(input: {
   workspaceId: string; receiptId: string; outcome: "CHARGED" | "CONFIRMED_NOT_CHARGED";
   costUsd: number; evidenceReference: string; actorUserId: string;
+  /** Set when only a deleted inspection's check of this kind may be settled. */
+  movedCheck?: "JUDGE" | "ADJUSTER";
 }) {
   if (!input.actorUserId || !["CHARGED", "CONFIRMED_NOT_CHARGED"].includes(input.outcome) || !Number.isFinite(input.costUsd) ||
       (input.outcome === "CHARGED" ? input.costUsd <= 0 : input.costUsd !== 0) ||
@@ -458,7 +462,10 @@ export async function resolveUnresolvedPilotGeneration(input: {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
-    const row = await tx.pilotGenerationReceipt.findFirst({ where: { id: input.receiptId, workspaceId: input.workspaceId } });
+    const row = await tx.pilotGenerationReceipt.findFirst({ where: {
+      id: input.receiptId, workspaceId: input.workspaceId,
+      ...(input.movedCheck ? { assessmentType: `${input.movedCheck}_CHECK` } : {}),
+    } });
     if (!row) throw new PilotContractError(404, "NOT_FOUND", "Pilot generation receipt not found");
     if (["FAILED", "OVERAGE", "NOT_CHARGED"].includes(row.status) && row.resolutionOutcome) {
       if (row.costUsd !== input.costUsd || row.resolutionOutcome !== input.outcome ||
@@ -468,6 +475,9 @@ export async function resolveUnresolvedPilotGeneration(input: {
       return { receiptId: row.id, status: row.status };
     }
     if (row.status !== "UNRESOLVED") throw new PilotContractError(409, "CONFLICT", "Pilot generation receipt is not unresolved");
+    if (input.costUsd < provenPilotCostUsd(row.response) - 1e-9) {
+      throw new PilotContractError(409, "CONFLICT", "Pilot generation cost is below its proven charge");
+    }
     if (input.outcome === "CONFIRMED_NOT_CHARGED") {
       const approval = await approvePilotNoChargeInTransaction(tx, {
         workspaceId: input.workspaceId, receiptKind: "GENERATION", receiptId: row.id,
@@ -497,59 +507,22 @@ export async function resolveUnresolvedPilotGeneration(input: {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-async function recordPilotCost(
-  reservationId: string,
-  data: Prisma.PilotBudgetReservationUpdateManyMutationInput,
-) {
-  await prisma.$transaction(async (tx) => {
-    const reservation = await tx.pilotBudgetReservation.findUnique({
-      where: { id: reservationId },
-      select: { workspaceId: true },
-    });
-    if (!reservation) {
-      throw new PilotContractError(404, "NOT_FOUND", "Pilot budget reservation not found");
-    }
-    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${reservation.workspaceId} FOR UPDATE`);
-    const updated = await tx.pilotBudgetReservation.updateMany({
-      where: { id: reservationId, reconciledAt: null },
-      data,
-    });
-    if (updated.count !== 1) {
-      throw new PilotContractError(
-        409,
-        "PILOT_RESERVATION_RECONCILED",
-        "Pilot budget reservation has already been reconciled",
-      );
-    }
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+async function hasUnfinishedPilotRequest(tx: Prisma.TransactionClient, reservationId: string) {
+  const where = { reservationId, status: { in: ["PENDING", "UNRESOLVED"] } };
+  const counts = await Promise.all([
+    tx.pilotGenerationReceipt.count({ where }),
+    tx.pilotJudgeReceipt.count({ where }),
+    tx.pilotAdjusterReceipt.count({ where }),
+  ]);
+  return counts.some((count) => count > 0);
 }
 
-export async function recordPilotJudgeCost(
-  reservationId: string,
-  costUsd: number,
-  options: { failedAttempt?: boolean } = {},
-) {
-  if (!Number.isFinite(costUsd) || costUsd < 0) throw new Error("Invalid judge cost");
-  await recordPilotCost(
-    reservationId,
-    options.failedAttempt
-      ? { failedAttemptCostUsd: { increment: costUsd } }
-      : { judgeCostUsd: costUsd },
+const unfinishedPilotRequest = () =>
+  new PilotContractError(
+    409,
+    "PILOT_PROVIDER_OUTCOME_UNRESOLVED",
+    "Pilot budget reservation has an in-flight or unresolved provider request",
   );
-}
-
-export async function recordPilotAdjusterCost(
-  reservationId: string,
-  costs: { costUsd: number; failedAttemptCostUsd?: number },
-) {
-  if (!Number.isFinite(costs.costUsd) || costs.costUsd < 0) throw new Error("Invalid adjuster cost");
-  const failed = costs.failedAttemptCostUsd ?? 0;
-  if (!Number.isFinite(failed) || failed < 0) throw new Error("Invalid failed attempt cost");
-  await recordPilotCost(reservationId, {
-    adjusterCostUsd: costs.costUsd,
-    ...(failed > 0 ? { failedAttemptCostUsd: { increment: failed } } : {}),
-  });
-}
 
 export async function reconcilePilotBudget(reservationId: string, workspaceId: string, actorUserId: string) {
   const now = new Date();
@@ -565,7 +538,7 @@ export async function reconcilePilotBudget(reservationId: string, workspaceId: s
       select: { reconciledAt: true },
     });
     if (!reservation) throw new PilotContractError(404, "NOT_FOUND", "Pilot budget reservation not found");
-    if (reservation.reconciledAt) return { generations: 0, judges: 0, adjusters: 0 };
+    if (reservation.reconciledAt) return false;
 
     await tx.pilotJudgeReceipt.updateMany({
       where: { reservationId, status: "PENDING", leaseExpiresAt: { lte: now } },
@@ -589,27 +562,21 @@ export async function reconcilePilotBudget(reservationId: string, workspaceId: s
         errorMessage: "Pilot generation lease expired before terminal provider evidence was recorded",
       },
     });
-    const [generations, judges, adjusters] = await Promise.all([
-      tx.pilotGenerationReceipt.count({ where: { reservationId, status: { in: ["PENDING", "UNRESOLVED"] } } }),
-      tx.pilotJudgeReceipt.count({ where: { reservationId, status: { in: ["PENDING", "UNRESOLVED"] } } }),
-      tx.pilotAdjusterReceipt.count({ where: { reservationId, status: { in: ["PENDING", "UNRESOLVED"] } } }),
-    ]);
-    return { generations, judges, adjusters };
+    return hasUnfinishedPilotRequest(tx, reservationId);
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  if (unresolved.generations > 0 || unresolved.judges > 0 || unresolved.adjusters > 0) {
-    throw new PilotContractError(
-      409,
-      "PILOT_PROVIDER_OUTCOME_UNRESOLVED",
-      "Pilot budget reservation has an in-flight or unresolved provider request",
-    );
-  }
+  if (unresolved) throw unfinishedPilotRequest();
 
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`);
     await requirePilotWorkspaceActorInTransaction(tx, actorUserId, workspaceId);
     const row = await tx.pilotBudgetReservation.findFirst({
       where: { id: reservationId, workspaceId },
-      include: { generationReceipts: { where: { status: { in: ["SUCCEEDED", "FAILED", "OVERAGE"] } }, select: { costUsd: true } } },
+      include: {
+        generationReceipts: { where: { status: { in: ["SUCCEEDED", "FAILED", "OVERAGE"] } }, select: { costUsd: true } },
+        // Failed judge and adjuster requests are in failedAttemptCostUsd.
+        judgeReceipts: { where: { status: "SUCCEEDED" }, select: { costUsd: true } },
+        adjusterReceipts: { where: { status: "SUCCEEDED" }, select: { costUsd: true } },
+      },
     });
     if (!row) throw new PilotContractError(404, "NOT_FOUND", "Pilot budget reservation not found");
     if (row.reconciledAt) {
@@ -637,11 +604,15 @@ export async function reconcilePilotBudget(reservationId: string, workspaceId: s
       };
     }
 
-    const generationCostUsd = row.generationReceipts.reduce(
-      (sum, generation) => sum + Number(generation.costUsd), 0,
-    );
-    const judgeCostUsd = Number(row.judgeCostUsd ?? 0);
-    const adjusterCostUsd = Number(row.adjusterCostUsd ?? 0);
+    // A request can start between the two transactions. Under this lock none
+    // can, and once this one commits the reservation takes no more.
+    if (await hasUnfinishedPilotRequest(tx, reservationId)) throw unfinishedPilotRequest();
+
+    const total = (receipts: { costUsd: number }[]) =>
+      receipts.reduce((sum, receipt) => sum + Number(receipt.costUsd), 0);
+    const generationCostUsd = total(row.generationReceipts);
+    const judgeCostUsd = total(row.judgeReceipts);
+    const adjusterCostUsd = total(row.adjusterReceipts);
     const failedAttemptCostUsd = Number(row.failedAttemptCostUsd ?? 0);
     const totalActualCostUsd = generationCostUsd + judgeCostUsd + adjusterCostUsd + failedAttemptCostUsd;
     if (!Number.isFinite(totalActualCostUsd)) throw new PilotContractError(500, "PILOT_RECONCILIATION_CORRUPT", "Pilot costs are not finite");

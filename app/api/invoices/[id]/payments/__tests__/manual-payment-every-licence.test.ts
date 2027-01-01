@@ -22,6 +22,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { InspectionStatus } from "@prisma/client";
 
 vi.mock("@/lib/auth/redact-money");
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
+vi.mock("@/lib/organization-credits", () => ({ resourceBillsToCaller: async () => true }));
+vi.mock("@/lib/invoices/checkout-session", () => ({ closeStaleCheckouts: async () => undefined }));
 
 const getServerSession = vi.fn();
 const requireAddon = vi.fn();
@@ -29,9 +34,12 @@ const requireActiveSubscription = vi.fn();
 const transaction = vi.fn();
 const tx = vi.hoisted(() => ({
   invoice: { findUnique: vi.fn(), updateMany: vi.fn() },
-  invoicePayment: { create: vi.fn() },
+  invoicePayment: {
+    create: vi.fn(),
+    aggregate: vi.fn(async () => ({ _max: { paymentDate: null } })),
+  },
   invoicePaymentAllocation: { create: vi.fn() },
-  invoiceAuditLog: { create: vi.fn() },
+  invoiceAuditLog: { create: vi.fn(), findFirst: vi.fn(async () => null) },
 }));
 
 vi.mock("next-auth", () => ({
@@ -46,6 +54,8 @@ vi.mock("@/lib/billing/subscription-gate", () => ({
     requireActiveSubscription(...args),
 }));
 vi.mock("@/lib/idempotency", () => ({
+  MAX_BODY_CACHE_BYTES: 1_000_000,
+  getIdempotencyKey: () => ({ ok: true, key: null }),
   withIdempotency: async (
     request: NextRequest,
     _scope: string,
@@ -54,7 +64,7 @@ vi.mock("@/lib/idempotency", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    invoice: { findUnique: async () => null },
+    invoice: { findUnique: async () => ({ userId: "user_1", createdAt: new Date() }) },
     $transaction: (...args: unknown[]) => transaction(...args),
   },
 }));
@@ -67,9 +77,10 @@ import { canTransition } from "@/lib/lifecycle/inspection-state-machine";
 function bankPayment(amount: number) {
   return new NextRequest("http://localhost/api/invoices/invoice_1/payments", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "payment-key-1" },
     body: JSON.stringify({
       amount,
+      expectedAmountDue: 110_000,
       paymentMethod: "BANK_TRANSFER",
       reference: "EFT-0001",
     }),

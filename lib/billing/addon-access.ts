@@ -27,7 +27,7 @@
  *   - no active row, and the plan stops a buy   -> unavailable
  */
 
-import { isComplimentaryEntitlement } from "@/lib/billing/founding-trial-grant";
+import { isComplimentaryEntitlement } from "@/lib/billing/complimentary";
 import { isCurrentTrial } from "@/lib/billing/trial-expired-pay-route";
 import { FLOORPLAN_UNDERLAY_SKU } from "@/lib/billing/floorplan-underlay-addon";
 import { isUnderlayUrlImportEnabled } from "@/lib/sketch/underlay-import-flag";

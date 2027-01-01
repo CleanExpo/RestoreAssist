@@ -171,10 +171,10 @@ describe("R9 — no create path is exempt from the paid allowance", () => {
 
   it("an integration import charges the full allowance before each report it creates", () => {
     const src = read("app/api/integrations/oauth/[provider]/jobs/route.ts");
-    const create = src.indexOf("const report = await prisma.report.create");
+    const create = src.indexOf("const report = await tx.report.create");
     expect(create).toBeGreaterThan(0);
     expect(src.slice(Math.max(0, create - 600), create)).toMatch(
-      /deductCreditsAndTrackUsage\(\s*session\.user\.id\s*\)/,
+      /deductCreditsAndTrackUsage\(\s*session\.user\.id,\s*tx\s*\)/,
     );
     expect(src).not.toMatch(/chargeTrialReport/);
   });

@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { countableEvidence } from "@/lib/evidence/countable-evidence";
 import { prisma } from "@/lib/prisma";
 import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   isValidInsurerId,
   getInsurerProfile,
@@ -72,7 +73,7 @@ function availableProfiles() {
 
 async function loadOwnedInspection(inspectionId: string, userId: string) {
   return prisma.inspection.findFirst({
-    where: { id: inspectionId, userId },
+    where: { id: inspectionId, ...(await ownRecords(userId)) },
     select: inspectionSelect,
   });
 }
@@ -264,7 +265,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       });
 
       await prisma.inspection.updateMany({
-        where: { id: inspectionId, userId },
+        where: { id: inspectionId, ...(await ownRecords(userId)) },
         data: {
           insurerTemplateId: insurerId,
           insurerProfileId: dbProfile?.id ?? null,

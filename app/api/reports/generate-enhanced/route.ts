@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { withIdempotency } from "@/lib/idempotency";
 import {
@@ -213,7 +214,7 @@ export async function POST(request: NextRequest) {
       let existingChargePending = false;
       if (reportId) {
         const existingReport = await prisma.report.findUnique({
-          where: { id: reportId, userId },
+          where: { id: reportId, ...(await ownRecords(userId)) },
           select: {
             propertyPostcode: true,
             propertyAddress: true,
@@ -384,7 +385,7 @@ export async function POST(request: NextRequest) {
         // A foreign/missing id now throws P2025, mapped to 404 by the
         // fromException handler below; a charge rolls back with it.
         const existingWrite = {
-          where: { id: reportId, userId },
+          where: { id: reportId, ...(await ownRecords(userId)) },
           data: {
             detailedReport: enhancedReport,
             ...(clientName && { clientName }),

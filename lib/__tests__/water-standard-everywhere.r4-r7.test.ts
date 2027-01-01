@@ -132,6 +132,8 @@ const EXT = /\.(tsx?|mjs|json)$/;
 const ALLOWED: Record<string, string> = {
   "lib/nir-standards-mapping.ts":
     "the registry records the ANSI edition the Australian adoption adopts (AS_IICRC_ADOPTIONS.S500.adopts) and the history of the edition check",
+  "lib/finishing-engine/question-bank.ts":
+    "a copy of question bank v0, which is changed at its source (skills-library) and never in place; its clause references are stored, not shown",
 };
 
 function walk(dir: string, acc: string[] = []): string[] {

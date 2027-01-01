@@ -94,6 +94,15 @@ export function parseMeterResponse(
     const parsed = JSON.parse(cleaned) as MeterReadingResult;
     if (typeof parsed.displayText !== "string") return null;
     if (!["high", "medium", "low"].includes(parsed.confidence)) return null;
+    // `model` comes straight from model output. Keep it only as a non-blank
+    // string; a number, object or array would otherwise reach the capture UI,
+    // where string calls on it throw and the save screen never opens.
+    const model: unknown = parsed.model;
+    if (typeof model === "string" && model.trim()) {
+      parsed.model = model.trim();
+    } else {
+      delete parsed.model;
+    }
     return parsed;
   } catch {
     return null;

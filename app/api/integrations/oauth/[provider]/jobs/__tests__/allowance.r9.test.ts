@@ -16,21 +16,24 @@ const reportCreate = vi.fn();
 const reportFindFirst = vi.fn();
 const externalJobUpdate = vi.fn();
 const deductCreditsAndTrackUsage = vi.fn();
-const refundCreditsAndTrackUsage = vi.fn(async () => ({ refunded: true }));
+const canCreateReport = vi.fn();
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/analytics/first-report-saved", () => ({
-  recordFirstReportSaved: vi.fn(async () => undefined),
+  saveFirstReportEvent: vi.fn(async () => null),
 }));
 vi.mock("@/lib/report-limits", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/report-limits")>();
   return {
     ...real,
+    canCreateReport: () => canCreateReport(),
     deductCreditsAndTrackUsage: (...a: unknown[]) => deductCreditsAndTrackUsage(...a),
-    refundCreditsAndTrackUsage: (...a: unknown[]) => refundCreditsAndTrackUsage(...(a as [])),
     // A paid account at its allowance.
     reportLimitRefusalFor: vi.fn(async () =>
       (real as unknown as { monthlyReportLimitRefusal: () => unknown }).monthlyReportLimitRefusal(),
@@ -47,21 +50,27 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
   checkIntegrationAccess: (...args: unknown[]) => checkIntegrationAccess(...args),
   createSubscriptionRequiredResponse: (result: unknown) => ({ error: "Subscription required", result }),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const db = {
+    $transaction: (save: (tx: unknown) => unknown) => save(db),
+    $queryRaw: async () => [],
+    $executeRaw: async () => 1,
     integration: { findFirst: (...a: unknown[]) => integrationFindFirst(...a) },
     externalJob: {
       findMany: (...a: unknown[]) => externalJobFindMany(...a),
+      findUniqueOrThrow: async ({ where }: { where: { id: string } }) =>
+        (await externalJobFindMany()).find((row: { id: string }) => row.id === where.id),
       update: (...a: unknown[]) => externalJobUpdate(...a),
     },
-    externalClient: { findFirst: vi.fn(async () => null) },
+    externalClient: { findUnique: vi.fn(async () => null) },
     client: { findFirst: vi.fn(async () => null) },
     report: {
       create: (...a: unknown[]) => reportCreate(...a),
       findFirst: (...a: unknown[]) => reportFindFirst(...a),
     },
-  },
-}));
+  };
+  return { prisma: db };
+});
 
 import { POST } from "../route";
 
@@ -78,7 +87,11 @@ const post = (jobIds: string[]) =>
   POST(
     new NextRequest("http://localhost/api/integrations/oauth/xero/jobs", {
       method: "POST",
-      body: JSON.stringify({ jobIds }),
+      body: JSON.stringify({
+        jobIds,
+        jobType: "WATER",
+        rows: Object.fromEntries(jobIds.map((id) => [id, `job_${id.split("-").at(-1)}`])),
+      }),
     }),
     { params: Promise.resolve({ provider: "xero" }) },
   );
@@ -89,6 +102,7 @@ beforeEach(() => {
   checkIntegrationAccess.mockResolvedValue({ isAllowed: true });
   integrationFindFirst.mockResolvedValue({ id: "integration_1" });
   reportFindFirst.mockResolvedValue(null);
+  canCreateReport.mockResolvedValue({ allowed: true });
   let n = 0;
   reportCreate.mockImplementation(async () => ({ id: `report_${++n}` }));
   externalJobUpdate.mockResolvedValue({});
@@ -101,7 +115,7 @@ describe("R9 — an import counts toward the paid allowance and stops at it", ()
     const res = await post(["xero-job-1", "xero-job-2"]);
     expect(res.status).toBe(200);
     expect(deductCreditsAndTrackUsage).toHaveBeenCalledTimes(2);
-    expect(deductCreditsAndTrackUsage).toHaveBeenCalledWith("user_1");
+    expect(deductCreditsAndTrackUsage).toHaveBeenCalledWith("user_1", expect.anything());
   });
 
   it("at the allowance: imports what fits, lists every job not imported, and gives the top-up path", async () => {
@@ -142,5 +156,15 @@ describe("R9 — an import counts toward the paid allowance and stops at it", ()
     expect(body.imported).toBe(0);
     expect(body.errors).toHaveLength(2);
     expect(body.limitReached.code).toBe("MONTHLY_REPORT_LIMIT");
+  });
+
+  it("says the same when the allowance is seen to be used up before the charge", async () => {
+    canCreateReport.mockResolvedValue({ allowed: false, code: "MONTHLY_REPORT_LIMIT", reason: "x" });
+    externalJobFindMany.mockResolvedValue([job(1)]);
+    const res = await post(["xero-job-1"]);
+    expect(res.status).toBe(402);
+    expect((await res.json()).limitReached.code).toBe("MONTHLY_REPORT_LIMIT");
+    expect(deductCreditsAndTrackUsage).not.toHaveBeenCalled();
+    expect(reportCreate).not.toHaveBeenCalled();
   });
 });

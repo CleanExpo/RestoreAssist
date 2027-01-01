@@ -59,7 +59,8 @@ export async function detectMoistureTrendAnomalies(
       unit: true,
       recordedAt: true,
     },
-    take: 500,
+    // RA-9362: a late reading is filed early, so a short list would drop the newest.
+    take: 5000,
     orderBy: { recordedAt: "asc" },
   });
 

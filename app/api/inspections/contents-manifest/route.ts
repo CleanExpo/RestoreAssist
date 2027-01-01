@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   generateContentsManifest,
   estimateManifestCost,
@@ -16,28 +17,13 @@ import {
   workspaceRouteAiRequest,
 } from "@/lib/ai/workspace-byok-dispatch";
 import { BudgetExceededError } from "@/lib/ai/budget-guard";
+import { budgetExceededResponse } from "@/lib/ai/budget-refusal-response";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { BYOK_ALLOWED_MODELS } from "@/lib/ai/byok-client";
 import { visionManifestToDraft } from "@/lib/ai/contents-manifest-draft-bridge";
 import { apiError, fromException } from "@/lib/api-errors";
 
 const CONTENTS_MANIFEST_FAILURE_ERROR = "Contents manifest generation failed";
-
-function budgetRefusalMessage(err: BudgetExceededError): string {
-  if (err.reason === "per_call_cap") {
-    return "This photo set is too large for one AI request. Try fewer photos at a time.";
-  }
-  if (err.remainingUsd <= 0) {
-    return "Today's AI budget is used up. It resets at 10 am Brisbane time (11 am in Sydney and Melbourne during daylight saving), or you can raise the budget in Workspace Settings \u2192 AI Providers.";
-  }
-
-  const cost = err.estimatedCostUsd;
-  const remaining = err.remainingUsd;
-  // Keep sub-cent differences visible for small requests.
-  const digits = remaining < 0.01 || cost?.toFixed(2) === remaining.toFixed(2) ? 6 : 2;
-  const estimate = cost == null ? "" : ` (estimated $${cost.toFixed(digits)})`;
-  return `This request${estimate} is more than the $${remaining.toFixed(digits)} left today. Try fewer photos.`;
-}
 
 /**
  * [RA-405] Contents Manifest API
@@ -125,7 +111,7 @@ export async function POST(request: NextRequest) {
     const inspection = await prisma.inspection.findFirst({
       where: {
         id: body.inspectionId,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
       select: {
         id: true,
@@ -228,7 +214,7 @@ export async function POST(request: NextRequest) {
     // reload don't lose AI-from-photos results (technician SSOT).
     const draft = visionManifestToDraft(manifest);
     await prisma.inspection.update({
-      where: { id: inspection.id, userId: session.user.id },
+      where: { id: inspection.id, ...(await ownRecords(session.user.id)) },
       data: { contentsManifestDraft: JSON.stringify(draft) },
     });
 
@@ -244,22 +230,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (err) {
     if (err instanceof BudgetExceededError) {
-      return err.reason === "check_unavailable"
-        ? apiError(request, {
-            code: "GOVERNOR_UNAVAILABLE",
-            message:
-              "The AI budget check is unavailable right now. Try again in a few minutes.",
-            status: 503,
-            err,
-            stage: "budget",
-          })
-        : apiError(request, {
-            code: "RATE_LIMITED",
-            message: budgetRefusalMessage(err),
-            status: 429,
-            err,
-            stage: "budget",
-          });
+      return budgetExceededResponse(request, err);
     }
     return apiError(request, {
       code: "INTERNAL",

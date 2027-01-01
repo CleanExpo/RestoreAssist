@@ -11,6 +11,7 @@ import { sanitizeString } from "@/lib/sanitize";
 import { parseDate } from "@/lib/parse-date";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   currentReportEquipment,
   withCurrentEquipment,
@@ -31,6 +32,7 @@ import {
   reportLimitResponseBody,
   type ReportCharge,
 } from "@/lib/report-limits";
+import { checkReportCustomer, customerMovedRefusal, isGone } from "@/lib/reports/report-customer";
 
 export async function GET(
   request: NextRequest,
@@ -348,7 +350,7 @@ export async function PUT(
     const existingReport = await prisma.report.findFirst({
       where: {
         id: id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -396,6 +398,13 @@ export async function PUT(
         ? sanitizeString(body.description, 5000)
         : undefined;
 
+    const own = await ownRecords(session.user.id);
+    const customer = await checkReportCustomer(request, existingReport, own, {
+      clientName: sanitisedClientName,
+      shown: body.customerShown,
+    });
+    if (customer.refusal) return customer.refusal;
+
     // Founder rulings R9 and R10 (21/12/2026): writing the first report onto
     // a job's shell report takes its deferred charge, once. A refusal writes
     // nothing; a failed write gives the charge back.
@@ -423,7 +432,8 @@ export async function PUT(
 
     // Update the report with the same field mapping as POST
     const updatedReport = await prisma.report.update({
-      where: { id, userId: session.user.id },
+      // Its customer still so as it is written.
+      where: { id, ...own, ...customer.where },
       data: {
         // Basic fields (sanitised)
         title: sanitisedTitle,
@@ -542,10 +552,12 @@ export async function PUT(
           },
         },
       },
-    }).catch(async (writeError: unknown) => {
+    }).catch(async (error: unknown) => {
       await refundDeferredReportCharge(id, session.user.id, deferredCharge);
-      throw writeError;
+      if (isGone(error)) return null;
+      throw error;
     });
+    if (!updatedReport) return customerMovedRefusal(request);
 
     // RA-8281 B1 round 13: a saved row answers with its equipment priced now,
     // never the cached rate or the cached equipmentCostTotal.
@@ -578,7 +590,7 @@ export async function DELETE(
     const existingReport = await prisma.report.findFirst({
       where: {
         id: id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -607,7 +619,7 @@ export async function DELETE(
     }
 
     const deleted = await prisma.report.deleteMany({
-      where: { id, userId: session.user.id, ...reportHoldsNoSignedFormWhere() },
+      where: { id, ...(await ownRecords(session.user.id)), ...reportHoldsNoSignedFormWhere() },
     });
     if (deleted.count === 0) {
       return apiError(request, {

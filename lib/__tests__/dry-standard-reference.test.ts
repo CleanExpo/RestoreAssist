@@ -78,7 +78,7 @@ describe("client portal drying timeline", () => {
   const reading = { location: "Lounge", surfaceType: "timber", moistureLevel: 15, recordedAt: t("2026-11-04T00:00:00Z") };
 
   it("is not at its drying goal when the reference reading is lower than the guide", () => {
-    const [state] = buildDryingTimeline({
+    const [state] = buildDryingTimeline({ sharedRoomNames: [],
       ...base,
       readings: [
         reading,
@@ -89,7 +89,7 @@ describe("client portal drying timeline", () => {
   });
 
   it("is at its drying goal on the guide when no reference exists", () => {
-    const [state] = buildDryingTimeline({ ...base, readings: [reading] });
+    const [state] = buildDryingTimeline({ sharedRoomNames: [], ...base, readings: [reading] });
     expect(isAreaAtDryingGoal(state)).toBe(true);
   });
 });

@@ -69,6 +69,21 @@ vi.mock("@/lib/live-teacher/claude-cloud", () => ({
   invokeClaudeCloud: (...args: unknown[]) => mockInvokeClaudeCloud(...args),
 }));
 
+// Founder ruling 17/12/2026 — OpenRouter-only workspaces run Live Teacher on
+// their own OpenRouter key and chosen model.
+const mockInvokeOpenRouterCloud = vi.fn();
+const mockInvokeGeminiCloud = vi.fn();
+vi.mock("@/lib/live-teacher/openrouter-cloud", () => ({
+  invokeOpenRouterCloud: (...args: unknown[]) =>
+    mockInvokeOpenRouterCloud(...args),
+  invokeGeminiCloud: (...args: unknown[]) => mockInvokeGeminiCloud(...args),
+}));
+const mockGetProviderCredentials = vi.fn();
+vi.mock("@/lib/workspace/provider-connections", () => ({
+  getProviderCredentials: (...args: unknown[]) =>
+    mockGetProviderCredentials(...args),
+}));
+
 // RA-6963 (BYOK) — the turn route resolves the workspace key after the
 // subscription gate. Default to a resolved key (survives vi.clearAllMocks, like
 // mockUserFindUnique) so streaming tests stay offline/key-free.
@@ -276,9 +291,11 @@ describe("POST /api/live-teacher/turn", () => {
     mockGetServerSession.mockResolvedValue({
       user: { id: "user-1", email: "test@example.com" },
     } as any);
-    mockResolveWorkspaceAiKey.mockRejectedValueOnce(
-      new MockNoWorkspaceKeyError("ANTHROPIC"),
-    );
+    // No Anthropic, Gemini or OpenRouter key.
+    mockResolveWorkspaceAiKey
+      .mockRejectedValueOnce(new MockNoWorkspaceKeyError("ANTHROPIC"))
+      .mockRejectedValueOnce(new MockNoWorkspaceKeyError("GOOGLE"))
+      .mockRejectedValueOnce(new MockNoWorkspaceKeyError("OPENROUTER"));
 
     const { POST } = await import("../turn/route");
     const req = makeRequest("POST", "http://localhost/api/live-teacher/turn", {
@@ -443,6 +460,156 @@ describe("POST /api/live-teacher/turn", () => {
     expect(mockInvokeClaudeCloud.mock.calls[0][0]).toMatchObject({
       readOnlyTools: true,
     });
+  });
+
+  it("runs an OpenRouter-only workspace on its own key and chosen model (BYOK)", async () => {
+    mockGetServerSession.mockResolvedValue({
+      user: { id: "user-1", email: "test@example.com" },
+    } as any);
+    mockResolveWorkspaceAiKey
+      .mockRejectedValueOnce(new MockNoWorkspaceKeyError("ANTHROPIC"))
+      .mockRejectedValueOnce(new MockNoWorkspaceKeyError("GOOGLE"))
+      .mockResolvedValueOnce({ workspaceId: "ws-1", apiKey: "sk-or-test" });
+    mockGetProviderCredentials.mockResolvedValueOnce({
+      apiKey: "sk-or-test",
+      model: "google/gemini-live-1",
+    });
+    mockSessionFindFirst.mockResolvedValue({
+      id: "sess-1",
+      userId: "user-1",
+      inspectionId: "insp-1",
+      jurisdiction: "AU",
+    });
+    mockUtteranceCount.mockResolvedValue(0);
+    mockUtteranceFindMany.mockResolvedValue([]);
+    mockUtteranceCreate
+      .mockResolvedValueOnce({ id: "utt-user-1" })
+      .mockResolvedValueOnce({ id: "utt-asst-1" });
+    mockInvokeOpenRouterCloud.mockResolvedValue({
+      content: "Bedroom 1: I still need the flooring type.",
+      clauseRefs: [],
+      confidence: 80,
+      toolCalls: [],
+      inputTokens: 10,
+      outputTokens: 8,
+      costAudCents: 0,
+    });
+
+    const { POST } = await import("../turn/route");
+    const req = makeRequest("POST", "http://localhost/api/live-teacher/turn", {
+      sessionId: "sess-1",
+      utterance: "What's missing in this room?",
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    await res.text();
+
+    expect(mockResolveWorkspaceAiKey.mock.calls.map((c) => c[1])).toEqual([
+      "ANTHROPIC",
+      "GOOGLE",
+      "OPENROUTER",
+    ]);
+    expect(mockInvokeClaudeCloud).not.toHaveBeenCalled();
+    expect(mockInvokeOpenRouterCloud).toHaveBeenCalledTimes(1);
+    expect(mockInvokeOpenRouterCloud.mock.calls[0][0]).toMatchObject({
+      apiKey: "sk-or-test",
+      model: "google/gemini-live-1",
+    });
+  });
+
+  it("prefers the workspace's own Gemini key over OpenRouter, direct to Google", async () => {
+    mockGetServerSession.mockResolvedValue({
+      user: { id: "user-1", email: "test@example.com" },
+    } as any);
+    mockResolveWorkspaceAiKey
+      .mockRejectedValueOnce(new MockNoWorkspaceKeyError("ANTHROPIC"))
+      .mockResolvedValueOnce({ workspaceId: "ws-1", apiKey: "AIza-test" });
+    mockGetProviderCredentials.mockResolvedValueOnce({ apiKey: "AIza-test" });
+    mockSessionFindFirst.mockResolvedValue({
+      id: "sess-1",
+      userId: "user-1",
+      inspectionId: "insp-1",
+      jurisdiction: "AU",
+    });
+    mockUtteranceCount.mockResolvedValue(0);
+    mockUtteranceFindMany.mockResolvedValue([]);
+    mockUtteranceCreate
+      .mockResolvedValueOnce({ id: "utt-user-1" })
+      .mockResolvedValueOnce({ id: "utt-asst-1" });
+    mockInvokeGeminiCloud.mockResolvedValue({
+      content: "ok",
+      clauseRefs: [],
+      confidence: 80,
+      toolCalls: [],
+      inputTokens: 1,
+      outputTokens: 1,
+      costAudCents: 0,
+    });
+
+    const { POST } = await import("../turn/route");
+    const res = await POST(
+      makeRequest("POST", "http://localhost/api/live-teacher/turn", {
+        sessionId: "sess-1",
+        utterance: "Walk me through the rooms.",
+      }),
+    );
+    expect(res.status).toBe(200);
+    await res.text();
+
+    expect(mockResolveWorkspaceAiKey.mock.calls.map((c) => c[1])).toEqual([
+      "ANTHROPIC",
+      "GOOGLE",
+    ]);
+    expect(mockInvokeGeminiCloud).toHaveBeenCalledTimes(1);
+    expect(mockInvokeGeminiCloud.mock.calls[0][0]).toMatchObject({ apiKey: "AIza-test" });
+    expect(mockInvokeOpenRouterCloud).not.toHaveBeenCalled();
+    expect(mockInvokeClaudeCloud).not.toHaveBeenCalled();
+  });
+
+  it("keeps an Anthropic workspace on Anthropic and never asks for OpenRouter", async () => {
+    mockGetServerSession.mockResolvedValue({
+      user: { id: "user-1", email: "test@example.com" },
+    } as any);
+    mockResolveWorkspaceAiKey.mockResolvedValueOnce({
+      workspaceId: "ws-1",
+      apiKey: "sk-ant-test",
+    });
+    mockSessionFindFirst.mockResolvedValue({
+      id: "sess-1",
+      userId: "user-1",
+      inspectionId: "insp-1",
+      jurisdiction: "AU",
+    });
+    mockUtteranceCount.mockResolvedValue(0);
+    mockUtteranceFindMany.mockResolvedValue([]);
+    mockUtteranceCreate
+      .mockResolvedValueOnce({ id: "utt-user-1" })
+      .mockResolvedValueOnce({ id: "utt-asst-1" });
+    mockInvokeClaudeCloud.mockResolvedValue({
+      content: "ok",
+      clauseRefs: [],
+      confidence: 80,
+      toolCalls: [],
+      inputTokens: 1,
+      outputTokens: 1,
+      costAudCents: 0,
+    });
+
+    const { POST } = await import("../turn/route");
+    const req = makeRequest("POST", "http://localhost/api/live-teacher/turn", {
+      sessionId: "sess-1",
+      utterance: "hello",
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    await res.text();
+
+    expect(mockResolveWorkspaceAiKey.mock.calls.map((c) => c[1])).toEqual([
+      "ANTHROPIC",
+    ]);
+    expect(mockInvokeOpenRouterCloud).not.toHaveBeenCalled();
+    expect(mockInvokeClaudeCloud).toHaveBeenCalledTimes(1);
   });
 
   // RA-7059 — concurrency race: overlapping /turn POSTs read the same count()

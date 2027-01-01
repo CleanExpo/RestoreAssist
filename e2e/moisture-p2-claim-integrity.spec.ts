@@ -92,12 +92,30 @@ test.describe("P2 moisture claim integrity", () => {
     await loginAs(page, "USER");
     await seedInspection(page, { inspectionId, status: "DRAFT" });
 
+    // Drying can only be certified against a reference reading (RA-8804).
+    const reference = await page.request.post(
+      `/api/inspections/${inspectionId}/moisture`,
+      {
+        headers: { "Idempotency-Key": `p2-ref-${inspectionId}` },
+        data: {
+          location: "Hall reference",
+          surfaceType: "drywall",
+          moistureLevel: 8,
+          depth: "Surface",
+          isBaseline: true,
+        },
+      },
+    );
+    expect(reference.ok()).toBeTruthy();
+
     const bad = await page.request.post(
       `/api/inspections/${inspectionId}/moisture`,
       {
         headers: { "Idempotency-Key": `p2-bad-${inspectionId}` },
         data: {
-          location: "Kitchen",
+          // Its own point: at the good reading's point, the later reading
+          // would replace it whether or not it was invalidated.
+          location: "Laundry",
           surfaceType: "drywall",
           moistureLevel: 40,
           depth: "Surface",
@@ -116,30 +134,37 @@ test.describe("P2 moisture claim integrity", () => {
           surfaceType: "drywall",
           moistureLevel: 8,
           depth: "Surface",
+          isMonitoringPoint: true,
         },
       },
     );
     expect(good.ok()).toBeTruthy();
 
-    const invalidate = await page.request.post(
-      `/api/inspections/${inspectionId}/moisture/${badId}/invalidate`,
-      { data: { reason: "Misread — meter on wet finger" } },
-    );
-    expect(invalidate.ok()).toBeTruthy();
-
-    await page.request.post(
+    const init = await page.request.post(
       `/api/inspections/${inspectionId}/drying-goal`,
       {
         headers: { "Idempotency-Key": `p2-dg2-${inspectionId}` },
         data: { targetCategory: "Category 2", targetClass: "Class 2" },
       },
     );
+    expect(init.ok()).toBeTruthy();
 
-    const evaluate = await page.request.put(
-      `/api/inspections/${inspectionId}/drying-goal`,
-      { data: {} },
-    );
-    const evalJson = await evaluate.json();
-    expect(evalJson.status).toBe("ACHIEVED");
+    const evaluate = async () =>
+      (
+        await page.request.put(`/api/inspections/${inspectionId}/drying-goal`, {
+          data: {},
+        })
+      ).json();
+    expect((await evaluate()).status).toBe("IN_PROGRESS");
+
+    const invalidate = () =>
+      page.request.post(
+        `/api/inspections/${inspectionId}/moisture/${badId}/invalidate`,
+        { data: { reason: "Misread — meter on wet finger" } },
+      );
+    expect((await invalidate()).ok()).toBeTruthy();
+    expect((await evaluate()).status).toBe("ACHIEVED");
+    // The row is kept: asking again finds it, already invalidated.
+    expect((await invalidate()).status()).toBe(409);
   });
 });

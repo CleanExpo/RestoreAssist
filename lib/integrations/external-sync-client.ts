@@ -40,6 +40,10 @@ export const EXTERNAL_SYNC_REQUEST_BODY = {
   syncJobs: true,
 } as const;
 
+/** What a sync adds when some records could not be kept. */
+export const notSavedNote = (count: unknown): string =>
+  typeof count === "number" && count > 0 ? `. ${count} could not be saved` : "";
+
 export function formatExternalSyncSuccessMessage(
   slug: ExternalProviderSlug,
   data: Record<string, unknown>,
@@ -59,7 +63,7 @@ export function formatExternalSyncSuccessMessage(
   ) {
     return null;
   }
-  return `Synced ${data.clientsSynced} clients and ${data.jobsSynced} jobs`;
+  return `Synced ${data.clientsSynced} clients and ${data.jobsSynced} jobs${notSavedNote(data.notSaved)}`;
 }
 
 export async function requestExternalIntegrationSync(

@@ -39,3 +39,7 @@ This applies to every page a customer can see. It is enforced in CI by `check-vi
 - **New Zealand mould (R8).** NZ mould also cites the Australian adoption, AS-IICRC S520:2025, the same as AU. Through the owner (`hasAsAdoption` / `applicableStandard` / `standardLabel` / `reportStandardsFooterLine` in `lib/nir-standards-mapping.ts`): an NZ job names exactly what an AU job names. Guarded by `lib/__tests__/nz-mould-standard.r8.test.ts`, which also fails the build if code picks an S520 designation by country. D-041.
 - **Paid plans count every report (R9).** On paid plans, reports started from the inspection form and reports created by integration imports count toward the 50-a-month allowance. One owner, `lib/report-limits.ts`, atomic (guarded `updateMany`). At the allowance: `monthlyReportLimitRefusal()` (code `MONTHLY_REPORT_LIMIT`, the add-on packs / plans page); an import stops and lists every job not imported. D-042.
 - **Charge on report creation (R10).** A trial credit (or paid monthly slot) is used when the job's first report is actually created, not when a job is started from the inspection form with a client. The shell report carries `Report.reportChargePending`; `chargeDeferredReport()` takes the charge once, when the report is first generated or written. Credits already charged for abandoned jobs are not refunded automatically (decision open with Phill). D-043.
+
+## Release sign-off
+
+Before signing off a release, run /full-journey-audit from the skills library; standard LIVE AND PROVEN.
