@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { fulfillLifetimeFromSession } from "@/lib/billing/fulfill-one-time";
 import { apiError, fromException } from "@/lib/api-errors";
+import { billingPeriod, planAsItWas } from "@/lib/billing/billing-period";
 import { isLiveBaseSubscription, ownerAllows } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
@@ -209,6 +210,7 @@ export async function POST(request: NextRequest) {
           select: {
             subscriptionId: true,
             subscriptionStatus: true,
+            subscriptionEndsAt: true,
           },
         });
 
@@ -253,13 +255,6 @@ export async function POST(request: NextRequest) {
         const isNewSubscription =
           storedSubscriptionId !== incomingSubscriptionId;
 
-        // RA-907: current_period_end/start live on the SubscriptionItem in this
-        // SDK version — read them there (no `as any` cast on the Subscription).
-        const periodEnd =
-          stripeSubscription.items.data[0]?.current_period_end ?? 0;
-        const periodStart =
-          stripeSubscription.items.data[0]?.current_period_start ?? 0;
-
         // Prepare update data. The signup bonus is granted exactly once by the
         // checkout.session.completed webhook (atomic, guarded on
         // signupBonusApplied) — this browser path no longer grants it.
@@ -269,9 +264,7 @@ export async function POST(request: NextRequest) {
           subscriptionPlan: subscriptionPlan,
           stripeCustomerId: checkoutSession.customer as string,
           subscriptionId: subscriptionId as string,
-          subscriptionEndsAt: new Date(periodEnd * 1000),
-          nextBillingDate: new Date(periodEnd * 1000),
-          lastBillingDate: new Date(periodStart * 1000),
+          ...billingPeriod(stripeSubscription),
           // Don't set creditsRemaining for active subscriptions - they use monthly limits
         };
 
@@ -280,10 +273,17 @@ export async function POST(request: NextRequest) {
           updateData.monthlyResetDate = nextReset;
         }
 
-        // Update user subscription in database
-        const updatedUser = await prisma.user.update({
+        // Update user subscription in database, unless a webhook has changed it
+        // since it was read: that is newer, and the answer is then what it says.
+        if (userBefore) {
+          await prisma.user.updateMany({
+            where: { id: session.user.id, ...planAsItWas(userBefore) },
+            data: updateData,
+          });
+        }
+        const updatedUser = await prisma.user.findUniqueOrThrow({
           where: { id: session.user.id },
-          data: updateData,
+          select: { subscriptionStatus: true, subscriptionPlan: true, creditsRemaining: true },
         });
 
         return NextResponse.json({

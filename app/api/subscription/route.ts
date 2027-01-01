@@ -8,6 +8,7 @@ import { syncRecurringAddonsFromStripe } from "@/lib/billing/fulfill-recurring-a
 import { resolveLocalSubscriptionPlanDisplay } from "@/lib/pricing";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
+import { billingPeriod, planAsItWas } from "@/lib/billing/billing-period";
 import { recordStatusChange } from "@/lib/billing/subscription-history";
 
 export async function GET(request: NextRequest) {
@@ -26,9 +27,8 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const forceRefresh = searchParams.get("refresh") === "true";
 
-    // Get user from database
-    const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
+    const readUser = () => prisma.user.findUnique({
+      where: { id: userId },
       select: {
         subscriptionStatus: true,
         subscriptionPlan: true,
@@ -42,6 +42,7 @@ export async function GET(request: NextRequest) {
         nextBillingDate: true,
       },
     });
+    let user = await readUser();
 
     if (!user) {
       return apiError(request, {
@@ -65,29 +66,31 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // If user has a Stripe subscription, get details from Stripe
-    if (user.subscriptionId && user.stripeCustomerId) {
+    // If user has a Stripe subscription, get details from Stripe. When the
+    // account changes while Stripe is being asked, what Stripe said may be old:
+    // ask once more, and after that go by the account.
+    for (let tries = 0; tries < 2 && user?.subscriptionId && user.stripeCustomerId; tries += 1) {
+      const before = user;
       try {
         const subscription = await stripe.subscriptions.retrieve(
           user.subscriptionId,
         );
         // A stored subscription naming another user is never synced onto this
-        // one; fall back to the local record below.
-        if (!ownerAllows(subscription, session.user.id)) {
+        // one; fall back to the local record below. Nor is one that isn't a plan.
+        if (!ownerAllows(subscription, userId)) {
           throw new Error("stored subscription names another user");
+        }
+        if (subscription.metadata?.type) {
+          throw new Error("stored subscription is not a plan");
         }
         const price = await stripe.prices.retrieve(
           subscription.items.data[0].price.id,
         );
 
-        // RA-6968/6967: the billing period lives on the SubscriptionItem in
-        // this SDK version (dahlia removed the Subscription-root fields). Read
-        // it there — never from a removed root field — and when Stripe omits a
-        // value, leave the stored date untouched rather than fabricating
-        // now()+30d, which previously wrote a false renewal date.
+        // RA-6968/6967: the billing period lives on the SubscriptionItem. When
+        // Stripe omits a value, the stored date stays.
         const item = subscription.items.data[0];
-        const periodEnd = item?.current_period_end ?? null;
-        const periodStart = item?.current_period_start ?? null;
+        const period = billingPeriod(subscription);
 
         // RA-8431: one owner translates Stripe status. A trialing BASE plan is
         // ACTIVE (Founding Trial early upgrade); unpaid, incomplete and paused
@@ -95,47 +98,42 @@ export async function GET(request: NextRequest) {
         const mapped = subscriptionStatusFromStripe(subscription);
         const live = mapped === "ACTIVE";
         const updateData: Prisma.UserUpdateInput = {
+          ...period,
           subscriptionStatus: mapped ?? undefined,
-          creditsRemaining: live ? 999999 : user.creditsRemaining,
+          creditsRemaining: live ? 999999 : before.creditsRemaining,
         };
-        if (periodEnd !== null) {
-          updateData.subscriptionEndsAt = new Date(periodEnd * 1000);
-          updateData.nextBillingDate = new Date(periodEnd * 1000);
-        }
-        if (periodStart !== null) {
-          updateData.lastBillingDate = new Date(periodStart * 1000);
-        }
 
         // Update database with latest subscription data, unless a webhook has
         // changed the account since it was read: that is newer. A beginning or
         // an end found here goes on record too, with the write that makes it.
-        await prisma.$transaction(async (tx) => {
+        const written = await prisma.$transaction(async (tx) => {
           const { count } = await tx.user.updateMany({
-            where: {
-              id: userId,
-              subscriptionId: user.subscriptionId,
-              subscriptionStatus: user.subscriptionStatus,
-            },
+            where: { id: userId, ...planAsItWas(before) },
             data: updateData,
           });
-          if (count === 0) return;
+          if (count === 0) return false;
           await recordStatusChange(
             tx,
-            { id: userId, subscriptionStatus: user.subscriptionStatus },
+            { id: userId, subscriptionStatus: before.subscriptionStatus },
             subscription,
             mapped,
           );
+          return true;
         });
+        if (!written) {
+          user = await readUser();
+          continue;
+        }
 
         return NextResponse.json({
           subscription: {
             id: subscription.id,
             status: subscription.status,
-            currentPeriodStart: periodStart,
-            currentPeriodEnd: periodEnd,
+            currentPeriodStart: item?.current_period_start ?? null,
+            currentPeriodEnd: item?.current_period_end ?? null,
             cancelAtPeriodEnd: subscription.cancel_at_period_end,
             plan: {
-              name: price.nickname || user.subscriptionPlan || "Subscription",
+              name: price.nickname || before.subscriptionPlan || "Subscription",
               amount: price.unit_amount || 0,
               currency: price.currency,
               interval: price.recurring?.interval || "month",
@@ -146,7 +144,16 @@ export async function GET(request: NextRequest) {
       } catch (stripeError) {
         console.error("Error fetching Stripe subscription:", stripeError);
         // Fall back to database data
+        break;
       }
+    }
+
+    if (!user) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "User not found",
+        status: 404,
+      });
     }
 
     // Return database subscription data (manual upgrades / offline grants).

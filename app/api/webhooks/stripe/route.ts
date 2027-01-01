@@ -634,6 +634,7 @@ type AccountBefore = {
   id: string;
   subscriptionId: string | null;
   subscriptionStatus: SubscriptionStatus | null;
+  subscriptionEndsAt: Date | null;
 };
 
 /**
@@ -682,6 +683,14 @@ function statusUnchanged(
   return { OR: [{ subscriptionStatus: before }, { subscriptionStatus: next }] };
 }
 
+/**
+ * The same for the end of the period paid for. A delivery that was slow to ask
+ * or to write must not put an earlier end back over a renewal.
+ */
+function endUnchanged(before: Date | null, next: Date): Prisma.UserWhereInput {
+  return { OR: [{ subscriptionEndsAt: before }, { subscriptionEndsAt: next }] };
+}
+
 class AccountChanged extends Error {
   constructor(userId: string) {
     super(
@@ -704,6 +713,7 @@ async function writeCurrentStatus(
   where: Prisma.UserWhereInput,
   data: Omit<Prisma.UserUpdateManyMutationInput, "subscriptionStatus"> & {
     subscriptionId?: string;
+    subscriptionEndsAt?: Date;
   },
   /** The caller's transaction, when it records the start itself. */
   db?: Pick<Prisma.TransactionClient, "user">,
@@ -721,6 +731,7 @@ async function writeCurrentStatus(
         ]
       : []),
     ...(status ? [statusUnchanged(account.subscriptionStatus, status)] : []),
+    ...(data.subscriptionEndsAt ? [endUnchanged(account.subscriptionEndsAt, data.subscriptionEndsAt)] : []),
   ];
   const write = async (db: Pick<Prisma.TransactionClient, "user">) => {
     const result = await db.user.updateMany({
@@ -909,30 +920,27 @@ export async function handleCheckoutCompleted(
           },
           tx,
         );
+
+        // RA-6962: the advertised first-signup bonus (+10 reports), exactly
+        // once: signupBonusApplied makes a replay, or a reactivation by someone
+        // who has had it, a no-op. Nothing else grants it. RA-8431 (round 3
+        // ruling): only a checkout that activates the account does. It is saved
+        // with the activation, so a try that fails here leaves nothing behind
+        // and the next one is a first delivery again, receipt included.
+        if (live) {
+          await tx.user.updateMany({
+            where: { id: metadataUserId, signupBonusApplied: false },
+            data: {
+              addonReports: { increment: PRICING_CONFIG.pricing.monthly.signupBonus },
+              signupBonusApplied: true,
+            },
+          });
+        }
       });
     } catch (error) {
       if (error === replay) return;
       throw error;
     }
-  }
-
-  // RA-6962: grant the advertised first-signup bonus (+10 reports) exactly
-  // once, atomically. The signupBonusApplied guard makes this idempotent — a
-  // replayed event (already deduped above) or a reactivation of a user who
-  // already claimed the bonus is a no-op. This is now the SOLE granter; the
-  // browser verify/check paths no longer grant it (double-grant class removed).
-  // RA-8431 (round 3 ruling): only a checkout that activates the account
-  // grants it. An unpaid, non-base trialing or held-back checkout grants
-  // nothing; checkout sells only the base plan by card, so the account is
-  // activated, and the bonus granted, by a later paying checkout.
-  if (live && !keepsHeld) {
-    await prisma.user.updateMany({
-      where: { id: metadataUserId, signupBonusApplied: false },
-      data: {
-        addonReports: { increment: PRICING_CONFIG.pricing.monthly.signupBonus },
-        signupBonusApplied: true,
-      },
-    });
   }
 
   // RA-6962 (review): on a reprocess of an already-recorded event the
@@ -1027,6 +1035,8 @@ export async function handleSubscriptionUpdated(
         userId: user.id,
         heldSubscriptionId: subscriptionId,
         eventSubscriptionId: subscriptionId,
+        statusRead: { before: user.subscriptionStatus, next: mapped },
+        endRead: { before: user.subscriptionEndsAt, next: subscriptionEndsAt },
         data: { subscriptionEndsAt, nextBillingDate: subscriptionEndsAt },
       });
     }
@@ -1047,6 +1057,7 @@ export async function handleSubscriptionUpdated(
         heldSubscriptionId: subscriptionId,
         eventSubscriptionId: subscriptionId,
         statusRead: { before: user.subscriptionStatus, next: mapped },
+        endRead: subscriptionEndsAt && { before: user.subscriptionEndsAt, next: subscriptionEndsAt },
         data: {
           subscriptionStatus: mapped,
           subscriptionEndsAt,
@@ -1098,10 +1109,12 @@ async function writeIfStillHeld(
     heldSubscriptionId: string | null;
     eventSubscriptionId: string;
     statusRead?: { before: SubscriptionStatus | null; next: SubscriptionStatus };
+    /** The same, when the write moves the end of the period paid for. */
+    endRead?: { before: Date | null; next: Date };
     data: Prisma.UserUpdateInput;
   },
 ): Promise<DowngradeOutcome> {
-  const { userId, heldSubscriptionId, eventSubscriptionId, statusRead, data } =
+  const { userId, heldSubscriptionId, eventSubscriptionId, statusRead, endRead, data } =
     write;
   try {
     await db.user.update({
@@ -1114,6 +1127,7 @@ async function writeIfStillHeld(
           ...(statusRead
             ? [statusUnchanged(statusRead.before, statusRead.next)]
             : []),
+          ...(endRead ? [endUnchanged(endRead.before, endRead.next)] : []),
         ],
       },
       data,

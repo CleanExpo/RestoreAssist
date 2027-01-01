@@ -6,13 +6,15 @@ import { subscriptionStatusFromStripe } from "./stripe-status";
  * May this Stripe subscription activate the account's base plan from the
  * browser success path (verify-subscription, check-active-subscription)?
  *
- * "active" keeps its existing meaning. "trialing" is admitted ONLY for the base
+ * "active" keeps its existing meaning, for a plan. "trialing" is admitted ONLY for the base
  * $99 plan: a Founding Trial customer who subscribes early is trialing until
  * day 90 (create-checkout-session trial_end). A trialing add-on must never be
  * recorded as the plan — the webhook routes add-ons to entitlements instead
  * (app/api/webhooks/stripe/route.ts applyRecurringAddonSubscription).
  */
 export function isLiveBaseSubscription(sub: Stripe.Subscription): boolean {
+  // Checkout stamps an add-on with what it is; a plan carries no stamp.
+  if (sub.metadata?.type) return false;
   // RA-8431: the rule lives in the one owner; this is its "is it ACTIVE" view.
   return subscriptionStatusFromStripe(sub) === "ACTIVE";
 }

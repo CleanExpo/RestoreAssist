@@ -192,6 +192,7 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
           AND: [
             { OR: [{ subscriptionId: null }, { subscriptionId: "sub_1" }] },
             { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
+            { OR: [{ subscriptionEndsAt: undefined }, { subscriptionEndsAt: expect.any(Date) }] },
           ],
         },
         data: expect.objectContaining({ subscriptionStatus: "ACTIVE" }),

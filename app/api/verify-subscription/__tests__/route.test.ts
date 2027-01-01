@@ -22,7 +22,18 @@ vi.mock("@/lib/stripe", () => ({
   },
 }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
+  prisma: {
+    user: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      findUniqueOrThrow: vi.fn(async () => ({
+        subscriptionStatus: "ACTIVE",
+        subscriptionPlan: "Monthly Plan",
+        creditsRemaining: 0,
+      })),
+    },
+  },
 }));
 
 import { POST } from "../route";
@@ -164,7 +175,7 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
     const res = await POST(makeRequest({ sessionId: "cs_sub_1" }));
     expect(res.status).toBe(200);
 
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.subscriptionStatus).toBe("ACTIVE");
     expect(data.monthlyReportsUsed).toBe(0);
     expect(data.monthlyResetDate).toBeInstanceOf(Date);
@@ -191,7 +202,7 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
 
     const res = await POST(makeRequest({ sessionId: "cs_sub_1" }));
     expect(res.status).toBe(200);
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.subscriptionStatus).toBe("ACTIVE");
     expect(data.subscriptionId).toBe("sub_new");
   });
@@ -213,7 +224,7 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
     } as any);
     expect((await POST(makeRequest({ sessionId: "cs_sub_1" }))).status).toBe(200);
 
-    vi.mocked(prisma.user.update).mockClear();
+    vi.mocked(prisma.user.updateMany).mockClear();
     vi.mocked(stripe.checkout.sessions.retrieve).mockResolvedValue({
       ...subSession(),
       status: "open",
@@ -221,6 +232,7 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
     } as any);
     expect((await POST(makeRequest({ sessionId: "cs_sub_1" }))).status).toBe(400);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses a trialing subscription that is not the base plan (an add-on cannot become the plan)", async () => {
@@ -239,6 +251,7 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
 
     expect((await POST(makeRequest({ sessionId: "cs_sub_1" }))).status).toBe(400);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses a no-payment trial Checkout owned by another user even when the billing email matches", async () => {
@@ -258,6 +271,7 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
     const res = await POST(makeRequest({ sessionId: "cs_sub_1" }));
     expect(res.status).toBe(403);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses a PAID Checkout that names another user even when the billing email matches", async () => {
@@ -272,6 +286,7 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
 
     expect((await POST(makeRequest({ sessionId: "cs_sub_1" }))).status).toBe(403);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("a legacy paid session matched by billing email never adopts a subscription that names another user", async () => {
@@ -287,13 +302,14 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
     } as any);
     expect((await POST(makeRequest({ sessionId: "cs_sub_1" }))).status).toBe(403);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
 
     // Positive control: the same legacy session on an unowned subscription still activates.
     vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue(
       stripeSub(2_000_000_000, 1_990_000_000) as any,
     );
     expect((await POST(makeRequest({ sessionId: "cs_sub_1" }))).status).toBe(200);
-    expect(prisma.user.update).toHaveBeenCalled();
+    expect(prisma.user.updateMany).toHaveBeenCalled();
   });
 
   it("does NOT reset monthly usage when re-verifying the same active subscription", async () => {
@@ -312,7 +328,7 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
     const res = await POST(makeRequest({ sessionId: "cs_sub_1" }));
     expect(res.status).toBe(200);
 
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.monthlyReportsUsed).toBeUndefined();
     expect(data.monthlyResetDate).toBeUndefined();
   });
@@ -333,7 +349,7 @@ describe("POST /api/verify-subscription — subscription activation (RA-6962)", 
     const res = await POST(makeRequest({ sessionId: "cs_sub_1" }));
     expect(res.status).toBe(200);
 
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.subscriptionStatus).toBe("ACTIVE");
     expect(data.monthlyReportsUsed).toBeUndefined();
     expect(data.monthlyResetDate).toBeUndefined();
@@ -376,6 +392,7 @@ describe("POST /api/verify-subscription — session replay guard (RA-6972)", () 
     const res = await POST(makeRequest({ sessionId: "cs_old" }));
     expect(res.status).toBe(400);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("refuses to regress subscriptionId to an older still-active subscription (replay of a changed sub)", async () => {
@@ -420,6 +437,7 @@ describe("POST /api/verify-subscription — session replay guard (RA-6972)", () 
     const res = await POST(makeRequest({ sessionId: "cs_old" }));
     expect(res.status).toBe(409);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -481,8 +499,8 @@ describe("POST /api/verify-subscription — stored-subscription retrieve failure
 
     const res = await POST(makeRequest({ sessionId: "cs_sub_1" }));
     expect(res.status).toBe(200);
-    expect(prisma.user.update).toHaveBeenCalledTimes(1);
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+    expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.subscriptionId).toBe("sub_new");
   });
 
@@ -505,5 +523,6 @@ describe("POST /api/verify-subscription — stored-subscription retrieve failure
     const res = await POST(makeRequest({ sessionId: "cs_sub_1" }));
     expect(res.status).toBe(500);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 });

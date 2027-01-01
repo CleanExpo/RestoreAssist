@@ -6,23 +6,11 @@ import { prisma } from "@/lib/prisma";
 import { LIFETIME_PRICING_EMAIL } from "@/lib/lifetime-pricing";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
+import { billingPeriod, planAsItWas } from "@/lib/billing/billing-period";
 import { isLiveBaseSubscription, ownerAllows } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 
-function subPeriodEnd(sub: import("stripe").Stripe.Subscription): number {
-  return (
-    (sub.items.data[0] as any)?.current_period_end ??
-    (sub as any).current_period_end ??
-    0
-  );
-}
-function subPeriodStart(sub: import("stripe").Stripe.Subscription): number {
-  return (
-    (sub.items.data[0] as any)?.current_period_start ??
-    (sub as any).current_period_start ??
-    0
-  );
-}
+const PLAN_ANSWER = { subscriptionStatus: true, subscriptionPlan: true, creditsRemaining: true } as const;
 
 export async function POST(request: NextRequest) {
   try {
@@ -57,6 +45,7 @@ export async function POST(request: NextRequest) {
         lifetimeAccess: true,
         subscriptionStatus: true,
         subscriptionPlan: true,
+        subscriptionEndsAt: true,
       },
     });
 
@@ -172,9 +161,7 @@ export async function POST(request: NextRequest) {
           subscriptionPlan: subscriptionPlan,
           stripeCustomerId: customerId,
           subscriptionId: activeSubscription.id,
-          subscriptionEndsAt: new Date(subPeriodEnd(activeSubscription) * 1000),
-          nextBillingDate: new Date(subPeriodEnd(activeSubscription) * 1000),
-          lastBillingDate: new Date(subPeriodStart(activeSubscription) * 1000),
+          ...billingPeriod(activeSubscription),
           // Don't set creditsRemaining for active subscriptions - they use monthly limits
         };
 
@@ -183,10 +170,15 @@ export async function POST(request: NextRequest) {
           updateData.monthlyResetDate = nextReset;
         }
 
-        // Update user subscription in database
-        const updatedUser = await prisma.user.update({
-          where: { id: session.user.id },
+        // Update user subscription in database, unless a webhook has changed it
+        // since it was read: that is newer, and the answer is then what it says.
+        await prisma.user.updateMany({
+          where: { id: session.user.id, ...planAsItWas(user) },
           data: updateData,
+        });
+        const updatedUser = await prisma.user.findUniqueOrThrow({
+          where: { id: session.user.id },
+          select: PLAN_ANSWER,
         });
 
         return NextResponse.json({

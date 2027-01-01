@@ -22,7 +22,18 @@ const stripeMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
+  prisma: {
+    user: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      findUniqueOrThrow: vi.fn(async () => ({
+        subscriptionStatus: "ACTIVE",
+        subscriptionPlan: "Monthly Plan",
+        creditsRemaining: 0,
+      })),
+    },
+  },
 }));
 
 import { POST } from "../route";
@@ -87,6 +98,7 @@ describe("POST /api/verify-subscription with a seat session", () => {
     const res = await post();
     expect(res.status).toBe(400);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("a plan session still activates: the positive control", async () => {
@@ -95,6 +107,6 @@ describe("POST /api/verify-subscription with a seat session", () => {
     );
     const res = await post();
     expect(res.status).toBe(200);
-    expect(prisma.user.update).toHaveBeenCalledTimes(1);
+    expect(prisma.user.updateMany).toHaveBeenCalledTimes(1);
   });
 });

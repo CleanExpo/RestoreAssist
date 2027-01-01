@@ -134,6 +134,7 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
           AND: [
             { OR: [{ subscriptionId: null }, { subscriptionId: "sub_new" }] },
             { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
+            { OR: [{ subscriptionEndsAt: undefined }, { subscriptionEndsAt: expect.any(Date) }] },
           ],
         },
         data: expect.objectContaining({
@@ -167,6 +168,7 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
           AND: [
             { OR: [{ subscriptionId: null }, { subscriptionId: "sub_new" }] },
             { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
+            { OR: [{ subscriptionEndsAt: undefined }, { subscriptionEndsAt: expect.any(Date) }] },
           ],
         },
       }),

@@ -73,7 +73,20 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
     ev.data.object.items = { data: [{ current_period_end: 2_000_000_000 }] };
     await handle(ev);
     expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: "u1", AND: [{ subscriptionId: "sub_x" }] },
+      where: {
+        id: "u1",
+        AND: [
+          { subscriptionId: "sub_x" },
+          { OR: [{ subscriptionStatus: "ACTIVE" }, { subscriptionStatus: "ACTIVE" }] },
+          // Only while the end is the one read before Stripe was asked.
+          {
+            OR: [
+              { subscriptionEndsAt: new Date(1_900_000_000 * 1000) },
+              { subscriptionEndsAt: new Date(2_000_000_000 * 1000) },
+            ],
+          },
+        ],
+      },
       data: { subscriptionEndsAt: new Date(2_000_000_000 * 1000), nextBillingDate: new Date(2_000_000_000 * 1000) },
     });
 
