@@ -70,8 +70,8 @@ describe("readLines", () => {
     expect(() => readLines(value, AU)).toThrow(InvoiceInputError);
   });
 
-  it("lets only a saved Rounding line be negative, by no more than it was, and never the whole", () => {
-    const rounding = { id: "r", description: "Rounding", category: "Rounding", quantity: 1, unitPrice: -50 };
+  it.each(["Rounding", "Insurance excess"])("lets only a saved %s line be negative, by no more than it was, and never the whole", (category) => {
+    const rounding = { id: "r", description: category, category, quantity: 1, unitPrice: -50 };
     const was = new Map([["r", -50]]);
     expect(readLines([line, rounding], AU, was).subtotalExGST).toBe(24700);
     expect(() => readLines([rounding], AU, was)).toThrow(/less than zero/);

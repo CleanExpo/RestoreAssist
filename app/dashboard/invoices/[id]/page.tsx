@@ -53,6 +53,7 @@ import {
 } from "@/lib/invoices/payment-intent";
 import { AddonOffer } from "@/components/addons/AddonOffer";
 import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
+import { InsuranceExcessPanel } from "@/components/invoices/InsuranceExcessPanel";
 
 interface LineItem {
   id: string;
@@ -1109,6 +1110,13 @@ export default function InvoiceDetailPage({
               </div>
             </div>
           )}
+
+          {/* Insurance excess (gap 4): bill the homeowner's excess separately */}
+          <InsuranceExcessPanel
+            invoiceId={invoice.id}
+            invoiceStatus={invoice.status}
+            onChanged={() => void fetchInvoice()}
+          />
 
           {/* Variations */}
           <div className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-6">

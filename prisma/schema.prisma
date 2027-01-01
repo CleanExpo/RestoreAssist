@@ -472,6 +472,15 @@ model Client {
   // Pulse kill switch (Inspection.pulseEnabled). Additive + defaulted.
   pulseOptOut Boolean @default(false)
 
+  // Client type is `clientKind` (enum ClientKind), added by the onboarding
+  // build (#2923): one owner for client type.
+  // Payment terms (founder ruling 17/12/2026; lib/invoices/payment-terms.ts).
+  // Null means "use the level above".
+  termsType      String?
+  depositPercent Int?
+  netDays        Int?
+  termsNote      String? @db.VarChar(500)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   userId    String
@@ -1800,6 +1809,12 @@ model Estimate {
   // RA-876: JSON blob for flexible per-estimate state — e.g. dismissedWarnings for
   // billing completeness checks. Format: { dismissedWarnings?: string[], ... }
   metadata String? @db.Text
+
+  // Per-job payment terms override.
+  termsType      String?
+  depositPercent Int?
+  netDays        Int?
+  termsNote      String? @db.VarChar(500)
 
   // Approval & Versioning
   approverName      String?
@@ -5241,6 +5256,10 @@ model Invoice {
   footer String? @db.Text // Footer text
 
   // Relationships
+  // Set only on a deposit invoice raised when a quote is accepted. Unique, so
+  // accepting the same quote twice can never raise two deposits.
+  depositForEstimateId String? @unique
+
   reportId String?
   report   Report? @relation("InvoiceReport", fields: [reportId], references: [id], onDelete: SetNull)
 
@@ -5275,6 +5294,14 @@ model Invoice {
   originalInvoiceId String?
   originalInvoice   Invoice?  @relation("InvoiceVariations", fields: [originalInvoiceId], references: [id], onDelete: SetNull)
   variations        Invoice[] @relation("InvoiceVariations")
+
+  // Insurance excess split: the homeowner's excess invoice points at the
+  // insurer invoice it was split from (at most one per insurer invoice).
+  // payerRole is set on both sides of a split, null otherwise.
+  payerRole             String?
+  excessParentInvoiceId String?  @unique
+  excessParentInvoice   Invoice? @relation("InvoiceExcessSplit", fields: [excessParentInvoiceId], references: [id], onDelete: SetNull)
+  excessInvoice         Invoice? @relation("InvoiceExcessSplit")
 
   // Recurring invoice template
   recurringInvoiceId String?
@@ -5853,6 +5880,11 @@ model BusinessPaymentSettings {
   payId             String?
   /// Plain-text extra instructions, shown to the client as written.
   instructions      String?         @db.Text
+  // The business default payment terms; a client and a job can override them.
+  termsType      String?
+  depositPercent Int?
+  netDays        Int?
+  termsNote      String? @db.VarChar(500)
   /// Send clients automatic reminders for unpaid invoices (3 days before due,
   /// on the due date, then 7, 14 and 30 days overdue). Off until the owner
   /// switches it on.

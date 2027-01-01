@@ -8,6 +8,13 @@ import toast from "react-hot-toast";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { CLIENT_NOTES_MAX_LENGTH } from "@/lib/clients/notes";
 import { PULSE_OPT_OUT_STAFF_NOTE } from "@/lib/pulse/pulse-inspection-ui-copy";
+import {
+  EMPTY_TERMS,
+  PaymentTermsFields,
+  termsFromApi,
+  termsToApi,
+  type TermsValue,
+} from "@/components/invoices/PaymentTermsFields";
 
 interface ClientFormData {
   name: string;
@@ -19,6 +26,7 @@ interface ClientFormData {
   notes: string;
   pulseOptOut: boolean;
   status: string;
+  terms: TermsValue;
 }
 
 const STATUS_OPTIONS = ["ACTIVE", "INACTIVE", "PROSPECT", "ARCHIVED"];
@@ -45,6 +53,7 @@ export default function ClientEditPage() {
     notes: "",
     pulseOptOut: false,
     status: "ACTIVE",
+    terms: EMPTY_TERMS,
   });
 
   useEffect(() => {
@@ -74,6 +83,7 @@ export default function ClientEditPage() {
         notes: data.notes ?? "",
         pulseOptOut: data.pulseOptOut === true,
         status: data.status ?? "ACTIVE",
+        terms: termsFromApi(data),
       });
     } catch (err) {
       console.error("Error fetching client:", err);
@@ -114,7 +124,11 @@ export default function ClientEditPage() {
       const response = await fetch(`/api/clients/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({
+          ...form,
+          terms: undefined,
+          ...termsToApi(form.terms),
+        }),
       });
 
       if (!response.ok) {
@@ -317,6 +331,16 @@ export default function ClientEditPage() {
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* Payment terms for this client (founder ruling 17/12/2026) */}
+          <div className="space-y-3 rounded-lg border border-slate-600 p-4">
+            <PaymentTermsFields
+              id="client-terms"
+              value={form.terms}
+              onChange={(terms) => setForm((f) => ({ ...f, terms }))}
+              inheritLabel="Use my business default"
+            />
           </div>
 
           {/* Notes */}

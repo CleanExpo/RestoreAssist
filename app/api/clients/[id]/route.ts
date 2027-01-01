@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { validateTerms } from "@/lib/invoices/payment-terms";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import type { Prisma } from "@prisma/client";
@@ -228,6 +229,22 @@ export async function PUT(
       brandPrimaryColor = parsed.data;
     }
 
+    // Founder ruling 17/12/2026: each client carries its own payment terms
+    // (its type is `clientKind`, set at onboarding, #2923). Only touched when the form sends them; blank terms inherit the
+    // business default (lib/invoices/payment-terms.ts).
+    let clientTerms: Record<string, unknown> = {};
+    if (body.termsType !== undefined) {
+      const terms = validateTerms(body, true);
+      if (!terms.ok) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: terms.error,
+          status: 400,
+        });
+      }
+      clientTerms = { ...clientTerms, ...terms.value };
+    }
+
     // Check if client exists and belongs to user
     const existingClient = await prisma.client.findFirst({
       where: {
@@ -263,6 +280,7 @@ export async function PUT(
       // null clears it (back to RA defaults at render time).
       ...(brandLogoUrl !== undefined ? { brandLogoUrl } : {}),
       ...(brandPrimaryColor !== undefined ? { brandPrimaryColor } : {}),
+      ...clientTerms,
     };
     const own = await ownRecords(session.user.id);
     // RA-8535: compared without case, so "Jo@X.com" and "jo@x.com" are one

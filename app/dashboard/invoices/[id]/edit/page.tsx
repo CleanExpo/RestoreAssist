@@ -18,7 +18,7 @@ import {
   getGstTreatmentForCurrency,
 } from "@/lib/gst-rules";
 import { apiErrorMessage } from "@/lib/api-error-message";
-import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
+import { lineMayBeNegative } from "@/lib/invoices/excess-split";
 import { lineItemsError } from "@/lib/invoices/line-items-error";
 import {
   ANOTHER_CUSTOMER,
@@ -732,10 +732,9 @@ export default function EditInvoicePage({
                         )
                       }
                       required
-                      // RA-7650: a Rounding line can be negative.
-                      min={
-                        item.category === ROUNDING_LINE_CATEGORY ? undefined : 0
-                      }
+                      // RA-7650: a Rounding line, or the insurance excess
+                      // credit, can be negative.
+                      min={lineMayBeNegative(item.category) ? undefined : 0}
                       className="w-full px-2 py-1.5 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                     />
                   </div>

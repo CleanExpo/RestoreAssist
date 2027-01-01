@@ -26,6 +26,13 @@ const mocks = vi.hoisted(() => ({
   userFindUnique: vi.fn(),
 }));
 
+// Payment terms (founder ruling 17/12/2026): stood in so each test sets them.
+const loadJobTerms = vi.hoisted(() => vi.fn());
+const loadDeductibleDeposit = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/invoices/job-billing-terms", () => ({
+  loadJobTerms: (...a: unknown[]) => loadJobTerms(...a),
+  loadDeductibleDeposit: (...a: unknown[]) => loadDeductibleDeposit(...a),
+}));
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/gst/resolve-user-gst", () => ({
@@ -99,6 +106,14 @@ const mockSession = vi.mocked(getServerSession);
 
 describe("inspection invoice lifecycle", () => {
   beforeEach(() => {
+  loadJobTerms.mockResolvedValue({
+    type: "NET_DAYS",
+    depositPercent: null,
+    netDays: 30,
+    note: null,
+    source: "default",
+  });
+  loadDeductibleDeposit.mockResolvedValue(null);
     vi.clearAllMocks();
     mockSession.mockResolvedValue({
       user: { id: "u1", name: "Tech" },

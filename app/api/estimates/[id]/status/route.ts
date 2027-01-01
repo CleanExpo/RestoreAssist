@@ -40,6 +40,10 @@ import {
   resolvePriceableReport,
 } from "@/lib/auth/assert-tenancy";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
+import {
+  raiseDepositInvoice,
+  type DepositOutcome,
+} from "@/lib/invoices/deposit-invoice";
 
 export async function PATCH(
   request: NextRequest,
@@ -296,6 +300,23 @@ export async function PATCH(
       return apiError(request, outcome.refused);
     }
 
+    // Founder ruling 17/12/2026: when the terms for this job ask for a deposit,
+    // a draft deposit invoice is raised on acceptance. Best effort and outside
+    // the approval transaction: a numbering clash must never undo the client's
+    // yes. It is idempotent, so POST /api/estimates/[id]/deposit-invoice can
+    // raise it again if this attempt fails.
+    let deposit: DepositOutcome | undefined;
+    if (nextStatus === "APPROVED") {
+      try {
+        deposit = await raiseDepositInvoice(id, actorId);
+      } catch (e) {
+        deposit = {
+          raised: false,
+          reason: `The deposit invoice could not be raised: ${e instanceof Error ? e.message : "unknown error"}`,
+        };
+      }
+    }
+
     await recordMutationAudit({
       resource: "estimate",
       resourceId: id,
@@ -316,6 +337,7 @@ export async function PATCH(
     return NextResponse.json({
       data: outcome.updated,
       ...(warnings ? { warnings } : {}),
+      ...(deposit ? { deposit } : {}),
     });
   } catch (err) {
     return fromException(request, err, { stage: "estimate-status-patch" });

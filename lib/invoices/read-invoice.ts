@@ -8,7 +8,7 @@
  */
 import type { GstTreatment } from "@/lib/gst-rules";
 import { gstCents, lineSubtotalCents } from "./calc";
-import { ROUNDING_LINE_CATEGORY } from "./rounding-line";
+import { lineMayBeNegative } from "./excess-split";
 import { strictNumber } from "./strict-number";
 import { MAX_CENTS } from "./validate-adjustments";
 
@@ -104,7 +104,7 @@ export interface ReadLines {
 }
 
 /**
- * `savedRounding` is what each Rounding line already on the invoice comes to,
+ * `savedRounding` is what each Rounding or excess line already on the invoice comes to,
  * by its id. Only such a line may be negative: nobody can add one, or take more
  * off with it than the invoice was generated with.
  */
@@ -164,9 +164,10 @@ function readLine(
 
   const unitPrice = strictNumber(item.unitPrice);
   const id = text("id") || null;
-  // RA-7650: only the Rounding line of a generated invoice may be negative.
+  // RA-7650: only the Rounding line of a generated invoice, or the credit of an
+  // insurance excess split, may be negative.
   const lowest =
-    category === ROUNDING_LINE_CATEGORY && id !== null
+    lineMayBeNegative(category) && id !== null
       ? Math.min(0, savedRounding.get(id) ?? 0)
       : 0;
   if (!Number.isInteger(unitPrice) || unitPrice * quantity < lowest) {

@@ -13,6 +13,7 @@ import {
 } from "@/lib/invoices/lock-invoice-for-mutation";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { apiError, fromException } from "@/lib/api-errors";
+import { EXCESS_LINE_CATEGORY } from "@/lib/invoices/excess-split";
 import {
   MAX_CENTS,
   totalTooLarge,
@@ -786,7 +787,7 @@ export async function PUT(
 /** What each Rounding line on the invoice comes to, by its id. */
 async function savedRoundingLines(invoiceId: string): Promise<Map<string, number>> {
   const lines = await prisma.invoiceLineItem.findMany({
-    where: { invoiceId, category: ROUNDING_LINE_CATEGORY },
+    where: { invoiceId, category: { in: [ROUNDING_LINE_CATEGORY, EXCESS_LINE_CATEGORY] } },
     select: { id: true, subtotal: true },
   });
   return new Map(lines.map(({ id, subtotal }) => [id, subtotal]));

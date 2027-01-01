@@ -165,6 +165,7 @@ components/capacitor/
 components/claims/
 components/clients/
 components/cost-libraries/
+components/estimates/
 components/estimation/
 components/evidence/
 components/forms/
