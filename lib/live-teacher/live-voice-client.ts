@@ -50,6 +50,8 @@ export interface LiveVoiceOptions {
   onRemoteStream: (stream: MediaStream) => void;
   onStatus?: (status: LiveVoiceStatus) => void;
   onTranscript?: (source: "user" | "model", text: string) => void;
+  /** Aborting it stops the microphone and the connection at once, at any point. */
+  signal?: AbortSignal;
 }
 
 export type LiveVoiceStart =
@@ -77,11 +79,14 @@ async function requestPass(
   deps: LiveVoiceDeps,
   interactionId?: string,
 ): Promise<{ ok: true; pass: LivePass } | { ok: false; fallback: LiveFallbackReason }> {
-  const res = await deps.fetch("/api/live-teacher/live-token", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(interactionId ? { interactionId } : {}),
-  });
+  const res = await deps
+    .fetch("/api/live-teacher/live-token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(interactionId ? { interactionId } : {}),
+    })
+    .catch(() => null);
+  if (!res) return { ok: false, fallback: "connect_failed" };
   if (res.status === 402) {
     const body = (await res.json().catch(() => ({}))) as {
       error?: { code?: string };
@@ -94,8 +99,8 @@ async function requestPass(
     };
   }
   if (!res.ok) return { ok: false, fallback: "connect_failed" };
-  const json = (await res.json()) as { data?: Partial<LivePass> };
-  const pass = json.data;
+  const json = (await res.json().catch(() => null)) as { data?: Partial<LivePass> } | null;
+  const pass = json?.data;
   if (!pass?.interactionId || !pass.token || !pass.expiresAt) {
     return { ok: false, fallback: "connect_failed" };
   }
@@ -164,6 +169,8 @@ export async function startLiveVoice(
   const first = await requestPass(deps);
   if (!first.ok) return first;
   let pass = first.pass;
+  const { signal } = options;
+  if (signal?.aborted) return { ok: false, fallback: "connect_failed" };
 
   let mic: MediaStream;
   try {
@@ -174,8 +181,7 @@ export async function startLiveVoice(
     return { ok: false, fallback: "mic_denied" };
   }
 
-  options.onStatus?.("connecting");
-  const pc = deps.createPeerConnection();
+  let pc: RTCPeerConnection | null = null;
   let ended = false;
   let refreshHandle: unknown = null;
 
@@ -183,12 +189,23 @@ export async function startLiveVoice(
     if (ended) return;
     ended = true;
     if (refreshHandle !== null) deps.clearTimeout(refreshHandle);
+    signal?.removeEventListener("abort", end);
     for (const track of mic.getTracks()) track.stop();
-    pc.close();
+    pc?.close();
     options.onStatus?.("ended");
   };
+  // From here the microphone is on. Nothing below may leave it on: not a step
+  // that never answers, a page that is closed, or a connection that drops.
+  signal?.addEventListener("abort", end);
 
   try {
+    if (signal?.aborted) throw new Error("stopped while the microphone was being allowed");
+    options.onStatus?.("connecting");
+    pc = deps.createPeerConnection();
+    const connection = pc;
+    connection.onconnectionstatechange = () => {
+      if (["failed", "closed"].includes(connection.connectionState)) end();
+    };
     for (const track of mic.getAudioTracks()) pc.addTrack(track, mic);
     pc.addTransceiver?.("audio", { direction: "sendrecv" });
     pc.ontrack = (e: RTCTrackEvent) => {
@@ -215,12 +232,14 @@ export async function startLiveVoice(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ offer_sdp: offer.sdp }),
+        signal,
       },
     );
     if (!sdp.ok) throw new Error(`webrtc exchange ${sdp.status}`);
     const answer = (await sdp.json()) as { answer_sdp?: string };
     if (!answer.answer_sdp) throw new Error("no answer_sdp");
     await pc.setRemoteDescription({ type: "answer", sdp: answer.answer_sdp });
+    if (ended) throw new Error("stopped while connecting");
   } catch {
     end();
     return { ok: false, fallback: "connect_failed" };

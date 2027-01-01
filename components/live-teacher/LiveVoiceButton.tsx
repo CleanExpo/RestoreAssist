@@ -34,12 +34,27 @@ export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const sessionRef = useRef<LiveVoiceSession | null>(null);
+  const controllerRef = useRef<AbortController | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  useEffect(() => () => sessionRef.current?.end(), []);
+  // Stops the microphone whether or not it has finished connecting.
+  const end = useCallback(() => {
+    const controller = controllerRef.current;
+    controllerRef.current = null;
+    sessionRef.current = null;
+    controller?.abort();
+    setMuted(false);
+    setStatus("idle");
+  }, []);
+
+  useEffect(() => end, [end, inspectionId]);
 
   const start = useCallback(async () => {
+    const controller = new AbortController();
+    const current = () => controllerRef.current === controller;
+    controllerRef.current = controller;
     setNotice(null);
+    setMuted(false);
     setStatus("connecting");
     const result = await startLiveVoice(
       {
@@ -50,24 +65,25 @@ export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
             void audioRef.current.play().catch(() => undefined);
           }
         },
-        onStatus: setStatus,
+        // A call that ends by itself starts afresh next time, and never looks muted.
+        onStatus: (next) => {
+          if (!current()) return;
+          if (next === "ended") setMuted(false);
+          setStatus(next === "ended" ? "idle" : next);
+        },
+        signal: controller.signal,
       },
       browserLiveVoiceDeps(),
     );
     if (!result.ok) {
+      // Nothing to explain when the person stopped it themselves.
+      if (!current()) return;
       setStatus("idle");
       setNotice(FALLBACK_COPY[result.fallback]);
       return;
     }
-    sessionRef.current = result.session;
+    if (current()) sessionRef.current = result.session;
   }, [inspectionId]);
-
-  const end = useCallback(() => {
-    sessionRef.current?.end();
-    sessionRef.current = null;
-    setMuted(false);
-    setStatus("idle");
-  }, []);
 
   const live = status === "live";
   return (
@@ -96,10 +112,9 @@ export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
           <Button
             type="button"
             variant="outline"
-            onClick={() => void start()}
-            disabled={status === "connecting"}
+            onClick={() => (status === "connecting" ? end() : void start())}
           >
-            {status === "connecting" ? "Connecting…" : "Talk to Margot"}
+            {status === "connecting" ? "Connecting… Stop" : "Talk to Margot"}
           </Button>
         )}
       </div>

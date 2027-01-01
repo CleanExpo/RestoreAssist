@@ -111,6 +111,73 @@ describe("Margot live voice — phone side", () => {
     expect(base.pc.close).toHaveBeenCalled();
   });
 
+  it.each([
+    ["the microphone is being allowed", "mic"],
+    ["Google is answering", "sdp"],
+    ["the answer is being applied", "answer"],
+    ["the call is live", "live"],
+  ])("turns the mic off at once when stopped while %s", async (_, when) => {
+    const base = fakeDeps();
+    const stop = new AbortController();
+    const at = (step: string) => { if (step === when) stop.abort(); };
+    const deps: LiveVoiceDeps = {
+      ...base.deps,
+      getUserMedia: async (c) => { at("mic"); return base.deps.getUserMedia!(c); },
+      // A request that never answers, as with a stalled network.
+      fetch: ((url: string) => {
+        if (!url.startsWith(GEMINI_LIVE_BASE)) return base.fetchMock(url);
+        if (when !== "sdp") return base.fetchMock(url);
+        queueMicrotask(() => at("sdp"));
+        return new Promise(() => undefined);
+      }) as unknown as typeof fetch,
+    };
+    base.pc.setRemoteDescription.mockImplementation(async () => { at("answer"); return undefined; });
+    const onStatus = vi.fn();
+    const started = startLiveVoice({ ...opts, onStatus, signal: stop.signal }, deps);
+    if (when === "sdp") await new Promise((r) => setTimeout(r, 0));
+    else expect((await started).ok).toBe(when === "live");
+    at("live");
+    expect(base.track.stop).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenLastCalledWith("ended");
+  });
+
+  it("never asks for the mic when stopped before the pass arrives", async () => {
+    const { deps } = fakeDeps();
+    const stop = new AbortController();
+    stop.abort();
+    expect((await startLiveVoice({ ...opts, signal: stop.signal }, deps)).ok).toBe(false);
+    expect(deps.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it("turns the mic off when the connection can't be made, or drops", async () => {
+    const broken = fakeDeps({ createPeerConnection: () => { throw new Error("no peer"); } });
+    expect(await startLiveVoice(opts, broken.deps)).toEqual({ ok: false, fallback: "connect_failed" });
+    expect(broken.track.stop).toHaveBeenCalled();
+
+    const dropped = fakeDeps();
+    await startLiveVoice(opts, dropped.deps);
+    const pc = dropped.pc as typeof dropped.pc & { connectionState?: string; onconnectionstatechange?: () => void };
+    pc.connectionState = "disconnected"; // can come back by itself
+    pc.onconnectionstatechange?.();
+    expect(dropped.track.stop).not.toHaveBeenCalled();
+    pc.connectionState = "failed";
+    pc.onconnectionstatechange?.();
+    expect(dropped.track.stop).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["is lost", async () => { throw new TypeError("Failed to fetch"); }],
+    ["can't be read", async () => new Response("<html>")],
+  ])("turns the mic off when a renewal %s, and fails cleanly when the first one does", async (_, answer) => {
+    const { deps, timers, track } = fakeDeps();
+    await startLiveVoice(opts, deps);
+    deps.fetch = answer as unknown as typeof fetch;
+    timers[0].fn();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(track.stop).toHaveBeenCalled();
+    expect(await startLiveVoice(opts, deps)).toEqual({ ok: false, fallback: "connect_failed" });
+  });
+
   it("schedules a token refresh before the 30-minute pass expires", async () => {
     const { deps, timers } = fakeDeps();
     await startLiveVoice(opts, deps);
