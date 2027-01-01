@@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
     if (auth.response) return auth.response;
     // RA-8043c: platform-wide activation counts are RestoreAssist staff data. Every firm owner is an ADMIN,
     // so the ADMIN check alone let any firm reach it.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);

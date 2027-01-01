@@ -30,6 +30,7 @@ import { Separator } from "@/components/ui/separator";
 import { EmptyState } from "@/components/EmptyState";
 import { DashboardPageFrame } from "@/app/dashboard/components/DashboardPageFrame";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { CLIENT_LINK_MANAGERS_ONLY } from "@/lib/portal/client-link-permission";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -38,7 +39,6 @@ type InvitationStatus = "PENDING" | "ACCEPTED" | "EXPIRED" | "REVOKED";
 interface Invitation {
   id: string;
   email: string;
-  token: string;
   status: InvitationStatus;
   expiresAt: string;
   acceptedAt: string | null;
@@ -112,6 +112,7 @@ export default function ClientPortalPage({
 
   const [client, setClient] = useState<Client | null>(null);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [canInvite, setCanInvite] = useState(false);
   const [loadingClient, setLoadingClient] = useState(true);
   const [loadingInvitations, setLoadingInvitations] = useState(true);
   const [clientLoadError, setClientLoadError] = useState<string | null>(null);
@@ -163,6 +164,7 @@ export default function ClientPortalPage({
       if (res.ok) {
         const data = await res.json();
         setInvitations(data.invitations ?? []);
+        setCanInvite(data.canInvite === true);
       } else {
         setInvitations([]);
         setInvitationsLoadError("Failed to load portal invitations");
@@ -394,6 +396,15 @@ export default function ClientPortalPage({
           </CardTitle>
         </CardHeader>
         <CardContent>
+          {loadingInvitations ? (
+            <Skeleton className="h-5 w-64" />
+          ) : !canInvite ? (
+            <p className="text-sm text-brand-slate dark:text-slate-400">
+              {invitationsLoadError
+                ? "Sending is unavailable until the invitation list loads."
+                : CLIENT_LINK_MANAGERS_ONLY}
+            </p>
+          ) : (
           <form method="post" onSubmit={handleSend} className="space-y-4">
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
@@ -450,6 +461,7 @@ export default function ClientPortalPage({
               )}
             </Button>
           </form>
+          )}
         </CardContent>
       </Card>
 
@@ -477,7 +489,11 @@ export default function ClientPortalPage({
             <EmptyState
               icon={<Send className="h-8 w-8" />}
               title="No invitations yet"
-              description="Send this client their first portal invitation using the form above."
+              description={
+                canInvite
+                  ? "Send this client their first portal invitation using the form above."
+                  : "This client has not been sent a portal invitation."
+              }
             />
           ) : (
             <Table>
@@ -527,8 +543,9 @@ export default function ClientPortalPage({
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-2">
                         {/* Resend — available for PENDING and EXPIRED */}
-                        {(inv.status === "PENDING" ||
-                          inv.status === "EXPIRED") && (
+                        {canInvite &&
+                          (inv.status === "PENDING" ||
+                            inv.status === "EXPIRED") && (
                           <Button
                             size="sm"
                             variant="ghost"

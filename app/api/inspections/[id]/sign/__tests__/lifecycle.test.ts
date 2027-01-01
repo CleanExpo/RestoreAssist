@@ -12,6 +12,9 @@ const { inspectionUpdateMany, inspectionFindFirst, onNextAction } = vi.hoisted(
 const verifyAdminFromDb = vi.hoisted(() => vi.fn());
 const assertInspectionTenancy = vi.hoisted(() => vi.fn());
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/admin-auth", () => ({ verifyAdminFromDb }));

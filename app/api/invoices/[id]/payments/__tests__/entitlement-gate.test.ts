@@ -22,6 +22,8 @@ const transaction = vi.hoisted(() => vi.fn());
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/idempotency", () => ({
+  MAX_BODY_CACHE_BYTES: 1_000_000,
+  getIdempotencyKey: () => ({ ok: true, key: null }),
   withIdempotency: vi.fn(
     async (
       req: Request,
@@ -70,8 +72,8 @@ beforeEach(() => {
 function makePost(body: object): NextRequest {
   return new NextRequest("http://localhost/api/invoices/inv_1/payments", {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    headers: { "content-type": "application/json", "Idempotency-Key": "payment-key-1" },
+    body: JSON.stringify({ expectedAmountDue: 1000, ...body }),
   });
 }
 
@@ -103,6 +105,7 @@ describe("Founder ruling 17/12/2026 — every licence records payments", () => {
   });
 
   it("refuses a hand-typed online card or accounting payment", async () => {
+    mockFindUnique.mockResolvedValue({ userId: "u_test", createdAt: new Date() });
     for (const paymentMethod of ["STRIPE", "EXTERNAL"]) {
       const res = await POST(
         makePost({ amount: 1000, paymentMethod }),
@@ -110,7 +113,7 @@ describe("Founder ruling 17/12/2026 — every licence records payments", () => {
       );
       expect(res.status).toBe(400);
     }
-    expect(mockFindUnique).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
   });
 
   it("returns 401 when unauthenticated", async () => {

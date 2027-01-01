@@ -51,7 +51,6 @@
     "app/api/setup/activate/route.ts",
     "app/api/support/tickets/[id]/draft/route.ts",
     "app/api/test/_helpers.ts",
-    "app/api/test/seed-authorisation/route.ts",
     "app/api/test/seed-trial-user/route.ts",
     "app/api/v1/connections/status/route.ts",
     "app/api/video/analytics/route.ts",

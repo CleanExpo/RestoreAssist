@@ -36,6 +36,8 @@ import {
   planExcessSplit,
 } from "@/lib/invoices/excess-split";
 import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
+import { ownRecords } from "@/lib/auth/own-records";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertFinancialWriter } from "@/lib/auth/assert-tenancy";
@@ -126,8 +128,9 @@ export async function GET(
     if ("error" in g) return g.error;
     const { id } = await params;
 
+    const mine = await ownRecords(g.userId);
     const invoice = await prisma.invoice.findFirst({
-      where: { id, userId: g.userId },
+      where: { id, ...mine },
       select: {
         ...PAIR_SELECT,
         client: { select: { clientKind: true } },
@@ -144,7 +147,7 @@ export async function GET(
 
     if (invoice.excessParentInvoiceId) {
       const insurer = await prisma.invoice.findFirst({
-        where: { id: invoice.excessParentInvoiceId, userId: g.userId },
+        where: { id: invoice.excessParentInvoiceId, ...mine },
         select: PAIR_SELECT,
       });
       const { excessInvoice: _ignored, client: _c, ...excess } = invoice;
@@ -232,7 +235,7 @@ export async function POST(
         await lockInvoiceForMutation(tx, { id, userId, mutation: "edit" });
 
         const parent = await tx.invoice.findFirst({
-          where: { id, userId },
+          where: { id, ...(await ownRecords(userId, tx)) },
           select: {
             id: true,
             invoiceNumber: true,
@@ -423,6 +426,7 @@ export async function POST(
 
         return { insurer, excess };
       });
+      await closeStaleCheckouts(id);
 
       return NextResponse.json({ data: result }, { status: 201 });
     } catch (error) {
@@ -457,22 +461,24 @@ export async function DELETE(
   const userId = g.userId;
   const { id } = await params;
   try {
-    const result = await prisma.$transaction(async (tx) => {
-      const start = await tx.invoice.findFirst({
-        where: { id, userId },
-        select: {
-          id: true,
-          excessParentInvoiceId: true,
-          excessInvoice: { select: { id: true } },
-        },
-      });
-      if (!start) throw new InvoiceNotMutableError("edit", null);
-      const insurerId = start.excessParentInvoiceId ?? start.id;
-      const excessId = start.excessParentInvoiceId
-        ? start.id
-        : start.excessInvoice?.id;
-      if (!excessId) throw new SplitConflict("This invoice has no excess split to undo");
+    const start = await prisma.invoice.findFirst({
+      where: { id, ...(await ownRecords(userId)) },
+      select: {
+        id: true,
+        excessParentInvoiceId: true,
+        excessInvoice: { select: { id: true } },
+      },
+    });
+    if (!start) throw new InvoiceNotMutableError("edit", null);
+    const insurerId = start.excessParentInvoiceId ?? start.id;
+    const excessId = start.excessParentInvoiceId
+      ? start.id
+      : start.excessInvoice?.id;
+    if (!excessId) throw new SplitConflict("This invoice has no excess split to undo");
+    // First, while the rows naming its payment pages still exist.
+    await closeStaleCheckouts(excessId);
 
+    const result = await prisma.$transaction(async (tx) => {
       await lockInvoiceForMutation(tx, { id: insurerId, userId, mutation: "edit" });
       await lockInvoiceForMutation(tx, { id: excessId, userId, mutation: "edit" });
 
@@ -536,6 +542,7 @@ export async function DELETE(
       });
       return updated;
     });
+    await closeStaleCheckouts(insurerId);
     return NextResponse.json({ data: { insurer: result } });
   } catch (error) {
     if (error instanceof InvoiceNotMutableError) return notMutable(request, error);

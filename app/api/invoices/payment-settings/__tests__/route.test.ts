@@ -153,3 +153,35 @@ describe("payment reminders switch", () => {
     expect(upsert.mock.calls[1][0].update.remindersEnabled).toBe(true);
   });
 });
+
+describe("sending payments to Xero", () => {
+  beforeEach(() => {
+    getServerSession.mockResolvedValue({ user: { id: "owner_a" } });
+    getOrganizationOwner.mockResolvedValue("owner_a");
+  });
+
+  it("needs a Xero bank account code", async () => {
+    expect((await PUT(put({ ...goodBody, pushPaymentsToXero: true }))).status).toBe(400);
+  });
+
+  it("starts from the moment it is switched on, so older payments are never sent", async () => {
+    findUnique.mockResolvedValue({ pushPaymentsToXero: false, pushPaymentsFrom: null });
+    const before = Date.now();
+    await PUT(put({ ...goodBody, pushPaymentsToXero: true, xeroPaymentAccountCode: "090" }));
+    const from = upsert.mock.calls[0][0].update.pushPaymentsFrom as Date;
+    expect(from.getTime()).toBeGreaterThanOrEqual(before);
+  });
+
+  it("keeps the original start when saved again while on", async () => {
+    const start = new Date("2026-12-17T00:00:00Z");
+    findUnique.mockResolvedValue({ pushPaymentsToXero: true, pushPaymentsFrom: start });
+    await PUT(put({ ...goodBody, pushPaymentsToXero: true, xeroPaymentAccountCode: "090" }));
+    expect(upsert.mock.calls[0][0].update.pushPaymentsFrom).toEqual(start);
+  });
+
+  it("clears the start when switched off", async () => {
+    findUnique.mockResolvedValue({ pushPaymentsToXero: true, pushPaymentsFrom: new Date() });
+    await PUT(put(goodBody));
+    expect(upsert.mock.calls[0][0].update.pushPaymentsFrom).toBeNull();
+  });
+});

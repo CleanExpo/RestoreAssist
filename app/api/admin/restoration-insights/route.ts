@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
   if (auth.response) return auth.response;
   // RA-8043c: cross-firm incident aggregates are RestoreAssist staff data until the owner decides firms may see a benchmark. Every firm owner is an ADMIN,
   // so the ADMIN check alone let any firm reach it.
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
 
   try {

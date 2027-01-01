@@ -77,18 +77,34 @@ export function isIosShellUserAgent(userAgent: string | null | undefined): boole
 
 /**
  * Apple 3.1.1 — inline <head> script for the root layout. Runs before the
- * body is parsed, so an iOS shell landing on "/" (its launch URL) or
- * "/signup" is sent to /login before the marketing "Start free" links or the
- * sign-up form can paint. proxy.ts already redirects shells that send
+ * body is parsed. Send the iOS shell from "/", "/signup" or "/report-check"
+ * to /login before sign-up or trial links can paint. The report check offers
+ * a trial after the last answer. proxy.ts already redirects shells that send
  * IOS_SHELL_UA_TOKEN; this covers older shells the server cannot identify
  * (Capacitor injects window.Capacitor at document start).
  */
-export const IOS_SHELL_LAUNCH_GUARD = `(function(){try{var p=location.pathname;if(p!=="/"&&p!=="/signup")return;var c=window.Capacitor,u=navigator.userAgent||"";var ios=(c&&c.getPlatform&&c.getPlatform()==="ios")||u.indexOf("${IOS_SHELL_UA_TOKEN}")!==-1||/capacitor.*ios|ios.*capacitor/i.test(u);if(!ios)return;document.documentElement.style.visibility="hidden";location.replace("/login");}catch(e){}})();`;
+export const IOS_SHELL_LAUNCH_GUARD = `(function(){try{var p=location.pathname;if(p!=="/"&&p!=="/signup"&&p!=="/report-check")return;var u=navigator.userAgent||"";var ios=u.indexOf("${IOS_SHELL_UA_TOKEN}")!==-1||/capacitor.*ios|ios.*capacitor/i.test(u);if(!ios){var c=window.Capacitor;ios=c&&c.getPlatform&&c.getPlatform()==="ios";}if(!ios)return;document.documentElement.style.visibility="hidden";location.replace("/login");}catch(e){}})();`;
+
+function shellPlatform(): string | undefined {
+  const cached = _getCapacitor();
+  try {
+    const platform = cached?.getPlatform?.();
+    if (platform === "ios" || platform === "android") return platform;
+  } catch {
+    // During navigation the cached SDK can outlive the injected bridge.
+  }
+  if (typeof window === "undefined") return undefined;
+  try {
+    const bridge = (window as Window & { Capacitor?: { getPlatform?: () => string } }).Capacitor;
+    return bridge !== cached ? bridge?.getPlatform?.() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** True when running inside the iOS Capacitor shell specifically. */
 export function isCapacitorIOS(): boolean {
-  const cap = _getCapacitor();
-  if (cap?.getPlatform?.() === "ios") return true;
+  if (shellPlatform() === "ios") return true;
   if (typeof navigator === "undefined") return false;
   // The appended token is the reliable match; the legacy patterns are kept as
   // a fallback for older shells built before the token was added.
@@ -100,8 +116,7 @@ export function isCapacitorIOS(): boolean {
 
 /** True when running inside the Android Capacitor shell specifically. */
 export function isCapacitorAndroid(): boolean {
-  const cap = _getCapacitor();
-  return cap?.getPlatform?.() === "android";
+  return shellPlatform() === "android";
 }
 
 /**

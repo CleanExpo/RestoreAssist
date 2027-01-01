@@ -2,14 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
+import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoicePDF } from "@/lib/invoices/pdf-generator";
-import {
-  howToPayLines,
-  loadPaymentSettingsFor,
-} from "@/lib/invoices/payment-settings";
+import { howToPayForInvoice } from "@/lib/invoices/payment-settings";
 import { uploadPDFToCloudinary } from "@/lib/cloudinary";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  INVOICE_SELLER_USER_SELECT,
+  invoiceSeller,
+} from "@/lib/invoices/invoice-seller";
 
 export async function GET(
   request: NextRequest,
@@ -36,51 +39,43 @@ export async function GET(
     }
 
     // Fetch invoice with all related data
-    const invoice = await prisma.invoice.findUnique({
-      where: {
-        id,
-        userId: session.user.id,
-      },
-      include: {
-        lineItems: {
-          orderBy: { sortOrder: "asc" },
-          select: {
-            id: true,
-            description: true,
-            category: true,
-            quantity: true,
-            unitPrice: true,
-            subtotal: true,
-            gstRate: true,
-            gstAmount: true,
-            total: true,
-            sortOrder: true,
+    // The credit is read at the same moment as the invoice, so the figures on
+    // the PDF add up.
+    const mine = await ownRecords(session.user.id);
+    const invoice = await prisma.$transaction(async (tx) => {
+      const found = await tx.invoice.findUnique({
+        where: { id, ...mine },
+        include: {
+          lineItems: {
+            orderBy: { sortOrder: "asc" },
+            select: {
+              id: true,
+              description: true,
+              category: true,
+              quantity: true,
+              unitPrice: true,
+              subtotal: true,
+              gstRate: true,
+              gstAmount: true,
+              total: true,
+              sortOrder: true,
+            },
           },
-        },
-        payments: {
-          orderBy: { paymentDate: "desc" },
-          select: {
-            id: true,
-            paymentDate: true,
-            amount: true,
-            paymentMethod: true,
-            reference: true,
+          payments: {
+            orderBy: { paymentDate: "desc" },
+            select: {
+              id: true,
+              paymentDate: true,
+              amount: true,
+              paymentMethod: true,
+              reference: true,
+            },
           },
+          user: { select: INVOICE_SELLER_USER_SELECT },
         },
-        user: {
-          select: {
-            name: true,
-            email: true,
-            businessName: true,
-            businessAddress: true,
-            businessLogo: true,
-            businessABN: true,
-            businessPhone: true,
-            businessEmail: true,
-          },
-        },
-      },
-    });
+      });
+      return found && withAppliedCredit(tx, found);
+    }, { isolationLevel: "RepeatableRead" });
 
     if (!invoice) {
       return apiError(request, {
@@ -91,15 +86,8 @@ export async function GET(
     }
 
     // Prepare business info
-    const businessInfo = {
-      businessName:
-        invoice.user.businessName || invoice.user.name || "RestoreAssist",
-      businessAddress: invoice.user.businessAddress,
-      businessLogo: invoice.user.businessLogo,
-      businessABN: invoice.user.businessABN,
-      businessPhone: invoice.user.businessPhone,
-      businessEmail: invoice.user.businessEmail || invoice.user.email,
-    };
+    // The business is the seller, whoever on staff raised the invoice.
+    const businessInfo = invoiceSeller(invoice.user);
 
     // Generate PDF
     // `notes` is internal (Prisma: `// Internal notes`; dashboard editor:
@@ -124,6 +112,7 @@ export async function GET(
         totalIncGST: invoice.totalIncGST,
         amountPaid: invoice.amountPaid,
         amountDue: invoice.amountDue,
+        creditedCents: invoice.creditedCents,
         terms: invoice.terms,
         footer: invoice.footer,
         discountAmount: invoice.discountAmount,
@@ -133,10 +122,7 @@ export async function GET(
       lineItems: invoice.lineItems,
       payments: invoice.payments,
       businessInfo,
-      howToPay: howToPayLines(
-        await loadPaymentSettingsFor(invoice.userId),
-        invoice.invoiceNumber,
-      ),
+      howToPay: await howToPayForInvoice(invoice),
     });
 
     // Upload PDF to Cloudinary and save URL
@@ -154,12 +140,15 @@ export async function GET(
         },
       );
 
-      // Update invoice with PDF URL
-      await prisma.invoice.update({
-        where: { id, userId: session.user.id },
+      // Where the PDF is kept is not a change to the invoice, so its version
+      // stays as it is: a page open on it can still save, send or delete it.
+      // When the invoice has changed since, this PDF is already an old one.
+      await prisma.invoice.updateMany({
+        where: { id, ...mine, updatedAt: invoice.updatedAt },
         data: {
           pdfUrl,
           pdfGeneratedAt: new Date(),
+          updatedAt: invoice.updatedAt,
         },
       });
     } catch (cloudinaryError) {

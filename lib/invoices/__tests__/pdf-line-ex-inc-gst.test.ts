@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PDFParse } from "pdf-parse";
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { OPS, getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
   LINE_TABLE_BOTTOM,
   LINE_TABLE_COLUMN_GAP,
@@ -47,6 +47,31 @@ describe("RA-7896 invoice PDF — line prices ex GST and inc GST", () => {
     expect(text).toMatch(
       /Council permit \(GST-free\)\s+1\s+\$120\.00\s+\$120\.00\s+\$0\.00\s+\$120\.00/,
     );
+  });
+
+  it("prints what a percentage discount took off", async () => {
+    // Lines of $195.50, 10% off.
+    const pdf = await generateInvoicePDF({
+      invoice: {
+        id: "inv_pct",
+        invoiceNumber: "INV-PCT",
+        status: "SENT",
+        invoiceDate: new Date("2026-10-03T00:00:00Z"),
+        dueDate: new Date("2026-10-17T00:00:00Z"),
+        customerName: "Mock Customer",
+        customerEmail: "mock@example.com",
+        discountPercentage: 10,
+        subtotalExGST: 17595,
+        gstAmount: 680,
+        totalIncGST: 18275,
+        amountPaid: 0,
+        amountDue: 18275,
+      },
+      lineItems: MIXED_GST_LINES,
+    });
+    const text = await pdfText(pdf);
+    expect(text).toMatch(/Subtotal \(Ex GST\):\s+\$195\.50/);
+    expect(text).toMatch(/Discount:\s+-\$19\.55/);
   });
 
   it("wraps a description before it reaches the QTY column on A4", async () => {
@@ -284,12 +309,102 @@ describe("RA-7896 invoice PDF — totals, payments and terms stay above the foot
       );
       expect(intoFooter(pages), `${n} lines`).toEqual([]);
       const totalsPage = pageOf(pages, "TOTAL (Inc GST):");
-      expect(pageOf(pages, "REF-3"), `${n} lines`).toBe(totalsPage);
+      expect(
+        pages.flat().map((t) => t.str).filter((t) => /^REF-/.test(t)),
+        `${n} lines`,
+      ).toEqual(["REF-1", "REF-2", "REF-3"]);
+      // A short list of payments stays with the totals.
+      expect([pageOf(pages, "REF-1"), pageOf(pages, "REF-3")], `${n} lines`).toEqual([totalsPage, totalsPage]);
       const lastRowPage = pageOf(pages, `Drying equipment day ${n}`);
       if (totalsPage > lastRowPage) movedToNewPage++;
     }
     // Some table lengths genuinely leave no room, and those move.
     expect(movedToNewPage).toBeGreaterThan(0);
+  });
+
+  it("runs a long list of payments over pages and keeps every one above the footer", async () => {
+    const payments = Array.from({ length: 90 }, (_, i) => ({
+      paymentDate: new Date("2026-10-01T00:00:00Z"),
+      amount: 100,
+      paymentMethod: "Bank transfer",
+      reference: `REF-${i + 1}`,
+    }));
+    const pages = await textItemsByPage(
+      await generateInvoicePDF({ invoice, lineItems: MIXED_GST_LINES, payments }),
+    );
+    expect(pages.length).toBeGreaterThan(1);
+    expect(intoFooter(pages)).toEqual([]);
+    const shown = pages.flat().map((t) => t.str);
+    expect(shown.filter((t) => /^REF-/.test(t))).toEqual(payments.map((x) => x.reference));
+    // Each page of payments says what the list is.
+    for (const page of pages.filter((q) => q.some((t) => /^REF-/.test(t.str)))) {
+      expect(page.some((t) => t.str === "PAYMENTS RECEIVED")).toBe(true);
+    }
+  });
+
+  it("keeps a long payment reference clear of the amount, and prints all of it", async () => {
+    const reference = `${"R".repeat(90)} ${"bank transfer from the insurer ".repeat(4)}REF_END`;
+    const payments = [{ paymentDate: new Date("2026-10-01T00:00:00Z"), amount: 123456, paymentMethod: "Bank transfer", reference }];
+    const items = (
+      await textItemsByPage(await generateInvoicePDF({ invoice, lineItems: MIXED_GST_LINES, payments }))
+    ).flat();
+    const amount = items.find((t) => t.str === "$1234.56" || t.str === "$1,234.56")!;
+    const lines = items.filter((t) => /^R{5}|insurer|REF_END/.test(t.str));
+    expect(lines.length).toBeGreaterThan(1);
+    for (const line of lines) expect(line.x + line.width, line.str).toBeLessThan(amount.x);
+    const joined = lines.map((t) => t.str).join("");
+    expect(joined.match(/R/g)!.filter(Boolean).length).toBeGreaterThanOrEqual(90);
+    expect(joined).toContain("REF_END");
+  });
+
+  it("is not overdue on the day it is due", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-10-17T05:00:00Z") });
+    try {
+      // An overdue invoice has its due date in red.
+      const colours = async (today: string) => {
+        vi.setSystemTime(new Date(today));
+        return fillColours(await generateInvoicePDF({ invoice, lineItems: MIXED_GST_LINES }));
+      };
+      const before = await colours("2026-10-10T05:00:00Z");
+      expect(await colours("2026-10-17T05:00:00Z")).toEqual(before);
+      expect(await colours("2026-10-19T05:00:00Z")).not.toEqual(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prints a long closing note in full, once, above the footer", async () => {
+    const footer = `NOTE_START ${"please quote the invoice number ".repeat(60)}NOTE_END`;
+    const pages = await textItemsByPage(
+      await generateInvoicePDF({ invoice: { ...invoice, terms: "Net 14", footer }, lineItems: MIXED_GST_LINES }),
+    );
+    const joined = pages.flat().map((t) => t.str).join(" ");
+    for (const mark of ["NOTE_START", "NOTE_END"]) expect(joined.split(mark)).toHaveLength(2);
+    expect(joined.match(/\bquote\b/g)).toHaveLength(60);
+    expect(intoFooter(pages)).toEqual([]);
+  });
+
+  it("shows credit taken off the balance, apart from money paid", async () => {
+    const text = await pdfText(
+      await generateInvoicePDF({
+        invoice: { ...invoice, creditedCents: 2000, amountDue: invoice.totalIncGST - 2000 },
+        lineItems: MIXED_GST_LINES,
+      }),
+    );
+    expect(text).toMatch(/Credit Applied:\s+\$20\.00/);
+    expect(text).not.toContain("Amount Paid:");
+  });
+
+  it.each([
+    ["WRITTEN_OFF", "WRITTEN OFF"],
+    ["REFUNDED", "REFUNDED"],
+    ["A_NEW_STATUS", "A NEW STATUS"],
+  ])("names the status %s, never DRAFT", async (status, shown) => {
+    const text = await pdfText(
+      await generateInvoicePDF({ invoice: { ...invoice, status }, lineItems: MIXED_GST_LINES }),
+    );
+    expect(text).toContain(shown);
+    expect(text).not.toContain("DRAFT");
   });
 
   it("continues long terms onto a new page instead of cutting them", async () => {
@@ -338,9 +453,22 @@ describe("RA-7896 invoice PDF — totals, payments and terms stay above the foot
   });
 });
 
+/** Every colour the first page is drawn in, in order. */
+async function fillColours(bytes: Uint8Array): Promise<unknown[]> {
+  const task = getDocument({ data: bytes.slice(), useSystemFonts: true });
+  try {
+    const drawn = await (await (await task.promise).getPage(1)).getOperatorList();
+    return drawn.fnArray.flatMap((fn: number, i: number) =>
+      fn === OPS.setFillRGBColor ? [JSON.stringify(drawn.argsArray[i])] : [],
+    );
+  } finally {
+    await task.destroy();
+  }
+}
+
 async function textItemsByPage(
   bytes: Uint8Array,
-): Promise<Array<Array<{ str: string; y: number }>>> {
+): Promise<Array<Array<{ str: string; x: number; y: number; width: number }>>> {
   const task = getDocument({ data: bytes.slice(), useSystemFonts: true });
   const doc = await task.promise;
   try {
@@ -348,7 +476,12 @@ async function textItemsByPage(
     for (let n = 1; n <= doc.numPages; n++) {
       const content = await (await doc.getPage(n)).getTextContent();
       pages.push(
-        content.items.map((item: any) => ({ str: item.str as string, y: item.transform[5] as number })),
+        content.items.map((item: any) => ({
+          str: item.str as string,
+          x: item.transform[4] as number,
+          y: item.transform[5] as number,
+          width: item.width as number,
+        })),
       );
     }
     return pages;
@@ -356,3 +489,35 @@ async function textItemsByPage(
     await task.destroy();
   }
 }
+
+describe("text someone typed", () => {
+  const withDescription = (description: string) =>
+    generateInvoicePDF({
+      invoice: {
+        id: "inv_text",
+        invoiceNumber: "INV-TEXT",
+        status: "SENT",
+        invoiceDate: new Date("2026-10-03T00:00:00Z"),
+        dueDate: new Date("2026-10-17T00:00:00Z"),
+        customerName: "Mock Customer",
+        customerEmail: "mock@example.com",
+        ...MIXED_GST_TOTALS,
+        amountPaid: 0,
+        amountDue: MIXED_GST_TOTALS.totalIncGST,
+      },
+      lineItems: [{ ...MIXED_GST_LINES[0], description }],
+    });
+
+  it("prints with line breaks, tabs, symbols and control characters in it", async () => {
+    const text = await pdfText(await withDescription("Drying \u{1F4A7} room\r\nSecond\tline\u0007 \u2013 done"));
+    expect(text).toMatch(/Drying\s+room/);
+    expect(text).toMatch(/Second line - done/);
+  });
+
+  it("prints all of a very long word, in good time", async () => {
+    const started = performance.now();
+    const text = await pdfText(await withDescription("i".repeat(20_000)));
+    expect(text.match(/i/g)!.length).toBeGreaterThanOrEqual(20_000);
+    expect(performance.now() - started).toBeLessThan(8_000);
+  }, 20_000);
+});

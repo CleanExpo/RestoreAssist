@@ -31,6 +31,14 @@ import {
   NUMERIC_LAB_FIELDS,
   type LabField,
 } from "@/lib/third-party-report/schema";
+import {
+  beginCapture,
+  CaptureAccountChangedError,
+  sendAs,
+  isSameSignIn,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { readIfCurrent } from "@/lib/nir-draft-save";
 import {
   DISPOSITION_OPTIONS,
@@ -61,6 +69,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ContentsItemPhoto } from "./ContentsItemPhoto";
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { isNrpgEnabled } from "@/lib/flags/one-crm-flags";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1794,6 +1804,12 @@ const NIRClaimAssessmentPanel = forwardRef<
   formDataRef.current = formData;
   const complianceDataRef = useRef(complianceData);
   complianceDataRef.current = complianceData;
+  // RA-7968: who made the unsaved edits in each form, fixed at the first one.
+  // They are saved only as that person.
+  const assessmentEditedBy = useRef<CaptureOwner | null>(null);
+  const complianceEditedBy = useRef<CaptureOwner | null>(null);
+  const assessmentIsSomeoneElses = useDraftIsSomeoneElses(() => assessmentEditedBy.current);
+  const complianceIsSomeoneElses = useDraftIsSomeoneElses(() => complianceEditedBy.current);
   const [asbestosWarning, setAsbestosWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // RA-7687: the lab values this form loaded or last saved, sent with a Save
@@ -1969,9 +1985,11 @@ const NIRClaimAssessmentPanel = forwardRef<
   }, [complianceSeed]);
 
   const handleTypeSelect = (type: NIRClaimType) => {
-    if (lockedClaimType) return;
+    // Changing the type empties the form, so only its author may (RA-7968).
+    if (lockedClaimType || assessmentIsSomeoneElses) return;
     setSelectedType(type);
     setFormData({});
+    assessmentEditedBy.current = null;
     setGates({});
     // A seed belongs to the claim type it was made for.
     assessmentSeedRef.current = null;
@@ -1980,6 +1998,7 @@ const NIRClaimAssessmentPanel = forwardRef<
   };
 
   const handleFieldChange = (k: string, v: unknown) => {
+    assessmentEditedBy.current ??= beginCapture();
     setFormData((prev) => ({ ...prev, [k]: v }));
   };
 
@@ -2002,8 +2021,9 @@ const NIRClaimAssessmentPanel = forwardRef<
       return;
     }
     setSaving(true);
+    const sent = formDataRef.current;
     try {
-      const res = await fetch(
+      const res = await sendAs(assessmentEditedBy.current ?? beginCapture())(
         `/api/inspections/${inspectionId}/${meta.route}`,
         {
           method: "POST",
@@ -2011,14 +2031,15 @@ const NIRClaimAssessmentPanel = forwardRef<
           body: JSON.stringify(
             type === "MOULD"
               ? {
-                  ...formDataRef.current,
+                  ...sent,
                   expectedLab: loadedLabRef.current,
                 }
-              : formDataRef.current,
+              : sent,
           ),
         },
       );
       if (res.ok) {
+        if (formDataRef.current === sent) assessmentEditedBy.current = null;
         const record = await res.json();
         if (type === "MOULD") loadedLabRef.current = labValuesOf(record);
         const g: Record<string, boolean> = {};
@@ -2038,7 +2059,7 @@ const NIRClaimAssessmentPanel = forwardRef<
         if (!options?.silent) toast.success("Assessment saved");
       } else {
         const err = await res.json().catch(() => ({}));
-        const message = (err as { error?: string }).error || "Failed to save";
+        const message = apiErrorMessage(err) ?? "Failed to save";
         if (options?.silent) throw new Error(message);
         toast.error(message);
       }
@@ -2046,7 +2067,9 @@ const NIRClaimAssessmentPanel = forwardRef<
       if (options?.silent) {
         throw error instanceof Error ? error : new Error("Network error");
       }
-      toast.error("Network error");
+      toast.error(
+        error instanceof CaptureAccountChangedError ? error.message : "Network error",
+      );
     } finally {
       setSaving(false);
     }
@@ -2058,23 +2081,24 @@ const NIRClaimAssessmentPanel = forwardRef<
       throw new Error("Australian Compliance has not loaded; nothing was saved");
     }
     setSavingCompliance(true);
+    const sent = complianceDataRef.current;
     try {
-      const res = await fetch(
+      const res = await sendAs(complianceEditedBy.current ?? beginCapture())(
         `/api/inspections/${inspectionId}/australian-compliance`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(complianceDataRef.current),
+          body: JSON.stringify(sent),
         },
       );
       if (res.ok) {
+        if (complianceDataRef.current === sent) complianceEditedBy.current = null;
         const record = await res.json();
         if (record.asbestosWarning) setAsbestosWarning(record.asbestosWarning);
         if (!options?.silent) toast.success("Compliance record saved");
       } else {
         const err = await res.json().catch(() => ({}));
-        const message =
-          (err as { error?: string }).error || "Failed to save compliance";
+        const message = apiErrorMessage(err) ?? "Failed to save compliance";
         if (options?.silent) throw new Error(message);
         toast.error(message);
       }
@@ -2082,7 +2106,9 @@ const NIRClaimAssessmentPanel = forwardRef<
       if (options?.silent) {
         throw error instanceof Error ? error : new Error("Network error");
       }
-      toast.error("Network error");
+      toast.error(
+        error instanceof CaptureAccountChangedError ? error.message : "Network error",
+      );
     } finally {
       setSavingCompliance(false);
     }
@@ -2114,7 +2140,9 @@ const NIRClaimAssessmentPanel = forwardRef<
         await persistFnsRef.current.persistCompliance({ silent: true });
       },
       applyQuickFillSeed: (seed) => {
-        if (seed.assessment) {
+        const locked = (editedBy: CaptureOwner | null) => editedBy !== null && !isSameSignIn(editedBy);
+        if (seed.assessment && !locked(assessmentEditedBy.current)) {
+          assessmentEditedBy.current ??= beginCapture();
           assessmentSeedRef.current = seed.assessment;
           setFormData((prev) => ({ ...prev, ...seed.assessment }));
           if (selectedTypeRef.current === "WATER") {
@@ -2126,7 +2154,8 @@ const NIRClaimAssessmentPanel = forwardRef<
             }
           }
         }
-        if (seed.compliance) {
+        if (seed.compliance && !locked(complianceEditedBy.current)) {
+          complianceEditedBy.current ??= beginCapture();
           setComplianceData((prev) => ({ ...prev, ...seed.compliance }));
         }
       },
@@ -2245,8 +2274,9 @@ const NIRClaimAssessmentPanel = forwardRef<
                   key={ct.type}
                   type="button"
                   onClick={() => handleTypeSelect(ct.type)}
+                  disabled={assessmentIsSomeoneElses}
                   className={cn(
-                    "flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all",
+                    "flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all disabled:opacity-50",
                     colorCls,
                     isSelected && "ring-2",
                   )}
@@ -2321,7 +2351,7 @@ const NIRClaimAssessmentPanel = forwardRef<
                 onRetry={() => void retryFailedLoads()}
               />
             ) : (
-              <>
+              <DraftAuthorLock locked={assessmentIsSomeoneElses}>
                 {selectedType === "WATER" && (
                   <WaterForm data={formData} onChange={handleFieldChange} />
                 )}
@@ -2494,7 +2524,7 @@ const NIRClaimAssessmentPanel = forwardRef<
                 {selectedType === "ASBESTOS" && (
                   <AsbestosForm data={formData} onChange={handleFieldChange} />
                 )}
-              </>
+              </DraftAuthorLock>
             )}
           </div>
 
@@ -2519,11 +2549,16 @@ const NIRClaimAssessmentPanel = forwardRef<
           />
         </div>
       ) : (
+        <DraftAuthorLock locked={complianceIsSomeoneElses}>
         <AustralianComplianceForm
           data={complianceData}
-          onChange={(k, v) => setComplianceData((p) => ({ ...p, [k]: v }))}
+          onChange={(k, v) => {
+            complianceEditedBy.current ??= beginCapture();
+            setComplianceData((p) => ({ ...p, [k]: v }));
+          }}
           asbestosWarning={asbestosWarning}
         />
+        </DraftAuthorLock>
       )}
     </div>
   );

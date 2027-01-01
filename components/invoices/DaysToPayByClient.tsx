@@ -6,6 +6,7 @@
  * they bill under an agreement alike). Owners and managers only; the API
  * refuses everyone else.
  */
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -42,7 +43,7 @@ export function DaysToPayByClient() {
     fetch("/api/invoices/payments/by-client")
       .then(async (r) => {
         const body = await r.json().catch(() => null);
-        if (!r.ok) throw new Error(body?.error ?? "Could not load");
+        if (!r.ok) throw new Error(apiErrorMessage(body) ?? "Could not load");
         return body;
       })
       .then((body) => live && setData(body))

@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { interviewFieldsToInspectionPrefill } from "@/lib/forms/interview-to-inspection-prefill";
 import { apiError, fromException } from "@/lib/api-errors";
 
@@ -48,7 +49,7 @@ export async function GET(
     }
 
     const interviewSession = await prisma.interviewSession.findFirst({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
       select: { id: true, autoPopulatedFields: true, status: true },
     });
 

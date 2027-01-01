@@ -34,6 +34,19 @@ vi.mock("@/lib/prisma", () => ({
     integration: {
       findUnique: vi.fn(),
     },
+    // RA-8807: the settle owner writes the payment row and the invoice in one
+    // transaction. Real-database proof: lib/invoices/__tests__/external-payment.test.ts.
+    invoicePayment: {
+      findFirst: async () => null,
+      create: async () => ({ id: "payment-row" }),
+      findMany: async () => [],
+      aggregate: async () => ({ _sum: { amount: null } }),
+    },
+    invoiceAuditLog: { create: async () => ({}) },
+    $queryRaw: async () => [],
+    $transaction(run: (tx: unknown) => unknown) {
+      return run(this);
+    },
   },
 }));
 
@@ -46,6 +59,9 @@ vi.mock("@/lib/services/xero/credentials", () => ({
     .fn()
     .mockResolvedValue({ ok: true, data: "test-token" }),
 }));
+
+const closeStaleCheckouts = vi.hoisted(() => vi.fn(async (_invoiceId: string) => {}));
+vi.mock("@/lib/invoices/checkout-session", () => ({ closeStaleCheckouts }));
 
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { prisma } from "@/lib/prisma";
@@ -67,6 +83,20 @@ const mockFindUniqueIntegration = prisma.integration.findUnique as ReturnType<
   typeof vi.fn
 >;
 const mockQueueInvoiceSync = queueInvoiceSync as ReturnType<typeof vi.fn>;
+
+/** Xero answers: the invoice's own record, and one payment on it. */
+function xeroAnswers(InvoiceID: string, dollars: number) {
+  return vi.spyOn(global, "fetch").mockImplementation(async (url) =>
+    new Response(
+      JSON.stringify(
+        String(url).includes("/Payments/")
+          ? { Payments: [{ Amount: dollars, Invoice: { InvoiceID } }] }
+          : { Invoices: [{ InvoiceID, Status: "PAID", AmountPaid: dollars, AmountDue: 0, AmountCredited: 0 }] },
+      ),
+      { status: 200 },
+    ),
+  );
+}
 
 const binding = {
   id: "integ-1", userId: "u-1", workspaceId: "workspace-1", provider: "XERO",
@@ -215,8 +245,10 @@ describe("processXeroWebhookBatch — invoice.paid", () => {
     mockFindFirstInvoice.mockResolvedValue({
       id: "local-inv-2",
       status: "SENT",
+      amountPaid: 0,
       totalIncGST: 110000, // $1,100 inc GST (cents)
     });
+    xeroAnswers("xero-inv-paid-1", 1100);
 
     const result = await processXeroWebhookBatch(10);
 
@@ -254,6 +286,8 @@ describe("processXeroWebhookBatch — invoice.paid", () => {
 
     expect(result.processed).toBe(1);
     expect(mockUpdateInvoice).not.toHaveBeenCalled();
+    // The run that marked it paid may have stopped before closing its page.
+    expect(closeStaleCheckouts).toHaveBeenCalledWith("local-inv-3");
   });
 });
 
@@ -281,23 +315,12 @@ describe("processXeroWebhookBatch — payment.created", () => {
     mockFindFirstInvoice.mockResolvedValue({
       id: "local-inv-pc-1",
       status: "SENT",
+      amountPaid: 0,
       totalIncGST: 110000, // $1,100 inc GST (cents)
     });
 
     // Mock the fetch call to Xero Payments API — full payment (AmountDue: 0)
-    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          Payments: [
-            {
-              Amount: 1100,
-              Invoice: { InvoiceID: "xero-inv-pc-1", AmountDue: 0 },
-            },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+    const fetchSpy = xeroAnswers("xero-inv-pc-1", 1100);
 
     const result = await processXeroWebhookBatch(10);
 
@@ -320,50 +343,17 @@ describe("processXeroWebhookBatch — payment.created", () => {
     fetchSpy.mockRestore();
   });
 
-  it("marks a part-paid invoice PARTIALLY_PAID, not left at SENT (CRM audit fix 6)", async () => {
-    mockFindManyEvents.mockResolvedValue([
-      {
-        id: "evt-pc-part",
-        provider: "XERO",
-        status: "PENDING",
-        eventType: "payment.created",
-        integrationId: "integ-1",
-        payload: { tenantId: "tenant-abc",
-          resourceId: "xero-payment-part",
-          resourceType: "PAYMENT",
-        },
-        integration: { id: "integ-1" },
-      },
-    ]);
-    mockFindUniqueIntegration.mockResolvedValue(binding);
-    mockFindFirstInvoice.mockResolvedValue({
-      id: "local-inv-part",
-      status: "SENT",
-      totalIncGST: 110000,
-    });
-    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          Payments: [
-            { Amount: 400, Invoice: { InvoiceID: "xero-inv-part", AmountDue: 700 } },
-          ],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+  it("closes the payment page of an invoice an earlier run already marked paid", async () => {
+    mockFindManyEvents.mockResolvedValue([pendingEvent("payment.created")]);
+    mockFindFirstInvoice.mockResolvedValue({ id: "local-paid", status: "PAID", totalIncGST: 110000 });
+    vi.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ Payments: [{ Invoice: { InvoiceID: "xero-inv", AmountDue: 0 } }] })),
     );
 
     await processXeroWebhookBatch(10);
 
-    expect(mockUpdateInvoice).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          status: "PARTIALLY_PAID",
-          amountPaid: 40000,
-          amountDue: 70000,
-        }),
-      }),
-    );
-    fetchSpy.mockRestore();
+    expect(mockUpdateInvoice).not.toHaveBeenCalled();
+    expect(closeStaleCheckouts).toHaveBeenCalledWith("local-paid");
   });
 
   it("skips gracefully when PaymentID has no linked invoice", async () => {
@@ -528,10 +518,10 @@ describe("Xero webhook dispatch isolation", () => {
       { id: "foreign-owner", userId: "u-2", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id" },
       { id: "foreign-workspace", userId: "u-1", workspaceId: "workspace-2", externalSyncProvider: "XERO", externalInvoiceId: "shared-id" },
       { id: "foreign-provider", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "QUICKBOOKS", externalInvoiceId: "shared-id" },
-      { id: "correct-invoice", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id" },
+      { id: "correct-invoice", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id", totalIncGST: 10000, amountPaid: 0 },
     ];
     mockFindFirstInvoice.mockImplementation(({ where }) => candidates.find(candidate => Object.entries(where).every(([key, value]) => (typeof value === "object" && value !== null && "in" in value ? (value.in as string[]).includes(candidate[key as keyof typeof candidate]) : candidate[key as keyof typeof candidate] === value))) ?? null);
-    vi.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({ Payments: [{ Invoice: { InvoiceID: "shared-id", AmountDue: 0 } }] }), { status: 200 }));
+    xeroAnswers("shared-id", 100);
     expect(await processXeroWebhookBatch()).toEqual({ processed: 1, failed: 0, skipped: 0 });
     expect(mockFindFirstInvoice).toHaveBeenCalledWith(expect.objectContaining({ where: { externalInvoiceId: "shared-id", externalSyncProvider: { in: ["XERO", "xero"] }, userId: "u-1", workspaceId: "workspace-1" } }));
     if (eventType === "invoice.updated") {
@@ -573,7 +563,8 @@ describe("Xero webhook legacy identity compatibility", () => {
     mockFindManyEvents.mockResolvedValue([pendingEvent()]);
     mockFindFirstInvoice.mockImplementation(({ where }) =>
       where.externalSyncProvider?.in?.includes("xero") && where.userId === "u-1" && where.workspaceId === "workspace-1"
-        ? { id: "legacy-invoice", status: "SENT", totalIncGST: 10000 } : null);
+        ? { id: "legacy-invoice", status: "SENT", totalIncGST: 10000, amountPaid: 0 } : null);
+    xeroAnswers("shared-id", 100);
     expect(await processXeroWebhookBatch()).toEqual({ processed: 1, failed: 0, skipped: 0 });
     expect(mockUpdateInvoice).toHaveBeenCalledWith(expect.objectContaining({ where: {
       id: "legacy-invoice", externalInvoiceId: "shared-id", externalSyncProvider: { in: ["XERO", "xero"] }, userId: "u-1", workspaceId: "workspace-1",

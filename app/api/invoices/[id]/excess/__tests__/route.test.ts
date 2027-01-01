@@ -6,6 +6,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+const { closeStaleCheckouts, ownRecords } = vi.hoisted(() => ({
+  closeStaleCheckouts: vi.fn(async (_id: string) => {}),
+  ownRecords: vi.fn(async (userId: string): Promise<Record<string, unknown>> => ({ userId })),
+}));
+vi.mock("@/lib/auth/own-records", () => ({ ownRecords }));
+vi.mock("@/lib/invoices/checkout-session", () => ({ closeStaleCheckouts }));
 vi.mock("@/lib/auth/redact-money");
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
@@ -149,6 +155,9 @@ function seed(owner = "u_1", status = "DRAFT", clientKind: string | null = "INSU
 }
 
 beforeEach(() => {
+  closeStaleCheckouts.mockReset();
+  ownRecords.mockReset();
+  ownRecords.mockImplementation(async (userId) => ({ userId }));
   session.mockResolvedValue({ user: { id: "u_1" } });
   seed();
 });
@@ -245,6 +254,36 @@ describe("GET and DELETE /api/invoices/[id]/excess", () => {
     expect(data.insurer.payerRole).toBeNull();
     expect(store.invoices.has("inv_new_1")).toBe(false);
     expect(store.lines.filter((l) => l.invoiceId === "inv_1")).toHaveLength(2);
+  });
+
+  it("closes the payment pages whose amount changed, and the removed invoice's before it goes", async () => {
+    await post(good);
+    expect(closeStaleCheckouts.mock.calls).toEqual([["inv_1"]]);
+
+    closeStaleCheckouts.mockReset();
+    const excessThere: boolean[] = [];
+    closeStaleCheckouts.mockImplementation(async () => {
+      excessThere.push(store.invoices.has("inv_new_1"));
+    });
+    await DELETE(new NextRequest("http://localhost/x", { method: "DELETE" }), params("inv_1"));
+    expect(closeStaleCheckouts.mock.calls).toEqual([["inv_new_1"], ["inv_1"]]);
+    expect(excessThere).toEqual([true, false]);
+  });
+
+  it("a former team member cannot read, split or undo an invoice they made for the business", async () => {
+    // What ownRecords answers for an invoice made while they belonged: no row.
+    const former = () => ownRecords.mockImplementation(async () => ({ userId: "u_left" }));
+    former();
+    expect((await GET(new NextRequest("http://localhost/x"), params("inv_1"))).status).toBe(404);
+    expect((await post(good)).status).toBe(404);
+    expect(store.created).toHaveLength(0);
+
+    ownRecords.mockImplementation(async (userId) => ({ userId }));
+    await post(good);
+    former();
+    const res = await DELETE(new NextRequest("http://localhost/x", { method: "DELETE" }), params("inv_1"));
+    expect(res.status).toBe(404);
+    expect(store.invoices.has("inv_new_1")).toBe(true);
   });
 
   it("another owner cannot undo the split", async () => {
