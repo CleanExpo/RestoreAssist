@@ -21,6 +21,7 @@ import {
   clientReportPdfData,
   toClientReportView,
 } from "@/lib/portal/client-report-view";
+import { MAX_WORK_ITEMS } from "@/lib/portal/work-item-limit";
 
 /**
  * The one renderer of the report PDF (RA-8773, RA-8800).
@@ -167,7 +168,7 @@ export async function renderReportPdf(
           scopeItems: {
             where: { isSelected: true },
             orderBy: { createdAt: "asc" },
-            take: 200,
+            take: MAX_WORK_ITEMS,
             select: { description: true, quantity: true, unit: true },
           },
           moistureReadings: {

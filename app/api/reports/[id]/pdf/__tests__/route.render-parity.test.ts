@@ -366,7 +366,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                         "quantity": true,
                         "unit": true,
                       },
-                      "take": 200,
+                      "take": 1000,
                       "where": {
                         "isSelected": true,
                       },

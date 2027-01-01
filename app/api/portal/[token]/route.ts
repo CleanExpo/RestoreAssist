@@ -7,8 +7,7 @@ import {
   MAX_PORTAL_AFFECTED_AREAS,
   PORTAL_AFFECTED_AREAS_INCLUDE,
 } from "@/lib/portal/portal-affected-areas";
-
-const MAX_PORTAL_SCOPE_ITEMS = 200;
+import { MAX_WORK_ITEMS } from "@/lib/portal/work-item-limit";
 
 export async function GET(
   request: NextRequest,
@@ -52,7 +51,7 @@ export async function GET(
               id: true,
             },
             orderBy: { createdAt: "asc" },
-            take: MAX_PORTAL_SCOPE_ITEMS,
+            take: MAX_WORK_ITEMS,
           },
           report: {
             select: { status: true, id: true },
@@ -106,7 +105,7 @@ export async function GET(
           affectedAreaCount > MAX_PORTAL_AFFECTED_AREAS,
         scopeItemsReturned: inspection.scopeItems.length,
         scopeItemsTotal: scopeItemCount,
-        scopeItemsTruncated: scopeItemCount > MAX_PORTAL_SCOPE_ITEMS,
+        scopeItemsTruncated: scopeItemCount > MAX_WORK_ITEMS,
       },
       progressChecks: {
         latestCheckDate: latestDate,

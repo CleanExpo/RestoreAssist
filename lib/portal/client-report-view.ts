@@ -41,11 +41,11 @@ import {
   WORKSPACE_OWNER_SELECT,
   workspaceBusiness,
 } from "@/lib/reports/workspace-business";
+import { MAX_WORK_ITEMS } from "@/lib/portal/work-item-limit";
 
 const MAX_ROWS = 500;
 /** RA-9362: a late reading is filed early, so a short list would drop the newest. */
 const MAX_READINGS = 5000;
-const MAX_WORK_ITEMS = 200;
 /** Photos fetched on each page load, and the bytes of them drawn. */
 const MAX_PAGE_PHOTOS = 6;
 const MAX_PAGE_PHOTO_BYTES = 4 * 1024 * 1024;

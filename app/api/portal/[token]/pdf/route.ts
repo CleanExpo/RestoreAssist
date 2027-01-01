@@ -7,6 +7,7 @@ import {
   WORKSPACE_OWNER_SELECT,
   workspaceBusiness,
 } from "@/lib/reports/workspace-business";
+import { MAX_WORK_ITEMS } from "@/lib/portal/work-item-limit";
 
 // Public token downloads intentionally exclude reviewer-only classifications,
 // environmental measurements and raw moisture readings.
@@ -54,7 +55,7 @@ export async function GET(
       scopeItems: {
         where: { isSelected: true },
         orderBy: { createdAt: "asc" },
-        take: 200,
+        take: MAX_WORK_ITEMS,
         select: { id: true },
       },
       report: {
