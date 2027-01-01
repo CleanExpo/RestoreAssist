@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   GEMINI_LIVE_BASE,
+  MAX_REFRESH_MS,
   MIN_REFRESH_MS,
   RENEWAL_TIMEOUT_MS,
   TOKEN_REFRESH_LEAD_MS,
@@ -236,7 +237,7 @@ describe("Margot live voice — phone side", () => {
     timers[0].fn();
     await tick();
     expect(deps.clearTimeout).toHaveBeenCalledWith(2);
-    expect(timers.map((t) => t.ms)).toEqual([25 * 60_000, RENEWAL_TIMEOUT_MS, 55 * 60_000]);
+    expect(timers.map((t) => t.ms)).toEqual([25 * 60_000, RENEWAL_TIMEOUT_MS, MAX_REFRESH_MS]);
     expect(track.stop).not.toHaveBeenCalled();
     deps.fetch = (() => new Promise(() => undefined)) as unknown as typeof fetch;
     timers[2].fn();
@@ -244,10 +245,13 @@ describe("Margot live voice — phone side", () => {
     expect(track.stop).toHaveBeenCalledTimes(1);
   });
 
-  it("doesn't ask over and over when a pass has already run out", async () => {
-    const { deps, timers } = fakeDeps({ now: () => Date.parse("2026-12-17T12:00:00Z") });
+  it.each([
+    ["ahead", "2027-01-12T12:00:00Z", MIN_REFRESH_MS],
+    ["behind", "2026-11-21T12:00:00Z", MAX_REFRESH_MS],
+  ])("renews at a sensible pace when the phone's clock is well %s", async (_, clock, ms) => {
+    const { deps, timers } = fakeDeps({ now: () => Date.parse(clock) });
     await startLiveVoice(opts, deps);
-    expect(timers[0].ms).toBe(MIN_REFRESH_MS);
+    expect(timers[0].ms).toBe(ms);
   });
 
   it("copes with a refusal that says nothing", async () => {

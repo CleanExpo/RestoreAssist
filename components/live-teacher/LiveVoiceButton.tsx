@@ -28,7 +28,7 @@ const FALLBACK_COPY: Record<LiveFallbackReason, string> = {
   mic_denied: "Allow the microphone to talk to Margot. Tap-to-talk still works.",
   connect_failed: "Could not connect live voice. Try again, or use tap-to-talk.",
 };
-const ENDED_COPY = "The live call ended and your microphone is off. Talk to Margot again, or use tap-to-talk.";
+const ENDED_COPY = "The live call ended, and Margot is no longer listening. Talk to Margot again, or use tap-to-talk.";
 
 export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
   const [status, setStatus] = useState<LiveVoiceStatus | "idle">("idle");
@@ -72,7 +72,7 @@ export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
         onStatus: (next) => {
           if (!current()) return;
           if (next === "ended") {
-            // Nobody pressed End, so say the call is over and the microphone is off.
+            // Nobody pressed End, so say the call is over. A voice note may still be recording.
             setNotice(ENDED_COPY);
             setMuted(false);
           }

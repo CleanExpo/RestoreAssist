@@ -70,6 +70,8 @@ export const GEMINI_LIVE_BASE = "https://generativelanguage.googleapis.com/v1bet
 export const TOKEN_REFRESH_LEAD_MS = 5 * 60_000;
 /** Never ask again sooner than this, however short a pass is or wrong the phone's clock. */
 export const MIN_REFRESH_MS = 30_000;
+/** Nor later: a pass lasts half an hour, whatever the phone's clock makes of its expiry. */
+export const MAX_REFRESH_MS = 25 * 60_000;
 /** How long a renewal may take before the call ends, rather than run on unanswered. */
 export const RENEWAL_TIMEOUT_MS = 60_000;
 
@@ -274,7 +276,7 @@ export async function startLiveVoice(
           end();
         }
       });
-    }, Math.max(MIN_REFRESH_MS, refreshDelayMs(pass.expiresAt, deps.now())));
+    }, Math.min(MAX_REFRESH_MS, Math.max(MIN_REFRESH_MS, refreshDelayMs(pass.expiresAt, deps.now()))));
   };
   scheduleRefresh();
 

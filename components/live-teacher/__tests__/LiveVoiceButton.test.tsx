@@ -69,12 +69,14 @@ it("never shows a new call as muted because the last one was", async () => {
   expect(button(/^Mute/).getAttribute("aria-pressed")).toBe("false");
 });
 
-it("says the microphone is off when a live call ends by itself, and nothing when it is ended", async () => {
+it("says so when a live call ends by itself, and nothing when it is ended", async () => {
   render(<LiveVoiceButton inspectionId="insp-1" />);
   fireEvent.click(button(/Talk to Margot/));
   await goLive();
   act(() => calls[0].options.onStatus?.("ended"));
-  expect(screen.getByRole("alert").textContent).toContain("microphone is off");
+  expect(screen.getByRole("alert").textContent).toContain("no longer listening");
+  // A voice note has its own recording, so never claim the phone's microphone is off.
+  expect(screen.getByRole("alert").textContent).not.toMatch(/microphone/i);
   fireEvent.click(button(/Talk to Margot/));
   await goLive();
   fireEvent.click(button(/End live voice/));
