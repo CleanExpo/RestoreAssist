@@ -37,13 +37,13 @@ Most forms want one of these four lengths. Same text everywhere: consistency acr
 ### One-liner (under 100 chars)
 
 ```text
-Restoration software for Australian contractors — site capture to IICRC S500:2021 reports.
+Restoration software for Australian contractors — site capture to IICRC S500:2025 reports.
 ```
 
 ### Short (under 300 chars)
 
 ```text
-RestoreAssist is Australian-designed restoration management software. Capture the site from your phone, and reports build on IICRC S500:2021 section structure from what you actually recorded. Built for the contractor, not the insurer. AU and NZ. From $99/month.
+RestoreAssist is Australian-designed restoration management software. Capture the site from your phone, and reports build on IICRC S500:2025 section structure from what you actually recorded. Built for the contractor, not the insurer. AU and NZ. From $99/month.
 ```
 
 ### Medium (under 800 chars)
@@ -51,7 +51,7 @@ RestoreAssist is Australian-designed restoration management software. Capture th
 ```text
 RestoreAssist is restoration management software designed in Australia for Australian and New Zealand contractors.
 
-Field technicians capture the site on a phone — photos, moisture readings, scope notes. Reports build on IICRC S500:2021 section structure from recorded data rather than reconstructed memory. Evidence carries its real capture metadata: if a photo didn't record a GPS location, the report says so instead of substituting a plausible one.
+Field technicians capture the site on a phone — photos, moisture readings, scope notes. Reports build on IICRC S500:2025 section structure from recorded data rather than reconstructed memory. Evidence carries its real capture metadata: if a photo didn't record a GPS location, the report says so instead of substituting a plausible one.
 
 Built around Australian compliance — GST, NCC 2022, state WHS regimes and regulators — rather than adapted from a US product.
 
@@ -65,7 +65,7 @@ Unusually, report generation runs on the customer's own Anthropic or OpenAI key.
 ```text
 RestoreAssist is restoration management software built in Australia for restoration contractors across Australia and New Zealand.
 
-Most platforms in this sector are built around the insurer's workflow. RestoreAssist is built around the contractor's. Field technicians capture the site on a phone while standing in it — photographs, moisture readings, scope notes — and reports build on IICRC S500:2021 section structure from what was recorded on site rather than reconstructed later.
+Most platforms in this sector are built around the insurer's workflow. RestoreAssist is built around the contractor's. Field technicians capture the site on a phone while standing in it — photographs, moisture readings, scope notes — and reports build on IICRC S500:2025 section structure from what was recorded on site rather than reconstructed later.
 
 Evidence integrity is treated as a product requirement. Photographs carry their real capture metadata. Where a device did not record a GPS location, the report states that the location was not recorded rather than substituting a plausible value. Documentation that fabricates provenance fails the first time it is challenged, which is precisely when it matters.
 
@@ -131,7 +131,7 @@ Verify `restoreassist.com.au` in Search Console, put a real page on it, 301 to `
 ## Rules for every form
 
 - Never "Australia's first" — removed from five live surfaces on 2026-08-25.
-- "IICRC S500:2021 aligned" or "structured on S500:2021 sections", never "IICRC certified".
+- "IICRC S500:2025 aligned" or "structured on S500:2025 sections", never "IICRC certified".
 - Nothing about the Google Play app until UNI-2617 clears.
 - Never "no per-seat" — Field Technician Seat is $11 per seat, per month.
 - Same description everywhere.

@@ -28,7 +28,7 @@ better than the launch post because it's specific.
 > Day one done. Restorers are in and generating reports.
 >
 > $99 flat for the workspace, not per seat. You bring your own AI key so you pay cost,
-> not my margin. IICRC S500:2021 with real clause citations.
+> not my margin. IICRC S500:2025 with real clause citations.
 >
 > 15 days free → restoreassist.app
 

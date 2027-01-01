@@ -89,7 +89,7 @@ String-interpolating a plain `whereClause` variable (e.g. `WHERE ${whereClause}`
 | Concept                     | Code name                        | Notes                                                       |
 | --------------------------- | -------------------------------- | ----------------------------------------------------------- |
 | Inspection report           | NIR (National Inspection Report) | `lib/nir-*.ts`                                              |
-| IICRC water damage standard | S500                             | Always cite with year: `S500:2021`                          |
+| IICRC water damage standard | S500                             | Always cite with year: `S500:2025`                          |
 | IICRC mould standard        | S520                             | `S520:2024`                                                 |
 | Fire/smoke standard         | S700                             | `S700:2025`                                                 |
 | Water damage classification | Category + Class                 | Category 1–3 (contamination), Class 1–4 (evaporation)       |

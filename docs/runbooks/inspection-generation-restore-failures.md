@@ -24,7 +24,7 @@ release gate's "restore/job workflow failures" criterion:
 ### Symptom
 
 - The report-generation UI shows an error / spinner that never resolves.
-- A report is generated but reads generically (no `S500:2021 §N.x`-style
+- A report is generated but reads generically (no `S500:2025 §N.x`-style
   citations) — this is the silent-degradation case RA-6934 exists to catch.
 - HTTP 402 from the route when a workspace has no configured AI key
   (`NoWorkspaceKeyError`, expected behaviour post-RA-6932/RA-6921 — not a

@@ -23,7 +23,7 @@ depth under `S500_COMPLETE_SUBTREES` = `["10.4","10.5","9.3"]`.
 
 ## Correction owed on already-merged work
 
-PR #1988 changed the `water_stopped` gap citation from `S500:2021 §5.1` to `§10.6`, and the
+PR #1988 changed the `water_stopped` gap citation from `S500:2025 §5.1` to `§10.6`, and the
 code comment justifies it as *"§5 is Psychrometry and has no 5.1 entry"*. **The second half
 of that reason is unprovable** — the index simply does not transcribe chapter 5's
 subsections. The change is still defensible on the first half (§5 governs psychrometry and
@@ -59,7 +59,7 @@ are equally wrong.
   verdict including `edition_mismatch` and `unknown`; the spec would flatten it to a boolean
   that calls a probably-real clause fabricated.
 - **The fail-closed gate is a fleet-wide kill switch on a one-line data edit.** The day S500
-  6th edition lands, `year` flips to 2026, all 45 correct `S500:2021` literals become
+  6th edition lands, `year` flips to 2026, all 45 correct `S500:2025` literals become
   edition mismatches, and report generation stops everywhere until someone re-transcribes a
   licensed ToC.
 - **The admin surface would show six green rows** while the one genuinely withdrawn standard

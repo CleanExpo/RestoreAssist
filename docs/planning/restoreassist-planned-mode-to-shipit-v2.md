@@ -230,7 +230,7 @@ Keep the parts separate: fixed guardrails, retrieval, bounded reasoning, tool us
 | Privacy, Australia | Privacy Act and APPs, including the automated-decision disclosure (APP 1.7–1.9) and the 30-day breach assessment |
 | Privacy, New Zealand | Privacy Act 2020, including IPP 3A (indirect collection) |
 | Consumer, Australia | Australian Consumer Law, including the subscription rules |
-| Water damage | AS-IICRC S500:2025 (adopts and modifies ANSI/IICRC S500:2021) |
+| Water damage | AS-IICRC S500:2025 (adopts and modifies the ANSI/IICRC S500 5th edition) |
 | Mould | ANSI/IICRC S520:2024 |
 | Trauma and crime scene | ANSI/IICRC S540 (2023) |
 | Fire and smoke | ANSI/IICRC S700:2025 |

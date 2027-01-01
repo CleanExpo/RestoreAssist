@@ -59,7 +59,7 @@ actually download — this is what you pass as `--edition`).
 
 | Standard | Edition (per audit) |
 |---|---|
-| S500 | 2021 (5th ed.) |
+| S500 | 2025 (AS-IICRC S500:2025) |
 | S520 | 2024 |
 | S540 | 2023 |
 | S700, S900, S410, S400, S300 | 2025 |
@@ -110,7 +110,7 @@ You are now running against **production data** — this DB write is real.
 cd RestoreAssist   # repo root
 pnpm install        # if not already installed
 
-npx tsx scripts/ingest-iicrc.ts --dir ~/iicrc-source/S500 --standard S500 --edition 2021
+npx tsx scripts/ingest-iicrc.ts --dir ~/iicrc-source/S500 --standard S500 --edition 2025
 npx tsx scripts/ingest-iicrc.ts --dir ~/iicrc-source/S520 --standard S520 --edition 2024
 npx tsx scripts/ingest-iicrc.ts --dir ~/iicrc-source/S540 --standard S540 --edition 2023
 npx tsx scripts/ingest-iicrc.ts --dir ~/iicrc-source/S700 --standard S700 --edition 2025

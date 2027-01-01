@@ -47,7 +47,7 @@ The corrected framing is better than either, because it is the one that survives
 - **"Flat pricing for your whole team"** — same reason.
 - **"Early access" / "waitlist"** — it is live and selling.
 - **"Australia's first"** — removed from five live surfaces on 2026-08-25.
-- **"IICRC certified"** — the config says *"Reports structured on IICRC S500:2021 sections"*. Aligned with, never certified.
+- **"IICRC certified"** — the config says *"Reports structured on IICRC S500:2025 sections"*. Aligned with, never certified.
 - **Google Play availability** — the Android listing is not live (UNI-2617). The support FAQ says "coming soon" and points at the mobile browser.
 
 ## If asked about seats — answer straight
@@ -94,7 +94,7 @@ publish a fake per-report estimate because we can't give you an honest one.
 That's the same reason the software is worth using.
 
 Capture the site from your phone while you're standing in it — photos,
-readings, scope. Reports build on IICRC S500:2021 section structure from what
+readings, scope. Reports build on IICRC S500:2025 section structure from what
 you actually recorded. If a photo didn't capture a GPS location, we say so. We
 don't fill the field with a number that looks like data.
 
@@ -125,7 +125,7 @@ $99/month AUD — 50 inspection reports. $1.98 a report.
 AI generation runs on your own API key. Your provider bills you direct, we take
 zero margin, and we say so on the pricing page.
 
-IICRC S500:2021 structure. Australian-designed. AU + NZ.
+IICRC S500:2025 structure. Australian-designed. AU + NZ.
 
 15-day free trial, no card: restoreassist.app
 ```
