@@ -36,7 +36,7 @@ const outside = (value: unknown, range?: Range): string | null =>
 export function answerProblem(question: AnswerQuestion, answer: unknown): string | null {
   const offered = (value: unknown) =>
     typeof value === "string" &&
-    value !== "" &&
+    value.trim() !== "" &&
     (!question.options?.length || question.options.some((o) => o.value === value));
 
   switch (question.type) {
@@ -97,6 +97,14 @@ export function isAnswered(answer: unknown): boolean {
   if (answer === undefined || answer === null) return false;
   if (typeof answer === "string") return answer.trim() !== "";
   return !Array.isArray(answer) || answer.length > 0;
+}
+
+/** Whether there is nothing on a card: no answer, or a unit with no number. */
+export function isBlank(answer: unknown): boolean {
+  if (answer && typeof answer === "object" && !Array.isArray(answer)) {
+    return !isAnswered((answer as { value?: unknown }).value);
+  }
+  return !isAnswered(answer);
 }
 
 /** An answer in the words the person saw when they chose it. */

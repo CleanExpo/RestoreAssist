@@ -18,6 +18,13 @@ vi.mock("@/lib/prisma", () => {
     $queryRaw: async () => [],
     $executeRaw: async () => 0,
     user: { findMany: usersFindMany },
+    // The business's own questions: all of them in use but this one.
+    interviewQuestion: {
+      findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
+        where.id.in
+          .filter((id) => id !== "withdrawn")
+          .map((id) => ({ id, text: id, type: "TEXT" })),
+    },
     activationEvent: { count: async () => 0, create: eventCreate },
     interviewSession: {
       findMany: (...args: unknown[]) => interviewSessionFindMany(...args),
@@ -396,6 +403,8 @@ describe("InterviewAnalyticsService — dead-metric fix (RA-6975)", () => {
           { ...given("q1"), id: "later", answeredAt: later },
           { ...given("ai-suggestion-1"), answerValue: "" },
           { ...given("q2"), answerValue: "" },
+          // Nobody is asked this any more.
+          { ...given("withdrawn"), answerValue: "" },
         ],
       },
       // Answered on the interview itself, where the response stayed blank.

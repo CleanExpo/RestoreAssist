@@ -311,7 +311,7 @@ it("keeps one follow-up, whose id stays the same, when saving it is tried again"
   await screen.findByRole("button", { name: "Ask access" });
   const suggestion = { id: "one", question: "Why?", answer: "Rain" };
   await act(async () => {
-    await expect(accept(suggestion)).rejects.toThrow("was not saved");
+    await expect(accept(suggestion)).rejects.toThrow("could not tell whether your answer was saved");
   });
   lost = false;
   await act(() => accept(suggestion));
@@ -414,7 +414,7 @@ it("says which interview is open, and its report", async () => {
   const onOpened = vi.fn();
   render(<GuidedInterviewPanel formTemplateId="t1" reportId="from-link" onOpened={onOpened} />);
   await screen.findByRole("button", { name: "Ask area" });
-  expect(onOpened).toHaveBeenCalledWith({ sessionId: "s1", reportId: null });
+  expect(onOpened).toHaveBeenCalledWith({ sessionId: "s1", reportId: null, userId: "u1" });
 });
 
 it("changes nothing on the page once it has been left", async () => {
@@ -476,4 +476,38 @@ it("does not go to a question the answers rule out from the parts of the intervi
   // The first of part 2 is not asked, so this is the one after it.
   fireEvent.click(screen.getByRole("button", { name: "2" }));
   expect(await screen.findByRole("button", { name: "Ask mould" })).toBeInTheDocument();
+});
+
+it("shows the server's own count when it is opened again, and not one of the page's", async () => {
+  saved = { area: "large", source: "clean" };
+  reply = (url) =>
+    url.endsWith("/start")
+      ? Response.json({
+          session: { ...session(), progress: { answered: 7, total: 28, percentage: 25 } },
+          tieredQuestions, estimatedDuration: 5, standardsCovered: [],
+        })
+      : undefined;
+  resume();
+  expect(await screen.findByText(/7 of 28 questions answered/)).toBeInTheDocument();
+  expect(screen.getAllByText("25%").length).toBeGreaterThan(0);
+  expect(screen.queryByText(/2 of 5 questions/)).not.toBeInTheDocument();
+});
+
+it.each(["saved", "refused"])("moves off a question another page has ruled out when a follow-up is %s", async (how) => {
+  saved = { area: "large", source: "clean", access: "yes" };
+  resume();
+  await screen.findByRole("button", { name: "Ask structure" });
+  // Another page makes the area small, so the question on this page no longer applies.
+  saved = { ...saved, area: "small" };
+  reply = (url) =>
+    !url.endsWith("/answer")
+      ? undefined
+      : how === "saved"
+        ? Response.json({ totalAnswered: 3, totalQuestions: 4, progressPercentage: 75, revision: "new", session: session() })
+        : Response.json({ error: {}, current: { answer: "Sun", revision: "theirs" }, session: session() }, { status: 409 });
+  await act(async () => {
+    await accept({ id: "one", question: "Why?", answer: "Rain" }).catch(() => {});
+  });
+  expect(screen.getByRole("button", { name: "Ask mould" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask structure" })).not.toBeInTheDocument();
 });
