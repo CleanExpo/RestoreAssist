@@ -18,6 +18,7 @@ const TEST = /(__tests__|\.test\.|\.spec\.)/;
 /** Every file that may render a JSON-LD component, and what it renders. */
 const ALLOWED: Record<string, string> = {
   "app/page.tsx": "Organization, WebSite, SoftwareApplication (home)",
+  "app/faq/page.tsx": "FAQPage (questions are visible on the page)",
   "app/features/layout.tsx": "SoftwareApplication",
   "app/pricing/layout.tsx": "SoftwareApplication",
   "app/blog/page.tsx": "BreadcrumbList",
@@ -81,11 +82,20 @@ describe("structured-data placement", () => {
     }
   });
 
-  it("never renders a FAQPage component", () => {
+  it("emits FAQPage only from the public FAQ page", () => {
     const jsonLd = readFileSync(
       join(repoRoot, "components/seo/JsonLd.tsx"),
       "utf8",
     );
-    expect(jsonLd).not.toMatch(/FAQPage/);
+    expect(jsonLd).toMatch(/FaqPageSchema/);
+    const callers = ["app", "components", "lib"]
+      .flatMap((d) => walk(join(repoRoot, d)))
+      .filter((f) => /FaqPageSchema/.test(readFileSync(f, "utf8")))
+      .map(rel)
+      .sort();
+    expect(callers).toEqual([
+      "app/faq/page.tsx",
+      "components/seo/JsonLd.tsx",
+    ]);
   });
 });

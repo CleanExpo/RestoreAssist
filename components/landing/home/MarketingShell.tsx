@@ -2,6 +2,7 @@
 
 import { outfit, jakarta } from "@/app/fonts/landing";
 import { LandingNav } from "./LandingNav";
+import { MarketingChoicePanel } from "./MarketingChoicePanel";
 import { LandingFooter } from "./LandingFooter";
 
 /**
@@ -27,6 +28,7 @@ export function MarketingShell({
       >
         {children}
       </main>
+      <MarketingChoicePanel />
       {chrome ? <LandingFooter /> : null}
     </div>
   );

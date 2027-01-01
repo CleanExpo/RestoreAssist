@@ -41,6 +41,8 @@ interface AvatarOrbProps {
   explainerVideoUrl?: string;
   /** Initial greeting text shown as tooltip / chat welcome */
   greetingText?: string;
+  /** Keep the launcher and chat available without covering a page's instructions. */
+  suppressAutoGreeting?: boolean;
   /** Auto-play greeting on first view? */
   autoPlay?: boolean;
 }
@@ -96,6 +98,7 @@ export function AvatarOrb({
   greetingVideoUrl,
   explainerVideoUrl,
   greetingText = MARGOT_WELCOME,
+  suppressAutoGreeting = false,
   autoPlay = false,
 }: AvatarOrbProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -145,6 +148,10 @@ export function AvatarOrb({
 
   // Show tooltip briefly on first load (only when chat isn't already open)
   useEffect(() => {
+    if (suppressAutoGreeting) {
+      setTooltipVisible(false);
+      return;
+    }
     if (!entered || isChatOpen || suppressGreeting) return;
     const t1 = setTimeout(() => setTooltipVisible(true), 800);
     const t2 = setTimeout(() => setTooltipVisible(false), 6000);
@@ -152,7 +159,7 @@ export function AvatarOrb({
       clearTimeout(t1);
       clearTimeout(t2);
     };
-  }, [entered, isChatOpen, suppressGreeting]);
+  }, [entered, isChatOpen, suppressGreeting, suppressAutoGreeting]);
 
   // Auto-play greeting if enabled (muted per browser policy)
   useEffect(() => {
@@ -413,7 +420,7 @@ export function AvatarOrb({
           </span>
         )}
 
-        {tooltipVisible && !isChatOpen && (
+        {tooltipVisible && !isChatOpen && !suppressAutoGreeting && (
           <div className="absolute right-0 bottom-full mb-3 w-56 rounded-xl border border-slate-200/90 bg-white p-3 text-left shadow-[0_12px_32px_rgba(15,23,42,0.12)] animate-in fade-in slide-in-from-bottom-2">
             <p className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
               {MARGOT_DISPLAY_NAME}

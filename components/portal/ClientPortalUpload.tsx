@@ -1,5 +1,10 @@
 "use client";
 
+import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  FINISHED_JOB_KEPT_ON_SCREEN,
+  isFinishedJobRefusal,
+} from "@/lib/inspections/finished-job";
 import { useState } from "react";
 import {
   clientPortalPanelPadding,
@@ -39,6 +44,10 @@ export function ClientPortalUpload({ token }: { token: string }) {
         body: JSON.stringify({ images, description }),
       });
       const body = await res.json();
+      if (isFinishedJobRefusal(res.status, body)) {
+        setMessage(apiErrorMessage(body) ?? FINISHED_JOB_KEPT_ON_SCREEN);
+        return;
+      }
       if (!res.ok) throw new Error("failed");
       setImages([]);
       setDescription("");

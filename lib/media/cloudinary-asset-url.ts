@@ -20,13 +20,34 @@ export function isAbsoluteMediaUrl(path: string): boolean {
   return /^https?:\/\//i.test(path);
 }
 
+/** The only hosts a stored media path may send a browser to (RA-8350). */
+const ALLOWED_MEDIA_HOSTS = ["res.cloudinary.com"];
+
+function isAllowedMediaUrl(url: string): boolean {
+  try {
+    const { host, username, password } = new URL(url);
+    return ALLOWED_MEDIA_HOSTS.includes(host) && !username && !password;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Build a Cloudinary delivery URL for a stored path/public_id.
- * Returns null when Cloudinary is not configured and path is not absolute.
+ * Returns null when Cloudinary is not configured and path is not absolute, and
+ * when the address would leave the allowed media hosts.
  */
 export function resolveMediaDeliveryUrl(
   storagePath: string,
   opts: { width?: number; height?: number; quality?: "auto" | number } = {},
+): string | null {
+  const url = buildMediaDeliveryUrl(storagePath, opts);
+  return url && isAllowedMediaUrl(url) ? url : null;
+}
+
+function buildMediaDeliveryUrl(
+  storagePath: string,
+  opts: { width?: number; height?: number; quality?: "auto" | number },
 ): string | null {
   if (!storagePath?.trim()) return null;
 
@@ -56,31 +77,24 @@ export function resolveMediaDeliveryUrl(
   }
 }
 
-/** Insert w_/h_/q_ transforms into a Cloudinary /image/upload/ URL. */
+/**
+ * Insert w_/h_/q_ transforms into a Cloudinary /image/upload/ URL. Everything
+ * after /upload/ is kept: a folder such as `job_photos` looks like a transform,
+ * and dropping it breaks the photo.
+ */
 export function injectCloudinaryTransform(
   url: string,
   opts: { width?: number; height?: number; quality?: "auto" | number },
 ): string | null {
   const match = url.match(
-    /^(https?:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(?:([^/]+)\/)?(.+)$/i,
+    /^(https?:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(.+)$/i,
   );
   if (!match) return null;
-  const [, prefix, existingTx, rest] = match;
-  // If transforms already present and look like transforms (contain _), keep and prepend size
+  const [, prefix, rest] = match;
   const parts: string[] = [];
   if (opts.width) parts.push(`w_${opts.width}`);
   if (opts.height) parts.push(`h_${opts.height}`);
   if (opts.quality !== undefined) parts.push(`q_${opts.quality}`);
   parts.push("f_auto");
-  const tx = parts.join(",");
-  // Drop existing transform segment if it looks like one (contains underscore flags)
-  const keepRest =
-    existingTx && !/^[a-z0-9_,.]+$/i.test(existingTx)
-      ? `${existingTx}/${rest}`
-      : existingTx && existingTx.includes("_")
-        ? rest
-        : existingTx
-          ? `${existingTx}/${rest}`
-          : rest;
-  return `${prefix}${tx}/${keepRest}`;
+  return `${prefix}${parts.join(",")}/${rest}`;
 }

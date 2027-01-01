@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { CLIENT_LINK_MANAGERS_ONLY } from "@/lib/portal/client-link-permission";
 import { extendAndEmailPortalInvitation } from "@/lib/portal/extend-and-email-invitation";
 import { apiError, fromException } from "@/lib/api-errors";
 
@@ -18,6 +20,17 @@ export async function POST(
         code: "UNAUTHORIZED",
         message: "Unauthorized",
         status: 401,
+      });
+    }
+
+    // D-023: the client portal shows prices, so only a caller who may see money
+    // can create or be handed its link. Before any read, so nothing is learned.
+    const priceGate = await assertMoneyViewer(session);
+    if (!priceGate.ok) {
+      return apiError(request, {
+        code: priceGate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+        message: CLIENT_LINK_MANAGERS_ONLY,
+        status: priceGate.status,
       });
     }
 

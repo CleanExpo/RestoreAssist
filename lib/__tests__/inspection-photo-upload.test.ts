@@ -6,6 +6,7 @@ vi.mock("../image-compression", () => ({
   compressImageForUpload: (...args: unknown[]) => compressImageForUpload(...args),
 }));
 
+import { CaptureAccountChangedError } from "../offline/account-boundary";
 import { prepareInspectionPhoto, uploadInspectionPhoto } from "../inspection-photo-upload";
 
 beforeEach(() => {
@@ -84,6 +85,18 @@ describe("uploadInspectionPhoto", () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ photo: { id: "p1" } }) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ photos: [{ id: "p1", url: " " }] }) });
     await expect(uploadInspectionPhoto("inspection-1", file, "selection-1", fetcher)).rejects.toThrow(/verify/i);
+  });
+
+  it("RA-7968 never says a saved photo was not sent because the account changed before the check", async () => {
+    const file = new File(["synthetic"], "room.jpg", { type: "image/jpeg" });
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ photo: { id: "p1" } }) })
+      .mockRejectedValueOnce(new CaptureAccountChangedError());
+    await expect(uploadInspectionPhoto("inspection-1", file, "selection-1", fetcher)).rejects.toMatchObject({
+      name: "PhotoUploadError",
+      queueable: true,
+      message: expect.stringMatching(/may have succeeded/),
+    });
   });
 
   it("reports the server rejection without a false success", async () => {
