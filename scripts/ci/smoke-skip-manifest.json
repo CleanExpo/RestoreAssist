@@ -104,6 +104,12 @@
         "connects via mocked OAuth and shows 'Connected as <email>'": "gap"
       }
     },
+    "signup-form.spec.ts": {
+      "@smoke sign-up form": {
+        "ships the offer and the form in the first response": "runs",
+        "moves focus to the terms box instead of disabling Create Account": "runs"
+      }
+    },
     "signup-pricing-honesty.spec.ts": {
       "@smoke RA-7549 signup/pricing honesty": {
         "/signup tells a stranger Basic works without an API key": "runs",
