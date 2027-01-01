@@ -3,6 +3,7 @@
  * answer under a key no provider uses, and never sent to a page.
  */
 import { Prisma } from "@prisma/client";
+import { beginConnection, finishConnection, readConnection, type Connection } from "./connection";
 
 const MARKS = "_restoreAssist";
 
@@ -31,12 +32,29 @@ export function readMarks(rawData: unknown): SyncedMarks {
   };
 }
 
+/** Where records are imported from: the connection as it is now. */
+export interface ImportSource {
+  name: string;
+  company: string | null;
+  connection: Connection;
+}
+
 /** Why this one is not to be imported, or null when it may be. */
-export function notImportable(rawData: unknown, providerName: string): string | null {
-  const { gone, stale, ours } = readMarks(rawData);
-  if (gone) return `No longer in ${providerName}, so it was not imported. Sync again if it should be`;
-  if (stale) return `It changed in ${providerName} and the last sync could not read it. Sync again, then retry`;
-  if (ours) return "RestoreAssist sent this one there, so it is here already";
+export function notImportable(
+  row: { rawData: unknown; lastSyncedAt: Date },
+  { name, company, connection }: ImportSource,
+): string | null {
+  const marks = readMarks(row.rawData);
+  if (marks.gone) return `No longer in ${name}, so it was not imported. Sync again if it should be`;
+  if (marks.stale) return `It changed in ${name} and the last sync could not read it. Sync again, then retry`;
+  if (marks.ours) return "RestoreAssist sent this one there, so it is here already";
+  if (
+    connection.pending ||
+    (connection.since && row.lastSyncedAt < connection.since) ||
+    (company !== null && marks.company !== undefined && marks.company !== company)
+  ) {
+    return `Not synced since ${name} was last connected. Sync, then retry`;
+  }
   return null;
 }
 
@@ -73,8 +91,17 @@ const cameInSql = Prisma.sql`NOT (${Prisma.join(
   " OR ",
 )})`;
 
+/** No mark that keeps it from being used, of the row called `e`. */
+export const unmarked = Prisma.sql`NOT ('true' IN (${Prisma.join(
+  ["gone", "stale", "ours"].map((mark) => Prisma.sql`COALESCE(e."rawData"->${MARKS}->>${mark}, '')`),
+)}))`;
+
 /** The same questions as `cameIn` and `notImportable` in SQL, of the row called `e`. */
-export const importable = Prisma.sql`${cameInSql} AND NOT COALESCE(jsonb_exists_any(e."rawData"->${MARKS}, ARRAY['gone', 'stale', 'ours']), false)`;
+export const importable = ({ company, connection }: Omit<ImportSource, "name">) => Prisma.sql`${cameInSql}
+  AND ${unmarked}
+  ${connection.pending ? Prisma.sql`AND false` : Prisma.empty}
+  ${connection.since ? Prisma.sql`AND e."lastSyncedAt" >= ${connection.since}` : Prisma.empty}
+  ${company === null ? Prisma.empty : Prisma.sql`AND COALESCE(e."rawData"->${MARKS}->>'company', ${company}) = ${company}`}`;
 
 const withMark = (mark: Prisma.Sql) =>
   Prisma.sql`(CASE WHEN jsonb_typeof("rawData") = 'object' THEN "rawData" ELSE '{}'::jsonb END)
@@ -110,7 +137,22 @@ export async function markGone(
   );
 }
 
-/** Notes what was read but could not be kept, so its old details are not used. */
+/** Notes that RestoreAssist sent this job there. */
+export async function markOurs(
+  db: Pick<Prisma.TransactionClient, "$executeRaw">,
+  integrationId: string,
+  externalId: string,
+): Promise<void> {
+  await db.$executeRaw(
+    Prisma.sql`UPDATE "ExternalJob" SET "rawData" = ${withMark(Prisma.sql`'{"ours": true}'::jsonb`)}
+      WHERE "integrationId" = ${integrationId} AND "externalId" = ${externalId}`,
+  );
+}
+
+/**
+ * Notes what was read but could not be kept, so its old details are not used.
+ * It was there, so it is not gone, and an older sync has no say in it now.
+ */
 export async function markStale(
   db: Pick<Prisma.TransactionClient, "$executeRaw">,
   table: keyof typeof TABLE,
@@ -120,20 +162,27 @@ export async function markStale(
 ): Promise<void> {
   if (unread.length === 0) return;
   await db.$executeRaw(
-    Prisma.sql`UPDATE ${TABLE[table]} e SET "rawData" = ${withMark(Prisma.sql`'{"stale": true}'::jsonb`)}
+    Prisma.sql`UPDATE ${TABLE[table]} e SET "lastSyncedAt" = ${readFrom}, "rawData" = ${withMark(Prisma.sql`'{"stale": true, "gone": false}'::jsonb`)}
       WHERE e."integrationId" = ${integrationId} AND e."lastSyncedAt" < ${readFrom}
         AND e."externalId" = ANY(${storable(unread)}::text[])`,
   );
 }
 
-/** The connection is for another company now, so nothing more is kept for it. */
-export class ConnectionChangedError extends Error {
-  /** How far a sync had come. */
+/** A sync that must keep nothing more. */
+export class SyncStoppedError extends Error {
+  /** How far it had come. */
   kept?: { saved: number; failed: string[] };
+}
+
+/** Disconnected, or connected again, so nothing more is kept for it. */
+export class ConnectionChangedError extends SyncStoppedError {
   constructor() {
     super("The connection changed while this was running. Nothing more was saved. Try again");
   }
 }
+
+/** One that began later has read the whole list. This one is the older. */
+export class SupersededError extends SyncStoppedError {}
 
 /** The company a connection is for. Zoho gives only a region, which is not one. */
 export const companyOf = (connection: {
@@ -146,18 +195,63 @@ export const companyOf = (connection: {
     ? null
     : (connection.realmId ?? connection.tenantId ?? connection.companyId ?? null);
 
-/** Keeps the connection on this company until the transaction ends. */
-export async function holdCompany(
+/** The connection a sync or an import began with. */
+export interface HeldConnection {
+  company: string | null;
+  /** `Integration.config`, which says when it was connected. */
+  config: string | null;
+  userId: string;
+  workspaceId: string | null;
+}
+
+export const importSourceOf = (
+  integration: Parameters<typeof companyOf>[0] & { config?: string | null },
+  name: string,
+): ImportSource => ({
+  name,
+  company: companyOf(integration),
+  connection: readConnection(integration.config),
+});
+
+export const heldConnection = (row: {
+  provider: string;
+  tenantId?: string | null;
+  realmId?: string | null;
+  companyId?: string | null;
+  config?: string | null;
+  userId: string;
+  workspaceId?: string | null;
+}): HeldConnection => ({
+  company: companyOf(row),
+  config: row.config ?? null,
+  userId: row.userId,
+  workspaceId: row.workspaceId ?? null,
+});
+
+/**
+ * Keeps the connection as it is until the transaction ends. Saving and
+ * importing share it. The end of a sync has it alone, so each record is either
+ * in before the list is settled or finds that it has been.
+ */
+export async function holdConnection(
   tx: Pick<Prisma.TransactionClient, "$queryRaw">,
   integrationId: string,
-  company: string | null,
+  began: HeldConnection,
+  alone = false,
 ): Promise<void> {
   const [now] = await tx.$queryRaw<
-    Array<{ provider: string; tenantId: string | null; realmId: string | null; companyId: string | null }>
+    Array<Parameters<typeof heldConnection>[0] & { status: string }>
   >(
-    Prisma.sql`SELECT "provider"::text, "tenantId", "realmId", "companyId" FROM "Integration" WHERE "id" = ${integrationId} FOR SHARE`,
+    Prisma.sql`SELECT "provider"::text, "status"::text, "tenantId", "realmId", "companyId", "config", "userId", "workspaceId"
+      FROM "Integration" WHERE "id" = ${integrationId} ${alone ? Prisma.sql`FOR NO KEY UPDATE` : Prisma.sql`FOR SHARE`}`,
   );
-  if (!now || companyOf(now) !== company) throw new ConnectionChangedError();
+  if (!now || now.status === "DISCONNECTED" || readConnection(now.config).pending) {
+    throw new ConnectionChangedError();
+  }
+  const held = heldConnection(now);
+  if ((Object.keys(held) as Array<keyof HeldConnection>).some((key) => held[key] !== began[key])) {
+    throw new ConnectionChangedError();
+  }
 }
 
 /**
@@ -184,11 +278,10 @@ export async function nameCompany(
  * read from this one earlier is brought back.
  */
 export async function settleCompany(
-  tx: Prisma.TransactionClient,
+  tx: Pick<Prisma.TransactionClient, "$executeRaw">,
   integrationId: string,
   company: string | null,
 ): Promise<void> {
-  await holdCompany(tx, integrationId, company);
   if (company === null) return;
   const mine = `${AWAY}${company}:`;
   const other = Prisma.sql`e."rawData"->${MARKS}->>'company'`;
@@ -209,4 +302,62 @@ export async function settleCompany(
             AND o."externalId" = substr(e."externalId", length(${mine}) + 1))`,
     );
   }
+}
+
+/**
+ * Puts away records nobody can say the company of, before another is connected:
+ * they were kept before that was noted. Only where companies share numbers.
+ */
+async function putAwayUnnamed(
+  tx: Pick<Prisma.TransactionClient, "$executeRaw">,
+  integrationId: string,
+): Promise<void> {
+  for (const table of [TABLE.clients, TABLE.jobs]) {
+    const customer =
+      table === TABLE.jobs
+        ? Prisma.sql`, "clientExternalId" = ${`${AWAY}unknown:`}::text || e."clientExternalId"`
+        : Prisma.empty;
+    await tx.$executeRaw(
+      Prisma.sql`UPDATE ${table} e SET "externalId" = ${`${AWAY}unknown:`}::text || e."id" || ':' || e."externalId" ${customer}
+        WHERE e."integrationId" = ${integrationId} AND e."rawData"->${MARKS}->>'company' IS NULL AND ${cameInSql}`,
+    );
+  }
+}
+
+/** Connecting begins: nothing comes in or out of the lists until it is done. */
+export async function startConnecting(
+  db: Pick<Prisma.TransactionClient, "integration" | "$executeRaw">,
+  integrationId: string,
+  /** The company it is for so far. */
+  company: string | null,
+): Promise<string> {
+  const config = beginConnection();
+  await db.integration.update({
+    where: { id: integrationId },
+    data: { config },
+    select: { id: true },
+  });
+  // Whose records are here already, before the connection can change hands.
+  await nameCompany(db, integrationId, company);
+  return config;
+}
+
+/** Connecting is done. False when another attempt has begun since this one. */
+export async function doneConnecting(
+  tx: Prisma.TransactionClient,
+  integration: { id: string; provider: string },
+  config: string,
+  before: string | null,
+  company: string | null,
+): Promise<boolean> {
+  const { count } = await tx.integration.updateMany({
+    where: { id: integration.id, config, status: { not: "DISCONNECTED" } },
+    data: { config: finishConnection(config) },
+  });
+  if (count === 0) return false;
+  if (before === null && integration.provider === "QUICKBOOKS") {
+    await putAwayUnnamed(tx, integration.id);
+  }
+  await settleCompany(tx, integration.id, company);
+  return true;
 }

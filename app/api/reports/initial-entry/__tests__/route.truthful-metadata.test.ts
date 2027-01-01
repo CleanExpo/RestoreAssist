@@ -152,9 +152,13 @@ describe("truthful initial-entry metadata", () => {
   it("looks an existing client up by email only, never by name (WP-02)", async () => {
     await saved({ clientContactDetails: "Contact known@example.test" });
     const where = mocks.clientFind.mock.calls[0][0].where;
-    expect(where.OR).toBeUndefined();
     expect(where.name).toBeUndefined();
-    expect(where.email).toEqual({ equals: "known@example.test", mode: "insensitive" });
+    // That email, or that email kept with a space around it.
+    expect(where.OR).toEqual([
+      { email: { equals: "known@example.test", mode: "insensitive" } },
+      { email: { contains: " known@example.test", mode: "insensitive" } },
+      { email: { contains: "known@example.test ", mode: "insensitive" } },
+    ]);
     expect(mocks.clientCreate.mock.calls[0][0].data.email).toBe("known@example.test");
   });
   it("links a client matched by email and never rewrites its email or address (WP-02)", async () => {

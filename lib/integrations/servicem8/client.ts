@@ -168,6 +168,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
       tokenResponse.refresh_token || tokens.refreshToken,
       tokenResponse.expires_in,
       this.provider,
+      { renews: tokens },
     );
   }
 
@@ -179,9 +180,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
     const clients = await this.makeRequest<ServiceM8ClientRecord[]>(
       "/client.json?%24filter=active%20eq%201",
     );
-    if (!Array.isArray(clients)) throw new Error("ServiceM8 clients were not a list");
-
-    return clients.map((client) => ({
+    return this.each(clients, "clients").map((client) => ({
       externalId: client.uuid,
       name: client.company_name || `${client.first} ${client.last}`.trim(),
       email: client.email || undefined,
@@ -199,9 +198,7 @@ export class ServiceM8Client extends BaseIntegrationClient {
     const jobs = await this.makeRequest<ServiceM8Job[]>(
       "/job.json?%24filter=active%20eq%201",
     );
-    if (!Array.isArray(jobs)) throw new Error("ServiceM8 jobs were not a list");
-
-    return jobs.map((job) => ({
+    return this.each(jobs, "jobs").map((job) => ({
       externalId: job.uuid,
       title: job.generated_job_id || `Job ${job.uuid.slice(0, 8)}`,
       status: this.mapJobStatus(job.status),
@@ -210,6 +207,14 @@ export class ServiceM8Client extends BaseIntegrationClient {
       description: job.job_description || undefined,
       rawData: job as unknown as Record<string, unknown>,
     }));
+  }
+
+  /** Each record once, and every one with the id it is known by. */
+  private each<T extends { uuid: string }>(rows: T[], kind: string): T[] {
+    if (!Array.isArray(rows) || !rows.every((row) => typeof row?.uuid === "string" && row.uuid)) {
+      throw new Error(`ServiceM8 ${kind} were not a list`);
+    }
+    return [...new Map(rows.map((row) => [row.uuid, row])).values()];
   }
 
   /**

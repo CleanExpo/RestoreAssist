@@ -37,7 +37,7 @@ const genuine = (provider = "XERO") => ({
 beforeEach(() => {
   vi.clearAllMocks(); state.row = genuine();
   mocks.updateMany.mockImplementation(async ({ where, data }) => {
-    const same = Object.entries(where).every(([key, value]) => value instanceof Date ? +(state.row[key] as Date) === +value : state.row[key] === value);
+    const same = Object.entries(where).every(([key, value]) => value instanceof Date ? +(state.row[key] as Date) === +value : value && typeof value === "object" && "not" in value ? state.row[key] !== value.not : state.row[key] === value);
     if (!same) return { count: 0 };
     Object.assign(state.row, data); return { count: 1 };
   });

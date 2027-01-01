@@ -16,7 +16,7 @@ import {
   saveSyncedJob,
   type SyncOwner,
 } from "@/lib/integrations/save-synced";
-import { markGone } from "@/lib/integrations/synced-marks";
+import { sentOutDeals } from "./sent-out";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -43,6 +43,7 @@ import {
   lockSyncedClient,
   mailboxOf,
   otherPersonWithMailbox,
+  sameName,
 } from "@/lib/clients/keep-client-details";
 import { linkLateClient } from "@/lib/clients/link-late-client";
 import { isOAuthIntegration } from "../identity";
@@ -202,6 +203,7 @@ export class ZohoClient extends BaseIntegrationClient {
       parsed.refresh_token || tokens.refreshToken,
       parsed.expires_in,
       this.provider,
+      { renews: tokens },
     );
     const apiDomain = allowApiDomain(parsed.api_domain);
     if (apiDomain) {
@@ -258,11 +260,11 @@ export class ZohoClient extends BaseIntegrationClient {
       () => this.fetchClients(),
       (clients, readFrom, owner) =>
         saveEach(clients, (client) =>
-          saveIn(this.integrationId, owner, (tx) =>
+          saveIn(this.integrationId, owner, { type: "CLIENTS", readFrom }, (tx) =>
             this.saveCustomer(tx, binding, owner, client, readFrom),
           ),
         ),
-      ["contact:", "account:"],
+      [{ table: "clients", kinds: ["contact:", "account:"] }],
     );
   }
 
@@ -304,21 +306,14 @@ export class ZohoClient extends BaseIntegrationClient {
     return saved;
   }
 
-  /** The deals RestoreAssist sent there, by Zoho's id for them. */
-  private async dealsSentOut(): Promise<Set<string>> {
-    const rows = await prisma.$queryRaw<Array<{ zohoId: string }>>(
-      Prisma.sql`SELECT j."rawData"->>'zohoId' AS "zohoId" FROM "ExternalJob" j
-        JOIN "Inspection" i ON i."id" = substr(j."externalId", length('ra-job:') + 1)
-        WHERE j."integrationId" = ${this.integrationId} AND starts_with(j."externalId", 'ra-job:')
-          AND j."rawData"->>'zohoId' IS NOT NULL`,
-    );
-    return new Set(rows.map(({ zohoId }) => `deal:${zohoId}`));
-  }
-
-  /** The client this Zoho record was made from, when RestoreAssist sent it. */
+  /**
+   * The client this Zoho record was made from, when RestoreAssist sent it. An
+   * account is the business its client works for, and other people do too, so
+   * it is that client only when it has the client's own name.
+   */
   private async clientSentOut(
     tx: Prisma.TransactionClient,
-    externalId: string,
+    { externalId, name }: ExternalClientData,
   ): Promise<string | null> {
     const [kind, zohoId] = externalId.split(":");
     const sentAs = { contact: "ra-customer:", account: "ra-account:" }[kind];
@@ -333,7 +328,14 @@ export class ZohoClient extends BaseIntegrationClient {
       select: { externalId: true },
       take: 2,
     });
-    return sent.length === 1 ? sent[0].externalId.slice(sentAs.length) : null;
+    if (sent.length !== 1) return null;
+    const clientId = sent[0].externalId.slice(sentAs.length);
+    if (kind === "contact") return clientId;
+    const client = await tx.client.findUnique({
+      where: { id: clientId },
+      select: { name: true },
+    });
+    return client && sameName(client.name, name) ? clientId : null;
   }
 
   /**
@@ -349,9 +351,9 @@ export class ZohoClient extends BaseIntegrationClient {
       "jobs",
       () => this.fetchJobs(),
       async (jobs, readFrom, owner) => {
-        const sentOut = await this.dealsSentOut();
-        const kept = await saveEach(jobs, (job) =>
-          saveIn(this.integrationId, owner, async (tx) => {
+        const sentOut = await sentOutDeals(prisma, this.integrationId, owner.userId, jobs);
+        return saveEach(jobs, (job) =>
+          saveIn(this.integrationId, owner, { type: "JOBS", readFrom }, async (tx) => {
             const lead = leadCustomer(job);
             // Before the job: an import takes hold of the two in that order.
             if (lead) await lockSyncedClient(tx, this.integrationId, lead.externalId);
@@ -370,12 +372,9 @@ export class ZohoClient extends BaseIntegrationClient {
             return true;
           }),
         );
-        if (kept.saved > 0 || jobs.length === 0) {
-          const listed = jobs.map((job) => job.externalId);
-          await markGone(prisma, "clients", this.integrationId, listed, readFrom, ["lead:"]);
-        }
-        return kept;
       },
+      // A lead is on this list as a job and as its customer.
+      [{ table: "jobs" }, { table: "clients", kinds: ["lead:"] }],
     );
   }
 
@@ -408,7 +407,7 @@ export class ZohoClient extends BaseIntegrationClient {
     client: ExternalClientData,
   ): Promise<string | null> {
     const company = zohoCompanyOf(client.rawData);
-    const details = { phone: client.phone, address: client.address, company };
+    const all = { phone: client.phone, address: client.address, company };
     // Linked before: still that client, whatever its email is now.
     const synced = await tx.externalClient.findUnique({
       where: {
@@ -417,9 +416,18 @@ export class ZohoClient extends BaseIntegrationClient {
           externalId: client.externalId,
         },
       },
-      select: { contactId: true },
+      select: { contactId: true, phone: true, address: true, rawData: true },
     });
-    const known = synced?.contactId ?? (await this.clientSentOut(tx, client.externalId));
+    // What Zoho said before was offered before. Empty here now, somebody took
+    // it off.
+    const unless = (value: string | undefined, said: string | null | undefined) =>
+      value?.trim() === said?.trim() ? undefined : value;
+    const news = synced && {
+      phone: unless(client.phone, synced.phone),
+      address: unless(client.address, synced.address),
+      company: unless(company, zohoCompanyOf(synced.rawData)),
+    };
+    const known = synced?.contactId ?? (await this.clientSentOut(tx, client));
     const linked = known
       ? await tx.client.findFirst({
           where: { id: known, ...own, workspaceId },
@@ -427,7 +435,7 @@ export class ZohoClient extends BaseIntegrationClient {
         })
       : null;
     if (linked && (await lockClient(tx, linked.id))) {
-      await fillBlankClientDetails(tx, linked.id, details);
+      await fillBlankClientDetails(tx, linked.id, synced?.contactId && news ? news : all);
       return linked.id;
     }
     // Without an email there is no telling who they are here.
@@ -455,7 +463,7 @@ export class ZohoClient extends BaseIntegrationClient {
         name: client.name,
       });
       if (other) return null;
-      await fillBlankClientDetails(tx, existing.id, details);
+      await fillBlankClientDetails(tx, existing.id, all);
       return existing.id;
     }
     const created = await tx.client.create({
@@ -543,12 +551,16 @@ export class ZohoClient extends BaseIntegrationClient {
       }
       const before = rows.size;
       for (const row of parsed.rows) rows.set(String(row.id).trim(), row);
-      if (!parsed.more) return [...rows.values()];
-      // The same records or the same token again would go round without end.
+      // The same records or the same token again: this is not the page that was
+      // promised, so the list is not whole even when it says it ends here.
       const token = parsed.nextPageToken;
-      if (rows.size === before || (token && seenTokens.has(token))) {
+      if (
+        (rows.size === before && (page > 1 || parsed.more)) ||
+        (token && seenTokens.has(token))
+      ) {
         throw new Error(`Zoho ${module} list did not move past page ${page}`);
       }
+      if (!parsed.more) return [...rows.values()];
       if (token) seenTokens.add(token);
       else if (page >= PAGES_WITHOUT_TOKEN) {
         throw new Error(`Zoho ${module} list gave no way past page ${page}`);

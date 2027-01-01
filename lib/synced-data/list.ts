@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
-import { cameIn, notImportable, readMarks } from "@/lib/integrations/synced-marks";
+import { cameIn, importSourceOf, notImportable, readMarks } from "@/lib/integrations/synced-marks";
 import { stillHere } from "@/lib/integrations/unimported";
 import type {
   ExternalDataSource,
@@ -87,6 +87,7 @@ async function listXeroClients(
     "client",
     rows.map((row) => row.contactId),
   );
+  const source = importSourceOf(integration, "Xero");
 
   return {
     connected: true,
@@ -103,7 +104,7 @@ async function listXeroClients(
       jobCount: null,
       lastSyncedAt: row.lastSyncedAt.toISOString(),
       goneFromSource: readMarks(row.rawData).gone,
-      canImport: !importedAs(row.contactId) && !notImportable(row.rawData, "Xero"),
+      canImport: !importedAs(row.contactId) && !notImportable(row, source),
     })),
   };
 }
@@ -262,6 +263,7 @@ async function listXeroJobs(
     "report",
     rows.map((row) => row.claimId),
   );
+  const source = importSourceOf(integration, "Xero");
 
   // Resolve client names for display when clientExternalId is present.
   const clientIds = [
@@ -306,7 +308,7 @@ async function listXeroJobs(
       importedNativeId: importedAs(row.claimId),
       lastSyncedAt: row.lastSyncedAt.toISOString(),
       goneFromSource: readMarks(row.rawData).gone,
-      canImport: !importedAs(row.claimId) && !notImportable(row.rawData, "Xero"),
+      canImport: !importedAs(row.claimId) && !notImportable(row, source),
     })),
   };
 }

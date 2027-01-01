@@ -32,7 +32,10 @@ vi.mock("@/lib/prisma", () => {
       ),
       findUniqueOrThrow: vi.fn(async () => state.row),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => Object.assign(state.row, data)),
-      updateMany: vi.fn(async () => ({ count: 1 })),
+      updateMany: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        Object.assign(state.row, data);
+        return { count: 1 };
+      }),
     },
     externalClient: { upsert: externalUpsert, findUnique: externalFind, findMany: vi.fn(async () => []) },
     integrationSyncLog: { create: vi.fn(), findFirst: vi.fn(async () => null) },
@@ -239,6 +242,14 @@ describe("Zoho CRM reads and upserts", () => {
     await expect(names()).rejects.toThrow("did not move past page 2");
   });
 
+  it("stops when the last page is one it gave before", async () => {
+    listContacts((position) => ({
+      data: [row(1)],
+      info: position === "t2" ? { more_records: false } : { more_records: true, next_page_token: "t2" },
+    }));
+    await expect(names()).rejects.toThrow("did not move past page 2");
+  });
+
   it("does not ask past 2,000 records by page number", async () => {
     listContacts((position) => ({ data: [row(`-${position}`)], info: { more_records: true } }));
     await expect(names()).rejects.toThrow("no way past page 10");
@@ -336,7 +347,7 @@ describe("Zoho CRM reads and upserts", () => {
 
   it("puts a synced client in the connection's workspace, and keeps a link when the email goes", async () => {
     state.row = { ...genuine(), workspaceId: "ws-1" };
-    externalUpsert.mockReset();
+    externalUpsert.mockReset().mockResolvedValue({ contactId: "client-1" });
     externalFind.mockReset().mockResolvedValue(null);
     clientFind.mockReset().mockResolvedValue(null);
     clientCreate.mockReset().mockResolvedValue({ id: "client-1" });

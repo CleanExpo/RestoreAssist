@@ -30,6 +30,7 @@ vi.mock("@/lib/prisma", () => ({
     integration: {
       findFirst: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
   },
 }));

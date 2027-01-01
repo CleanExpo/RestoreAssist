@@ -21,7 +21,7 @@ import {
   type IntegrationProvider,
 } from "@/lib/integrations/oauth-handler";
 import { createClientForIntegration } from "@/lib/integrations";
-import { companyOf, nameCompany, settleCompany } from "@/lib/integrations/synced-marks";
+import { companyOf, doneConnecting, startConnecting } from "@/lib/integrations/synced-marks";
 import { isIntegrationDevMode } from "@/lib/integrations/dev-mode";
 import { track, isFirstTime } from "@/lib/analytics/track";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -159,16 +159,32 @@ export async function GET(
       }
     }
 
-    // Whose records are here already, before the connection can change hands.
-    await nameCompany(prisma, integration.id, companyOf({ ...integration, provider }));
+    // From here nothing is imported or synced until it is settled whose records
+    // are whose.
+    const before = companyOf({ ...integration, provider });
+    const connecting = await startConnecting(prisma, integration.id, before);
 
     // Create client and exchange code for tokens
-    const client = await createClientForIntegration(integration.id);
-    await client.exchangeCodeForTokens(
-      code,
-      redirectUri,
-      stateData.codeVerifier || config.codeVerifier,
-    );
+    try {
+      const client = await createClientForIntegration(integration.id);
+      await client.exchangeCodeForTokens(
+        code,
+        redirectUri,
+        stateData.codeVerifier || config.codeVerifier,
+      );
+    } catch (error) {
+      // No new credentials were kept, so it is still the connection it was.
+      await prisma.integration.updateMany({
+        where: {
+          id: integration.id,
+          config: connecting,
+          tokenExpiresAt: integration.tokenExpiresAt,
+          tenantId: integration.tenantId,
+        },
+        data: { config: integration.config },
+      });
+      throw error;
+    }
 
     // Handle QuickBooks realm ID from callback
     if (provider === "QUICKBOOKS") {
@@ -188,15 +204,21 @@ export async function GET(
       return redirectWithError(request, "connection_not_ready", providerParam);
     }
 
-    await prisma.$transaction((tx) =>
-      settleCompany(tx, integration.id, companyOf({ ...ready.data, provider })),
+    // Also takes away any stored state and code verifier.
+    const done = await prisma.$transaction(
+      (tx) =>
+        doneConnecting(
+          tx,
+          { id: integration.id, provider },
+          connecting,
+          before,
+          companyOf({ ...ready.data, provider }),
+        ),
+      { timeout: 15_000 },
     );
-
-    // Clear config (remove stored state and code verifier)
-    await prisma.integration.update({
-      where: { id: integration.id },
-      data: { config: null },
-    });
+    if (!done) {
+      return redirectWithError(request, "connection_not_ready", providerParam);
+    }
 
     // RA-1246 — first_integration_connected (first-time only)
     if (await isFirstTime(stateData.userId, "first_integration_connected")) {

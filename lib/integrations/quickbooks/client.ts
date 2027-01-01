@@ -64,8 +64,9 @@ interface QuickBooksQueryResponse<T> {
   QueryResponse: {
     Customer?: T[];
     Invoice?: T[];
-    startPosition: number;
-    maxResults: number;
+    startPosition?: number;
+    maxResults?: number;
+    totalCount?: number;
   };
 }
 
@@ -212,6 +213,7 @@ export class QuickBooksClient extends BaseIntegrationClient {
       tokenResponse.refresh_token || tokens.refreshToken,
       tokenResponse.expires_in,
       this.provider,
+      { renews: tokens },
     );
   }
 
@@ -334,10 +336,24 @@ export class QuickBooksClient extends BaseIntegrationClient {
       if (!QueryResponse) throw new Error(`QuickBooks ${entity} answer was not a list`);
       // Left out altogether when there are none.
       const page = QueryResponse[entity] ?? [];
+      const { startPosition, maxResults, totalCount } = QueryResponse;
+      if (
+        !Array.isArray(page) ||
+        (startPosition != null && page.length > 0 && startPosition !== start) ||
+        (maxResults != null && page.length < maxResults) ||
+        (page.length === 0 && (totalCount ?? 0) > rows.size)
+      ) {
+        throw new Error(`QuickBooks ${entity} answer was not the whole page from ${start}`);
+      }
       if (last !== undefined && page[0]?.Id !== last) return null;
       const before = rows.size;
       for (const row of page) rows.set(row.Id, row);
-      if (page.length < most) return [...rows.values()];
+      if (page.length < most) {
+        if (totalCount != null && rows.size < totalCount) {
+          throw new Error(`QuickBooks ${entity} list gave ${rows.size} of ${totalCount} records`);
+        }
+        return [...rows.values()];
+      }
       if (rows.size === before) {
         throw new Error(`QuickBooks ${entity} list did not move past ${start}`);
       }

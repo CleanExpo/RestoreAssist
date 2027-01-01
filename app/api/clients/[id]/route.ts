@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { findClientByEmail } from "@/lib/clients/keep-client-details";
+import { isGone } from "@/lib/reports/report-customer";
 import { sanitizeString } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -323,6 +324,18 @@ export async function PUT(
             })
           : await writeClient(prisma);
     } catch (error) {
+      if (isGone(error)) {
+        if (!(await prisma.client.findFirst({ where: { id, ...own }, select: { id: true } }))) {
+          return apiError(request, { code: "NOT_FOUND", message: "Client not found", status: 404 });
+        }
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This client's email has changed since you opened it. Reload the page, then make your change again",
+          status: 409,
+          stage: "client-changed",
+        });
+      }
       if (!(error instanceof MailboxTakenError)) throw error;
       return apiError(request, {
         code: "CONFLICT",

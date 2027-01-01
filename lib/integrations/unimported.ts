@@ -7,7 +7,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
-import { importable } from "@/lib/integrations/synced-marks";
+import { importable, type ImportSource } from "@/lib/integrations/synced-marks";
 
 const TABLES = {
   clients: {
@@ -37,9 +37,9 @@ export function readPlace(text: string): string | null {
  * The records after `after`. Counting rows to skip would pass over some when
  * others are imported between two pages.
  */
-export async function unimportedPage(
+export async function unimportedPage<Row>(
   kind: keyof typeof TABLES,
-  integration: { id: string; workspaceId?: string | null },
+  integration: { id: string; workspaceId?: string | null; source: Omit<ImportSource, "name"> },
   own: Awaited<ReturnType<typeof ownRecords>>,
   {
     after,
@@ -47,7 +47,9 @@ export async function unimportedPage(
     search = "",
     status = "",
   }: { after: string | null; take: number; search?: string; status?: string },
-): Promise<{ ids: string[]; total: number; version: string; hasMore: boolean; next: string | null }> {
+  /** The records themselves, read as they were when the page was. */
+  read: (tx: Prisma.TransactionClient, ids: string[]) => Promise<Row[]>,
+): Promise<{ rows: Row[]; total: number; version: string; hasMore: boolean; next: string | null }> {
   const { from, searched, copy, link } = TABLES[kind];
   const like = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
   const found = search
@@ -64,26 +66,31 @@ export async function unimportedPage(
       SELECT 1 FROM ${copy} l
       WHERE l."id" = e.${link} AND l."userId" = ${own.userId}
         AND l."workspaceId" IS NOT DISTINCT FROM ${integration.workspaceId ?? null} ${left}
-    ) AND ${importable} ${found} ${inStatus}`;
+    ) AND ${importable(integration.source)} ${found} ${inStatus}`;
   const next = after ? Prisma.sql`AND e."id" > ${after}` : Prisma.empty;
-  const [rows, [{ total, version }]] = await Promise.all([
-    prisma.$queryRaw<Array<{ id: string }>>(
-      Prisma.sql`SELECT e."id" FROM ${where} ${next} ORDER BY e."id" LIMIT ${take + 1}`,
-    ),
-    prisma.$queryRaw<Array<{ total: number; version: string }>>(
-      Prisma.sql`SELECT COUNT(*)::int AS "total", md5(COALESCE(string_agg(e."id", ',' ORDER BY e."id"), '')) AS "version" FROM ${where}`,
-    ),
-  ]);
-  const page = rows.slice(0, take);
-  const hasMore = rows.length > take;
-  return {
-    ids: page.map((row) => row.id),
-    total,
-    // Another one as soon as any record joins or leaves the list.
-    version,
-    hasMore,
-    next: hasMore ? (page.at(-1)?.id ?? null) : null,
-  };
+  // One moment for all of it: a version of another moment would pass off this
+  // page as part of a list it is not on.
+  return prisma.$transaction(
+    async (tx) => {
+      const found = await tx.$queryRaw<Array<{ id: string }>>(
+        Prisma.sql`SELECT e."id" FROM ${where} ${next} ORDER BY e."id" LIMIT ${take + 1}`,
+      );
+      const [{ total, version }] = await tx.$queryRaw<Array<{ total: number; version: string }>>(
+        Prisma.sql`SELECT COUNT(*)::int AS "total", md5(COALESCE(string_agg(e."id", ',' ORDER BY e."id"), '')) AS "version" FROM ${where}`,
+      );
+      const page = found.slice(0, take).map((row) => row.id);
+      const hasMore = found.length > take;
+      return {
+        rows: await read(tx, page),
+        total,
+        // Another one as soon as any record joins or leaves the list.
+        version,
+        hasMore,
+        next: hasMore ? (page.at(-1) ?? null) : null,
+      };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+  );
 }
 
 /**

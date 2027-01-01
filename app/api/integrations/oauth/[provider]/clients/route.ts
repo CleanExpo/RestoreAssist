@@ -23,6 +23,7 @@ import {
 import {
   INTEGRATION_IMPORT_FAILURE_MESSAGE,
   COMPANY_CHANGED,
+  CONNECTION_CHANGED,
   ImportRefusedError,
   missingFromSync,
 } from "@/lib/integrations/sync-error";
@@ -34,11 +35,21 @@ import {
   lockClient,
   lockSyncedClient,
   otherPersonWithMailbox,
+  sameName,
   type MailboxMatch,
 } from "@/lib/clients/keep-client-details";
 import { linkLateClient } from "@/lib/clients/link-late-client";
 import { readPlace, stillHere, unimportedPage } from "@/lib/integrations/unimported";
-import { cameIn, isSentOut, notImportable } from "@/lib/integrations/synced-marks";
+import { TX } from "@/lib/integrations/save-synced";
+import {
+  ConnectionChangedError,
+  cameIn,
+  heldConnection,
+  holdConnection,
+  importSourceOf,
+  isSentOut,
+  notImportable,
+} from "@/lib/integrations/synced-marks";
 import { zohoCompanyOf } from "@/lib/integrations/zoho/map";
 import { asTicked, countParam, readIds, readObject, readRows, searchParam } from "@/lib/integrations/import-request";
 
@@ -150,22 +161,26 @@ export async function GET(
           status: 400,
         });
       }
-      const { ids, total, version, hasMore, next } = await unimportedPage(
+      const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
+      const { rows: clients, total, version, hasMore, next } = await unimportedPage(
         "clients",
-        integration,
+        { ...integration, source },
         await ownRecords(session.user.id),
         { after, take: limit, search },
+        (tx, ids) =>
+          tx.externalClient.findMany({
+            where: { integrationId: integration.id, id: { in: ids } },
+            orderBy: { id: "asc" },
+            take: limit,
+            select: LISTED,
+          }),
       );
-      const clients = await prisma.externalClient.findMany({
-        where: { integrationId: integration.id, id: { in: ids } },
-        orderBy: { id: "asc" },
-        take: limit,
-        select: LISTED,
-      });
       return NextResponse.json({
         // A copy this import cannot reach is not told of here.
         clients: clients.map((client) => ({ ...client, contactId: null })),
         pagination: { limit, total, version, hasMore, next },
+        // Another one each time it is connected.
+        connection: source.connection.id ?? "",
       });
     }
 
@@ -325,6 +340,8 @@ export async function POST(
     errors.push(...outOfDate);
 
     const own = await ownRecords(session.user.id);
+    const source = importSourceOf(integration, PROVIDER_CONFIG[provider].name);
+    const connection = heldConnection({ ...integration, userId: session.user.id });
     const importRecord = async (
       row: { id: string; externalId: string },
       lastTry: boolean,
@@ -332,6 +349,8 @@ export async function POST(
       const { externalId } = row;
       try {
         await prisma.$transaction(async (tx) => {
+          // Somebody may disconnect, or connect again, part way through.
+          await holdConnection(tx, integration.id, connection);
           await lockSyncedClient(tx, integration.id, externalId);
           // As it is now: a sync may have corrected it since the list was read,
           // or another request imported it.
@@ -346,7 +365,22 @@ export async function POST(
             address: externalClient.address,
             company: provider === "ZOHO" ? zohoCompanyOf(externalClient.rawData) : undefined,
           };
-          const refused = notImportable(externalClient.rawData, PROVIDER_CONFIG[provider].name);
+          const refused = notImportable(externalClient, source);
+          /** Their jobs that were imported without them get them now. */
+          const linkReports = async (contactId: string) => {
+            const reports = await holdReportsOfSyncedClient(tx, integration.id, externalId);
+            if (reports.length === 0) return;
+            const client = await tx.client.findUniqueOrThrow({
+              where: { id: contactId },
+              select: { id: true, name: true },
+            });
+            await linkLateClient(
+              tx,
+              { ...own, workspaceId, id: { in: reports } },
+              client,
+              externalClient.name,
+            );
+          };
           if (
             externalClient.contactId &&
             (await tx.client.findFirst({
@@ -359,6 +393,7 @@ export async function POST(
             // Asked for again: anything learnt since still fills in a blank.
             if (!refused) {
               await fillBlankClientDetails(tx, externalClient.contactId, details);
+              await linkReports(externalClient.contactId);
             }
             return;
           }
@@ -367,10 +402,11 @@ export async function POST(
 
           // Client.email is required and unique per (userId, email). External
           // records without an email would otherwise all collide on "" - give
-          // each one a stable per-record placeholder instead. New placeholders
-          // use @client.invalid (RFC 6761). Leftover @client.local rows from
-          // earlier imports must be reused, not duplicated.
-          const placeholder = `ext-${integration.id}-${externalId}@client`;
+          // each one a stable placeholder instead, @client.invalid (RFC 6761).
+          // It is made from the row: another company can use the same number.
+          // Earlier imports made it from the number, so one of those is theirs
+          // only when it has their name and is nobody else's.
+          const numbered = `ext-${integration.id}-${externalId}@client`;
           let email = externalClient.email?.trim() ?? "";
           const hasEmail = email !== "";
           if (!hasEmail) {
@@ -378,11 +414,19 @@ export async function POST(
               where: {
                 ...own,
                 workspaceId,
-                email: { in: [`${placeholder}.invalid`, `${placeholder}.local`] },
+                email: { in: [`${numbered}.invalid`, `${numbered}.local`] },
               },
-              select: { email: true },
+              select: { id: true, name: true, email: true },
             });
-            email = leftover?.email ?? `${placeholder}.invalid`;
+            const isTheirs =
+              leftover &&
+              leftover.name.trim() !== "" &&
+              sameName(leftover.name, externalClient.name) &&
+              !(await tx.externalClient.findFirst({
+                where: { contactId: leftover.id, id: { not: externalClient.id } },
+                select: { id: true },
+              }));
+            email = isTheirs ? leftover.email : `ext-${externalClient.id}@client.invalid`;
           }
 
           // Email is unique for the user across all workspaces.
@@ -432,26 +476,17 @@ export async function POST(
             select: { id: true },
           });
 
-          // Their jobs that were imported first get them now.
-          const reports = await holdReportsOfSyncedClient(tx, integration.id, externalId);
-          if (reports.length > 0) {
-            const client = await tx.client.findUniqueOrThrow({
-              where: { id: contactId },
-              select: { id: true, name: true },
-            });
-            await linkLateClient(
-              tx,
-              { ...own, workspaceId, id: { in: reports } },
-              client,
-              externalClient.name,
-            );
-          }
-        });
+          await linkReports(contactId);
+        }, TX);
 
         imported.push(externalId);
       } catch (err) {
         if (err instanceof SameMailboxError) {
           errors.push({ id: externalId, error: err.message, match: err.match });
+          return;
+        }
+        if (err instanceof ConnectionChangedError) {
+          errors.push({ id: externalId, error: CONNECTION_CHANGED });
           return;
         }
         if (err instanceof ImportRefusedError) {

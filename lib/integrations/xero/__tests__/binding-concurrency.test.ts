@@ -31,7 +31,8 @@ import { getXeroInvoice, syncInvoiceToXero } from "../../xero";
 const transactionClient = () => ({
   $queryRaw: async (query: { sql: string }) => (query.sql.includes('"Integration"') ? [{ ...state.row }] : []),
   $executeRaw: async () => 1,
-  integration: { updateMany: mocks.updateMany },
+  integration: { updateMany: mocks.updateMany, findUnique: async () => ({ ...state.row }) },
+  integrationSyncLog: { findFirst: async () => null, create: async () => ({}) },
   externalClient: { upsert: mocks.upsert, findUnique: async () => null },
   externalJob: { upsert: mocks.upsert, findUnique: async () => null },
 });
@@ -43,7 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks(); state.writes = []; state.beforeRead = null; state.report = { userId: "synthetic-owner", workspaceId: "workspace-a" };
   state.row = { id: "synthetic-xero", userId: "synthetic-owner", workspaceId: "workspace-a", provider: "XERO", name: "Xero", icon: null, config: null, status: "DISCONNECTED", tenantId: null, accessToken: null, refreshToken: null, tokenExpiresAt: null, updatedAt: new Date("2026-10-01T00:00:00Z") };
   mocks.updateMany.mockImplementation(async ({ where, data }) => {
-    const same = Object.entries(where).every(([key, expected]) => expected instanceof Date ? +state.row[key] === +expected : state.row[key] === expected);
+    const same = Object.entries(where).every(([key, expected]) => expected instanceof Date ? +state.row[key] === +expected : expected && typeof expected === "object" && "not" in expected ? state.row[key] !== expected.not : state.row[key] === expected);
     if (!same) return { count: 0 };
     Object.assign(state.row, data, { updatedAt: data.updatedAt ?? new Date(+state.row.updatedAt + 1) }); state.writes.push(data); return { count: 1 };
   });
@@ -238,6 +239,7 @@ describe("Xero binding concurrency", () => {
     Object.assign(state.row, { status: "CONNECTED", tenantId: "tenant-a", accessToken: "cipher:grant-a", tokenExpiresAt: new Date("2099-01-01") });
     const Contacts = Array.from({ length: 101 }, (_, index) => ({ ContactID: `contact-${index}`, Name: `Synthetic client ${index}`, IsCustomer: true }));
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ Contacts, pagination: { pageCount: 1 } })));
+    mocks.upsert.mockResolvedValue({ contactId: null });
     await expect(new XeroClient("synthetic-xero", "tenant-a").syncWithLifecycle({ syncClients: true, syncJobs: false }, { expectedWorkspaceId: "workspace-a" })).resolves.toEqual({ clientsCount: 101, jobsCount: 0 });
     // Two batches, with one before and one after them for the whole list.
     expect(mocks.transaction).toHaveBeenCalledTimes(4); expect(mocks.upsert).toHaveBeenCalledTimes(101);

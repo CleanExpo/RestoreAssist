@@ -10,6 +10,13 @@ const clientCreate = vi.fn();
 const clientUpdate = vi.fn();
 const otherLink = vi.fn();
 const externalClientUpdate = vi.fn();
+const connected = vi.hoisted(() => ({
+  id: "integration_1",
+  provider: "XERO",
+  status: "CONNECTED",
+  userId: "user_1",
+  workspaceId: null as string | null,
+}));
 
 vi.mock("@/lib/auth/own-records", () =>
   import("@/lib/auth/__tests__/helpers/own-records-current-member"),
@@ -31,6 +38,8 @@ vi.mock("@/lib/prisma", () => {
     $transaction: (save: (tx: unknown) => unknown) => save(db),
     // The client held is the one the last look found, with the email it has.
     $queryRaw: vi.fn(async (query: { sql: string }) => {
+      // Held as it was when the import began.
+      if (query.sql.includes('"Integration"')) return [connected];
       // The database test covers the jobs that were waiting for a client.
       if (query.sql.includes("ExternalJob")) return [];
       if (query.sql.includes("DISTINCT")) {
@@ -45,21 +54,25 @@ vi.mock("@/lib/prisma", () => {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },
     externalClient: {
+      // Nobody else is linked to a client found by a made-up email.
+      findFirst: async () => null,
       // Asked for by client, it is who else is linked to them already.
       findMany: (...args: unknown[]) => externalClientFindMany(...args),
       update: (...args: unknown[]) => externalClientUpdate(...args),
       // Read again as it is saved: the same row the list gave.
       findUniqueOrThrow: async (args: { where: { id: string } }) => {
         const rows = await externalClientFindMany.mock.results[0].value;
-        return rows.find((row: { id: string }) => row.id === args.where.id);
+        const row = rows.find((one: { id: string }) => one.id === args.where.id);
+        return row && { lastSyncedAt: new Date(), ...row };
       },
     },
     client: {
       findFirst: (...args: unknown[]) => clientFindFirst(...args),
-      findMany: async ({ where }: { where: { email: { equals: string } } }) => {
+      findMany: async ({ where }: { where: { OR: Array<{ email: { equals?: string } }> } }) => {
+        const { OR, ...rest } = where;
         // Escaped for the database, which would read "_" as any letter.
-        const email = where.email.equals.replace(/\\(.)/g, "$1");
-        const found = await clientFindFirst({ where: { ...where, email } });
+        const email = OR[0].email.equals!.replace(/\\(.)/g, "$1");
+        const found = await clientFindFirst({ where: { ...rest, email } });
         return found ? [{ email, ...found }] : [];
       },
       create: (...args: unknown[]) => clientCreate(...args),
@@ -103,7 +116,8 @@ beforeEach(() => {
 
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
   checkIntegrationAccess.mockResolvedValue({ isAllowed: true });
-  integrationFindFirst.mockResolvedValue({ id: "integration_1" });
+  connected.workspaceId = null;
+  integrationFindFirst.mockResolvedValue(connected);
 });
 
 describe("POST /api/integrations/oauth/[provider]/clients", () => {
@@ -182,10 +196,10 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     clientFindFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
       const emailFilter = where.email as { in?: string[] } | string | undefined;
       if (emailFilter && typeof emailFilter === "object" && emailFilter.in?.includes(legacyEmail)) {
-        return { id: "client_legacy", email: legacyEmail, workspaceId: null };
+        return { id: "client_legacy", name: "No Email Co", email: legacyEmail, workspaceId: null };
       }
       if (emailFilter === legacyEmail) {
-        return { id: "client_legacy", workspaceId: null, phone: null, address: null };
+        return { id: "client_legacy", name: "No Email Co", workspaceId: null, phone: null, address: null };
       }
       return null;
     });
@@ -224,7 +238,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     expect(response.status).toBe(200);
     expect(body.imported).toBe(1);
     expect(clientCreate.mock.calls[0][0].data.email).toBe(
-      "ext-integration_1-xero-2@client.invalid",
+      "ext-ext_2@client.invalid",
     );
   });
 
@@ -354,7 +368,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
 
   it("persists the selected workspace and scopes linked-contact reuse and email upserts", async () => {
     checkIntegrationAccess.mockResolvedValue({ isAllowed: true, foundingTrialWorkspaceId: "workspace-a" });
-    integrationFindFirst.mockResolvedValue({ id: "integration_1", workspaceId: "workspace-a" });
+    connected.workspaceId = "workspace-a";
     externalClientFindMany.mockResolvedValue([{ id: "ext_a", externalId: "contact-a", name: "Scoped Contact",
       email: "shared@example.com", phone: null, address: null, contactId: "foreign-contact" }]);
     clientFindFirst.mockResolvedValue(null);
@@ -374,7 +388,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
   });
 
   it("fails closed when a same-email Client exists in another workspace", async () => {
-    integrationFindFirst.mockResolvedValue({ id: "integration_1", workspaceId: "workspace-a" });
+    connected.workspaceId = "workspace-a";
     externalClientFindMany.mockResolvedValue([{ id: "ext_a", externalId: "contact-a", name: "Foreign Collision",
       email: "shared@example.com", phone: null, address: null, contactId: null }]);
     clientFindFirst.mockResolvedValue({ workspaceId: "workspace-b" });

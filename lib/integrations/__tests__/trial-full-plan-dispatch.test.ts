@@ -81,6 +81,12 @@ vi.mock("@/lib/prisma", () => ({
     },
     externalClient: { upsert: async () => ({}) },
     externalJob: { upsert: async () => ({}) },
+    $transaction: (save: (tx: unknown) => unknown) =>
+      save({
+        $queryRaw: async () => [],
+        $executeRaw: async () => 1,
+        externalJob: { upsert: async () => ({}) },
+      }),
   },
 }));
 vi.mock("@/lib/integrations/sync-queue", () => ({

@@ -6,6 +6,10 @@ export const INTEGRATION_IMPORT_FAILURE_MESSAGE = "Import failed";
 export const COMPANY_CHANGED =
   "The connection is for another company now, so it was not imported. Load the page again";
 
+/** Said of each one left when somebody disconnects, or connects again. */
+export const CONNECTION_CHANGED =
+  "The connection changed while this was running, so it was not imported. Load the page again";
+
 /** One record this import will not bring in, with the reason to show for it. */
 export class ImportRefusedError extends Error {}
 

@@ -1,4 +1,6 @@
-import { companyOf, nameCompany } from "@/lib/integrations/synced-marks";
+import type { Prisma } from "@prisma/client";
+import { beginConnection } from "@/lib/integrations/connection";
+import { ConnectionChangedError, companyOf, nameCompany } from "@/lib/integrations/synced-marks";
 import { XERO_BINDING_SELECT, updateXeroBinding } from "@/lib/services/xero/binding";
 /**
  * OAuth Handler Utilities
@@ -55,7 +57,12 @@ export async function storeTokens(
   refreshToken?: string,
   expiresIn?: number, // seconds until expiry
   expectedProvider?: string,
-  options: { status?: "CONNECTED" | "DISCONNECTED"; clearTenantId?: boolean } = {},
+  options: {
+    status?: "CONNECTED" | "DISCONNECTED";
+    clearTenantId?: boolean;
+    /** A refresh: kept only for the connection whose token it renews. */
+    renews?: { config?: string | null };
+  } = {},
 ): Promise<void> {
   await assertOAuthIntegration(integrationId, expectedProvider);
   const encryptedAccess = encryptToken(accessToken);
@@ -65,17 +72,27 @@ export async function storeTokens(
     ? new Date(Date.now() + expiresIn * 1000)
     : null;
 
-  await prisma.integration.update({
-    where: { id: integrationId },
-    data: {
-      accessToken: encryptedAccess,
-      refreshToken: encryptedRefresh,
-      tokenExpiresAt,
-      status: options.status ?? "CONNECTED",
-      ...(options.clearTenantId ? { tenantId: null } : {}),
-      syncError: null,
-    },
-  });
+  const data = {
+    accessToken: encryptedAccess,
+    refreshToken: encryptedRefresh,
+    tokenExpiresAt,
+    status: options.status ?? "CONNECTED",
+    ...(options.clearTenantId ? { tenantId: null } : {}),
+    syncError: null,
+  };
+  if (options.renews) {
+    const { count } = await prisma.integration.updateMany({
+      where: {
+        id: integrationId,
+        config: options.renews.config ?? null,
+        status: { not: "DISCONNECTED" },
+      },
+      data,
+    });
+    if (count === 0) throw new ConnectionChangedError();
+    return;
+  }
+  await prisma.integration.update({ where: { id: integrationId }, data });
 }
 
 /**
@@ -86,6 +103,8 @@ export async function getTokens(integrationId: string, expectedProvider?: string
   refreshToken: string | null;
   tokenExpiresAt: Date | null;
   isExpired: boolean;
+  /** Which connection they are for. */
+  config?: string | null;
 }> {
   const integration = await prisma.integration.findUnique({
     where: { id: integrationId },
@@ -123,6 +142,7 @@ export async function getTokens(integrationId: string, expectedProvider?: string
     refreshToken,
     tokenExpiresAt: integration.tokenExpiresAt,
     isExpired,
+    config: integration.config,
   };
 }
 
@@ -135,8 +155,9 @@ export async function markIntegrationError(
   expectedProvider?: string,
 ): Promise<void> {
   await assertOAuthIntegration(integrationId, expectedProvider);
-  await prisma.integration.update({
-    where: { id: integrationId },
+  // A call that fails after somebody disconnected does not connect it again.
+  await prisma.integration.updateMany({
+    where: { id: integrationId, status: { not: "DISCONNECTED" } },
     data: {
       status: "ERROR",
       syncError: error,
@@ -326,6 +347,8 @@ export async function disconnectIntegration(
       realmId: null,
       companyId: null,
       syncError: null,
+      // What is running for it, or comes in late, is for no connection now.
+      config: beginConnection(),
   } as const;
   if (integration.provider === "XERO") {
     const cleared = await updateXeroBinding(integration, data);
@@ -347,9 +370,12 @@ export async function logSync(
   errorMessage?: string,
   expectedProvider?: string,
   startedAt?: Date,
+  tx?: Prisma.TransactionClient,
 ): Promise<void> {
-  await assertOAuthIntegration(integrationId, expectedProvider);
-  await prisma.integrationSyncLog.create({
+  // The transaction holds the connection it was begun with.
+  if (!tx) await assertOAuthIntegration(integrationId, expectedProvider);
+  const db = tx ?? prisma;
+  await db.integrationSyncLog.create({
     data: {
       integrationId,
       ...(startedAt ? { startedAt } : {}),
@@ -363,7 +389,7 @@ export async function logSync(
   });
 
   // Update last sync time on integration
-  await prisma.integration.update({
+  await db.integration.update({
     where: { id: integrationId },
     data: {
       lastSyncAt: new Date(),

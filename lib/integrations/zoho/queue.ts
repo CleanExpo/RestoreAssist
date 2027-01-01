@@ -25,6 +25,8 @@ import {
   type RaJobPush,
 } from "./map";
 import { ZohoClient } from "./client";
+import { readConnection } from "../connection";
+import { rememberSentDeal } from "./sent-out";
 
 const MAX_ATTEMPTS = 3;
 
@@ -35,6 +37,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function zohoIdFrom(raw: unknown): string | null {
   if (!isRecord(raw)) return null;
   return typeof raw.zohoId === "string" && raw.zohoId.trim() ? raw.zohoId : null;
+}
+
+/**
+ * Zoho's id for this customer, company or job. One noted before Zoho was last
+ * connected may be from another business, so Zoho finds it by email or name.
+ */
+async function linkedZohoId(
+  connection: SelectedOAuthIntegration,
+  externalId: string,
+  known?: string | null,
+): Promise<string | null> {
+  const query = {
+    where: { integrationId_externalId: { integrationId: connection.id, externalId } },
+    select: { rawData: true, lastSyncedAt: true },
+  };
+  const link = externalId.startsWith("ra-job:")
+    ? await prisma.externalJob.findUnique(query)
+    : await prisma.externalClient.findUnique(query);
+  const { since, pending } = readConnection(connection.config);
+  if (pending || (since && (!link || link.lastSyncedAt < since))) return null;
+  return known ?? zohoIdFrom(link?.rawData);
 }
 
 export function scheduleZohoCustomerPush(userId: string, customer: RaCustomerPush): void {
@@ -94,28 +117,18 @@ export async function enqueueZohoCustomer(userId: string, customer: RaCustomerPu
     requireReady: true,
   });
   if (!selection.ok) return;
-  const linked = await prisma.externalClient.findUnique({
-    where: {
-      integrationId_externalId: {
-        integrationId: selection.data.id,
-        externalId: `ra-customer:${customer.id}`,
-      },
-    },
-    select: { rawData: true },
-  });
-  const accountLink = await prisma.externalClient.findUnique({
-    where: {
-      integrationId_externalId: {
-        integrationId: selection.data.id,
-        externalId: `ra-account:${customer.id}`,
-      },
-    },
-    select: { rawData: true },
-  });
   const payload = {
     ...customer,
-    zohoContactId: customer.zohoContactId ?? zohoIdFrom(linked?.rawData),
-    zohoAccountId: customer.zohoAccountId ?? zohoIdFrom(accountLink?.rawData),
+    zohoContactId: await linkedZohoId(
+      selection.data,
+      `ra-customer:${customer.id}`,
+      customer.zohoContactId,
+    ),
+    zohoAccountId: await linkedZohoId(
+      selection.data,
+      `ra-account:${customer.id}`,
+      customer.zohoAccountId,
+    ),
   };
   await prisma.zohoSyncJob.upsert({
     where: { userId_entityType_entityId: { userId, entityType: "CUSTOMER", entityId: customer.id } },
@@ -135,16 +148,10 @@ export async function enqueueZohoJob(userId: string, job: RaJobPush): Promise<vo
     requireReady: true,
   });
   if (!selection.ok) return;
-  const linked = await prisma.externalJob.findUnique({
-    where: {
-      integrationId_externalId: {
-        integrationId: selection.data.id,
-        externalId: `ra-job:${job.id}`,
-      },
-    },
-    select: { rawData: true },
-  });
-  const payload = { ...job, zohoDealId: job.zohoDealId ?? zohoIdFrom(linked?.rawData) };
+  const payload = {
+    ...job,
+    zohoDealId: await linkedZohoId(selection.data, `ra-job:${job.id}`, job.zohoDealId),
+  };
   await prisma.zohoSyncJob.upsert({
     where: { userId_entityType_entityId: { userId, entityType: "JOB", entityId: job.id } },
     create: { userId, entityType: "JOB", entityId: job.id, payload, status: "PENDING" },
@@ -257,15 +264,26 @@ async function deliverZohoJob(
   payload: unknown,
 ): Promise<void> {
   const client = new ZohoClient(connection.id);
+  // It may have waited here while Zoho was connected again.
+  const { id: again } = readConnection(connection.config);
+  const still = async (externalId: string, known?: string | null) =>
+    known && again ? linkedZohoId(connection, externalId, known) : known;
+  // What comes back is noted as of now: by then it may be another connection.
+  const askedAt = new Date();
   if (entityType === "CUSTOMER") {
-    const customer = payload as RaCustomerPush;
+    const queued = payload as RaCustomerPush;
+    const customer = {
+      ...queued,
+      zohoContactId: await still(`ra-customer:${queued.id}`, queued.zohoContactId),
+      zohoAccountId: await still(`ra-account:${queued.id}`, queued.zohoAccountId),
+    };
     const accountBody = accountUpsertBody(customer);
     let zohoAccountId = customer.zohoAccountId ?? null;
     if (accountBody) {
       zohoAccountId = await client.upsertRecord("Accounts", accountBody);
       await rememberExternal(connection.id, "client", `ra-account:${customer.id}`, customer.company || "Account", {
         zohoId: zohoAccountId,
-      });
+      }, askedAt);
     }
     const contactId = await client.upsertRecord(
       "Contacts",
@@ -273,35 +291,14 @@ async function deliverZohoJob(
     );
     await rememberExternal(connection.id, "client", `ra-customer:${customer.id}`, customer.name, {
       zohoId: contactId,
-    });
+    }, askedAt);
     return;
   }
   if (entityType === "JOB") {
-    const job = payload as RaJobPush;
+    const queued = payload as RaJobPush;
+    const job = { ...queued, zohoDealId: await still(`ra-job:${queued.id}`, queued.zohoDealId) };
     const dealId = await client.upsertRecord("Deals", dealUpsertBody(job));
-    await prisma.externalJob.upsert({
-      where: {
-        integrationId_externalId: {
-          integrationId: connection.id,
-          externalId: `ra-job:${job.id}`,
-        },
-      },
-      create: {
-        integrationId: connection.id,
-        externalId: `ra-job:${job.id}`,
-        title: job.address,
-        status: job.status,
-        description: job.description,
-        rawData: { zohoId: dealId },
-      },
-      update: {
-        title: job.address,
-        status: job.status,
-        description: job.description,
-        rawData: { zohoId: dealId },
-        lastSyncedAt: new Date(),
-      },
-    });
+    await prisma.$transaction((tx) => rememberSentDeal(tx, connection.id, job, dealId, askedAt));
     return;
   }
   throw new Error(`Unknown Zoho entity ${entityType}`);
@@ -313,11 +310,12 @@ async function rememberExternal(
   externalId: string,
   name: string,
   rawData: { zohoId: string },
+  lastSyncedAt: Date,
 ): Promise<void> {
   if (kind !== "client") return;
   await prisma.externalClient.upsert({
     where: { integrationId_externalId: { integrationId, externalId } },
-    create: { integrationId, externalId, name, rawData },
-    update: { name, rawData, lastSyncedAt: new Date() },
+    create: { integrationId, externalId, name, rawData, lastSyncedAt },
+    update: { name, rawData, lastSyncedAt },
   });
 }

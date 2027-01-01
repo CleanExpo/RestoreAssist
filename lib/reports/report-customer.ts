@@ -3,6 +3,7 @@ import { apiError } from "@/lib/api-errors";
 import type { ownRecords } from "@/lib/auth/own-records";
 import { sameName } from "@/lib/clients/keep-client-details";
 import { prisma } from "@/lib/prisma";
+import { isUnfinished } from "@/lib/reports/unfinished";
 
 export interface ReportCustomer {
   clientId: string | null;
@@ -34,11 +35,12 @@ export const customerMovedRefusal = (request: NextRequest) =>
  *
  * A sync or an import may have given the report a client since the page opened.
  * A report with a client keeps that client's name: a new name alone would show
- * one customer and send to the other.
+ * one customer and send to the other. That client may have a new name since:
+ * an unfinished report can take it, a finished one keeps what it was issued with.
  */
 export async function checkReportCustomer(
   request: NextRequest,
-  report: ReportCustomer,
+  report: ReportCustomer & { status: string },
   own: Awaited<ReturnType<typeof ownRecords>>,
   edit: { clientName?: string | null; shown?: unknown },
 ): Promise<{ refusal: ReturnType<typeof apiError> } | { refusal: null; where: ReportCustomer }> {
@@ -51,6 +53,17 @@ export async function checkReportCustomer(
     edit.clientName !== report.clientName &&
     report.clientId !== null
   ) {
+    if (!isUnfinished(report.status)) {
+      return {
+        refusal: apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This report is finished, so it keeps the client name it was finished with",
+          status: 409,
+          stage: "customer-finished",
+        }),
+      };
+    }
     const client = await prisma.client.findFirst({
       where: { id: report.clientId, ...own },
       select: { name: true },

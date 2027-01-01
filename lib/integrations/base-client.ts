@@ -7,13 +7,16 @@ import {
   TX,
   saveSyncedClients,
   saveSyncedJobs,
+  stopIfSuperseded,
   syncOwner,
   type Saved,
   type SyncOwner,
 } from "@/lib/integrations/save-synced";
 import {
   ConnectionChangedError,
-  holdCompany,
+  SupersededError,
+  SyncStoppedError,
+  holdConnection,
   markGone,
   markStale,
   settleCompany,
@@ -29,6 +32,7 @@ import {
 } from "./oauth-handler";
 import { isIntegrationDevMode, MOCK_CREDENTIALS } from "./dev-mode";
 import { MOCK_CLIENTS, MOCK_JOBS } from "./mock-data";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 export interface ExternalClientData {
@@ -173,7 +177,8 @@ export abstract class BaseIntegrationClient {
   }
 
   /**
-   * Log a sync operation
+   * Log a sync operation. With `tx` it is noted together with what it did, or
+   * not at all.
    */
   protected async logSyncResult(
     syncType: "CLIENTS" | "JOBS" | "FULL",
@@ -181,6 +186,7 @@ export abstract class BaseIntegrationClient {
     failed: number = 0,
     error?: string,
     startedAt?: Date,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
     const status = error ? "FAILED" : failed > 0 ? "PARTIAL" : "SUCCESS";
     await logSync(
@@ -192,6 +198,7 @@ export abstract class BaseIntegrationClient {
       error,
       this.provider,
       startedAt,
+      tx,
     );
   }
 
@@ -206,13 +213,14 @@ export abstract class BaseIntegrationClient {
    * Reads a whole list, keeps it, then says how that went. Success is noted
    * only once the records are saved, and records the other system no longer
    * has are noted only when the list was read to its end. Each step ends when
-   * the connection has been given to another company meanwhile.
+   * the connection has changed meanwhile, or a later sync has been.
+   * `covers` are the tables the list speaks for, and the kinds of id in them.
    */
   protected async syncList<T extends { externalId: string }>(
     kind: "clients" | "jobs",
     fetchAll: () => Promise<T[]>,
     save: (records: T[], readFrom: Date, owner: SyncOwner) => Promise<Saved>,
-    idKinds?: string[],
+    covers: Array<{ table: "clients" | "jobs"; kinds?: string[] }> = [{ table: kind }],
   ): Promise<number> {
     const syncType = kind === "clients" ? "CLIENTS" : "JOBS";
     let kept: Saved = { saved: 0, failed: [] };
@@ -220,42 +228,40 @@ export abstract class BaseIntegrationClient {
     const readFrom = new Date();
     try {
       const owner = await syncOwner(this.integrationId);
-      await prisma.$transaction((tx) => settleCompany(tx, this.integrationId, owner.company), TX);
-      const records = await fetchAll();
-      // One that began later has read it all since. This list is the older one.
-      const newer = await prisma.integrationSyncLog.findFirst({
-        where: {
-          integrationId: this.integrationId,
-          syncType,
-          status: { in: ["SUCCESS", "PARTIAL"] },
-          startedAt: { gt: readFrom },
-        },
-        select: { id: true },
-      });
-      if (newer) return 0;
+      await prisma.$transaction(async (tx) => {
+        await holdConnection(tx, this.integrationId, owner, true);
+        await settleCompany(tx, this.integrationId, owner.company);
+      }, TX);
+      // One listed twice is one record, and is counted as one.
+      const records = [
+        ...new Map((await fetchAll()).map((record) => [record.externalId, record])).values(),
+      ];
       kept = await save(records, readFrom, owner);
       const { saved, failed, error } = kept;
       await prisma.$transaction(async (tx) => {
-        await holdCompany(tx, this.integrationId, owner.company);
-        await markStale(tx, kind, this.integrationId, failed, readFrom);
+        await holdConnection(tx, this.integrationId, owner, true);
+        await stopIfSuperseded(tx, this.integrationId, syncType, readFrom);
+        for (const { table } of covers) {
+          await markStale(tx, table, this.integrationId, failed, readFrom);
+        }
         // Not one could be kept, so it is not the records, and nothing is known
         // to be gone.
         if (saved === 0 && failed.length > 0) return;
-        await markGone(
-          tx,
-          kind,
-          this.integrationId,
-          records.map((record) => record.externalId),
-          readFrom,
-          idKinds,
-        );
+        const listed = records.map((record) => record.externalId);
+        for (const { table, kinds } of covers) {
+          await markGone(tx, table, this.integrationId, listed, readFrom, kinds);
+        }
+        await this.logSyncResult(syncType, saved, failed.length, undefined, readFrom, tx);
       }, TX);
       if (saved === 0 && failed.length > 0) throw error;
       this.unsaved[kind] = failed.length;
-      await this.logSyncResult(syncType, saved, failed.length, undefined, readFrom);
       return saved;
     } catch (error) {
-      if (error instanceof ConnectionChangedError && error.kept) kept = error.kept;
+      if (error instanceof SyncStoppedError && error.kept) kept = error.kept;
+      // The later one says how the list is. This one is not a failure.
+      if (error instanceof SupersededError) return kept.saved;
+      // Nothing is noted on a connection this sync is not for.
+      if (error instanceof ConnectionChangedError) throw error;
       await this.logSyncResult(
         syncType,
         kept.saved,

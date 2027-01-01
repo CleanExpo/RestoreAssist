@@ -55,6 +55,13 @@ function compare(actual: any, filter: any): boolean {
           typeof value === "string"
           ? actual.toLowerCase() === value.toLowerCase()
           : actual === value;
+      case "contains":
+        return (
+          typeof actual === "string" &&
+          (filter.mode === "insensitive"
+            ? actual.toLowerCase().includes(value.toLowerCase())
+            : actual.includes(value))
+        );
       case "mode":
         // Read by `equals` above; not a condition of its own.
         if (value !== "insensitive" && value !== "default") {

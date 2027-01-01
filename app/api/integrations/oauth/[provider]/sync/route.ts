@@ -29,6 +29,7 @@ import {
 } from "@/lib/billing/bookkeeping-addon";
 import { readObject } from "@/lib/integrations/import-request";
 import { notSavedNote } from "@/lib/integrations/external-sync-client";
+import { ConnectionChangedError } from "@/lib/integrations/synced-marks";
 import { mapXeroUpstreamError } from "@/lib/integrations/xero/upstream-errors";
 
 export async function POST(
@@ -131,11 +132,19 @@ export async function POST(
       });
     }
 
-    // Update status to syncing
-    await prisma.integration.update({
-      where: { id: integration.id, userId: session.user.id },
+    // Only while it is still the connection this began with: one disconnected
+    // or connected again meanwhile says itself how it is.
+    const thisConnection = {
+      id: integration.id,
+      userId: session.user.id,
+      config: integration.config,
+      status: { not: "DISCONNECTED" as const },
+    };
+    const begun = await prisma.integration.updateMany({
+      where: thisConnection,
       data: { status: "SYNCING" },
     });
+    if (begun.count === 0) throw new ConnectionChangedError();
 
     try {
       // Create client and sync
@@ -153,14 +162,15 @@ export async function POST(
       }
 
       // Update status back to connected
-      await prisma.integration.update({
-        where: { id: integration.id, userId: session.user.id },
+      const ended = await prisma.integration.updateMany({
+        where: thisConnection,
         data: {
           status: "CONNECTED",
           lastSyncAt: new Date(),
           syncError: null,
         },
       });
+      if (ended.count === 0) throw new ConnectionChangedError();
 
       return NextResponse.json({
         success: true,
@@ -173,8 +183,8 @@ export async function POST(
       // Update status to error
       const errorMessage =
         syncError instanceof Error ? syncError.message : String(syncError);
-      await prisma.integration.update({
-        where: { id: integration.id, userId: session.user.id },
+      await prisma.integration.updateMany({
+        where: thisConnection,
         data: {
           status: "ERROR",
           syncError: errorMessage,
@@ -184,6 +194,14 @@ export async function POST(
       throw syncError;
     }
   } catch (error) {
+    if (error instanceof ConnectionChangedError) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: error.message,
+        status: 409,
+        stage: "sync",
+      });
+    }
     if (provider === "XERO") {
       const upstream = mapXeroUpstreamError(error);
       if (upstream) {

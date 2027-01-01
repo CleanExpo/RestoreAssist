@@ -212,6 +212,7 @@ export class AscoraClient extends BaseIntegrationClient {
       tokenResponse.refresh_token || tokens.refreshToken,
       tokenResponse.expires_in,
       this.provider,
+      { renews: tokens },
     );
   }
 
@@ -284,13 +285,24 @@ export class AscoraClient extends BaseIntegrationClient {
       const { data, meta } = await this.makeRequest<AscoraPagedResponse<T>>(
         `${path}?page=${page}&per_page=100${filter}`,
       );
-      if (!Array.isArray(data) || !Number.isInteger(meta?.last_page)) {
+      if (!Array.isArray(data) || !Number.isInteger(meta?.last_page) || meta.last_page < 0) {
         throw new Error(`Ascora ${path} answer was not a list with its number of pages`);
+      }
+      if (meta.current_page != null && meta.current_page !== page) {
+        throw new Error(`Ascora ${path} gave page ${meta.current_page} for page ${page}`);
       }
       const before = rows.size;
       for (const row of data) rows.set(row.id, row);
-      if (page >= meta.last_page) return [...rows.values()];
-      if (rows.size === before) throw new Error(`Ascora ${path} list did not move past page ${page}`);
+      const more = page < meta.last_page;
+      // A page that was promised has something new on it, the last one too.
+      if (rows.size === before && (more || page > 1)) {
+        throw new Error(`Ascora ${path} list did not move past page ${page}`);
+      }
+      if (more) continue;
+      if (typeof meta.total === "number" && rows.size < meta.total) {
+        throw new Error(`Ascora ${path} list gave ${rows.size} of ${meta.total} records`);
+      }
+      return [...rows.values()];
     }
   }
 

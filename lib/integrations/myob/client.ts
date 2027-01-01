@@ -235,6 +235,7 @@ export class MYOBClient extends BaseIntegrationClient {
       tokenResponse.refresh_token || tokens.refreshToken,
       tokenResponse.expires_in,
       this.provider,
+      { renews: tokens },
     );
   }
 
@@ -332,15 +333,23 @@ export class MYOBClient extends BaseIntegrationClient {
     const rows = new Map<string, T>();
     const seen = new Set<string>();
     let next = first;
+    let expected: number | undefined;
     for (;;) {
       seen.add(next);
       const page = await this.makeRequest<MYOBPagedResponse<T>>(`${path}${next}`);
       if (!Array.isArray(page?.Items)) throw new Error(`MYOB ${path} answer was not a list`);
+      const before = rows.size;
       for (const row of page.Items) rows.set(row.UID, row);
+      // Said on any page, it is for the whole list.
+      if (typeof page.Count === "number") expected = page.Count;
+      const whole = expected !== undefined && rows.size >= expected;
+      // Part of a list must not pass for all of it.
+      if (rows.size === before && !whole && (page.NextPageLink || seen.size > 1)) {
+        throw new Error(`MYOB ${path} list stopped before its end`);
+      }
       if (!page.NextPageLink) {
-        // Part of a list must not pass for all of it.
-        if (typeof page.Count === "number" && rows.size < page.Count) {
-          throw new Error(`MYOB ${path} list gave ${rows.size} of ${page.Count} records`);
+        if (expected !== undefined && !whole) {
+          throw new Error(`MYOB ${path} list gave ${rows.size} of ${expected} records`);
         }
         return [...rows.values()];
       }

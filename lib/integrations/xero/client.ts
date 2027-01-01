@@ -8,8 +8,12 @@ import {
   saveEach,
   saveSyncedClient,
   saveSyncedJob,
+  stopIfSuperseded,
+  type ListType,
   type Saved,
+  type SyncOwner,
 } from "@/lib/integrations/save-synced";
+import { SyncStoppedError, holdConnection } from "@/lib/integrations/synced-marks";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -389,9 +393,9 @@ export class XeroClient extends BaseIntegrationClient {
     return payload;
   }
 
-  private async currentSyncBinding(): Promise<XeroBinding> {
+  private async currentSyncBinding(db?: Pick<Prisma.TransactionClient, "integration">): Promise<XeroBinding> {
     if (!this.binding) throw new Error("Xero sync has no validated binding");
-    const current = await readXeroBinding(this.integrationId);
+    const current = await readXeroBinding(this.integrationId, {}, db);
     // RA-8446: mid-sync readiness is getOAuthReadiness's answer, not a status list.
     if (!current.ok || !sameXeroGrant(this.binding, current.data) || !getOAuthReadiness(current.data, "XERO").ready) {
       throw new Error("Xero connection binding changed during sync");
@@ -399,14 +403,14 @@ export class XeroClient extends BaseIntegrationClient {
     return current.data;
   }
 
-  protected async logSyncResult(syncType: "CLIENTS" | "JOBS" | "FULL", processed: number, failed = 0, error?: string, startedAt?: Date): Promise<void> {
+  protected async logSyncResult(syncType: "CLIENTS" | "JOBS" | "FULL", processed: number, failed = 0, error?: string, startedAt?: Date, tx?: Prisma.TransactionClient): Promise<void> {
     // Rejected stale clients must not annotate a replacement connection.
     let current: XeroBinding;
-    try { current = await this.currentSyncBinding(); } catch { return; }
-    const logged = await updateXeroBinding(current, { lastSyncAt: new Date(), syncError: error || null });
-    if (!logged.ok) return;
+    try { current = await this.currentSyncBinding(tx); } catch (changed) { if (tx) throw changed; return; }
+    const logged = await updateXeroBinding(current, { lastSyncAt: new Date(), syncError: error || null }, tx);
+    if (!logged.ok) { if (tx) throw new Error(logged.detail); return; }
     this.binding = logged.data;
-    await prisma.integrationSyncLog.create({ select: { id: true }, data: {
+    await (tx ?? prisma).integrationSyncLog.create({ select: { id: true }, data: {
       integrationId: this.integrationId, syncType, ...(startedAt ? { startedAt } : {}),
       status: error ? "FAILED" : failed > 0 ? "PARTIAL" : "SUCCESS",
       recordsProcessed: processed, recordsFailed: failed, errorMessage: error, completedAt: new Date(),
@@ -447,6 +451,7 @@ export class XeroClient extends BaseIntegrationClient {
     await assertOAuthIntegration(this.integrationId, this.provider);
     const allClients: ExternalClientData[] = [];
     const seen = new Set<string>();
+    const said: XeroPagination = {};
     let page = 1;
     let hasMore = true;
 
@@ -462,9 +467,12 @@ export class XeroClient extends BaseIntegrationClient {
         throw new Error("Invalid Xero contacts response: Contacts must be an array");
       }
       const contacts = response.Contacts;
+      const before = seen.size;
       for (const contact of contacts) {
         // One that moved a page while we read is listed twice.
-        if (seen.has(contact.ContactID) || !isCustomerContact(contact)) continue;
+        if (seen.has(contact.ContactID)) continue;
+        seen.add(contact.ContactID);
+        if (!isCustomerContact(contact)) continue;
         allClients.push({
           externalId: contact.ContactID,
           name: contact.Name,
@@ -477,9 +485,9 @@ export class XeroClient extends BaseIntegrationClient {
 
       hasMore = this.hasMoreXeroPages(
         response.pagination,
-        contacts.map((contact) => contact.ContactID),
+        said,
+        { listed: contacts.length, added: seen.size - before, read: seen.size },
         page,
-        seen,
       );
       page++;
     }
@@ -502,6 +510,7 @@ export class XeroClient extends BaseIntegrationClient {
     await assertOAuthIntegration(this.integrationId, this.provider);
     const allJobs: ExternalJobData[] = [];
     const seen = new Set<string>();
+    const said: XeroPagination = {};
     let page = 1;
     let hasMore = true;
 
@@ -514,8 +523,11 @@ export class XeroClient extends BaseIntegrationClient {
         throw new Error("Invalid Xero invoices response: Invoices must be an array");
       }
       const invoices = response.Invoices;
+      const before = seen.size;
       for (const invoice of invoices) {
-        if (seen.has(invoice.InvoiceID) || !isSalesInvoice(invoice)) continue;
+        if (seen.has(invoice.InvoiceID)) continue;
+        seen.add(invoice.InvoiceID);
+        if (!isSalesInvoice(invoice)) continue;
         allJobs.push({
           externalId: invoice.InvoiceID,
           title:
@@ -531,9 +543,9 @@ export class XeroClient extends BaseIntegrationClient {
 
       hasMore = this.hasMoreXeroPages(
         response.pagination,
-        invoices.map((invoice) => invoice.InvoiceID),
+        said,
+        { listed: invoices.length, added: seen.size - before, read: seen.size },
         page,
-        seen,
       );
       page++;
     }
@@ -548,24 +560,25 @@ export class XeroClient extends BaseIntegrationClient {
    */
   private hasMoreXeroPages(
     pagination: XeroPagination | undefined,
-    ids: string[],
+    /** What earlier pages said of the whole list. */
+    said: XeroPagination,
+    { listed, added, read }: { listed: number; added: number; read: number },
     page: number,
-    seen: Set<string>,
   ): boolean {
     if (pagination?.page != null && pagination.page !== page) {
       throw new Error(`Xero gave page ${pagination.page} of the list for page ${page}`);
     }
-    const before = seen.size;
-    for (const id of ids) seen.add(id);
+    const promised = said.pageCount != null && page > 1;
+    said.pageCount = pagination?.pageCount ?? said.pageCount;
+    said.itemCount = pagination?.itemCount ?? said.itemCount;
     const more =
-      pagination?.pageCount != null
-        ? page < pagination.pageCount
-        : ids.length >= XERO_PAGE_SIZE;
-    if (more && seen.size === before) {
+      said.pageCount != null ? page < said.pageCount : listed >= XERO_PAGE_SIZE;
+    // With no count of pages, an empty one after a full one is the end.
+    if (added === 0 && (more || promised || (page > 1 && listed > 0))) {
       throw new Error(`Xero list did not move past page ${page}`);
     }
-    if (!more && pagination?.itemCount != null && seen.size < pagination.itemCount) {
-      throw new Error(`Xero list gave ${seen.size} of ${pagination.itemCount} records`);
+    if (!more && said.itemCount != null && read < said.itemCount) {
+      throw new Error(`Xero list gave ${read} of ${said.itemCount} records`);
     }
     return more;
   }
@@ -575,7 +588,7 @@ export class XeroClient extends BaseIntegrationClient {
    */
   async syncClients(): Promise<number> {
     return this.syncList("clients", () => this.fetchClients(), (clients, readFrom, owner) =>
-      this.saveInBatches(clients, (tx, client) =>
+      this.saveInBatches(clients, owner, { type: "CLIENTS", readFrom }, (tx, client) =>
         saveSyncedClient(tx, this.integrationId, owner, client, readFrom),
       ),
     );
@@ -586,7 +599,7 @@ export class XeroClient extends BaseIntegrationClient {
    */
   async syncJobs(): Promise<number> {
     return this.syncList("jobs", () => this.fetchJobs(), (jobs, readFrom, owner) =>
-      this.saveInBatches(jobs, (tx, job) =>
+      this.saveInBatches(jobs, owner, { type: "JOBS", readFrom }, (tx, job) =>
         saveSyncedJob(tx, this.integrationId, owner, job, readFrom),
       ),
     );
@@ -599,6 +612,8 @@ export class XeroClient extends BaseIntegrationClient {
    */
   private async saveInBatches<T extends { externalId: string }>(
     records: T[],
+    owner: SyncOwner,
+    list: { type: ListType; readFrom: Date },
     save: (tx: Prisma.TransactionClient, record: T) => Promise<boolean>,
   ): Promise<Saved> {
     const saveBatch = async (batch: T[]) => {
@@ -606,6 +621,8 @@ export class XeroClient extends BaseIntegrationClient {
       return prisma.$transaction(async tx => {
         const claimed = await updateXeroBinding(original, {}, tx);
         if (!claimed.ok) throw new Error(claimed.detail);
+        await holdConnection(tx, this.integrationId, owner);
+        await stopIfSuperseded(tx, this.integrationId, list.type, list.readFrom);
         let saved = 0;
         for (const record of batch) if (await save(tx, record)) saved++;
         return { saved, binding: claimed.data };
@@ -620,7 +637,11 @@ export class XeroClient extends BaseIntegrationClient {
         const done = await saveBatch(batch);
         this.binding = done.binding;
         sum.saved += done.saved;
-      } catch {
+      } catch (error) {
+        if (error instanceof SyncStoppedError) {
+          error.kept = sum;
+          throw error;
+        }
         // Stops here when it was the connection that changed.
         await this.currentSyncBinding();
         const each = await saveEach(batch, async (record) => {

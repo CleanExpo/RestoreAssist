@@ -34,8 +34,9 @@ export function xeroBindingWhere(binding: XeroBinding) {
 export async function readXeroBinding(
   integrationId: string,
   expected: XeroBindingExpectation = {},
+  db: Pick<Prisma.TransactionClient, "integration"> = prisma,
 ): Promise<ServiceResult<XeroBinding, XeroBindingReason>> {
-  const binding = await prisma.integration.findUnique({ where: { id: integrationId }, select: XERO_BINDING_SELECT });
+  const binding = await db.integration.findUnique({ where: { id: integrationId }, select: XERO_BINDING_SELECT });
   if (!binding || !isOAuthIntegration(binding, "XERO")) {
     return fail("INVALID_INTEGRATION", { detail: "Invalid Xero integration identity" });
   }
@@ -69,7 +70,7 @@ export async function readReadyXeroBinding(integrationId: string, expected: Xero
 }
 
 export type XeroBindingUpdate = Partial<Pick<XeroBinding,
-  "status" | "tenantId" | "realmId" | "companyId" | "accessToken" | "refreshToken" | "tokenExpiresAt"
+  "status" | "config" | "tenantId" | "realmId" | "companyId" | "accessToken" | "refreshToken" | "tokenExpiresAt"
 >> & { syncError?: string | null; lastSyncAt?: Date };
 
 /** Compare grant identity while allowing this operation's own status/log writes. */

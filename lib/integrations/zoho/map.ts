@@ -66,6 +66,9 @@ export interface RaJobPush {
   zohoDealId?: string | null;
 }
 
+/** Written at the end of every deal that is sent, so a sync knows it. */
+export const dealSource = (inspectionId: string) => `RestoreAssist job ${inspectionId}`;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -325,7 +328,7 @@ export function dealUpsertBody(job: RaJobPush): {
   const dealName = `${number ? `${number} — ` : ""}${job.address}`.slice(0, 120);
   const description = [
     job.description?.trim(),
-    `RestoreAssist job ${job.id}`,
+    dealSource(job.id),
   ]
     .filter(Boolean)
     .join("\n\n")

@@ -23,6 +23,7 @@ import {
   saveSyncedJobs as keepJobs,
   syncOwner,
 } from "@/lib/integrations/save-synced";
+import { importSourceOf } from "@/lib/integrations/synced-marks";
 import { unimportedPage } from "@/lib/integrations/unimported";
 import { ownRecords } from "@/lib/auth/own-records";
 
@@ -47,6 +48,19 @@ const saveSyncedClients = async (id: string, rows: Parameters<typeof keepClients
   keepClients(id, await syncOwner(id), rows, new Date());
 const saveSyncedJobs = async (id: string, rows: Parameters<typeof keepJobs>[2]) =>
   keepJobs(id, await syncOwner(id), rows, new Date());
+/** The first page of what is offered from this connection. */
+const listOf = async (
+  kind: "clients" | "jobs",
+  connected: Parameters<typeof importSourceOf>[0] & { id: string; workspaceId: string | null },
+  own: Awaited<ReturnType<typeof ownRecords>>,
+) =>
+  unimportedPage(
+    kind,
+    { ...connected, source: importSourceOf(connected, "Xero") },
+    own,
+    { after: null, take: 10 },
+    async (_tx, rows) => rows,
+  );
 const add = (externalId: string, email: string) =>
   prisma.externalClient.create({
     data: { integrationId: ids.integration, externalId, name: externalId, email, rawData: {} },
@@ -689,7 +703,7 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
       await client.syncClients();
       expect(await prisma.client.findUnique({ where: { id: made.id } })).toMatchObject({ phone: null });
       // And the list agrees that it is not in.
-      const listed = await unimportedPage("clients", zoho, own, { after: null, take: 10 });
+      const listed = await listOf("clients", zoho, own);
       expect(listed.total).toBe(
         await prisma.externalClient.count({ where: { integrationId: zoho.id } }),
       );
@@ -740,7 +754,7 @@ describe.skipIf(!process.env.DATABASE_URL)("importing clients", () => {
     expect(await offered()).toEqual([[true], [true]]);
     for (const kind of ["clients", "jobs"] as const) {
       expect(
-        await unimportedPage(kind, xero, await ownRecords(ids.user), { after: null, take: 10 }),
+        await listOf(kind, xero, await ownRecords(ids.user)),
       ).toMatchObject({ total: 1 });
     }
     await prisma.report.deleteMany({ where: { userId: ids.user } });
