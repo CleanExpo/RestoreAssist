@@ -1,6 +1,10 @@
 /**
  * RA-9362 - a reading saved live can be held up by weak signal and arrive after
  * a newer one. Every screen that saves one must send the time Save was pressed.
+ *
+ * This catches the ordinary slips: a request, retry or queued write with the time
+ * left off. It can't follow an address built from variables, and it doesn't prove
+ * when `taken` was read. Each screen's own tests do that.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -54,6 +58,7 @@ function keepsTheTime(use: ts.Node): boolean {
     ts.isCallExpression(entry.parent) &&
     entry.parent.expression.getText() === "queueWrite" &&
     entry.properties.every(isPlain) &&
+    entry.properties.filter((p) => p.name?.getText() === "taken").length === 1 &&
     entry.properties.some((p) => ts.isShorthandPropertyAssignment(p) && p.name.text === "taken")
   );
 }
@@ -131,6 +136,8 @@ it("a request can't hide behind another, or lose the time again", () => {
   expect(code("queueWrite({ url, taken });")).toEqual([true]);
   expect(code("queueWrite({ url, payload });")).toEqual([false]);
   expect(code("queueWrite({ url, taken, [key]: late });")).toEqual([false]);
+  expect(code("queueWrite({ url, taken, taken: captureMoment() });")).toEqual([false]);
+  expect(code("queueWrite({ url, taken: captureMoment() });")).toEqual([false]);
   for (const hidden of ["window.fetch(url, { body })", "fetch(new URL(url, location.origin), { body })", "save({ url })", "fetch(again ? url : url, { body })"]) {
     const found = code(`await fetch(url, ${timed}); await ${hidden};`);
     expect(found[0], hidden).toBe(true);

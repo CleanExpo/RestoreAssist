@@ -25,7 +25,7 @@ import {
   readingGoalStatus,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
-import { reportGoals } from "@/lib/drying-goal/report-goals";
+import { reportMoisture } from "@/lib/drying-goal/report-goals";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
 import { buildDryingTimeline, isAreaAtDryingGoal } from "@/lib/portal/drying-timeline";
@@ -118,8 +118,8 @@ describe("kind 1: every reader gets the goal from the owner", () => {
 
   it("PDF Section 4 rows judge a reading against the job's reference, not fixed bands", () => {
     const reference = { material: "timber", moistureLevel: 12.5, isBaseline: true };
-    const judged = (row: Record<string, unknown>) => reportGoals([row, reference]).rowGoal(0);
-    expect(judged({ material: "timber", moistureLevel: 15 })).toEqual({ goalText: "≤12.5%", status: "MONITORING" });
+    const judged = (row: Record<string, unknown>) => reportMoisture([row, reference]).rows[0];
+    expect(judged({ material: "timber", moistureLevel: 15 })).toMatchObject({ goalText: "≤12.5%", status: "MONITORING" });
     expect(judged({ material: "timber", moistureLevel: 12 }).status).toBe("WITHIN GOAL");
     // a reference reading is labelled as such, never judged against itself
     expect(judged(reference).status).toBe("REFERENCE");
@@ -130,11 +130,11 @@ describe("kind 1: every reader gets the goal from the owner", () => {
   });
 
   it("PDF Section 9 lists a guide row for every monitored material without a reference", () => {
-    const rows = reportGoals([
+    const rows = reportMoisture([
       { surfaceType: "timber", moistureLevel: 12.5, isBaseline: true },
       { surfaceType: "timber", moistureLevel: 15 },
       { surfaceType: "carpet", moistureLevel: 8 },
-    ]).table();
+    ]).goals;
     expect(rows).toEqual([
       { material: "timber", target: "≤12.5% MC", basis: "reference" },
       { material: "carpet", target: `≤${getDryStandard("carpet").dryThreshold}% MC`, basis: "guide" },
@@ -142,7 +142,7 @@ describe("kind 1: every reader gets the goal from the owner", () => {
   });
 
   it("PDF Section 9 shows the full guide table, marked as a guide, when nothing was measured", () => {
-    const rows = reportGoals([]).table();
+    const rows = reportMoisture([]).goals;
     expect(rows.length).toBeGreaterThan(5);
     expect(rows.every((r) => r.basis === "guide")).toBe(true);
   });
@@ -153,7 +153,7 @@ describe("kind 1: every reader gets the goal from the owner", () => {
       { location: "Lounge", surfaceType: "timber", moistureLevel: 20, unit: null },
     ]);
     expect(rows[0].unit).toBe("RH");
-    const goal = reportGoals(rows).table();
+    const goal = reportMoisture(rows).goals;
     expect(goal).toEqual([{ material: "timber", target: `≤${getDryStandard("timber").dryThreshold}% MC`, basis: "guide" }]);
   });
 

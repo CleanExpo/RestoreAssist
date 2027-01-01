@@ -111,6 +111,7 @@ const MOISTURE_VALUE_KEYS = [
   "moistureLevel",
   "value",
   "wme",
+  "moisture",
 ];
 const LOCATION_KEYS = ["location", "room", "roomZoneId"];
 const MATERIAL_KEYS = ["material", "surfaceType", "materialType"];
@@ -169,7 +170,7 @@ function flag(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
 }
 
-function parseJson(value: unknown): unknown {
+export function parseJson(value: unknown): unknown {
   if (typeof value !== "string") return value;
   try {
     return JSON.parse(value);
@@ -183,7 +184,7 @@ function asArray(value: unknown): unknown[] {
 }
 
 /** Report.moistureReadings: a bare array, or the NIR envelope. */
-function reportMoistureItems(raw: unknown): unknown[] {
+export function reportMoistureItems(raw: unknown): unknown[] {
   const parsed = parseJson(raw);
   if (Array.isArray(parsed)) return parsed;
   if (isRec(parsed)) return asArray(parsed.moistureReadings);
@@ -194,7 +195,7 @@ function isInvalidated(rec: Rec): boolean {
   return rec.invalidatedAt !== null && rec.invalidatedAt !== undefined;
 }
 
-function toMoisture(
+export function toMoisture(
   raw: unknown,
   source: SavedReadingSource,
 ): SavedMoistureReading | null {

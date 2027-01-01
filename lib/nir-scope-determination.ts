@@ -105,27 +105,33 @@ const DRYWALL_CLAUSE = "IICRC S500:2021 §6";
 
 type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
 
-const DRYWALL = /dry ?wall|gyprock|gyp[ -]?board|plaster|sheet ?rock|gypsum(?![ _-]?(?:floor|topping|screed|concrete))|\bgib\b/;
-const CARPET = /carpet/;
+/** Whether a material, as typed, is of one kind. Separators don't matter: "wall_gypsum", "gyp-board". */
+type MaterialKind = (name: string) => boolean;
+const DRYWALL: MaterialKind = (name) => {
+  const board = /dry ?wall|gyprock|gyp ?board|plaster|sheet ?rock|\bgib\b/.test(name);
+  // Gypsum is also poured and laid under floors, where there is no wall to take down.
+  return board || (/gypsum/.test(name) && !/floor|topping|screed|underlay|concrete/.test(name));
+};
+const CARPET: MaterialKind = (name) => /carpet/.test(name);
 
 /** The area's materials of one kind, each with its own moisture level. */
-const materialsNamed = (area: ScopeArea, kind: RegExp): Array<Partial<AreaMaterial>> => {
+const materialsNamed = (area: ScopeArea, kind: MaterialKind): Array<Partial<AreaMaterial>> => {
   // The agents pass areas on unchecked, so the list may be empty, or not hold materials.
   const listed = Array.isArray(area.materials)
     ? area.materials.filter((m) => typeof m?.surfaceType === "string" && m.surfaceType.trim())
     : [];
   const ofKind = (from: Array<Partial<AreaMaterial>>) =>
-    from.filter((m) => typeof m.surfaceType === "string" && kind.test(m.surfaceType.toLowerCase()));
+    from.filter((m) => typeof m.surfaceType === "string" && kind(m.surfaceType.toLowerCase().replace(/[^a-z0-9]+/g, " ")));
   const named = ofKind(listed);
   // A name alone says what is there, not how wet it is, so the area's own reading counts too.
   return named.some((m) => Number.isFinite(m.moistureLevel)) ? named : [...named, ...ofKind([area])];
 };
 
-const areasWith = (areas: ScopeArea[], kind: RegExp) =>
+const areasWith = (areas: ScopeArea[], kind: MaterialKind) =>
   areas.filter((area) => materialsNamed(area, kind).length > 0);
 
 /** That material itself reads above the limit in the area, whatever is beside it. */
-const wetIn = (area: ScopeArea, kind: RegExp, limit: number) =>
+const wetIn = (area: ScopeArea, kind: MaterialKind, limit: number) =>
   materialsNamed(area, kind).filter((m) => !m.atGoal && (m.moistureLevel ?? 0) > limit);
 
 // ─── SCOPE DETERMINATION ──────────────────────────────────────────────────────
@@ -221,7 +227,7 @@ export function determineScopeItems(
     const own = /^\s*(?:cat(?:egory)?[\s_-]*)?([123])\s*$/i.exec(String(area.category ?? ""))?.[1];
     return ["2", "3"].includes(own ?? input.category);
   };
-  const toRemove = (kind: RegExp, limit: number) =>
+  const toRemove = (kind: MaterialKind, limit: number) =>
     areasWith(input.affectedAreas, kind).filter(
       (area) => contaminated(area) || wetIn(area, kind, limit).length > 0,
     );
@@ -232,7 +238,7 @@ export function determineScopeItems(
    * because the description is all a client's copy shows.
    */
   const addRemoval = (
-    kind: RegExp,
+    kind: MaterialKind,
     limit: number,
     item: Omit<ScopeItem, "isRequired" | "quantity" | "unit">,
   ) => {

@@ -54,7 +54,7 @@ import {
   reportStandard,
   resolveClaimProfile,
 } from "@/lib/claims/claim-profiles";
-import { reportFigure, reportGoals, reportReadingText } from "@/lib/drying-goal/report-goals";
+import { reportMoisture } from "@/lib/drying-goal/report-goals";
 import {
   standardCite,
   standardDesignation,
@@ -104,6 +104,8 @@ export interface IICRCReportData {
   };
   insurerClaimNumber?: string | null;
   moistureReadings?: any;
+  /** True when any reading on the job, shown here or not, names its meter scale. */
+  moistureScaleNamed?: boolean;
   psychrometricReadings?: any;
   psychrometricAssessment?: any;
   /** Opaque: only stored-equipment-pricing.ts reads inside it. */
@@ -731,15 +733,13 @@ export async function generateIICRCReportPDF(
   }
 
   // ── SECTION 4: Moisture Readings (S500:2021 §10) ──────────────────────────────
-  const moistureArr = Array.isArray(data.moistureReadings)
-    ? data.moistureReadings
-    : data.moistureReadings && typeof data.moistureReadings === "object"
-      ? Object.values(data.moistureReadings as Record<string, any>)
-      : [];
+  // RA-8508: each row's goal and status come from their owner (the job's
+  // reference reading first, then the guide), as do the goals Section 9 prints.
+  const moisture = reportMoisture(data.moistureReadings, data.moistureScaleNamed);
 
   // RA-8899: Sections 4 to 6 are S500 water sections; a non-water claim
   // profile does not print them, whatever is stored.
-  if (waterClassification && moistureArr.length > 0) {
+  if (waterClassification && moisture.rows.length > 0) {
     w.sectionHeader("SECTION 4 — MOISTURE READINGS (S500:2021 §10)");
     w.gap(2);
     w.text(
@@ -761,28 +761,15 @@ export async function generateIICRCReportPDF(
     ];
     const mWidths = [100, 90, 65, 65, 65, 68];
     w.tableRow(mCols, mWidths, true);
-    // RA-8508: each row's goal and status come from the owner (the job's
-    // reference reading first, then the guide), the same goal Section 9 prints.
-    const goals = reportGoals(moistureArr);
-    moistureArr.forEach((r: any, i: number) => {
-      const figure = reportFigure(r);
-      const rowGoal = goals.rowGoal(i);
-      const status = rowGoal.status;
-      const [reading, threshold, verdict] = data.clientCopy
-        ? [r.readingText, r.goalText, r.status]
-        : [figure === null ? "—" : reportReadingText(figure, r.unit), rowGoal.goalText, status];
+    moisture.rows.forEach((r, i) => {
       w.tableRow(
         [
-          r.location ?? r.room ?? r.roomZoneId ?? "—",
-          r.material ?? r.materialType ?? "—",
-          reading,
-          threshold,
-          verdict,
-          r.date
-            ? fmtDate(r.date)
-            : r.readingDate
-              ? fmtDate(r.readingDate)
-              : "—",
+          r.location ?? "—",
+          r.material ?? "—",
+          r.readingText,
+          r.goalText,
+          r.status,
+          r.date ? fmtDate(r.date) : "—",
         ],
         mWidths,
         false,
@@ -791,7 +778,7 @@ export async function generateIICRCReportPDF(
     });
     w.gap(4);
     w.text(
-      "Drying goal: the reference reading from unaffected like material in the same building where one can be compared, otherwise a guide value. A dash means there is nothing to compare the reading with (see Section 9).",
+      "Drying goal: the reference reading from unaffected like material in the same building where one can be compared, otherwise a guide value. Where none is shown, there is nothing to compare the reading with yet (see Section 9).",
       {
         size: 8,
         color: C_MUTED,
@@ -1087,9 +1074,8 @@ export async function generateIICRCReportPDF(
     w.sectionHeader("SECTION 9 — DRYING GOAL BASIS");
     w.gap(4);
     // One row per material with a reference reading, plus a guide row for each
-    // monitored material without one (owner: reportGoals).
-    const { table, referenceRecorded } = reportGoals(moistureArr);
-    const goalRows = table();
+    // monitored material without one (owner: reportMoisture).
+    const { goals: goalRows, referenceRecorded } = moisture;
     const shows = (basis: (typeof goalRows)[number]["basis"]) => goalRows.some((g) => g.basis === basis);
     const notes = [
       shows("reference")

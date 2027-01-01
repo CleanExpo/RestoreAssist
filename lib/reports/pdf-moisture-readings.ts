@@ -1,7 +1,6 @@
 /**
  * Build PDF Section 4 rows from relational MoistureReading rows (P2 / V1 P1-4).
  */
-import { meterScale } from "@/lib/moisture/units";
 
 export type RelationalMoistureReading = {
   location: string;
@@ -14,16 +13,12 @@ export type RelationalMoistureReading = {
   recordedAt?: Date | null;
   createdAt?: Date | null;
   depth?: string | null;
-  /** Required: load withdrawn readings too. They are never shown, but the scale they named still counts. */
-  invalidatedAt: Date | null;
 };
 
 export function relationalMoistureToPdfRows(
   readings: RelationalMoistureReading[],
 ): Array<Record<string, unknown>> {
-  const jobNamesScale = readings.some((r) => meterScale(r.unit) !== null);
-  return readings.filter((r) => !r.invalidatedAt).map((r) => ({
-    jobNamesScale,
+  return readings.map((r) => ({
     location: r.location,
     material: r.surfaceType,
     moistureLevel: r.moistureLevel,

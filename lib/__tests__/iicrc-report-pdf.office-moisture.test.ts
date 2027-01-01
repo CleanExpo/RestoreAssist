@@ -85,7 +85,7 @@ describe("the office report prints moisture readings as it did before RA-8847", 
     );
     // RA-9363: a row is judged only when the sign-off could judge it. Once one
     // reading names its meter scale, a row that doesn't could be on either, and
-    // humidity and temperature (part of RA-8855) are never moisture. The PDF font
+    // humidity, temperature and a bare percent sign (RA-8855) are never moisture. The PDF font
     // drops the "at most" sign in front of each threshold.
     expect(rows).toEqual({
       "Wall none": ["41%"],
@@ -93,7 +93,7 @@ describe("the office report prints moisture readings as it did before RA-8847", 
       "Wall sign": ["43%"],
       "Wall rh": ["44 RH"],
       "Wall temp": ["45 CELSIUS"],
-      "Wall base": ["9%", "REFERENCE"],
+      "Wall base": ["9%"],
     });
     expect(text.join("\n")).not.toContain("ZQX");
   });

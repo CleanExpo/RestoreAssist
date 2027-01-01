@@ -5,8 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { judgeDrying, type DryingReading } from "@/lib/drying-goal/evidence";
 import { MOISTURE_GUIDE_VALUES, getDryStandard } from "@/lib/iicrc-dry-standards";
-import { reportFigure, reportGoals, reportReadingText } from "@/lib/drying-goal/report-goals";
-import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
+import { reportMoisture } from "@/lib/drying-goal/report-goals";
 
 const GUIDE = getDryStandard("timber").dryThreshold;
 
@@ -19,7 +18,10 @@ const row = (over: Record<string, unknown>) => ({
   date: "2026-12-01T00:00:00.000Z",
   ...over,
 });
-const first = (...rows: Record<string, unknown>[]) => reportGoals(rows).rowGoal(0);
+const first = (...rows: Record<string, unknown>[]) => {
+  const { goalText, status } = reportMoisture(rows).rows[0];
+  return { goalText, status };
+};
 
 describe("RA-9363: one goal rule for the report and the sign-off", () => {
   it("gives no verdict on a reading whose scale nobody recorded once others name theirs", () => {
@@ -31,7 +33,7 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
   it("never lets a point being dried be its own reference", () => {
     const wet = row({ moistureLevel: 40, isBaseline: true, isMonitoringPoint: true });
     expect(first(wet)).toEqual({ goalText: `≤${GUIDE}%`, status: "ABOVE GOAL" });
-    expect(reportGoals([wet]).table()).toEqual([{ material: "timber", target: `≤${GUIDE}% MC`, basis: "guide" }]);
+    expect(reportMoisture([wet]).goals).toEqual([{ material: "timber", target: `≤${GUIDE}% MC`, basis: "guide" }]);
   });
 
   it("holds to the drier of two references taken at the same time, in either order", () => {
@@ -50,7 +52,7 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
 
   it("gives no verdict on a WME reading with no WME reference", () => {
     expect(first(row({ unit: "WME", moistureLevel: 5 }))).toEqual({ goalText: "—", status: "—" });
-    expect(reportGoals([row({ unit: "WME" })]).table()).toEqual([{ material: "timber", target: null, basis: null }]);
+    expect(reportMoisture([row({ unit: "WME" })]).goals).toEqual([{ material: "timber", target: null, basis: null }]);
   });
 
   it("lists each material once for each meter scale, with the goal its rows use", () => {
@@ -60,9 +62,9 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
       row({ isBaseline: true, moistureLevel: 11 }),
       row({ isBaseline: true, unit: "WME", moistureLevel: 17 }),
     ];
-    const goals = reportGoals(rows);
-    expect(goals.table().map((g) => g.target).sort()).toEqual(["≤11% MC", "≤17% WME"]);
-    expect([goals.rowGoal(0).goalText, goals.rowGoal(1).goalText]).toEqual(["≤11%", "≤17% WME"]);
+    const report = reportMoisture(rows);
+    expect(report.goals.map((g) => g.target).sort()).toEqual(["≤11% MC", "≤17% WME"]);
+    expect(report.rows.slice(0, 2).map((r) => r.goalText)).toEqual(["≤11%", "≤17% WME"]);
   });
 
   it("reads the names older reports saved a reading under", () => {
@@ -91,28 +93,66 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
     }
   });
 
-  it("remembers the scale a withdrawn reading named, and never shows that reading", () => {
-    const saved = (over: object) => ({
-      location: "Hall", surfaceType: "timber", moistureLevel: 10, unit: null as string | null, invalidatedAt: null as Date | null, ...over,
-    });
-    const rows = relationalMoistureToPdfRows([saved({}), saved({ unit: "WME", moistureLevel: 33, invalidatedAt: new Date() })]);
-    expect(rows.map((r) => r.moistureLevel)).toEqual([10]);
-    expect(reportGoals(rows).rowGoal(0)).toEqual({ goalText: "—", status: "—" });
-    expect(reportGoals(relationalMoistureToPdfRows([saved({})])).rowGoal(0).status).toBe("WITHIN GOAL");
+  it("remembers a scale the job used, whatever became of the reading that named it", () => {
+    const plain = row({ unit: null, moistureLevel: 10 });
+    const none = { goalText: "—", status: "—" };
+    expect(first(plain).status).toBe("WITHIN GOAL");
+    expect(reportMoisture([plain], true).rows[0]).toMatchObject(none);
+    for (const lost of [{ invalidatedAt: "2026-12-02" }, { moistureLevel: "" }, { moistureLevel: null }, { moistureLevel: -1 }]) {
+      expect(first(plain, row({ unit: "WME", isBaseline: true, ...lost })), JSON.stringify(lost)).toEqual(none);
+    }
+    // A withdrawn reading is never a row or a goal.
+    const withdrawn = reportMoisture([row({ moistureLevel: 14 }), row({ isBaseline: true, moistureLevel: 20, invalidatedAt: "2026-12-02" })]);
+    expect(withdrawn.rows.map((r) => [r.moistureLevel, r.goalText])).toEqual([[14, `≤${GUIDE}%`]]);
   });
 
   it("says a reference was recorded even when it can't be used", () => {
-    const report = reportGoals([row({ unit: null, isBaseline: true }), row({ moistureLevel: 10 })]);
-    expect([report.referenceRecorded, report.table()]).toEqual([true, [{ material: "timber", target: null, basis: null }]]);
-    expect(reportGoals([row({}), row({ isBaseline: true, isMonitoringPoint: true })]).referenceRecorded).toBe(false);
+    const unscaled = row({ unit: null, isBaseline: true });
+    const notSet = [{ material: "timber", target: null, basis: null }];
+    const report = reportMoisture([unscaled, row({ moistureLevel: 10 })]);
+    expect([report.referenceRecorded, report.goals]).toEqual([true, notSet]);
+    expect(reportMoisture([unscaled], true).goals).toEqual(notSet);
+    expect(reportMoisture([row({}), row({ isBaseline: true, isMonitoringPoint: true })]).referenceRecorded).toBe(false);
+    // Humidity sets no goal, whatever it was marked as.
+    const humidity = reportMoisture([row({ unit: "RH", isBaseline: true })]);
+    expect([humidity.rows[0].status, humidity.referenceRecorded]).toEqual(["—", false]);
   });
 
-  it("reads a whole figure or nothing", () => {
-    const figures = [["11%", 11], [" 11.5 % ", 11.5], [0, 0], ["0", 0], ["1garbage", null], ["", null], [null, null], ["%", null]] as const;
-    for (const [value, figure] of figures) expect(reportFigure({ moistureLevel: value }), String(value)).toBe(figure);
-    expect(reportFigure({ moistureLevel: "", value: 12 })).toBe(12);
-    expect(first(row({ moistureLevel: -1 }))).toEqual({ goalText: "—", status: "—" });
-    expect([reportReadingText(0, null), reportReadingText(20, "WME"), reportReadingText(45, "CELSIUS"), reportReadingText(60, "%RH")]).toEqual(["0%", "20% WME", "45 CELSIUS", "60%RH"]);
+  it("reads a whole figure or nothing, and prints what was saved", () => {
+    const read = (moistureLevel: unknown, unit: unknown = null) => {
+      const [r] = reportMoisture([row({ moistureLevel, unit })]).rows;
+      return r && [r.moistureLevel, r.readingText];
+    };
+    expect(read("11%")).toEqual([11, "11%"]);
+    expect(read(" 11.5 % ")).toEqual([11.5, "11.5%"]);
+    expect(read(".5%")).toEqual([0.5, "0.5%"]);
+    expect(read(0)).toEqual([0, "0%"]);
+    expect(read("1garbage")).toEqual([null, "1garbage"]);
+    expect(read("9".repeat(400))?.[0]).toBeNull();
+    expect([read(""), read(null)]).toEqual([undefined, undefined]);
+    expect([read(20, "WME"), read(45, "CELSIUS"), read(60, "%RH"), read(25, 12)].map((r) => r?.[1])).toEqual(["20% WME", "45 CELSIUS", "60%RH", "25 12"]);
+    for (const slip of [-1, "1garbage"]) expect(first(row({ moistureLevel: slip }))).toEqual({ goalText: "—", status: "—" });
+    // A slip marked as the reference sets no goal.
+    expect(first(row({}), row({ isBaseline: true, moistureLevel: -1 })).goalText).toBe(`≤${GUIDE}%`);
+    // A reference saved without its leading zero still sets the goal.
+    const board = { surfaceType: "plasterboard" };
+    expect(first(row({ ...board, moistureLevel: 1.3 }), row({ ...board, moistureLevel: ".5", isBaseline: true }))).toEqual({ goalText: "≤0.5%", status: "MONITORING" });
+  });
+
+  it("reads every shape a report was saved in", () => {
+    const office = { location: "Office", surfaceType: "carpet", moistureLevel: 32 };
+    for (const source of [[office], { moistureReadings: [office], photos: [] }, { a: office }, JSON.stringify([office]), JSON.stringify({ a: office })]) {
+      expect(reportMoisture(source).rows.map((r) => [r.location, r.moistureLevel, r.status])).toEqual([["Office", 32, "ABOVE GOAL"]]);
+    }
+    // The monitoring form's own names for a figure and its time.
+    const form = { location: "Hall", material: "timber", moistureContent: "32", timestamp: "2026-12-01" };
+    expect(reportMoisture([form]).rows[0]).toMatchObject({ moistureLevel: 32, date: "2026-12-01", status: "ABOVE GOAL" });
+    expect(reportMoisture([{ material: "timber", wme: 12 }]).rows[0]).toMatchObject({ unit: "WME", status: "—" });
+    for (const time of ["recordedAt", "timestamp", "readingDate", "date"]) {
+      const reference = (moistureLevel: number, day: string) => ({ material: "timber", moistureLevel, isBaseline: true, [time]: day });
+      expect(first({ material: "timber", moistureLevel: 16 }, reference(10, "2026-12-01"), reference(18, "2026-12-03")).goalText, time).toBe("≤18%");
+    }
+    for (const nothing of [null, undefined, "", "not json", [], {}, [null, 7, "x"]]) expect(reportMoisture(nothing).rows).toEqual([]);
   });
 
   it("agrees with the sign-off on every mix of scale, reference and flag", () => {
@@ -131,9 +171,9 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
         })) as unknown as DryingReading[],
         sharedRoomNames: [],
       }, {});
-      const report = reportGoals(rows);
+      const report = reportMoisture(rows);
       for (const point of signed.points) {
-        const shown = report.rowGoal(Number(point.row.id.slice(1)));
+        const shown = report.rows[Number(point.row.id.slice(1))];
         expect(shown.status === "WITHIN GOAL", JSON.stringify(rows)).toBe(point.status === "at-goal");
         expect(shown.status === "—", JSON.stringify(rows)).toBe(point.status === "not-compared");
         compared++;

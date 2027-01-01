@@ -234,6 +234,17 @@ describe("POST /api/inspections/[id]/generate-scope — RA-7609 clauseRef", () =
     const { moistureReadings } = scopePrompt.mock.calls.at(-1)![0];
     expect(moistureReadings.map((r: { reading: string }) => r.reading).sort()).toEqual(["30% MC", "40% MC"]);
 
+    scopeItemCreateMany.mockClear();
+    // Work still to be confirmed names its room, and keeps its clause. Part of a title is no match.
+    inspectionFindFirst.mockResolvedValueOnce({
+      ...(await inspectionFindFirst()),
+      moistureReadings: [reading("carpet", 2, { unit: "WME" })],
+    });
+    generateScopeStream.mockResolvedValueOnce({ ok: true, data: streamMarkdown("## 1. Remove Affected Carpet\n\nIt.\n\n## 2. Remove\n\nIt.") });
+    await (await POST(postRequest(), { params: Promise.resolve({ id: "inspection_1" }) })).text();
+    expect(clauseOf("Remove Affected Carpet")).toBeTruthy();
+    expect(clauseOf("Remove")).toBeNull();
+
     // Two rooms on the plan share the name, so the older reading may be of the other one.
     sketchRooms.mockResolvedValue([{ name: "Lounge" }, { name: "Lounge" }]);
     generateScopeStream.mockResolvedValueOnce({ ok: true, data: streamMarkdown("## 1. Remove Affected Carpet") });

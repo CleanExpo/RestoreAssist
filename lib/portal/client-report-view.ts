@@ -18,7 +18,8 @@
  */
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { reportFigure, reportGoals, reportReadingText } from "@/lib/drying-goal/report-goals";
+import { reportMoisture } from "@/lib/drying-goal/report-goals";
+import { NAMES_A_SCALE } from "@/lib/moisture/units";
 import { lineTotal } from "@/lib/estimate-lines";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
 import {
@@ -146,7 +147,7 @@ export const CLIENT_REPORT_SELECT = {
         },
       },
       moistureReadings: {
-        // Withdrawn ones too: relationalMoistureToPdfRows leaves them out, and keeps what they say about the scale.
+        where: { invalidatedAt: null },
         orderBy: { recordedAt: "asc" },
         take: MAX_READINGS,
         select: {
@@ -158,7 +159,6 @@ export const CLIENT_REPORT_SELECT = {
           isMonitoringPoint: true,
           recordedAt: true,
           createdAt: true,
-          invalidatedAt: true,
         },
       },
       scopeItems: {
@@ -178,7 +178,14 @@ export const CLIENT_REPORT_SELECT = {
           mimeType: true,
         },
       },
-      _count: { select: { photos: true, roomObservations: true } },
+      _count: {
+        select: {
+          photos: true,
+          roomObservations: true,
+          // RA-9363: every reading that names its meter scale, withdrawn ones included.
+          moistureReadings: { where: NAMES_A_SCALE },
+        },
+      },
     },
   },
 } satisfies Prisma.ReportSelect;
@@ -257,6 +264,8 @@ export interface ClientReportView {
   affectedArea: number | null;
   rooms: ClientRoom[];
   moistureReadings: ClientMoistureReading[];
+  /** Whether any reading on the job, shown or not, names its meter scale. */
+  moistureScaleNamed: boolean;
   psychrometricReadings: ClientPsychrometricReading[];
   equipment: EquipmentDeploymentRow[];
   mouldAssessment: MouldLabAssessment | null;
@@ -380,45 +389,21 @@ function moisture(
   relational: unknown,
   column: unknown,
   structured: Rec,
+  scaleNamed: boolean,
 ): ClientMoistureReading[] {
   const live = Array.isArray(relational) ? relational : [];
-  let rows: Rec[] =
-    live.length > 0
-      ? relationalMoistureToPdfRows(live as RelationalMoistureReading[])
-      : [];
-  if (rows.length === 0) {
-    const parsed = parseJson(column);
-    rows = list(Array.isArray(parsed) ? parsed : Object.values(rec(parsed)));
+  const sources = [
+    relationalMoistureToPdfRows(live as RelationalMoistureReading[]),
+    column,
+    structured.moistureReadings,
+  ];
+  for (const source of sources) {
+    // RA-8508: the same reader, goal and status as the PDF. Text that isn't a
+    // figure could be anyone's note, so a client copy leaves it out.
+    const rows = reportMoisture(source, scaleNamed).rows.filter((r) => r.moistureLevel !== null);
+    if (rows.length > 0) return rows.map((r) => ({ ...r, date: dateText(r.date) }));
   }
-  if (rows.length === 0) rows = list(structured.moistureReadings);
-
-  const picked = rows
-    .map((r) => ({
-      location: str(r.location, r.room, r.roomZoneId),
-      material: str(r.material, r.materialType, r.surfaceType),
-      surfaceType: str(r.surfaceType),
-      moistureLevel: reportFigure(r),
-      unit: str(r.unit),
-      isBaseline: r.isBaseline === true,
-      isMonitoringPoint: r.isMonitoringPoint === true,
-      jobNamesScale: r.jobNamesScale === true,
-      date: dateText(r.date, r.readingDate),
-    }))
-    .filter((r) => r.moistureLevel !== null);
-
-  // RA-8508: the same goal and status the PDF prints, from their owner.
-  const goals = reportGoals(picked);
-  return picked.map((r, index) => {
-    // Only what the shared owner (lib/moisture/units.ts) counts as moisture
-    // content is a percentage of it and has a drying goal. Anything else is
-    // printed in its own unit and not judged, so a humidity figure never gets a
-    // moisture verdict on a client copy.
-    return {
-      ...r,
-      readingText: reportReadingText(r.moistureLevel as number, r.unit),
-      ...goals.rowGoal(index),
-    };
-  });
+  return [];
 }
 
 function psychrometric(
@@ -534,6 +519,7 @@ export function toClientReportView(source: unknown): ClientReportView {
     .map(photo)
     .filter((p): p is InspectionPhotoRow => p !== null);
   const counts = rec(inspection?._count);
+  const moistureScaleNamed = (num(counts.moistureReadings) ?? 0) > 0;
   const roomObservations = observations(inspection?.roomObservations);
   const inspectionId = str(inspection?.id);
 
@@ -580,7 +566,9 @@ export function toClientReportView(source: unknown): ClientReportView {
       inspection?.moistureReadings,
       r.moistureReadings,
       structured,
+      moistureScaleNamed,
     ),
+    moistureScaleNamed,
     psychrometricReadings: psychrometric(
       r.psychrometricReadings,
       r.psychrometricAssessment,
@@ -638,6 +626,7 @@ export function clientReportPdfData(view: ClientReportView): IICRCReportData {
     client: view.client,
     clientCopy: true,
     moistureReadings: view.moistureReadings,
+    moistureScaleNamed: view.moistureScaleNamed,
     psychrometricReadings: view.psychrometricReadings,
     // Rows already read by the equipment reader, in the keys it reads back.
     equipmentSelection: view.equipment.map((e) => ({

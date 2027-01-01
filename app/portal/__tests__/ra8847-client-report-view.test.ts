@@ -924,12 +924,12 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     const [first] = inspection.moistureReadings as Record<string, unknown>[];
     inspection.moistureReadings = [
       { ...first, surfaceType: "timber", moistureLevel: 10.25, unit: null },
-      { ...first, surfaceType: "timber", moistureLevel: 77.5, unit: "WME", invalidatedAt: new Date() },
     ];
+    // The withdrawn WME reading isn't loaded; only the count of readings that name a scale is.
+    inspection._count = { ...(inspection._count as object), moistureReadings: 1 };
     h.report = row;
     for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
       expect(out).toContain("10.25%");
-      expect(out).not.toContain("77.5");
       expect(out).not.toMatch(/ABOVE GOAL|WITHIN GOAL|MONITORING/);
     }
   });
@@ -939,6 +939,7 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
       moistureReadings: JSON.stringify([
         { location: "Hall", material: "timber", value: 17, unit: "% MC" },
         { location: "Study", material: "timber", value: "11%", unit: "% MC", isBaseline: true },
+        { location: "Shed", material: "timber", value: "ask Dave first", unit: "% MC" },
       ]),
     });
     (row.inspection as Record<string, unknown>).moistureReadings = [];
@@ -946,6 +947,7 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
       expect(out).toContain("REFERENCE");
       expect(out).toContain("MONITORING");
+      expect(out).not.toMatch(/ask Dave|Shed/);
       expect(out).not.toContain("WITHIN GOAL");
     }
   });
@@ -1109,8 +1111,11 @@ describe("RA-8847 the signed-in client portal list", () => {
     const { CLIENT_REPORT_SELECT } = await import("@/lib/portal/client-report-view");
     const readings = CLIENT_REPORT_SELECT.inspection.select.moistureReadings;
     expect(readings.take).toBe(5000);
-    // RA-9363: withdrawn ones are loaded for their scale, and marked so they're never shown.
-    expect(readings).not.toHaveProperty("where");
-    expect(readings.select.invalidatedAt).toBe(true);
+    // RA-9363: withdrawn ones are never loaded, but the scale they named is counted.
+    expect(readings.where).toEqual({ invalidatedAt: null });
+    const { where } = CLIENT_REPORT_SELECT.inspection.select._count.select.moistureReadings;
+    expect(where).not.toHaveProperty("invalidatedAt");
+    const { meterScale } = await import("@/lib/moisture/units");
+    for (const unit of where.unit.in) expect(meterScale(unit), unit).not.toBeNull();
   });
 });

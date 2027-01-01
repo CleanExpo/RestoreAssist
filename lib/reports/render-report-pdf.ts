@@ -15,6 +15,7 @@ import {
   WORKSPACE_OWNER_SELECT,
   workspaceBusiness,
 } from "@/lib/reports/workspace-business";
+import { NAMES_A_SCALE } from "@/lib/moisture/units";
 import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
 import {
   clientReportPdfData,
@@ -154,7 +155,14 @@ export async function renderReportPdf(
               observedAt: true,
             },
           },
-          _count: { select: { photos: true, roomObservations: true } },
+          _count: {
+            select: {
+              photos: true,
+              roomObservations: true,
+              // RA-9363: every reading that names its meter scale, withdrawn ones included.
+              moistureReadings: { where: NAMES_A_SCALE },
+            },
+          },
           // RA-8847: the client copy lists the captured work to be done.
           scopeItems: {
             where: { isSelected: true },
@@ -163,7 +171,7 @@ export async function renderReportPdf(
             select: { description: true, quantity: true, unit: true },
           },
           moistureReadings: {
-            // Withdrawn ones too: relationalMoistureToPdfRows leaves them out, and keeps what they say about the scale.
+            where: { invalidatedAt: null },
             orderBy: { recordedAt: "asc" },
             select: {
               location: true,
@@ -175,7 +183,6 @@ export async function renderReportPdf(
               isMonitoringPoint: true,
               recordedAt: true,
               createdAt: true,
-              invalidatedAt: true,
             },
           },
           // RA-7006 Gap 6: uploaded floor-plan image, appended to the PDF.
@@ -265,6 +272,7 @@ export async function renderReportPdf(
         detailedReport: isStructuredReportDocument(report.detailedReport)
           ? null
           : report.detailedReport,
+        moistureScaleNamed: (report.inspection?._count?.moistureReadings ?? 0) > 0,
         moistureReadings: (() => {
           const relational = report.inspection?.moistureReadings?.length
             ? relationalMoistureToPdfRows(report.inspection.moistureReadings)
