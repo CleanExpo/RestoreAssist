@@ -36,9 +36,13 @@ export interface ZohoExternalJob {
 export interface InboundPage {
   rows: Record<string, unknown>[];
   more: boolean;
+  /** Zoho needs this to go past its first 2,000 records. */
+  nextPageToken?: string;
   /** Key names only, when the body was not a record list. */
   emptyShape?: string[];
   errorCode?: string;
+  /** Why these rows cannot stand for the list. */
+  malformed?: string;
 }
 
 export interface RaCustomerPush {
@@ -83,6 +87,11 @@ function lookupName(value: unknown): string | undefined {
   return text(value.name);
 }
 
+/** The business a contact belongs to. Only Zoho's records say so this way. */
+export function zohoCompanyOf(rawData: unknown): string | undefined {
+  return isRecord(rawData) ? lookupName(rawData.Account_Name) : undefined;
+}
+
 export function joinAddress(parts: Array<string | undefined>): string | undefined {
   const kept = parts.filter((part): part is string => Boolean(part));
   return kept.length > 0 ? kept.join(", ") : undefined;
@@ -113,7 +122,8 @@ export function zohoHistoricalExternalId(
 export function readZohoPage(body: unknown): InboundPage {
   if (body == null) return { rows: [], more: false };
   if (Array.isArray(body)) {
-    return { rows: body.filter(isRecord), more: false };
+    // Nothing here says whether there are more.
+    return { rows: body.filter(isRecord), more: false, malformed: "no paging details" };
   }
   if (!isRecord(body)) return { rows: [], more: false, emptyShape: ["non-object"] };
   if (body.status === "error") {
@@ -127,9 +137,24 @@ export function readZohoPage(body: unknown): InboundPage {
   const info = isRecord(body.info) ? body.info : {};
   const more = info.more_records === true;
   if (Array.isArray(body.data)) {
-    return { rows: body.data.filter(isRecord), more };
+    const nextPageToken = text(info.next_page_token);
+    const malformed = !body.data.every((row) => isRecord(row) && text(row.id))
+      ? "a record without an id"
+      : typeof info.more_records !== "boolean"
+        ? "no answer on whether there are more"
+        : info.count != null && info.count !== body.data.length
+          ? "a count that is not the number of records"
+          : body.data.length === 0 && info.count !== 0
+            ? "no records and no count saying so"
+            : undefined;
+    return {
+      rows: body.data.filter(isRecord),
+      more,
+      ...(nextPageToken ? { nextPageToken } : {}),
+      ...(malformed ? { malformed } : {}),
+    };
   }
-  return { rows: [], more: false, emptyShape: Object.keys(body) };
+  return { rows: [], more, emptyShape: Object.keys(body) };
 }
 
 export function mapZohoContact(row: Record<string, unknown>): ZohoExternalClient | null {
@@ -158,8 +183,9 @@ export function mapZohoContact(row: Record<string, unknown>): ZohoExternalClient
 
 export function mapZohoAccount(row: Record<string, unknown>): ZohoExternalClient | null {
   const id = text(row.id);
-  const name = text(row.Account_Name);
-  if (!id || !name) return null;
+  if (!id) return null;
+  // Kept without a name rather than left out of the list without a word.
+  const name = text(row.Account_Name) ?? "Unnamed account";
   return {
     externalId: zohoExternalId("Accounts", id),
     name,
@@ -177,8 +203,8 @@ export function mapZohoAccount(row: Record<string, unknown>): ZohoExternalClient
 
 export function mapZohoDeal(row: Record<string, unknown>): ZohoExternalJob | null {
   const id = text(row.id);
-  const title = text(row.Deal_Name);
-  if (!id || !title) return null;
+  if (!id) return null;
+  const title = text(row.Deal_Name) ?? "Unnamed deal";
   const accountId = lookupId(row.Account_Name);
   const contactId = lookupId(row.Contact_Name);
   return {
@@ -206,6 +232,8 @@ export function mapZohoLead(row: Record<string, unknown>): ZohoExternalJob | nul
     externalId: zohoExternalId("Leads", id),
     title,
     status: text(row.Lead_Status) || "LEAD",
+    // A lead is its own customer: the sync keeps the person under the same id.
+    clientExternalId: zohoExternalId("Leads", id),
     customerName: person || company,
     description: text(row.Description),
     address: joinAddress([

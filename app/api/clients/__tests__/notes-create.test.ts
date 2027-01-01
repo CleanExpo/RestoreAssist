@@ -9,7 +9,14 @@ vi.mock("@/lib/auth/own-records", () =>
 );
 vi.mock("next-auth", () => ({ getServerSession: session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/prisma", () => ({ prisma: { client: { findFirst, create } } }));
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (work: (tx: unknown) => unknown) => work(prisma),
+    $executeRaw: async () => 1,
+    client: { findFirst, findMany: async () => [], create },
+  };
+  return { prisma };
+});
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: async (request: NextRequest, _userId: string, handler: (body: string) => Promise<Response>) =>
     handler(await request.text()),
