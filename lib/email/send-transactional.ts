@@ -3,6 +3,7 @@
  * Returns `{ data: { id } }` so existing receipt helpers keep working.
  */
 
+import { brandedPlatformSender } from "@/lib/white-label/get-platform-brand";
 import {
   parseFromAddress,
   resolvePlatformEmailConfig,
@@ -63,7 +64,11 @@ export async function sendTransactionalEmail(
     };
   }
 
-  const from = input.from?.trim() || config.from;
+  // White label: the verified sender address stays; its display name follows
+  // the organisation's platform brand ("Lucas <…>" for a Lucas workspace).
+  const from =
+    input.from?.trim() ||
+    (await brandedPlatformSender(config.from, input.organizationId));
   const toList = Array.isArray(input.to) ? input.to : [input.to];
   // An explicit caller reply-to wins; otherwise default to EMAIL_REPLY_TO.
   // Blank/missing env means no reply_to field at all.

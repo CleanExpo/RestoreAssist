@@ -1,3 +1,4 @@
+import { deploymentProductName } from "@/lib/white-label/platform-brand";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 
 interface EnhancedReportData {
@@ -135,7 +136,7 @@ export async function generateEnhancedReportPDF(
   });
 
   // Logo placeholder (you can add actual logo later)
-  currentPage.drawText("RestoreAssist", {
+  currentPage.drawText(deploymentProductName(), {
     x: margin,
     y: height - 20,
     size: 14,
