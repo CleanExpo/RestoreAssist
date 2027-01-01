@@ -14,9 +14,10 @@ interface SummaryData {
 
 /**
  * "Tonight's summary" for the business owner (founder, 17/12/2026): open jobs,
- * what moved today, what is stuck, what is missing. Text always; "Play" speaks
- * it on the workspace's own ElevenLabs key when the VOICE add-on and a key are
- * set up, and otherwise says plainly why it can't.
+ * what moved today, what is stuck, what is missing. The counts always show and
+ * "Read" opens the full text, so the home page stays short. "Play" speaks it on
+ * the workspace's own ElevenLabs key when the VOICE add-on and a key are set up,
+ * and otherwise says plainly why it can't.
  *
  * Owner-only: the route answers 403 to anyone else, and the card then renders
  * nothing, so it is safe to mount for every role.
@@ -24,6 +25,7 @@ interface SummaryData {
 export function OwnerEveningSummaryCard() {
   const [data, setData] = useState<SummaryData | null>(null);
   const [hidden, setHidden] = useState(false);
+  const [open, setOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const audioUrl = useRef<string | null>(null);
@@ -92,11 +94,23 @@ export function OwnerEveningSummaryCard() {
             {data.withGaps} with something missing
           </p>
         </div>
-        <Button type="button" size="sm" onClick={() => void play()} disabled={playing}>
-          {playing ? "Preparing…" : "Play"}
-        </Button>
+        <div className="flex shrink-0 gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-expanded={open}
+            aria-controls="owner-summary-text"
+            onClick={() => setOpen((shown) => !shown)}
+          >
+            {open ? "Hide" : "Read"}
+          </Button>
+          <Button type="button" size="sm" onClick={() => void play()} disabled={playing}>
+            {playing ? "Preparing…" : "Play"}
+          </Button>
+        </div>
       </div>
-      <p className="mt-3 text-sm leading-relaxed">{data.script}</p>
+      <p id="owner-summary-text" hidden={!open} className="mt-3 text-sm leading-relaxed">{data.script}</p>
       {voiceNote && (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
           {voiceNote}

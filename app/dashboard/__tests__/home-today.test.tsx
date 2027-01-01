@@ -87,6 +87,7 @@ beforeEach(() => {
     "/api/invoices": () => json({ invoices: [] }),
     "/api/addons/catalog": () => json({ addons: [], owned: [] }),
     "/api/user/experience-mode": () => json({ experienceMode: "APPRENTICE" }),
+    "/api/owner-summary": () => json({}, 403),
     [CALENDAR]: () => json({ data: [] }),
     [INBOX]: inbox([], 0, 0),
     [COUNTS]: counts(),
