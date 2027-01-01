@@ -12,6 +12,8 @@ vi.mock("@/lib/prisma", () => ({
     reportApproval: { findMany: vi.fn() },
     securityEvent: { findMany: vi.fn() },
     dryingGoalRecord: { findUnique: vi.fn() },
+    moistureReading: { findMany: vi.fn() },
+    sketchRoom: { findMany: vi.fn() },
   },
 }));
 
@@ -29,6 +31,8 @@ const p = prisma as unknown as {
   reportApproval: { findMany: ReturnType<typeof vi.fn> };
   securityEvent: { findMany: ReturnType<typeof vi.fn> };
   dryingGoalRecord: { findUnique: ReturnType<typeof vi.fn> };
+  moistureReading: { findMany: ReturnType<typeof vi.fn> };
+  sketchRoom: { findMany: ReturnType<typeof vi.fn> };
 };
 
 beforeEach(async () => {
@@ -40,15 +44,17 @@ beforeEach(async () => {
     status: "SCOPED",
     report: { id: "r_1", status: "DRAFT" },
     affectedAreas: [{ id: "area_1", roomZoneId: "Master Bedroom" }],
-    moistureReadings: [
-      {
-        location: "Master Bedroom",
-        surfaceType: "plasterboard",
-        moistureLevel: 1.2,
-        recordedAt: new Date("2026-06-30T00:00:00Z"),
-      },
-    ],
   });
+  p.sketchRoom.findMany.mockResolvedValue([]);
+  p.moistureReading.findMany.mockResolvedValue([
+    {
+      id: "m_1",
+      location: "Master Bedroom",
+      surfaceType: "plasterboard",
+      moistureLevel: 1.2,
+      recordedAt: new Date("2026-06-30T00:00:00Z"),
+    },
+  ]);
   p.inspectionWorkflow.findUnique.mockResolvedValue({ submissionScore: 80 });
   const { row, record } = await asked("SCOPE_OF_WORK");
   p.reportApproval.findMany.mockResolvedValue([{ ...row, report: job() }]);
@@ -99,5 +105,25 @@ describe("GET /api/portal/[token]/updates", () => {
     ]);
     const serialized = JSON.stringify(feed.dryingTimeline);
     expect(serialized).not.toContain("1.2"); // the raw moistureLevel reading
+  });
+
+  const isComplete = async () =>
+    (await (await GET(req(), params)).json()).data.dryingTimeline[0].estimateLabel.includes("drying complete");
+  const reading = (id: string, moistureLevel: number, day: string) => ({
+    id, location: "Master Bedroom", surfaceType: "plasterboard", moistureLevel, recordedAt: new Date(day),
+  });
+
+  it("a dry reading doesn't finish a wet one when two rooms share the name (RA-9362)", async () => {
+    p.moistureReading.findMany.mockResolvedValue([reading("w", 30, "2026-06-29"), reading("d", 0.5, "2026-06-30")]);
+    expect(await isComplete()).toBe(true);
+    p.sketchRoom.findMany.mockResolvedValue([{ name: "Master Bedroom" }, { name: "master bedroom" }]);
+    expect(await isComplete()).toBe(false);
+  });
+
+  it("uses the goal kept with the job (RA-9362)", async () => {
+    p.moistureReading.findMany.mockResolvedValue([reading("a", 3, "2026-06-30")]);
+    expect(await isComplete()).toBe(false);
+    p.dryingGoalRecord.findUnique.mockResolvedValue({ materialTargets: { plasterboard: 5 } });
+    expect(await isComplete()).toBe(true);
   });
 });
