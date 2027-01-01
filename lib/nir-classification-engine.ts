@@ -23,6 +23,7 @@ import {
   STANDARDS_VERSIONS,
 } from "@/lib/nir-standards-mapping";
 import { sqmToSqft } from "@/lib/units";
+import { isProgressReading } from "@/lib/iicrc-dry-standards";
 import { averagesByScale, averagesText } from "@/lib/moisture/scale-averages";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { readingMatchesArea } from "@/lib/moisture/reading-room-join";
@@ -48,8 +49,10 @@ export interface ClassificationInput {
     surfaceType: string;
     moistureLevel: number;
     depth: string;
-    /** The meter scale; each is averaged on its own. */
+    /** The meter scale; each is averaged on its own. Humidity and temperature are left out. */
     unit?: string | null;
+    isBaseline?: boolean | null;
+    invalidatedAt?: Date | string | null;
   }>;
   environmentalData: {
     ambientTemperature: number;
@@ -156,6 +159,12 @@ export async function classifyIICRC(
 export function classifyWaterDamage(
   input: ClassificationInput,
 ): ClassificationResult {
+  // Only what says how wet the job's own material is, whoever calls this.
+  const moistureReadings = input.moistureReadings.filter(
+    (r) =>
+      isMoistureContentUnit(r.unit) &&
+      isProgressReading({ isBaseline: r.isBaseline, invalidatedAt: r.invalidatedAt }),
+  );
   const clauseRefs: string[] = [];
   const { waterCategory, waterClass, moistureContent, dryingEquipment } =
     S500_FIELD_MAP;
@@ -216,9 +225,9 @@ export function classifyWaterDamage(
   }
 
   // ── Moisture Assessments — S500 §12.3 ───────────────────────────────────────
-  const moistureAssessments = input.moistureReadings.map(assessMoistureReading);
+  const moistureAssessments = moistureReadings.map(assessMoistureReading);
   // Each meter scale is averaged on its own, and the wettest one decides.
-  const averages = averagesByScale(input.moistureReadings);
+  const averages = averagesByScale(moistureReadings);
   const avgMoisture = averages[0]?.average ?? 0;
 
   const hasCriticalReading = moistureAssessments.some(
@@ -232,7 +241,7 @@ export function classifyWaterDamage(
   let classValue = "1";
   let classJustification = "";
 
-  const hasSpecialtyMaterial = input.moistureReadings.some((r) =>
+  const hasSpecialtyMaterial = moistureReadings.some((r) =>
     SPECIALTY_MATERIALS.some((m) => r.surfaceType.toLowerCase().includes(m)),
   );
   const { definitions: classDefs } = waterClass;
@@ -269,7 +278,7 @@ export function classifyWaterDamage(
   // ── Confidence ───────────────────────────────────────────────────────────────
   let confidence = 85;
 
-  if (input.moistureReadings.length >= 3) confidence += 5;
+  if (moistureReadings.length >= 3) confidence += 5;
   if (
     input.environmentalData?.ambientTemperature &&
     input.environmentalData?.humidityLevel

@@ -32,7 +32,7 @@ import {
   type MoistureReadingInput,
   type EquipmentItemInput,
 } from "@/lib/scope-narrative-prompts";
-import { DRYING_READING_SELECT } from "@/lib/drying-goal/evidence";
+import { DRYING_READING_SELECT, loadSharedRoomNames } from "@/lib/drying-goal/evidence";
 import { currentReadings, wettestPerSurface } from "@/lib/moisture/current-readings";
 import { moistureText } from "@/lib/moisture/units";
 import { safeRetrieveSimilarJobs } from "@/lib/ai/rag-context";
@@ -241,6 +241,7 @@ export async function POST(
     // one was recorded; otherwise a guide value, labelled as such in the prompt.
     const points = currentReadings(
       inspection.moistureReadings,
+      await loadSharedRoomNames(prisma, inspectionId),
       inspection.dryingGoalRecord?.materialTargets,
     );
     // The latest reading of each point: an older one says nothing about now.

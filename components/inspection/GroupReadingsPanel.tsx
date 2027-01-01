@@ -26,7 +26,8 @@ export type MoistureReadingLite = {
   id: string;
   location: string;
   moistureLevel: number;
-  unit?: string | null;
+  /** Required: without it a WME figure is averaged and labelled as if it were % MC. */
+  unit: string | null;
 };
 
 type PreviewGroup = {
@@ -48,6 +49,7 @@ type ApiGroup = {
 type GroupResponse = {
   groups: ApiGroup[];
   unsortedReadingIds: string[];
+  readings: MoistureReadingLite[];
 };
 
 export function GroupReadingsPanel({
@@ -65,6 +67,8 @@ export function GroupReadingsPanel({
   const [applying, setApplying] = useState(false);
   const [groups, setGroups] = useState<PreviewGroup[] | null>(null);
   const [unsorted, setUnsorted] = useState<string[]>([]);
+  // The readings the groups were made from. The page's own list can be older.
+  const [grouped, setGrouped] = useState<MoistureReadingLite[]>([]);
 
   const requestGrouping = async () => {
     if (readings.length === 0) {
@@ -89,6 +93,7 @@ export function GroupReadingsPanel({
         })),
       );
       setUnsorted(payload.unsortedReadingIds);
+      setGrouped(payload.readings);
       if (payload.groups.length === 0) {
         toast("AI returned no groups");
       } else {
@@ -172,7 +177,7 @@ export function GroupReadingsPanel({
   };
 
   const readingLabel = (id: string) => {
-    const r = readings.find((x) => x.id === id);
+    const r = grouped.find((x) => x.id === id);
     if (!r) return id.slice(0, 6);
     return `${r.location} · ${moistureText(r.moistureLevel, r.unit)}`;
   };
@@ -218,7 +223,7 @@ export function GroupReadingsPanel({
               ).length;
               // Of the readings still ticked, which are the ones to be grouped.
               const { averages, elevatedCount } = groupFigures(
-                readings.filter((r) => g.checked[r.id]),
+                grouped.filter((r) => g.checked[r.id]),
               );
               return (
                 <div

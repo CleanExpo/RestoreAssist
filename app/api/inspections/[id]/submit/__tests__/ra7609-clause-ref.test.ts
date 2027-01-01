@@ -108,6 +108,7 @@ const mockCostEstimateCreateMany = vi.fn().mockResolvedValue({ count: 0 });
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    sketchRoom: { findMany: async () => [] },
     inspection: {
       findUnique: (...a: unknown[]) => mockInspectionFindUnique(...a),
       updateMany: (...a: unknown[]) => mockInspectionUpdateMany(...a),

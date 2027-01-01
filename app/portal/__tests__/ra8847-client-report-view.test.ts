@@ -915,6 +915,24 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     },
   );
 
+  it.each([
+    ["WME", "—"],
+    ["% MC", "ABOVE GOAL|WITHIN GOAL|MONITORING"],
+  ])("a % MC reading is held to a reference on its own scale only (reference in %s)", async (scale, verdict) => {
+    const row = reportRow();
+    const inspection = row.inspection as Record<string, unknown>;
+    const [first] = inspection.moistureReadings as Record<string, unknown>[];
+    inspection.moistureReadings = [
+      { ...first, moistureLevel: 22, unit: "% MC", isBaseline: false },
+      { ...first, moistureLevel: 30, unit: scale, isBaseline: true },
+    ];
+    h.report = row;
+    for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
+      expect(out).toContain("22%");
+      expect(/ABOVE GOAL|WITHIN GOAL|MONITORING/.test(out)).toBe(verdict !== "—");
+    }
+  });
+
   // A bare percent sign is not counted as moisture content by the shared rule
   // (lib/moisture/units.ts; RA-8855), so the client copy prints it and makes no
   // claim about it.

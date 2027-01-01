@@ -396,6 +396,22 @@ export function moistureRowGoal(
   };
 }
 
+/**
+ * The same, from the table's own references. One taken on another meter scale
+ * can't judge the row, so the row then shows no goal and no verdict.
+ */
+export function moistureRowGoalFrom(
+  row: MoistureRowInput,
+  candidates: ReadonlyArray<ReferenceCandidate>,
+): { goalText: string; status: MoistureRowStatus } {
+  const { references, onlyOnAnotherScale } = referencesOnScale(candidates, {
+    surfaceType: row.surfaceType ?? row.material ?? "other",
+    unit: row.unit,
+  });
+  if (onlyOnAnotherScale && !row.isBaseline) return { goalText: "—", status: "—" };
+  return moistureRowGoal(row, references);
+}
+
 export interface DryingGoalTableRow {
   material: string;
   target: number;

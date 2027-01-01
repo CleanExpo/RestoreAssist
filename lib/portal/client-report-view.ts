@@ -19,8 +19,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
-  moistureRowGoal,
-  pickReferenceReadings,
+  moistureRowGoalFrom,
 } from "@/lib/iicrc-dry-standards";
 import { lineTotal } from "@/lib/estimate-lines";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
@@ -407,16 +406,14 @@ function moisture(
     .filter((r) => r.moistureLevel !== null);
 
   // RA-8508: the same goal and status the PDF prints, from their owner.
-  const references = pickReferenceReadings(
-    picked.map((r) => ({
+  const references = picked.map((r) => ({
       surfaceType: r.surfaceType ?? r.material,
       moistureLevel: r.moistureLevel as number,
       isBaseline: r.isBaseline,
       unit: r.unit,
       invalidatedAt: null,
       recordedAt: r.date,
-    })),
-  );
+    }));
   return picked.map((r) => {
     // Only what the shared owner (lib/moisture/units.ts) counts as moisture
     // content is a percentage of it and has a drying goal. Anything else is
@@ -424,7 +421,7 @@ function moisture(
     // moisture verdict on a client copy.
     const content = isMoistureContentUnit(r.unit);
     const goal = content
-      ? moistureRowGoal(
+      ? moistureRowGoalFrom(
           {
             material: r.material,
             surfaceType: r.surfaceType,

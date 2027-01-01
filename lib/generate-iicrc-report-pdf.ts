@@ -38,8 +38,7 @@ import {
   MOISTURE_GUIDE_HINT,
   MOISTURE_GUIDE_LABEL,
   dryingGoalTableRows,
-  moistureRowGoal,
-  pickReferenceReadings,
+  moistureRowGoalFrom,
   type ReferenceCandidate,
 } from "@/lib/iicrc-dry-standards";
 import {
@@ -784,10 +783,10 @@ export async function generateIICRCReportPDF(
     w.tableRow(mCols, mWidths, true);
     // RA-8508: each row's goal and status come from the owner (the job's
     // reference reading first, then the guide), the same goal Section 9 prints.
-    const rowReferences = pickReferenceReadings(pdfReferenceCandidates(moistureArr));
+    const rowReferences = pdfReferenceCandidates(moistureArr);
     moistureArr.forEach((r: any, i: number) => {
       const val = r.moistureLevel ?? r.value ?? r.reading ?? r.moisture ?? "";
-      const rowGoal = moistureRowGoal(
+      const rowGoal = moistureRowGoalFrom(
         {
           material: r.material ?? r.materialType,
           surfaceType: r.surfaceType,

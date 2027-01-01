@@ -50,7 +50,7 @@ import { InspectionStatus } from "@prisma/client";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
 import { notifyOfficeOfSubmittedVisit } from "@/lib/office-notice/submit-notice";
 import { attendanceDateFromVisits } from "@/lib/site-visits/attendance-date";
-import { DRYING_READING_SELECT, type DryingReading } from "@/lib/drying-goal/evidence";
+import { DRYING_READING_SELECT, loadSharedRoomNames, type DryingReading } from "@/lib/drying-goal/evidence";
 import { currentReadings, wettestPerSurface } from "@/lib/moisture/current-readings";
 import { linkedReadingsAreaConflict, readingMatchesArea, unlinkedReadingsAreaAmbiguity } from "@/lib/moisture/reading-room-join";
 
@@ -730,7 +730,10 @@ async function processInspectionComplete(
 
   // Step 3: Check building code triggers
   // Only material readings count: never a reference, humidity or temperature.
-  const points = currentReadings(inspection.moistureReadings as DryingReading[]);
+  const points = currentReadings(
+    inspection.moistureReadings as DryingReading[],
+    await loadSharedRoomNames(prisma, inspectionId),
+  );
   const maxMoisture = Math.max(...points.map(({ row }) => row.moistureLevel), 0);
 
   const hasDrywall = points.some(
@@ -755,8 +758,10 @@ async function processInspectionComplete(
     category: primaryCategory,
     class: primaryClass,
     waterSource: inspection.affectedAreas[0]?.waterSource || "Clean Water",
-    affectedAreas: inspection.affectedAreas.map((area: any) => {
+    affectedAreas: inspection.affectedAreas.map((area: any, index: number) => {
       return {
+        // Black water in the bathroom says nothing about the clean hall.
+        category: result.areas[index].category,
         roomZoneId: area.roomZoneId,
         // determineScopeItems treats this field as m² (Australian metric).
         affectedSquareFootage: resolveAreaSqm(area),
