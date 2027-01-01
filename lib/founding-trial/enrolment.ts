@@ -8,7 +8,7 @@ import {
   ownerHasFoundingTrial,
   type FoundingTrialBasePlanResult,
 } from "@/lib/billing/founding-trial-grant";
-import { endedSeatPriceId } from "@/lib/billing/technician-seats";
+import { markEndedTrialSeats } from "@/lib/billing/technician-seats";
 import { TECHNICIAN_SEATS_SKU } from "@/lib/billing/technician-seats-addon";
 import { FOUNDING_TRIAL_DECISION_EVENT } from "@/lib/security-audit";
 import { ASKED_BY, type AskedBy } from "./answers";
@@ -365,6 +365,8 @@ export async function applyFounderDecision(
         },
         data: {
           subscriptionStatus: "EXPIRED",
+          // Empty text would stop a reopen or a new grant, which look for none.
+          subscriptionId: null,
           // A trial that ran out keeps the end it had, so there is nothing to reopen.
           ...(over ? {} : { trialEndsAt: now }),
           // Once EXPIRED, the trial's credits are gone and any left came later.
@@ -378,13 +380,8 @@ export async function applyFounderDecision(
         where: { id: { in: addons.map((a) => a.id) }, stripeSubscriptionId: null },
         data: { active: false, stripePriceId: null },
       });
-      for (const { id, sku, workspace } of addons) {
-        if (sku !== TECHNICIAN_SEATS_SKU) continue;
-        await tx.featureEntitlement.updateMany({
-          where: { id, stripeSubscriptionId: null },
-          data: { stripePriceId: await endedSeatPriceId(tx, workspace.ownerId) },
-        });
-      }
+      const seats = addons.filter((a) => a.sku === TECHNICIAN_SEATS_SKU);
+      if (seats.length > 0) await markEndedTrialSeats(tx, org!.ownerId, seats.map((a) => a.id));
       const prior: ClosedPrior = {
         ownerId: org!.ownerId,
         trialEndsAt: trialEnd.toISOString(),
@@ -424,7 +421,7 @@ export async function applyFounderDecision(
         where: {
           id: org!.ownerId,
           subscriptionStatus: "EXPIRED",
-          subscriptionId: org!.owner.subscriptionId || null,
+          subscriptionId: null,
           // Still exactly as the close left it, see canReopen.
           trialEndsAt: enrolment!.closedAt,
           OR: [{ lifetimeAccess: null }, { lifetimeAccess: false }],

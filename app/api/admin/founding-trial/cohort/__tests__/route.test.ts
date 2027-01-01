@@ -102,7 +102,7 @@ describe("/api/admin/founding-trial/cohort", () => {
   });
 
   it("does not say a trial is closed when it was reopened first", async () => {
-    trialRecords.mockResolvedValue([{ row: { id: "e1", closedAt: null } }]);
+    trialRecords.mockResolvedValue([onRecord({ closedAt: null })]);
     const res = await post({ organizationId: "o1", action: "close" });
     expect((await res.json()).data).toEqual({ ok: true, email: "reopened" });
     expect(deliverTrialMail).not.toHaveBeenCalled();
@@ -139,13 +139,17 @@ describe("/api/admin/founding-trial/cohort", () => {
       [onRecord({ emailsStoppedAt: new Date(2) }), "emails_off"],
       [onRecord({ closedAt: null }), "reopened"],
       // Another trial since, closed in its turn. That one has its own email.
-      [onRecord({ closedAt: new Date(9) }), "reopened"],
-      [onRecord({ startedAt: new Date(1) }), "reopened"],
+      [onRecord({ closedAt: new Date(9) }), "changed"],
+      [onRecord({ startedAt: new Date(1) }), "changed"],
+      // And one that is running now: granted, not reopened.
+      [onRecord({ startedAt: new Date(1), closedAt: null }), "changed"],
+      [undefined, "changed"],
       [onRecord({}, { subscriptionId: "sub_1" }), "subscribed"],
       [onRecord({}, { id: "u10", email: "new-owner@example.test" }), "changed"],
       // Given a trial again, for another of their businesses.
       [onRecord({}, { subscriptionStatus: "TRIAL", trialEndsAt: new Date(99) }), "changed"],
       [onRecord({}, { trialEndsAt: new Date(99) }), "changed"],
+      [onRecord({}, { subscriptionStatus: "TRIAL" }), "changed"],
     ] as const) {
       // Found as it is about to leave, and found before it is written.
       for (const reads of [[onRecord(), then], [then]]) {

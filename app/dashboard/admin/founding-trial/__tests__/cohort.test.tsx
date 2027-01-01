@@ -87,6 +87,7 @@ describe("Businesses on trial", () => {
 
   it.each([
     ["they took a plan", { state: "subscribed", canClose: false }],
+    ["the trial ran out", { state: "ended" }],
     ["it can no longer be closed", { canClose: false }],
     ["the trial was extended", { endsAt: "2027-04-29T15:00:00.000Z" }],
   ] as const)("shuts an open close box when %s", async (_why, change) => {
@@ -98,6 +99,16 @@ describe("Businesses on trial", () => {
     rerender(<Cohort refreshKey={1} />);
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(screen.getByText(/This trial changed while the box was open/)).toBeInTheDocument();
+  });
+
+  it("says that no email went when their account changed first", async () => {
+    serve([row({})]);
+    render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close trial" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fetchMock.mockResolvedValueOnce(Response.json({ data: { ok: true, email: "changed" } }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close trial and email them" }));
+    expect(await screen.findByText(/their account has changed since, so no email was sent/)).toBeInTheDocument();
   });
 
   it("offers no close for a business that cannot be closed", async () => {

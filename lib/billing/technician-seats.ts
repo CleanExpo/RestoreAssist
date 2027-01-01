@@ -82,7 +82,7 @@ async function readSeatState(db: SeatDb, organizationId: string) {
     where: { id: organizationId },
     select: { ownerId: true },
   });
-  if (!org) return { workspaceId: null, row: null, windowOpen: false, onTrial: false };
+  if (!org) return { ownerId: null, workspaceId: null, row: null, windowOpen: false, onTrial: false };
 
   const workspace = await seatWorkspaceFor(db, org.ownerId);
   const row: SeatRow = workspace
@@ -106,6 +106,7 @@ async function readSeatState(db: SeatDb, organizationId: string) {
     : null;
   const onTrial = hasTrialFullPlan(owner);
   return {
+    ownerId: org.ownerId,
     workspaceId: workspace?.id ?? null,
     row,
     windowOpen:
@@ -191,12 +192,8 @@ async function stampTrialSeat(db: SeatDb, organizationId: string) {
   });
 }
 
-/**
- * What a complimentary seat row becomes when it ends. With technicians still in
- * place it is the trial-seat marker, so they lock until seats are bought and the
- * first purchase covers them all. With none there is nothing to hold.
- */
-export async function endedSeatPriceId(db: SeatDb, ownerId: string): Promise<string | null> {
+/** Technicians and live technician invites across every business this person owns. */
+async function ownerTechnicians(db: SeatDb, ownerId: string): Promise<number> {
   const organization = { ownerId };
   const [members, invites] = await Promise.all([
     db.user.count({ where: { role: "USER", organization } }),
@@ -204,7 +201,33 @@ export async function endedSeatPriceId(db: SeatDb, ownerId: string): Promise<str
       where: { role: "USER", usedAt: null, expiresAt: { gt: new Date() }, organization },
     }),
   ]);
-  return members + invites > 0 ? TRIAL_SEAT_PRICE_ID : null;
+  return members + invites;
+}
+
+/**
+ * For a Founding Trial that has just been closed. Technicians still in place lock
+ * until seats are bought, and the first purchase covers them all. The marker goes
+ * where this owner's seats are counted now, which is not the workspace that held
+ * the free ones if that has changed hands. `endedRowIds` are the rows the close
+ * turned off: any other row there is a seat they bought, and is left alone.
+ */
+export async function markEndedTrialSeats(
+  db: SeatDb,
+  ownerId: string,
+  endedRowIds: string[],
+): Promise<void> {
+  if ((await ownerTechnicians(db, ownerId)) === 0) return;
+  const workspace = await seatWorkspaceFor(db, ownerId);
+  if (!workspace) return;
+  const where = { workspaceId: workspace.id, sku: TECHNICIAN_SEATS_SKU };
+  await db.featureEntitlement.updateMany({
+    where: { ...where, id: { in: endedRowIds }, stripeSubscriptionId: null },
+    data: { stripePriceId: TRIAL_SEAT_PRICE_ID },
+  });
+  await db.featureEntitlement.createMany({
+    data: [{ ...where, active: false, seats: 0, stripePriceId: TRIAL_SEAT_PRICE_ID }],
+    skipDuplicates: true,
+  });
 }
 
 /** True from day 15 for a business still on the free seat, until it is paid for. */
@@ -222,6 +245,9 @@ export async function isTrialSeatLocked(
  * because the paid seat only replaced the free one. After day 15 the free seat
  * is gone: paying only to unlock covers the existing technician, while
  * `addingTechnician` also buys for the new one being invited.
+ *
+ * One purchase unlocks every business this person owns, because they share the
+ * one seat row, so it covers the technicians in all of them.
  */
 export async function seatsNeededToBuy(
   db: SeatDb,
@@ -229,9 +255,10 @@ export async function seatsNeededToBuy(
   requested: number,
   opts: { addingTechnician?: boolean } = {},
 ): Promise<number> {
-  const { purchased, free, used } = await technicianSeatUsage(db, organizationId);
+  const { purchased, free } = await technicianSeatUsage(db, organizationId);
   const state = await readSeatState(db, organizationId);
-  if (state.row?.stripePriceId !== TRIAL_SEAT_PRICE_ID) return requested;
+  if (state.row?.stripePriceId !== TRIAL_SEAT_PRICE_ID || !state.ownerId) return requested;
+  const used = await ownerTechnicians(db, state.ownerId);
   const adding = free || opts.addingTechnician;
   return Math.max(requested, used - purchased + (adding ? requested : 0));
 }

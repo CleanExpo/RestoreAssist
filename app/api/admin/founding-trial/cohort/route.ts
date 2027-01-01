@@ -135,10 +135,12 @@ export async function POST(request: NextRequest) {
 
 /** Why a business is not to be told its trial closed, or null when it is. */
 function whyNotTold(record: TrialRecord | undefined, closed: ClosedTrial): ClosedEmail | null {
+  // A new trial since, whether or not that one is closed too. It has its own email.
+  if (!record || +record.row.startedAt !== +closed.startedAt) return "changed";
   // Reopened already, by someone else: telling them it is closed would be wrong.
-  if (!record?.row.closedAt) return "reopened";
-  const { closedAt, startedAt, organization } = record.row;
-  if (+closedAt !== +closed.closedAt || +startedAt !== +closed.startedAt) return "reopened";
+  if (!record.row.closedAt) return "reopened";
+  const { closedAt, organization } = record.row;
+  if (+closedAt !== +closed.closedAt) return "changed";
   // It is addressed to the person whose trial this was, and nobody after them.
   const { owner } = organization;
   if (owner.id !== closed.ownerId) return "changed";

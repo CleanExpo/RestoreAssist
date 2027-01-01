@@ -1088,8 +1088,8 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await rowOf(b.org.id, on(8))).stateText).toContain("cannot confirm they had two weeks");
     const row = await rowOf(b.org.id);
     expect(
-      await applyFounderDecision(prisma, b.org.id, "close", on(8), { early: false, ended: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail }),
-    ).toMatchObject({ ok: false });
+      await applyFounderDecision(prisma, b.org.id, "close", on(8), { early: false, ended: false, seenEndsAt: row.endsAt, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail }),
+    ).toMatchObject({ ok: false, reason: expect.stringContaining("has not had every reminder") });
     await run(b.owner.email, on(19));
     expect((await rowOf(b.org.id, on(19))).state).toBe("decide");
   });
@@ -1181,8 +1181,8 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       await run(b.owner.email, now);
       const row = await rowOf(b.org.id, now);
       expect([days, row.mayGiveExtraWeek]).toEqual([days, false]);
-      const seen = { early: false, ended: false, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail };
-      expect(await applyFounderDecision(prisma, b.org.id, "extra_week", now, seen)).toMatchObject({ ok: false });
+      const seen = { early: false, ended: false, seenEndsAt: row.endsAt, seenFeedbackAt: null, seenUpdatedAt: row.updatedAt, seenOwnerEmail: row.ownerEmail };
+      expect(await applyFounderDecision(prisma, b.org.id, "extra_week", now, seen)).toMatchObject({ ok: false, reason: expect.stringContaining("not waiting on an extra week") });
     }
   });
 
@@ -1692,6 +1692,100 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await prisma.featureEntitlement.count({ where: { workspaceId: { in: ids }, active: true } })).toBe(0);
   });
 
+  it("turns off every workspace its grants named, though more than fifty have changed hands", async () => {
+    const [b, taker] = [await business({ endsIn: -1 }), await business({ enrol: false })];
+    const ids = Array.from({ length: 60 }, (_, i) => `${b.workspace.id}-gone-${i}`);
+    await prisma.workspace.createMany({
+      data: ids.map((id) => ({ id, name: id, slug: id, ownerId: taker.owner.id, status: "READY" as const })),
+    });
+    await prisma.featureEntitlement.createMany({
+      data: ids.map((workspaceId) => ({ workspaceId, sku: AddonSku.TECHNICIAN_SEATS, active: true, stripePriceId: COMPLIMENTARY_PRICE_ID })),
+    });
+    await prisma.subscriptionEvent.createMany({
+      data: ids.map((workspaceId) => ({ userId: b.owner.id, eventType: "FOUNDING_TRIAL_GRANTED", payload: { workspaceId } })),
+    });
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    expect(await prisma.featureEntitlement.count({ where: { workspaceId: { in: ids }, active: true } })).toBe(0);
+  });
+
+  /** Technicians in a business, and the owner's plan once the trial is closed. */
+  async function technicians(organizationId: string, count: number) {
+    for (let i = 0; i < count; i++) {
+      const tech = await prisma.user.create({ data: { email: `${S}-${made.length}-tech@test.local`, role: "USER", organizationId } });
+      made.push(tech.id);
+    }
+  }
+  const takesPlan = (ownerId: string) =>
+    prisma.user.update({
+      where: { id: ownerId },
+      data: { createdAt: ago(200), subscriptionStatus: "ACTIVE", subscriptionId: `sub_${ownerId}` },
+    });
+
+  it("asks an owner of two businesses for a seat for each technician in both, from either", async () => {
+    const b = await business({ endsIn: -1 });
+    const second = await prisma.organization.create({ data: { name: `${S}-two`, ownerId: b.owner.id } });
+    await technicians(second.id, 3);
+    await prisma.userInvite.create({
+      data: { email: `${S}-inv@test.local`, token: `${S}-inv`, role: "USER", organizationId: b.org.id, createdById: b.owner.id, expiresAt: new Date(Date.now() + DAY) },
+    });
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    for (const { id } of [b.org, second]) {
+      expect(await isTrialSeatLocked(prisma, id)).toBe(true);
+      expect(await seatsNeededToBuy(prisma, id, 1)).toBe(4);
+    }
+  });
+
+  it("asks the trial's own team to pay for seats, not the team of whoever has its workspace now", async () => {
+    const [b, taker] = [await business({ endsIn: -1 }), await business({ enrol: false })];
+    await grantOn(b.owner.id, b.workspace.id, 20);
+    await technicians(b.org.id, 3);
+    await technicians(taker.org.id, 1);
+    // The taker had no workspace of their own, and the trial's owner has made another.
+    await prisma.workspace.delete({ where: { id: taker.workspace.id } });
+    await prisma.workspace.update({ where: { id: b.workspace.id }, data: { ownerId: taker.owner.id } });
+    const tag = `${b.workspace.id}-next`;
+    await prisma.workspace.create({ data: { name: tag, slug: tag, ownerId: b.owner.id, status: "READY" } });
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    await takesPlan(b.owner.id);
+    await takesPlan(taker.owner.id);
+    expect(await isTrialSeatLocked(prisma, b.org.id)).toBe(true);
+    expect(await seatsNeededToBuy(prisma, b.org.id, 1)).toBe(3);
+    expect(await seatsOn(b.workspace.id)).toMatchObject({ active: false, stripePriceId: null });
+    expect(await isTrialSeatLocked(prisma, taker.org.id)).toBe(false);
+  });
+
+  it.each([[true, "sub_bought"], [false, null]] as const)("does not take seats they bought for seats the trial gave (still paid for: %s)", async (active, stripeSubscriptionId) => {
+    const b = await business({ endsIn: -1 });
+    await grantOn(b.owner.id, b.workspace.id, 20);
+    await technicians(b.org.id, 1);
+    // An older workspace, where the bought seat is counted.
+    const tag = `${b.workspace.id}-older`;
+    const older = await prisma.workspace.create({
+      data: { name: tag, slug: tag, ownerId: b.owner.id, status: "READY", createdAt: ago(300) },
+    });
+    const bought = { active, seats: 1, stripePriceId: "price_x", stripeSubscriptionId };
+    await prisma.featureEntitlement.create({ data: { workspaceId: older.id, sku: AddonSku.TECHNICIAN_SEATS, ...bought } });
+    expect(await closeNow(b)).toMatchObject({ ok: true });
+    expect(await seatsOn(older.id)).toMatchObject(bought);
+    expect((await seatsOn(b.workspace.id)).active).toBe(false);
+  });
+
+  it("does not close a trial that has run out when a payment lands first", async () => {
+    const b = await business({ endsIn: -1 });
+    const seen = await view(b.org.id, false);
+    let closing: Promise<unknown> = Promise.resolve();
+    await prisma.$transaction(async (tx) => {
+      await lockUser(tx, b.owner.id);
+      closing = applyFounderDecision(prisma, b.org.id, "close", NOW, seen);
+      await new Promise((r) => setTimeout(r, 300));
+      await tx.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: "ACTIVE", subscriptionId: "sub_race" } });
+    });
+    expect(await closing).toMatchObject({ ok: false });
+    expect((await seatsOn(b.workspace.id)).active).toBe(true);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).subscriptionStatus).toBe("ACTIVE");
+  });
+
   it("keeps technicians on the free seats to be paid for, and asks for a seat for each", async () => {
     const b = await business({ endsIn: -1 });
     await prisma.user.update({ where: { id: b.owner.id }, data: { createdAt: ago(200) } });
@@ -1767,6 +1861,14 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await prisma.user.update({ where: { id: b.owner.id }, data: { subscriptionId: "" } });
     expect(await rowOf(b.org.id)).toMatchObject({ canClose: true });
     expect(await closeNow(b)).toMatchObject({ ok: true });
+    // So that a new grant, which looks for none, can be made.
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).subscriptionId).toBeNull();
+
+    const early = await business();
+    await prisma.user.update({ where: { id: early.owner.id }, data: { subscriptionId: "" } });
+    expect(await applyFounderDecision(prisma, early.org.id, "close", NOW, await view(early.org.id))).toMatchObject({ ok: true });
+    expect(await rowOf(early.org.id)).toMatchObject({ canReopen: true });
+    expect(await applyFounderDecision(prisma, early.org.id, "reopen", NOW, await view(early.org.id))).toMatchObject({ ok: true });
   });
 
   it("starts emails only for the business the grant named", async () => {
