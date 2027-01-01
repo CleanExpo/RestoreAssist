@@ -42,6 +42,41 @@ describe("parseOfficeIntake keeps text as typed (RA-8515)", () => {
   });
 });
 
+describe("parseOfficeIntake email length", () => {
+  const email = `${"A".repeat(63)}@${("b".repeat(59) + ".").repeat(3)}example.co`;
+
+  it("rejects a 255-character email even when its first 254 characters are valid", () => {
+    const parsed = parseOfficeIntake({ ...base, insuredEmail: email + "m" });
+    expect(parsed).toEqual({ ok: false, fields: { insuredEmail: "Enter a valid email address" } });
+  });
+
+  it.each(["jane\u0000@example.com", "jane\uD800@example.com"])(
+    "rejects %j instead of cleaning it into another address",
+    (insuredEmail) => {
+      expect(parseOfficeIntake({ ...base, insuredEmail })).toEqual({
+        ok: false,
+        fields: { insuredEmail: "Enter a valid email address" },
+      });
+    },
+  );
+
+  it("does not turn a look-alike letter into a plain one", () => {
+    const parsed = parseOfficeIntake({ ...base, insuredEmail: "\u212Aate@Example.com" });
+    expect(parsed.ok && parsed.data.insuredEmail).toBe("\u212Aate@example.com");
+  });
+
+  it.each(["a&b@example.com", "a%b@example.com", "o'brien@example.com"])("saves the job with %s", (insuredEmail) => {
+    const parsed = parseOfficeIntake({ ...base, insuredEmail });
+    expect(parsed.ok && parsed.data.insuredEmail).toBe(insuredEmail);
+  });
+
+  it("keeps all 254 characters after trimming and lowercasing", () => {
+    expect(email).toHaveLength(254);
+    const parsed = parseOfficeIntake({ ...base, insuredEmail: `  ${email}  ` });
+    expect(parsed.ok && parsed.data.insuredEmail).toBe(email.toLowerCase());
+  });
+});
+
 describe("makeSafeStateFromResponse (RA-8515)", () => {
   it("reads true and false as they are", () => {
     expect(makeSafeStateFromResponse(true)).toBe("seeded");

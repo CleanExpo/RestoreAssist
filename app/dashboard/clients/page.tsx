@@ -274,7 +274,7 @@ export default function ClientsPage() {
       const response = await fetch(`/api/clients/${selectedClient.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify({ ...values, loadedEmail: selectedClient.email }),
       });
 
       if (response.ok) {
