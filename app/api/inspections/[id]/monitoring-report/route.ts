@@ -28,7 +28,12 @@ import {
   pickReferenceReadings,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
-import { DRYING_READING_SELECT, judgeAsSigned, type DryingReading } from "@/lib/drying-goal/evidence";
+import {
+  DRYING_READING_SELECT,
+  judgeAsSigned,
+  loadSharedRoomNames,
+  type DryingReading,
+} from "@/lib/drying-goal/evidence";
 
 /** Format a Date to a YYYY-MM-DD string in local time */
 function toDateKey(date: Date): string {
@@ -251,7 +256,7 @@ async function buildReport(
       ? dailyLogs[dailyLogs.length - 1].dryingStatus
       : "NO_DATA";
   const { points } = judgeAsSigned(
-    { rows: allReadings, sharedRoomNames: [] },
+    { rows: allReadings, sharedRoomNames: await loadSharedRoomNames(prisma, inspectionId) },
     inspection.dryingGoalRecord?.materialTargets,
     inspection.dryingGoalRecord?.finalReadingsSnapshot,
   );

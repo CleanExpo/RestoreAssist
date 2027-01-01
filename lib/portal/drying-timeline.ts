@@ -17,6 +17,7 @@ import {
   pickReferenceReadings,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
+import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
 
 const DEFAULT_CATEGORY = "Category 2";
 const DEFAULT_CLASS = "Class 2";
@@ -105,12 +106,13 @@ export function buildDryingTimeline(
   const waterClass = input.targetClass ?? DEFAULT_CLASS;
 
   const states: AreaDryingState[] = [];
-  // Reference readings set the goal; they are not themselves drying progress.
-  const references = pickReferenceReadings(input.readings);
 
   for (const area of input.areas) {
     const areaReadings = input.readings
-      .filter((r) => r.location === area.roomZoneId && isProgressReading(r))
+      .filter(
+        (r) =>
+          r.location === area.roomZoneId && isProgressReading(r) && isMoistureContentUnit(r.unit),
+      )
       .map((r) => ({ ...r, recordedAt: new Date(r.recordedAt) }))
       .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
 
@@ -120,8 +122,15 @@ export function buildDryingTimeline(
     // plasterboard wall). Each material is judged on its own latest reading
     // against its own drying goal — never against another material's goal.
     // RA-9362: each depth too, so a dry surface never hides a wet subsurface.
-    const materials = groupByMaterialAndDepth(areaReadings).map((readings) =>
-      assessMaterial(readings, references, now, category, waterClass),
+    // And each meter scale, held to a reference taken on that scale.
+    const materials = groupByMaterialDepthAndScale(areaReadings).map((readings) =>
+      assessMaterial(
+        readings,
+        pickReferenceReadings(input.readings.filter((r) => sameScale(r, readings[0]))),
+        now,
+        category,
+        waterClass,
+      ),
     );
 
     // Complete only when every monitored material is at its own goal.
@@ -227,13 +236,22 @@ function buildProjectedEstimate(
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
 }
 
-/** Split readings by material and depth, preserving each group's chronological order. */
-function groupByMaterialAndDepth<T extends { surfaceType: string; depth: string | null }>(
+const sameScale = (a: { unit: string | null }, b: { unit: string | null }) =>
+  meterScale(a.unit) === meterScale(b.unit);
+
+/** Split readings by material, depth and meter scale, each group in chronological order. */
+function groupByMaterialDepthAndScale<
+  T extends { surfaceType: string; depth: string | null; unit: string | null },
+>(
   readings: T[],
 ): T[][] {
   const groups = new Map<string, T[]>();
   for (const r of readings) {
-    const key = JSON.stringify([r.surfaceType, r.depth]);
+    const key = JSON.stringify([
+      r.surfaceType,
+      (r.depth ?? "").trim().toLowerCase(),
+      meterScale(r.unit),
+    ]);
     const group = groups.get(key);
     if (group) group.push(r);
     else groups.set(key, [r]);

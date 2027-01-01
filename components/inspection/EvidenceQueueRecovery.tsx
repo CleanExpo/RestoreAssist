@@ -238,7 +238,7 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
               type="button"
               onClick={() => saveBackup(
                 entry,
-                new Blob([JSON.stringify({ type: entry.type, savedAt: entry.queuedAt, takenAt: readingMoment(entry).takenAt, reading: entry.payload }, null, 2)], { type: "application/json" }),
+                new Blob([JSON.stringify({ type: entry.type, savedAt: entry.queuedAt, ...readingMoment(entry), timeConfirmed: entry.timeConfirmed === true, reading: entry.payload }, null, 2)], { type: "application/json" }),
                 `reading-${entry.id}.json`,
               )}
               className="rounded border px-2 py-1"

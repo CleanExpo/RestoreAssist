@@ -214,13 +214,15 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
   const attempt = (async () => {
     try {
       const askedAt = Date.now();
+      const asked = performance.now();
       const response = await fetch("/api/auth/offline-context", { credentials: "same-origin", cache: "no-store", signal: controller.signal });
       if (generation !== started) return null;
       const answeredAt = Date.now();
+      const took = performance.now() - asked;
       const body = response.ok ? await response.json() : null;
       const owner = body ? parseOfflineOwner(body.owner) : null;
       if (generation !== started) return null;
-      noteServerTime(body?.serverTime, askedAt, answeredAt);
+      noteServerTime(body?.serverTime, askedAt, answeredAt, took);
       if (!owner || owner.userId !== userId) {
         // Only a definite answer ends the device copy: the server says this is
         // not a signed-in session (401), or it names someone else. A 5xx or a

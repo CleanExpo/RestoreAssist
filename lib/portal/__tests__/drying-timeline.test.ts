@@ -386,3 +386,43 @@ describe("buildDryingTimeline — per-material reference goals (RA-8508 + RA-853
     expect(states[0].estimateLabel).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
   });
 });
+
+describe("buildDryingTimeline - meter scales and depth labels (RA-9362)", () => {
+  const row = (moistureLevel: number, recordedAt: Date, over: object = {}) => ({
+    location: "Hall",
+    surfaceType: "timber",
+    depth: "Surface",
+    moistureLevel,
+    recordedAt,
+    isBaseline: false,
+    unit: "PERCENT_MC",
+    invalidatedAt: null,
+    ...over,
+  });
+  const label = (...readings: ReturnType<typeof row>[]) =>
+    buildDryingTimeline({ areas: [{ id: "h", roomZoneId: "Hall" }], readings, now: NOW })[0].estimateLabel;
+
+  it("a dry reading on one meter scale never finishes a wet one on the other", () => {
+    const refs = ["WME", "PERCENT_MC"].map((unit) =>
+      row(12, FIVE_DAYS_AGO, { location: "Hallway", isBaseline: true, unit }),
+    );
+    const wet = row(40, FIVE_DAYS_AGO, { unit: "WME" });
+    expect(label(wet, row(8, NOW))).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+    expect(label(...refs, wet, row(8, NOW))).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+    expect(label(...refs, wet, row(8, NOW), row(11, NOW, { unit: "WME" }))).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+  });
+
+  it("holds a reading to the reference taken on its own scale", () => {
+    const refs = [
+      row(9, FIVE_DAYS_AGO, { location: "Hallway", isBaseline: true, unit: "WME" }),
+      row(14, NOW, { location: "Hallway", isBaseline: true }),
+    ];
+    expect(label(...refs, row(12, NOW, { unit: "WME" }))).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+  });
+
+  it("reads 'surface' and ' Surface' as one depth, and ignores humidity", () => {
+    expect(
+      label(row(40, FIVE_DAYS_AGO, { depth: " surface" }), row(8, NOW), row(70, NOW, { unit: "RH" })),
+    ).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+  });
+});

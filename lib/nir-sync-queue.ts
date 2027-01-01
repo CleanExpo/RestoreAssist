@@ -172,6 +172,7 @@ export interface SyncQueueEntry {
    */
   takenAt?: string;
   clockOffsetMs?: number;
+  clockErrorMs?: number;
   /** RA-9362 - in the failed list until the user checks the time it was taken. */
   checkTime?: boolean;
   /** RA-9362 - the user was shown the time taken and chose to send it. */
@@ -194,6 +195,8 @@ export interface SyncQueueEntry {
    * the server knows the key, and ends when the job refuses it as finished.
    */
   sendAnywayFrom?: string;
+  /** RA-9362 - how far the clock was from the server's when they chose that. */
+  sendAnywayOffsetMs?: number;
   /**
    * RA-7968 - the server could not say whether this reading arrived and its key
    * has expired. It waits in the failed list; only an explicit Retry sends it.
@@ -308,7 +311,7 @@ export async function queueWrite(
     ...entry
   }: Omit<
     SyncQueueEntry,
-    "id" | "queuedAt" | "retryCount" | "status" | "takenAt" | "clockOffsetMs"
+    "id" | "queuedAt" | "retryCount" | "status" | "takenAt" | "clockOffsetMs" | "clockErrorMs"
   > & {
     id?: string;
     /** RA-9362 - from captureMoment(), called as Save was pressed. */
@@ -577,7 +580,11 @@ export async function retryFailedEntry(id: string, timeShown = false): Promise<b
       firstSentAt: earliestUncertainSend(entry),
       ...(entry.checkTime ? { checkTime: undefined, timeConfirmed: true } : {}),
       ...(mayAlreadyBeOnJob(entry)
-        ? { mayBeOnJob: undefined, sendAnywayFrom: new Date().toISOString() }
+        ? {
+            mayBeOnJob: undefined,
+            sendAnywayFrom: new Date().toISOString(),
+            sendAnywayOffsetMs: clockOffsetNow(),
+          }
         : {}),
     };
   });
@@ -794,8 +801,20 @@ function earlierSendOutlivedItsKey(entry: SyncQueueEntry): boolean {
   const sentAt = entry.sendAnywayFrom ?? earliestUncertainSend(entry);
   if (sentAt === undefined) return false;
   const at = Date.parse(sentAt);
-  return !Number.isFinite(at) || Date.now() - at >= MOISTURE_VERIFY_AFTER_MS;
+  if (!Number.isFinite(at)) return true;
+  const age = Date.now() - at;
+  // RA-9362: the key ages by the server's clock. If this one was changed since
+  // the send, its own count is wrong by the change.
+  const then = entry.sendAnywayFrom
+    ? entry.sendAnywayOffsetMs
+    : (entry.firstSentOffsetMs ?? entry.clockOffsetMs);
+  const now = clockOffsetNow();
+  const changedBy = then === undefined || now === undefined ? 0 : now - then;
+  return Math.max(age, age + changedBy) >= MOISTURE_VERIFY_AFTER_MS;
 }
+
+/** RA-9362 - the account check showed that an earlier send's key has expired. */
+class EarlierSendUnknownError extends Error {}
 
 /**
  * RA-7968 - only a person can say whether this reading arrived. The panel warns
@@ -813,7 +832,11 @@ export function mayAlreadyBeOnJob(entry: SyncQueueEntry): boolean {
 
 /** RA-9362 - an entry from before the time was recorded has only `queuedAt`. */
 export function readingMoment(entry: SyncQueueEntry): CaptureMoment {
-  return { takenAt: entry.takenAt ?? entry.queuedAt, clockOffsetMs: entry.clockOffsetMs };
+  return {
+    takenAt: entry.takenAt ?? entry.queuedAt,
+    clockOffsetMs: entry.clockOffsetMs,
+    clockErrorMs: entry.clockErrorMs,
+  };
 }
 
 /** Rows the server inserts, so a repeat past the key's life is a second row. */
@@ -877,6 +900,7 @@ async function drainQueueImpl(): Promise<number> {
     }
     // Before this send: a refusal below proves only that THIS send saved nothing.
     const sentEarlier = earliestUncertainSend(entry) !== undefined;
+    let notOnJob = false;
 
     try {
       // Room conditions have no look-up, so past the key's life only the user
@@ -902,6 +926,7 @@ async function drainQueueImpl(): Promise<number> {
           continue;
         }
         // "missing": the server does not hold this reading, so POST it.
+        notOnJob = true;
       }
 
       // RA-1762 — sketch-save entries piggyback the staleness check on
@@ -941,11 +966,12 @@ async function drainQueueImpl(): Promise<number> {
         stamp?.set,
         stamp?.undo,
         isInsertedReading(entry.type)
-          ? () => ({
-              [TAKEN_AT_HEADER]: String(
-                takenAtOnServer(readingMoment(entry), entry.timeConfirmed === true),
-              ),
-            })
+          ? () => {
+              const at = takenAtOnServer(readingMoment(entry), entry.timeConfirmed === true);
+              // Asked again: the check above used the clock as it was measured before.
+              if (!notOnJob && earlierSendOutlivedItsKey(entry)) throw new EarlierSendUnknownError();
+              return { [TAKEN_AT_HEADER]: String(at) };
+            }
           : undefined,
       );
 
@@ -1030,6 +1056,10 @@ async function drainQueueImpl(): Promise<number> {
       // RA-9362 - nothing was sent. Ask the user rather than guess the time.
       if (error instanceof ReadingTimeUncertainError) {
         await markEntryFailed(db, entry.id, { checkTime: true, timeConfirmed: undefined });
+        continue;
+      }
+      if (error instanceof EarlierSendUnknownError) {
+        await markEntryFailed(db, entry.id, { mayBeOnJob: true });
         continue;
       }
       // Not this reading's fault: it waits for the next drain, retries intact.

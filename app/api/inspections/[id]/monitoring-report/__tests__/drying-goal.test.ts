@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
   session: vi.fn(),
   readable: vi.fn(),
   findUnique: vi.fn(),
+  rooms: vi.fn(),
 }));
 
 vi.mock("next-auth", () => ({ getServerSession: m.session }));
@@ -21,7 +22,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertInspectionAssignedWrite: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { inspection: { findUnique: m.findUnique } },
+  prisma: { inspection: { findUnique: m.findUnique }, sketchRoom: { findMany: m.rooms } },
 }));
 
 import { GET } from "../route";
@@ -70,6 +71,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   m.session.mockResolvedValue({ user: { id: "u1" } });
   m.readable.mockResolvedValue({ ok: true, data: {} });
+  m.rooms.mockResolvedValue([]);
 });
 
 describe("monitoring report drying goal (RA-8508)", () => {
@@ -145,5 +147,15 @@ describe("the headline covers every spot, not only the last day's (RA-9362)", ()
       hallDry,
     ]);
     expect(r.overallDryingStatus).toBe(expected);
+  });
+
+  it("is not achieved when a wet and a dry reading name a room that two rooms share", async () => {
+    const readings = [
+      reading({ id: "wet", location: "Bedroom", moistureLevel: 40, recordedAt: day("2") }),
+      reading({ id: "dry", location: "Bedroom", moistureLevel: 8, recordedAt: day("3") }),
+    ];
+    expect((await report(readings)).overallDryingStatus).toBe("ACHIEVED");
+    m.rooms.mockResolvedValue([{ name: "Bedroom" }, { name: "bedroom " }]);
+    expect((await report(readings)).overallDryingStatus).toBe("PROGRESSING");
   });
 });

@@ -197,7 +197,7 @@ describe("a time that can't be trusted", () => {
 describe("measuring the clock", () => {
   it("ignores an answer too slow to place the server's time", async () => {
     const { clock } = await boot();
-    clock.noteServerTime(START + DAY, START, START + 2 * MIN);
+    clock.noteServerTime(START + DAY, START, START + 2 * MIN, 2 * MIN);
     expect(clock.captureMoment().clockOffsetMs).toBe(0);
     expect(() => clock.takenAtOnServer(clock.captureMoment(), false)).toThrow(clock.ServerTimeUnavailableError);
   });
@@ -209,11 +209,25 @@ describe("measuring the clock", () => {
     expect(clock.takenAtOnServer(readings.readingMoment(old), true)).toBe(START);
   });
 
-  it("keeps a close measurement over a slow one that agrees with it", async () => {
+  it("ignores an answer during which the clock was changed", async () => {
     const { clock } = await boot();
-    // Nearly all the delay came before the server looked at its clock.
-    clock.noteServerTime(START + 18_000, START, START + 18_000);
-    expect(clock.captureMoment().clockOffsetMs).toBe(0);
+    // 45 s fast, then put right while the answer took 45 s: no time seemed to pass.
+    clock.noteServerTime(START, START + 45_000, START + 45_000, 45_000);
+    expect(() => clock.takenAtOnServer(clock.captureMoment(), false)).toThrow(clock.ServerTimeUnavailableError);
+    clock.noteServerTime(START, START + 15_000, START + 15_000, 15_000);
+    expect(() => clock.takenAtOnServer(clock.captureMoment(), false)).toThrow(clock.ServerTimeUnavailableError);
+  });
+
+  it("counts how far out the clock could have been when the reading was taken", async () => {
+    const { clock } = await boot();
+    // 60 s fast, but a 20 s answer made it look like 50. Put back to 35 s fast since.
+    at(START + 20_000, MIN);
+    clock.noteServerTime(START + 20_000, START + MIN, START + MIN + 20_000, 20_000);
+    const moment = clock.captureMoment();
+    expect(moment.clockOffsetMs).toBe(-50_000);
+    at(START + HOUR, 35_000);
+    clock.noteServerTime(server, Date.now(), Date.now(), 0);
+    expect(() => clock.takenAtOnServer(moment, false)).toThrow(clock.ReadingTimeUncertainError);
   });
 
   it("asks when a slow answer could be hiding a changed clock", async () => {
@@ -221,7 +235,7 @@ describe("measuring the clock", () => {
     const moment = clock.captureMoment();
     // 25 s forward since, which a 16 s answer makes look like 17.
     at(START + MIN, 25_000);
-    clock.noteServerTime(START + MIN, START + MIN + 9_000, START + MIN + 25_000);
+    clock.noteServerTime(START + MIN, START + MIN + 9_000, START + MIN + 25_000, 16_000);
     expect(() => clock.takenAtOnServer(moment, false)).toThrow(clock.ReadingTimeUncertainError);
   });
 });
@@ -246,8 +260,26 @@ describe("a reading sent as soon as it is saved", () => {
     at(START + HOUR, 90_000);
     ticks(HOUR);
     expect(app.clock.takenAtHeader(app.clock.captureMoment())).toEqual({});
-    app.clock.noteServerTime(undefined, START);
+    app.clock.noteServerTime(undefined, START, START, 0);
     expect(app.clock.takenAtHeader(app.clock.captureMoment())).toEqual({});
+  });
+
+  it("says nothing when a slow check and a small jump could add up to too much", async () => {
+    ticks(0);
+    const { clock } = await boot();
+    at(START + 12_000, 0);
+    clock.noteServerTime(START, START, START + 12_000, 12_000);
+    at(START + MIN, -15_000);
+    ticks(48_000);
+    expect(clock.takenAtHeader(clock.captureMoment())).toEqual({});
+  });
+
+  it("vouches for no time once the clock is behind the page's timer", async () => {
+    ticks(0);
+    const app = await boot();
+    at(START + HOUR, -MIN);
+    ticks(HOUR);
+    expect(app.clock.captureMoment().clockOffsetMs).toBeUndefined();
   });
 });
 
@@ -309,6 +341,27 @@ it("finds it when the clock was put right between saving and the lost send", asy
   expect(app.posts("/job/moisture")).toHaveLength(sends);
   expect(await failed(app)).toMatchObject([{ id: "a", mayBeOnJob: true }]);
 });
+
+it.each(["moisture-reading", "environmental-data"] as const)(
+  "%s: a send's key ages by the server's clock, not one that was fast at the time",
+  async (type) => {
+    const app = await boot();
+    await save(app, "a", { timeConfirmed: true }, type);
+    const answered = app.fetchMock.getMockImplementation()!;
+    app.fetchMock.mockImplementation(async (url, init) => {
+      if (init?.method === "POST") throw new TypeError("connection lost");
+      return answered(url, init);
+    });
+    at(START + MIN, 3 * HOUR);
+    await app.readings.drainQueue();
+    expect(app.posts("/job/")).toHaveLength(1);
+    // Put right since: this clock counts 22 hours from that send, the server 25.
+    at(START + 25 * HOUR, 0);
+    await app.readings.drainQueue();
+    expect(app.posts("/job/")).toHaveLength(1);
+    expect(await failed(app)).toMatchObject([{ id: "a", mayBeOnJob: true }]);
+  },
+);
 
 it("a retry pressed where the time was never shown leaves it waiting for the answer", async () => {
   const app = await boot();

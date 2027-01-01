@@ -7,13 +7,16 @@
  * was. A clock that is wrong by a steady amount is corrected silently.
  *
  * Not detected: a clock put forward AND back again between two checks, when the
- * reading is sent later than the false time.
+ * reading is sent later than the false time. The page's own timer can't tell
+ * that from a phone that slept, because the timer may stop while it sleeps.
  */
 import { CLOCK_TOLERANCE_MS, TAKEN_AT_HEADER } from "./captured-at";
 
 const ANCHOR_KEY = "restoreassist-clock-anchor";
 /** A slower answer can't place the server's time closely enough. */
 const SLOWEST_CHECK_MS = 20 * 1000;
+/** The clock and the page's timer never agree exactly over a check. */
+const CHECK_MISMATCH_MS = 500;
 
 interface Anchor {
   /** Server time minus device time. */
@@ -29,6 +32,8 @@ export interface CaptureMoment {
   takenAt: string;
   /** Absent when the clock could not be vouched for. */
   clockOffsetMs?: number;
+  /** How far out that figure can be. */
+  clockErrorMs?: number;
 }
 
 /** From the latest account check only: null when it gave no usable time. */
@@ -36,19 +41,21 @@ let latest: (Anchor & { elapsedAt: number }) | null = null;
 /** Kept in memory too, for a browser that refuses storage. */
 let anchor: Anchor | null = null;
 
-export function noteServerTime(serverTime: unknown, sentAt: number, receivedAt = Date.now()): void {
+/** `tookMs` is the round trip by the page's timer, which a clock change can't alter. */
+export function noteServerTime(
+  serverTime: unknown,
+  sentAt: number,
+  receivedAt: number,
+  tookMs: number,
+): void {
   latest = null;
-  const took = receivedAt - sentAt;
   if (typeof serverTime !== "number" || !Number.isFinite(serverTime)) return;
-  if (took < 0 || took > SLOWEST_CHECK_MS) return;
-  const offsetMs = Math.round(serverTime - (sentAt + took / 2));
-  const errorMs = Math.ceil(took / 2);
-  // A slow answer that fits a closer one from before adds nothing to it.
-  const before = lastAnchor();
-  const closer =
-    before !== null && before.errorMs < errorMs && Math.abs(before.offsetMs - offsetMs) <= errorMs;
+  if (tookMs < 0 || tookMs > SLOWEST_CHECK_MS) return;
+  // The clock was changed, or the phone slept, while the answer was on its way.
+  if (Math.abs(receivedAt - sentAt - tookMs) > CHECK_MISMATCH_MS) return;
   anchor = {
-    ...(closer ? { offsetMs: before.offsetMs, errorMs: before.errorMs } : { offsetMs, errorMs }),
+    offsetMs: Math.round(serverTime - (receivedAt - tookMs / 2)),
+    errorMs: Math.ceil(tookMs / 2) + CHECK_MISMATCH_MS,
     measuredAt: receivedAt,
   };
   latest = { ...anchor, elapsedAt: performance.now() };
@@ -73,12 +80,28 @@ function lastAnchor(): Anchor | null {
 export function captureMoment(): CaptureMoment {
   const now = Date.now();
   const known = lastAnchor();
-  // Earlier than the last check means the clock has been put back since.
-  const trusted = known !== null && now >= known.measuredAt - CLOCK_TOLERANCE_MS;
+  // Earlier than the last check, or behind the page's timer, means the clock has
+  // been put back since. Ahead of the timer may only mean the phone slept.
+  const putBack =
+    known === null ||
+    now < known.measuredAt - CLOCK_TOLERANCE_MS ||
+    (latest !== null && aheadOfTimer(latest) < -CLOCK_TOLERANCE_MS);
   return {
     takenAt: new Date(now).toISOString(),
-    ...(trusted ? { clockOffsetMs: known.offsetMs } : {}),
+    ...(putBack ? {} : { clockOffsetMs: known.offsetMs, clockErrorMs: known.errorMs }),
   };
+}
+
+/** How much further this device's clock has moved than the page's timer since a check. */
+function aheadOfTimer(check: { measuredAt: number; elapsedAt: number }): number {
+  return Date.now() - check.measuredAt - (performance.now() - check.elapsedAt);
+}
+
+/** Both figures, as far out as they can be, still say the clock was left alone. */
+function sameClock(moment: Omit<CaptureMoment, "takenAt">, now: Anchor): boolean {
+  if (moment.clockOffsetMs === undefined || moment.clockErrorMs === undefined) return false;
+  const apart = Math.abs(moment.clockOffsetMs - now.offsetMs);
+  return apart + moment.clockErrorMs + now.errorMs <= CLOCK_TOLERANCE_MS;
 }
 
 /** How far the clock is from the server's now, or undefined when it isn't known. */
@@ -96,17 +119,13 @@ export class ServerTimeUnavailableError extends Error {}
  * `confirmed` means the person has said the time shown to them is right.
  */
 export function takenAtOnServer(
-  moment: { takenAt: string; clockOffsetMs?: number },
+  moment: CaptureMoment,
   confirmed: boolean,
 ): number {
   if (!latest) throw new ServerTimeUnavailableError("The server gave no time to compare with");
   const serverNow = Date.now() + latest.offsetMs;
-  const agrees =
-    moment.clockOffsetMs !== undefined &&
-    // Counting what a slow check could have hidden.
-    Math.abs(moment.clockOffsetMs - latest.offsetMs) + latest.errorMs <= CLOCK_TOLERANCE_MS;
   const at = Date.parse(moment.takenAt) + (confirmed ? 0 : (moment.clockOffsetMs ?? 0));
-  if ((!confirmed && !agrees) || !(at > 0) || at > serverNow + CLOCK_TOLERANCE_MS) {
+  if ((!confirmed && !sameClock(moment, latest)) || !(at > 0) || at > serverNow + CLOCK_TOLERANCE_MS) {
     throw new ReadingTimeUncertainError("The time this reading was taken needs checking");
   }
   return Math.min(at, serverNow);
@@ -119,10 +138,7 @@ export function takenAtOnServer(
  * step with the page's own timer since.
  */
 export function takenAtHeader(moment: CaptureMoment): Record<string, string> {
-  if (!latest || moment.clockOffsetMs === undefined) return {};
-  if (Math.abs(moment.clockOffsetMs - latest.offsetMs) > CLOCK_TOLERANCE_MS) return {};
-  const byClock = Date.now() - latest.measuredAt;
-  const byTimer = performance.now() - latest.elapsedAt;
-  if (Math.abs(byClock - byTimer) > CLOCK_TOLERANCE_MS) return {};
+  if (!latest || !sameClock(moment, latest)) return {};
+  if (Math.abs(aheadOfTimer(latest)) + latest.errorMs > CLOCK_TOLERANCE_MS) return {};
   return { [TAKEN_AT_HEADER]: String(Date.parse(moment.takenAt) + latest.offsetMs) };
 }
