@@ -410,7 +410,9 @@ export function SetupShell({
     }
 
     await refreshSession();
-    window.location.assign('/dashboard/onboarding?welcome=1');
+    // Activation wrote the sample job and lifted the setup gate, so the
+    // first-report steps (all under /dashboard) open instead of bouncing.
+    window.location.assign('/onboarding/first-report');
   };
 
   // RA-7427 — leave the wizard with one tap. Same three-step discipline as

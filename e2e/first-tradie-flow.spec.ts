@@ -97,14 +97,9 @@ test("first tradie tomorrow: signup → setup → inspection → report → invo
     await page.goto("/signup");
     await page.getByLabel(/full name/i).fill("First Tradie");
     await page.getByLabel(/email/i).fill(email);
-    // The signup form renders password + confirm-password text inputs alongside
-    // a "Show password" / "Show confirm password" toggle button. The toggle
-    // shares the accessible name, so we target the textbox role explicitly to
-    // avoid a strict-mode locator collision.
+    // The show-password control shares a name with the field, so target the
+    // textbox itself.
     await page.getByRole("textbox", { name: /^password$/i }).fill(password);
-    await page
-      .getByRole("textbox", { name: /confirm password/i })
-      .fill(password);
     await page.getByRole("checkbox", { name: /i agree/i }).check();
     await page.getByRole("button", { name: /create account/i }).click();
     await page.waitForURL(/\/(dashboard|setup)/, { timeout: 20_000 });
@@ -221,7 +216,16 @@ test("first tradie tomorrow: signup → setup → inspection → report → invo
       )
       .toBe("READY");
     await finish.click();
-    await page.waitForURL(/\/dashboard\/onboarding\?welcome=1/, { timeout: 20_000 });
+    // Activation lands on the first-report steps. Follow the first one: it
+    // must open the sample job activation seeded, not bounce to /setup.
+    await page.waitForURL(/\/onboarding\/first-report/, { timeout: 20_000 });
+    await expect(page.getByRole("heading", { name: /open the sample job/i })).toBeVisible({
+      timeout: 10_000,
+    });
+    await page.getByRole("link", { name: /^open the sample$/i }).click();
+    await page.waitForURL(/\/dashboard\/reports\/[^/?#]+/, { timeout: 20_000 });
+    expect(page.url()).not.toContain("/setup");
+    await page.goto("/dashboard/onboarding?welcome=1");
     // A new account's first dashboard visit opens the product tour, a modal
     // that hides the page behind it from role queries (it opened here on the
     // production build). Dismiss it through the endpoint its "Skip tour"

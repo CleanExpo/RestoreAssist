@@ -12,6 +12,7 @@ import { rejectIfBreached } from "@/lib/auth/password-breach";
 import { verifyBotId } from "@/lib/auth/botid";
 import { track } from "@/lib/analytics/track";
 import { signupAttribution } from "@/lib/analytics/attribution";
+import { recordPublicFunnelEvent } from "@/lib/analytics/record-signup-funnel";
 import { apiError } from "@/lib/api-errors";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { canonicalEmail, lockEmailIdentity } from "@/lib/email-identity";
@@ -316,6 +317,11 @@ export async function POST(request: NextRequest) {
           hasOrganization: true,
           method: "credentials",
           attribution: signupAttribution(request.headers),
+        }).catch(() => {}),
+        recordPublicFunnelEvent({
+          eventName: "signup_succeeded",
+          attribution: signupAttribution(request.headers),
+          userId: updatedUser.id,
         }).catch(() => {}),
       ]);
       let capTimer: ReturnType<typeof setTimeout> | undefined;

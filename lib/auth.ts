@@ -27,6 +27,7 @@ import { TRIAL_DAYS } from "@/lib/billing/constants";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { headers } from "next/headers";
 import { track } from "@/lib/analytics/track";
+import { recordPublicFunnelEventWithin } from "@/lib/analytics/record-signup-funnel";
 import { signupAttribution } from "@/lib/analytics/attribution";
 import { canonicalEmail, lockEmailIdentity } from "@/lib/email-identity";
 
@@ -473,6 +474,11 @@ export const authOptions: NextAuthOptions = {
           hasOrganization: false,
           method: "oauth",
           attribution,
+        });
+        await recordPublicFunnelEventWithin({
+          eventName: "signup_succeeded",
+          attribution,
+          userId: user.id,
         });
       } catch (err) {
         console.error(

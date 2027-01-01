@@ -39,6 +39,7 @@ import { readPlace, stillHere, unimportedPage } from "@/lib/integrations/unimpor
 import { cameIn, isSentOut, notImportable, readMarks } from "@/lib/integrations/synced-marks";
 import { asTicked, countParam, readIds, readObject, readRows, searchParam } from "@/lib/integrations/import-request";
 import { canCreateReport, deductCreditsAndTrackUsage } from "@/lib/report-limits";
+import { recordFirstReportCreated } from "@/lib/analytics/record-signup-funnel";
 import { saveFirstReportEvent } from "@/lib/analytics/first-report-saved";
 import { mirrorToPostHog } from "@/lib/analytics/track";
 
@@ -468,6 +469,7 @@ export async function POST(
           mirrorToPostHog(session.user.id, "first_report_saved", {
             reportId: saved.report.id,
           });
+          recordFirstReportCreated(session.user.id).catch(() => {});
         }
         imported.push(externalId);
       } catch (err) {

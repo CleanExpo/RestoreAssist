@@ -13,6 +13,8 @@ export type FirstTouch = {
   campaign?: string;
   content?: string;
   term?: string;
+  /** Campaign ref captured at /start. Not an account identifier. */
+  ref?: string;
   referrer?: string;
   landing?: string;
   at?: string;
@@ -25,6 +27,7 @@ const UNSUPPORTED_LABEL_CHAR = /(?![\u200C\u200D])[\p{C}\p{Zl}\p{Zp}]/u;
 
 const KEYS: (keyof FirstTouch)[] = [
   ...CAMPAIGN_KEYS,
+  "ref",
   "referrer",
   "landing",
   "at",
@@ -142,6 +145,11 @@ export function syncMarketing(doc: CookieJar, page: Page, capture = false): Mark
         if (label) touch[key] = label;
       }
     }
+    const ref = q.get("ref");
+    if (ref && !UNSUPPORTED_LABEL_CHAR.test(ref) && !clickIds.some((id) => ref.includes(id))) {
+      const label = campaignLabel(ref);
+      if (label) touch.ref = label;
+    }
     if (!touch.source && GOOGLE_CLICK_KEYS.some((key) => q.getAll(key).some(Boolean))) touch.source = "google-ads";
     if (!touch.source && q.getAll("fbclid").some(Boolean)) touch.source = "meta";
     if (doc.referrer) {
@@ -155,7 +163,7 @@ export function syncMarketing(doc: CookieJar, page: Page, capture = false): Mark
     if (cookieValue(doc, PREFERENCE) === ALLOW) {
       let value = MARKER + encodeURIComponent(JSON.stringify(touch));
       // Keep the source and core campaign fields before lower-priority labels.
-      for (const key of [...CAMPAIGN_KEYS].reverse()) {
+      for (const key of ["ref", ...[...CAMPAIGN_KEYS].reverse()] as const) {
         if (value.length <= MAX_TOUCH_VALUE_LENGTH) break;
         delete touch[key];
         value = MARKER + encodeURIComponent(JSON.stringify(touch));
@@ -209,4 +217,76 @@ export function parseFirstTouch(raw: string | undefined | null): FirstTouch | nu
     if (clean) out[key] = clean;
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+function cleanTouchValue(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const clean = value.replace(/[^\x20-\x7E]/g, "").trim().slice(0, MAX_LEN);
+  return clean || undefined;
+}
+
+/**
+ * The public hostname this request came in on. Taken from the headers, not the
+ * request URL: behind the production listener that URL carries the listener
+ * address (0.0.0.0), so our own pages would look like an outside source.
+ */
+export function siteHostFromHeaders(headers: Pick<Headers, "get">): string {
+  const host =
+    headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    headers.get("host")?.trim() ||
+    "restoreassist.app";
+  return host.split(":")[0] || host;
+}
+
+/** Hostname of an external referrer. Same-site and unparseable values are dropped. */
+export function externalReferrerHost(
+  referrer: string | null | undefined,
+  siteHost: string,
+): string | undefined {
+  if (!referrer) return undefined;
+  try {
+    const host = new URL(referrer).hostname.toLowerCase();
+    if (!host) return undefined;
+    // www.restoreassist.app and other subdomains are the same site.
+    const own = siteHost.toLowerCase().replace(/^www\./, "");
+    const bare = host.replace(/^www\./, "");
+    if (bare === own || bare.endsWith(`.${own}`)) return undefined;
+    return host.slice(0, MAX_LEN);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The tags on the address of one page request. Counted without a user id and
+ * never stored on the device: only signupAttribution, which needs the visitor's
+ * permission, may be linked to an account.
+ */
+export function firstTouchFromUrl(input: {
+  searchParams: URLSearchParams;
+  referrer: string | null | undefined;
+  siteHost: string;
+  landing: string;
+}): FirstTouch | null {
+  const out: FirstTouch = {};
+  const source = cleanTouchValue(input.searchParams.get("utm_source"));
+  const medium = cleanTouchValue(input.searchParams.get("utm_medium"));
+  const campaign = cleanTouchValue(input.searchParams.get("utm_campaign"));
+  const content = cleanTouchValue(input.searchParams.get("utm_content"));
+  const term = cleanTouchValue(input.searchParams.get("utm_term"));
+  const ref = cleanTouchValue(input.searchParams.get("ref"));
+  if (source) out.source = source;
+  if (medium) out.medium = medium;
+  if (campaign) out.campaign = campaign;
+  if (content) out.content = content;
+  if (term) out.term = term;
+  if (ref) out.ref = ref;
+  if (!out.source && input.searchParams.get("gclid")) out.source = "google-ads";
+  if (!out.source && input.searchParams.get("fbclid")) out.source = "meta";
+  const referrer = externalReferrerHost(input.referrer, input.siteHost);
+  if (referrer) out.referrer = referrer;
+  const landing = cleanTouchValue(input.landing);
+  if (landing) out.landing = landing;
+  out.at = new Date().toISOString();
+  return Object.keys(out).length > 1 ? out : null;
 }

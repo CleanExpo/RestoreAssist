@@ -69,6 +69,8 @@ vi.mock("@/lib/security-audit", () => ({
 vi.mock("@/lib/workspace/provision", () => ({
   ensureWorkspaceForUser: (...args: unknown[]) => ensureWorkspaceForUser(...args),
 }));
+const recordPublicFunnelEvent = vi.hoisted(() => vi.fn(async (_event: unknown) => {}));
+vi.mock("@/lib/analytics/record-signup-funnel", () => ({ recordPublicFunnelEvent }));
 vi.mock("@/lib/analytics/track", () => ({
   track: (...args: unknown[]) => track(...args),
 }));
@@ -297,6 +299,12 @@ describe("POST /api/auth/register — marketing permission", () => {
         ? { source: "café", landing: "/report-check", at: expect.any(String) }
         : pref === "allow-v1" ? touch : null,
     });
+    // The funnel row carries the same user, so it follows the same permission.
+    expect(recordPublicFunnelEvent.mock.calls).toEqual([[{
+      eventName: "signup_succeeded",
+      userId: "user-1",
+      attribution: (track.mock.calls[0][2] as { attribution: unknown }).attribution,
+    }]]);
   });
 });
 

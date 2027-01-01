@@ -149,6 +149,7 @@ const STAFF_FILES: Record<string, string[]> = {
     "app/dashboard/admin/content-gate/page.tsx",
     "app/dashboard/admin/founding-trial/layout.tsx",
     "app/dashboard/admin/layout.tsx",
+    "app/dashboard/admin/signup-funnel/page.tsx",
     "app/dashboard/governance/layout.tsx",
     "app/dashboard/governance/page.tsx",
     "app/dashboard/layout.tsx",
@@ -236,6 +237,7 @@ const RECORD_READS: Record<string, string> = {
   "app/api/pilot/observations/route.ts":
     "POST: the caller's own job. GET: our measurement figures, never a person or a job",
   "app/api/pilot/readiness/route.ts": "finished jobs and pilot figures for totals; no row is returned",
+  "app/dashboard/admin/signup-funnel/page.tsx": "weekly counts of sign-up visits by source, never a person",
 };
 
 const RECORD_MODELS = [
@@ -398,6 +400,9 @@ describe("who may ask whether a login is staff", () => {
         "app/api/pilot/readiness/route.ts": [
           "prisma.pilotObservation.findMany({ select: { id: true, claimId: true, observationType: true, value: true, group: true, inspectionId: true, recordedByUserId: true, context: true, notes: true, createdAt: true, }, orderBy: { createdAt: "asc" }, take: MAX_PILOT_OBSERVATIONS, })",
           "(prisma as any).inspection.findMany({ where: { status: "COMPLETED" }, select: { id: true, inspectionDate: true, completedAt: true, userId: true, status: true, user: { select: { organizationId: true }, }, }, orderBy: { completedAt: "desc" }, take: MAX_COMPLETED_INSPECTIONS_FOR_CYCLE_TIME, })",
+        ],
+        "app/dashboard/admin/signup-funnel/page.tsx": [
+          "prisma.$queryRaw<FunnelCount[]>\` SELECT to_char(date_trunc('week', "createdAt"), 'YYYY-MM-DD') AS "weekStart", "eventName", "referrerHost", COUNT(*)::int AS "count" FROM "PublicFunnelEvent" WHERE "createdAt" >= \${since} AND "eventName" IN ('signup_viewed', 'signup_succeeded') GROUP BY 1, 2, 3\`",
         ],
       }
     `);

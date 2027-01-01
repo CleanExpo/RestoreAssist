@@ -145,7 +145,7 @@
     "app/portal/page.tsx": 1,
     "app/portal/reports/[id]/page.tsx": 1,
     "app/sign/[token]/page.tsx": 1,
-    "app/signup/page.tsx": 1,
+    "app/signup/SignupForm.tsx": 1,
     "app/solutions/page.tsx": 1,
     "components/admin/PilotReadinessCommandCentre.tsx": 1,
     "components/ai-elements/agent.tsx": 1,

@@ -14,6 +14,7 @@
 import type { Prisma } from "@prisma/client";
 import { mirrorToPostHog } from "@/lib/analytics/track";
 import { saveFirstEvent } from "@/lib/analytics/first-event";
+import { recordFirstReportCreated } from "@/lib/analytics/record-signup-funnel";
 import { prisma } from "@/lib/prisma";
 
 const EVENT = "first_report_saved";
@@ -26,7 +27,10 @@ export async function recordFirstReportSaved(
     const first = await prisma.$transaction((tx) =>
       saveFirstReportEvent(tx, userId, properties),
     );
-    if (first) mirrorToPostHog(userId, EVENT, properties);
+    if (first) {
+      mirrorToPostHog(userId, EVENT, properties);
+      recordFirstReportCreated(userId).catch(() => {});
+    }
   } catch (error) {
     console.error("[analytics] first report event was not saved:", error);
   }

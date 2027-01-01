@@ -36,6 +36,8 @@ vi.mock("@/lib/billing/constants", () => ({ TRIAL_DAYS: 15 }));
 
 const signup = vi.hoisted(() => ({ headers: vi.fn(), track: vi.fn() }));
 vi.mock("next/headers", () => ({ headers: signup.headers }));
+const recordPublicFunnelEventWithin = vi.hoisted(() => vi.fn(async (_event: unknown) => {}));
+vi.mock("@/lib/analytics/record-signup-funnel", () => ({ recordPublicFunnelEventWithin }));
 vi.mock("@/lib/analytics/track", () => ({ track: signup.track }));
 
 import { NextRequest } from "next/server";
@@ -88,6 +90,12 @@ describe("OAuth signup marketing permission", () => {
         ? { source: "café", landing: "/report-check", at: expect.any(String) }
         : pref === "allow-v1" ? touch : null,
       });
+      // The funnel row carries the same user, so it follows the same permission.
+      expect(recordPublicFunnelEventWithin.mock.calls).toEqual([[{
+        eventName: "signup_succeeded",
+        userId: "oauth-1",
+        attribution: signup.track.mock.calls[0][2].attribution,
+      }]]);
     },
   );
 });

@@ -120,6 +120,16 @@ describe("marketing consent", () => {
       expect(signup()?.source).toBe("next");
     });
   }
+  it("remembers a ref only after permission, and never one holding a click id", () => {
+    const at = (query: string, choice: "allow" | "decline") => {
+      const { doc, signup } = browser();
+      setMarketing(doc, new URL("/signup?" + query, origin), choice);
+      return signup()?.ref;
+    };
+    expect(at("ref=chatgpt", "allow")).toBe("chatgpt");
+    expect(at("ref=chatgpt", "decline")).toBeUndefined();
+    expect(at("gclid=abc123&ref=x-abc123", "allow")).toBeUndefined();
+  });
   it.each(["", "decline-v1", "invalid"])("rejects legacy attribution with preference %s", (pref) => {
     const { doc, signup, jar } = browser({
       ra_marketing: pref,
