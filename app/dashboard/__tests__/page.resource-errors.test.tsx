@@ -47,6 +47,8 @@ beforeEach(() => {
   // RA-8665: the home page shows the add-on packs; an empty catalogue keeps
   // their own load state out of these resource tests.
   responses["/api/addons/catalog"] = () => json({ addons: [], owned: [] });
+  // The evening summary card hides itself on a refusal; not under test here.
+  responses["/api/owner-summary"] = () => json({ error: "Forbidden" }, 403);
   fetchMock = vi.fn((url: string) => {
     const path = url.split("?")[0];
     if (!responses[path]) throw new Error(`Unexpected synthetic request: ${path}`);
