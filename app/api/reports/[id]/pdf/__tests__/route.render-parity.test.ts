@@ -401,6 +401,8 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                         "timezone": true,
                       },
                     },
+                    "organizationLeftAt": true,
+                    "organizationLeftId": true,
                     "role": true,
                   },
                 },

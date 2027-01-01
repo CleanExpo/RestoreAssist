@@ -1,9 +1,7 @@
 import { reportState } from "@/lib/report-state";
-import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
 import {
@@ -25,7 +23,7 @@ import {
   totalRevenue as revenueOf,
   type ReportPeriod,
 } from "@/lib/analytics/report-period";
-import { askedFilters, figuresFor, readAsOf } from "@/lib/analytics/report-query";
+import { askedFilters, figuresFor, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 
 /**
  * The point of the chart a day belongs to: the day itself for up to a month, or
@@ -36,9 +34,10 @@ import { askedFilters, figuresFor, readAsOf } from "@/lib/analytics/report-query
 function chartPoint(period: ReportPeriod, dayOf: (at: Date) => Date) {
   const byDay = calendarDaysIn(period, dayOf) <= 31;
   const oneYear = dayOf(period.start).getFullYear() === dayOf(period.end).getFullYear();
+  const year = oneYear ? {} : ({ year: "numeric" } as const);
   return (day: Date): { key: string; label: string } => {
     if (byDay) {
-      return { key: dayKey(day), label: day.toLocaleDateString("en-AU", { month: "short", day: "numeric" }) };
+      return { key: dayKey(day), label: day.toLocaleDateString("en-AU", { month: "short", day: "numeric", ...year }) };
     }
     const week = Math.ceil(day.getDate() / 7);
     const label = `${day.toLocaleDateString("en-AU", { month: "short" })} Week ${week}`;
@@ -63,93 +62,6 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const dateRange = searchParams.get("dateRange") || "30days";
-    const userIdParam = searchParams.get("userId");
-
-    // If userId is provided, validate that the user belongs to the same organization
-    let targetUserId = session.user.id;
-    if (userIdParam && userIdParam !== session.user.id) {
-      // Re-validate the caller's role from the DB, not the JWT claim (CLAUDE.md
-      // rule 1: the session role is stale). A demoted admin/manager must lose
-      // cross-user access immediately, not at JWT expiry.
-      const currentUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { organizationId: true, role: true },
-      });
-
-      const isAdmin = currentUser?.role === "ADMIN";
-      const isManager = currentUser?.role === "MANAGER";
-
-      // Only Admins and Managers can view other users' analytics
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' analytics",
-          status: 403,
-        });
-      }
-
-      // Verify the target user is in the same organization
-      if (!currentUser?.organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-
-      const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
-        select: {
-          id: true,
-          organizationId: true,
-          role: true,
-          managedById: true,
-        },
-      });
-
-      if (!targetUser) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "User not found",
-          status: 404,
-        });
-      }
-
-      if (targetUser.organizationId !== currentUser.organizationId) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User is not in your organization",
-          status: 403,
-        });
-      }
-
-      // Admin: Can view Managers and Technicians (not other Admins)
-      if (isAdmin) {
-        if (targetUser.role === "ADMIN" && targetUser.id !== session.user.id) {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Cannot view other Admin accounts",
-            status: 403,
-          });
-        }
-      }
-
-      // Manager: Can only view Technicians (all Technicians in the organization)
-      if (isManager) {
-        if (targetUser.role !== "USER") {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Managers can only view Technicians' analytics",
-            status: 403,
-          });
-        }
-        // Managers can view any Technician in their organization (not just the ones they manage)
-        // This allows them to see analytics for all Technicians, similar to how Admins see all team members
-      }
-
-      targetUserId = userIdParam;
-    }
 
     const period = reportPeriod({
       dateRange,
@@ -168,8 +80,7 @@ export async function GET(request: NextRequest) {
       });
     }
     const dayOf = calendarDay(searchParams.get("timeZone"));
-    // The demo job every new account is given is not work.
-    const own = { ...(await ownRecords(targetUserId)), isSample: false };
+    const own = targetReports(session.user.id, searchParams.get("userId"));
     const {
       read: { reports, previous: previousReports, version },
       asOf,
@@ -488,6 +399,7 @@ export async function GET(request: NextRequest) {
       periodComparison,
     }));
   } catch (error) {
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "load" });
   }
 }

@@ -1,4 +1,4 @@
-import { recordEdit } from "@/lib/reports/record-edit";
+import { saveEdit } from "@/lib/reports/record-edit";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -87,10 +87,9 @@ export async function POST(request: NextRequest) {
       updateData.reportDepthLevel = "Optimised";
     }
 
-    const updatedReport = await prisma.report.update({
-      where: { id: reportId },
-      data: { ...updateData, ...(await recordEdit(user.id, report)) },
-    });
+    const updatedReport = await saveEdit(user.id, report.id, (edit, own, tx) =>
+      tx.report.update({ where: own, data: { ...updateData, ...edit } }),
+    );
 
     return NextResponse.json({
       // RA-8494: the saved report carries its money; a technician gets it without.

@@ -1,4 +1,4 @@
-import { recordEdit } from "@/lib/reports/record-edit";
+import { saveEdit } from "@/lib/reports/record-edit";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -361,13 +361,9 @@ export async function POST(
 
     const nirDataJson = JSON.stringify(nirData);
 
-    await prisma.report.update({
-      where: { id, ...(await ownRecords(session.user.id)) },
-      data: {
-        moistureReadings: nirDataJson,
-        ...(await recordEdit(session.user.id, report)),
-      },
-    });
+    await saveEdit(session.user.id, id, (edit, own, tx) =>
+      tx.report.update({ where: own, data: { moistureReadings: nirDataJson, ...edit } }),
+    );
 
     // Verify the data was saved correctly
     const savedReport = await prisma.report.findUnique({

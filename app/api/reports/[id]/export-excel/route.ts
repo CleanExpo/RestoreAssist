@@ -1,3 +1,4 @@
+import { MAKERS_TIME_ZONE, timeZoneReader } from "@/lib/reports/report-time-zone";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -60,7 +61,6 @@ export async function GET(
         user: {
           select: {
             name: true,
-            email: true,
             businessName: true,
             businessAddress: true,
             businessABN: true,
@@ -68,7 +68,7 @@ export async function GET(
             businessEmail: true,
             // RA-8281 B1: the creator's own price list, for resolveReportPricing.
             pricingConfig: true,
-            organization: { select: { timezone: true } },
+            ...MAKERS_TIME_ZONE,
           },
         },
         client: {
@@ -150,7 +150,7 @@ export async function GET(
       includeScope,
       includeEstimate,
       includePhotos,
-      timeZone: report.user?.organization?.timezone,
+      timeZone: await timeZoneReader()(report),
       pricingConfig: reportPricing.ok ? reportPricing.pricingConfig : null,
     });
 

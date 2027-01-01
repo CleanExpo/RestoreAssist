@@ -214,11 +214,12 @@ export const cents = (amount: number) =>
 
 /**
  * An amount in few characters: "$12.4K", or its dollars when it is less than a
- * thousand, so that $25 isn't shown as $0.0K.
+ * thousand, so that $25 isn't shown as $0.0K. Rounded as a decimal: $1,150 is
+ * 1.1499999999999999 thousand in binary, and is $1.2K.
  */
 export function shortMoney(amount: number): string {
   const size = Math.abs(cents(amount));
-  return size >= 1000 ? `${cents(amount) < 0 ? "-" : ""}$${(size / 1000).toFixed(1)}K` : fullMoney(amount);
+  return size >= 1000 ? `${cents(amount) < 0 ? "-" : ""}$${(Math.round(Number(`${size}e-2`)) / 10).toFixed(1)}K` : fullMoney(amount);
 }
 
 /** An amount in full: "$1,234", or "$30.50" when it has cents. The same everywhere it is shown. */

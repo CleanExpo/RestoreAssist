@@ -48,7 +48,16 @@ const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/;
  */
 export function zoneOfDate(value: Date | string | number, timezone?: string | null): string {
   const at = new Date(value).getTime();
-  if (at % 86_400_000 === 0 || (typeof value === "string" && PLAIN_DATE.test(value))) return "UTC";
+  return at % 86_400_000 === 0 ? "UTC" : zoneOfMoment(value, timezone);
+}
+
+/**
+ * The same for something that happened at a moment, such as when a report was
+ * made. Midnight in UTC is a moment like any other there: only text that is a
+ * day and no time is a day.
+ */
+export function zoneOfMoment(value: Date | string | number, timezone?: string | null): string {
+  if (typeof value === "string" && PLAIN_DATE.test(value)) return "UTC";
   return isTimezoneForCountry("AU", timezone) || isTimezoneForCountry("NZ", timezone)
     ? timezone
     : DEFAULT_ORGANIZATION_TIMEZONE.AU;

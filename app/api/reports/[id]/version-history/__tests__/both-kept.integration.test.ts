@@ -9,6 +9,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
 import { POST } from "../route";
 import { PUT } from "../../route";
+import { saveEdit } from "@/lib/reports/record-edit";
 
 const HAS_DB = !!process.env.DATABASE_URL;
 let id = "";
@@ -55,11 +56,13 @@ describe("the day a report was finished", () => {
         status: "COMPLETED", userId: h.userId, createdAt: ago(9), ...data,
       },
     });
-  const save = async (reportId: string, body: unknown) => {
-    const res = await PUT(
+  const put = (reportId: string, body: unknown) =>
+    PUT(
       new NextRequest("http://localhost/x", { method: "PUT", body: JSON.stringify(body) }),
       { params: Promise.resolve({ id: reportId }) },
     );
+  const save = async (reportId: string, body: unknown) => {
+    const res = await put(reportId, body);
     expect(res.status).toBe(200);
     return prisma.report.findUniqueOrThrow({ where: { id: reportId } });
   };
@@ -81,11 +84,66 @@ describe("the day a report was finished", () => {
 
   it.skipIf(!HAS_DB)("isn't a day still to come, but is one somebody gives", async () => {
     const job = await finished({ completionDate: ago(6), lastEditedAt: ago(6) });
-    expect((await save(job.id, { completionDate: ago(-5).toISOString() })).completionDate).toEqual(job.completionDate);
+    const refused = await put(job.id, { completionDate: ago(-5).toISOString(), detailedReport: "Not saved" });
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error.fields).toHaveProperty("completionDate");
+    expect(await prisma.report.findUniqueOrThrow({ where: { id: job.id } })).toEqual(job);
     const given = ago(3);
     const saved = await save(job.id, { completionDate: given.toISOString() });
     expect(saved.completionDate).toEqual(given);
     // Giving it is an edit, so it isn't taken for a due date later.
     expect(saved.lastEditedAt!.getTime()).toBeGreaterThan(given.getTime());
+  });
+
+  it.skipIf(!HAS_DB)("can be today where the business is, though that day hasn't begun in UTC", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-27T20:00:00Z") });
+    try {
+      const job = await finished({ completionDate: ago(6), lastEditedAt: ago(6) });
+      expect((await save(job.id, { completionDate: "2026-12-28" })).completionDate).toEqual(new Date());
+      expect((await put(job.id, { completionDate: "2026-12-29" })).status).toBe(400);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.skipIf(!HAS_DB)("isn't settled by a save that is refused", async () => {
+    const job = await finished({ completionDate: ago(2), lastEditedAt: ago(6) });
+    await expect(
+      saveEdit(h.userId, job.id, async () => {
+        throw new Error("refused");
+      }),
+    ).rejects.toThrow("refused");
+    expect(await prisma.report.findUniqueOrThrow({ where: { id: job.id } })).toEqual(job);
+  });
+
+  it.skipIf(!HAS_DB)("can't be changed by someone who has left the business since the request began", async () => {
+    const owner = await prisma.user.create({ data: { email: `history-owner-${Date.now()}@test.local`, role: "ADMIN" } });
+    const org = await prisma.organization.create({ data: { name: "History", ownerId: owner.id } });
+    const maker = await prisma.user.create({
+      data: { email: `history-maker-${Date.now()}@test.local`, role: "USER", organizationId: org.id },
+    });
+    const job = await finished({ userId: maker.id, completionDate: ago(6), lastEditedAt: ago(6) });
+    await prisma.userInvite.create({
+      data: {
+        token: `history-${Date.now()}`, email: maker.email!, role: "USER", organizationId: org.id, createdById: owner.id,
+        expiresAt: ago(-1), createdAt: ago(21), usedAt: ago(20), acceptedUserId: maker.id, acceptanceProvider: "password",
+      } as never,
+    });
+    try {
+      const write = (edit: object, where: { id: string }, tx: { report: typeof prisma.report }) =>
+        tx.report.update({ where, data: { ...edit, detailedReport: "Written" } });
+      expect((await saveEdit(maker.id, job.id, write as never) as typeof job).detailedReport).toBe("Written");
+      await prisma.user.update({
+        where: { id: maker.id },
+        data: { organizationId: null, organizationLeftId: org.id, organizationLeftAt: new Date() },
+      });
+      await expect(saveEdit(maker.id, job.id, write as never)).rejects.toMatchObject({ code: "P2025" });
+    } finally {
+      await prisma.report.deleteMany({ where: { userId: maker.id } });
+      await prisma.userInvite.deleteMany({ where: { organizationId: org.id } });
+      await prisma.user.updateMany({ where: { id: maker.id }, data: { organizationId: null } });
+      await prisma.organization.delete({ where: { id: org.id } });
+      await prisma.user.deleteMany({ where: { id: { in: [owner.id, maker.id] } } });
+    }
   });
 });

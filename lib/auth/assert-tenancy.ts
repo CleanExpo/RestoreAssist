@@ -308,6 +308,8 @@ export async function businessWork(
         by: ["userId"],
         where: {
           claimProgress: { isNot: null },
+          // The demo job they were given to look at is no claim left out.
+          isSample: false,
           OR: others.map((u) => ({ userId: u.id, createdAt: { lt: u.organizationLeftAt ?? undefined } })),
         },
       })

@@ -79,6 +79,7 @@ afterAll(async () => {
 interface Feed {
   activities: Array<{ id: string; type: string; description: string; actorId: string; timestamp: string }>;
   total: number;
+  remaining: number;
   nextCursor: string | null;
 }
 const ask = async (query: string): Promise<Feed> => {
@@ -112,12 +113,14 @@ it.skipIf(!process.env.DATABASE_URL)("finds every event of the kind asked for, h
   const seen: string[] = [];
   let at = "";
   do {
-    const { activities, total, nextCursor } = await ask(
+    const { activities, total, remaining, nextCursor } = await ask(
       `activityType=report_completed&userId=${userId}&limit=10${at && `&cursor=${encodeURIComponent(at)}`}`,
     );
     // These and the one finished in the first test, then the one below as well.
     expect(total).toBe(at ? 32 : 31);
     seen.push(...activities.map((a) => a.id));
+    // Listed and still to come are the same 31 all the way down.
+    expect(seen.length + remaining).toBe(31);
     // Something new at the top moves nobody onto a second page.
     if (!at) {
       await prisma.report.create({
@@ -168,6 +171,31 @@ it.skipIf(!process.env.DATABASE_URL)("shows an edit to a report finished before 
   const older = `cursor=${encodeURIComponent(`${day(3).toISOString()}_`)}x`;
   const events = (await ask(`userId=${userId}&limit=100&${older}`)).activities.filter((a) => a.id.includes(`${S}-edited`));
   expect(events).toMatchObject([{ type: "report_updated", timestamp: edited.toISOString(), actorId: userId }]);
+});
+
+it.skipIf(!process.env.DATABASE_URL)("puts an edit down to its editor, not to the report's maker", async () => {
+  const [ownerId, , technicianId, makerId] = people;
+  const made = day(2);
+  const edited = new Date(made.getTime() + 40_000);
+  const job = (name: string, over: Record<string, unknown>) =>
+    prisma.report.create({
+      data: {
+        id: `${S}-${name}`, jobNumber: `${S}-${name}`, title: name, clientName: "C", propertyAddress: "1 Test St",
+        hazardType: "WATER", insuranceType: "HOME", userId: makerId, createdAt: made, status: "DRAFT", ...over,
+      },
+    });
+  // Forty seconds after it was made is an edit too.
+  await job("helped", { lastEditedAt: edited, lastEditedBy: technicianId });
+  // The owner isn't one of the people listed, and it isn't the maker's doing.
+  await job("owner-helped", { lastEditedAt: edited, lastEditedBy: ownerId });
+  const updates = async (userId: string) =>
+    (await ask(`activityType=report_updated&limit=100&userId=${userId}&cursor=${encodeURIComponent(`${day(1.5).toISOString()}_x`)}`))
+      .activities.filter((a) => a.id.includes("helped"));
+  expect(await updates(technicianId)).toMatchObject([
+    { actorId: technicianId, timestamp: edited.toISOString(), description: `updated report ${S}-helped (DRAFT)` },
+  ]);
+  expect(await updates(makerId)).toEqual([]);
+  expect(await updates("")).toMatchObject([{ actorId: technicianId }]);
 });
 
 it.skipIf(!process.env.DATABASE_URL)("says what is known of each invitation, and when and as what people joined", async () => {
@@ -227,13 +255,58 @@ it.skipIf(!process.env.DATABASE_URL)("says what is known of each invitation, and
   expect((await ask(`activityType=member_joined&userId=${joiner.id}`)).activities).toMatchObject([
     { description: "joined the team as Technician", timestamp: usedAt.toISOString() },
   ]);
+  // A manager is shown that a technician accepted, whoever invited them.
+  const hired = await prisma.user.create({
+    data: { email: `${S}-hired@test.local`, role: "USER", organizationId, createdAt: day(4) },
+  });
+  people.push(hired.id);
+  await invite("hired", day(4.5), { usedAt: day(4), acceptedUserId: hired.id, acceptanceProvider: "password" });
+  h.userId = sender.id;
+  const seen = (await ask("activityType=invite_accepted")).activities;
+  h.userId = ownerId;
+  expect(seen).toMatchObject([{ actorId: hired.id }]);
   // No invitation on record: the role they have now isn't the one they joined with.
   expect(await said("member_joined", sender.id)).toEqual(["joined the team"]);
   // They came from another business, and nothing says when.
   expect(await said("member_joined", technicianId)).toEqual([]);
 });
 
-it.skipIf(!process.env.DATABASE_URL)("refuses a place it never gave", async () => {
-  const res = await GET(new NextRequest("http://localhost/api/team/activity?cursor=2"));
-  expect(res.status).toBe(400);
+it.skipIf(!process.env.DATABASE_URL).each([
+  "cursor=2", "cursor=2026-99-99T00:00:00.000Z_x", "cursor=2026-02-31T00:00:00.000Z_x",
+  "limit=1.5", "limit=7junk", "limit=0", "limit=-1", "limit=NaN", "userId=a&userId=b",
+  "dateRange=31", "roleFilter=OWNER", "activityType=everything",
+])("refuses %s, which it never offered", async (query) => {
+  expect((await GET(new NextRequest(`http://localhost/api/team/activity?${query}`))).status).toBe(400);
+});
+
+it.skipIf(!process.env.DATABASE_URL)("keeps someone's earlier work out when they leave as the feed is read", async () => {
+  const technicianId = people[2];
+  const read = prisma.$transaction.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+  // Between the list of people and what each of them made elsewhere.
+  const moved = vi.spyOn(prisma, "$transaction").mockImplementationOnce(((run: (tx: unknown) => unknown, options: unknown) =>
+    read(async (tx: typeof prisma) => {
+      const findMany = tx.user.findMany.bind(tx.user) as (...a: unknown[]) => Promise<unknown>;
+      let first = true;
+      const user = new Proxy(tx.user, {
+        get: (target, name) =>
+          name !== "findMany"
+            ? Reflect.get(target, name)
+            : async (...args: unknown[]) => {
+                const rows = await findMany(...args);
+                if (first) {
+                  first = false;
+                  await prisma.user.update({ where: { id: technicianId }, data: { organizationId: null } });
+                }
+                return rows;
+              },
+      });
+      return run(new Proxy(tx, { get: (target, name) => (name === "user" ? user : Reflect.get(target, name)) }));
+    }, options)) as never);
+  try {
+    const { activities } = await ask("limit=100&activityType=report_completed");
+    expect(activities.map((a) => a.description)).not.toContain(`completed report ${S}-theirs`);
+  } finally {
+    moved.mockRestore();
+    await prisma.user.update({ where: { id: technicianId }, data: { organizationId: orgs[0] } });
+  }
 });

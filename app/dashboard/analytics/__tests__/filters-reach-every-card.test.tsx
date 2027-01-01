@@ -118,6 +118,9 @@ it("sends the same filters to every card and the export", async () => {
     expect([...last(card)!.keys()], card).not.toEqual(expect.arrayContaining([expect.stringMatching(/^(dateRange|from|to)$/)]));
   }
 
+  // They stop at the moment the rest of the page does.
+  for (const card of ownWindow) expect(last(card)!.get("now"), card).toBe(last("")!.get("to"));
+
   // One period, to the millisecond: no card works out its own "now".
   const { from, to } = Object.fromEntries(last("") ?? []);
   expect(new Date(to).getTime() - new Date(from).getTime()).toBe(14 * 24 * 60 * 60 * 1000);
@@ -387,9 +390,16 @@ it("loads once when every card was read from the same reports", async () => {
 it("reads the cards again when a report changed between two of them, and never shows both", async () => {
   // The totals were read before the change and the summary after it.
   stamped((card, load) => (card === "" && load === 1 ? "old" : "new"));
+  // Every state the page passes through, not only the one it ends in.
+  const shown: string[] = [];
+  const watch = new MutationObserver(() => shown.push(document.body.textContent ?? ""));
+  watch.observe(document.body, { childList: true, subtree: true, characterData: true });
   render(<AnalyticsPage />);
   await screen.findByText("Read 2");
   await settle();
+  watch.disconnect();
+  expect(shown.length).toBeGreaterThan(0);
+  for (const text of shown) expect(text).not.toMatch(/Read 1|1 reports?\b/);
   expect(loads("")).toBe(2);
   expect(screen.getByText("2 reports")).toBeInTheDocument();
   expect(screen.queryByText(/may not agree/)).not.toBeInTheDocument();
@@ -506,6 +516,25 @@ it("keeps the cards with a window or people of their own when the person has no 
   expect(screen.getByText("Revenue forecast unavailable")).toBeInTheDocument();
   expect(screen.getByText(/recent activity couldn't be loaded/)).toBeInTheDocument();
   await waitFor(() => expect(loads("/monthly-volume")).toBe(1));
+});
+
+it("says so, and offers to try again, when the figures themselves never come", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    silent = ["/api/analytics"];
+    render(<AnalyticsPage />);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(field("Date range")).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(field("Date range")).toBeEnabled();
+    expect(screen.getByText(/Failed to load analytics/)).toBeInTheDocument();
+    silent = [];
+    fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(screen.queryByText(/Failed to load analytics/)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("shows the page without a card that never answers", async () => {

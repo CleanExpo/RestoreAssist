@@ -1,4 +1,3 @@
-import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -12,8 +11,8 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { pdfText } from "@/lib/pdf-text";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
-import { calendarDay, clientNamer, hazardName, reportPeriod, reportRevenue, totalRevenue as revenueOf } from "@/lib/analytics/report-period";
-import { analyticsTarget, figuresFor, statusFilter } from "@/lib/analytics/report-query";
+import { calendarDay, cents, clientNamer, hazardName, reportPeriod, reportRevenue, totalRevenue as revenueOf } from "@/lib/analytics/report-period";
+import { figuresFor, statusFilter, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 
 const exportRequest = z.strictObject({
   format: z.enum(["csv", "excel", "pdf"]),
@@ -21,7 +20,7 @@ const exportRequest = z.strictObject({
   /** The range the page chose, such as "30days", which decides the one before it. */
   range: z.string().min(1).nullish(),
   userId: z.string().min(1).nullish(),
-  hazardType: z.string().min(1).nullish(),
+  hazardType: z.string().trim().min(1).nullish(),
   status: z.string().min(1).nullish(),
   timeZone: z.string().min(1).nullish(),
   /** What the page's figures were read from. Without it the file stands alone. */
@@ -53,6 +52,10 @@ function formatDate(date: Date): string {
     day: "numeric",
   });
 }
+
+/** What one report is worth on average, to the cent the page gives it to. */
+const averageValue = (reports: Parameters<typeof revenueOf>[0]) =>
+  formatCurrency(reports.length > 0 ? cents(revenueOf(reports) / reports.length) : 0);
 
 /** What was asked for, each with its label. */
 type Asked = Array<[label: string, value: string]>;
@@ -147,14 +150,10 @@ async function exportReports(
     }
     const { start, end } = period;
     const dayOf = calendarDay(body.timeZone);
-    const target = await analyticsTarget(userId, body.userId);
-    if (!target.ok) return apiError(request, target);
 
     // Fetch reports for the date range
-    // The demo job every new account is given is not work.
-    const own = { ...(await ownRecords(target.userId)), isSample: false };
     const { reports, previous, version } = await figuresFor(
-      own,
+      targetReports(userId, body.userId),
       { hazardType: body.hazardType, status },
       period,
     );
@@ -201,6 +200,7 @@ async function exportReports(
     }
     return handlePDFExport(exportData, reports, asked);
   } catch (err) {
+    if (err instanceof TargetRefused) return apiError(request, err.target);
     return fromException(request, err, { stage: "export" });
   }
 }
@@ -238,9 +238,7 @@ async function handleExcelExport(
     { metric: "Total Revenue", value: formatCurrency(totalRevenue) },
     {
       metric: "Average Report Value",
-      value: formatCurrency(
-        reports.length > 0 ? totalRevenue / reports.length : 0,
-      ),
+      value: averageValue(reports),
     },
   ]);
 
@@ -307,13 +305,13 @@ const MARGIN = 14;
 const COLUMN_SHARES = [16, 10, 22, 16, 10, 10, 8, 8];
 
 const UNSHOWN_NOTE =
-  "* Some letters can't be shown in this PDF. Look the report up by its Report ID, or export as Excel or CSV to see them.";
+  "* Some letters can't be shown in this PDF. Look the report up by its Report ID, or export as Excel to see them.";
 
 /**
  * Every report, one row each. Long text wraps inside its own column, and a new
  * page repeats the headings.
  */
-function drawReportTable(doc: jsPDF, data: ExportRow[], top: number): void {
+function drawReportTable(doc: jsPDF, data: ExportRow[], top: number, unshownAbove: boolean): void {
   const lineHeight = 3.6;
   const gap = 2;
   const bottom = doc.internal.pageSize.getHeight() - MARGIN;
@@ -324,7 +322,7 @@ function drawReportTable(doc: jsPDF, data: ExportRow[], top: number): void {
   doc.setFontSize(8);
   let y = top;
 
-  let unshown = false;
+  let unshown = unshownAbove;
   const wrap = (cells: readonly string[]): string[][] =>
     cells.map((cell, i) => {
       const { text, whole } = pdfText(cell);
@@ -381,12 +379,30 @@ function handlePDFExport(
 
   // The period and the filters
   doc.setFontSize(11);
+  let unshown = false;
   for (const [label, value] of asked) {
     const { text, whole } = pdfText(value);
-    doc.text(`${label}: ${whole ? text : `${text || "(can't be shown)"} *`}`, pageWidth / 2, yPosition, { align: "center" });
-    yPosition += 6;
+    if (!whole) unshown = true;
+    // A long name goes over as many lines as it needs, inside the page.
+    const lines: string[] = doc.splitTextToSize(
+      `${label}: ${whole ? text : `${text || "(can't be shown)"} *`}`,
+      pageWidth - 2 * MARGIN,
+    );
+    for (const line of lines) {
+      if (yPosition > doc.internal.pageSize.getHeight() - MARGIN) {
+        doc.addPage();
+        yPosition = MARGIN + 6;
+      }
+      doc.text(line, pageWidth / 2, yPosition, { align: "center" });
+      yPosition += 6;
+    }
   }
   yPosition += 9;
+  // The totals stay together, with the first of the table under them.
+  if (yPosition > doc.internal.pageSize.getHeight() - 70) {
+    doc.addPage();
+    yPosition = 20;
+  }
 
   // Summary metrics
   doc.setFontSize(12);
@@ -398,7 +414,7 @@ function handlePDFExport(
   const summaryText = [
     `Total Reports: ${reports.length}`,
     `Total Revenue: ${formatCurrency(totalRevenue)}`,
-    `Average Value: ${formatCurrency(reports.length > 0 ? totalRevenue / reports.length : 0)}`,
+    `Average Value: ${averageValue(reports)}`,
   ];
 
   doc.setFontSize(10);
@@ -412,7 +428,7 @@ function handlePDFExport(
   doc.setFontSize(12);
   doc.text("Detailed Reports", MARGIN, yPosition);
   yPosition += 8;
-  drawReportTable(doc, data, yPosition);
+  drawReportTable(doc, data, yPosition, unshown);
 
   const pdfBuffer = Buffer.from(doc.output("arraybuffer"));
 

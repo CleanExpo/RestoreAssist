@@ -28,8 +28,6 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
-    // One client for all of it: what is rolled back isn't modelled here.
-    $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work((await import("@/lib/prisma")).prisma)),
     user: {
       findUnique: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -155,8 +153,7 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
     // Delivery 1: fresh outer row; inner SubscriptionEvent commits (recorded);
     // the activation updateMany throws -> outer catch marks FAILED -> 500.
     swe.create.mockResolvedValueOnce({});
-    // The start, then the checkout itself.
-    recSpy.mockResolvedValueOnce({ kind: "recorded" } as never).mockResolvedValueOnce({ kind: "recorded" } as never);
+    recSpy.mockResolvedValueOnce({ kind: "recorded" } as never);
     userUpdateMany.mockRejectedValueOnce(new Error("db blip on activation"));
 
     const res1 = await POST(makeRequest());
@@ -178,8 +175,7 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
       status: "FAILED",
       createdAt: new Date(),
     });
-    // The start, then the checkout itself.
-    recSpy.mockResolvedValueOnce({ kind: "deduped" } as never).mockResolvedValueOnce({ kind: "deduped" } as never);
+    recSpy.mockResolvedValueOnce({ kind: "deduped" } as never);
     userUpdateMany.mockResolvedValue({ count: 1 });
 
     const res2 = await POST(makeRequest());
@@ -236,8 +232,7 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
       status: "PENDING",
       createdAt: new Date(Date.now() - 6 * 60 * 1000),
     });
-    // The start, then the checkout itself.
-    recSpy.mockResolvedValueOnce({ kind: "deduped" } as never).mockResolvedValueOnce({ kind: "deduped" } as never);
+    recSpy.mockResolvedValueOnce({ kind: "deduped" } as never);
     userUpdateMany.mockResolvedValue({ count: 1 });
 
     const resStale = await POST(makeRequest());

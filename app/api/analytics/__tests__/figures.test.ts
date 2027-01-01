@@ -66,16 +66,17 @@ vi.mock("@/lib/prisma", () => {
         }),
     );
   };
+  const user = {
+    findUnique: async ({ where }: { where: { id: string } }) => db.users[where.id] ?? null,
+  };
   const prisma = {
     // Reports are read only through the client a transaction hands over, which
     // sees the database as it stood at one moment.
     $transaction: (run: (tx: unknown) => unknown, options: unknown) => {
       db.transactions.push(options);
-      return run({ report });
+      return run({ report, user });
     },
-    user: {
-      findUnique: async ({ where }: { where: { id: string } }) => db.users[where.id] ?? null,
-    },
+    user,
   };
   const report = {
       findMany: async ({ where, orderBy, take, cursor, skip = 0, select }: Query) => {
@@ -405,6 +406,17 @@ describe("analytics figures", () => {
     expect(text).toContain("$300.00");
   });
 
+  it("refuses a filter there isn't, instead of answering as if it weren't there", async () => {
+    for (const route of [main, completion, insights, monthly, projections, narrative, activity]) {
+      expect((await get(route, "hazard=Water")).status, route.name).toBe(400);
+    }
+    // What one card takes is no filter of another's.
+    expect((await get(main, "months=3")).status).toBe(400);
+    expect((await get(narrative, "period=month&dateRange=7days")).status).toBe(400);
+    const dateRange = { from: daysAgo(5).toISOString(), to: NOW.toISOString() };
+    expect((await csv({ format: "csv", dateRange, hazardType: " " })).status).toBe(400);
+  });
+
   it("refuses a filter given twice, instead of reading only the first", async () => {
     for (const route of [main, completion, insights, monthly, projections, narrative, activity]) {
       expect((await get(route, "status=DRAFT&status=APPROVED")).status).toBe(400);
@@ -425,6 +437,14 @@ describe("the chart's points", () => {
     expect(shown.map((p: { date: string; reports: number }) => [p.date, p.reports])).toEqual([
       ["Jan Week 1 2026", 1], ["Jan Week 1 2027", 1],
     ]);
+  });
+
+  it("names the year of each day when the days are of two", async () => {
+    db.reports = [report(new Date("2026-12-30T02:00:00Z")), report(new Date("2027-01-02T02:00:00Z"))];
+    const dates = async (from: string, to: string) => (await points(from, to)).map((p: { date: string }) => p.date);
+    vi.setSystemTime(new Date("2027-01-05T02:00:00Z"));
+    expect(await dates("2026-12-28", "2027-01-03")).toEqual(["30 Dec 2026", "2 Jan 2027"]);
+    expect(await dates("2026-12-28", "2026-12-31")).toEqual(["30 Dec"]);
   });
 
   it("goes by day for a whole month, and by week past it", async () => {
@@ -750,6 +770,8 @@ describe("recent activity", () => {
     expect(await titles("dateRange=7days")).toEqual(["Edited this week", "Finished this week", "Begun this week"]);
     expect(await titles("dateRange=7days&limit=2")).toEqual(["Edited this week", "Finished this week"]);
     expect(await titles("dateRange=90days&limit=1")).toEqual(["Edited this week"]);
+    // However few are listed, it says how many there are.
+    expect((await get(activity, "dateRange=7days&limit=1")).body.total).toBe(3);
   });
 
   it("lists a report on the day of the event it names, or not at all", async () => {
@@ -938,6 +960,41 @@ describe("whose reports count", () => {
     const { text } = await csv({ format: "csv", dateRange: { from: daysAgo(30).toISOString(), to: NOW.toISOString() } });
     expect(text.trim().split("\n")).toHaveLength(2);
   });
+});
+
+describe("someone who moves while their figures are read", () => {
+  it.each<[string, () => Promise<{ status: number; body: unknown }>]>([
+    ["main", () => get(main, "userId=tech")],
+    ["completion", () => get(completion, "userId=tech")],
+    ["insights", () => get(insights, "userId=tech")],
+    ["monthly", () => get(monthly, "userId=tech")],
+    ["projections", () => get(projections, "userId=tech")],
+    ["narrative", () => get(narrative, "userId=tech&refresh=1")],
+    ["activity", () => get(activity, "userId=tech")],
+  ])("isn't looked for in the business they went to: %s", async (_name, ask) => {
+    db.reports = [report(daysAgo(1), { userId: "tech", title: "Made there" })];
+    expect((await ask()).status).toBe(200);
+    db.meanwhile = () => { db.users.tech = { ...db.users.tech, organizationId: "other" }; };
+    const answer = await ask();
+    expect(answer.status).toBe(403);
+    expect(JSON.stringify(answer)).not.toContain("Made there");
+  });
+});
+
+it("stops the forecast and the months at the moment the page was read", async () => {
+  db.reports = [report(daysAgo(2)), report(new Date(+NOW - 60_000))];
+  const at = new Date(+NOW - 3_600_000).toISOString();
+  expect((await get(monthly)).body.summary.totalReports).toBe(2);
+  expect((await get(monthly, `now=${at}`)).body.summary.totalReports).toBe(1);
+  const total = async (query: string) =>
+    (await get(projections, query)).body.historical.reduce((sum: number, d: { revenue: number }) => sum + d.revenue, 0);
+  expect(await total("")).toBe(200);
+  expect(await total(`now=${at}`)).toBe(100);
+  for (const card of [monthly, projections]) {
+    for (const bad of ["", "soon", "2026-12-27", "2026-99-99T00:00:00Z"]) {
+      expect((await get(card, `now=${bad}`)).status, bad).toBe(400);
+    }
+  }
 });
 
 describe("the revenue forecast", () => {
@@ -1242,6 +1299,45 @@ it("doesn't round an hour's work to no days", async () => {
   db.reports = [report(daysAgo(2), { status: "COMPLETED", completionDate: new Date(+daysAgo(2) + 3_600_000) })];
   const { overall } = (await get(completion)).body;
   for (const days of [overall.avgDays, overall.medianDays, overall.p95Days]) expect(days).toBeCloseTo(1 / 24, 9);
+});
+
+it("gives the same average in the file as on the page", async () => {
+  // Half of 200.21 is held as a hair under 100.105.
+  db.reports = [report(daysAgo(1), { totalCost: 100.21 }), report(daysAgo(2), { totalCost: 100 })];
+  const shown = (await get(main)).body.kpis.avgReportValue.formatted.replace(/[^\d.]/g, "");
+  expect(shown).toBe("100.11");
+  const dateRange = { from: daysAgo(30).toISOString(), to: NOW.toISOString() };
+  const file = async (format: string) => {
+    const res = await (exportReports as Route)(
+      new NextRequest("http://localhost/api/analytics/export", { method: "POST", body: JSON.stringify({ format, dateRange }) }),
+    );
+    return Buffer.from(await res.arrayBuffer());
+  };
+  expect((await file("pdf")).toString("latin1")).toContain("Average Value: $100.11");
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load((await file("excel")) as never);
+  const rows = workbook.getWorksheet("Summary")!.getSheetValues() as unknown[][];
+  expect(rows.find((row) => row?.[1] === "Average Report Value")?.[2]).toBe("$100.11");
+});
+
+it("keeps a long name inside the page, and explains its star", async () => {
+  const name = `${"Wilhelmina ".repeat(30)}Ngāti`;
+  db.users.tech = { ...db.users.tech, name: `${name} 王`, email: "tess@example.com" } as never;
+  db.reports = [report(daysAgo(3), { userId: "tech" })];
+  const res = await (exportReports as Route)(
+    new NextRequest("http://localhost/api/analytics/export", {
+      method: "POST",
+      body: JSON.stringify({
+        format: "pdf", userId: "tech", dateRange: { from: daysAgo(7).toISOString(), to: NOW.toISOString() },
+      }),
+    }),
+  );
+  const pdf = Buffer.from(await res.arrayBuffer()).toString("latin1");
+  const printed = [...pdf.matchAll(/\(((?:[^()\\]|\\.)*)\) Tj/g)].map(([, text]) => text);
+  const first = printed.findIndex((text) => text.startsWith("Reports By:"));
+  expect(printed[first].length).toBeLessThan(160);
+  expect(printed[first + 1]).toContain("Wilhelmina");
+  expect(printed.some((text) => text.startsWith("* Some letters can't be shown"))).toBe(true);
 });
 
 it("prints in the file the hour its period stops at, and what was left out of it", async () => {

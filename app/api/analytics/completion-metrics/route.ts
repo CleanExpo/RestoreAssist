@@ -1,8 +1,6 @@
-import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   calendarDay,
@@ -12,7 +10,7 @@ import {
   reportPeriod,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
-import { everyRow, askedFilters, readAsOf } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 import { average, median, calculatePercentiles } from "@/lib/analytics-utils";
 
 export async function GET(request: NextRequest) {
@@ -29,87 +27,6 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const dateRange = searchParams.get("dateRange") || "90days";
-    const userIdParam = searchParams.get("userId");
-
-    // If userId is provided, validate that the user belongs to the same organization
-    let targetUserId = session.user.id;
-    if (userIdParam && userIdParam !== session.user.id) {
-      // Re-validate the caller's role from the DB, not the JWT claim (CLAUDE.md
-      // rule 1: the session role is stale). A demoted admin/manager must lose
-      // cross-user access immediately, not at JWT expiry.
-      const currentUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { organizationId: true, role: true },
-      });
-
-      const isAdmin = currentUser?.role === "ADMIN";
-      const isManager = currentUser?.role === "MANAGER";
-
-      // Only Admins and Managers can view other users' analytics
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' analytics",
-          status: 403,
-        });
-      }
-
-      if (!currentUser?.organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-
-      const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
-        select: {
-          id: true,
-          organizationId: true,
-          role: true,
-          managedById: true,
-        },
-      });
-
-      if (
-        !targetUser ||
-        targetUser.organizationId !== currentUser.organizationId
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User not found or not in your organization",
-          status: 403,
-        });
-      }
-
-      // Admin: Can view Managers and Technicians (not other Admins)
-      if (isAdmin) {
-        if (targetUser.role === "ADMIN" && targetUser.id !== session.user.id) {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Cannot view other Admin accounts",
-            status: 403,
-          });
-        }
-      }
-
-      // Manager: Can only view Technicians (all Technicians in the organization)
-      if (isManager) {
-        if (targetUser.role !== "USER") {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Managers can only view Technicians' analytics",
-            status: 403,
-          });
-        }
-        // Managers can view any Technician in their organization (not just the ones they manage)
-        // This allows them to see analytics for all Technicians, similar to how Admins see all team members
-      }
-
-      targetUserId = userIdParam;
-    }
 
     const period = reportPeriod({
       dateRange,
@@ -131,11 +48,10 @@ export async function GET(request: NextRequest) {
     const dayOf = calendarDay(searchParams.get("timeZone"));
 
     // Fetch all reports (for completion rate calculation)
-    // The demo job every new account is given is not work.
-    const own = { ...(await ownRecords(targetUserId)), isSample: false };
-    const { read: allReports, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) => db.report.findMany({
+    const own = targetReports(session.user.id, searchParams.get("userId"));
+    const { read: allReports, asOf } = await readAsOf(own, () => everyRow(own, filters.hazardType, (page, db, where) => db.report.findMany({
       where: {
-        ...own,
+        ...where,
         createdAt: { gte: period.start, lte: period.end },
         ...filters.status,
       },
@@ -286,6 +202,7 @@ export async function GET(request: NextRequest) {
       trend,
     });
   } catch (error) {
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "load" });
   }
 }

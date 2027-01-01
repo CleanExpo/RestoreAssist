@@ -1,6 +1,7 @@
 /** The database side of the analytics filters: whose reports, which, and all of them. */
 import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
+import { ownRecords } from "@/lib/auth/own-records";
 import { prisma } from "@/lib/prisma";
 import {
   hazardName,
@@ -31,8 +32,12 @@ export function hazardMatches(stored: string | null, wanted: string | null | und
  * wholly out of it. Read them through the client handed to `read`. Callers sort
  * the result: the pages themselves are in id order. The hazard filter is applied
  * here, so every caller says which one, or none.
+ *
+ * Whose reports they are is worked out in that same read. Someone who leaves or
+ * joins a business meanwhile would otherwise be looked for by where they were.
  */
 export async function everyRow<T extends { id: string; hazardType: string | null }>(
+  whose: Whose,
   hazardType: string | null | undefined,
   read: (
     page: {
@@ -42,10 +47,12 @@ export async function everyRow<T extends { id: string; hazardType: string | null
       cursor?: { id: string };
     },
     db: Prisma.TransactionClient,
+    own: Prisma.ReportWhereInput,
   ) => Promise<T[]>,
 ): Promise<T[]> {
   return prisma.$transaction(
     async (tx) => {
+      const own = await whose(tx);
       const rows: T[] = [];
       let last: T | undefined;
       for (;;) {
@@ -56,6 +63,7 @@ export async function everyRow<T extends { id: string; hazardType: string | null
             ...(last ? { skip: 1, cursor: { id: last.id } } : {}),
           },
           tx,
+          own,
         );
         // Only the rows asked for are kept: two kilobytes each at most, so twenty
         // thousand reports in one period take under 40 MB.
@@ -80,17 +88,23 @@ export function statusFilter(asked: string | null | undefined): Prisma.ReportWhe
   return status ? { status } : null;
 }
 
+/** What the page sends every card. */
+const ASKED = ["dateRange", "from", "to", "timeZone", "userId", "hazardType", "status"];
+
 /**
- * The hazard and status a request asks for. Null for a status there isn't, or
- * for any filter given twice or left blank: only the first would be read, or
- * none, and the answer would be for reports nobody asked about.
+ * The hazard and status a request asks for. Null for a status there isn't, for
+ * any filter given twice or left blank, or for a name that isn't one: only the
+ * first would be read, or none, and the answer would be for reports nobody
+ * asked about. `also` names what this one card takes besides.
  */
 export function askedFilters(
   params: URLSearchParams,
+  also: string[] = [],
 ): { hazardType: string | null; status: Prisma.ReportWhereInput } | null {
   const names = [...params.keys()];
   const status = statusFilter(params.get("status"));
   if (!status || new Set(names).size < names.length) return null;
+  if (names.some((name) => !ASKED.includes(name) && !also.includes(name))) return null;
   if ([...params.values()].some((value) => value.trim() === "")) return null;
   return { hazardType: params.get("hazardType"), status };
 }
@@ -109,10 +123,16 @@ export function askedNumber(
   return /^\d+$/.test(asked) && Number(asked) > 0 ? Math.min(most, Number(asked)) : null;
 }
 
-/** Whose reports, or how to work that out as the database stands in one read. */
-type Whose =
-  | Prisma.ReportWhereInput
-  | ((db: Prisma.TransactionClient) => Promise<Prisma.ReportWhereInput>);
+/** The moment a request says the page was read at, or this one. Null for one that isn't a moment. */
+export function askedNow(params: URLSearchParams): Date | null {
+  const asked = params.get("now");
+  if (asked === null) return new Date();
+  const now = new Date(asked);
+  return /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(asked) && !Number.isNaN(now.getTime()) ? now : null;
+}
+
+/** How to work out whose reports, as the database stands in one read. */
+export type Whose = (db: Prisma.TransactionClient) => Promise<Prisma.ReportWhereInput>;
 
 /**
  * What a person's reports stood at: which there are, and when each of them, its
@@ -121,9 +141,9 @@ type Whose =
  * is in it, so a reader who may not see prices can be given it.
  */
 async function stateOf(own: Whose): Promise<string> {
-  const rows = await everyRow(null, async (page, db) =>
+  const rows = await everyRow(own, null, (page, db, where) =>
     db.report.findMany({
-      where: typeof own === "function" ? await own(db) : own,
+      where,
       ...page,
       select: {
         id: true,
@@ -187,12 +207,12 @@ const FIGURES = {
  * a file never quietly differs from the figures it was asked for beside.
  */
 export async function figuresFor(
-  own: Prisma.ReportWhereInput,
+  whose: Whose,
   { hazardType, status }: { hazardType?: string | null; status: Prisma.ReportWhereInput },
   period: ReportPeriod,
 ) {
   const between = (createdAt: Prisma.DateTimeFilter) =>
-    everyRow(hazardType, (page, db) =>
+    everyRow(whose, hazardType, (page, db, own) =>
       db.report.findMany({ where: { ...own, createdAt, ...status }, ...page, select: FIGURES }),
     );
   const [reports, previous] = await Promise.all([
@@ -224,11 +244,12 @@ type Target =
 export async function analyticsTarget(
   callerId: string,
   memberId: string | null | undefined,
+  db: Pick<Prisma.TransactionClient, "user"> = prisma,
 ): Promise<Target> {
   if (!memberId || memberId === callerId) return { ok: true, userId: callerId };
   const refuse = (message: string): Target => ({ ok: false, code: "FORBIDDEN", status: 403, message });
 
-  const caller = await prisma.user.findUnique({
+  const caller = await db.user.findUnique({
     where: { id: callerId },
     select: { organizationId: true, role: true },
   });
@@ -238,7 +259,7 @@ export async function analyticsTarget(
   if (!caller.organizationId) {
     return { ok: false, code: "VALIDATION", status: 400, message: "You are not part of an organization" };
   }
-  const member = await prisma.user.findUnique({
+  const member = await db.user.findUnique({
     where: { id: memberId },
     select: { organizationId: true, role: true },
   });
@@ -252,4 +273,24 @@ export async function analyticsTarget(
     return refuse("Managers can only view Technicians' analytics");
   }
   return { ok: true, userId: memberId };
+}
+
+/** A request for a team member the caller may not choose, or may no longer. */
+export class TargetRefused extends Error {
+  constructor(readonly target: Extract<Target, { ok: false }>) {
+    super(target.message);
+  }
+}
+
+/**
+ * The reports `analyticsTarget` allows, checked in the read itself. Someone who
+ * moves to another business between the check and the read is refused, not
+ * looked for there. The demo job every new account is given is not work.
+ */
+export function targetReports(callerId: string, memberId: string | null | undefined): Whose {
+  return async (db) => {
+    const target = await analyticsTarget(callerId, memberId, db);
+    if (!target.ok) throw new TargetRefused(target);
+    return { ...(await ownRecords(target.userId, db)), isSample: false };
+  };
 }

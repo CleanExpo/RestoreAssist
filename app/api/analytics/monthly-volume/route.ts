@@ -1,4 +1,3 @@
-import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -6,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 import { calendarDay, cents, shownPercent, reportCompletedAt, reportRevenue } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, askedNow, askedNumber, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 
 interface MonthlyData {
   month: string;
@@ -39,13 +38,14 @@ export async function GET(request: NextRequest) {
     // RA-1307 — cap months so ?months=1e9 doesn't aggregate over a gigantic
     // range. Clamp to [1, 60] — 5 years of monthly data is the practical ceiling.
     const months = askedNumber(searchParams, "months", { otherwise: 12, most: 60 });
-    const target = await analyticsTarget(session.user.id, searchParams.get("userId"));
-    if (!target.ok) return apiError(request, target);
-    const filters = askedFilters(searchParams);
-    if (!filters || months === null) {
+    const filters = askedFilters(searchParams, ["months", "now"]);
+    const at = askedNow(searchParams);
+    if (!filters || months === null || !at) {
       return apiError(request, {
         code: "VALIDATION",
-        message: filters
+        message: !at
+          ? "now must be an exact moment"
+          : filters
           ? "months must be a whole number above 0"
           : "Choose a listed status, and give each filter once, with a value",
         status: 400,
@@ -54,7 +54,7 @@ export async function GET(request: NextRequest) {
 
     // Calculate date range
     const dayOf = calendarDay(searchParams.get("timeZone"));
-    const now = dayOf(new Date());
+    const now = dayOf(at);
     // The year's totals and the growth rate, three months against the three
     // before, don't depend on the months shown.
     const shownFrom = new Date(now.getFullYear(), now.getMonth() - months + 1, 1);
@@ -66,14 +66,13 @@ export async function GET(request: NextRequest) {
     );
 
     // Fetch reports grouped by month
-    // The demo job every new account is given is not work.
-    const own = { ...(await ownRecords(target.userId)), isSample: false };
-    const { read: reports, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) => db.report.findMany({
+    const own = targetReports(session.user.id, searchParams.get("userId"));
+    const { read: reports, asOf } = await readAsOf(own, () => everyRow(own, filters.hazardType, (page, db, where) => db.report.findMany({
       where: {
-        ...own,
+        ...where,
         // Two days early: time zones can be 26 hours apart. A report from the
         // month before has no month below to land in.
-        createdAt: { gte: new Date(startDate.getTime() - 48 * 60 * 60 * 1000) },
+        createdAt: { gte: new Date(startDate.getTime() - 48 * 60 * 60 * 1000), lte: at },
         ...filters.status,
       },
       ...page,
@@ -197,6 +196,7 @@ export async function GET(request: NextRequest) {
       },
     }));
   } catch (error) {
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "load" });
   }
 }

@@ -55,6 +55,26 @@ describe("the day a date is", () => {
     expect(written).toContain(short);
   });
 
+  it.each([
+    ["Australia/Sydney", "11 March 2026"],
+    ["Australia/Perth", "10 March 2026"],
+  ])("is the business's own in the client portal too: %s", (timeZone, made) => {
+    const moment = new Date("2026-03-10T13:30:00Z");
+    const given = {
+      ...report, createdAt: moment, completionDate: moment, lastEditedAt: moment, approvals: [], client: null, user: {},
+    } as never;
+    for (const shown of [toClientPortalReportDetail(given, timeZone), toClientPortalReportListItem(given, timeZone)]) {
+      expect(shown).toMatchObject({ createdOn: made, completedOn: made });
+    }
+  });
+
+  it("is a moment when something happened at midnight in UTC, and a day when somebody chose one", async () => {
+    const midnight = new Date("2026-03-11T00:00:00Z");
+    const cells = await workbookCells({ ...report, createdAt: midnight, inspectionDate: midnight }, "Australia/Sydney");
+    expect(cells.get("Created At")).toBe("11/03/2026 11:00");
+    expect(cells.get("Inspection Date")).toBe("11/03/2026");
+  });
+
   it("has its time beside it where a time is printed", async () => {
     const given = { ...report, createdAt: new Date("2026-03-10T13:05:00Z") };
     expect((await workbookCells(given, "Australia/Sydney")).get("Created At")).toBe("11/03/2026 00:05");
@@ -68,14 +88,16 @@ describe("the day a date is", () => {
 });
 
 describe("the day a report was finished", () => {
+  /** Whether it is the day, or what else is shown in its place. */
+  const day = (shown: string | null) => (shown === null ? false : shown === "11 March 2026" || shown);
   const shown = async (given: Report) => {
     const portal = { ...given, approvals: [], client: null, user: {} } as never;
     const sheet = (await workbookCells(given, "Australia/Sydney")).get("Completion Date");
     return {
       pdf: (await pdfText(given, "Australia/Sydney")).includes("Completion Date: 11 March 2026"),
       workbook: sheet === "N/A" ? false : sheet === "11/03/2026" || sheet,
-      detail: toClientPortalReportDetail(portal).completionDate !== null,
-      list: toClientPortalReportListItem(portal).completionDate !== null,
+      detail: day(toClientPortalReportDetail(portal, "Australia/Sydney").completedOn),
+      list: day(toClientPortalReportListItem(portal, "Australia/Sydney").completedOn),
     };
   };
   const everywhere = (yes: boolean) => ({ pdf: yes, workbook: yes, detail: yes, list: yes });

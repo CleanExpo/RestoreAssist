@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
+import { MAKERS_TIME_ZONE, timeZoneReader } from "@/lib/reports/report-time-zone";
 import { toClientPortalReportListItem } from "@/lib/portal/client-safe-report";
 
 // GET /api/portal/reports - Get reports for logged-in client (bearer JWT)
@@ -19,6 +20,8 @@ export async function GET(request: NextRequest) {
       },
       select: {
         id: true,
+        userId: true,
+        user: { select: MAKERS_TIME_ZONE },
         title: true,
         status: true,
         propertyAddress: true,
@@ -42,8 +45,9 @@ export async function GET(request: NextRequest) {
       take: 100,
     });
 
-    const reportsWithApprovalStatus = reports.map((report) =>
-      toClientPortalReportListItem(report),
+    const timeZoneOf = timeZoneReader();
+    const reportsWithApprovalStatus = await Promise.all(
+      reports.map(async (report) => toClientPortalReportListItem(report, await timeZoneOf(report))),
     );
 
     return NextResponse.json({ reports: reportsWithApprovalStatus });

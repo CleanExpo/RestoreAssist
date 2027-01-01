@@ -13,7 +13,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 import { reportCompletedAt } from "@/lib/analytics/report-period";
-import { recordEdit } from "@/lib/reports/record-edit";
+import { finishedOn, finishStillToCome, saveEdit } from "@/lib/reports/record-edit";
 import {
   currentReportEquipment,
   withCurrentEquipment,
@@ -401,16 +401,16 @@ export async function PUT(
     });
     if (customer.refusal) return customer.refusal;
 
-    const edit = await recordEdit(session.user.id, existingReport);
     // A finished report can't be finished on a day still to come.
-    if (reportCompletedAt(existingReport) && completionDateParsed && completionDateParsed > new Date()) {
-      completionDateParsed = null;
+    if (reportCompletedAt(existingReport) && completionDateParsed) {
+      completionDateParsed = await finishedOn(session.user.id, completionDateParsed);
+      if (!completionDateParsed) return finishStillToCome(request);
     }
 
     // Update the report with the same field mapping as POST
-    const updatedReport = await prisma.report.update({
+    const updatedReport = await saveEdit(session.user.id, id, (edit, stillOwn, tx) => tx.report.update({
       // Its customer still so as it is written.
-      where: { id, ...own, ...customer.where },
+      where: { ...stillOwn, ...customer.where },
       data: {
         // Basic fields (sanitised)
         title: sanitisedTitle,
@@ -529,7 +529,7 @@ export async function PUT(
           },
         },
       },
-    }).catch((error: unknown) => {
+    })).catch((error: unknown) => {
       if (isGone(error)) return null;
       throw error;
     });

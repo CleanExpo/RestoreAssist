@@ -1,13 +1,11 @@
-import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { linearRegression } from "@/lib/analytics-utils";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { calendarDay, cents, dayKey, reportRevenue } from "@/lib/analytics/report-period";
-import { everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, askedNow, askedNumber, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 
 /**
  * GET /api/analytics/revenue-projections
@@ -51,93 +49,17 @@ export async function GET(request: NextRequest) {
         status: 400,
       });
     }
-    const userIdParam = searchParams.get("userId");
-
-    // If userId is provided, validate that the user belongs to the same organization
-    let targetUserId = session.user.id;
-    if (userIdParam && userIdParam !== session.user.id) {
-      // JWT role claim is stale (CLAUDE.md rule 1) — gate on the DB-fresh role
-      // so a demoted admin/manager loses cross-user revenue visibility at once.
-      const currentUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { organizationId: true, role: true },
-      });
-
-      const isAdmin = currentUser?.role === "ADMIN";
-      const isManager = currentUser?.role === "MANAGER";
-
-      // Only Admins and Managers can view other users' analytics
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' analytics",
-          status: 403,
-        });
-      }
-
-      if (!currentUser?.organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-
-      const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
-        select: {
-          id: true,
-          organizationId: true,
-          role: true,
-          managedById: true,
-        },
-      });
-
-      if (
-        !targetUser ||
-        targetUser.organizationId !== currentUser.organizationId
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User not found or not in your organization",
-          status: 403,
-        });
-      }
-
-      // Admin: Can view Managers and Technicians (not other Admins)
-      if (isAdmin) {
-        if (targetUser.role === "ADMIN" && targetUser.id !== session.user.id) {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Cannot view other Admin accounts",
-            status: 403,
-          });
-        }
-      }
-
-      // Manager: Can only view Technicians (all Technicians in the organization)
-      if (isManager) {
-        if (targetUser.role !== "USER") {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Managers can only view Technicians' analytics",
-            status: 403,
-          });
-        }
-        // Managers can view any Technician in their organization (not just the ones they manage)
-        // This allows them to see analytics for all Technicians, similar to how Admins see all team members
-      }
-
-      targetUserId = userIdParam;
-    }
 
     // The forecast always learns from the last 90 days where the reader is, today
     // included. Read two days more: the server's midnight is not the reader's.
     const dayOf = calendarDay(searchParams.get("timeZone"));
-    const today = dayOf(new Date());
+    const now = askedNow(searchParams);
+    if (!now) {
+      return apiError(request, { code: "VALIDATION", message: "now must be an exact moment", status: 400 });
+    }
+    const today = dayOf(now);
     const firstDay = dayKey(daysAfter(today, -89));
-    const filters = askedFilters(searchParams);
+    const filters = askedFilters(searchParams, ["days", "now"]);
     if (!filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -145,12 +67,11 @@ export async function GET(request: NextRequest) {
         status: 400,
       });
     }
-    // The demo job every new account is given is not work.
-    const own = { ...(await ownRecords(targetUserId)), isSample: false };
-    const { read, asOf } = await readAsOf(own, () => everyRow(filters.hazardType, (page, db) => db.report.findMany({
+    const own = targetReports(session.user.id, searchParams.get("userId"));
+    const { read, asOf } = await readAsOf(own, () => everyRow(own, filters.hazardType, (page, db, where) => db.report.findMany({
       where: {
-        ...own,
-        createdAt: { gte: daysAfter(today, -91) },
+        ...where,
+        createdAt: { gte: daysAfter(today, -91), lte: now },
         ...filters.status,
       },
       ...page,
@@ -227,6 +148,7 @@ export async function GET(request: NextRequest) {
             : "stable",
     });
   } catch (error) {
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "load" });
   }
 }

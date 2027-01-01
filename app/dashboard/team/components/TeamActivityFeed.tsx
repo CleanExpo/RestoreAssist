@@ -179,7 +179,9 @@ export default function TeamActivityFeed() {
   const [error, setError] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const asked = useRef(0);
-  const [total, setTotal] = useState(0);
+  // How many come after the ones listed. One that happened since the list began
+  // is above it, on no page still to come, so it isn't counted until Refresh.
+  const [remaining, setRemaining] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [dateRange, setDateRange] = useState("30");
   const [roleFilter, setRoleFilter] = useState("ALL");
@@ -191,6 +193,12 @@ export default function TeamActivityFeed() {
     async (cursor: string | null = null) => {
       // An answer to what was asked before is not an answer to this.
       const mine = ++asked.current;
+      // What was listed for an earlier choice isn't this one's answer.
+      const clear = () => {
+        setActivities([]);
+        setRemaining(0);
+        setNextCursor(null);
+      };
       try {
         if (cursor) setLoadingMore(true);
         else setLoading(true);
@@ -206,6 +214,7 @@ export default function TeamActivityFeed() {
 
         const res = await fetch(`/api/team/activity?${params.toString()}`);
         if (mine !== asked.current) return;
+        if (!res.ok && !cursor) clear();
         if (!res.ok) {
           if (res.status === 403) {
             setError("Admin or Manager access required");
@@ -222,12 +231,13 @@ export default function TeamActivityFeed() {
         } else {
           setActivities(data.activities || []);
         }
-        setTotal(data.total ?? 0);
+        setRemaining(data.remaining ?? 0);
         setNextCursor(data.nextCursor ?? null);
         if (data.members && !cursor) setMembers(data.members);
       } catch (err) {
         if (mine !== asked.current) return;
         console.error("Error fetching team activity:", err);
+        if (!cursor) clear();
         setError(
           err instanceof Error ? err.message : "Failed to load activity",
         );
@@ -245,6 +255,7 @@ export default function TeamActivityFeed() {
     fetchActivities();
   }, [fetchActivities]);
 
+  const total = activities.length + remaining;
   const hasActiveFilters = roleFilter !== "ALL" || !!userId || !!activityType;
   const dateLabel =
     DATE_RANGE_OPTIONS.find((d) => d.value === dateRange)?.label ??

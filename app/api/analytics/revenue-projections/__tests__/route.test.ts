@@ -70,14 +70,10 @@ describe("GET /api/analytics/revenue-projections role authz", () => {
     vi.mocked(getServerSession).mockResolvedValue({
       user: { id: "admin", email: "admin@example.com", role: "USER" },
     } as never);
-    vi.mocked(prisma.user.findUnique)
-      .mockResolvedValueOnce({ organizationId: "org1", role: "ADMIN" } as never)
-      .mockResolvedValueOnce({
-        id: "victim",
-        organizationId: "org1",
-        role: "USER",
-        managedById: null,
-      } as never);
+    vi.mocked(prisma.user.findUnique).mockImplementation((async ({ where }: { where: { id: string } }) =>
+      where.id === "admin"
+        ? { organizationId: "org1", role: "ADMIN" }
+        : { id: "victim", organizationId: "org1", role: "USER" }) as never);
 
     const res = await GET(makeRequest("victim"));
 

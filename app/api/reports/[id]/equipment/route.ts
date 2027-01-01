@@ -1,4 +1,4 @@
-import { recordEdit } from "@/lib/reports/record-edit";
+import { saveEdit } from "@/lib/reports/record-edit";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -109,10 +109,10 @@ export async function POST(
     }
 
     // Update report with equipment data
-    await prisma.report.update({
-      where: { id, ...(await ownRecords(user.id)) },
+    await saveEdit(user.id, id, (edit, own, tx) => tx.report.update({
+      where: own,
       data: {
-        ...(await recordEdit(user.id, report)),
+        ...edit,
         psychrometricAssessment: body.psychrometricAssessment
           ? JSON.stringify(body.psychrometricAssessment)
           : null,
@@ -136,7 +136,7 @@ export async function POST(
         airmoversCount:
           body.metrics?.airMoversRequired || report.airmoversCount,
       },
-    });
+    }));
 
     return NextResponse.json({
       success: true,

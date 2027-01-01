@@ -11,6 +11,14 @@ export function matches(row: Record<string, unknown>, where: Record<string, unkn
     if (test === null || typeof test !== "object" || test instanceof Date) {
       return test instanceof Date ? value instanceof Date && +value === +test : value === test;
     }
+    // One place inside a JSON column. A row with nothing there doesn't match.
+    if ("path" in test && "equals" in test) {
+      const found = (test.path as string[]).reduce<unknown>(
+        (at, name) => (at !== null && typeof at === "object" ? (at as Record<string, unknown>)[name] : undefined),
+        value,
+      );
+      return found !== undefined && found === test.equals;
+    }
     if (Array.isArray(value) && "some" in test) {
       return value.some((v) => matches(v, test.some as Record<string, unknown>));
     }

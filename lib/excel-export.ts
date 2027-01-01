@@ -1,6 +1,6 @@
 import { shownCompletionDate } from "@/lib/analytics/report-period";
 import ExcelJS from "exceljs";
-import { zoneOfDate } from "@/lib/locale/format";
+import { zoneOfDate, zoneOfMoment } from "@/lib/locale/format";
 import { versionHistoryForExport } from "@/lib/reports/version-history-export";
 import { getEquipmentGroupById } from "@/lib/equipment-matrix";
 import {
@@ -117,7 +117,7 @@ function safeParse(value: unknown): any {
 
 /** Dates as a workbook prints them: the days and times they were where the business is. */
 function dateWriter(timeZone: string | null | undefined) {
-  const written = (date: unknown, parts: Intl.DateTimeFormatOptions): string => {
+  const written = (date: unknown, parts: Intl.DateTimeFormatOptions, zoneOf = zoneOfDate): string => {
     if (!date) return "N/A";
     const value = date as string | number | Date;
     const at = new Date(value);
@@ -128,13 +128,18 @@ function dateWriter(timeZone: string | null | undefined) {
         month: "2-digit",
         year: "numeric",
         ...parts,
-        timeZone: zoneOfDate(value, timeZone),
+        timeZone: zoneOf(value, timeZone),
       })
       .replace(",", "");
   };
   return {
-    formatDate: (date: unknown) => written(date, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    /** A moment, with its time. */
+    formatDate: (date: unknown) =>
+      written(date, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }, zoneOfMoment),
+    /** A day somebody chose. */
     formatDateOnly: (date: unknown) => written(date, {}),
+    /** The day of a moment. */
+    formatDayOf: (date: unknown) => written(date, {}, zoneOfMoment),
   };
 }
 
@@ -1729,7 +1734,7 @@ export async function generateExcelWorkbook(
   options: ExcelExportOptions = {},
 ): Promise<ExcelJS.Workbook> {
   const workbook = new ExcelJS.Workbook();
-  const { formatDateOnly } = dateWriter(options.timeZone);
+  const { formatDateOnly, formatDayOf } = dateWriter(options.timeZone);
   workbook.creator = "RestoreAssist";
   workbook.created = new Date();
   workbook.modified = new Date();
@@ -1764,7 +1769,7 @@ export async function generateExcelWorkbook(
         : "N/A",
       affectedArea: report.affectedArea || "N/A",
       inspectionDate: formatDateOnly(report.inspectionDate),
-      createdAt: formatDateOnly(report.createdAt),
+      createdAt: formatDayOf(report.createdAt),
     });
   });
 

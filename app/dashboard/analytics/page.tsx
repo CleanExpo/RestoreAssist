@@ -88,6 +88,9 @@ const MOST_RELOADS = 2;
 /** How long the page waits for a card it can do without. */
 const CARD_DEADLINE_MS = 15_000;
 
+/** How long it waits for the main figures before it says they couldn't be loaded. */
+const MAIN_DEADLINE_MS = 45_000;
+
 /** The figures of an answer that came, or null. One card's answer going missing takes only that card. */
 const figuresIn = async (answer: Promise<Response>) => {
   try {
@@ -369,14 +372,16 @@ function AnalyticsForReader() {
   const isFiltered = Boolean(filters.userId || filters.hazardType || filters.status);
 
   // Every card and the export answer for the same period, person and filters.
-  const query = useMemo(() => analyticsQuery(filters), [filters]);
-
   // The forecast and the monthly card have windows of their own. They follow the
-  // person, hazard and status, and are asked for no dates they wouldn't use.
-  const ownWindow = useMemo(() => {
+  // person, hazard and status, and are asked for no dates they wouldn't use, only
+  // the moment the rest of the page is read at: past midnight, or a report later,
+  // they would otherwise answer for another day.
+  const { query, ownWindow } = useMemo(() => {
+    const now = new Date();
+    const query = analyticsQuery(filters, now);
     const { dateRange: _range, from: _from, to: _to, ...rest } = query;
-    return rest;
-  }, [query]);
+    return { query, ownWindow: { ...rest, now: now.toISOString() } };
+  }, [filters]);
 
   // Fetch analytics data
   useEffect(() => {
@@ -403,10 +408,10 @@ function AnalyticsForReader() {
         };
         // A card that doesn't answer is shown as missing. It doesn't keep the
         // rest of the page from the reader.
-        const card = async (...[path, extra, asked]: Parameters<typeof load>) => {
+        const within = async (deadline: number, ...[path, extra, asked]: Parameters<typeof load>) => {
           const late = new AbortController();
           const giveUp = () => late.abort();
-          const timer = setTimeout(giveUp, CARD_DEADLINE_MS);
+          const timer = setTimeout(giveUp, deadline);
           unwanted.signal.addEventListener("abort", giveUp);
           const nothing = new Promise<null>((done) => late.signal.addEventListener("abort", () => done(null)));
           try {
@@ -417,11 +422,13 @@ function AnalyticsForReader() {
           }
         };
 
+        const card = (...asked: Parameters<typeof load>) => within(CARD_DEADLINE_MS, ...asked);
+
         // The cards are read one by one. If a report changed between two of
         // them they would disagree, so they are all read again.
         for (;;) {
           const [main, projections, completion, activityFeed, movers] = await Promise.all([
-            load("/api/analytics"),
+            within(MAIN_DEADLINE_MS, "/api/analytics"),
             card("/api/analytics/revenue-projections", { days: "90" }, ownWindow),
             card("/api/analytics/completion-metrics"),
             card("/api/analytics/activity-feed", { limit: "50" }),

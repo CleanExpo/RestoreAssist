@@ -1,12 +1,11 @@
 import type { Prisma } from "@prisma/client";
-import { madeElsewhere, ownRecords } from "@/lib/auth/own-records";
+import { madeElsewhere } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { reportEvent, reportPeriod } from "@/lib/analytics/report-period";
-import { everyRow, askedFilters, askedNumber, readAsOf } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, askedNumber, readAsOf, TargetRefused, targetReports, type Whose } from "@/lib/analytics/report-query";
 
 /**
  * GET /api/analytics/activity-feed
@@ -37,90 +36,28 @@ export async function GET(request: NextRequest) {
     }
     const userIdParam = searchParams.get("userId");
 
-    // Get user's organization
-    const currentUser = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: { organizationId: true, role: true },
-    });
-
-    const organizationId = currentUser?.organizationId;
-
     // Whose activity each role sees, the same whether or not a person is named.
-    // Anyone else, or someone in no business, has only their own.
-    const role = currentUser?.role;
-    const others: Prisma.UserWhereInput | null =
-      !organizationId ? null
-      : role === "ADMIN" ? { role: { not: "ADMIN" } }
-      : role === "MANAGER" ? { role: "USER" }
-      : null;
-    const targetUserId = userIdParam || (others ? null : session.user.id);
-    if (targetUserId && targetUserId !== session.user.id) {
-      if (!organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-      const isAdmin = currentUser.role === "ADMIN";
-      const isManager = currentUser.role === "MANAGER";
-
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' activity",
-          status: 403,
-        });
-      }
-
-      const targetUser = await prisma.user.findUnique({
-        where: { id: targetUserId },
-        select: { id: true, organizationId: true, role: true },
+    // Anyone else, or someone in no business, has only their own. Worked out in
+    // the read itself, so that someone who moves meanwhile isn't looked for by
+    // where they were.
+    let wholeBusiness = false;
+    const own = targetReports(session.user.id, userIdParam);
+    const whose: Whose = async (db) => {
+      const reader = await db.user.findUnique({
+        where: { id: session.user.id },
+        select: { organizationId: true, role: true },
       });
-
-      if (
-        !targetUser ||
-        targetUser.organizationId !== organizationId
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User not found or not in your organization",
-          status: 403,
-        });
-      }
-
-      if (
-        isAdmin &&
-        targetUser.role === "ADMIN" &&
-        targetUser.id !== session.user.id
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "Cannot view other Admin accounts",
-          status: 403,
-        });
-      }
-
-      if (isManager && targetUser.role !== "USER") {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "Managers can only view Technicians' activity",
-          status: 403,
-        });
-      }
-    }
-
-    // Build where clause
-    const theirs = targetUserId ? await ownRecords(targetUserId) : null;
-    const whose = async (db: Prisma.TransactionClient): Promise<Prisma.ReportWhereInput> => {
-      if (theirs) return { ...theirs, isSample: false };
+      const others: Prisma.UserWhereInput | null =
+        reader?.role === "ADMIN" ? { role: { not: "ADMIN" } } : reader?.role === "MANAGER" ? { role: "USER" } : null;
+      const organizationId = reader?.organizationId;
+      wholeBusiness = !userIdParam && !!others && !!organizationId;
+      if (userIdParam || !others || !organizationId) return own(db);
       return {
         isSample: false,
-        user: { organizationId, OR: [{ id: session.user.id }, others ?? { id: session.user.id }] },
+        user: { organizationId, OR: [{ id: session.user.id }, others] },
         // Less what they made for another business before joining this one, by
         // the same list of people as the reports are read by.
-        NOT: await madeElsewhere(organizationId!, db),
+        NOT: await madeElsewhere(organizationId, db),
       };
     };
 
@@ -131,7 +68,7 @@ export async function GET(request: NextRequest) {
       to: searchParams.get("to"),
       timeZone: searchParams.get("timeZone"),
     });
-    const filters = askedFilters(searchParams);
+    const filters = askedFilters(searchParams, ["limit"]);
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -167,16 +104,14 @@ export async function GET(request: NextRequest) {
     // Two stamps. `asOf` is of the reports the figures beside it are made from,
     // so the page can tell whether its cards agree. `feedAsOf` is of the reports
     // listed here, which for a whole business are other people's too.
-    // The demo job every new account is given is not work.
-    const own = { ...(await ownRecords(targetUserId ?? session.user.id)), isSample: false };
     const {
       read: { read: reports, asOf: feedAsOf },
       asOf,
-    } = await readAsOf(own, () => readAsOf(whose, () => everyRow(filters.hazardType, async (page, db) =>
+    } = await readAsOf(own, () => readAsOf(whose, () => everyRow(whose, filters.hazardType, (page, db, where) =>
       db.report.findMany({
         where: {
           AND: [
-            await whose(db),
+            where,
             filters.status,
             {
               OR: [
@@ -192,10 +127,11 @@ export async function GET(request: NextRequest) {
       }),
     )));
     const verbs = { completed: "Completed", updated: "Updated", created: "Created" };
-    const activities = reports
+    const events = reports
       .map((report) => ({ report, ...reportEvent(report) }))
       .filter(({ at }) => at >= period.start && at <= period.end)
-      .sort((a, b) => b.at.getTime() - a.at.getTime())
+      .sort((a, b) => b.at.getTime() - a.at.getTime());
+    const activities = events
       .slice(0, limit)
       .map(({ report, type, at }) => ({
         id: `${report.id}-${type}`,
@@ -214,11 +150,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       asOf,
       feedAsOf,
-      wholeBusiness: !targetUserId,
+      wholeBusiness,
       activities,
-      total: activities.length,
+      total: events.length,
     });
   } catch (err) {
+    if (err instanceof TargetRefused) return apiError(request, err.target);
     return fromException(request, err, { stage: "load" });
   }
 }

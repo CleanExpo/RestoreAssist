@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
-import { recordEdit } from "@/lib/reports/record-edit";
+import { saveEdit } from "@/lib/reports/record-edit";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 
@@ -99,11 +99,9 @@ export async function POST(
     const { id } = await params;
     const { action, changes } = await request.json();
 
-    const own = { id, ...(await ownRecords(user.id)) };
-    // Read and added to under a lock, so that two entries saved at the same
-    // moment both stay, and nothing else saved meanwhile is written back.
-    const added = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Report" WHERE "id" = ${id} FOR UPDATE`);
+    // Read and added to under the save's own lock, so that two entries saved at
+    // the same moment both stay, and nothing else saved meanwhile is written back.
+    const added = await saveEdit(user.id, id, async (edit, own, tx) => {
       const report = await tx.report.findUnique({ where: own });
       if (!report) return null;
 
@@ -129,7 +127,7 @@ export async function POST(
         data: {
           versionHistory: JSON.stringify(updatedHistory),
           reportVersion: newVersion,
-          ...(await recordEdit(user.id, report, tx)),
+          ...edit,
         },
       });
       return { updatedHistory, newVersion };

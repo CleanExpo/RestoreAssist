@@ -59,7 +59,7 @@ beforeEach(() => {
   mocks.deduct.mockResolvedValue(undefined);
   mocks.refund.mockResolvedValue({ refunded: true });
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
-    report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate },
+    report: { create: mocks.create, findUnique: mocks.reportFind, update: mocks.reportUpdate }, inspection: { updateMany: mocks.inspectionUpdate },
     $executeRaw: async () => 0,
     // Held, and as it is by then.
     $queryRaw: async () => [await mocks.clientFind()].filter(Boolean),

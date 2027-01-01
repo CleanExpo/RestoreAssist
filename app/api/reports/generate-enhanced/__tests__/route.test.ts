@@ -82,6 +82,13 @@ import { NoWorkspaceKeyError } from "@/lib/ai/resolve-workspace-ai-key";
 import { PAID_BASE_PLAN_MESSAGE } from "@/lib/billing/paid-base-plan-copy";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
+import { prisma as database } from "@/lib/prisma";
+
+// A save is one transaction: here, on the same stand-in.
+Object.assign(database, {
+  $transaction: (run: (tx: unknown) => unknown) => run(database),
+  $queryRaw: async () => [],
+});
 
 function makeRequest(body: Record<string, unknown>) {
   return new NextRequest("http://localhost/api/reports/generate-enhanced", {

@@ -29,6 +29,8 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 100;
+/** The demo job every new account is given is not a claim. */
+const OWN_JOBS = { isSample: false };
 const BOARD_CARDS = 6;
 
 const allStates = Object.values(ClaimState);
@@ -183,7 +185,7 @@ async function businessReports(
   if (!reach.ok) throw new Error(reach.reason);
   const elsewhere = await madeElsewhere(admin.organizationId, tx);
   return {
-    reports: { AND: [{ AND: [reach.data, work.reports] }, { NOT: elsewhere }] },
+    reports: { AND: [{ AND: [reach.data, work.reports] }, { NOT: elsewhere }, OWN_JOBS] },
     leftOut: work.leftOut,
   };
 }
@@ -202,7 +204,7 @@ export default async function ClaimsIndexPage({
     prisma.$transaction(
       async (tx) => {
         const business = wholeBusiness ? await businessReports(session, tx) : null;
-        const report = business?.reports ?? (await ownRecords(session.user.id, tx));
+        const report = business?.reports ?? { ...(await ownRecords(session.user.id, tx)), ...OWN_JOBS };
         // Joined to ClaimProgress so the index shows only rows that have a progress
         // record (the rest are read-only reports that haven't entered the lifecycle).
         return { business, ...(await readClaims(tx, { report }, askedFor)) };

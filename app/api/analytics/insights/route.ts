@@ -1,8 +1,6 @@
-import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
 import {
@@ -21,7 +19,7 @@ import {
   totalRevenue,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
-import { everyRow, askedFilters, readAsOf } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 
 export async function GET(request: NextRequest) {
   try {
@@ -36,68 +34,6 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const dateRange = searchParams.get("dateRange") || "30days";
-    const userIdParam = searchParams.get("userId");
-
-    let targetUserId = session.user.id;
-    if (userIdParam && userIdParam !== session.user.id) {
-      // Re-validate the caller's role from the DB, not the JWT claim (CLAUDE.md
-      // rule 1: the session role is stale). A demoted admin/manager must lose
-      // cross-user access immediately, not at JWT expiry.
-      const currentUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { organizationId: true, role: true },
-      });
-      const isAdmin = currentUser?.role === "ADMIN";
-      const isManager = currentUser?.role === "MANAGER";
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' analytics",
-          status: 403,
-        });
-      }
-      if (!currentUser?.organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-      const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
-        select: { id: true, organizationId: true, role: true },
-      });
-      if (
-        !targetUser ||
-        targetUser.organizationId !== currentUser.organizationId
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User not found or not in your organization",
-          status: 403,
-        });
-      }
-      if (
-        isAdmin &&
-        targetUser.role === "ADMIN" &&
-        targetUser.id !== session.user.id
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "Cannot view other Admin accounts",
-          status: 403,
-        });
-      }
-      if (isManager && targetUser.role !== "USER") {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "Managers can only view Technicians' analytics",
-          status: 403,
-        });
-      }
-      targetUserId = userIdParam;
-    }
 
     const period = reportPeriod({
       dateRange,
@@ -137,12 +73,11 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true, company: true } },
     };
 
-    // The demo job every new account is given is not work.
-    const own = { ...(await ownRecords(targetUserId)), isSample: false };
+    const own = targetReports(session.user.id, searchParams.get("userId"));
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
-      everyRow(filters.hazardType, (page, db) =>
+      everyRow(own, filters.hazardType, (page, db, where) =>
         db.report.findMany({
-          where: { ...own, createdAt, ...filters.status },
+          where: { ...where, createdAt, ...filters.status },
           ...page,
           select: baseSelect,
         }),
@@ -316,6 +251,7 @@ export async function GET(request: NextRequest) {
       })),
     }));
   } catch (error) {
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "load" });
   }
 }

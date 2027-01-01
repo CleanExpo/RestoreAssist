@@ -8,6 +8,23 @@ export type ClientPortalApprovalDto = {
 };
 
 import { shownCompletionDate } from "@/lib/analytics/report-period";
+import { zoneOfDate, zoneOfMoment } from "@/lib/locale/format";
+
+/** A day in full: "11 March 2026". */
+const inFull = (at: Date, timeZone: string) =>
+  at.toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric", timeZone });
+
+/**
+ * The days to print, as they were where the business is. The reader's own
+ * device would print its own, and the report's PDF would say another.
+ */
+const shownDays = (report: Parameters<typeof shownCompletionDate<Date>>[0] & { createdAt: Date }, timeZone: string | undefined) => {
+  const completed = shownCompletionDate(report);
+  return {
+    createdOn: inFull(report.createdAt, zoneOfMoment(report.createdAt, timeZone)),
+    completedOn: completed && inFull(completed, zoneOfDate(completed, timeZone)),
+  };
+};
 
 export type ClientPortalReportListItem = {
   id: string;
@@ -19,6 +36,9 @@ export type ClientPortalReportListItem = {
   createdAt: Date | string;
   updatedAt: Date | string;
   completionDate: Date | string | null;
+  /** The days to print, where the business is. */
+  createdOn: string;
+  completedOn: string | null;
   pendingApprovals: number;
   approvedCount: number;
   rejectedCount: number;
@@ -37,6 +57,7 @@ export function toClientPortalReportListItem(
     lastEditedAt: Date | null;
     approvals: { status: string }[];
   },
+  timeZone: string | undefined,
 ): ClientPortalReportListItem {
   const pendingApprovals = report.approvals.filter(
     (a) => a.status === "PENDING",
@@ -59,6 +80,7 @@ export function toClientPortalReportListItem(
     createdAt: report.createdAt,
     updatedAt: report.updatedAt,
     completionDate: shownCompletionDate(report),
+    ...shownDays(report, timeZone),
     pendingApprovals,
     approvedCount,
     rejectedCount,
@@ -91,7 +113,7 @@ export function toClientPortalReportDetail(report: {
     respondedAt: Date | null;
     clientComments: string | null;
   }>;
-}) {
+}, timeZone: string | undefined) {
   return {
     id: report.id,
     title: report.title,
@@ -102,10 +124,17 @@ export function toClientPortalReportDetail(report: {
     createdAt: report.createdAt,
     updatedAt: report.updatedAt,
     completionDate: shownCompletionDate(report),
+    ...shownDays(report, timeZone),
     scopeOfWorksDocument: null,
     costEstimationDocument: null,
     client: report.client,
-    user: report.user,
+    // Named one by one: what else was read of the maker isn't the client's.
+    user: {
+      name: report.user.name,
+      businessName: report.user.businessName,
+      businessPhone: report.user.businessPhone,
+      businessEmail: report.user.businessEmail,
+    },
     approvals: report.approvals.map((a) => ({
       id: a.id,
       approvalType: a.approvalType,

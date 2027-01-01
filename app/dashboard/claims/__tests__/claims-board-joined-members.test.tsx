@@ -41,6 +41,7 @@ vi.mock("@/lib/prisma", () => {
       managerReviewRequired: false, createdAt: day(26), updatedAt: day(26),
       report: {
         id: `rep-${i}`, propertyAddress: address, title: null, hazardType: "Water", userId, createdAt,
+        isSample: String(address).startsWith("Demo"),
         user: db.users.find((u) => u.id === userId), workspace: { members: (sharedWith as string[]).map((id) => ({ userId: id, status: "ACTIVE" })) },
         claimProgress: { id: `cp-${i}` },
       },
@@ -125,6 +126,22 @@ it("keeps the claims of someone removed while the page is being read", async () 
   const html = await board();
   expect(html).toContain("Made here");
   expect(html).toContain("All claims across the workspace");
+});
+
+it("counts no demo job, for the business or for one person, nor as a claim left out", async () => {
+  db.extra = [["Demo of the owner", "owner", day(12)], ["Demo of a technician", "mover", day(25)]];
+  let html = await board();
+  expect(html).not.toContain("Demo of");
+  expect(html).toContain("3 total");
+
+  db.users.push(person("leaver", "", { organizationId: null, organizationLeftAt: day(22), organizationLeftId: "second" }));
+  db.extra.push(["Demo of someone who left", "leaver", day(12)]);
+  expect(await board()).toContain("All claims across the workspace");
+
+  Object.assign(db.users[0], { role: "USER" });
+  html = await board();
+  expect(html).not.toContain("Demo of");
+  expect(html).toContain("1 total");
 });
 
 it("does the same when the admin is the one who moved", async () => {

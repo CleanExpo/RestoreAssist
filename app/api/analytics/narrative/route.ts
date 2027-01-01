@@ -13,7 +13,6 @@
  * Cold starts will miss the cache but users will still see a response within ~2s.
  */
 import { createHash } from "node:crypto";
-import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -36,7 +35,7 @@ import {
   reportPeriod,
   reportRevenue,
 } from "@/lib/analytics/report-period";
-import { analyticsTarget, everyRow, askedFilters, readAsOf } from "@/lib/analytics/report-query";
+import { everyRow, askedFilters, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 /** Summaries kept at once. Past this the oldest goes, whoever it was for. */
@@ -182,9 +181,16 @@ export async function GET(request: NextRequest) {
     if (rateLimited) return rateLimited;
 
     const { searchParams } = new URL(request.url);
-    // `period` is the older name. A year isn't a listed range, so it is refused
+    // `period` is the older name, and giving both would ask for two. A year isn't a listed range, so it is refused
     // below rather than answered with 30 days.
     const older = searchParams.get("period");
+    if (older !== null && searchParams.has("dateRange")) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Give dateRange or period, not both",
+        status: 400,
+      });
+    }
     const dateRange =
       searchParams.get("dateRange") ||
       (older === "month" ? "30days" : older === "quarter" ? "90days" : older) ||
@@ -195,7 +201,7 @@ export async function GET(request: NextRequest) {
 
     const timeZone = searchParams.get("timeZone");
     const period = reportPeriod({ dateRange, from, to, timeZone });
-    const filters = askedFilters(searchParams);
+    const filters = askedFilters(searchParams, ["period", "compareTo", "refresh"]);
     if (!period || !filters) {
       return apiError(request, {
         code: "VALIDATION",
@@ -212,9 +218,6 @@ export async function GET(request: NextRequest) {
         status: 400,
       });
     }
-
-    const target = await analyticsTarget(userId, searchParams.get("userId"));
-    if (!target.ok) return apiError(request, target);
 
     // CLAUDE.md rule 8: subscription gate before AI call,
     // and before one written earlier is handed back
@@ -253,13 +256,13 @@ export async function GET(request: NextRequest) {
       client: { select: { name: true, company: true } },
     } as const;
 
-    // The demo job every new account is given is not work.
-    const own = { ...(await ownRecords(target.userId)), isSample: false };
+    const member = searchParams.get("userId");
+    const own = targetReports(userId, member);
     const reportsBetween = (createdAt: { gte: Date; lte?: Date; lt?: Date }) =>
-      everyRow(filters.hazardType, (page, db) =>
+      everyRow(own, filters.hazardType, (page, db, where) =>
         db.report.findMany({
           where: {
-            ...own,
+            ...where,
             createdAt,
             ...filters.status,
           },
@@ -306,7 +309,7 @@ export async function GET(request: NextRequest) {
     // A summary is kept for as long as the figures it was written from are the
     // figures there are. Any change to them asks for a new one.
     const cacheKey = createHash("sha256")
-      .update(JSON.stringify([userId, target.userId, deltas]))
+      .update(JSON.stringify([userId, member || userId, deltas]))
       .digest("hex");
     for (const [key, entry] of narrativeCache) {
       if (entry.expiresAt <= Date.now()) narrativeCache.delete(key);
@@ -427,6 +430,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     // CLAUDE.md rule 7: do not leak error.message (fromException emits a
     // generic message; detail goes to reportError only).
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "narrative" });
   }
 }

@@ -11,6 +11,7 @@ import { withIdempotency } from "@/lib/idempotency";
 import { track, isFirstTime } from "@/lib/analytics/track";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
 import { parseDate } from "@/lib/parse-date";
+import { finishedOn, finishStillToCome } from "@/lib/reports/record-edit";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord, resolveReportReach } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
@@ -249,6 +250,9 @@ export async function POST(request: NextRequest) {
             fields: { completionDate: "invalid date" },
           });
         }
+        // It is saved as completed: refused before any credit is used.
+        completionDateParsed = await finishedOn(session.user.id, completionDateParsed);
+        if (!completionDateParsed) return finishStillToCome(request);
       }
 
       // RA-8899: this route always writes an AI detailed report, whose prompt
@@ -467,10 +471,8 @@ export async function POST(request: NextRequest) {
           // Optional fields
           // RA-1300 — use validated parse; null if unparseable.
           // It is saved as completed, so it is dated: without one, when it was
-          // finished would have to be guessed from later changes. One still to
-          // come is when it was due, so it was finished now.
-          completionDate:
-            completionDateParsed && completionDateParsed <= new Date() ? completionDateParsed : new Date(),
+          // finished would have to be guessed from later changes.
+          completionDate: completionDateParsed ?? new Date(),
           totalCost: body.totalCost,
           description: body.description,
 
