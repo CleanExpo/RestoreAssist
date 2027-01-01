@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { InterviewStatus } from "@prisma/client";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -7,9 +8,13 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { questionsInUse } from "@/lib/interview/complete-interview";
 import {
   currentAnswers,
+  estimatedMinutes,
   interviewProgress,
   ownQuestionIds,
 } from "@/lib/interview/saved-answers";
+
+/** Further than any list goes, and no further than the database can count. */
+const LAST_PAGE = 1_000_000;
 
 // GET - List interview sessions for current user
 export async function GET(request: NextRequest) {
@@ -37,9 +42,19 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = request.nextUrl;
     const status = searchParams.get("status");
+    if (status && !Object.hasOwn(InterviewStatus, status)) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "status must be STARTED, IN_PROGRESS, COMPLETED or ABANDONED.",
+        status: 400,
+      });
+    }
     // Bound pagination so ?page=-1 or ?limit=1e9 can't force negative skip
     // (Prisma throws) or unbounded/NaN result sets (OOM + runtime-error risk).
-    const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
+    const page = Math.min(
+      LAST_PAGE,
+      Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1),
+    );
     const limit = Math.min(
       100,
       Math.max(1, parseInt(searchParams.get("limit") || "20", 10) || 20),
@@ -101,14 +116,14 @@ export async function GET(request: NextRequest) {
     ]);
     const counted = sessions.map(
       ({ answers, responses, standardsReferences, ...shown }) => {
-        const progress = interviewProgress(
-          { ...shown, standardsReferences, ownQuestions },
-          currentAnswers(answers, responses),
-        );
+        const interview = { ...shown, standardsReferences, ownQuestions };
+        const given = currentAnswers(answers, responses);
+        const progress = interviewProgress(interview, given);
         return {
           ...shown,
           totalQuestionsAsked: progress.total,
           totalAnswersGiven: progress.answered,
+          estimatedTimeMinutes: estimatedMinutes(interview, given),
         };
       },
     );

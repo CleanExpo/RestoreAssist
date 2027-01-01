@@ -12,6 +12,9 @@ const WHOSE = "ra-interview-account";
 /** What storage would not take. It lasts as long as the page is not reloaded. */
 const onlyHere = new Map<string, string>();
 
+/** Whose attempts the open page has. */
+let startKeysOf: string | null = null;
+
 function keysOf(storage: Storage): string[] {
   return Array.from({ length: storage.length }, (_, i) => storage.key(i) ?? "");
 }
@@ -46,13 +49,55 @@ export function writeUnsaved(name: string, value: string | null): boolean {
   }
 }
 
-/** When somebody last signed out on this device, in any tab. */
-export function lastSignedOut(): number {
+/**
+ * Names the last sign-out on this device, in any tab. What is kept says which
+ * one it came after, so that it goes with the next one. The time would not do:
+ * a clock can be put back.
+ */
+export function lastSignOut(): string {
   try {
-    return Number(window.localStorage.getItem(SIGNED_OUT)) || 0;
+    return window.localStorage.getItem(SIGNED_OUT) ?? "";
   } catch {
-    return 0;
+    return "";
   }
+}
+
+/** The keys of attempts not yet answered, for when storage is switched off. */
+const startKeys = new Map<string, string>();
+
+/**
+ * The key for one attempt at starting an interview. It outlasts a reload, so
+ * trying again after a lost reply opens the same interview, not a second one.
+ * Without storage it lasts as long as the page, so trying again there does too.
+ * It never outlasts a sign-out, in this tab or another.
+ */
+export function startAttempt(body: string): { key: string; done: () => void } {
+  const name = `${START_PREFIX}${body}`;
+  const since = `${lastSignOut()}|`;
+  let kept = startKeys.get(name);
+  try {
+    kept = window.sessionStorage.getItem(name) ?? kept;
+  } catch {
+    // Storage can be switched off.
+  }
+  const key = kept?.startsWith(since) ? kept.slice(since.length) : crypto.randomUUID();
+  startKeys.set(name, since + key);
+  try {
+    window.sessionStorage.setItem(name, since + key);
+  } catch {
+    // The page keeps it.
+  }
+  return {
+    key,
+    done: () => {
+      startKeys.delete(name);
+      try {
+        window.sessionStorage.removeItem(name);
+      } catch {
+        // It was never stored.
+      }
+    },
+  };
 }
 
 function forget(storage: () => Storage, gone: (key: string) => boolean) {
@@ -68,6 +113,7 @@ function forget(storage: () => Storage, gone: (key: string) => boolean) {
 export function forgetInterviewCopies(): void {
   if (typeof window === "undefined") return;
   onlyHere.clear();
+  startKeys.clear();
   forget(
     () => window.sessionStorage,
     (key) => key.startsWith(UNSAVED_PREFIX) || key.startsWith(START_PREFIX),
@@ -75,7 +121,7 @@ export function forgetInterviewCopies(): void {
   forget(() => window.localStorage, (key) => key.startsWith(AUTOSAVE_PREFIX));
   try {
     // Another tab has its own, and goes by this when it is next looked at.
-    window.localStorage.setItem(SIGNED_OUT, String(Date.now()));
+    window.localStorage.setItem(SIGNED_OUT, crypto.randomUUID());
   } catch {
     // Storage can be switched off.
   }
@@ -88,6 +134,8 @@ export function keepOnlyInterviewCopiesOf(userId: string): void {
     key.startsWith(UNSAVED_PREFIX) && !key.startsWith(`${UNSAVED_PREFIX}${userId}:`);
   for (const key of [...onlyHere.keys()]) if (theirs(key)) onlyHere.delete(key);
   forget(() => window.sessionStorage, theirs);
+  if (startKeysOf !== null && startKeysOf !== userId) startKeys.clear();
+  startKeysOf = userId;
   for (const storage of [() => window.sessionStorage, () => window.localStorage]) {
     try {
       if (storage().getItem(WHOSE) === userId) continue;

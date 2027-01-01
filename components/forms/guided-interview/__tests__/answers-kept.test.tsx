@@ -587,10 +587,16 @@ describe("in an interview", () => {
     expect(given.find((a) => a.questionId === "three")?.answer).toBe("was three");
   });
 
-  it("keeps what was typed when a reply has no interview in it", async () => {
+  it.each([
+    ["no interview in it", () => ({})],
+    ["an interview with no answers", () => ({ ...session(), responses: [] })],
+    ["an earlier answer in it", () => ({ ...session(), responses: [...given, { questionId: "four", questionText: "", answer: "Old", revision: "r-old" }] })],
+  ])("keeps what was typed when a reply has %s", async (_, interview) => {
     await open();
     answer = () =>
-      Response.json({ revision: "", totalAnswered: 1, totalQuestions: 4, progressPercentage: 25, session: {} });
+      Response.json({
+        revision: "r-four", totalAnswered: 1, totalQuestions: 4, progressPercentage: 25, session: interview(),
+      });
     type("Tap");
     go();
     expect(await screen.findByText(/could not tell whether your answer was saved/)).toBeInTheDocument();
@@ -611,6 +617,52 @@ describe("in an interview", () => {
     expect(await screen.findByText("Ask two")).toBeInTheDocument();
     expect(screen.queryByText("Ask four")).not.toBeInTheDocument();
     expect(screen.getByText(/Question 2 of 3/)).toBeInTheDocument();
+  });
+
+  it("shows what was entered for a question that is withdrawn, to be copied before finishing", async () => {
+    await open();
+    answer = () =>
+      Response.json(
+        { error: { message: "No longer part of it." }, session: { ...session(), asks: ["one", "two", "three"] } },
+        { status: 422 },
+      );
+    type("Under the sink, behind the panel");
+    go();
+    expect(await screen.findByText("All questions answered")).toBeInTheDocument();
+    expect(screen.getByText(/was not saved, because the interview no longer asks for it/)).toBeInTheDocument();
+    expect(screen.getByText("Ask four")).toBeInTheDocument();
+    expect(screen.getByText("Under the sink, behind the panel")).toBeInTheDocument();
+    cleanup();
+
+    // And after it is opened again, when its words are no longer sent.
+    const words = tier2.splice(0);
+    given = given.filter((a) => a.questionId !== "four");
+    vi.mocked(fetch).mockClear();
+    render(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" />);
+    expect(await screen.findByText("Under the sink, behind the panel")).toBeInTheDocument();
+    expect(screen.getByText("Ask four")).toBeInTheDocument();
+    tier2.push(...words);
+  });
+
+  it("keeps an answer changed back while the change before it is still on its way", async () => {
+    const replies = later();
+    const first = await open();
+    back();
+    await screen.findByText("Ask three");
+    type("Replacement");
+    go();
+    await waitFor(() => expect(replies).toHaveLength(1));
+    first.unmount();
+    // Opened again before the server has it, and put back to what it was.
+    render(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" />);
+    await screen.findByText("Ask three");
+    expect(box()).toHaveValue("Replacement");
+    type("was three");
+    const reply = saved("three");
+    await act(async () => replies[0](reply));
+    cleanup();
+    const kept = unsavedAnswers.read({ id: "s1", userId: "u1" }).answers.get("three");
+    expect(kept?.answer).toBe("was three");
   });
 
   it("still says which answer it replaces after an entry was cleared and typed again", async () => {
@@ -698,7 +750,24 @@ describe("in an interview", () => {
 
     // Signed out in another tab, which can't reach this one's.
     unsavedAnswers.write(whose, typed);
-    window.localStorage.setItem("ra-interview-signed-out", String(Date.now() + 1_000));
+    window.localStorage.setItem("ra-interview-signed-out", "another");
+    expect(unsavedAnswers.read(whose).answers.size).toBe(0);
+    // Whatever the clock says, what is typed after it is kept.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    unsavedAnswers.write(whose, typed);
+    clock.mockRestore();
+    expect(unsavedAnswers.read(whose).answers.size).toBe(1);
+
+    // Kept before sign-outs had names: both have a time.
+    const older = (at: number) =>
+      window.sessionStorage.setItem("ra-interview-unsaved:u1:s1", JSON.stringify({ at, answers: [...typed.answers] }));
+    window.localStorage.setItem("ra-interview-signed-out", "2000");
+    older(2_001);
+    expect(unsavedAnswers.read(whose).answers.size).toBe(1);
+    older(1_999);
+    expect(unsavedAnswers.read(whose).answers.size).toBe(0);
+    older(2_001);
+    window.localStorage.setItem("ra-interview-signed-out", "another");
     expect(unsavedAnswers.read(whose).answers.size).toBe(0);
     window.localStorage.clear();
   });

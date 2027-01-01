@@ -55,6 +55,18 @@ export interface InterviewMakeup {
 
 export type AskedQuestion = Pick<Question, "text" | "type" | "options" | "range">;
 
+/** The business's own questions as the page asks them, after all the others. */
+export function ownAsPageAsks(own?: ReadonlyMap<string, AskedQuestion>): Question[] {
+  return [...(own ?? [])].map(([id, question], i) => ({
+    id,
+    ...question,
+    sequenceNumber: 1_000 + i,
+    standardsReference: [],
+    standardsJustification: "",
+    fieldMappings: [],
+  }));
+}
+
 /** Whether a question is still asked: a standard one, or the business's own in use. */
 export const inUse = (id: string, own?: { has(id: string): boolean }): boolean =>
   LIBRARY.has(id) || (own?.has(id) ?? false);
@@ -207,6 +219,17 @@ export function stillApplies(
   );
 }
 
+/** About how long an interview takes, by the questions it asks now. */
+export function estimatedMinutes(
+  interview: InterviewMakeup,
+  answers: Map<string, CurrentAnswer>,
+): number {
+  const asks = [...madeOf(interview, answers).asked].filter((id) =>
+    inUse(id, interview.ownQuestions),
+  );
+  return QuestionGenerationEngine.estimateDuration(asks.length);
+}
+
 export interface InterviewProgress {
   answered: number;
   total: number;
@@ -277,6 +300,9 @@ export function interviewForPage(interview: InterviewMakeup & {
     progress: interviewProgress(interview, answers),
     // One withdrawn since the page was opened is not asked any more.
     asks: [...madeOf(interview, answers).asked].filter((asked) => inUse(asked, own)),
+    // One can be brought back while the page is open, which then has to ask it.
+    own: ownAsPageAsks(own),
+    estimatedTimeMinutes: estimatedMinutes(interview, answers),
     responses: all.filter((a) => stillApplies(a.questionId, answers)),
     // Answered, then ruled out by a later correction. Kept in case it is
     // corrected back, and never shown as part of the interview.

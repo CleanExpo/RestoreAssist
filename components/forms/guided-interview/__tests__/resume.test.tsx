@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 // Coming back to an interview asks what someone who never left would be asked.
@@ -19,9 +19,20 @@ vi.mock("../AISuggestedQuestion", async (original) => ({
   },
 }));
 vi.mock("../QuestionCard", () => ({
-  QuestionCard: ({ question, onAnswer }: { question: { text: string }; onAnswer: (a: string) => Promise<void> }) => (
-    <button type="button" onClick={() => void onAnswer("yes").catch(() => {})}>{question.text}</button>
-  ),
+  QuestionCard: function Card({ question, initial, onAnswer }: {
+    question: { text: string };
+    initial?: { answer: unknown };
+    onAnswer: (a: string) => Promise<void>;
+  }) {
+    // Like the card itself, it shows what it was opened with.
+    const [opened] = useState(initial?.answer);
+    return (
+      <>
+        <button type="button" onClick={() => void onAnswer("yes").catch(() => {})}>{question.text}</button>
+        <output data-testid="card">{String(opened)}</output>
+      </>
+    );
+  },
 }));
 
 import { isQuestionShown } from "@/lib/interview/conditions";
@@ -99,6 +110,14 @@ const answers = (given: Record<string, unknown>) =>
   Object.entries(given).map(([questionId, answer]) => ({
     questionId, questionText: `Ask ${questionId}`, answer, revision: corrected.has(questionId) ? "new" : `was-${questionId}`,
   }));
+/** As it is once this page's follow-up is saved with it. */
+const withFollowUp = () => ({
+  ...session(),
+  responses: [
+    ...answers(saved),
+    { questionId: "ai-suggestion-one", questionText: "AI follow-up: Why?", answer: "Rain", revision: "new" },
+  ],
+});
 const resume = (onComplete?: ComponentProps<typeof GuidedInterviewPanel>["onComplete"]) =>
   render(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onComplete={onComplete} />);
 
@@ -396,7 +415,7 @@ it("suggests a follow-up from the questions still to be asked, and no others", a
   reply = (url) =>
     url.endsWith("/answer")
       ? Response.json({
-          totalAnswered: 3, totalQuestions: 4, progressPercentage: 75, revision: "new", session: session(),
+          totalAnswered: 3, totalQuestions: 4, progressPercentage: 75, revision: "new", session: withFollowUp(),
         })
       : undefined;
   await act(() => accept({ id: "one", question: "Why?", answer: "Rain" }));
@@ -503,11 +522,91 @@ it.each(["saved", "refused"])("moves off a question another page has ruled out w
     !url.endsWith("/answer")
       ? undefined
       : how === "saved"
-        ? Response.json({ totalAnswered: 3, totalQuestions: 4, progressPercentage: 75, revision: "new", session: session() })
+        ? Response.json({ totalAnswered: 3, totalQuestions: 4, progressPercentage: 75, revision: "new", session: withFollowUp() })
         : Response.json({ error: {}, current: { answer: "Sun", revision: "theirs" }, session: session() }, { status: 409 });
   await act(async () => {
     await accept({ id: "one", question: "Why?", answer: "Rain" }).catch(() => {});
   });
   expect(screen.getByRole("button", { name: "Ask mould" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Ask structure" })).not.toBeInTheDocument();
+});
+
+/** A business's own question, as the server sends it. */
+const own = question("gate", 1000);
+const savedFollowUp = () => (url: string) =>
+  url.endsWith("/answer")
+    ? Response.json({
+        totalAnswered: 3, totalQuestions: 4, progressPercentage: 75, revision: "new",
+        session: withFollowUp(),
+      })
+    : undefined;
+
+it("asks a question that is brought back while the page is open", async () => {
+  saved = { area: "small", source: "clean", mould: "no" };
+  resume();
+  await screen.findByRole("button", { name: "Ask access" });
+  const asks = ["area", "source", "structure", "mould", "access", "gate"];
+  reply = (url, init) => {
+    if (!url.endsWith("/answer")) return undefined;
+    const { questionId, answer } = JSON.parse(String(init?.body));
+    saved = { ...saved, [questionId]: answer };
+    corrected.add(questionId);
+    return Response.json({
+      totalAnswered: 4, totalQuestions: 5, progressPercentage: 80, revision: "new",
+      session: { ...session(), asks, own: [own] },
+    });
+  };
+  fireEvent.click(screen.getByRole("button", { name: "Ask access" }));
+  expect(await screen.findByRole("button", { name: "Ask gate" })).toBeInTheDocument();
+  expect(screen.queryByText("All questions answered")).not.toBeInTheDocument();
+});
+
+it("draws a card again when its saved answer was changed elsewhere", async () => {
+  saved = { area: "small", source: "clean", mould: "no" };
+  resume();
+  await screen.findByRole("button", { name: "Ask access" });
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  const shown = await screen.findByTestId("card");
+  expect(shown).toHaveTextContent("no");
+  saved = { ...saved, mould: "yes, in the hall" };
+  corrected.add("mould");
+  reply = savedFollowUp();
+  await act(() => accept({ id: "one", question: "Why?", answer: "Rain" }));
+  expect(screen.getByTestId("card")).toHaveTextContent("yes, in the hall");
+});
+
+it("shows an answer with the words it was given to", async () => {
+  saved = { area: "small", source: "clean", mould: "no", access: "yes" };
+  const then = (given: ReturnType<typeof answers>) =>
+    given.map((a) => (a.questionId === "access" ? { ...a, questionText: "How do we get in?" } : a));
+  reply = (url) =>
+    url.endsWith("/start")
+      ? Response.json({
+          session: { ...session(), responses: then(answers(saved)) }, tieredQuestions, estimatedDuration: 5,
+        })
+      : undefined;
+  const onComplete = vi.fn();
+  resume(onComplete);
+  expect(await screen.findByText("How do we get in?")).toBeInTheDocument();
+  expect(screen.queryByText("Ask access")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /full summary/ }));
+  expect(onComplete.mock.calls[0][0]).toContainEqual({
+    questionId: "access", questionText: "How do we get in?", answer: "yes",
+  });
+});
+
+it("starts another interview after a sign-out in any tab, and the same one until then", async () => {
+  const keys = () => sentTo("/start").map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+  reply = (url) => (url.endsWith("/start") ? new Response("", { status: 502 }) : undefined);
+  render(<GuidedInterviewPanel formTemplateId="t1" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(keys()).toHaveLength(2));
+  // In another tab, which can't reach what this one keeps.
+  await screen.findByRole("button", { name: "Retry" });
+  window.localStorage.setItem("ra-interview-signed-out", "another");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(keys()).toHaveLength(3));
+  window.localStorage.clear();
+  expect(keys()[1]).toBe(keys()[0]);
+  expect(keys()[2]).not.toBe(keys()[0]);
 });

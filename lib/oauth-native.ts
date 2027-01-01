@@ -123,6 +123,9 @@ async function ensureSocialLoginInitialised() {
   }
 }
 
+/** The session is still there. Any other failure does not say whether it is. */
+export class StillSignedInError extends Error {}
+
 /**
  * Sign in with an external OAuth provider.
  *
@@ -148,7 +151,7 @@ export async function signOutAndConfirm(): Promise<void> {
   });
   if (!response.ok) throw new Error("Could not confirm sign-out. Please try again.");
   const session = await response.json();
-  if (session !== null && (typeof session !== "object" || Array.isArray(session) || Object.keys(session).length !== 0)) throw new Error("Sign-out did not complete. Please try again.");
+  if (session !== null && (typeof session !== "object" || Array.isArray(session) || Object.keys(session).length !== 0)) throw new StillSignedInError("Sign-out did not complete. Please try again.");
 }
 
 let oauthInFlight: Promise<void> | null = null;

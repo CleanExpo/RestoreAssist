@@ -105,6 +105,8 @@ export function VoiceAssistant({
   const [whisperUnavailable, setWhisperUnavailable] = useState(false);
   const [ttsSupported, setTtsSupported] = useState(false);
   const [proposals, setProposals] = useState<LiveTeacherProposal[]>([]);
+  /** Why a hazard was not recorded, by hazard: each card says its own. */
+  const [hazardProblems, setHazardProblems] = useState<Record<string, string>>({});
   // Every hazard whose answer is still to come: more than one can be sent at once.
   const [confirming, setConfirming] = useState<ReadonlySet<string>>(new Set());
 
@@ -313,8 +315,10 @@ export function VoiceAssistant({
   }, [input, busy, ensureSession, patchTurn, speakReplies, speak]);
 
   const confirmHazard = useCallback(async (proposal: LiveTeacherProposal) => {
+    const say = (problem: string) =>
+      setHazardProblems((prev) => ({ ...prev, [proposal.id]: problem }));
     setConfirming((prev) => new Set(prev).add(proposal.id));
-    setError(null);
+    say("");
     try {
       // The server writes from its stored proposal — we send only the id.
       const res = await fetch("/api/live-teacher/hazard/confirm", {
@@ -347,7 +351,7 @@ export function VoiceAssistant({
         },
       ]);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong.");
+      say(e instanceof Error ? e.message : "Something went wrong.");
     } finally {
       setConfirming((prev) => new Set([...prev].filter((id) => id !== proposal.id)));
     }
@@ -536,6 +540,11 @@ export function VoiceAssistant({
                 The Live Teacher flagged this. It is not recorded until you
                 confirm.
               </p>
+              {hazardProblems[proposal.id] && (
+                <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                  {hazardProblems[proposal.id]}
+                </p>
+              )}
               <div className="mt-1 flex gap-2">
                 <Button
                   type="button"

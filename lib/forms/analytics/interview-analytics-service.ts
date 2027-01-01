@@ -74,8 +74,7 @@ async function interviewsOf(
  * undefined, so these metrics silently computed to zero. The real,
  * persisted equivalents are:
  *  - auto-populated field count + confidence -> InterviewSession.autoPopulatedFields
- *    (JSON: Record<fieldId, { value, confidence }>, written by
- *    lib/interview/interview-flow-engine.ts)
+ *    (JSON: Record<fieldId, { value, confidence }>)
  *  - session duration -> InterviewSession.startedAt / completedAt
  *  - whether a question was skipped -> InterviewResponse.answerValue
  * There is no real equivalent anywhere on the schema for "conflictCount", so

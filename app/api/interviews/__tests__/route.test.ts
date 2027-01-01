@@ -65,6 +65,20 @@ describe("GET /api/interviews pagination clamp", () => {
     expect(args.take).toBe(10);
   });
 
+  it.each(["100000000000000000000", "999999999999"])("asks for no page further than can be counted: %s", async (page) => {
+    expect((await GET(listRequest(`?page=${page}&limit=100`))).status).toBe(200);
+    expect(interviewFindMany.mock.calls[0][0].skip).toBeLessThan(2 ** 31);
+  });
+
+  it("answers 400 to a status there is none of, and looks for the ones there are", async () => {
+    for (const status of ["NOTREAL", "toString", "completed"]) {
+      expect((await GET(listRequest(`?status=${status}`))).status).toBe(400);
+    }
+    expect(interviewFindMany).not.toHaveBeenCalled();
+    await GET(listRequest("?status=COMPLETED"));
+    expect(interviewFindMany.mock.calls[0][0].where.status).toBe("COMPLETED");
+  });
+
   it("honours valid page/limit within bounds", async () => {
     await GET(listRequest("?page=3&limit=25"));
 

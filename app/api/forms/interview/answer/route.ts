@@ -87,7 +87,7 @@ export async function POST(request: NextRequest) {
       // The answer this one corrects, as the page last saw it. None is a first answer.
       const replaces: unknown = body?.replaces ?? null;
       // Something else is typed on the page and not saved, so this is not the end.
-      const moreToSave: unknown = body?.moreToSave ?? false;
+      const moreToSave: unknown = body?.moreToSave === undefined ? false : body.moreToSave;
 
       if (
         typeof sessionId !== "string" ||
@@ -194,13 +194,15 @@ export async function POST(request: NextRequest) {
         const after = currentAnswers(stored, responses);
         const progress = interviewProgress(interview, after);
         // A finished interview stays finished when an answer is corrected, as
-        // long as every question it now asks has an answer. Saying one again
-        // never finishes it: another page can have more to save since.
+        // long as every question it now asks has an answer.
         // An older one finished with questions open is only finished by the last
         // of them, and not while there is more to save.
         const wasFinished = interview.status === "COMPLETED";
         const wasWhole = wasFinished && interviewProgress(interview, before).finished;
-        const finished = progress.finished && (wasWhole || (!moreToSave && !repeated));
+        // Saying one again changes nothing, its finishing time included.
+        const finished = repeated
+          ? wasFinished
+          : progress.finished && (wasWhole || !moreToSave);
 
         await tx.interviewSession.update({
           where: { id: sessionId },

@@ -418,6 +418,13 @@ describe("VoiceAssistant", () => {
     replies[1](Response.json({ error: {} }, { status: 503 }));
     await waitFor(() => expect(buttons(/Dismiss/)[1]).toBeEnabled());
     expect(buttons(/Dismiss/)[0]).toBeDisabled();
+    // Each says what became of it, and neither takes the other's place.
+    replies[0](Response.json({ error: { message: "This hazard was removed from the job." } }, { status: 409 }));
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual([
+      "This hazard was removed from the job.",
+      "Could not record the hazard. Please try again.",
+    ]);
   });
 
   it("dismisses a WHS proposal without recording anything", async () => {

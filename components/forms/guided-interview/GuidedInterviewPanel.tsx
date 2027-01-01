@@ -29,46 +29,11 @@ import type { Question } from "@/lib/interview";
 import { answerProblem, answerText, isAnswered, isBlank } from "@/lib/interview/answer-value";
 import { isQuestionShown, sameAnswer, sameAnswerTo } from "@/lib/interview/conditions";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { startAttempt } from "@/lib/interview/device-copies";
 import { unsavedAnswers, type UnsavedAnswer } from "./unsaved-answers";
 
 /** What an accepted AI follow-up is saved under. */
 const FOLLOW_UP_PREFIX = "ai-suggestion-";
-
-/** The keys of attempts not yet answered, for when storage is switched off. */
-const startKeys = new Map<string, string>();
-
-/**
- * The key for one attempt at starting an interview. It outlasts a reload, so
- * trying again after a lost reply opens the same interview, not a second one.
- * Without storage it lasts as long as the page, so trying again there does too.
- */
-function startAttempt(body: string): { key: string; done: () => void } {
-  const name = `ra-interview-start:${body}`;
-  let key = startKeys.get(name);
-  try {
-    key = window.sessionStorage.getItem(name) ?? key;
-  } catch {
-    // Storage can be switched off.
-  }
-  key ??= crypto.randomUUID();
-  startKeys.set(name, key);
-  try {
-    window.sessionStorage.setItem(name, key);
-  } catch {
-    // The page keeps it.
-  }
-  return {
-    key,
-    done: () => {
-      startKeys.delete(name);
-      try {
-        window.sessionStorage.removeItem(name);
-      } catch {
-        // It was never stored.
-      }
-    },
-  };
-}
 
 /** How long it took, in the words the summary uses. */
 function timeTaken(from: number, to: number): string {
@@ -104,6 +69,8 @@ interface InterviewState {
   status: "STARTED" | "IN_PROGRESS" | "COMPLETED" | "ERROR";
   /** Whether it is saved as finished. */
   finished: boolean;
+  /** Goes up when the card has to be drawn again with a newer saved answer. */
+  drawn: number;
 }
 
 /** The progress the server counted, which is the one that is saved. */
@@ -130,6 +97,8 @@ interface SavedInterview {
   ruledOut?: SavedAnswer[];
   /** The questions it still asks. One can be withdrawn while it is open. */
   asks?: string[];
+  /** The business's own among them. One can be brought back while it is open. */
+  own?: Question[];
   /** As the server counts it. A reply kept from before it was sent has none. */
   progress?: { answered: number; total: number; percentage: number };
 }
@@ -250,6 +219,7 @@ export function GuidedInterviewPanel({
     error: null,
     status: "STARTED",
     finished: false,
+    drawn: 0,
   });
 
   const startTimeRef = useRef<number | null>(null);
@@ -348,7 +318,8 @@ export function GuidedInterviewPanel({
       interviewState.answers.entries(),
     ).map(([questionId, answer]) => {
       const q = interviewState.allQuestions.find((qq) => qq.id === questionId);
-      const questionText = q?.text ?? textsRef.current.get(questionId) ?? "";
+      // In the words it was answered in, which can have been changed since.
+      const questionText = textsRef.current.get(questionId) ?? q?.text ?? "";
       return { questionId, questionText, answer };
     });
     onAnswersChange({ sessionId: interviewState.sessionId, answers: payload });
@@ -365,6 +336,11 @@ export function GuidedInterviewPanel({
    */
   const takeSaved = useCallback((saved: SavedInterview) => {
     const { asks } = saved;
+    const known = new Set(openedWithRef.current.map((q) => q.id));
+    openedWithRef.current = [
+      ...openedWithRef.current,
+      ...(saved.own ?? []).filter((q) => !known.has(q.id)),
+    ];
     const questions = asks
       ? openedWithRef.current.filter((q) => asks.includes(q.id))
       : openedWithRef.current;
@@ -392,6 +368,7 @@ export function GuidedInterviewPanel({
           answer,
           problem: `The answer saved here needs correcting: ${answerText(questionId, answer)}. ${problem}`,
           seen: revision,
+          asSaved: true,
           edit: crypto.randomUUID(),
         });
       }
@@ -513,6 +490,8 @@ export function GuidedInterviewPanel({
       const kept = unsavedAnswers.read(saved);
       for (const [questionId, draft] of kept.answers) {
         if (!draftsRef.current.has(questionId)) draftsRef.current.set(questionId, draft);
+        // Its answer can still arrive, so what is saved now may not be for long.
+        if (draft.sent) unsureRef.current.add(questionId);
       }
       if (kept.followUp) setFollowUp((now) => now ?? kept.followUp);
 
@@ -561,12 +540,13 @@ export function GuidedInterviewPanel({
   }, []);
 
   const currentId = interviewState.currentQuestion?.id;
+  const { drawn } = interviewState;
   useEffect(() => {
     // Something already entered on this card was entered over what was there then.
     if (currentId && !draftsRef.current.has(currentId)) {
       seenRef.current.set(currentId, revisionsRef.current.get(currentId) ?? null);
     }
-  }, [currentId]);
+  }, [currentId, drawn]);
 
   /**
    * The page with the answers as they are saved now. Another page can have
@@ -587,7 +567,13 @@ export function GuidedInterviewPanel({
         (read.allQuestions.includes(current) &&
           isQuestionShown(current, (field) => read.answers.get(field))))
     ) {
-      return now;
+      // Nothing was entered over it, so the card shows what is saved now.
+      const changed =
+        !savingRef.current &&
+        !draftsRef.current.has(current.id) &&
+        (revisionsRef.current.get(current.id) ?? null) !==
+          (seenRef.current.get(current.id) ?? null);
+      return changed ? { ...now, drawn: prev.drawn + 1 } : now;
     }
     const waits = (q: Question) => waitsFor(q, read.answers);
     const place = asking ? prev.allQuestions.indexOf(current) : -1;
@@ -672,7 +658,11 @@ export function GuidedInterviewPanel({
         typeof data.totalAnswered !== "number" ||
         typeof data.totalQuestions !== "number" ||
         typeof data.progressPercentage !== "number" ||
-        !current
+        !current ||
+        // And it has this answer in it, whether or not it still applies.
+        ![...(current.responses ?? []), ...(current.ruledOut ?? [])].some(
+          (given) => given.questionId === questionId && given.revision === data.revision,
+        )
       ) {
         unsureRef.current.add(questionId);
         throw new Error(MAYBE_SAVED);
@@ -720,6 +710,11 @@ export function GuidedInterviewPanel({
     const draft = draftsRef.current.get(questionId);
 
     savingRef.current = true;
+    if (draft) {
+      // For a page opened again before this is answered.
+      draft.sent = true;
+      keepUnsaved();
+    }
     setInterviewState((prev) => ({ ...prev, isLoading: true }));
     try {
       const progress = await inTurn(() =>
@@ -857,11 +852,23 @@ export function GuidedInterviewPanel({
         : [
             {
               questionId,
-              questionText: q?.text ?? textsRef.current.get(questionId) ?? "",
+              questionText: textsRef.current.get(questionId) ?? q?.text ?? "",
               answer,
             },
           ];
     },
+  );
+  // Entered for a question that is no longer asked, so there is no card to
+  // save it from. It is shown, to be copied, before finishing forgets it.
+  const leftOver = [...draftsRef.current].filter(
+    ([questionId, draft]) =>
+      !draft.asSaved &&
+      !isBlank(draft.answer) &&
+      !interviewState.allQuestions.some(
+        (q) =>
+          q.id === questionId &&
+          isQuestionShown(q, (field) => interviewState.answers.get(field)),
+      ),
   );
   // Finishing waits for a follow-up being saved, or one typed and not saved.
   const waiting = isUnsaved(followUp);
@@ -916,7 +923,13 @@ export function GuidedInterviewPanel({
       draftsRef.current.delete(question.id);
       seenRef.current.set(question.id, seen);
     } else {
-      draftsRef.current.set(question.id, { ...draft, seen, edit: crypto.randomUUID() });
+      draftsRef.current.set(question.id, {
+        ...draft,
+        seen,
+        asked: question.text,
+        sent: unsureRef.current.has(question.id),
+        edit: crypto.randomUUID(),
+      });
     }
     keepUnsaved();
   };
@@ -1081,6 +1094,32 @@ export function GuidedInterviewPanel({
             </div>
           </div>
 
+          {leftOver.length > 0 && (
+            <Alert>
+              <AlertCircle className="h-4 w-4" />
+              <AlertDescription>
+                <p className="font-medium">
+                  What you entered here was not saved, because the interview no
+                  longer asks for it. Copy anything you need before you finish.
+                </p>
+                <dl className="mt-2 space-y-2">
+                  {leftOver.map(([questionId, draft]) => (
+                    <div key={questionId}>
+                      <dt>
+                        {draft.asked ??
+                          textsRef.current.get(questionId) ??
+                          "A question that is no longer asked"}
+                      </dt>
+                      <dd className="select-text whitespace-pre-wrap break-words">
+                        {answerText(questionId, draft.answer)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {waiting && (
             <div>
               <p className="text-sm font-medium text-slate-900 dark:text-white">
@@ -1186,7 +1225,7 @@ export function GuidedInterviewPanel({
             {interviewState.currentQuestion && (
               <div className="animate-in fade-in slide-in-from-right-4 duration-500">
                 <QuestionCard
-                  key={interviewState.currentQuestion.id}
+                  key={`${interviewState.currentQuestion.id}:${interviewState.drawn}`}
                   question={interviewState.currentQuestion}
                   initial={
                     draftsRef.current.get(interviewState.currentQuestion.id) ?? {

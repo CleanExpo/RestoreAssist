@@ -20,9 +20,9 @@ vi.mock("@/lib/prisma", () => {
     user: { findMany: usersFindMany },
     // The business's own questions: all of them in use but this one.
     interviewQuestion: {
-      findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
+      findMany: async ({ where }: { where: { id: { in: string[] }; isActive?: boolean } }) =>
         where.id.in
-          .filter((id) => id !== "withdrawn")
+          .filter((id) => where.isActive !== true || id !== "withdrawn")
           .map((id) => ({ id, text: id, type: "TEXT" })),
     },
     activationEvent: { count: async () => 0, create: eventCreate },

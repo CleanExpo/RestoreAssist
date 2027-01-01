@@ -1,5 +1,5 @@
 import {
-  lastSignedOut,
+  lastSignOut,
   readUnsaved,
   UNSAVED_PREFIX,
   writeUnsaved,
@@ -10,6 +10,12 @@ import type { AnswerDraft } from "./QuestionCard";
 /** Something entered on a card and not saved, and the saved answer it was entered over. */
 export interface UnsavedAnswer extends AnswerDraft {
   seen: string | null;
+  /** What was asked, for when the question is no longer there to say. */
+  asked?: string;
+  /** It was sent, and what became of it is not known. */
+  sent?: boolean;
+  /** It is the saved answer itself, put on the card to be corrected. */
+  asSaved?: boolean;
   /** New each time it is changed, so the same words typed again are not the same edit. */
   edit: string;
 }
@@ -31,6 +37,15 @@ const nameOf = ({ id, userId }: Whose) => `${UNSAVED_PREFIX}${userId}:${id}`;
 const marked = <T extends { edit: string }>(kept: T): T => ({ ...kept, edit: kept.edit ?? "" });
 
 /**
+ * Whether it was kept since the last sign-out. One kept before sign-outs had
+ * names has a time instead, and so does the last sign-out if that was earlier.
+ */
+function keptSince(kept: { after?: string; at?: number }): boolean {
+  const last = lastSignOut();
+  return kept.after === undefined ? (kept.at ?? 0) >= Number(last) : kept.after === last;
+}
+
+/**
  * What was entered and not saved, kept for this person and this interview until
  * it is saved or dismissed, so that leaving the page does not lose it.
  */
@@ -38,7 +53,7 @@ export const unsavedAnswers = {
   read(whose: Whose): Unsaved {
     try {
       const kept = JSON.parse(readUnsaved(nameOf(whose)) ?? "null");
-      if (kept && (kept.at ?? 0) < lastSignedOut()) {
+      if (kept && !keptSince(kept)) {
         writeUnsaved(nameOf(whose), null);
         return { answers: new Map(), followUp: null };
       }
@@ -62,7 +77,7 @@ export const unsavedAnswers = {
       nameOf(whose),
       answers.size === 0 && !typed
         ? null
-        : JSON.stringify({ at: Date.now(), answers: [...answers], followUp: typed }),
+        : JSON.stringify({ after: lastSignOut(), answers: [...answers], followUp: typed }),
     );
   },
 

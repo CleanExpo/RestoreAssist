@@ -122,6 +122,9 @@ it("says it is not finished until it is, and keeps this device's copy until then
   expect(screen.queryByText("More than 50% (extensive damage)")).not.toBeInTheDocument();
   nothingYet();
   press("Try again");
+  // Nor while it is tried again.
+  expect(screen.getByText(/Finishing your interview/)).toBeInTheDocument();
+  expect(screen.queryByText("More than 50% (extensive damage)")).not.toBeInTheDocument();
   expect(await screen.findByText(/One question still needs an answer/)).toBeInTheDocument();
   expect(screen.getByText(/answers below are saved/)).toBeInTheDocument();
   expect(screen.queryByText("More than 50% (extensive damage)")).not.toBeInTheDocument();

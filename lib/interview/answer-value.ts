@@ -8,6 +8,8 @@ const MAX_TEXT = 10_000;
 const isText = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "" && value.length <= MAX_TEXT;
 
+const TOO_LONG = `Keep the answer under ${MAX_TEXT.toLocaleString("en-AU")} characters.`;
+
 const isNumber = (value: unknown): boolean =>
   typeof value === "number"
     ? Number.isFinite(value)
@@ -39,6 +41,12 @@ export function answerProblem(question: AnswerQuestion, answer: unknown): string
     value.trim() !== "" &&
     (!question.options?.length || question.options.some((o) => o.value === value));
 
+  // Typed in, where a question has no choices of its own to offer.
+  const tooLong =
+    !question.options?.length &&
+    (typeof answer === "string" ? answer : Array.isArray(answer) ? answer.join("\n") : "")
+      .length > MAX_TEXT;
+
   switch (question.type) {
     case "yes_no":
       return typeof answer === "boolean" ||
@@ -46,11 +54,13 @@ export function answerProblem(question: AnswerQuestion, answer: unknown): string
         ? null
         : "Choose yes, no or unsure.";
     case "multiple_choice":
-      return offered(answer) ? null : "Choose one of the options.";
+      if (!offered(answer)) return "Choose one of the options.";
+      return tooLong ? TOO_LONG : null;
     case "multiselect":
       if (!Array.isArray(answer) || answer.length === 0 || !answer.every(offered)) {
         return "Choose at least one of the options.";
       }
+      if (tooLong) return TOO_LONG;
       return new Set(answer).size === answer.length ? null : "Choose each option once.";
     case "checkbox":
       return typeof answer === "boolean" ? null : "Tick or clear the box.";
@@ -66,7 +76,7 @@ export function answerProblem(question: AnswerQuestion, answer: unknown): string
       return isText(answer)
         ? null
         : typeof answer === "string" && answer.length > MAX_TEXT
-          ? `Keep the answer under ${MAX_TEXT.toLocaleString("en-AU")} characters.`
+          ? TOO_LONG
           : "Enter an answer.";
   }
 }

@@ -197,7 +197,8 @@ export default function InterviewPage() {
 
   // Whether the interview just answered has been marked finished.
   const [finishing, setFinishing] = useState<
-    | { state: "saving" | "saved" | "gone" }
+    | { state: "saved" | "gone" }
+    | { state: "saving"; read: boolean }
     // Without the answers as they are saved now, none are shown as saved.
     | { state: "failed" | "unknown"; sessionId: string; why: string; read: boolean }
   >({ state: "saved" });
@@ -238,7 +239,7 @@ export default function InterviewPage() {
     [],
   );
 
-  const finishInterview = useCallback(async (id: string) => {
+  const finishInterview = useCallback(async (id: string, read = true) => {
     const isCurrent = begin();
     const show = (to: Parameters<typeof setFinishing>[0], saved?: FinishedInterview) => {
       // Another interview is on the page by now.
@@ -246,7 +247,8 @@ export default function InterviewPage() {
       if (saved) showFinished(saved);
       setFinishing(to);
     };
-    setFinishing({ state: "saving" });
+    // Trying again knows no more of the answers than the try before it did.
+    setFinishing({ state: "saving", read });
     // It can be open again, with something newer typed, before this is answered.
     const edits =
       openedRef.current?.id === id
@@ -502,7 +504,7 @@ export default function InterviewPage() {
                   <button
                     type="button"
                     className="underline"
-                    onClick={() => void finishInterview(finishing.sessionId)}
+                    onClick={() => void finishInterview(finishing.sessionId, finishing.read)}
                   >
                     Try again
                   </button>
@@ -521,7 +523,7 @@ export default function InterviewPage() {
                   <button
                     type="button"
                     className="underline"
-                    onClick={() => void finishInterview(finishing.sessionId)}
+                    onClick={() => void finishInterview(finishing.sessionId, finishing.read)}
                   >
                     Try again
                   </button>

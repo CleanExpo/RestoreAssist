@@ -30,6 +30,7 @@ import {
   currentAnswers,
   interviewForPage,
   interviewProgress,
+  ownAsPageAsks,
   questionsRecord,
 } from "@/lib/interview/saved-answers";
 
@@ -234,14 +235,7 @@ export async function POST(request: NextRequest) {
       // have to be asked.
       const askedWith = (own: NonNullable<typeof resumed>["ownQuestions"] | undefined) => {
         const tiered = { ...questionResponse.tieredQuestions };
-        const theirs = [...(own ?? [])].map(([id, question], i) => ({
-          id,
-          ...question,
-          sequenceNumber: 1_000 + i,
-          standardsReference: [],
-          standardsJustification: "",
-          fieldMappings: [],
-        }));
+        const theirs = ownAsPageAsks(own);
         if (theirs.length > 0) tiered.tier4 = [...tiered.tier4, ...theirs];
         const all = Object.values(tiered).flat();
         return {
@@ -254,7 +248,7 @@ export async function POST(request: NextRequest) {
       const allQuestions = asks.all;
       const totalAvailable = allQuestions.length;
 
-      if (totalAvailable === 0) {
+      const nothingToAsk = () => {
         // Safer than 500 — the client renders "Please check your subscription tier"
         // on 4xx, and this exact shape lets the dashboard show a real message.
         // Preserved bespoke shape: client branches on top-level `code` + `tier`.
@@ -273,7 +267,8 @@ export async function POST(request: NextRequest) {
           },
           { status: 422 },
         );
-      }
+      };
+      if (totalAvailable === 0) return nothingToAsk();
 
       // Also says which questions this interview was made of.
       const standardsReferences = questionsRecord(allQuestions);
@@ -309,6 +304,8 @@ export async function POST(request: NextRequest) {
           const now = await lockInterview(tx, resumed.id, user.id);
           // Opening it again is how someone carries on with one they abandoned.
           if (now?.status !== "ABANDONED") return now;
+          // Its last question can have been withdrawn since it was looked at.
+          if (askedWith(now.ownQuestions).all.length === 0) return now;
           await tx.interviewSession.update({
             where: { id: now.id },
             data: { status: "IN_PROGRESS", abandonedAt: null },
@@ -322,13 +319,15 @@ export async function POST(request: NextRequest) {
             status: 404,
           });
         }
+        const askedNow = askedWith(opened.ownQuestions);
+        if (askedNow.all.length === 0) return nothingToAsk();
         const { total } = interviewProgress(
           opened,
           currentAnswers(opened.answers, opened.responses),
         );
         // The questions and the count come from the same reading of it.
         return neverReplayed(
-          NextResponse.json(reply(opened, total, askedWith(opened.ownQuestions))),
+          NextResponse.json(reply(opened, total, askedNow)),
         );
       }
 

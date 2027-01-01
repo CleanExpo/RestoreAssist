@@ -4,12 +4,12 @@ import { useState } from "react";
 import { useSession } from "next-auth/react";
 import { Button } from "@/components/ui/button";
 import { forgetInterviewCopies } from "@/lib/interview/device-copies";
-import { signOutAndConfirm } from "@/lib/oauth-native";
+import { signOutAndConfirm, StillSignedInError } from "@/lib/oauth-native";
 import { TRIAL_SEAT_ENDED_MESSAGE } from "@/lib/billing/trial-seat-copy";
 
 export default function SeatRequiredPage() {
   const { update } = useSession();
-  const [leaving, setLeaving] = useState<"no" | "trying" | "failed">("no");
+  const [leaving, setLeaving] = useState<"no" | "trying" | "still in" | "not known">("no");
   return (
     <main className="mx-auto max-w-md space-y-4 p-8 text-center">
       <h1 className="text-xl font-semibold">Your seat needs paying for</h1>
@@ -30,9 +30,9 @@ export default function SeatRequiredPage() {
             setLeaving("trying");
             try {
               await signOutAndConfirm();
-            } catch {
-              // Still signed in, so what they typed stays too.
-              setLeaving("failed");
+            } catch (error) {
+              // Perhaps still signed in, so what they typed stays too.
+              setLeaving(error instanceof StillSignedInError ? "still in" : "not known");
               return;
             }
             forgetInterviewCopies();
@@ -42,9 +42,11 @@ export default function SeatRequiredPage() {
           Sign out
         </Button>
       </div>
-      {leaving === "failed" && (
+      {(leaving === "still in" || leaving === "not known") && (
         <p role="alert" className="text-sm text-destructive">
-          You are still signed in. Check your connection, then try again.
+          {leaving === "still in"
+            ? "You are still signed in. Try again."
+            : "We could not tell whether you were signed out. Check your connection, then try again."}
         </p>
       )}
     </main>

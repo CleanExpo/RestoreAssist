@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest";
 
 const signOutAndConfirm = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/oauth-native", () => ({ signOutAndConfirm }));
+const StillSignedInError = vi.hoisted(() => class extends Error {});
+vi.mock("@/lib/oauth-native", () => ({ signOutAndConfirm, StillSignedInError }));
 vi.mock("next-auth/react", () => ({ useSession: () => ({ update: vi.fn() }) }));
 
 import SeatRequiredPage from "../page";
@@ -28,10 +29,15 @@ it("keeps what was typed until they are signed out", async () => {
   leave();
   expect(window.sessionStorage.getItem(DRAFT)).toBe("{}");
   await act(async () => fail(new Error("offline")));
-  expect(screen.getByRole("alert")).toHaveTextContent("You are still signed in");
+  expect(screen.getByRole("alert")).toHaveTextContent("could not tell whether you were signed out");
   expect(window.sessionStorage.getItem(DRAFT)).toBe("{}");
   expect(window.localStorage).toHaveLength(0);
   expect(assign).not.toHaveBeenCalled();
+
+  signOutAndConfirm.mockRejectedValueOnce(new StillSignedInError());
+  await act(async () => leave());
+  expect(screen.getByRole("alert")).toHaveTextContent("You are still signed in");
+  expect(window.sessionStorage.getItem(DRAFT)).toBe("{}");
 
   signOutAndConfirm.mockResolvedValueOnce(undefined);
   await act(async () => leave());
