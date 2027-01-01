@@ -514,8 +514,10 @@ describe("customer.subscription.updated goes through the same conditional write"
     await handleSubscriptionUpdated(updatedEvent("sub_B", status));
     expect(row.subscriptionStatus).toBe(to);
     expect(row.subscriptionEndsAt).toEqual(new Date(PERIOD_END * 1000));
-    expect(store.events).toHaveLength(1);
-    expect(store.recordedInTransaction).toEqual([true]);
+    // One for the change, and one more when it is a subscription beginning.
+    const rows = to === "ACTIVE" ? 2 : 1;
+    expect(store.events).toHaveLength(rows);
+    expect(store.recordedInTransaction).toEqual(Array(rows).fill(true));
   });
 
   for (const when of ["beforeEventRecorded", "beforeUserWrite"] as const) {
