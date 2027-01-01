@@ -22,6 +22,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { isDemoInspectionId } from "@/lib/inspections/demo-inspection";
 import {
   getMembershipStart,
   getResourceTenantOwner,
@@ -164,11 +165,13 @@ export type ScopeIntent = "read" | "read-financial" | "write";
 async function resolveTenantScope(
   session: SessionLike | null | undefined,
   intent: ScopeIntent = "write",
+  /** The caller's own transaction: then everything is read again, as it is now. */
+  tx?: Prisma.TransactionClient,
 ): Promise<TenantScope> {
   const sessionUserId = session?.user?.id;
   if (!sessionUserId) return { kind: "self" };
 
-  const user = await prisma.user.findUnique({
+  const user = await (tx ?? prisma).user.findUnique({
     where: { id: sessionUserId },
     select: {
       role: true,
@@ -185,7 +188,7 @@ async function resolveTenantScope(
   // they belonged. An unproven window (no surviving invite) fails closed on
   // both sides: the ex-employee loses everything made before they left, and
   // the owner's side drops the same records, so nobody reaches them by guess.
-  const leftWindow = await ownLeftWindow(sessionUserId, user);
+  const leftWindow = await ownLeftWindow(sessionUserId, user, tx);
 
   // Writing beyond your own records remains an ADMIN privilege. Reading a JOB
   // does not: a MANAGER or USER is a colleague, and the invite flow never
@@ -224,7 +227,9 @@ async function resolveTenantScope(
     kind: "org",
     organizationId,
     leftWindow,
-    removedMembers: await removedMembersOf(organizationId),
+    removedMembers: await (tx
+      ? loadRemovedMembers(organizationId, tx)
+      : removedMembersOf(organizationId)),
   };
 }
 
@@ -236,12 +241,14 @@ export async function ownLeftWindow(
     organizationLeftAt: Date | null;
     organizationLeftId: string | null;
   },
+  db?: Prisma.TransactionClient,
 ): Promise<MembershipWindow | undefined> {
   if (!user.organizationLeftAt || !user.organizationLeftId) return undefined;
   const from = await getMembershipStart(
     userId,
     user.email,
     user.organizationLeftId,
+    ...(db ? [db] : []),
   );
   // No provable start: treat the whole history before the leave as the
   // organisation's, never as theirs (same stance as getResourceTenant).
@@ -271,8 +278,11 @@ function removedMembersOf(organizationId: string): Promise<RemovedMember[]> {
   return value;
 }
 
-async function loadRemovedMembers(organizationId: string): Promise<RemovedMember[]> {
-  const left = await prisma.user.findMany({
+async function loadRemovedMembers(
+  organizationId: string,
+  db?: Prisma.TransactionClient,
+): Promise<RemovedMember[]> {
+  const left = await (db ?? prisma).user.findMany({
     where: { organizationLeftId: organizationId, organizationLeftAt: { not: null } },
     select: { id: true, email: true, organizationLeftAt: true },
     orderBy: { organizationLeftAt: "desc" },
@@ -283,7 +293,12 @@ async function loadRemovedMembers(organizationId: string): Promise<RemovedMember
   }
   const windows = await Promise.all(
     left.map(async (u) => {
-      const from = await getMembershipStart(u.id, u.email, organizationId);
+      const from = await getMembershipStart(
+        u.id,
+        u.email,
+        organizationId,
+        ...(db ? [db] : []),
+      );
       // Unproven start: leave the work unreachable by the organisation too.
       return from && u.organizationLeftAt && from < u.organizationLeftAt
         ? { userId: u.id, from, until: u.organizationLeftAt }
@@ -510,6 +525,26 @@ export async function assertInspectionTenancy(
 }
 
 /**
+ * `assertInspectionTenancy` decided again INSIDE the caller's write
+ * transaction, once whatever it waited for is over. The caller's User and
+ * workspace rows are held until it commits, as in `reportLinkableInTx`.
+ */
+export async function inspectionReachableInTx(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  inspectionId: string,
+): Promise<boolean> {
+  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR SHARE`;
+  await tx.$queryRaw`SELECT "id" FROM "WorkspaceMember" WHERE "userId" = ${userId} ORDER BY "id" FOR SHARE`;
+  const scope = await resolveTenantScope({ user: { id: userId } }, "write", tx);
+  const inspection = await tx.inspection.findFirst({
+    where: { id: inspectionId, OR: ownershipClauses(userId, scope) },
+    select: { id: true },
+  });
+  return inspection !== null;
+}
+
+/**
  * Read-only sibling of `assertInspectionTenancy`, for a GET that opens one
  * inspection by id.
  *
@@ -530,6 +565,17 @@ export async function assertInspectionReadable(
 > {
   if (!session?.user?.id) {
     return { ok: false, status: 401, reason: "Unauthorized" };
+  }
+  // Static demo job — not in Prisma; any signed-in user may read nested routes.
+  if (isDemoInspectionId(inspectionId)) {
+    return {
+      ok: true,
+      data: {
+        id: inspectionId,
+        userId: session.user.id,
+        workspaceId: null,
+      },
+    };
   }
   const reach = await resolveReach(session, "read");
   if (!reach.ok) return reach;
@@ -1117,6 +1163,21 @@ export async function assertInspectionAssignedWrite(
     viaAssignment: boolean;
   }>
 > {
+  if (!session?.user?.id) {
+    return { ok: false, status: 401, reason: "Unauthorized" };
+  }
+  if (isDemoInspectionId(inspectionId)) {
+    return {
+      ok: true,
+      data: {
+        inspectionWhere: { id: inspectionId },
+        inspectionManyWhere: { id: inspectionId },
+        // Never undefined: Prisma reads that as "no filter".
+        childInspectionFilter: { id: inspectionId },
+        viaAssignment: false,
+      },
+    };
+  }
   const base = await resolveInspectionWrite(session, inspectionId);
   if (base.ok) return { ok: true, data: { ...base.data, viaAssignment: false } };
   if (base.status !== 404) return base;
@@ -1182,16 +1243,23 @@ export async function writeWithinInspectionScope<T>(
   scopeWhere: Prisma.InspectionWhereInput,
   parentData: Prisma.InspectionUpdateManyMutationInput,
   work: (tx: Prisma.TransactionClient) => Promise<T>,
-  options?: { maxWait?: number; timeout?: number },
+  options: {
+    maxWait?: number;
+    timeout?: number;
+    /** Row locks to take before the parent row is touched. */
+    lockFirst?: (tx: Prisma.TransactionClient) => Promise<void>;
+  } = {},
 ): Promise<T | null> {
+  const { lockFirst, ...limits } = options;
   return prisma.$transaction(async (tx) => {
+    await lockFirst?.(tx);
     const claimed = await tx.inspection.updateMany({
       where: scopeWhere,
       data: parentData,
     });
     if (claimed.count === 0) return null;
     return work(tx);
-  }, options);
+  }, limits);
 }
 
 /**

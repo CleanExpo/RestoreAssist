@@ -20,6 +20,7 @@ const findFirst = vi.fn();
 const userFindUnique = vi.fn();
 const interviewSessionCreate = vi.fn();
 const generateQuestions = vi.fn();
+const heldTemplate = vi.fn();
 
 vi.mock("next-auth/next", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -32,13 +33,16 @@ vi.mock("@/lib/interview", () => ({
   INTERVIEW_QUESTION_LIBRARY: {},
   getQuestionsForSubscriptionTier: vi.fn(),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
+    $queryRaw: (...a: unknown[]) => heldTemplate(...a),
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },
     formTemplate: { findFirst: (...a: unknown[]) => findFirst(...a) },
     interviewSession: { create: (...a: unknown[]) => interviewSessionCreate(...a) },
-  },
-}));
+  };
+  return { prisma };
+});
 
 import { POST } from "../route";
 
@@ -68,7 +72,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: CALLER } });
   userFindUnique.mockResolvedValue({ id: CALLER, interviewTier: "STANDARD" });
-  interviewSessionCreate.mockResolvedValue({ id: "sess_new" });
+  heldTemplate.mockResolvedValue([{ id: "held" }]);
+  interviewSessionCreate.mockImplementation(async ({ data }) => ({
+    id: "sess_new", answers: null, startedAt: new Date(), completedAt: null, ...data,
+  }));
   generateQuestions.mockReturnValue({
     tieredQuestions: { tier1: [{ id: "q1" }], tier2: [], tier3: [] },
     estimatedDurationMinutes: 10,
@@ -135,10 +142,41 @@ describe("POST /api/forms/interview/start — cross-tenant template IDOR", () =>
     expect(interviewSessionCreate).not.toHaveBeenCalled();
   });
 
+  it("starts nothing when the template is archived while it is starting", async () => {
+    heldTemplate.mockResolvedValue([]);
+    const res = await POST(makeRequest({ formTemplateId: "tmpl_own" }));
+    expect(res.status).toBe(404);
+    expect(interviewSessionCreate).not.toHaveBeenCalled();
+  });
+
   it("starts a session for a shared system template", async () => {
     const res = await POST(makeRequest({ formTemplateId: "tmpl_system" }));
 
     expect(res.status).toBe(200);
     expect(interviewSessionCreate).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("POST /api/forms/interview/start — the details it is started with", () => {
+  it.each([
+    { jobType: "SPACESHIP" },
+    { jobType: 7 },
+    { postcode: "40" },
+    { postcode: 4000 },
+    { experienceLevel: "wizard" },
+  ])("400s and starts nothing for %j", async (details) => {
+    const res = await POST(makeRequest({ formTemplateId: "tmpl_own", ...details }));
+    expect(res.status).toBe(400);
+    expect(interviewSessionCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(["WATER_DAMAGE", "FIRE_DAMAGE", "MOULD_REMEDIATION", "STORM_DAMAGE"])(
+    "starts one for %s, as the new interview page sends it",
+    async (jobType) => {
+      const details = { jobType, postcode: "4000", experienceLevel: "novice" };
+      const res = await POST(makeRequest({ formTemplateId: "tmpl_own", ...details }));
+      expect(res.status).toBe(200);
+      expect(interviewSessionCreate.mock.calls[0][0].data.technicianExperience).toBe("novice");
+    },
+  );
 });

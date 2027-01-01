@@ -120,5 +120,41 @@ describe("POST /api/inspections/[id]/classify", () => {
 
     expect(response.status).toBe(500);
     expect(body).toEqual({ error: "API_ERROR" });
+    // Reference and withdrawn readings are never sent as damage (RA-8804).
+    expect(inspectionFindUnique.mock.calls[0][0].select.moistureReadings.where).toEqual({
+      isBaseline: false,
+      invalidatedAt: null,
+      OR: [{ unit: null }, { unit: { notIn: ["RH", "CELSIUS"] } }],
+    });
+  });
+
+  describe("humidity and temperature say nothing about the material (RA-8804)", () => {
+    const row = (unit: string | null, moistureLevel: number) => ({
+      location: "Kitchen", surfaceType: "Gyprock", moistureLevel, depth: null, unit, notes: null,
+    });
+    const classify = async (moistureReadings: unknown[]) => {
+      inspectionFindUnique.mockResolvedValue({
+        id: "inspection_1", inspectionNumber: "INS-001", propertyPostcode: "4000",
+        moistureReadings, affectedAreas: [],
+      });
+      classifyInspection.mockResolvedValue({
+        ok: true,
+        data: { waterCategory: "CATEGORY_1", waterClass: "CLASS_1", confidence: 80, reasoning: "x" },
+      });
+      return POST(postRequest(), { params: Promise.resolve({ id: "inspection_1" }) });
+    };
+
+    it("refuses a job that has nothing else", async () => {
+      const response = await classify([row("RH", 80), row("CELSIUS", 22)]);
+      expect(response.status).toBe(400);
+      expect(classifyInspection).not.toHaveBeenCalled();
+    });
+
+    it("sends and counts only the moisture readings", async () => {
+      const response = await classify([row("RH", 80), row("WME", 24), row(null, 18)]);
+      const sent = classifyInspection.mock.calls[0][0].payload.moistureReadings;
+      expect(sent.map((r: { moistureLevel: number }) => r.moistureLevel)).toEqual([24, 18]);
+      expect((await response.json()).inputSummary.moistureReadings).toBe(2);
+    });
   });
 });

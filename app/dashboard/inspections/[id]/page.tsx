@@ -36,6 +36,7 @@ import { resolveAreaSqm } from "@/lib/units";
 import { parseReadingInput } from "@/lib/forms/parse-reading-input";
 import MoistureMappingCanvas from "@/components/inspection/MoistureMappingCanvas";
 import { pickReferenceReadings } from "@/lib/iicrc-dry-standards";
+import { captureMoment, takenAtHeader } from "@/lib/offline/device-clock";
 import { useConfirmDialog } from "@/components/ConfirmDialog";
 import { NirPilotSurvey } from "@/components/nir-pilot-survey";
 import { MobileNav } from "@/components/mobile/MobileNav";
@@ -234,6 +235,7 @@ interface Inspection {
   jobNumber?: string | null;
   propertyAddress: string;
   propertyPostcode: string;
+  propertyYearBuilt?: number | null;
   technicianName: string | null;
   technicianId: string | null;
   // The job owner (Inspection.userId). Absent on the demo inspection.
@@ -1090,6 +1092,8 @@ export default function InspectionDetailPage({
       toast.error("Enter temperature and humidity before saving");
       return;
     }
+    // RA-9362: a slow save must not stand in front of a newer reading.
+    const taken = captureMoment();
     setSavingEnv(true);
     try {
       const dewPoint = calcDewPoint(
@@ -1100,7 +1104,7 @@ export default function InspectionDetailPage({
         `/api/inspections/${inspection!.id}/environmental`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...takenAtHeader(taken) },
           body: JSON.stringify({ ...envForm, dewPoint }),
         },
       );
@@ -1121,6 +1125,7 @@ export default function InspectionDetailPage({
       toast.error("Enter a moisture level before adding the reading");
       return;
     }
+    const taken = captureMoment();
     setAddingMoisture(true);
     try {
       const sketchRoomId =
@@ -1130,7 +1135,7 @@ export default function InspectionDetailPage({
           : null;
       const res = await fetch(`/api/inspections/${inspection!.id}/moisture`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...takenAtHeader(taken) },
         body: JSON.stringify({ ...moistureForm, sketchRoomId }),
       });
       const data = await res.json();
@@ -2639,6 +2644,7 @@ export default function InspectionDetailPage({
               inspectionId={inspection.id}
               propertyAddress={inspection.propertyAddress ?? undefined}
               propertyPostcode={inspection.propertyPostcode ?? undefined}
+              propertyYearBuilt={inspection.propertyYearBuilt ?? undefined}
               autoFetchFloorPlan={autoFetchFloorPlan}
               onSketchPersisted={() => void refetchSketchRooms()}
               sketchReloadToken={sketchReloadToken}
