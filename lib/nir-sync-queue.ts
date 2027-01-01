@@ -195,7 +195,7 @@ export interface SyncQueueEntry {
    * the server knows the key, and ends when the job refuses it as finished.
    */
   sendAnywayFrom?: string;
-  /** RA-9362 - how far the clock was from the server's when they chose that. */
+  /** RA-9362 - how far the clock was from the server's when that send was made. */
   sendAnywayOffsetMs?: number;
   /**
    * RA-7968 - the server could not say whether this reading arrived and its key
@@ -558,16 +558,17 @@ export async function getFailedEntries(
  * RA-7968 - the check and the reset share one transaction, so an entry another
  * tab removed or another account owns is never written back.
  *
- * RA-9362 - `timeShown` says this screen showed the time taken and asked about
- * it. Without that, an entry waiting for the answer stays where it is.
+ * RA-9362 - `shown` is the entry as this screen showed it. If the time, or the
+ * chance that it is already on the job, has to be asked about and this screen
+ * did not ask (another tab may have moved it on), the entry stays where it is.
  */
-export async function retryFailedEntry(id: string, timeShown = false): Promise<boolean> {
+export async function retryFailedEntry(id: string, shown?: SyncQueueEntry): Promise<boolean> {
   const db = await openDatabase();
 
   const reset = await changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, id, (entry) => {
     if (!ownsOfflineEntry(entry) || entry.status !== "failed") return undefined;
-    // RA-9362: pressed on a screen that had not yet asked about the time.
-    if (entry.checkTime && !timeShown) return undefined;
+    if (entry.checkTime && !shown?.checkTime) return undefined;
+    if (shown && mayAlreadyBeOnJob(entry) && !mayAlreadyBeOnJob(shown)) return undefined;
     return {
       ...entry,
       status: "pending",
@@ -582,8 +583,9 @@ export async function retryFailedEntry(id: string, timeShown = false): Promise<b
       ...(mayAlreadyBeOnJob(entry)
         ? {
             mayBeOnJob: undefined,
+            // The send itself notes both again, once the clock has been checked.
             sendAnywayFrom: new Date().toISOString(),
-            sendAnywayOffsetMs: clockOffsetNow(),
+            sendAnywayOffsetMs: undefined,
           }
         : {}),
     };
@@ -849,21 +851,35 @@ function isInsertedReading(type: QueueEntryType): boolean {
  * still leaves the time behind. `undo` runs when nothing was sent after all.
  */
 function firstSendStamp(db: IDBDatabase, entry: SyncQueueEntry) {
-  if (!isInsertedReading(entry.type) || entry.firstSentAt) return null;
-  const write = (firstSentAt: string | undefined) =>
-    changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, entry.id, (current) => ({
-      ...current,
-      firstSentAt,
-      // Only for a send made now: an older one was made by an unknown clock.
-      firstSentOffsetMs: firstSentAt && entry.retryCount === 0 ? clockOffsetNow() : undefined,
-    }));
+  // RA-9362: the first send since the user chose to send it anyway.
+  const resend =
+    entry.sendAnywayFrom !== undefined &&
+    entry.sendAnywayOffsetMs === undefined &&
+    entry.retryCount === 0;
+  if (!isInsertedReading(entry.type) || (entry.firstSentAt && !resend)) return null;
+  const write = (stamp: Partial<SyncQueueEntry>) =>
+    changeQueueRow<SyncQueueEntry>(db, QUEUE_STORE, entry.id, (current) => ({ ...current, ...stamp }));
   return {
     set: async () => {
-      const kept = await write(earliestUncertainSend(entry) ?? new Date().toISOString());
+      const now = new Date().toISOString();
+      const offset = clockOffsetNow();
+      const kept = await write({
+        ...(entry.firstSentAt
+          ? {}
+          : {
+              firstSentAt: earliestUncertainSend(entry) ?? now,
+              // Only for a send made now: an older one was made by an unknown clock.
+              firstSentOffsetMs: entry.retryCount === 0 ? offset : undefined,
+            }),
+        ...(resend ? { sendAnywayFrom: now, sendAnywayOffsetMs: offset } : {}),
+      });
       if (!kept) throw new Error("This reading is no longer waiting to be sent");
     },
     undo: async () => {
-      await write(undefined);
+      await write({
+        ...(entry.firstSentAt ? {} : { firstSentAt: undefined, firstSentOffsetMs: undefined }),
+        ...(resend ? { sendAnywayFrom: entry.sendAnywayFrom, sendAnywayOffsetMs: undefined } : {}),
+      });
     },
   };
 }

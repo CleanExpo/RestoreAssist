@@ -248,9 +248,10 @@ async function buildReport(
 
   // Overall status = status of most recent day (or NO_DATA if no readings).
   // RA-9362: a reading that waited for signal is filed on the day it was taken,
-  // so a wet spot can sit on an earlier day than the last. The job is only
-  // ACHIEVED when the newest reading at every spot is at its goal. A spot is what
-  // the sign-off calls one: another depth, room or pin is another spot.
+  // so a wet spot can sit on an earlier day than the last, or a dry one on the
+  // same day as the wet reading it followed. The job is ACHIEVED when, and only
+  // when, the newest reading at every spot is at its goal. A spot is what the
+  // sign-off calls one: another depth, room or pin is another spot.
   const lastDayStatus: DryingStatus =
     dailyLogs.length > 0
       ? dailyLogs[dailyLogs.length - 1].dryingStatus
@@ -268,8 +269,9 @@ async function buildReport(
         row.moistureLevel >
           resolveDryingGoal(row.surfaceType, references, undefined, row.unit).target),
   );
-  const overallDryingStatus: DryingStatus =
-    lastDayStatus === "ACHIEVED" && spotStillWet ? "PROGRESSING" : lastDayStatus;
+  let overallDryingStatus = lastDayStatus;
+  if (points.length > 0 && !spotStillWet) overallDryingStatus = "ACHIEVED";
+  else if (lastDayStatus === "ACHIEVED") overallDryingStatus = "PROGRESSING";
 
   const currentAvgMoisture =
     dailyLogs.length > 0 ? dailyLogs[dailyLogs.length - 1].avgMoisture : null;

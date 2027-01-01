@@ -180,7 +180,7 @@ export function EvidenceQueueRecovery({ inspectionId, onSynced }: { inspectionId
     }
     setRetrying(entry.id);
     try {
-      if (!(await retryFailedEntry(entry.id, entry.checkTime === true))) await refresh();
+      if (!(await retryFailedEntry(entry.id, entry))) await refresh();
     } catch {
       setError("Retry failed. The reading remains saved on this device.");
     } finally {

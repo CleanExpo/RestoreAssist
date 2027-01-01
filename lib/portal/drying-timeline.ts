@@ -14,6 +14,7 @@
 import { computeTargetCurve } from "@/lib/drying/target-curve";
 import {
   isProgressReading,
+  materialKey,
   pickReferenceReadings,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
@@ -106,6 +107,7 @@ export function buildDryingTimeline(
   const waterClass = input.targetClass ?? DEFAULT_CLASS;
 
   const states: AreaDryingState[] = [];
+  const allReferences = pickReferenceReadings(input.readings);
 
   for (const area of input.areas) {
     const areaReadings = input.readings
@@ -123,15 +125,17 @@ export function buildDryingTimeline(
     // against its own drying goal — never against another material's goal.
     // RA-9362: each depth too, so a dry surface never hides a wet subsurface.
     // And each meter scale, held to a reference taken on that scale.
-    const materials = groupByMaterialDepthAndScale(areaReadings).map((readings) =>
-      assessMaterial(
-        readings,
-        pickReferenceReadings(input.readings.filter((r) => sameScale(r, readings[0]))),
-        now,
-        category,
-        waterClass,
-      ),
-    );
+    const materials = groupByMaterialDepthAndScale(areaReadings).map((readings) => {
+      const references = pickReferenceReadings(
+        input.readings.filter((r) => sameScale(r, readings[0])),
+      );
+      const assessed = assessMaterial(readings, references, now, category, waterClass);
+      // A reference on another scale says this material has its own goal, but not
+      // what it is on this scale, so the guide value can't call it dry.
+      const key = materialKey(readings[0].surfaceType);
+      const unresolved = key in allReferences && !(key in references);
+      return unresolved ? { ...assessed, isDry: false } : assessed;
+    });
 
     // Complete only when every monitored material is at its own goal.
     const allDry = materials.every((m) => m.isDry);

@@ -8,6 +8,9 @@ import { expect, it } from "vitest";
 
 const SAVES = /`\/api\/inspections\/\$\{[^}]+\}\/(?:moisture|environmental)`/g;
 
+const withoutComments = (code: string) =>
+  code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$|\s\/\/ .*$/gm, "");
+
 it("every screen that saves a reading sends when it was taken", () => {
   const files = execFileSync("git", ["ls-files", "-z", "--", "app/**/*.tsx", "components/**/*.tsx"], {
     encoding: "utf8",
@@ -15,7 +18,7 @@ it("every screen that saves a reading sends when it was taken", () => {
     .split("\0")
     .filter((file) => file && !file.includes("__tests__"));
   const savers = files
-    .map((file) => ({ file, code: readFileSync(file, "utf8") }))
+    .map((file) => ({ file, code: withoutComments(readFileSync(file, "utf8")) }))
     .map(({ file, code }) => ({
       file,
       saves: code.match(SAVES)?.length ?? 0,

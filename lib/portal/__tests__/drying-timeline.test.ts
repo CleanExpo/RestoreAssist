@@ -425,4 +425,10 @@ describe("buildDryingTimeline - meter scales and depth labels (RA-9362)", () => 
       label(row(40, FIVE_DAYS_AGO, { depth: " surface" }), row(8, NOW), row(70, NOW, { unit: "RH" })),
     ).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
   });
+
+  it.each(["PERCENT_MC", "WME"])("a %s reading isn't dry by the guide when its reference names no scale", (unit) => {
+    const ref = row(10, FIVE_DAYS_AGO, { location: "Hallway", isBaseline: true, unit: null });
+    expect(label(ref, row(15, NOW, { unit }))).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+    expect(label(row(15, NOW, { unit }))).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+  });
 });

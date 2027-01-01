@@ -158,4 +158,13 @@ describe("the headline covers every spot, not only the last day's (RA-9362)", ()
     m.rooms.mockResolvedValue([{ name: "Bedroom" }, { name: "bedroom " }]);
     expect((await report(readings)).overallDryingStatus).toBe("PROGRESSING");
   });
+
+  it("is achieved when the dry reading was taken later on the same day as the wet one", async () => {
+    const r = await report([
+      reading({ id: "wet", moistureLevel: 40, recordedAt: day("2") }),
+      reading({ id: "dry", moistureLevel: 8, recordedAt: new Date("2026-11-02T10:00:00Z") }),
+    ]);
+    expect(r.dailyLogs.at(-1).dryingStatus).not.toBe("ACHIEVED");
+    expect(r.overallDryingStatus).toBe("ACHIEVED");
+  });
 });
