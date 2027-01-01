@@ -1,6 +1,7 @@
 /** The staff billing panel's figures, each worked out over one stated group. */
 import type { Prisma } from "@prisma/client";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import { billingInterval } from "@/lib/billing/billing-interval";
 import {
   changesIn,
   CHANGES_ON_RECORD,
@@ -12,18 +13,6 @@ import {
 // The yearly plan is no longer sold, so the catalogue has no price for it.
 // Those still on it pay $1,188 a year.
 const YEARLY_AMOUNT_AUD = 1188;
-
-/**
- * How often a plan is billed, going by the start of the name it was given:
- * "Monthly Plan - 50 Reports" is monthly, and "Yearly Plan - 70 Reports/Month"
- * is yearly. "Base" is what Stripe calls the monthly price, and was kept as the
- * plan's name for a time. Null for a plan that is neither, such as Lifetime.
- */
-export function billingInterval(plan: string | null): "month" | "year" | null {
-  const name = (plan ?? "").trim();
-  if (/^(yearly|annual)/i.test(name)) return "year";
-  return /^(monthly|base$)/i.test(name) ? "month" : null;
-}
 
 /** Active subscribers and what they bring in a month, by how they are billed. */
 export function recurringRevenue(plans: Array<{ name: string | null; count: number }>) {

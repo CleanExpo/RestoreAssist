@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resendUnsentEndedNotices } from "@/lib/billing/subscription-notice";
+import { resendUnsentReceipts } from "@/lib/billing/subscription-receipt";
 import { verifyCronAuth } from "@/lib/cron/auth";
 import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
@@ -43,10 +44,12 @@ export async function GET(request: NextRequest) {
     // RA-8705: the "plan ended" emails that did not go out. Runs whether or
     // not the webhook retries did.
     const endedEmails = await resendUnsentEndedNotices();
+    // The same for the receipt of a plan that has started.
+    const receipts = await resendUnsentReceipts();
     if (webhookFailure) throw webhookFailure;
     return {
-      itemsProcessed: webhookEvents + endedEmails,
-      metadata: { webhookEvents, endedEmails },
+      itemsProcessed: webhookEvents + endedEmails + receipts,
+      metadata: { webhookEvents, endedEmails, receipts },
     };
   });
 

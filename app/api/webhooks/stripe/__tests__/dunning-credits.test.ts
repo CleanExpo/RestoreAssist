@@ -16,6 +16,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
+// The account as it was read, before Stripe is asked. Every write is for that.
+const { READ_AT } = vi.hoisted(() => ({ READ_AT: new Date("2026-12-01T00:00:00Z") }));
+const asRead = (subscriptionId: string | null) => ({
+  subscriptionId,
+  subscriptionStatus: "TRIAL",
+  subscriptionEndsAt: null,
+  updatedAt: READ_AT,
+});
+
 vi.mock("@/lib/prisma", () => {
   const prisma: Record<string, unknown> = {
     subscriptionEvent: {
@@ -38,6 +47,8 @@ vi.mock("@/lib/prisma", () => {
                 id: (where.id as string) ?? "u1",
                 subscriptionId: where.subscriptionId ?? null,
                 subscriptionStatus: "TRIAL",
+                subscriptionEndsAt: null,
+                updatedAt: READ_AT,
               }
             : null,
       ),
@@ -90,6 +101,7 @@ const subscriptionsRetrieve = (
 
 // 2026-05-27: period end lives on the SubscriptionItem, not the Subscription root.
 const PERIOD_END_UNIX = 1_800_000_000;
+const PERIOD_START_UNIX = 1_797_000_000;
 
 function makeEvent(type: string, object: Record<string, unknown>) {
   return {
@@ -132,11 +144,7 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
       expect.objectContaining({
         where: {
           stripeCustomerId: "cus_1",
-          AND: [
-            { subscriptionId: null },
-            { subscriptionStatus: "TRIAL" },
-            { OR: [{ subscriptionEndsAt: undefined }, { subscriptionEndsAt: expect.any(Date) }] },
-          ],
+          AND: [asRead(null)],
         },
         data: expect.objectContaining({
           subscriptionStatus: "ACTIVE",
@@ -166,11 +174,7 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
         where: {
           stripeCustomerId: "cus_1",
           id: "u2",
-          AND: [
-            { subscriptionId: null },
-            { subscriptionStatus: "TRIAL" },
-            { OR: [{ subscriptionEndsAt: undefined }, { subscriptionEndsAt: expect.any(Date) }] },
-          ],
+          AND: [asRead(null)],
         },
       }),
     );
@@ -210,7 +214,9 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
     vi.clearAllMocks();
     userUpdateMany.mockResolvedValue({ count: 1 });
     subscriptionsRetrieve.mockResolvedValue({
-      items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
+      id: "sub_1",
+      status: "active",
+      items: { data: [{ current_period_start: PERIOD_START_UNIX, current_period_end: PERIOD_END_UNIX }] },
     });
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -234,27 +240,47 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
     expect(subscriptionsRetrieve).toHaveBeenCalledWith("sub_1");
     expect(userUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { subscriptionId: "sub_1" },
-        data: expect.objectContaining({
-          // item-level current_period_end wins over invoice.period_end
+        where: { id: "u1", ...asRead("sub_1") },
+        // All the dates of the period Stripe bills now, none of the invoice's own:
+        // left behind, the stored end would let an older answer put them back.
+        data: {
+          subscriptionEndsAt: new Date(PERIOD_END_UNIX * 1000),
           nextBillingDate: new Date(PERIOD_END_UNIX * 1000),
+          lastBillingDate: new Date(PERIOD_START_UNIX * 1000),
           creditsRemaining: 999999,
-          lastBillingDate: expect.any(Date),
-        }),
+        },
       }),
     );
   });
 
-  it("a renewal of a subscription that names its owner refreshes only that user", async () => {
+  it("a renewal of a subscription that names another user changes nothing", async () => {
     subscriptionsRetrieve.mockResolvedValue({
+      id: "sub_1",
+      status: "active",
       metadata: { userId: "u2" },
       items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
     });
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(renewalInvoice() as never);
     expect((await POST(makeRequest())).status).toBe(200);
-    expect(userUpdateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { subscriptionId: "sub_1", id: "u2" } }),
-    );
+    expect(userUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("asks for the delivery again when Stripe can't be read, rather than use the invoice's own old period", async () => {
+    subscriptionsRetrieve.mockRejectedValue(new Error("stripe is down"));
+    vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(renewalInvoice() as never);
+    expect((await POST(makeRequest())).status).toBe(500);
+    expect(userUpdateMany.mock.calls.filter(([arg]) => "nextBillingDate" in arg.data)).toEqual([]);
+  });
+
+  it("gives no credits for an old invoice paid after the plan ended", async () => {
+    subscriptionsRetrieve.mockResolvedValue({
+      id: "sub_1",
+      status: "canceled",
+      items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
+    });
+    vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(renewalInvoice() as never);
+    expect((await POST(makeRequest())).status).toBe(200);
+    expect(userUpdateMany.mock.calls.at(-1)![0].data.creditsRemaining).toBeUndefined();
   });
 
   it("trial_will_end on a subscription that names its owner stamps only that user", async () => {
@@ -329,10 +355,7 @@ describe("invoice.payment_failed — dunning PAST_DUE (RA-6968)", () => {
       expect.objectContaining({
         where: {
           subscriptionId: "sub_1",
-          AND: [
-            { subscriptionId: "sub_1" },
-            { subscriptionStatus: "TRIAL" },
-          ],
+          AND: [asRead("sub_1")],
         },
         data: { subscriptionStatus: "PAST_DUE" },
       }),

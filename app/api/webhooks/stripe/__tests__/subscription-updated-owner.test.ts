@@ -44,6 +44,8 @@ function updated(status: string, metadata: Record<string, string>) {
   };
 }
 
+const READ_AT = new Date("2026-12-01T00:00:00Z");
+
 describe("handleSubscriptionUpdated — explicit owner", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -68,7 +70,9 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
     vi.mocked(prisma.user.findFirst).mockResolvedValue({
       id: "u1",
       subscriptionStatus: "ACTIVE",
+      subscriptionId: "sub_x",
       subscriptionEndsAt: new Date(1_900_000_000 * 1000),
+      updatedAt: READ_AT,
     } as never);
     const ev = updated("active", { userId: "u1" }) as any;
     ev.data.object.items = { data: [{ current_period_end: 2_000_000_000 }] };
@@ -78,13 +82,12 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
         id: "u1",
         AND: [
           { subscriptionId: "sub_x" },
-          { subscriptionStatus: "ACTIVE" },
-          // Only while the end is the one read before Stripe was asked.
+          // Only while the account is the one read before Stripe was asked.
           {
-            OR: [
-              { subscriptionEndsAt: new Date(1_900_000_000 * 1000) },
-              { subscriptionEndsAt: new Date(2_000_000_000 * 1000) },
-            ],
+            subscriptionId: "sub_x",
+            subscriptionStatus: "ACTIVE",
+            subscriptionEndsAt: new Date(1_900_000_000 * 1000),
+            updatedAt: READ_AT,
           },
         ],
       },

@@ -6,9 +6,16 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { fulfillLifetimeFromSession } from "@/lib/billing/fulfill-one-time";
 import { apiError, fromException } from "@/lib/api-errors";
-import { billingPeriod, planAsItWas } from "@/lib/billing/billing-period";
+import {
+  AccountChanged,
+  PLAN_BEFORE,
+  billingPeriod,
+  planAsItWas,
+  untilAccountHolds,
+} from "@/lib/billing/billing-period";
+import { isForAccount, isLiveBaseSubscription, planNameOf } from "@/lib/billing/live-base-subscription";
+import { firstOfNextMonth } from "@/lib/billing/monthly-reset";
 import { recordChange } from "@/lib/billing/subscription-history";
-import { isLiveBaseSubscription, ownerAllows } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
 
@@ -30,7 +37,7 @@ export async function POST(request: NextRequest) {
   // writes — wrap it so an identical replay returns the cached response.
   return withIdempotency(request, scopeUserId, async (rawBody) => {
     try {
-      let parsed: { sessionId?: string } = {};
+      let parsed: { sessionId?: unknown } | null = {};
       try {
         parsed = rawBody ? JSON.parse(rawBody) : {};
       } catch {
@@ -40,9 +47,9 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
-      const { sessionId } = parsed;
+      const sessionId = parsed?.sessionId;
 
-      if (!sessionId) {
+      if (typeof sessionId !== "string" || !sessionId) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Session ID is required",
@@ -53,7 +60,7 @@ export async function POST(request: NextRequest) {
       try {
         // Retrieve the checkout session from Stripe
         const checkoutSession = await stripe.checkout.sessions.retrieve(
-          sessionId as string,
+          sessionId,
           {
             expand: ["subscription"],
           },
@@ -126,7 +133,16 @@ export async function POST(request: NextRequest) {
           checkoutSession.mode === "payment" &&
           checkoutSession.metadata?.type === "lifetime"
         ) {
-          await fulfillLifetimeFromSession(checkoutSession);
+          // A session that names nobody is applied to nobody, so it is not
+          // reported as done.
+          const fulfilled = await fulfillLifetimeFromSession(checkoutSession);
+          if (!fulfilled.applied && !fulfilled.deduped) {
+            return apiError(request, {
+              code: "VALIDATION",
+              message: "This payment could not be matched to your account. Contact support.",
+              status: 400,
+            });
+          }
           return NextResponse.json({
             success: true,
             subscription: {
@@ -137,11 +153,10 @@ export async function POST(request: NextRequest) {
           });
         }
 
-        // Get subscription details
-        let subscriptionId = checkoutSession.subscription;
-        if (typeof subscriptionId === "object" && subscriptionId) {
-          subscriptionId = subscriptionId.id;
-        }
+        const subscriptionId =
+          typeof checkoutSession.subscription === "string"
+            ? checkoutSession.subscription
+            : checkoutSession.subscription?.id;
 
         if (!subscriptionId) {
           return apiError(request, {
@@ -150,168 +165,152 @@ export async function POST(request: NextRequest) {
             status: 400,
           });
         }
+        const sessionCustomer =
+          typeof checkoutSession.customer === "string"
+            ? checkoutSession.customer
+            : (checkoutSession.customer?.id ?? null);
 
-        // Retrieve full subscription details from Stripe
-        const stripeSubscription = await stripe.subscriptions.retrieve(
-          subscriptionId as string,
-        );
-
-        // RA-6972: a replayed old success-page session_id can point at a
-        // subscription that has since been superseded or cancelled. Only a
-        // live (active) subscription may (re)activate the account and reset the
-        // usage window — reject anything else so an old session cannot
-        // resurrect a cancelled/incomplete subscription or re-gift usage.
-        // "trialing" is live too: a Founding Trial customer who subscribes early
-        // starts trialing until day 60 (create-checkout-session trial_end), and
-        // the webhook maps a trialing base plan to ACTIVE (lib/billing/stripe-status.ts).
-        if (!isLiveBaseSubscription(stripeSubscription)) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: "Subscription is not active",
-            status: 400,
+        // The account is read before Stripe is asked, and written only as it was
+        // read. When it has changed since, all of this runs again.
+        return await untilAccountHolds(async () => {
+          const account = await prisma.user.findUnique({
+            where: { id: session.user.id },
+            select: {
+              stripeCustomerId: true,
+              lifetimeAccess: true,
+              creditsRemaining: true,
+              ...PLAN_BEFORE,
+            },
           });
-        }
-
-        // A session admitted by billing email names no owner; the subscription
-        // it points at still may, and one naming another user is never adopted.
-        if (!ownerAllows(stripeSubscription, session.user.id)) {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Invalid session",
-            status: 403,
-          });
-        }
-
-        // Determine subscription plan from price
-        let subscriptionPlan = "Monthly Plan"; // Default
-        if (stripeSubscription.items.data[0]?.price) {
-          const price = stripeSubscription.items.data[0].price;
-          if (price.recurring?.interval === "year") {
-            subscriptionPlan = "Yearly Plan";
-          } else {
-            subscriptionPlan = "Monthly Plan";
+          if (!account) {
+            return apiError(request, {
+              code: "NOT_FOUND",
+              message: "User not found",
+              status: 404,
+            });
           }
-        }
+          // Lifetime access is never traded for a monthly plan.
+          if (account.lifetimeAccess) {
+            return NextResponse.json({
+              success: true,
+              subscription: { status: "ACTIVE", plan: "Lifetime", creditsRemaining: 999999 },
+            });
+          }
 
-        // Calculate monthly reset date (first day of next month)
-        const now = new Date();
-        const nextReset = new Date(now);
-        nextReset.setMonth(nextReset.getMonth() + 1);
-        nextReset.setDate(1);
-        nextReset.setHours(0, 0, 0, 0);
+          const stripeSubscription = await stripe.subscriptions.retrieve(subscriptionId);
 
-        // RA-6962 (review): reset the monthly usage window ONLY on a genuinely
-        // DIFFERENT subscription id — never on a status flip. A CANCELED local
-        // status (post cancel_at_period_end) on the SAME still-active Stripe
-        // subscription must not zero monthlyReportsUsed and re-gift the monthly
-        // allowance. Rollover for a real renewal is handled by
-        // lib/report-limits.ts (guarded by monthlyResetDate), not here.
-        const userBefore = await prisma.user.findUnique({
-          where: { id: session.user.id },
-          select: {
-            subscriptionId: true,
-            subscriptionStatus: true,
-            subscriptionEndsAt: true,
-          },
-        });
+          // RA-6972: a replayed old success-page session_id can point at a
+          // subscription that has since been superseded or cancelled. Only a
+          // live one may (re)activate the account and reset the usage window.
+          // "trialing" is live too for the base plan (Founding Trial).
+          if (!isLiveBaseSubscription(stripeSubscription)) {
+            return apiError(request, {
+              code: "VALIDATION",
+              message: "Subscription is not active",
+              status: 400,
+            });
+          }
 
-        const incomingSubscriptionId = subscriptionId as string;
-        const storedSubscriptionId = userBefore?.subscriptionId ?? null;
+          // A session admitted by billing email names no owner; the subscription
+          // it points at still may, and is billed to a customer that may be
+          // somebody else's. Neither is ever adopted.
+          const billedTo =
+            typeof stripeSubscription.customer === "string"
+              ? stripeSubscription.customer
+              : stripeSubscription.customer?.id;
+          const sameCustomer = !billedTo || !sessionCustomer || billedTo === sessionCustomer;
+          // The session naming this user is as good as the subscription doing so.
+          const named = {
+            customer: stripeSubscription.customer,
+            metadata: { ...(userId ? { userId } : {}), ...stripeSubscription.metadata },
+          };
+          if (!sameCustomer || !isForAccount(named, { id: session.user.id, stripeCustomerId: account.stripeCustomerId })) {
+            return apiError(request, {
+              code: "FORBIDDEN",
+              message: "Invalid session",
+              status: 403,
+            });
+          }
 
-        // RA-6972 / RA-8431: never regress subscriptionId to an older
-        // subscription. Replaying an old paid session for a since-changed
-        // subscription must not overwrite the current subscriptionId nor
-        // re-open the monthly usage window. The one owner decides (the session's
-        // subscription is running: the live-base gate above). A failed read of
-        // the stored subscription fails closed, so an old-but-still-active
-        // subscription cannot be resurrected during a Stripe outage.
-        let decision: Awaited<ReturnType<typeof maySubscriptionTakeAccount>>;
-        try {
-          decision = await maySubscriptionTakeAccount(
+          // RA-6972 / RA-8431: never regress subscriptionId to an older
+          // subscription. Replaying an old paid session must not overwrite the
+          // current one nor re-open the monthly usage window. The one owner
+          // decides. A failed read of the stored subscription fails closed.
+          const decision = await maySubscriptionTakeAccount(
             {
-              subscriptionId: storedSubscriptionId,
-              subscriptionStatus: userBefore?.subscriptionStatus ?? null,
+              subscriptionId: account.subscriptionId,
+              subscriptionStatus: account.subscriptionStatus,
             },
             stripeSubscription,
             true,
             (id) => stripe.subscriptions.retrieve(id),
           );
-        } catch (storedLookupError: unknown) {
-          return apiError(request, {
-            code: "INTERNAL",
-            message: "Failed to verify subscription",
-            status: 500,
-            err: storedLookupError,
-            stage: "verify-subscription:stored-lookup",
-          });
-        }
-        if (!decision.take) {
-          return apiError(request, {
-            code: "CONFLICT",
-            message: "Subscription is no longer current",
-            status: 409,
-          });
-        }
+          if (!decision.take) {
+            return apiError(request, {
+              code: "CONFLICT",
+              message: "Subscription is no longer current",
+              status: 409,
+            });
+          }
 
-        const isNewSubscription =
-          storedSubscriptionId !== incomingSubscriptionId;
-
-        // Prepare update data. The signup bonus is granted exactly once by the
-        // checkout.session.completed webhook (atomic, guarded on
-        // signupBonusApplied) — this browser path no longer grants it.
-        const updateData: any = {
-          // RA-8431: the owner's reading; the live-base gate above makes it ACTIVE.
-          subscriptionStatus: subscriptionStatusFromStripe(stripeSubscription),
-          subscriptionPlan: subscriptionPlan,
-          stripeCustomerId: checkoutSession.customer as string,
-          subscriptionId: subscriptionId as string,
-          ...billingPeriod(stripeSubscription),
-          // Don't set creditsRemaining for active subscriptions - they use monthly limits
-        };
-
-        if (isNewSubscription) {
-          updateData.monthlyReportsUsed = 0;
-          updateData.monthlyResetDate = nextReset;
-        }
-
-        // Update user subscription in database, unless a webhook has changed it
-        // since it was read: that is newer, and the answer is then what it says.
-        if (userBefore) {
-          const accountId = session.user.id;
-          const replaced = decision.held;
+          const planName = planNameOf(stripeSubscription);
+          const sameSubscription = account.subscriptionId === subscriptionId;
           await prisma.$transaction(async (tx) => {
             const { count } = await tx.user.updateMany({
-              where: { id: accountId, ...planAsItWas(userBefore) },
-              data: updateData,
+              where: { id: session.user.id, ...planAsItWas(account) },
+              data: {
+                // RA-8431: the owner's reading; the live-base gate above makes it ACTIVE.
+                subscriptionStatus: subscriptionStatusFromStripe(stripeSubscription) ?? undefined,
+                subscriptionPlan: planName,
+                stripeCustomerId: sessionCustomer ?? undefined,
+                subscriptionId,
+                ...billingPeriod(stripeSubscription, account.subscriptionId),
+                // RA-6962 (review): the month's usage starts again ONLY on a
+                // genuinely DIFFERENT subscription id, never on a status flip. A
+                // renewal is lib/report-limits.ts's. The signup bonus is granted
+                // once, by the checkout.session.completed webhook.
+                ...(sameSubscription
+                  ? {}
+                  : { monthlyReportsUsed: 0, monthlyResetDate: firstOfNextMonth(new Date()) }),
+              },
             });
-            if (count === 0) return;
-            const from = userBefore.subscriptionStatus;
-            const sameSubscription = !isNewSubscription;
+            if (count === 0) throw new AccountChanged(session.user.id);
+            const from = account.subscriptionStatus;
             if (from === "ACTIVE" && sameSubscription) return;
             await recordChange(tx, {
-              userId: accountId,
+              userId: session.user.id,
               from,
               to: "ACTIVE",
               subscription: stripeSubscription,
               sameSubscription,
-              replaced,
+              replaced: decision.held,
             });
           });
-        }
-        const updatedUser = await prisma.user.findUniqueOrThrow({
-          where: { id: session.user.id },
-          select: { subscriptionStatus: true, subscriptionPlan: true, creditsRemaining: true },
-        });
 
-        return NextResponse.json({
-          success: true,
-          subscription: {
-            status: updatedUser.subscriptionStatus,
-            plan: updatedUser.subscriptionPlan,
-            creditsRemaining: updatedUser.creditsRemaining,
-          },
+          return NextResponse.json({
+            success: true,
+            subscription: {
+              status: "ACTIVE",
+              plan: planName,
+              creditsRemaining: account.creditsRemaining,
+            },
+          });
         });
-      } catch (stripeError: any) {
+      } catch (stripeError: unknown) {
+        if (stripeError instanceof AccountChanged) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message: "Your subscription is being updated. Try again in a moment.",
+            status: 409,
+          });
+        }
+        if ((stripeError as { code?: string } | null)?.code === "resource_missing") {
+          return apiError(request, {
+            code: "NOT_FOUND",
+            message: "This purchase could not be found",
+            status: 404,
+          });
+        }
         // RA-786: do not leak stripeError.message to clients — apiError keeps
         // the raw error server-side (reportError) and never in the body.
         return apiError(request, {

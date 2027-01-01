@@ -39,6 +39,7 @@ vi.mock("@/lib/prisma", () => {
       return row[k] === v;
     });
   const apply = (row: Row, data: Row) => {
+    row.updatedAt = Symbol("written");
     for (const [k, v] of Object.entries(data)) {
       if (v === undefined) continue;
       row[k] = v && typeof v === "object" && "increment" in v ? row[k] + v.increment : v;
@@ -135,8 +136,9 @@ vi.mock("@/lib/stripe", async () => {
 vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Map([["stripe-signature", "sig"]])),
 }));
-vi.mock("@/lib/email", () => ({
-  sendSubscriptionActivatedEmail: mocks.activationEmail,
+vi.mock("@/lib/billing/subscription-receipt", () => ({
+  queueReceipt: vi.fn(async () => {}),
+  sendReceipt: mocks.activationEmail,
 }));
 vi.mock("@/lib/billing/subscription-notice", () => ({
   tellHolderPaymentFailed: mocks.tellPaymentFailed,
@@ -225,6 +227,7 @@ function account(over: Row = {}): Row {
     subscriptionId: "sub_x",
     subscriptionStatus: "ACTIVE",
     subscriptionEndsAt: null,
+    updatedAt: Symbol("made"),
     creditsRemaining: 5,
     addonReports: 0,
     signupBonusApplied: false,
@@ -359,16 +362,35 @@ describe("the account changing while Stripe is being read (RA-8431)", () => {
     ["updated", () => updated("past_due"), "past_due"],
     ["checkout completed", () => checkout(), "active"],
     ["payment failed", () => failed(), "past_due"],
-  ])("%s: the older reading is not written and the delivery is retried", async (_n, make, now) => {
+  ])("%s: an account that won't hold still gets nothing written, and Stripe sends it again", async (_n, make, now) => {
     const row = account({ subscriptionStatus: "TRIAL" });
     stripeHolds(now);
     mocks.duringRead = () => {
       row.subscriptionStatus = "EXPIRED";
+      row.updatedAt = Symbol("written");
     };
     const event = make();
     expect(await deliver(event)).toBe(500);
     expect(row.subscriptionStatus).toBe("EXPIRED");
     expect(mocks.webhookEvents.get(event.id)?.status).toBe("FAILED");
+    expect(mocks.history.size).toBe(0);
+  });
+
+  it.each([
+    ["updated", () => updated("past_due")],
+    ["payment failed", () => failed()],
+  ])("%s: a payment that fails and recovers meanwhile is asked about again, not undone", async (_n, make) => {
+    const row = account();
+    stripeHolds("past_due");
+    // ACTIVE again by the time Stripe's older answer is back: it looks as it did.
+    mocks.duringRead = () => {
+      row.updatedAt = Symbol("written");
+      stripeHolds("active");
+      mocks.duringRead = null;
+    };
+    expect(await deliver(make())).toBe(200);
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    expect(stripe.subscriptions.retrieve).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -581,13 +603,14 @@ describe("which subscription takes the account (RA-8431 round 2)", () => {
     const row = account({ subscriptionId: "sub_old", subscriptionStatus: "ACTIVE" });
     stripeHolds("active", { id: "sub_old", created: OLDER });
     stripeHolds("active", { created: NEWER });
+    stripeHolds("active", { id: "sub_other", created: NEWER + 1 });
     mocks.duringReadOf.set("sub_old", () => {
       row.subscriptionId = "sub_other";
+      row.updatedAt = Symbol("written");
     });
-    const event = make();
-    expect(await deliver(event)).toBe(500);
+    // Decided again, against the one it holds now.
+    expect(await deliver(make())).toBe(200);
     expect(row.subscriptionId).toBe("sub_other");
-    expect(mocks.webhookEvents.get(event.id)?.status).toBe("FAILED");
   });
 });
 
@@ -720,7 +743,8 @@ describe("when a subscription began is on record once, whichever event says so f
     stripeHolds("active");
     const event = checkout();
     // The account changes while Stripe is being read, so the save is refused.
-    mocks.duringRead = () => void (mocks.users[0].subscriptionStatus = "CANCELED");
+    mocks.duringRead = () =>
+      void Object.assign(mocks.users[0], { subscriptionStatus: "CANCELED", updatedAt: Symbol("written") });
     expect(await deliver(event)).toBe(500);
     expect([...mocks.history.keys()]).toEqual([]);
     mocks.duringRead = null;

@@ -4,12 +4,10 @@ import { prisma } from "@/lib/prisma";
 import { headers } from "next/headers";
 import Stripe from "stripe";
 import { Prisma, SubscriptionStatus } from "@prisma/client";
-import { sendSubscriptionActivatedEmail } from "@/lib/email";
 import { warnIfZeroRows } from "@/lib/prisma-assert";
 import { raiseUnrecordedPayment } from "@/lib/invoices/payment-alerts";
 import { reconcileInvoicePaymentIntent } from "@/lib/invoices/reconcile-stripe-payment-intent";
 import { isInvoiceOnlinePaymentEnabled } from "@/lib/invoices/online-payment";
-import { billingInterval } from "@/lib/analytics/billing-figures";
 import { recordChange, type StatusChange } from "@/lib/billing/subscription-history";
 import {
   subscriptionStatusFromStripe,
@@ -28,10 +26,21 @@ import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { confirmStripeEvent } from "@/lib/billing/confirm-stripe-event";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import {
+  isAddonSubscription,
   isProvenHolder,
+  planNameFromStripe,
   type HeldSubscription,
   ownerAllows,
 } from "@/lib/billing/live-base-subscription";
+import {
+  AccountChanged,
+  PLAN_BEFORE,
+  billingPeriod,
+  planAsItWas,
+  untilAccountHolds,
+  type PlanBefore,
+} from "@/lib/billing/billing-period";
+import { queueReceipt, sendReceipt } from "@/lib/billing/subscription-receipt";
 import { linkAcceptedInvites } from "@/lib/account/accepted-invites";
 import { reportError } from "@/lib/observability";
 import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
@@ -43,34 +52,6 @@ import {
 } from "@/lib/billing/subscription-notice";
 
 /**
- * Best-effort human-readable plan name from a Stripe Subscription.
- * Prefers the Product name (e.g. "Monthly Plan - 50 Reports") embedded in
- * the first SubscriptionItem's price.product. Falls back to Price nickname,
- * then the recurring interval ("monthly" / "yearly"). Returns null if
- * Stripe hasn't expanded deep enough — caller should leave subscriptionPlan
- * untouched in that case.
- */
-function derivePlanNameFromSubscription(
-  subscription: Stripe.Subscription,
-): string | null {
-  const item = subscription.items?.data?.[0];
-  if (!item) return null;
-  const price = item.price;
-  if (!price) return null;
-
-  const product = price.product;
-  const given =
-    product && typeof product === "object" && "name" in product
-      ? (product as Stripe.Product).name
-      : price.nickname;
-  // The plan's price is looked up by this name, so one that doesn't say how
-  // often it is billed gives way to one that does.
-  const interval = price.recurring?.interval;
-  const byInterval = interval === "month" ? "Monthly Plan" : interval === "year" ? "Yearly Plan" : null;
-  return given && (billingInterval(given) || !byInterval) ? given : byInterval;
-}
-
-/**
  * RA-6968 — extracts the subscription id from an Invoice using the 2026-05-27
  * API shape. The root `invoice.subscription` field was removed; the linkage now
  * lives at `invoice.parent.subscription_details.subscription`. Returns null for
@@ -80,32 +61,6 @@ function subscriptionIdFromInvoice(invoice: Stripe.Invoice): string | null {
   const subRef = invoice.parent?.subscription_details?.subscription;
   if (!subRef) return null;
   return typeof subRef === "string" ? subRef : subRef.id;
-}
-
-/**
- * RA-6968 — the renewed subscription, for its item-level period end (the
- * 2026-05-27 API) and its named owner. Best-effort: returns null on any Stripe
- * failure so the caller's renewal write still applies.
- */
-async function retrieveSubscriptionQuietly(
-  subscriptionId: string,
-): Promise<Stripe.Subscription | null> {
-  try {
-    return await stripe.subscriptions.retrieve(subscriptionId);
-  } catch (err) {
-    console.error(
-      "[stripe-webhook] subscriptions.retrieve for renewal period failed (non-fatal):",
-      err instanceof Error ? err.message : err,
-    );
-    return null;
-  }
-}
-
-function periodEndOf(subscription: Stripe.Subscription | null): Date | null {
-  const periodEnd = subscription?.items?.data?.[0]?.current_period_end;
-  return typeof periodEnd === "number" && periodEnd > 0
-    ? new Date(periodEnd * 1000)
-    : null;
 }
 
 export async function POST(request: NextRequest) {
@@ -279,53 +234,56 @@ export async function POST(request: NextRequest) {
           stripeCustomerId: subscription.customer as string,
           ...(owner ? { id: owner } : {}),
         };
-        const reading = await readAccountThenStripe(subscription.id, () =>
-          prisma.user.findFirst({ where: customer, select: ACCOUNT_FIELDS }),
-        );
-        if (reading?.status !== "ACTIVE") {
-          if (!reading) {
-            // RA-1306: loud log when the event names an unknown customer.
-            warnIfZeroRows({ count: 0 }, "stripe.subscription.created", {
-              customerId: subscription.customer,
-              subscriptionId: subscription.id,
-            });
-          }
-          await handleSubscriptionUpdated(event, reprocessing);
-          break;
-        }
-        // A late created for an older subscription never takes the account
-        // from a newer one it holds (the one owner decides).
-        const decision = await maySubscriptionTakeAccount(
-          reading.account,
-          reading.subscription,
-          true,
-          readHeldSubscription,
-        );
-        if (!decision.take) {
-          console.warn(
-            "[stripe-webhook] customer.subscription.created leaves the held subscription in place",
-            {
-              eventId: event.id,
-              userId: reading.account.id,
-              eventSubscriptionId: subscription.id,
-              currentSubscriptionId: reading.account.subscriptionId,
-              reason: decision.reason,
-            },
+        await untilAccountHolds(async () => {
+          const reading = await readAccountThenStripe(subscription.id, () =>
+            prisma.user.findFirst({ where: customer, select: ACCOUNT_FIELDS }),
           );
-          break;
-        }
-        const subscriptionEndsAt =
-          periodEndOf(reading.subscription) ?? undefined;
-        const subscriptionPlan = derivePlanNameFromSubscription(
-          reading.subscription,
-        );
-        await writeCurrentStatus(event, reading, customer, {
-          subscriptionId: subscription.id,
-          subscriptionPlan: subscriptionPlan ?? undefined,
-          subscriptionEndsAt,
-          nextBillingDate: subscriptionEndsAt,
-          creditsRemaining: 999999,
-        }, decision.held);
+          if (reading?.status !== "ACTIVE") {
+            if (!reading) {
+              // RA-1306: loud log when the event names an unknown customer.
+              warnIfZeroRows({ count: 0 }, "stripe.subscription.created", {
+                customerId: subscription.customer,
+                subscriptionId: subscription.id,
+              });
+            }
+            await handleSubscriptionUpdated(event, reprocessing);
+            return;
+          }
+          // A late created for an older subscription never takes the account
+          // from a newer one it holds (the one owner decides).
+          const decision = await maySubscriptionTakeAccount(
+            reading.account,
+            reading.subscription,
+            true,
+            readHeldSubscription,
+          );
+          if (!decision.take) {
+            console.warn(
+              "[stripe-webhook] customer.subscription.created leaves the held subscription in place",
+              {
+                eventId: event.id,
+                userId: reading.account.id,
+                eventSubscriptionId: subscription.id,
+                currentSubscriptionId: reading.account.subscriptionId,
+                reason: decision.reason,
+              },
+            );
+            return;
+          }
+          await writeCurrentStatus(
+            event,
+            reading,
+            customer,
+            {
+              subscriptionId: subscription.id,
+              subscriptionPlan:
+                planNameFromStripe(reading.subscription) ?? undefined,
+              ...billingPeriod(reading.subscription, reading.account.subscriptionId),
+              creditsRemaining: 999999,
+            },
+            decision.held,
+          );
+        });
         break;
       }
 
@@ -357,28 +315,28 @@ export async function POST(request: NextRequest) {
         const invoice = event.data.object as Stripe.Invoice;
         const invoiceSubscriptionId = subscriptionIdFromInvoice(invoice);
 
+        // The renewal is what the subscription says now, never this invoice's own
+        // period: it may be an old one, delivered late. When Stripe can't be
+        // asked, the delivery fails and Stripe sends it again.
         if (invoiceSubscriptionId) {
-          // Prefer the subscription item-level current_period_end (the canonical
-          // next-renewal boundary in this API, matching the
-          // customer.subscription.created / .updated handlers). Fall back to the
-          // invoice's own period_end when the retrieve is unavailable so the
-          // renewal write still refreshes nextBillingDate.
-          const renewed = await retrieveSubscriptionQuietly(invoiceSubscriptionId);
-          const nextBillingDate =
-            periodEndOf(renewed) ?? new Date(invoice.period_end * 1000);
-          // A subscription naming its owner renews only that user.
-          const renewedOwner = renewed?.metadata?.userId;
-
-          await prisma.user.updateMany({
-            where: {
-              subscriptionId: invoiceSubscriptionId,
-              ...(renewedOwner ? { id: renewedOwner } : {}),
-            },
-            data: {
-              lastBillingDate: new Date(),
-              nextBillingDate,
-              creditsRemaining: 999999,
-            },
+          await untilAccountHolds(async () => {
+            const reading = await readAccountThenStripe(invoiceSubscriptionId, () =>
+              prisma.user.findFirst({
+                where: { subscriptionId: invoiceSubscriptionId },
+                select: ACCOUNT_FIELDS,
+              }),
+            );
+            // A subscription naming its owner renews only that user.
+            if (!reading || !ownerAllows(reading.subscription, reading.account.id)) return;
+            if (isAddonSubscription(reading.subscription)) return;
+            const { count } = await prisma.user.updateMany({
+              where: { id: reading.account.id, ...planAsItWas(reading.account) },
+              data: {
+                ...billingPeriod(reading.subscription, invoiceSubscriptionId),
+                creditsRemaining: reading.status === "ACTIVE" ? 999999 : undefined,
+              },
+            });
+            if (count === 0) throw new AccountChanged(reading.account.id);
           });
         }
         break;
@@ -394,21 +352,23 @@ export async function POST(request: NextRequest) {
         if (failedSubscriptionId) {
           // RA-8431: a failed invoice can arrive late, so the status written is
           // the one the subscription has now.
-          const reading = await readAccountThenStripe(failedSubscriptionId, () =>
-            prisma.user.findFirst({
-              where: { subscriptionId: failedSubscriptionId },
-              select: ACCOUNT_FIELDS,
-            }),
-          );
-          // A failed payment never reopens a cancelled account.
-          if (reading?.status && reading.account.subscriptionStatus !== "CANCELED") {
-            await writeCurrentStatus(
-              event,
-              reading,
-              { subscriptionId: failedSubscriptionId },
-              {},
+          await untilAccountHolds(async () => {
+            const reading = await readAccountThenStripe(failedSubscriptionId, () =>
+              prisma.user.findFirst({
+                where: { subscriptionId: failedSubscriptionId },
+                select: ACCOUNT_FIELDS,
+              }),
             );
-          }
+            // A failed payment never reopens a cancelled account.
+            if (reading?.status && reading.account.subscriptionStatus !== "CANCELED") {
+              await writeCurrentStatus(
+                event,
+                reading,
+                { subscriptionId: failedSubscriptionId },
+                {},
+              );
+            }
+          });
           await tellHolderPaymentFailed(failedInvoice, failedSubscriptionId);
         }
         break;
@@ -620,18 +580,11 @@ export async function POST(request: NextRequest) {
 }
 
 /** What a status write needs to know about the account before Stripe is asked. */
-const ACCOUNT_FIELDS = {
-  id: true,
-  subscriptionId: true,
-  subscriptionStatus: true,
-  subscriptionEndsAt: true,
-} as const;
+const ACCOUNT_FIELDS = { id: true, ...PLAN_BEFORE } as const;
 
-type AccountBefore = {
+type AccountBefore = PlanBefore & {
   id: string;
-  subscriptionId: string | null;
   subscriptionStatus: SubscriptionStatus | null;
-  subscriptionEndsAt: Date | null;
 };
 
 /**
@@ -669,41 +622,17 @@ async function readAccountThenStripe<A extends AccountBefore>(
 const readHeldSubscription = (subscriptionId: string) =>
   stripe.subscriptions.retrieve(subscriptionId);
 
-/**
- * The account's status is as it was read, or already what is about to be
- * written (a sibling delivery got there with the same answer).
- */
-function statusUnchanged(
-  before: SubscriptionStatus | null,
-  next: SubscriptionStatus,
-): Prisma.UserWhereInput {
-  return { OR: [{ subscriptionStatus: before }, { subscriptionStatus: next }] };
-}
-
-/**
- * The same for the end of the period paid for. A delivery that was slow to ask
- * or to write must not put an earlier end back over a renewal.
- */
-function endUnchanged(before: Date | null, next: Date): Prisma.UserWhereInput {
-  return { OR: [{ subscriptionEndsAt: before }, { subscriptionEndsAt: next }] };
-}
-
-class AccountChanged extends Error {
-  constructor(userId: string) {
-    super(
-      `account ${userId} changed while Stripe was being read; retry the delivery`,
-    );
-  }
-}
+/** When Stripe made an event. */
+const madeAt = (event: Stripe.Event) => (event.created ? new Date(event.created * 1000) : null);
 
 /**
  * Writes the status just read from Stripe, only while the account is still as
- * it was before that read. Otherwise the delivery fails and Stripe sends it
- * again, to be decided afresh. Returns the status the account had: that which
- * was read, or the new one when a sibling delivery had already written it.
+ * it was before that read. Otherwise it throws AccountChanged, to be decided
+ * afresh by untilAccountHolds. Its entry in the history is kept in the same
+ * commit.
  */
-async function applyCurrentStatus(
-  db: Pick<Prisma.TransactionClient, "user">,
+async function writeCurrentStatus(
+  event: Stripe.Event,
   reading: {
     account: AccountBefore;
     subscription: Stripe.Subscription | null;
@@ -712,58 +641,32 @@ async function applyCurrentStatus(
   where: Prisma.UserWhereInput,
   data: Omit<Prisma.UserUpdateManyMutationInput, "subscriptionStatus"> & {
     subscriptionId?: string;
-    subscriptionEndsAt?: Date;
   },
-): Promise<SubscriptionStatus | null> {
-  const { account, subscription, status } = reading;
-  const end = data.subscriptionEndsAt ? [endUnchanged(account.subscriptionEndsAt, data.subscriptionEndsAt)] : [];
-  const write = async (unchanged: Prisma.UserWhereInput[]) => {
-    const { count } = await db.user.updateMany({
-      where: { ...where, AND: [...unchanged, ...end] },
-      data: { ...data, subscriptionStatus: status ?? undefined },
-    });
-    return count > 0;
-  };
-  const asRead = [
-    ...(subscription ? [{ subscriptionId: account.subscriptionId }] : []),
-    ...(status ? [{ subscriptionStatus: account.subscriptionStatus }] : []),
-  ];
-  if (await write(asRead)) return account.subscriptionStatus;
-  const orWritten = [
-    ...(subscription
-      ? [{ OR: [{ subscriptionId: account.subscriptionId }, { subscriptionId: subscription.id }] }]
-      : []),
-    ...(status ? [statusUnchanged(account.subscriptionStatus, status)] : []),
-  ];
-  if (asRead.length > 0 && (await write(orWritten))) return status ?? account.subscriptionStatus;
-  throw new AccountChanged(account.id);
-}
-
-/** When Stripe made an event. */
-const madeAt = (event: Stripe.Event) => (event.created ? new Date(event.created * 1000) : null);
-
-/** That write, with its entry in the history in the same commit. */
-async function writeCurrentStatus(
-  event: Stripe.Event,
-  reading: Parameters<typeof applyCurrentStatus>[1],
-  where: Prisma.UserWhereInput,
-  data: Parameters<typeof applyCurrentStatus>[3],
+  /** The subscription this one takes the account from. */
   replaced?: Stripe.Subscription,
+  /** The caller's transaction, and what else its entry keeps. */
+  within?: { tx: Prisma.TransactionClient; details: Record<string, string | null> },
 ): Promise<void> {
   const { account, subscription, status } = reading;
-  await prisma.$transaction(async (tx) => {
-    const from = await applyCurrentStatus(tx, reading, where, data);
+  const write = async (tx: Prisma.TransactionClient) => {
+    const { count } = await tx.user.updateMany({
+      where: { ...where, AND: [planAsItWas(account)] },
+      data: { ...data, subscriptionStatus: status ?? undefined },
+    });
+    if (count === 0) throw new AccountChanged(account.id);
     await recordChange(tx, {
       userId: account.id,
-      from,
-      to: status ?? from,
+      from: account.subscriptionStatus,
+      to: status ?? account.subscriptionStatus,
       subscription,
       sameSubscription: account.subscriptionId === subscription?.id,
-      replaced: from === account.subscriptionStatus ? replaced : null,
+      replaced,
       stripeEventId: event.id,
       eventAt: madeAt(event),
+      details: within?.details,
     });
-  });
+  };
+  await (within ? write(within.tx) : prisma.$transaction(write));
 }
 
 /**
@@ -824,6 +727,34 @@ export async function handleCheckoutCompleted(
     return;
   }
 
+  const receipt = await untilAccountHolds(() =>
+    applyPlanCheckout(event, session, { metadataUserId, tier, customerId, subscriptionId }, reprocessing),
+  );
+  // RA-1261: the branded activation receipt. It is owed from the commit that
+  // activated the plan, so the retry job sends it if this send never happens.
+  if (receipt) await sendReceipt(session, receipt.subscription, metadataUserId);
+}
+
+/**
+ * Applies a paid plan checkout to the account. Returns the subscription when
+ * this delivery began the plan, so its receipt is owed.
+ */
+async function applyPlanCheckout(
+  event: Stripe.Event,
+  session: Stripe.Checkout.Session,
+  {
+    metadataUserId,
+    tier,
+    customerId,
+    subscriptionId,
+  }: {
+    metadataUserId: string;
+    tier: string | null;
+    customerId: string | null;
+    subscriptionId: string | null;
+  },
+  reprocessing: boolean,
+): Promise<{ subscription: Stripe.Subscription } | null> {
   // RA-8431: read Stripe before anything is recorded, so a failed read leaves
   // nothing behind and the retry is a first delivery again.
   const findAccount = () =>
@@ -843,7 +774,7 @@ export async function handleCheckoutCompleted(
       subscriptionId,
       userId: metadataUserId,
     });
-    return;
+    return null;
   }
   const { account, subscription, status } = reading;
   // The session names this user; a subscription naming another user is never
@@ -853,12 +784,22 @@ export async function handleCheckoutCompleted(
       "[stripe-webhook] checkout.session.completed subscription names another user",
       event.id,
     );
-    return;
+    return null;
+  }
+  // The checkout page can have left its mark off; what was bought has not. An
+  // add-on goes to its own entitlement, and never begins the plan.
+  if (subscription && isAddonSubscription(subscription)) {
+    if (!(await applyRecurringAddonSubscription(subscription))) {
+      console.error(
+        "[stripe-webhook] checkout.session.completed is for an add-on that doesn't say which",
+        event.id,
+      );
+    }
+    return null;
   }
   const live = status === "ACTIVE";
-  const subscriptionEndsAt = periodEndOf(subscription);
   const subscriptionPlan = subscription
-    ? derivePlanNameFromSubscription(subscription)
+    ? planNameFromStripe(subscription)
     : null;
   // RA-8707 / RA-8431: whether this subscription may replace the one the
   // account holds is decided by the one owner, before anything is recorded. A
@@ -897,31 +838,20 @@ export async function handleCheckoutCompleted(
         }));
         if (dedupedReplay && !reprocessing) throw replay;
 
-        const from = await applyCurrentStatus(
-          tx,
+        await writeCurrentStatus(
+          event,
           reading,
           { id: metadataUserId },
           {
             stripeCustomerId: customerId ?? undefined,
             subscriptionId: subscriptionId ?? undefined,
             subscriptionPlan: subscriptionPlan ?? tier ?? undefined,
-            subscriptionEndsAt: subscriptionEndsAt ?? undefined,
-            nextBillingDate: subscriptionEndsAt ?? undefined,
-            lastBillingDate: new Date(),
+            ...(subscription ? billingPeriod(subscription, account.subscriptionId) : {}),
             creditsRemaining: live ? 999999 : undefined,
           },
+          replaced,
+          { tx, details: { tier, sessionId: session.id } },
         );
-        await recordChange(tx, {
-          userId: metadataUserId,
-          from,
-          to: status ?? from,
-          subscription,
-          sameSubscription: account.subscriptionId === subscriptionId,
-          replaced: from === account.subscriptionStatus ? replaced : null,
-          stripeEventId: event.id,
-          eventAt: madeAt(event),
-          details: { tier, sessionId: session.id },
-        });
 
         // RA-6962: the advertised first-signup bonus (+10 reports), exactly
         // once: signupBonusApplied makes a replay, or a reactivation by someone
@@ -937,49 +867,18 @@ export async function handleCheckoutCompleted(
               signupBonusApplied: true,
             },
           });
+          if (!dedupedReplay) await queueReceipt(session, metadataUserId, tx);
         }
       });
     } catch (error) {
-      if (error === replay) return;
+      if (error === replay) return null;
       throw error;
     }
   }
 
-  // RA-6962 (review): on a reprocess of an already-recorded event the
-  // idempotent state writes above have been re-applied; skip the
-  // non-idempotent activation receipt so a duplicate email is not sent. A
-  // checkout that activated nothing gets no activation receipt.
-  if (dedupedReplay || !live || keepsHeld) return;
-
-  // RA-1261: best-effort branded activation receipt.
-  try {
-    const user = await prisma.user.findUnique({
-      where: { id: metadataUserId },
-      select: { id: true, name: true, email: true },
-    });
-    if (user?.email) {
-      const amountTotal = session.amount_total ?? 0;
-      const baseUrl = process.env.NEXTAUTH_URL ?? "https://restoreassist.app";
-      void sendSubscriptionActivatedEmail({
-        recipientEmail: user.email,
-        recipientName: user.name ?? "there",
-        planName: subscriptionPlan ?? tier ?? "RestoreAssist",
-        amount: amountTotal / 100,
-        currency: (session.currency ?? "aud").toUpperCase(),
-        invoiceUrl:
-          typeof session.invoice === "string"
-            ? null
-            : (session.invoice?.hosted_invoice_url ?? null),
-        dashboardUrl: `${baseUrl}/dashboard`,
-        nextBillingDate: subscriptionEndsAt ?? new Date(),
-      });
-    }
-  } catch (err) {
-    console.error(
-      "[stripe-webhook] activation email lookup/send failed (non-fatal):",
-      err,
-    );
-  }
+  // A repeat of a checkout already recorded owes no second receipt, and one
+  // that activated nothing owes none.
+  return dedupedReplay || !live || keepsHeld || !subscription ? null : { subscription };
 }
 
 /**
@@ -1009,65 +908,56 @@ export async function handleSubscriptionUpdated(
   reprocessing = false,
 ) {
   const { id: subscriptionId } = event.data.object as Stripe.Subscription;
-
-  // RA-8431: the one owner (lib/billing/stripe-status.ts) decides; null = no change.
-  const reading = await readAccountThenStripe(subscriptionId, () =>
-    prisma.user.findFirst({
-      where: { subscriptionId },
-      select: ACCOUNT_FIELDS,
-    }),
-  );
-  if (!reading?.status) return;
-  const { account: user, subscription: sub, status: mapped } = reading;
-
-  // Preserve RA-907/RA-893: refresh period-end fields if present.
-  const subscriptionEndsAt = periodEndOf(sub) ?? undefined;
-
-  if (mapped === user.subscriptionStatus) {
-    // trialing -> active is ACTIVE -> ACTIVE here, but the period end moves from the
-    // trial end to the first paid period. Without it the integration gate
-    // (subscriptionEndsAt < now) shuts the day a Founding Trial starts paying.
-    if (
-      mapped === "ACTIVE" &&
-      subscriptionEndsAt &&
-      user.subscriptionEndsAt?.getTime() !== subscriptionEndsAt.getTime()
-    ) {
-      await writeIfStillHeld(prisma, {
-        userId: user.id,
-        heldSubscriptionId: subscriptionId,
-        eventSubscriptionId: subscriptionId,
-        statusRead: { before: user.subscriptionStatus, next: mapped },
-        endRead: { before: user.subscriptionEndsAt, next: subscriptionEndsAt },
-        data: { subscriptionEndsAt, nextBillingDate: subscriptionEndsAt },
-      });
-    }
-    return;
-  }
-
-  await recordAndApply(
-    {
-      userId: user.id,
-      to: mapped,
-      subscription: sub,
-      sameSubscription: true,
-      stripeEventId: event.id,
-      eventAt: madeAt(event),
-    },
-    reprocessing,
-    (db) =>
-      writeIfStillHeld(db, {
-        userId: user.id,
-        heldSubscriptionId: subscriptionId,
-        eventSubscriptionId: subscriptionId,
-        statusRead: { before: user.subscriptionStatus, next: mapped },
-        endRead: subscriptionEndsAt && { before: user.subscriptionEndsAt, next: subscriptionEndsAt },
-        data: {
-          subscriptionStatus: mapped,
-          subscriptionEndsAt,
-          nextBillingDate: subscriptionEndsAt,
-        },
+  await untilAccountHolds(async () => {
+    // RA-8431: the one owner (lib/billing/stripe-status.ts) decides; null = no change.
+    const reading = await readAccountThenStripe(subscriptionId, () =>
+      prisma.user.findFirst({
+        where: { subscriptionId },
+        select: ACCOUNT_FIELDS,
       }),
-  );
+    );
+    if (!reading?.status) return;
+    const { account: user, subscription: sub, status: mapped } = reading;
+    // Preserve RA-907/RA-893: refresh the billing dates if present.
+    const period = billingPeriod(sub, subscriptionId);
+    const ends = period.subscriptionEndsAt;
+
+    if (mapped === user.subscriptionStatus) {
+      // trialing -> active is ACTIVE -> ACTIVE here, but the period end moves from the
+      // trial end to the first paid period. Without it the integration gate
+      // (subscriptionEndsAt < now) shuts the day a Founding Trial starts paying.
+      if (mapped === "ACTIVE" && ends && user.subscriptionEndsAt?.getTime() !== ends.getTime()) {
+        await writeIfStillHeld(prisma, {
+          userId: user.id,
+          heldSubscriptionId: subscriptionId,
+          eventSubscriptionId: subscriptionId,
+          before: user,
+          data: period,
+        });
+      }
+      return;
+    }
+
+    await recordAndApply(
+      {
+        userId: user.id,
+        to: mapped,
+        subscription: sub,
+        sameSubscription: true,
+        stripeEventId: event.id,
+        eventAt: madeAt(event),
+      },
+      reprocessing,
+      (db) =>
+        writeIfStillHeld(db, {
+          userId: user.id,
+          heldSubscriptionId: subscriptionId,
+          eventSubscriptionId: subscriptionId,
+          before: user,
+          data: { subscriptionStatus: mapped, ...period },
+        }),
+    );
+  });
 }
 
 /**
@@ -1100,8 +990,9 @@ type UserDb = Pick<Prisma.TransactionClient, "user">;
  * who moves to another subscription between the read and the write is left
  * alone. A refusal is logged with both ids.
  *
- * RA-8431: a status read from Stripe also passes `statusRead`; if the account's
- * status moved during that read, this throws so the delivery is retried.
+ * RA-8431: `before` is the account as it was when the change was decided; if
+ * anything was written to it meanwhile, this throws AccountChanged so it is
+ * decided afresh.
  */
 async function writeIfStillHeld(
   db: UserDb,
@@ -1109,52 +1000,49 @@ async function writeIfStillHeld(
     userId: string;
     heldSubscriptionId: string | null;
     eventSubscriptionId: string;
-    statusRead: { before: SubscriptionStatus | null; next: SubscriptionStatus };
-    /** The same, when the write moves the end of the period paid for. */
-    endRead?: { before: Date | null; next: Date };
+    before: AccountBefore;
     data: Prisma.UserUpdateInput;
   },
 ): Promise<DowngradeOutcome> {
-  const { userId, heldSubscriptionId, eventSubscriptionId, statusRead, endRead, data } =
-    write;
-  const writeOver = async (status: SubscriptionStatus | null) => {
-    try {
-      await db.user.update({
-        // `subscriptionId` is a unique column, so the unique-key slot cannot
-        // take null; the AND filter can, and still makes the write conditional.
-        where: {
-          id: userId,
-          AND: [
-            { subscriptionId: heldSubscriptionId },
-            { subscriptionStatus: status },
-            ...(endRead ? [endUnchanged(endRead.before, endRead.next)] : []),
-          ],
-        },
-        data,
-      });
-      return true;
-    } catch (err: unknown) {
-      // P2025: no row matched, so the account changed after the read.
-      if (typeof err === "object" && err !== null && "code" in err && (err as { code?: string }).code === "P2025") {
-        return false;
+  const { userId, heldSubscriptionId, eventSubscriptionId, before, data } = write;
+  try {
+    await db.user.update({
+      // `subscriptionId` is a unique column, so the unique-key slot cannot
+      // take null; the AND filter can, and still makes the write conditional.
+      where: {
+        id: userId,
+        AND: [{ subscriptionId: heldSubscriptionId }, planAsItWas(before)],
+      },
+      data,
+    });
+  } catch (err: unknown) {
+    // P2025: no row matched, so the subscription id changed after the read.
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "code" in err &&
+      (err as { code?: string }).code === "P2025"
+    ) {
+      const now = await db.user
+        .findFirst({ where: { id: userId }, select: { subscriptionId: true } })
+        .catch(() => null);
+      if (!now || now.subscriptionId === heldSubscriptionId) {
+        throw new AccountChanged(userId);
       }
-      throw err;
+      const currentSubscriptionId = now.subscriptionId;
+      console.warn(
+        "[stripe] change refused - the user's subscription changed during the write",
+        { userId, eventSubscriptionId, currentSubscriptionId },
+      );
+      return {
+        applied: false,
+        reason: "changed-during-write",
+        currentSubscriptionId,
+      };
     }
-  };
-  const { before, next } = statusRead;
-  if (await writeOver(before)) return { applied: true, from: before };
-  // A sibling delivery got there with the same answer.
-  if (before !== next && (await writeOver(next))) return { applied: true, from: next };
-  const now = await db.user
-    .findFirst({ where: { id: userId }, select: { subscriptionId: true } })
-    .catch(() => null);
-  if (!now || now.subscriptionId === heldSubscriptionId) throw new AccountChanged(userId);
-  const currentSubscriptionId = now.subscriptionId;
-  console.warn(
-    "[stripe] change refused - the user's subscription changed during the write",
-    { userId, eventSubscriptionId, currentSubscriptionId },
-  );
-  return { applied: false, reason: "changed-during-write", currentSubscriptionId };
+    throw err;
+  }
+  return { applied: true, from: before.subscriptionStatus };
 }
 
 /** Thrown to roll a transaction back; never leaves recordAndApply. */
@@ -1204,7 +1092,7 @@ async function holderOf(
   subscription: PlanSubscription,
   db: UserDb,
 ): Promise<
-  | { holds: true; subscriptionId: string | null; status: SubscriptionStatus | null; endsAt: Date | null }
+  | { holds: true; account: AccountBefore }
   | { holds: false; refusal: Extract<DowngradeOutcome, { applied: false }> }
 > {
   const eventSubscriptionId = subscription.id;
@@ -1227,12 +1115,7 @@ async function holderOf(
     };
   }
   if (isProvenHolder(held, subscription)) {
-    return {
-      holds: true,
-      subscriptionId: held.subscriptionId,
-      status: held.subscriptionStatus,
-      endsAt: held.subscriptionEndsAt,
-    };
+    return { holds: true, account: held };
   }
   if (!ownerAllows(subscription, userId)) {
     console.warn("[stripe] downgrade refused - the subscription names another user", {
@@ -1301,13 +1184,14 @@ export async function downgradeUserToCanceled(
 
   // One that has ended already keeps the day it did: a refund ends it, and
   // Stripe's own word of it follows.
+  const { subscriptionId, subscriptionStatus: status, subscriptionEndsAt: endsAt } = held.account;
   const now = new Date();
-  const ended = held.status === "CANCELED" && held.endsAt && held.endsAt <= now ? held.endsAt : now;
+  const ended = status === "CANCELED" && endsAt && endsAt <= now ? endsAt : now;
   return writeIfStillHeld(db, {
     userId,
-    heldSubscriptionId: held.subscriptionId,
+    heldSubscriptionId: subscriptionId,
     eventSubscriptionId,
-    statusRead: { before: held.status, next: "CANCELED" },
+    before: held.account,
     data: { subscriptionStatus: "CANCELED", subscriptionEndsAt: ended },
   });
 }
@@ -1388,17 +1272,19 @@ export async function endBasePlan(input: {
     if (outcome.applied) await queueEndedNotice(subscription, userId, db);
     return outcome;
   };
-  const outcome = await recordAndApply(
-    {
-      userId,
-      to: "CANCELED",
-      subscription,
-      sameSubscription: true,
-      stripeEventId: history?.stripeEventId ?? `ended:${subscription.id}`,
-      eventAt: history?.eventAt,
-    },
-    history?.reprocessing ?? true,
-    end,
+  const outcome = await untilAccountHolds(() =>
+    recordAndApply(
+      {
+        userId,
+        to: "CANCELED",
+        subscription,
+        sameSubscription: true,
+        stripeEventId: history?.stripeEventId ?? `ended:${subscription.id}`,
+        eventAt: history?.eventAt,
+      },
+      history?.reprocessing ?? true,
+      end,
+    ),
   );
   if (!outcome) return null;
 

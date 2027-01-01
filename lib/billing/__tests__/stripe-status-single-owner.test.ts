@@ -23,7 +23,7 @@ const REPO = join(__dirname, "..", "..", "..");
 const OWNER = "lib/billing/stripe-status.ts";
 const STATUSES = new Set(["ACTIVE", "PAST_DUE", "CANCELED", "EXPIRED"]);
 const STRIPE_SUBSCRIPTION_READ =
-  /stripe\.subscriptions\.(retrieve|list|update|create)|Stripe\.Subscription\b/;
+  /stripe\.subscriptions\.(retrieve|list|update|create)|Stripe\.Subscription\b|billing\/customer-subscriptions"/;
 
 /** file::STATUS -> [count, reason]. Every reason names why it is not a translation. */
 const ALLOWED: Record<string, [number, string]> = {

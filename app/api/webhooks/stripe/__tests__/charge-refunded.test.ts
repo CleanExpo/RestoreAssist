@@ -205,7 +205,7 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
     // RA-8707: the write is conditional on the subscription the user holds.
     expect(userUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "user_1", AND: [{ subscriptionId: "sub_1" }, { subscriptionStatus: "ACTIVE" }] },
+        where: { id: "user_1", AND: [{ subscriptionId: "sub_1" }, expect.objectContaining({ subscriptionId: "sub_1", subscriptionStatus: "ACTIVE" })] },
         data: expect.objectContaining({ subscriptionStatus: "CANCELED" }),
       }),
     );
@@ -263,7 +263,7 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
     expect(res.status).toBe(200);
     expect(userUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "user_1", AND: [{ subscriptionId: "sub_current" }, { subscriptionStatus: "ACTIVE" }] },
+        where: { id: "user_1", AND: [{ subscriptionId: "sub_current" }, expect.objectContaining({ subscriptionId: "sub_current", subscriptionStatus: "ACTIVE" })] },
         data: expect.objectContaining({ subscriptionStatus: "CANCELED" }),
       }),
     );

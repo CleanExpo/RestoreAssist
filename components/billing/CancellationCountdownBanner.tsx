@@ -16,7 +16,8 @@ import toast from "react-hot-toast";
 export function CancellationCountdownBanner() {
   const [state, setState] = useState<{
     cancelAtPeriodEnd: boolean;
-    currentPeriodEnd: number;
+    /** Null when Stripe has not given the date. */
+    currentPeriodEnd: number | null;
   } | null>(null);
   const [reactivating, setReactivating] = useState(false);
 
@@ -27,7 +28,7 @@ export function CancellationCountdownBanner() {
         if (data?.subscription?.cancelAtPeriodEnd) {
           setState({
             cancelAtPeriodEnd: true,
-            currentPeriodEnd: data.subscription.currentPeriodEnd,
+            currentPeriodEnd: data.subscription.currentPeriodEnd ?? null,
           });
         }
       })
@@ -36,16 +37,22 @@ export function CancellationCountdownBanner() {
 
   if (!state?.cancelAtPeriodEnd) return null;
 
-  const endDate = new Date(state.currentPeriodEnd * 1000);
-  const daysLeft = Math.max(
-    0,
-    Math.ceil((endDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24)),
-  );
-  const endFormatted = endDate.toLocaleDateString("en-AU", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  const endDate = state.currentPeriodEnd ? new Date(state.currentPeriodEnd * 1000) : null;
+  const daysLeft =
+    endDate &&
+    Math.max(0, Math.ceil((endDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
+  const when =
+    daysLeft === null
+      ? "at the end of this billing period"
+      : daysLeft === 0
+        ? "today"
+        : `in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`;
+  const until =
+    endDate?.toLocaleDateString("en-AU", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }) ?? "then";
 
   const reactivate = async () => {
     setReactivating(true);
@@ -76,13 +83,10 @@ export function CancellationCountdownBanner() {
           <Clock className="shrink-0" size={20} />
           <div className="min-w-0">
             <p className="font-semibold text-sm">
-              Subscription cancels{" "}
-              {daysLeft === 0
-                ? "today"
-                : `in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`}
+              Subscription cancels {when}
             </p>
             <p className="text-xs text-amber-100 truncate">
-              You keep full access until {endFormatted}. Reactivate anytime to
+              You keep full access until {until}. Reactivate anytime to
               keep your data and reports.
             </p>
           </div>

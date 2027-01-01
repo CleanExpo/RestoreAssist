@@ -9,6 +9,11 @@ import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { planToChange } from "@/lib/billing/customer-subscriptions";
+import { isForAccount, ownerAllows } from "@/lib/billing/live-base-subscription";
+
+// A plan Stripe still bills, or is still trying to.
+const BILLED = ["active", "trialing", "past_due"];
 
 // RA-1243: accept optional reason + comment so we can capture churn signal.
 // Both are optional to preserve backwards compatibility with the old
@@ -85,7 +90,8 @@ export async function POST(request: NextRequest) {
           email: session.user.email!,
           limit: 1,
         });
-        customerId = customers.data[0]?.id ?? null;
+        const found = customers.data[0];
+        customerId = found && ownerAllows(found, userId) ? found.id : null;
       }
 
       if (!customerId) {
@@ -96,19 +102,15 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Prefer the user's stored subscriptionId; otherwise resolve the active
-      // subscription for THIS customer id.
-      let subscriptionId = dbUser?.subscriptionId ?? null;
-      if (!subscriptionId) {
-        const subscriptions = await stripe.subscriptions.list({
-          customer: customerId,
-          status: "active",
-          limit: 1,
-        });
-        subscriptionId = subscriptions.data[0]?.id ?? null;
-      }
+      // Prefer the user's stored subscriptionId; otherwise the plan of THIS
+      // customer. A seat or another add-on is never cancelled in its place.
+      const { plan } = await planToChange(
+        { id: userId, subscriptionId: dbUser?.subscriptionId ?? null },
+        customerId,
+        (sub) => BILLED.includes(sub.status),
+      );
 
-      if (!subscriptionId) {
+      if (!plan || !isForAccount(plan, { id: userId, stripeCustomerId: customerId })) {
         return apiError(request, {
           code: "NOT_FOUND",
           message: "No active subscription found",
@@ -117,7 +119,7 @@ export async function POST(request: NextRequest) {
       }
 
       // Cancel subscription at period end
-      await stripe.subscriptions.update(subscriptionId, {
+      await stripe.subscriptions.update(plan.id, {
         cancel_at_period_end: true,
       });
 

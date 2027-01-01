@@ -384,7 +384,7 @@ describe("downgradeUserToCanceled", () => {
     vi.mocked(prisma.user.findFirst)
       .mockImplementationOnce(fake.find as never)
       .mockRejectedValueOnce(new Error("down"));
-    await expect(downgradeUserToCanceled("user_1", { id: "sub_A" })).rejects.toThrow("retry the delivery");
+    await expect(downgradeUserToCanceled("user_1", { id: "sub_A" })).rejects.toThrow("changed while Stripe was being read");
     expect(row.subscriptionStatus).toBe("ACTIVE");
   });
 
