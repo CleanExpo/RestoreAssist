@@ -84,6 +84,8 @@ import {
   REFERENCE_NEEDED,
   SCALE_NOT_RECORDED,
   type MeasuredAgain,
+  judgeDrying,
+  type DryingReading,
 } from "@/lib/drying-goal/evidence";
 import { certifyDryingGuard } from "@/lib/progress/guards/drying";
 import {
@@ -607,6 +609,18 @@ describe("what a reading is compared with", () => {
     const res = await startAndSign();
     expect(res.status).toBe("IN_PROGRESS");
     expect(res.message).toContain(REFERENCE_NEEDED);
+  });
+
+  it("the guide never stands in for a reference nobody recorded a scale for", () => {
+    const row = (id: string, over: Partial<DryingReading>) =>
+      ({ id, location: "Lounge", surfaceType: "timber", depth: null, moistureLevel: 12, unit: "PERCENT_MC", isBaseline: false, isMonitoringPoint: true, recordedAt: new Date("2026-11-02T00:00:00Z"), invalidatedAt: null, sketchRoomId: null, affectedArea: null, mapX: null, mapY: null, ...over }) as DryingReading;
+    const reading = row("m", {});
+    const ref = (unit: string | null) =>
+      row("r", { location: "Hall", isBaseline: true, isMonitoringPoint: false, moistureLevel: 9, unit });
+    const status = (...rows: DryingReading[]) => judgeDrying({ rows, sharedRoomNames: [] }, null).points[0].status;
+    expect(status(reading)).toBe("at-goal");
+    expect(status(reading, ref(null))).toBe("not-compared");
+    expect(status(reading, ref("PERCENT_MC"))).toBe("above-goal");
   });
 
   it("a reference with no scale doesn't count once both are in use", async () => {
