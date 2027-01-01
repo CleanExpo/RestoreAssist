@@ -193,7 +193,8 @@ export function resolveLocalSubscriptionPlanDisplay(
   subscriptionPlan: string | null | undefined,
 ): {
   name: string;
-  amountCents: number;
+  /** Null when the price isn't known here. Zero means free. */
+  amountCents: number | null;
   currency: string;
   interval: string;
 } {
@@ -224,12 +225,12 @@ export function resolveLocalSubscriptionPlanDisplay(
     };
   }
 
-  // Unknown / grandfathered labels — keep the stored name, never invent $0
-  // for the current catalog Monthly Plan (handled above).
+  // Unknown / grandfathered labels: keep the stored name, and say nothing of a
+  // price that isn't in the catalog.
   return {
     name: plan,
-    amountCents: 0,
+    amountCents: null,
     currency: monthly.currency.toLowerCase(),
-    interval: "month",
+    interval: /^(yearly|annual)/i.test(plan) ? "year" : "month",
   };
 }

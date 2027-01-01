@@ -1,15 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Prisma } from "@prisma/client";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { syncRecurringAddonsFromStripe } from "@/lib/billing/fulfill-recurring-addon";
 import { resolveLocalSubscriptionPlanDisplay } from "@/lib/pricing";
-import { ownerAllows } from "@/lib/billing/live-base-subscription";
+import { isAddonSubscription, isForAccount, planItem } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
-import { billingPeriod, planAsItWas } from "@/lib/billing/billing-period";
+import {
+  AccountChanged,
+  PLAN_BEFORE,
+  billingPeriod,
+  planAsItWas,
+  untilAccountHolds,
+} from "@/lib/billing/billing-period";
 import { recordStatusChange } from "@/lib/billing/subscription-history";
+
+const inSeconds = (date: Date | null | undefined) =>
+  date ? Math.floor(date.getTime() / 1000) : null;
+
+const NOT_ITS_PLAN = new Error("the stored subscription is not this account's plan");
 
 export async function GET(request: NextRequest) {
   try {
@@ -30,12 +40,10 @@ export async function GET(request: NextRequest) {
     const readUser = () => prisma.user.findUnique({
       where: { id: userId },
       select: {
-        subscriptionStatus: true,
+        ...PLAN_BEFORE,
         subscriptionPlan: true,
-        subscriptionId: true,
         stripeCustomerId: true,
         trialEndsAt: true,
-        subscriptionEndsAt: true,
         creditsRemaining: true,
         totalCreditsUsed: true,
         lastBillingDate: true,
@@ -54,11 +62,14 @@ export async function GET(request: NextRequest) {
 
     // On explicit refresh, reconcile recurring add-on FeatureEntitlements from
     // Stripe (heals missed webhooks / local checkout without stripe listen).
+    // `refreshed` tells the page whether that worked.
     let addonSync: { examined: number; granted: number } | null = null;
+    let refreshed = true;
     if (forceRefresh && user.stripeCustomerId) {
       try {
         addonSync = await syncRecurringAddonsFromStripe(user.stripeCustomerId);
       } catch (syncErr) {
+        refreshed = false;
         console.error(
           "[subscription] recurring add-on sync failed (non-fatal):",
           syncErr instanceof Error ? syncErr.message : syncErr,
@@ -68,85 +79,88 @@ export async function GET(request: NextRequest) {
 
     // If user has a Stripe subscription, get details from Stripe. When the
     // account changes while Stripe is being asked, what Stripe said may be old:
-    // ask once more, and after that go by the account.
-    for (let tries = 0; tries < 2 && user?.subscriptionId && user.stripeCustomerId; tries += 1) {
-      const before = user;
-      try {
-        const subscription = await stripe.subscriptions.retrieve(
-          user.subscriptionId,
-        );
-        // A stored subscription naming another user is never synced onto this
-        // one; fall back to the local record below. Nor is one that isn't a plan.
-        if (!ownerAllows(subscription, userId)) {
-          throw new Error("stored subscription names another user");
-        }
-        if (subscription.metadata?.type) {
-          throw new Error("stored subscription is not a plan");
-        }
-        const price = await stripe.prices.retrieve(
-          subscription.items.data[0].price.id,
-        );
-
-        // RA-6968/6967: the billing period lives on the SubscriptionItem. When
-        // Stripe omits a value, the stored date stays.
-        const item = subscription.items.data[0];
-        const period = billingPeriod(subscription);
-
-        // RA-8431: one owner translates Stripe status. A trialing BASE plan is
-        // ACTIVE (Founding Trial early upgrade); unpaid, incomplete and paused
-        // are EXPIRED (owner ruling 05/12/2026), the same as the webhook.
-        const mapped = subscriptionStatusFromStripe(subscription);
-        const live = mapped === "ACTIVE";
-        const updateData: Prisma.UserUpdateInput = {
-          ...period,
-          subscriptionStatus: mapped ?? undefined,
-          creditsRemaining: live ? 999999 : before.creditsRemaining,
-        };
-
-        // Update database with latest subscription data, unless a webhook has
-        // changed the account since it was read: that is newer. A beginning or
-        // an end found here goes on record too, with the write that makes it.
-        const written = await prisma.$transaction(async (tx) => {
-          const { count } = await tx.user.updateMany({
-            where: { id: userId, ...planAsItWas(before) },
-            data: updateData,
-          });
-          if (count === 0) return false;
-          await recordStatusChange(
-            tx,
-            { id: userId, subscriptionStatus: before.subscriptionStatus },
-            subscription,
-            mapped,
-          );
-          return true;
-        });
-        if (!written) {
-          user = await readUser();
-          continue;
-        }
-
-        return NextResponse.json({
-          subscription: {
-            id: subscription.id,
-            status: subscription.status,
-            currentPeriodStart: item?.current_period_start ?? null,
-            currentPeriodEnd: item?.current_period_end ?? null,
-            cancelAtPeriodEnd: subscription.cancel_at_period_end,
-            plan: {
-              name: price.nickname || before.subscriptionPlan || "Subscription",
-              amount: price.unit_amount || 0,
-              currency: price.currency,
-              interval: price.recurring?.interval || "month",
-            },
-          },
-          ...(addonSync ? { addonSync } : {}),
-        });
-      } catch (stripeError) {
-        console.error("Error fetching Stripe subscription:", stripeError);
-        // Fall back to database data
-        break;
+    // ask again, and if it never holds still go by the account.
+    let notItsPlan = false;
+    const fromStripe = async () => {
+      const before = await readUser();
+      if (!before?.subscriptionId || !before.stripeCustomerId) return null;
+      const subscription = await stripe.subscriptions.retrieve(before.subscriptionId);
+      // A stored subscription that is somebody else's, or an add-on, is never
+      // synced onto this account nor shown as its plan.
+      const item = planItem(subscription);
+      if (
+        isAddonSubscription(subscription) ||
+        !item ||
+        !isForAccount(subscription, { id: userId, stripeCustomerId: before.stripeCustomerId })
+      ) {
+        throw NOT_ITS_PLAN;
       }
+      const price = await stripe.prices.retrieve(item.price.id);
+      // RA-6968/6967: when Stripe omits a date, the stored one stays.
+      const period = billingPeriod(subscription, before.subscriptionId);
+
+      // RA-8431: one owner translates Stripe status. A trialing BASE plan is
+      // ACTIVE (Founding Trial early upgrade); unpaid, incomplete and paused
+      // are EXPIRED (owner ruling 05/12/2026), the same as the webhook.
+      const mapped = subscriptionStatusFromStripe(subscription);
+
+      // A beginning or an end found here goes on record too, with the write
+      // that makes it.
+      await prisma.$transaction(async (tx) => {
+        const { count } = await tx.user.updateMany({
+          where: { id: userId, ...planAsItWas(before) },
+          data: {
+            ...period,
+            subscriptionStatus: mapped ?? undefined,
+            // Credits are only ever given here. Reports count them down
+            // meanwhile, so a plan that isn't running leaves them alone.
+            creditsRemaining: mapped === "ACTIVE" ? 999999 : undefined,
+          },
+        });
+        if (count === 0) throw new AccountChanged(userId);
+        await recordStatusChange(
+          tx,
+          { id: userId, subscriptionStatus: before.subscriptionStatus },
+          subscription,
+          mapped,
+        );
+      });
+
+      return {
+        id: subscription.id,
+        status: subscription.status,
+        currentPeriodStart: inSeconds(period.lastBillingDate ?? before.lastBillingDate),
+        currentPeriodEnd: inSeconds(period.subscriptionEndsAt ?? before.subscriptionEndsAt),
+        cancelAtPeriodEnd: subscription.cancel_at_period_end,
+        plan: {
+          name: price.nickname || before.subscriptionPlan || "Subscription",
+          // Null when Stripe has no single price for it: unknown, not free.
+          amount: price.unit_amount,
+          currency: price.currency,
+          interval: price.recurring?.interval || "month",
+        },
+      };
+    };
+
+    try {
+      const subscription = await untilAccountHolds(fromStripe);
+      if (subscription) {
+        return NextResponse.json({
+          subscription,
+          ...(addonSync ? { addonSync } : {}),
+          ...(forceRefresh ? { refreshed } : {}),
+        });
+      }
+    } catch (stripeError) {
+      notItsPlan = stripeError === NOT_ITS_PLAN;
+      if (!notItsPlan) refreshed = false;
+      console.error(
+        "Error fetching Stripe subscription:",
+        stripeError instanceof Error ? stripeError.message : stripeError,
+      );
     }
+    // Fall back to the account, as it is now: it may have changed meanwhile.
+    user = await readUser();
 
     if (!user) {
       return apiError(request, {
@@ -162,16 +176,12 @@ export async function GET(request: NextRequest) {
     const localPlan = resolveLocalSubscriptionPlanDisplay(user.subscriptionPlan);
     return NextResponse.json({
       subscription:
-        user.subscriptionStatus != null && user.subscriptionStatus !== "TRIAL"
+        !notItsPlan && user.subscriptionStatus != null && user.subscriptionStatus !== "TRIAL"
           ? {
               id: user.subscriptionId,
               status: user.subscriptionStatus.toLowerCase(),
-              currentPeriodStart: user.lastBillingDate
-                ? Math.floor(new Date(user.lastBillingDate).getTime() / 1000)
-                : null,
-              currentPeriodEnd: user.nextBillingDate
-                ? Math.floor(new Date(user.nextBillingDate).getTime() / 1000)
-                : null,
+              currentPeriodStart: inSeconds(user.lastBillingDate),
+              currentPeriodEnd: inSeconds(user.nextBillingDate),
               // RA-8430: CANCELED means the plan has already ended; a
               // scheduled cancel stays ACTIVE. With no stored flag, the
               // database fallback cannot know about a scheduled cancel.
@@ -185,6 +195,7 @@ export async function GET(request: NextRequest) {
             }
           : null,
       ...(addonSync ? { addonSync } : {}),
+      ...(forceRefresh ? { refreshed } : {}),
     });
   } catch (error) {
     return fromException(request, error, { stage: "subscription" });

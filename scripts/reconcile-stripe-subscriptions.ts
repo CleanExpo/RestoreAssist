@@ -34,7 +34,10 @@
  *     regardless of Stripe subscription presence (lifetime is a one-time purchase
  *     held outside the subscription lifecycle).
  *   - Users with no stripeCustomerId are skipped (TRIAL / fresh signups).
- *   - --apply uses single-row updates with explicit where clauses; no bulk wipes.
+ *   - An add-on is never taken for the plan, and an account with no plan in Stripe
+ *     is left alone.
+ *   - --apply writes one account at a time, and only while nothing else has
+ *     written to it since it was read.
  */
 
 // Load env from .env.local first (Next.js convention), then .env (fallback).
@@ -50,11 +53,13 @@ for (const f of [".env.production.local", ".env.local", ".env"]) {
   if (existsSync(p)) loadEnv({ path: p, override: false });
 }
 
-import { PrismaClient, SubscriptionStatus } from "@prisma/client";
+import { PrismaClient, type SubscriptionStatus } from "@prisma/client";
 import Stripe from "stripe";
 // One owner for the API version. This file used to pin its own literal and
 // drifted four versions behind lib/stripe.ts without anything noticing.
 import { STRIPE_API_VERSION } from "../lib/stripe";
+import { accountFromStripe } from "../lib/billing/account-from-stripe";
+import { planAsItWas } from "../lib/billing/billing-period";
 import { writeFileSync } from "node:fs";
 
 // ── CLI flags ────────────────────────────────────────────────────────────────
@@ -86,143 +91,6 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
 });
 const prisma = new PrismaClient();
 
-// ── Canonical mapping (mirrors webhook handler) ──────────────────────────────
-
-/** Maps Stripe subscription.status string → our internal enum. */
-function mapStripeStatus(stripeStatus: string): SubscriptionStatus {
-  const map: Record<string, SubscriptionStatus> = {
-    active: SubscriptionStatus.ACTIVE,
-    trialing: SubscriptionStatus.TRIAL,
-    past_due: SubscriptionStatus.PAST_DUE,
-    unpaid: SubscriptionStatus.PAST_DUE,
-    canceled: SubscriptionStatus.CANCELED,
-    incomplete: SubscriptionStatus.TRIAL,
-    incomplete_expired: SubscriptionStatus.EXPIRED,
-    paused: SubscriptionStatus.CANCELED,
-  };
-  return map[stripeStatus] ?? SubscriptionStatus.CANCELED;
-}
-
-/** Same algorithm as derivePlanNameFromSubscription in the webhook route. */
-function derivePlanName(sub: Stripe.Subscription): string | null {
-  const item = sub.items?.data?.[0];
-  if (!item) return null;
-  const price = item.price;
-  if (!price) return null;
-
-  const product = price.product;
-  if (product && typeof product === "object" && "name" in product) {
-    return (product as Stripe.Product).name ?? null;
-  }
-  if (price.nickname) return price.nickname;
-
-  const interval = price.recurring?.interval;
-  if (interval === "month") return "Monthly Plan";
-  if (interval === "year") return "Yearly Plan";
-  return null;
-}
-
-/**
- * Stripe credits-remaining policy from the webhook handler:
- *   - subscription.created / invoice.payment_succeeded → 999999
- *   - subscription.deleted → 0
- *   - everything else: leave unchanged
- *
- * For reconciliation we apply the same: if there's an active sub we top up to
- * 999999; if the sub is deleted/canceled we zero it; if PAST_DUE we leave the
- * existing balance alone (user can keep using until grace period ends).
- */
-function deriveCreditsRemaining(
-  status: SubscriptionStatus,
-  currentCredits: number | null,
-): number | null {
-  if (
-    status === SubscriptionStatus.ACTIVE ||
-    status === SubscriptionStatus.TRIAL
-  )
-    return 999999;
-  if (
-    status === SubscriptionStatus.EXPIRED ||
-    status === SubscriptionStatus.CANCELED
-  )
-    return 0;
-  return currentCredits; // PAST_DUE — preserve grace
-}
-
-// ── Pull desired state from Stripe ───────────────────────────────────────────
-
-interface DesiredState {
-  subscriptionStatus: SubscriptionStatus | null;
-  subscriptionId: string | null;
-  subscriptionPlan: string | null;
-  subscriptionEndsAt: Date | null;
-  nextBillingDate: Date | null;
-  creditsRemaining: number | null;
-  /** Free-text reason for diff lines / report. */
-  source: string;
-}
-
-async function fetchDesiredStateForCustomer(
-  customerId: string,
-  currentCredits: number | null,
-): Promise<DesiredState> {
-  // List ALL subscriptions for the customer (any status), pick the most
-  // relevant one. Stripe lists newest first.
-  const subs = await stripe.subscriptions.list({
-    customer: customerId,
-    status: "all",
-    limit: 10,
-    expand: ["data.items.data.price.product"],
-  });
-
-  if (subs.data.length === 0) {
-    // Customer exists in Stripe but has no subscription. They may have made a
-    // one-off lifetime purchase or never converted. Don't touch sub fields.
-    return {
-      subscriptionStatus: null,
-      subscriptionId: null,
-      subscriptionPlan: null,
-      subscriptionEndsAt: null,
-      nextBillingDate: null,
-      creditsRemaining: currentCredits,
-      source: "no-stripe-subscriptions-for-customer",
-    };
-  }
-
-  // Prefer an ACTIVE / TRIALING / PAST_DUE one over canceled. Otherwise newest.
-  const ranked = [...subs.data].sort((a, b) => {
-    const rank: Record<string, number> = {
-      active: 0,
-      trialing: 1,
-      past_due: 2,
-      unpaid: 3,
-      paused: 4,
-      incomplete: 5,
-      incomplete_expired: 6,
-      canceled: 7,
-    };
-    const ra = rank[a.status] ?? 99;
-    const rb = rank[b.status] ?? 99;
-    if (ra !== rb) return ra - rb;
-    return b.created - a.created;
-  });
-  const sub = ranked[0]!;
-
-  const status = mapStripeStatus(sub.status);
-  const periodEndUnix = sub.items.data[0]?.current_period_end ?? 0;
-  const endsAt = periodEndUnix ? new Date(periodEndUnix * 1000) : null;
-
-  return {
-    subscriptionStatus: status,
-    subscriptionId: sub.id,
-    subscriptionPlan: derivePlanName(sub),
-    subscriptionEndsAt: endsAt,
-    nextBillingDate: endsAt,
-    creditsRemaining: deriveCreditsRemaining(status, currentCredits),
-    source: `stripe-sub:${sub.id}:${sub.status}`,
-  };
-}
-
 // ── Diff producer ────────────────────────────────────────────────────────────
 
 interface UserSnapshot {
@@ -235,7 +103,9 @@ interface UserSnapshot {
   subscriptionPlan: string | null;
   subscriptionEndsAt: Date | null;
   nextBillingDate: Date | null;
+  lastBillingDate: Date | null;
   creditsRemaining: number | null;
+  updatedAt: Date;
 }
 
 interface FieldDiff {
@@ -262,31 +132,17 @@ function dateEq(a: Date | null, b: Date | null): boolean {
   return Math.abs(a.getTime() - b.getTime()) < 60_000;
 }
 
-function computeDiff(
-  current: UserSnapshot,
-  desired: DesiredState,
-): FieldDiff[] {
-  const diffs: FieldDiff[] = [];
-  const cmp = (
-    field: keyof UserSnapshot & keyof DesiredState,
-    eq: (a: unknown, b: unknown) => boolean = (a, b) => a === b,
-  ) => {
-    const c = current[field as keyof UserSnapshot];
-    const d = desired[field as keyof DesiredState];
-    if (!eq(c, d)) {
-      diffs.push({ field: String(field), current: c, desired: d });
-    }
-  };
-
-  cmp("subscriptionStatus");
-  cmp("subscriptionId");
-  cmp("subscriptionPlan");
-  cmp("subscriptionEndsAt", (a, b) =>
-    dateEq(a as Date | null, b as Date | null),
-  );
-  cmp("nextBillingDate", (a, b) => dateEq(a as Date | null, b as Date | null));
-  cmp("creditsRemaining");
-  return diffs;
+/** What would change. A field Stripe says nothing about is left as it is. */
+function computeDiff(current: UserSnapshot, desired: Record<string, unknown>): FieldDiff[] {
+  return Object.entries(desired).flatMap(([field, wanted]) => {
+    if (wanted === undefined) return [];
+    const now = current[field as keyof UserSnapshot];
+    const same =
+      now instanceof Date || wanted instanceof Date
+        ? dateEq(now as Date | null, wanted as Date | null)
+        : now === wanted;
+    return same ? [] : [{ field, current: now, desired: wanted }];
+  });
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
@@ -298,23 +154,27 @@ async function main() {
       `customer=${ONLY_CUSTOMER ?? "*"} max=${MAX_USERS || "all"}`,
   );
 
-  // 1. Pull Users with stripeCustomerId
+  // 1. Users with stripeCustomerId. Each one is read again just before Stripe
+  // is asked about it, so that nothing is decided on an old copy.
+  const SNAPSHOT = {
+    id: true,
+    email: true,
+    stripeCustomerId: true,
+    lifetimeAccess: true,
+    subscriptionStatus: true,
+    subscriptionId: true,
+    subscriptionPlan: true,
+    subscriptionEndsAt: true,
+    nextBillingDate: true,
+    lastBillingDate: true,
+    creditsRemaining: true,
+    updatedAt: true,
+  } as const;
   const users = await prisma.user.findMany({
     where: ONLY_CUSTOMER
       ? { stripeCustomerId: ONLY_CUSTOMER }
       : { stripeCustomerId: { not: null } },
-    select: {
-      id: true,
-      email: true,
-      stripeCustomerId: true,
-      lifetimeAccess: true,
-      subscriptionStatus: true,
-      subscriptionId: true,
-      subscriptionPlan: true,
-      subscriptionEndsAt: true,
-      nextBillingDate: true,
-      creditsRemaining: true,
-    },
+    select: { id: true },
     take: MAX_USERS > 0 ? MAX_USERS : undefined,
     orderBy: { createdAt: "asc" },
   });
@@ -323,29 +183,27 @@ async function main() {
   const drifts: UserDrift[] = [];
   let cleanCount = 0;
   let lifetimeSkipCount = 0;
+  let noPlanCount = 0;
+  let changedMeanwhile = 0;
   let stripeErrors = 0;
 
-  for (const user of users) {
-    if (!user.stripeCustomerId) continue;
+  for (const { id } of users) {
+    const user = await prisma.user.findUnique({ where: { id }, select: SNAPSHOT });
+    if (!user?.stripeCustomerId) continue;
+    // Lifetime safeguard
+    if (user.lifetimeAccess) {
+      lifetimeSkipCount++;
+      continue;
+    }
     const current: UserSnapshot = {
-      id: user.id,
-      email: user.email,
+      ...user,
       stripeCustomerId: user.stripeCustomerId,
-      lifetimeAccess: user.lifetimeAccess ?? false,
-      subscriptionStatus: user.subscriptionStatus,
-      subscriptionId: user.subscriptionId,
-      subscriptionPlan: user.subscriptionPlan,
-      subscriptionEndsAt: user.subscriptionEndsAt,
-      nextBillingDate: user.nextBillingDate,
-      creditsRemaining: user.creditsRemaining,
+      lifetimeAccess: false,
     };
 
-    let desired: DesiredState;
+    let desired: Awaited<ReturnType<typeof accountFromStripe>>;
     try {
-      desired = await fetchDesiredStateForCustomer(
-        user.stripeCustomerId,
-        user.creditsRemaining,
-      );
+      desired = await accountFromStripe(current, stripe);
     } catch (err) {
       stripeErrors++;
       console.error(
@@ -354,14 +212,13 @@ async function main() {
       );
       continue;
     }
-
-    // Lifetime safeguard
-    if (current.lifetimeAccess) {
-      lifetimeSkipCount++;
+    // No plan to go by (add-ons only, or nothing at all): leave the account.
+    if (!desired) {
+      noPlanCount++;
       continue;
     }
 
-    const diffs = computeDiff(current, desired);
+    const diffs = computeDiff(current, desired.data);
     if (diffs.length === 0) {
       cleanCount++;
       continue;
@@ -379,15 +236,16 @@ async function main() {
     drifts.push(drift);
 
     if (APPLY) {
-      // Build the update payload only from fields that differ. Fields with
-      // desired = null/undefined when the source has no Stripe sub mean we
-      // intentionally don't touch them (already handled in desired calc).
-      const data: Record<string, unknown> = {};
-      for (const d of diffs) data[d.field] = d.desired;
-      await prisma.user.update({
-        where: { id: user.id },
-        data: data as Parameters<typeof prisma.user.update>[0]["data"],
+      const { count } = await prisma.user.updateMany({
+        where: { id: user.id, ...planAsItWas(user) },
+        data: desired.data,
       });
+      if (count === 0) {
+        changedMeanwhile++;
+        drift.willApply = false;
+        console.log(`  ~ ${user.email} changed while Stripe was being read: run again`);
+        continue;
+      }
       console.log(
         `  ✓ updated ${user.email} (${diffs.length} field${diffs.length === 1 ? "" : "s"})`,
       );
@@ -409,6 +267,8 @@ async function main() {
       usersScanned: users.length,
       cleanNoChange: cleanCount,
       lifetimeSkipped: lifetimeSkipCount,
+      noPlanInStripe: noPlanCount,
+      changedMeanwhile,
       driftFound: drifts.length,
       stripeErrors,
     },
@@ -423,6 +283,8 @@ async function main() {
   console.log(`Users scanned:        ${summary.totals.usersScanned}`);
   console.log(`Clean (no change):    ${summary.totals.cleanNoChange}`);
   console.log(`Lifetime skipped:     ${summary.totals.lifetimeSkipped}`);
+  console.log(`No plan in Stripe:    ${summary.totals.noPlanInStripe}`);
+  console.log(`Changed meanwhile:    ${summary.totals.changedMeanwhile}`);
   console.log(`Drift found:          ${summary.totals.driftFound}`);
   console.log(`Stripe errors:        ${summary.totals.stripeErrors}`);
   console.log(`Full report:          ${outPath}`);

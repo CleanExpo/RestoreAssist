@@ -8,7 +8,11 @@ import { applyRateLimit } from "@/lib/rate-limiter";
 import { prisma } from "@/lib/prisma";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { apiError, fromException } from "@/lib/api-errors";
+import { planToChange } from "@/lib/billing/customer-subscriptions";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
+
+// Stripe can't take these up again.
+const OVER = ["canceled", "incomplete_expired"];
 
 function notYours(request: NextRequest) {
   return apiError(request, {
@@ -73,21 +77,16 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Prefer the user's stored subscriptionId; otherwise resolve THIS
-    // customer's subscription.
-    let subscriptionId = dbUser?.subscriptionId ?? null;
-    if (!subscriptionId) {
-      const subscriptions = await stripe.subscriptions.list({
-        customer: customerId,
-        status: "all",
-        limit: 1,
-      });
-      const sub = subscriptions.data[0];
-      if (sub && !ownerAllows(sub, session.user.id)) return notYours(request);
-      subscriptionId = sub?.id ?? null;
-    }
+    // Prefer the user's stored subscriptionId; otherwise THIS customer's plan.
+    // A seat or another add-on is never taken up again in its place.
+    const { plan: resolved, somebodyElses } = await planToChange(
+      { id: session.user.id, subscriptionId: dbUser?.subscriptionId ?? null },
+      customerId,
+      (sub) => !OVER.includes(sub.status),
+    );
+    if (somebodyElses) return notYours(request);
 
-    if (!subscriptionId) {
+    if (!resolved) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "No subscription found",
@@ -98,14 +97,13 @@ export async function POST(request: NextRequest) {
     // Whichever way it was resolved (stored id or customer list), the
     // subscription must belong to this customer and must not name another user
     // before Stripe is asked to resume billing on it.
-    const resolved = await stripe.subscriptions.retrieve(subscriptionId);
     const resolvedCustomer =
       typeof resolved.customer === "string" ? resolved.customer : resolved.customer?.id;
     if (resolvedCustomer !== customerId || !ownerAllows(resolved, session.user.id)) {
       return notYours(request);
     }
 
-    await stripe.subscriptions.update(subscriptionId, {
+    await stripe.subscriptions.update(resolved.id, {
       cancel_at_period_end: false,
     });
 

@@ -1043,8 +1043,8 @@ export interface SubscriptionActivatedEmailData {
   recipientEmail: string;
   recipientName: string;
   planName: string;
-  amount: number;
-  currency: string;
+  /** In whole units of the currency. Null when the total isn't known. */
+  charged: { amount: number; currency: string } | null;
   invoiceUrl?: string | null;
   dashboardUrl: string;
   nextBillingDate?: Date | null;
@@ -1058,23 +1058,23 @@ export async function sendSubscriptionActivatedEmail(
   data: SubscriptionActivatedEmailData,
 ) {
   if (!isEmailServiceConfigured()) {
-    console.warn(
-      "⚠️ [EMAIL] Email service is not configured, skipping activation email",
-    );
-    return null;
+    throw new EmailDeliveryNotAttempted("Email service is not configured");
   }
 
   const fromEmail = getFromEmail();
 
-  const amountFormatted = new Intl.NumberFormat("en-AU", {
-    style: "currency",
-    currency: data.currency || "AUD",
-  }).format(data.amount);
+  const chargedLine = data.charged
+    ? `<p style="margin: 0 0 4px; color: #6b7280; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px;">Amount charged</p>
+            <p style="margin: 0 0 12px; font-size: 20px; font-weight: 700; color: #059669;">${new Intl.NumberFormat(
+              "en-AU",
+              { style: "currency", currency: data.charged.currency },
+            ).format(data.charged.amount)}</p>`
+    : "";
 
   const nextBillingLine = data.nextBillingDate
     ? `<p style="color: #6b7280; font-size: 14px; margin: 4px 0;">Next billing date: <strong>${data.nextBillingDate.toLocaleDateString(
         "en-AU",
-        { day: "numeric", month: "long", year: "numeric" },
+        { day: "numeric", month: "long", year: "numeric", timeZone: "Australia/Sydney" },
       )}</strong></p>`
     : "";
 
@@ -1096,8 +1096,7 @@ export async function sendSubscriptionActivatedEmail(
           <div style="border: 1px solid #e5e7eb; border-radius: 12px; padding: 20px; margin: 20px 0;">
             <p style="margin: 0 0 4px; color: #6b7280; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px;">Plan</p>
             <p style="margin: 0 0 12px; font-size: 18px; font-weight: 600; color: #111827;">${escapeHtml(data.planName)}</p>
-            <p style="margin: 0 0 4px; color: #6b7280; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px;">Amount charged</p>
-            <p style="margin: 0 0 12px; font-size: 20px; font-weight: 700; color: #059669;">${amountFormatted}</p>
+            ${chargedLine}
             ${nextBillingLine}
           </div>
           <div style="text-align: center; margin: 32px 0 8px;">
@@ -1120,15 +1119,11 @@ export async function sendSubscriptionActivatedEmail(
         html,
       }),
     );
-    if (!reportEmailFailure(result, "email-subscription-activated"))
-      return null;
+    assertEmailSuccess(result, "email-subscription-activated");
     return result;
-  } catch (error: any) {
-    console.error(
-      "[email] Failed to send subscription activated email:",
-      error?.message,
-    );
-    return null;
+  } catch (error) {
+    reportError(error, { stage: "email-subscription-activated" });
+    throw error;
   }
 }
 

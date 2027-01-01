@@ -20,11 +20,15 @@ const cronJobRunFindFirst = vi.fn();
 const cronJobRunCreate = vi.fn();
 const cronJobRunUpdate = vi.fn();
 const resendUnsentEndedNotices = vi.fn();
+const resendUnsentReceipts = vi.fn();
 
 // RA-8705: the job also re-sends unsent "plan ended" emails. What it sends is
 // tested with the notices, app/api/webhooks/stripe/__tests__.
 vi.mock("@/lib/billing/subscription-notice", () => ({
   resendUnsentEndedNotices: () => resendUnsentEndedNotices(),
+}));
+vi.mock("@/lib/billing/subscription-receipt", () => ({
+  resendUnsentReceipts: () => resendUnsentReceipts(),
 }));
 vi.mock("@/lib/jobs/webhook-queue", () => ({
   retryFailedEvents: (...args: unknown[]) => retryFailedEvents(...args),
@@ -67,6 +71,8 @@ beforeEach(() => {
   retryFailedEvents.mockResolvedValue(2);
   resendUnsentEndedNotices.mockReset();
   resendUnsentEndedNotices.mockResolvedValue(1);
+  resendUnsentReceipts.mockReset();
+  resendUnsentReceipts.mockResolvedValue(4);
   cronJobRunFindFirst.mockResolvedValue(null);
   cronJobRunCreate.mockResolvedValue({ id: "run_1" });
   cronJobRunUpdate.mockResolvedValue({});
@@ -94,7 +100,8 @@ describe("GET /api/cron/retry-failed-webhooks", () => {
     expect(response.status).toBe(200);
     expect(retryFailedEvents).toHaveBeenCalledTimes(1);
     expect(resendUnsentEndedNotices).toHaveBeenCalledTimes(1);
-    expect(body.itemsProcessed).toBe(3);
+    expect(resendUnsentReceipts).toHaveBeenCalledTimes(1);
+    expect(body.itemsProcessed).toBe(7);
     expect(body.status).toBe("completed");
   });
 });

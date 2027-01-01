@@ -1,6 +1,38 @@
 import type Stripe from "stripe";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import { getRecurringAddon } from "./addon-registry";
 import { subscriptionStatusFromStripe } from "./stripe-status";
+
+type Stamped = { metadata?: Stripe.Metadata | null };
+type Item = Stamped & { price?: (Stamped & { id?: string; product?: unknown }) | null };
+
+const namesAddon = (thing: unknown) => {
+  const sku = (thing as Stamped | null | undefined)?.metadata?.sku;
+  return Boolean(sku && getRecurringAddon(sku));
+};
+
+const isBaseItem = (item: Item) => item.price?.id === PRICING_CONFIG.prices.monthly;
+
+/** Checkout names the add-on on the subscription and on the product it sells. */
+const isAddonItem = (item: Item) =>
+  !isBaseItem(item) && [item, item.price, item.price?.product].some(namesAddon);
+
+/** The line of a subscription that is the plan, wherever it stands in the list. */
+export function planItem<I extends Item>(
+  sub: { items?: { data?: I[] } | null } | null | undefined,
+): I | undefined {
+  const items = sub?.items?.data ?? [];
+  return items.find(isBaseItem) ?? items.find((item) => !isAddonItem(item));
+}
+
+/** An add-on is paid for on a subscription of its own. It is never the plan. */
+export function isAddonSubscription(
+  sub: Stamped & { items?: { data?: Item[] } | null },
+): boolean {
+  if (sub.metadata?.type || namesAddon(sub)) return true;
+  const items = sub.items?.data ?? [];
+  return items.length > 0 && items.every(isAddonItem);
+}
 
 /**
  * May this Stripe subscription activate the account's base plan from the
@@ -13,8 +45,8 @@ import { subscriptionStatusFromStripe } from "./stripe-status";
  * (app/api/webhooks/stripe/route.ts applyRecurringAddonSubscription).
  */
 export function isLiveBaseSubscription(sub: Stripe.Subscription): boolean {
-  // Checkout stamps an add-on with what it is; a plan carries no stamp.
-  if (sub.metadata?.type) return false;
+  // One that can't be read in full (no plan line) is not known to be a plan.
+  if (isAddonSubscription(sub) || !planItem(sub)) return false;
   // RA-8431: the rule lives in the one owner; this is its "is it ACTIVE" view.
   return subscriptionStatusFromStripe(sub) === "ACTIVE";
 }
@@ -29,10 +61,7 @@ export function isBasePlanSubscription(sub: {
   metadata?: Stripe.Metadata | null;
   items?: { data?: Array<{ price?: { id?: string } | null }> } | null;
 }): boolean {
-  if (sub.metadata?.type) return false;
-  return (sub.items?.data ?? []).some(
-    (item) => item.price?.id === PRICING_CONFIG.prices.monthly,
-  );
+  return !isAddonSubscription(sub) && (sub.items?.data ?? []).some(isBaseItem);
 }
 
 /** The account fields the holder rule reads. */
@@ -96,4 +125,53 @@ export function ownerAllows(
 ): boolean {
   const owner = obj?.metadata?.userId;
   return !owner || owner === userId;
+}
+
+/**
+ * May this subscription be recorded against the account? One that names its
+ * owner goes by that. One that names nobody must be billed to the account's
+ * own Stripe customer, when the account has one.
+ */
+export function isForAccount(
+  subscription: Pick<HeldSubscription, "metadata" | "customer">,
+  account: { id: string; stripeCustomerId: string | null },
+): boolean {
+  const owner = subscription.metadata?.userId;
+  if (owner) return owner === account.id;
+  const customer =
+    typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id;
+  return !customer || !account.stripeCustomerId || customer === account.stripeCustomerId;
+}
+
+/** What the success page and its checks call the plan. */
+export const planNameOf = (sub: Stripe.Subscription): string =>
+  planItem(sub)?.price?.recurring?.interval === "year" ? "Yearly Plan" : "Monthly Plan";
+
+/**
+ * Best-effort human-readable plan name from a Stripe Subscription.
+ * Prefers the Product name (e.g. "Monthly Plan - 50 Reports") embedded in
+ * the plan item's price.product. Falls back to Price nickname,
+ * then the recurring interval ("monthly" / "yearly"). Returns null if
+ * Stripe hasn't expanded deep enough — caller should leave subscriptionPlan
+ * untouched in that case.
+ */
+export function planNameFromStripe(
+  subscription: Stripe.Subscription,
+): string | null {
+  const item = planItem(subscription);
+  if (!item) return null;
+  const price = item.price;
+  if (!price) return null;
+
+  const product = price.product;
+  if (product && typeof product === "object" && "name" in product) {
+    return (product as Stripe.Product).name ?? null;
+  }
+
+  if (price.nickname) return price.nickname;
+
+  const interval = price.recurring?.interval;
+  if (interval === "month") return "Monthly Plan";
+  if (interval === "year") return "Yearly Plan";
+  return null;
 }

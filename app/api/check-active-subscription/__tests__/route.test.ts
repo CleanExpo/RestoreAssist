@@ -195,6 +195,7 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
     stripeMock.checkout.sessions.list.mockResolvedValue({ data: [lifetime] });
     expect((await POST(makeRequest())).status).toBe(404);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
 
     // Positive control: the same session naming this user, or nobody, is granted.
     stripeMock.checkout.sessions.list.mockResolvedValue({
@@ -216,5 +217,6 @@ describe("POST /api/check-active-subscription — monthly-usage reset (RA-6962)"
     const res = await POST(makeRequest());
     expect(res.status).toBe(404);
     expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 });

@@ -3,7 +3,7 @@
 import { planStatusForLocks } from "@/lib/billing/paid-base-plan-copy";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { standardCite } from "@/lib/nir-standards-mapping";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Check,
   Calendar,
@@ -34,12 +34,14 @@ import { PaidPlanFeatureNotice } from "@/components/billing/PaidPlanFeatureNotic
 interface Subscription {
   id: string;
   status: string;
-  currentPeriodStart: number;
-  currentPeriodEnd: number;
+  /** Null when Stripe has not given the date. */
+  currentPeriodStart: number | null;
+  currentPeriodEnd: number | null;
   cancelAtPeriodEnd: boolean;
   plan: {
     name: string;
-    amount: number;
+    /** Null when the price isn't known. */
+    amount: number | null;
     currency: string;
     interval: string;
   };
@@ -133,7 +135,13 @@ function SubscriptionPageContent() {
       .catch(() => {});
   }, []);
 
+  // Only the answer to the newest request is shown. An older one can come back
+  // later, and says what was so before.
+  const newestRequest = useRef(0);
+
   const fetchSubscription = async (forceRefresh = false) => {
+    const request = ++newestRequest.current;
+    const overtaken = () => request !== newestRequest.current;
     if (forceRefresh) {
       setRefreshing(true);
     }
@@ -146,6 +154,7 @@ function SubscriptionPageContent() {
       const response = await fetch(url);
       if (response.ok) {
         const data = await response.json();
+        if (overtaken()) return;
         setSubscription(data.subscription ?? null);
         setLoadSucceeded(true);
         if (forceRefresh) {
@@ -155,7 +164,7 @@ function SubscriptionPageContent() {
             const catalogRes = await fetch("/api/addons/catalog");
             if (catalogRes.ok) {
               const catalog = await catalogRes.json();
-              if (catalog?.addons && Array.isArray(catalog.owned)) {
+              if (!overtaken() && catalog?.addons && Array.isArray(catalog.owned)) {
                 const owned = new Set<string>(catalog.owned);
                 setActiveAddons(
                   catalog.addons
@@ -181,15 +190,23 @@ function SubscriptionPageContent() {
           } catch {
             // non-fatal — base subscription refresh still succeeded
           }
+          if (overtaken()) return;
           const granted = data.addonSync?.granted;
-          toast.success(
-            typeof granted === "number" && granted > 0
-              ? `Subscription refreshed — ${granted} add-on pack(s) synced`
-              : "Subscription data refreshed!",
-          );
+          if (data.refreshed === false) {
+            toast.error(
+              "We could not get the latest from Stripe. This is what we last saved. Try again in a few minutes.",
+            );
+          } else {
+            toast.success(
+              typeof granted === "number" && granted > 0
+                ? `Subscription refreshed — ${granted} add-on pack(s) synced`
+                : "Subscription data refreshed!",
+            );
+          }
         }
       } else {
         const body = await response.json().catch(() => ({}));
+        if (overtaken()) return;
         const message =
           typeof body.error === "string"
             ? body.error
@@ -201,6 +218,7 @@ function SubscriptionPageContent() {
         }
       }
     } catch (error) {
+      if (overtaken()) return;
       console.error("Error fetching subscription:", error);
       setLoadError("Failed to load subscription");
       setLoadSucceeded(false);
@@ -208,8 +226,10 @@ function SubscriptionPageContent() {
         toast.error("Failed to refresh subscription data");
       }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!overtaken()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   };
 
@@ -463,11 +483,12 @@ function SubscriptionPageContent() {
                     {subscription.plan.name}
                   </h3>
                   <p className="text-brand-slate dark:text-slate-400">
-                    {formatPrice(
-                      subscription.plan.amount,
-                      subscription.plan.currency,
-                    )}
-                    /{subscription.plan.interval}
+                    {subscription.plan.amount === null
+                      ? "The price is on your invoices"
+                      : `${formatPrice(
+                          subscription.plan.amount,
+                          subscription.plan.currency,
+                        )}/${subscription.plan.interval}`}
                   </p>
                 </div>
 
@@ -475,9 +496,11 @@ function SubscriptionPageContent() {
                   <div className="flex items-center gap-2 text-sm">
                     <Calendar className="w-4 h-4 text-brand-slate dark:text-slate-400" />
                     <span className="text-brand-slate dark:text-slate-300">
-                      Current period:{" "}
-                      {formatDate(subscription.currentPeriodStart)} -{" "}
-                      {formatDate(subscription.currentPeriodEnd)}
+                      {subscription.currentPeriodStart && subscription.currentPeriodEnd
+                        ? `Current period: ${formatDate(subscription.currentPeriodStart)} - ${formatDate(subscription.currentPeriodEnd)}`
+                        : subscription.currentPeriodEnd
+                          ? `Current period ends ${formatDate(subscription.currentPeriodEnd)}`
+                          : "Your billing dates are on your invoices"}
                     </span>
                   </div>
 
@@ -488,7 +511,10 @@ function SubscriptionPageContent() {
                         <span>
                           Subscription will cancel at the end of the current
                           period. You keep full access until{" "}
-                          {formatDate(subscription.currentPeriodEnd)}.
+                          {subscription.currentPeriodEnd
+                            ? formatDate(subscription.currentPeriodEnd)
+                            : "then"}
+                          .
                         </span>
                       </div>
                       {/* RA-1250: surface data export before lock-out */}

@@ -27,11 +27,6 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(async () => ({ count: 1 })),
-      findUniqueOrThrow: vi.fn(async () => ({
-        subscriptionStatus: "ACTIVE",
-        subscriptionPlan: "Monthly Plan",
-        creditsRemaining: 0,
-      })),
     },
   },
 }));

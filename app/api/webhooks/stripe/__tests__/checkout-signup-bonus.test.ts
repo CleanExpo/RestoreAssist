@@ -28,9 +28,7 @@ vi.mock("@/lib/stripe", () => ({
 vi.mock("@/lib/billing/subscription-event", () => ({
   recordSubscriptionEvent: vi.fn(async () => ({ kind: "recorded" })),
 }));
-vi.mock("@/lib/email", () => ({
-  sendSubscriptionActivatedEmail: vi.fn(async () => undefined),
-}));
+vi.mock("@/lib/billing/subscription-receipt", () => ({ queueReceipt: vi.fn(), sendReceipt: vi.fn() }));
 vi.mock("@/lib/prisma-assert", () => ({ warnIfZeroRows: vi.fn() }));
 
 import { handleCheckoutCompleted } from "../route";

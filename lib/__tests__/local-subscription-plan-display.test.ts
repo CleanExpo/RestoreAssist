@@ -30,4 +30,17 @@ describe("resolveLocalSubscriptionPlanDisplay", () => {
       amountCents: 0,
     });
   });
+
+  it("gives no price for a plan that isn't in the catalog, rather than nothing to pay", () => {
+    expect(resolveLocalSubscriptionPlanDisplay("Yearly Plan")).toMatchObject({
+      name: "Yearly Plan",
+      amountCents: null,
+      interval: "year",
+    });
+    expect(resolveLocalSubscriptionPlanDisplay("Founders Plan")).toMatchObject({
+      name: "Founders Plan",
+      amountCents: null,
+      interval: "month",
+    });
+  });
 });

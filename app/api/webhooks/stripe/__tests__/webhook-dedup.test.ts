@@ -52,9 +52,7 @@ vi.mock("@/lib/stripe", async () => {
 vi.mock("@/lib/billing/subscription-event", () => ({
   recordSubscriptionEvent: vi.fn(),
 }));
-vi.mock("@/lib/email", () => ({
-  sendSubscriptionActivatedEmail: vi.fn(async () => undefined),
-}));
+vi.mock("@/lib/billing/subscription-receipt", () => ({ queueReceipt: vi.fn(), sendReceipt: vi.fn() }));
 vi.mock("@/lib/prisma-assert", () => ({ warnIfZeroRows: vi.fn() }));
 vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Map([["stripe-signature", "sig"]])),
@@ -190,9 +188,12 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
         where: {
           id: "u1",
           AND: [
-            { OR: [{ subscriptionId: null }, { subscriptionId: "sub_1" }] },
-            { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
-            { OR: [{ subscriptionEndsAt: undefined }, { subscriptionEndsAt: expect.any(Date) }] },
+            {
+              subscriptionId: null,
+              subscriptionStatus: "TRIAL",
+              subscriptionEndsAt: undefined,
+              updatedAt: undefined,
+            },
           ],
         },
         data: expect.objectContaining({ subscriptionStatus: "ACTIVE" }),

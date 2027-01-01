@@ -27,11 +27,6 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(async () => ({ count: 1 })),
-      findUniqueOrThrow: vi.fn(async () => ({
-        subscriptionStatus: "ACTIVE",
-        subscriptionPlan: "Monthly Plan",
-        creditsRemaining: 0,
-      })),
     },
   },
 }));
@@ -75,8 +70,8 @@ describe("POST /api/verify-subscription with a seat session", () => {
         data: [
           {
             price: { recurring: { interval: "month" } },
-            current_period_end: 2,
-            current_period_start: 1,
+            current_period_end: 2_000_000_000,
+            current_period_start: 1_990_000_000,
           },
         ],
       },
