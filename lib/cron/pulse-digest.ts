@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { CronJobResult } from "./runner";
 import { dispatchPulseNotification } from "@/lib/pulse/dispatcher";
+import { DRYING_READING_SELECT, sharedRoomNamesOf } from "@/lib/drying-goal/evidence";
 import { buildDailyDigest } from "@/lib/pulse/digest";
 import { buildClientStatusFeed } from "@/lib/portal/client-status-feed";
 import { countBusinessDaysBetween } from "@/lib/pulse/business-days";
@@ -90,19 +91,8 @@ export async function runPulseDigest(): Promise<CronJobResult> {
       createdAt: true,
       report: { select: { id: true, status: true } },
       affectedAreas: { select: { id: true, roomZoneId: true } },
-      moistureReadings: {
-        select: {
-          location: true,
-          surfaceType: true,
-          depth: true,
-          moistureLevel: true,
-          recordedAt: true,
-          // RA-8508: references set the goal; invalidated readings never count.
-          isBaseline: true,
-          unit: true,
-          invalidatedAt: true,
-        },
-      },
+      moistureReadings: { select: DRYING_READING_SELECT },
+      claimSketches: { select: { rooms: { select: { name: true } } } },
     },
     take: 1000, // CLAUDE.md rule 3 — explicit bound on every findMany
   });
@@ -131,7 +121,13 @@ export async function runPulseDigest(): Promise<CronJobResult> {
     await Promise.all([
       prisma.dryingGoalRecord.findMany({
         where: { inspectionId: { in: inspectionIds } },
-        select: { inspectionId: true, targetCategory: true, targetClass: true },
+        select: {
+          inspectionId: true,
+          targetCategory: true,
+          targetClass: true,
+          materialTargets: true,
+          finalReadingsSnapshot: true,
+        },
       }),
       prisma.inspectionWorkflow.findMany({
         where: { inspectionId: { in: inspectionIds } },
@@ -170,6 +166,9 @@ export async function runPulseDigest(): Promise<CronJobResult> {
     const digest = buildDailyDigest({
       areas: job.affectedAreas,
       readings: job.moistureReadings,
+      sharedRoomNames: sharedRoomNamesOf(job.claimSketches.flatMap((sketch) => sketch.rooms)),
+      materialTargets: dryingGoal?.materialTargets,
+      finalReadingsSnapshot: dryingGoal?.finalReadingsSnapshot,
       targetCategory: dryingGoal?.targetCategory,
       targetClass: dryingGoal?.targetClass,
       now,
