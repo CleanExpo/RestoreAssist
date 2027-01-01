@@ -628,6 +628,15 @@ export async function withIdempotency(
   });
 }
 
+/**
+ * For a write that is safe to send twice: the key keeps two from running at
+ * once, and a retry is answered from what is saved now, never from a copy.
+ */
+export function neverReplayed(response: NextResponse): NextResponse {
+  response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  return response;
+}
+
 /** Test-only: clear the durable idempotency store between tests. */
 export async function __resetIdempotencyStore(): Promise<void> {
   await prisma.idempotencyRecord.deleteMany();
