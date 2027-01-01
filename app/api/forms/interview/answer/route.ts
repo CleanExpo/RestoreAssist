@@ -26,11 +26,11 @@ import {
   FOLLOW_UP_ID,
   askedQuestions,
   currentAnswers,
+  interviewForPage,
   interviewProgress,
   savedAnswers,
   stillApplies,
 } from "@/lib/interview/saved-answers";
-import { ownRecords } from "@/lib/auth/own-records";
 
 type AnsweredQuestion = Pick<Question, "text" | "type" | "options" | "range">;
 
@@ -97,6 +97,8 @@ export async function POST(request: NextRequest) {
       const questionId: unknown = body?.questionId;
       // The answer this one corrects, as the page last saw it. None is a first answer.
       const replaces: unknown = body?.replaces ?? null;
+      // Something else is typed on the page and not saved, so this is not the end.
+      const moreToSave = body?.moreToSave === true;
 
       if (
         typeof sessionId !== "string" ||
@@ -113,12 +115,11 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const mine = await ownRecords(user.id);
       const extra = followUp(questionId, body?.followUpQuestion);
       const question = extra ?? (await findQuestion(questionId));
 
       const saved = await prisma.$transaction(async (tx) => {
-        const interview = await lockInterview(tx, sessionId, mine);
+        const interview = await lockInterview(tx, sessionId, user.id);
         if (!interview) return "missing" as const;
 
         const asked = askedQuestions(interview.standardsReferences);
@@ -131,6 +132,10 @@ export async function POST(request: NextRequest) {
         const before = currentAnswers(interview.answers, interview.responses);
         const earlier = before.get(questionId);
         const repeated = earlier && sameAnswerTo(question.type, earlier.answer, answer);
+        // An id is one follow-up's: the words it was asked in are part of the answer.
+        if (extra && earlier && earlier.questionText !== question.text) {
+          return "another follow-up" as const;
+        }
         // Another page can have ruled this question out, or ended the interview.
         if (!repeated && interview.status === "ABANDONED") return "abandoned" as const;
         if (!repeated && !extra && !stillApplies(questionId, before)) {
@@ -139,7 +144,17 @@ export async function POST(request: NextRequest) {
         // A slow request, or a page left open, must not undo a correction it
         // never saw. The same answer again is a retry, and changes nothing.
         if (earlier && !repeated && earlier.revision !== replaces) {
-          return { newer: earlier } as const;
+          return { newer: earlier, session: interviewForPage(interview) } as const;
+        }
+        // Said again to one that was abandoned since: it is saved already.
+        if (interview.status === "ABANDONED") {
+          return {
+            done: null,
+            progress: interviewProgress(interview, before),
+            revision: earlier?.revision ?? "",
+            status: interview.status,
+            session: interviewForPage(interview),
+          };
         }
 
         const answers = savedAnswers(interview.answers);
@@ -171,14 +186,10 @@ export async function POST(request: NextRequest) {
 
         const after = currentAnswers(stored, responses);
         const progress = interviewProgress(interview, after);
-        // A finished interview stays finished when an answer is corrected,
-        // unless the correction brings in a question nobody has answered.
+        // A finished interview stays finished when an answer is corrected, as
+        // long as every question it now asks has an answer.
         const wasFinished = interview.status === "COMPLETED";
-        const wasOpen = interviewProgress(interview, before).open;
-        const reopened =
-          wasFinished && progress.open.some((id) => !wasOpen.includes(id));
-        const finished = reopened ? false : wasFinished || progress.finished;
-        const abandoned = interview.status === "ABANDONED";
+        const finished = progress.finished && (wasFinished || !moreToSave);
 
         await tx.interviewSession.update({
           where: { id: sessionId },
@@ -187,22 +198,26 @@ export async function POST(request: NextRequest) {
             totalAnswersGiven: progress.answered,
             // Which questions apply can change with every answer.
             totalQuestionsAsked: progress.total,
-            ...(finished || abandoned ? {} : { status: "IN_PROGRESS" as const, completedAt: null }),
+            ...(finished ? {} : { status: "IN_PROGRESS" as const, completedAt: null }),
           },
         });
         const done =
-          finished && !wasFinished && !abandoned
-            ? await completeInterview(tx, sessionId, mine)
+          finished && !wasFinished
+            ? await completeInterview(tx, sessionId, user.id)
             : null;
+        const status = finished ? ("COMPLETED" as const) : ("IN_PROGRESS" as const);
         return {
           done,
           progress,
           revision,
-          status: abandoned
-            ? ("ABANDONED" as const)
-            : finished
-              ? ("COMPLETED" as const)
-              : ("IN_PROGRESS" as const),
+          status,
+          session: interviewForPage({
+            ...interview,
+            answers: stored,
+            responses,
+            status,
+            completedAt: done?.interview.completedAt ?? (finished ? interview.completedAt : null),
+          }),
         };
       });
 
@@ -220,7 +235,12 @@ export async function POST(request: NextRequest) {
           status: 409,
         });
       }
-      if (saved === "not asked" || saved === "ruled out" || "problem" in saved) {
+      if (
+        saved === "not asked" ||
+        saved === "ruled out" ||
+        saved === "another follow-up" ||
+        "problem" in saved
+      ) {
         return apiError(request, {
           code: "VALIDATION",
           message:
@@ -228,7 +248,9 @@ export async function POST(request: NextRequest) {
               ? "That question is no longer part of the interview. Nothing was saved."
               : saved === "ruled out"
                 ? "Another answer has changed, so that question no longer applies. Nothing was saved. Reload the page to carry on."
-                : `${saved.problem} Nothing was saved.`,
+                : saved === "another follow-up"
+                  ? "This was already saved as the answer to another follow-up. Nothing was saved."
+                  : `${saved.problem} Nothing was saved.`,
           status: 422,
         });
       }
@@ -242,7 +264,7 @@ export async function POST(request: NextRequest) {
           status: 409,
         });
         return NextResponse.json(
-          { ...(await refusal.json()), current: { answer: current, revision } },
+          { ...(await refusal.json()), current: { answer: current, revision }, session: saved.session },
           { status: 409 },
         );
       }
@@ -256,6 +278,7 @@ export async function POST(request: NextRequest) {
         progressPercentage: saved.progress.percentage,
         sessionStatus: saved.status,
         revision: saved.revision,
+        session: saved.session,
         message: "Answer recorded successfully",
       });
     } catch (error) {

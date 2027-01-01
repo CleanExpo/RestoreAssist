@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback, useEffect, useMemo } from "react";
+import React, { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -35,6 +35,25 @@ import {
 import { answerText } from "@/lib/interview/answer-value";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
+/** A finished interview, as it is saved. */
+interface FinishedInterview {
+  responses: InterviewQuestionAnswer[];
+  reportId: string | null;
+}
+
+/**
+ * An interview as it is saved now: finished, or not. Rejects when it could not
+ * be read, which says neither.
+ */
+async function readFinished(id: string): Promise<FinishedInterview | null> {
+  const res = await fetch(`/api/interviews/${id}`);
+  const { session } = res.ok ? await res.json() : { session: null };
+  if (!session?.responses) throw new Error("The interview could not be read.");
+  return session.status === "COMPLETED"
+    ? { responses: session.responses, reportId: session.reportId ?? null }
+    : null;
+}
+
 /**
  * Guided Interview Page
  * Conduct interview and review question & answer summary (no auto-population).
@@ -62,15 +81,16 @@ export default function InterviewPage() {
     InterviewQuestionAnswer[] | null
   >(null);
   // The report the interview is saved with. The link can name another, or none.
-  const [savedReportId, setSavedReportId] = useState<string | null | undefined>();
+  const [linkedReportId, setLinkedReportId] = useState<string | null>(null);
 
   // RA-1213: debounced autosave + status indicator for in-progress interviews.
   const autosave = useInterviewAutosave();
+  const { enqueue } = autosave;
   const handleAnswersChange = useCallback(
     (payload: { sessionId: string; answers: InterviewQuestionAnswer[] }) => {
-      autosave.enqueue(payload.sessionId, payload.answers);
+      enqueue(payload.sessionId, payload.answers);
     },
-    [autosave],
+    [enqueue],
   );
 
   // View-only summary: when opened with sessionId only (e.g. from reports "View summary")
@@ -92,7 +112,7 @@ export default function InterviewPage() {
           return;
         }
         setQuestionsAndAnswers(session.responses ?? []);
-        setSavedReportId(session.reportId ?? null);
+        setLinkedReportId(session.reportId ?? null);
         setInterviewStatus("completed");
       } catch {
         if (isCurrent()) setInterviewStatus("error");
@@ -112,38 +132,84 @@ export default function InterviewPage() {
   // Whether the interview just answered has been marked finished.
   const [finishing, setFinishing] = useState<
     | { state: "saving" | "saved" }
-    | { state: "failed" | "unread"; sessionId: string; why: string }
+    | { state: "failed" | "unknown"; sessionId: string; why: string }
   >({ state: "saved" });
+
+  // One panel to an interview. The link can change to another one while this
+  // page stays open; a new interview getting its own link is the same one.
+  const asked = sessionId ?? `new:${formTemplateId}:${reportId ?? ""}:${jobType}`;
+  const [panel, setPanel] = useState({ key: 0, interview: asked, asked });
+  if (panel.asked !== asked) {
+    const same = panel.interview === asked;
+    setPanel({ key: same ? panel.key : panel.key + 1, interview: asked, asked });
+    if (!same) {
+      setInterviewStatus("in_progress");
+      setQuestionsAndAnswers(null);
+      setLinkedReportId(null);
+      setFinishing({ state: "saved" });
+    }
+  }
+  const latestPanel = useRef(panel.key);
+  useEffect(() => {
+    latestPanel.current = panel.key;
+  }, [panel.key]);
+  const handleOpened = useCallback(
+    (opened: { sessionId: string; reportId: string | null }) => {
+      setPanel((now) => ({ ...now, interview: opened.sessionId }));
+      setLinkedReportId(opened.reportId);
+    },
+    [],
+  );
+
   const finishInterview = useCallback(async (id: string) => {
+    const from = latestPanel.current;
+    const show = (to: Parameters<typeof setFinishing>[0], saved?: FinishedInterview) => {
+      // Another interview is on the page by now.
+      if (latestPanel.current !== from) return;
+      if (saved) {
+        setQuestionsAndAnswers(saved.responses);
+        setLinkedReportId(saved.reportId ?? null);
+      }
+      setFinishing(to);
+    };
     setFinishing({ state: "saving" });
-    let why = "Check your connection, then try again.";
-    let finished = false;
+    let refused: string | null = null;
+    let saved: FinishedInterview | null = null;
     try {
       const res = await fetch(`/api/interviews/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "COMPLETED" }),
       });
-      if (res.ok) {
-        // RA-1213: interview submitted, discard local autosave snapshot.
-        clearLocalSnapshot(id);
-        finished = true;
-        // Another page can have corrected an answer this one never saw.
-        const saved = await fetch(`/api/interviews/${id}`);
-        const { session } = saved.ok ? await saved.json() : { session: null };
-        if (session?.responses) {
-          setQuestionsAndAnswers(session.responses);
-          setSavedReportId(session.reportId ?? null);
-          setFinishing({ state: "saved" });
-          return;
-        }
-      } else {
-        why = apiErrorMessage(await res.json().catch(() => null)) ?? why;
+      const body = await res.json().catch(() => null);
+      if (res.ok && body?.session?.responses) saved = body.session;
+      // Anything else says nothing about an earlier try that went unanswered.
+      else if ([400, 404, 409, 422].includes(res.status)) {
+        refused = apiErrorMessage(body) ?? "Try again in a moment.";
       }
     } catch {
-      // Said below, with a way to try again. This device keeps its copy.
+      // The answer was lost, which does not say whether it was finished.
     }
-    setFinishing({ state: finished ? "unread" : "failed", sessionId: id, why });
+    if (!saved && refused === null) {
+      try {
+        saved = await readFinished(id);
+        refused = "Check your connection, then try again.";
+      } catch {
+        show({
+          state: "unknown",
+          sessionId: id,
+          why: "Check your connection, then try again.",
+        });
+        return;
+      }
+    }
+    if (!saved) {
+      show({ state: "failed", sessionId: id, why: refused ?? "" });
+      return;
+    }
+    // RA-1213: interview submitted, discard local autosave snapshot.
+    clearLocalSnapshot(id);
+    show({ state: "saved" }, saved);
   }, []);
 
   const handleInterviewComplete = useCallback(
@@ -177,17 +243,26 @@ export default function InterviewPage() {
     [router],
   );
 
-  const linkedReportId = savedReportId === undefined ? reportId || null : savedReportId;
-  const handleExportSummary = useCallback(() => {
-    if (!questionsAndAnswers) return;
+  const shownInterview = sessionId ?? panel.interview;
+  const handleExportSummary = useCallback(async () => {
     try {
+      // What is downloaded is what is saved now, not what this page last read.
+      const saved = await readFinished(shownInterview).catch(() => null);
+      if (!saved) {
+        toast.error(
+          "Nothing was downloaded. The interview could not be read, or it was opened again on another page. Reload this page to see it.",
+        );
+        return;
+      }
+      setQuestionsAndAnswers(saved.responses);
+      setLinkedReportId(saved.reportId);
       const exportData = {
-        interviewSummary: questionsAndAnswers.map((qa) => ({
+        interviewSummary: saved.responses.map((qa) => ({
           question: qa.questionText,
           answer: answerText(qa.questionId, qa.answer),
         })),
         timestamp: new Date().toISOString(),
-        reportId: linkedReportId,
+        reportId: saved.reportId,
       };
       const blob = new Blob([JSON.stringify(exportData, null, 2)], {
         type: "application/json",
@@ -206,15 +281,13 @@ export default function InterviewPage() {
         `Export failed: ${error instanceof Error ? error.message : "Unknown error"}`,
       );
     }
-  }, [questionsAndAnswers, linkedReportId]);
+  }, [shownInterview]);
 
   const handleSkipInterview = useCallback(() => {
-    if (reportId) {
-      router.push(`/dashboard/reports/${reportId}`);
-    } else {
-      router.push("/dashboard/reports");
-    }
-  }, [reportId, router]);
+    router.push(
+      linkedReportId ? `/dashboard/reports/${linkedReportId}` : "/dashboard/reports",
+    );
+  }, [linkedReportId, router]);
 
   if (!formTemplateId && !sessionId) {
     return (
@@ -256,6 +329,8 @@ export default function InterviewPage() {
           <div className="flex-1 overflow-y-auto px-6 py-6">
             <div className="max-w-9xl mx-auto">
               <GuidedInterviewPanel
+                key={panel.key}
+                onOpened={handleOpened}
                 formTemplateId={formTemplateId}
                 jobType={jobType}
                 postcode={postcode}
@@ -306,13 +381,12 @@ export default function InterviewPage() {
                 <AlertDescription>Finishing your interview…</AlertDescription>
               </Alert>
             )}
-            {finishing.state === "unread" && (
+            {finishing.state === "unknown" && (
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />
                 <AlertDescription>
-                  <strong>Interview completed.</strong> The answers below are the
-                  ones this page has. The saved ones could not be read, so there
-                  is nothing to download yet. {finishing.why}{" "}
+                  <strong>We could not tell whether this was finished.</strong>{" "}
+                  Your answers are saved, and trying again is safe. {finishing.why}{" "}
                   <button
                     type="button"
                     className="underline"
@@ -339,9 +413,10 @@ export default function InterviewPage() {
                 </AlertDescription>
               </Alert>
             )}
-            {sessionId && (
+            {/* Checks what was saved, once it is known. */}
+            {finishing.state === "saved" && (
               <InterviewValidationPanel
-                sessionId={sessionId}
+                sessionId={shownInterview}
                 questionsAndAnswers={questionsAndAnswers}
               />
             )}

@@ -15,6 +15,7 @@ const store = {
 
 const prismaMock = {
   $transaction: (run: (tx: unknown) => unknown): unknown => run(prismaMock),
+  $queryRaw: async () => [{ id: "tmpl_own" }],
   user: {
     findUnique: vi.fn(async () => ({ id: "user_a", interviewTier: "STANDARD" })),
   },
@@ -28,7 +29,7 @@ const prismaMock = {
   },
   interviewSession: {
     create: vi.fn(async ({ data }: { data: Row }) => {
-      const row = { id: `sess_${store.sessions.length + 1}`, ...data };
+      const row = { id: `sess_${store.sessions.length + 1}`, answers: null, ...data };
       store.sessions.push(row);
       return row;
     }),

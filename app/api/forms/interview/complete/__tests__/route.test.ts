@@ -23,7 +23,6 @@ import { NextRequest } from "next/server";
 
 const getServerSession = vi.fn();
 const trackSessionCompletion = vi.fn();
-const ownRecords = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -34,9 +33,6 @@ vi.mock("@/lib/forms/analytics", () => ({
     trackSessionCompletion: (...args: unknown[]) =>
       trackSessionCompletion(...args),
   },
-}));
-vi.mock("@/lib/auth/own-records", () => ({
-  ownRecords: (...args: unknown[]) => ownRecords(...args),
 }));
 // Only lib/idempotency uses it here, and only when a key is sent.
 const records = vi.hoisted(() => ({ deleteMany: vi.fn(async () => ({ count: 1 })) }));
@@ -66,7 +62,6 @@ function makeRequest(body: unknown, key?: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
-  ownRecords.mockResolvedValue({ userId: "user_1" });
 });
 
 describe("POST /api/forms/interview/complete — auth", () => {
@@ -101,6 +96,8 @@ describe("POST /api/forms/interview/complete — validation", () => {
     { sessionId: ["sess_1"] },
     { sessionId: "sess_1", autoPopulatedFieldsCount: "3" },
     { sessionId: "sess_1", autoPopulatedFieldsCount: -1 },
+    { sessionId: "sess_1", autoPopulatedFieldsCount: 1.5 },
+    { sessionId: "sess_1", conflictCount: 0.5 },
     { sessionId: "sess_1", averageConfidence: 101 },
     { sessionId: "sess_1", conflictCount: {} },
   ])("400 for %j", async (body) => {
@@ -127,8 +124,6 @@ describe("POST /api/forms/interview/complete — trying again", () => {
 
 describe("POST /api/forms/interview/complete — cross-tenant IDOR (RA-909)", () => {
   it("finishes it only within the caller's own records, and 404s otherwise", async () => {
-    const mine = { userId: "user_1", NOT: { createdAt: { gte: 1, lt: 2 } } };
-    ownRecords.mockResolvedValue(mine);
     trackSessionCompletion.mockResolvedValue(null);
 
     const res = await POST(makeRequest({ sessionId: "sess_owned_by_user_2" }));
@@ -136,8 +131,7 @@ describe("POST /api/forms/interview/complete — cross-tenant IDOR (RA-909)", ()
 
     expect(res.status).toBe(404);
     expect(json.error.code).toBe("NOT_FOUND");
-    expect(ownRecords).toHaveBeenCalledWith("user_1");
-    expect(trackSessionCompletion).toHaveBeenCalledWith("sess_owned_by_user_2", mine, 0, 0, 0);
+    expect(trackSessionCompletion).toHaveBeenCalledWith("sess_owned_by_user_2", "user_1", 0, 0, 0);
   });
 
   it("still succeeds for the genuine owner", async () => {
@@ -171,7 +165,7 @@ describe("POST /api/forms/interview/complete — cross-tenant IDOR (RA-909)", ()
     expect(res.status).toBe(200);
     expect(json.success).toBe(true);
     expect(json.metrics).toEqual(metrics);
-    expect(trackSessionCompletion).toHaveBeenCalledWith("sess_1", { userId: "user_1" }, 2, 0.9, 0);
+    expect(trackSessionCompletion).toHaveBeenCalledWith("sess_1", "user_1", 2, 0.9, 0);
   });
 });
 
@@ -235,7 +229,7 @@ describe("POST /api/forms/interview/complete — happy path", () => {
     expect(json.metrics).toEqual(metrics);
     expect(trackSessionCompletion).toHaveBeenCalledWith(
       "sess_1",
-      { userId: "user_1" },
+      "user_1",
       2,
       0.9,
       0,

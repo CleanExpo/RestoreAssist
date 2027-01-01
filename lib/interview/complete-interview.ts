@@ -1,17 +1,20 @@
 import { Prisma } from "@prisma/client";
 import { saveFirstEvent } from "@/lib/analytics/first-event";
 import { mirrorToPostHog } from "@/lib/analytics/track";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   askedQuestions,
   currentAnswers,
   interviewProgress,
   madeOf,
+  ownQuestionIds,
 } from "@/lib/interview/saved-answers";
+import type { Question } from "@/lib/interview/types";
 
 /**
  * Takes an interview for one change at a time and reads it as it then is. Two
  * changes read and written side by side would each drop the other. Null when it
- * is not there, or `mine` says it is not this person's.
+ * is not there, or is not this person's once the wait for it is over.
  *
  * An interview started before its questions were saved with it has them worked
  * out and saved here, once, so that every later change goes by the same ones.
@@ -19,22 +22,37 @@ import {
 export async function lockInterview(
   tx: Prisma.TransactionClient,
   id: string,
-  mine: Prisma.InterviewSessionWhereInput,
+  userId: string,
 ) {
   await tx.$queryRaw(
     Prisma.sql`SELECT "id" FROM "InterviewSession" WHERE "id" = ${id} FOR UPDATE`,
   );
   const interview = await tx.interviewSession.findFirst({
-    where: { AND: [{ id }, mine] },
+    where: { AND: [{ id }, await ownRecords(userId, tx)] },
     include: { responses: true },
   });
-  if (!interview || askedQuestions(interview.standardsReferences)) return interview;
-  const standardsReferences = madeOf(
+  if (!interview) return null;
+  const { standardsReferences } = interview;
+  const ownIds = ownQuestionIds(standardsReferences);
+  const own = ownIds.length
+    ? await tx.interviewQuestion.findMany({
+        where: { id: { in: ownIds }, isActive: true },
+        select: { id: true, text: true, type: true },
+      })
+    : [];
+  const ownQuestions = new Map(
+    own.map(({ id, text, type }) => [
+      id,
+      { text, type: type.toLowerCase() as Question["type"] },
+    ]),
+  );
+  if (askedQuestions(standardsReferences)) return { ...interview, ownQuestions };
+  const { record } = madeOf(
     interview,
     currentAnswers(interview.answers, interview.responses),
-  ).record;
-  await tx.interviewSession.update({ where: { id }, data: { standardsReferences } });
-  return { ...interview, standardsReferences };
+  );
+  await tx.interviewSession.update({ where: { id }, data: { standardsReferences: record } });
+  return { ...interview, ownQuestions, standardsReferences: record };
 }
 
 /** What a page left open is told about an interview that was abandoned. */
@@ -63,27 +81,28 @@ export class InterviewUnfinishedError extends Error {
 export async function completeInterview(
   tx: Prisma.TransactionClient,
   id: string,
-  mine: Prisma.InterviewSessionWhereInput,
+  owner: string,
 ) {
-  const interview = await lockInterview(tx, id, mine);
+  const interview = await lockInterview(tx, id, owner);
   if (!interview) return null;
   const progress = interviewProgress(
     interview,
     currentAnswers(interview.answers, interview.responses),
   );
-  const already = interview.status === "COMPLETED" && interview.completedAt;
   if (interview.status === "ABANDONED") throw new InterviewUnfinishedError("abandoned");
-  if (!already && progress.open.length > 0) {
-    throw new InterviewUnfinishedError(progress.open.length);
-  }
+  if (progress.open.length > 0) throw new InterviewUnfinishedError(progress.open.length);
 
   const completedAt = interview.completedAt ?? new Date();
-  if (!already) {
-    await tx.interviewSession.update({
-      where: { id },
-      data: { completedAt, status: "COMPLETED" },
-    });
-  }
+  // The figures the lists show are saved with it, however it was finished.
+  await tx.interviewSession.update({
+    where: { id },
+    data: {
+      completedAt,
+      status: "COMPLETED",
+      totalAnswersGiven: progress.answered,
+      totalQuestionsAsked: progress.total,
+    },
+  });
 
   // RA-1246: first_interview_completed (first-time only)
   const { userId } = interview;

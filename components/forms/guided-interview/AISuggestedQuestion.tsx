@@ -169,7 +169,8 @@ export function AISuggestedQuestion({
       await onAccept({
         id: suggestion.id,
         question: suggestion.question,
-        answer: text.trim(),
+        // As it was typed, like every other answer.
+        answer: text,
       });
     } catch (error) {
       // What was typed stays in the box to save again.

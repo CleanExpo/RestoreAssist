@@ -13,6 +13,7 @@ import { authOptions } from "@/lib/auth";
 import {
   QuestionGenerationEngine,
 } from "@/lib/interview";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   completeIdempotentSuccessInTransaction,
@@ -24,10 +25,10 @@ import { lockInterview } from "@/lib/interview/complete-interview";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord } from "@/lib/auth/assert-tenancy";
 import { readOptionalBodyId } from "@/lib/auth/body-id";
-import { ownRecords } from "@/lib/auth/own-records";
 import {
   askedQuestions,
   currentAnswers,
+  interviewForPage,
   interviewProgress,
   questionsRecord,
 } from "@/lib/interview/saved-answers";
@@ -58,6 +59,9 @@ function detailsProblem(body: Record<string, unknown>): string | null {
   }
   return null;
 }
+
+/** The form was archived while the interview was being started. */
+class TemplateGoneError extends Error {}
 
 /** Another attempt took over this one's key, so this one saves nothing. */
 class AttemptReplacedError extends Error {}
@@ -157,22 +161,11 @@ export async function POST(request: NextRequest) {
         });
       }
       const resumeId = resumeRef.id;
-      const mine = resumeId ? await ownRecords(user.id) : null;
-      const resumed =
-        resumeId && mine
-          ? await prisma.$transaction(async (tx) => {
-              const found = await lockInterview(tx, resumeId, mine);
-              // Opening it again is how someone carries on with one they abandoned.
-              if (found?.status !== "ABANDONED" || found.formTemplateId !== formTemplateId) {
-                return found;
-              }
-              await tx.interviewSession.update({
-                where: { id: resumeId },
-                data: { status: "IN_PROGRESS", abandonedAt: null },
-              });
-              return { ...found, status: "IN_PROGRESS" as const };
-            })
-          : null;
+      // Only looked at here. It is opened again once everything it needs is
+      // there, so one that cannot be opened is left as it was.
+      const resumed = resumeId
+        ? await prisma.$transaction((tx) => lockInterview(tx, resumeId, user.id))
+        : null;
       if (resumeId && !resumed) {
         return apiError(request, {
           code: "NOT_FOUND",
@@ -263,17 +256,11 @@ export async function POST(request: NextRequest) {
       }
 
       // Also says which questions this interview was made of.
-      const standardsReferences =
-        resumed?.standardsReferences ?? questionsRecord(allQuestions);
-      const userTierLevel =
-        resumed?.userTierLevel ?? user.interviewTier ?? "STANDARD";
+      const standardsReferences = questionsRecord(allQuestions);
+      const userTierLevel = user.interviewTier ?? "STANDARD";
       const progress = interviewProgress(
-        {
-          standardsReferences,
-          totalQuestionsAsked: resumed?.totalQuestionsAsked ?? totalAvailable,
-          userTierLevel,
-        },
-        currentAnswers(resumed?.answers ?? null, resumed?.responses ?? []),
+        { standardsReferences, totalQuestionsAsked: totalAvailable, userTierLevel },
+        currentAnswers(null, []),
       );
 
       // Ensure tier1 has questions, otherwise use first questions from all tiers
@@ -283,18 +270,45 @@ export async function POST(request: NextRequest) {
           : allQuestions.slice(0, Math.min(5, allQuestions.length));
 
       // Return response with Tier 1 questions (always shown first)
-      const reply = (sessionId: string) => ({
+      const reply = (
+        interview: Parameters<typeof interviewForPage>[0],
+        total: number,
+      ) => ({
         success: true,
-        sessionId,
+        sessionId: interview.id,
+        session: interviewForPage(interview),
         estimatedDuration: questionResponse.estimatedDurationMinutes,
-        totalQuestions: progress.total,
+        totalQuestions: total,
         currentTier: 1,
         questions: tier1Questions,
         tieredQuestions: filteredTieredQuestions,
         standardsCovered: questionResponse.standardsCovered || [],
         message: `Starting guided interview. Tier 1: ${tier1Questions.length} essential questions. Estimated time: ${questionResponse.estimatedDurationMinutes} minutes.`,
       });
-      if (resumed) return neverReplayed(NextResponse.json(reply(resumed.id)));
+      if (resumed) {
+        const opened = await prisma.$transaction(async (tx) => {
+          const now = await lockInterview(tx, resumed.id, user.id);
+          // Opening it again is how someone carries on with one they abandoned.
+          if (now?.status !== "ABANDONED") return now;
+          await tx.interviewSession.update({
+            where: { id: now.id },
+            data: { status: "IN_PROGRESS", abandonedAt: null },
+          });
+          return { ...now, status: "IN_PROGRESS" as const };
+        });
+        if (!opened) {
+          return apiError(request, {
+            code: "NOT_FOUND",
+            message: "Interview session not found",
+            status: 404,
+          });
+        }
+        const { total } = interviewProgress(
+          opened,
+          currentAnswers(opened.answers, opened.responses),
+        );
+        return neverReplayed(NextResponse.json(reply(opened, total)));
+      }
 
       // Create interview session in database (optionally linked to a report).
       // The answer to a retry is saved with it, so a retry after any failure
@@ -302,6 +316,11 @@ export async function POST(request: NextRequest) {
       const keyResult = getIdempotencyKey(request);
       const key = keyResult.ok ? keyResult.key : null;
       const started = await prisma.$transaction(async (tx) => {
+        // Held until this is saved, so archiving the form waits for it or stops it.
+        const inUse = await tx.$queryRaw<{ id: string }[]>(
+          Prisma.sql`SELECT "id" FROM "FormTemplate" WHERE "id" = ${formTemplateId} AND "isActive" FOR SHARE`,
+        );
+        if (inUse.length === 0) throw new TemplateGoneError();
         const created = await tx.interviewSession.create({
           data: {
             userId: user.id,
@@ -315,7 +334,7 @@ export async function POST(request: NextRequest) {
             standardsReferences,
           },
         });
-        const answer = reply(created.id);
+        const answer = reply({ ...created, responses: [] }, progress.total);
         if (
           key &&
           !(await completeIdempotentSuccessInTransaction({
@@ -339,6 +358,13 @@ export async function POST(request: NextRequest) {
           : {},
       });
     } catch (error) {
+      if (error instanceof TemplateGoneError) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Form template not found",
+          status: 404,
+        });
+      }
       if (error instanceof AttemptReplacedError) {
         return neverReplayed(
           apiError(request, {

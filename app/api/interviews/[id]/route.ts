@@ -5,14 +5,15 @@ import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
+  ABANDONED_MESSAGE,
   InterviewUnfinishedError,
   completeInterview,
   lockInterview,
 } from "@/lib/interview/complete-interview";
 import {
   currentAnswers,
+  interviewForPage,
   savedAnswers,
-  stillApplies,
   type CurrentAnswer,
 } from "@/lib/interview/saved-answers";
 
@@ -86,19 +87,8 @@ export async function GET(
       });
     }
 
-    const answers = currentAnswers(
-      interviewSession.answers,
-      interviewSession.responses,
-    );
-    const applies = (questionId: string) => stillApplies(questionId, answers);
     return NextResponse.json({
-      session: {
-        ...interviewSession,
-        responses: [...answers.values()].filter((a) => applies(a.questionId)),
-        // Answered, then ruled out by a later correction. Kept in case it is
-        // corrected back, and never shown as part of the interview.
-        ruledOut: [...answers.values()].filter((a) => !applies(a.questionId)),
-      },
+      session: { ...interviewSession, ...interviewForPage(interviewSession) },
     });
   } catch (error) {
     // RA-786: do not leak error.message to clients (fromException emits a
@@ -112,6 +102,13 @@ type Fields = Record<string, unknown>;
 
 const isObject = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Whether this is a time that has been or will be: 30 February never is. */
+function isRealTime(value: unknown): value is string {
+  if (typeof value !== "string" || Number.isNaN(Date.parse(value))) return false;
+  const [, y, m, d] = (/^(\d{4})-(\d\d)-(\d\d)(?:T|$)/.exec(value) ?? []).map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDate() === d;
+}
 
 /** What a PATCH asks for, or what is wrong with it. */
 function readChange(
@@ -133,10 +130,11 @@ function readChange(
   if (fields !== undefined && !isObject(fields)) {
     return { problem: "autoPopulatedFields must be a set of fields." };
   }
-  if (
-    completedAt != null &&
-    (typeof completedAt !== "string" || Number.isNaN(Date.parse(completedAt)))
-  ) {
+  const copy = fields?.__autosave;
+  if (copy !== undefined && !(isObject(copy) && isRealTime(copy.savedAt) && Array.isArray(copy.answers))) {
+    return { problem: "__autosave must be the answers and when they were saved." };
+  }
+  if (completedAt != null && !isRealTime(completedAt)) {
     return { problem: "completedAt is not a date." };
   }
   // A finishing time on its own also says the interview is finished.
@@ -214,7 +212,6 @@ export async function PATCH(
       });
     }
 
-    const mine = await ownRecords(user.id);
     const body: unknown = await request.json().catch(() => undefined);
     const change = readChange(body);
     if ("problem" in change) {
@@ -226,12 +223,16 @@ export async function PATCH(
     }
 
     const saved = await prisma.$transaction(async (tx) => {
-      const interview = await lockInterview(tx, id, mine);
+      const interview = await lockInterview(tx, id, user.id);
       if (!interview) return "missing" as const;
       // A page left open must not reopen a finished interview.
       const finished = interview.status === "COMPLETED" || interview.completedAt;
       if (change.status && change.status !== "COMPLETED" && finished) {
         return "finished" as const;
+      }
+      // Nor carry on with one that was abandoned: opening it again does that.
+      if (interview.status === "ABANDONED" && change.status && change.status !== "ABANDONED") {
+        return "abandoned" as const;
       }
       const fields =
         change.fields &&
@@ -252,7 +253,7 @@ export async function PATCH(
       }
       // The server's own time: a device's clock can say anything.
       return {
-        done: change.status === "COMPLETED" ? await completeInterview(tx, id, mine) : null,
+        done: change.status === "COMPLETED" ? await completeInterview(tx, id, user.id) : null,
       };
     });
     if (saved === "missing") {
@@ -260,6 +261,13 @@ export async function PATCH(
         code: "NOT_FOUND",
         message: "Session not found",
         status: 404,
+      });
+    }
+    if (saved === "abandoned") {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: ABANDONED_MESSAGE,
+        status: 409,
       });
     }
     if (saved === "finished") {
@@ -273,7 +281,12 @@ export async function PATCH(
 
     saved.done?.afterSave();
 
-    return NextResponse.json({ success: true, sessionId: id });
+    return NextResponse.json({
+      success: true,
+      sessionId: id,
+      // Finished, as it was saved: another page can have corrected an answer.
+      ...(saved.done ? { session: interviewForPage(saved.done.interview) } : {}),
+    });
   } catch (error) {
     if (error instanceof InterviewUnfinishedError) {
       return apiError(request, {

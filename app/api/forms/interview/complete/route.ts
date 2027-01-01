@@ -10,13 +10,18 @@ import { authOptions } from "@/lib/auth";
 import { InterviewAnalyticsService } from "@/lib/forms/analytics";
 import { neverReplayed, withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { ownRecords } from "@/lib/auth/own-records";
 import { InterviewUnfinishedError } from "@/lib/interview/complete-interview";
 
 /** A figure the page may leave out: from nought to `max`, or null when it is not. */
 function figure(value: unknown, max: number): number | null {
   if (value === undefined || value === null) return 0;
   return typeof value === "number" && value >= 0 && value <= max ? value : null;
+}
+
+/** The same for a count, which is of whole things. */
+function count(value: unknown, max: number): number | null {
+  const read = figure(value, max);
+  return Number.isInteger(read) ? read : null;
 }
 
 /**
@@ -59,14 +64,14 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const fields = figure(body.autoPopulatedFieldsCount, 10_000);
+      const fields = count(body.autoPopulatedFieldsCount, 10_000);
       const confidence = figure(body.averageConfidence, 100);
-      const conflicts = figure(body.conflictCount, 10_000);
+      const conflicts = count(body.conflictCount, 10_000);
       if (fields === null || confidence === null || conflicts === null) {
         return apiError(request, {
           code: "VALIDATION",
           message:
-            "autoPopulatedFieldsCount, averageConfidence and conflictCount must be numbers, and averageConfidence from 0 to 100.",
+            "autoPopulatedFieldsCount and conflictCount must be whole numbers, and averageConfidence a number from 0 to 100.",
           status: 400,
         });
       }
@@ -75,7 +80,7 @@ export async function POST(request: NextRequest) {
       // not found, so an id never says whether it exists.
       const metrics = await InterviewAnalyticsService.trackSessionCompletion(
         sessionId,
-        await ownRecords(userId),
+        userId,
         fields,
         confidence,
         conflicts,

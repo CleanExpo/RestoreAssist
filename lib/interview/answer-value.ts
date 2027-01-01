@@ -11,7 +11,7 @@ const isText = (value: unknown): value is string =>
 const isNumber = (value: unknown): boolean =>
   typeof value === "number"
     ? Number.isFinite(value)
-    : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value));
+    : typeof value === "string" && /^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i.test(value) && Number.isFinite(Number(value));
 
 type Range = { min: number; max: number };
 

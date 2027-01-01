@@ -17,8 +17,8 @@ describe("an interview that did not save which questions it asks", () => {
     ["the number a water job asks", { totalQuestionsAsked: 16 }, {}, true, 16],
     ["the number a mould job asks", { totalQuestionsAsked: 15 }, {}, false, 15],
     ["the number a mould job asks on premium", { totalQuestionsAsked: 19, userTierLevel: "PREMIUM" }, {}, false, 19],
-    ["the water question answered", {}, { q1_water_source: "clean_water" }, true, 16],
-    ["later answers and none to the water question", {}, { q2_time_since_loss: "lt_12h" }, false, 15],
+    ["the water question answered", { totalQuestionsAsked: 15 }, { q1_water_source: "clean_water" }, true, 16],
+    ["no number kept, though the water question has no answer", {}, { q2_time_since_loss: "lt_12h" }, true, 16],
     ["nothing at all", {}, {}, true, 16],
   ])("goes by %s", (_why, over, answers, water, count) => {
     const ids = asked(older(over), answers);
@@ -44,6 +44,51 @@ describe("an interview that did not save which questions it asks", () => {
     expect(progress).toMatchObject({ answered: 2, total: 13, finished: false });
     expect(progress.open).toHaveLength(11);
   });
+});
+
+it("asks again for a saved answer that is no answer to its question, and goes by none of it", () => {
+  const answers = currentAnswers(
+    JSON.stringify({ q3_affected_area: "nonsense", q5_temperature: 900, q6_humidity: 0 }),
+    [],
+  );
+  const { answered, open } = interviewProgress(older(), answers);
+  expect(answered).toBe(1);
+  expect(open).toEqual(expect.arrayContaining(["q3_affected_area", "q5_temperature"]));
+  // It stays there, to be put right.
+  expect(answers.get("q5_temperature")?.answer).toBe(900);
+});
+
+it("waits for a question of the form's own while it is in use", () => {
+  const standardsReferences = JSON.stringify({ q6_humidity: [], own: [] });
+  const answers = currentAnswers('{"q6_humidity":50}', []);
+  const own = (ids: string[]) => ({
+    ...older({ standardsReferences }),
+    ownQuestions: new Map(ids.map((id) => [id, { text: "Gate code?", type: "text" as const }])),
+  });
+  expect(interviewProgress(own(["own"]), answers)).toMatchObject({ total: 2, open: ["own"], finished: false });
+  expect(interviewProgress(own([]), answers)).toMatchObject({ total: 1, finished: true });
+});
+
+it("does not count or carry over an answer that is blank or ruled out", () => {
+  const state = InterviewFlowEngine.restoreSession(
+    "s", "u", "t",
+    { formTemplateId: "t", userId: "u", userTierLevel: "standard", jobType: "WATER_DAMAGE" },
+    {
+      q1_water_source: "clean_water", q2_time_since_loss: "lt_12h", q3_affected_area: "0_10",
+      q4_materials: ["drywall"], q5_temperature: 20, q6_humidity: 50,
+      q7_structural_damage: "yes", q8_affected_contents: "",
+    },
+    new Date(),
+  );
+  expect(state.questionsAnsweredCount).toBe(6);
+  const ruledOut = state.allQuestions.find((q) => q.id === "q7_structural_damage")!;
+  const filled = [...state.autoPopulatedFields.keys()];
+  const elsewhere = state.allQuestions
+    .filter((q) => q !== ruledOut)
+    .flatMap((q) => q.fieldMappings.map((m) => m.formFieldId));
+  for (const { formFieldId } of ruledOut.fieldMappings) {
+    if (!elsewhere.includes(formFieldId)) expect(filled).not.toContain(formFieldId);
+  }
 });
 
 it("does not date a corrected answer by the one it replaced", () => {

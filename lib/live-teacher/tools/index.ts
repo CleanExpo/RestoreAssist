@@ -40,7 +40,9 @@ import {
   recommendMethodSchema,
 } from "./recommend-method";
 import { ToolAccessError } from "./access-error";
-import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import { assertInspectionTenancy, inspectionReachableInTx } from "@/lib/auth/assert-tenancy";
+import { prisma } from "@/lib/prisma";
+import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 
@@ -140,13 +142,25 @@ export async function dispatchTool(
       `Live-Teacher tool "${name}" tenancy check failed (${tenancy.status}): ${tenancy.reason}`,
     );
   }
+  if (name === "flag_whs_hazard") {
+    const { userId } = context;
+    const saveWith =
+      context.saveWith ??
+      ((write: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+        prisma.$transaction(write));
+    return saveWith(async (tx) => {
+      // Saving waits its turn on the job, and the job can change hands meanwhile.
+      await lockInspectionIncidents(tx, inspectionId);
+      if (!(await inspectionReachableInTx(tx, userId, inspectionId))) {
+        throw new ToolAccessError(
+          `Live-Teacher tool "${name}" is no longer allowed on this inspection`,
+        );
+      }
+      return TOOL_HANDLERS[name](args, { ...context, tx });
+    });
+  }
   if (context.saveWith) {
-    if (name !== "flag_whs_hazard") {
-      throw new Error(`Live-Teacher tool "${name}" cannot join a transaction`);
-    }
-    return context.saveWith((tx) =>
-      TOOL_HANDLERS[name](args, { ...context, tx }),
-    );
+    throw new Error(`Live-Teacher tool "${name}" cannot join a transaction`);
   }
   return TOOL_HANDLERS[name](args, context);
 }

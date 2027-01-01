@@ -185,6 +185,31 @@ describe("POST /api/live-teacher/hazard/confirm", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it("gives the hazard as it is saved, whichever tap it is", async () => {
+    const saved = { incidentType: "electrical", severity: "LOW", location: "Hall" };
+    const hazard = { hazardType: "electrical", severity: "LOW", location: "Hall" };
+    writeIncident.mockResolvedValue({ id: "whs-1", ...saved });
+    incidentFindFirst.mockResolvedValue({ id: "whs-1", ...saved });
+    const first = await post({ toolCallId: "tc-1" });
+    expect(await first.json()).toEqual({ data: { incidentId: "whs-1", hazard } });
+    findUnique.mockResolvedValueOnce({
+      ...validProposal,
+      result: { proposed: false, confirmed: true, incidentId: "whs-1" },
+    });
+    const again = await post({ toolCallId: "tc-1" });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ data: { incidentId: "whs-1", hazard } });
+  });
+
+  it("answers with an error when what was recorded cannot be read", async () => {
+    incidentFindFirst.mockRejectedValue(new Error("db down"));
+    findUnique.mockResolvedValueOnce({
+      ...validProposal,
+      result: { proposed: false, confirmed: true, incidentId: "whs-1" },
+    });
+    expect((await post({ toolCallId: "tc-1" })).status).toBe(500);
+  });
+
   it("does not call a hazard recorded on this job once it is on another, or gone", async () => {
     const confirmed = { proposed: false, confirmed: true, incidentId: "whs-0" };
     incidentFindFirst.mockResolvedValue(null);

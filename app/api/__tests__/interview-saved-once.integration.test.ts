@@ -15,7 +15,22 @@ vi.mock("next-auth/next", () => ({
   getServerSession: async () => ({ user: { id: ids.user } }),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-const failing = vi.hoisted(() => ({ incident: false }));
+const failing = vi.hoisted(() => ({ incident: false, reply: false }));
+vi.mock("@/lib/idempotency", async (original) => {
+  const real = await original<typeof import("@/lib/idempotency")>();
+  return {
+    ...real,
+    completeIdempotentSuccessInTransaction: async (
+      ...args: Parameters<typeof real.completeIdempotentSuccessInTransaction>
+    ) => {
+      if (failing.reply) {
+        failing.reply = false;
+        throw new Error("stopped");
+      }
+      return real.completeIdempotentSuccessInTransaction(...args);
+    },
+  };
+});
 vi.mock("@/lib/whs/incident-lock", async (original) => {
   const real = await original<typeof import("@/lib/whs/incident-lock")>();
   return {
@@ -48,6 +63,17 @@ const post = (path: string, body: unknown, key?: string) =>
     },
     body: JSON.stringify(body),
   });
+
+/** Until this many requests are held up by a change that is not saved yet. */
+const waitingFor = (query: string, requests: number) =>
+  expect
+    .poll(async () => {
+      const [{ n }] = await prisma.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE ${query}`;
+      return Number(n);
+    }, { timeout: 8_000 })
+    .toBeGreaterThanOrEqual(requests);
 
 describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once and whole", () => {
   beforeAll(async () => {
@@ -161,9 +187,8 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
         },
       });
     };
-    const mine = () => ({ userId: ids.user });
     const complete = (id: string) =>
-      InterviewAnalyticsService.trackSessionCompletion(id, mine(), 0, 0, 0);
+      InterviewAnalyticsService.trackSessionCompletion(id, ids.user, 0, 0, 0);
     const bothAnswered = {
       answers: JSON.stringify({ [q1.id]: "clean_water", [q2.id]: "lt_12h" }),
     };
@@ -294,7 +319,7 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
       expect((await read(id)).completedAt).toEqual(completedAt);
     });
 
-    it.each(["null", "[]", "{", '{"status":"DONE"}', '{"completedAt":"31/31/2026"}', '{"autoPopulatedFields":"{"}', '{"autoPopulatedFields":[1]}'])(
+    it.each(["null", "[]", "{", '{"status":"DONE"}', '{"completedAt":"31/31/2026"}', '{"completedAt":"2026-02-30"}', '{"completedAt":"2026-02-30T10:00:00Z"}', '{"autoPopulatedFields":{"__autosave":"x"}}', '{"autoPopulatedFields":{"__autosave":{"savedAt":"soon","answers":[]}}}', '{"autoPopulatedFields":{"__autosave":{"savedAt":"2026-12-01T00:00:00Z","answers":"all"}}}', '{"autoPopulatedFields":"{"}', '{"autoPopulatedFields":[1]}'])(
       "refuses the change %s, and saves nothing",
       async (body) => {
         const { id } = await start({ autoPopulatedFields: '{"a":1}' });
@@ -536,15 +561,7 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
           await tx.interviewSession.update({ where: { id }, data: { userId: other.id } });
           waiting = [send(id, q1.id, "clean_water"), patch(id, { status: "COMPLETED" })];
           // Both are now waiting for this change to be saved.
-          await expect
-            .poll(async () => {
-              const [{ n }] = await prisma.$queryRaw<{ n: bigint }[]>`
-                SELECT count(*) AS n FROM pg_stat_activity
-                WHERE datname = current_database() AND wait_event_type = 'Lock'
-                  AND query LIKE '%"InterviewSession"%FOR UPDATE%'`;
-              return Number(n);
-            }, { timeout: 8_000 })
-            .toBeGreaterThanOrEqual(2);
+          await waitingFor('%"InterviewSession"%FOR UPDATE%', 2);
         }, { timeout: 15_000 });
         expect((await Promise.all(waiting)).map((r) => r.status)).toEqual([404, 404]);
         expect(await read(id)).toMatchObject({ answers: null, status: "STARTED", completedAt: null, responses: [] });
@@ -607,7 +624,7 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
       it("counts an answer saved only as a response, and is not finished early", async () => {
         const { id } = await start(older);
         await prisma.interviewResponse.create({
-          data: { interviewSessionId: id, questionId: q1.id, questionText: "Old", answerType: "TEXT", answerValue: "x" },
+          data: { interviewSessionId: id, questionId: q1.id, questionText: "Old", answerType: "MULTIPLE_CHOICE", answerValue: "grey_water" },
         });
         const shown = await (await send(id, q2.id, "lt_12h")).json();
         // 16, less the two that nothing has brought in.
@@ -635,14 +652,16 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
         expect((await read(id)).status).toBe("IN_PROGRESS");
       });
 
-      it("stays finished when a correction brings in nothing", async () => {
-        const completedAt = new Date("2026-01-01");
+      it("is not called finished while questions have no answer, though it was marked so", async () => {
         const { id } = await start({
-          ...older, status: "COMPLETED", completedAt,
+          ...older, status: "COMPLETED", completedAt: new Date("2026-01-01"),
           answers: JSON.stringify({ [q1.id]: "clean_water", [q2.id]: "gt_72h" }),
         });
-        expect((await send(id, q2.id, "lt_12h", "interview")).status).toBe(200);
-        expect(await read(id)).toMatchObject({ status: "COMPLETED", completedAt });
+        expect((await patch(id, { status: "COMPLETED" })).status).toBe(409);
+        expect(await (await send(id, q2.id, "lt_12h", "interview")).json()).toMatchObject({
+          sessionStatus: "IN_PROGRESS", session: { status: "IN_PROGRESS", completedAt: null },
+        });
+        expect(await read(id)).toMatchObject({ status: "IN_PROGRESS", completedAt: null });
       });
 
       it("is carried on as the mould job it was, whatever the link says, from then on", async () => {
@@ -689,9 +708,23 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
       const left = await read(id);
       expect(left).toMatchObject({ status: "ABANDONED", completedAt: null, responses: [] });
       expect(left.abandonedAt).toBeInstanceOf(Date);
-      await startInterview(
-        post("/api/forms/interview/start", { formTemplateId, resumeSessionId: id }),
-      );
+      // Nor by a page left open, or by an answer it already has.
+      expect((await patch(id, { status: "IN_PROGRESS" })).status).toBe(409);
+      expect(await (await send(id, q2.id, "lt_12h")).json()).toMatchObject({ sessionStatus: "ABANDONED" });
+      expect(await read(id)).toEqual(left);
+      // And not by opening it when it cannot be opened.
+      const template = { where: { id: formTemplateId } };
+      const other = await prisma.user.create({ data: { email: `${S}-form@test.local` } });
+      await prisma.formTemplate.update({ ...template, data: { userId: other.id } });
+      const resume = () =>
+        startInterview(post("/api/forms/interview/start", { formTemplateId, resumeSessionId: id }));
+      expect((await resume()).status).toBe(404);
+      expect((await read(id)).status).toBe("ABANDONED");
+      await prisma.formTemplate.update({ ...template, data: { userId: ids.user } });
+      await prisma.user.delete({ where: { id: other.id } });
+      expect((await (await resume()).json()).session).toMatchObject({
+        status: "IN_PROGRESS", responses: [{ questionId: q2.id, answer: "lt_12h" }],
+      });
       expect(await read(id)).toMatchObject({ status: "IN_PROGRESS", abandonedAt: null });
       expect((await send(id, q1.id, "clean_water")).status).toBe(200);
     });
@@ -775,25 +808,125 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
     });
 
     it("starts one interview, though the server stops before it can answer", async () => {
-      const { formTemplateId } = await start();
+      const { formTemplateId, id: other } = await start();
       const key = `${S}-start-once`;
       const begin = () =>
         startInterview(post("/api/forms/interview/start", { formTemplateId }, key));
-      const stopped = vi
-        .spyOn(prisma.idempotencyRecord, "updateMany")
-        .mockRejectedValue(new Error("stopped"));
-      await begin().catch(() => undefined);
-      stopped.mockRestore();
-      // Long enough for an attempt nobody finished to be given up on.
-      await prisma.idempotencyRecord.updateMany({
-        where: { key, status: "PENDING" },
-        data: { expiresAt: new Date(0) },
+      const made = async () =>
+        (
+          await prisma.interviewSession.findMany({
+            where: { formTemplateId, id: { not: other } },
+          })
+        ).map((m) => m.id);
+      // Stopped between making it and saving the answer a retry is given.
+      failing.reply = true;
+      expect((await begin()).status).toBe(500);
+      expect(failing.reply).toBe(false);
+      expect(await made()).toEqual([]);
+
+      const { sessionId, session } = await (await begin()).json();
+      expect(session).toMatchObject({ id: sessionId, userId: ids.user, status: "STARTED", responses: [] });
+      const again = await (await begin()).json();
+      // The time it is timed from is when it was made, not when it was asked again.
+      expect(again).toMatchObject({ sessionId, session: { startedAt: session.startedAt } });
+      expect(Date.parse(session.startedAt)).toBeGreaterThan(0);
+      expect(await made()).toEqual([sessionId]);
+    });
+
+    it("saves how many were asked and answered when it is finished without an answer", async () => {
+      const { id } = await start({ ...bothAnswered, totalQuestionsAsked: 9, totalAnswersGiven: 0 });
+      expect((await (await patch(id, { status: "COMPLETED" })).json()).session).toMatchObject({
+        status: "COMPLETED", responses: [{ questionId: q1.id }, { questionId: q2.id }],
       });
-      const { sessionId } = await (await begin()).json();
-      const made = await prisma.interviewSession.findMany({
-        where: { formTemplateId, standardsReferences: { contains: "q12_safety_hazards" } },
+      expect(await read(id)).toMatchObject({ totalQuestionsAsked: 2, totalAnswersGiven: 2 });
+    });
+
+    it("waits for the last thing typed, and gives back what every page has saved", async () => {
+      const { id } = await start();
+      await send(id, q1.id, "clean_water");
+      const answer = (body: object) =>
+        answerQuestion(post("/api/forms/interview/answer", { sessionId: id, ...body }));
+      const last = await (await answer({ questionId: q2.id, answer: "lt_12h", moreToSave: true })).json();
+      expect(last).toMatchObject({
+        sessionStatus: "IN_PROGRESS",
+        session: { responses: [{ questionId: q1.id, answer: "clean_water" }, { questionId: q2.id, answer: "lt_12h" }] },
       });
-      expect(made.map((m) => m.id)).toEqual([sessionId]);
+      expect((await read(id)).completedAt).toBeNull();
+      const followUp = { questionId: "ai-suggestion-9", followUpQuestion: "Any smell?", answer: "No" };
+      expect(await (await answer(followUp)).json()).toMatchObject({ session: { status: "COMPLETED" } });
+      // Its id belongs to the words it was asked in.
+      expect((await answer({ ...followUp, followUpQuestion: "Any injuries?" })).status).toBe(422);
+      expect((await read(id)).responses.find((r) => r.questionId === followUp.questionId)?.questionText)
+        .toBe("AI follow-up: Any smell?");
+    });
+
+    it("waits for an answer that is no answer to its question to be corrected", async () => {
+      const { id } = await start({
+        ...asking(q1.id, "q5_temperature"),
+        answers: JSON.stringify({ [q1.id]: "clean_water", q5_temperature: 4000 }),
+      });
+      expect((await patch(id, { status: "COMPLETED" })).status).toBe(409);
+      expect(await (await send(id, "q5_temperature", 20, "interview")).json()).toMatchObject({
+        totalAnswered: 2, sessionStatus: "COMPLETED",
+      });
+    });
+
+    it("waits for a question of the business's own while it is in use", async () => {
+      const own = `${S}-own`;
+      await prisma.interviewQuestion.create({
+        data: { id: own, text: "Gate code?", type: "TEXT", standardsJustification: "Test question", fieldMappings: "[]" },
+      });
+      const { id } = await start(asking(q1.id, own));
+      expect(await (await send(id, q1.id, "clean_water")).json()).toMatchObject({
+        totalAnswered: 1, totalQuestions: 2, sessionStatus: "IN_PROGRESS",
+      });
+      await prisma.interviewQuestion.update({ where: { id: own }, data: { isActive: false } });
+      expect((await patch(id, { status: "COMPLETED" })).status).toBe(200);
+    });
+
+    it.each(["MOULD_REMEDIATION", "MOLD"])("does not ask a %s job where the water came from", async (jobType) => {
+      const { formTemplateId } = await start();
+      const { questions } = await (
+        await startInterview(post("/api/forms/interview/start", { formTemplateId, jobType }))
+      ).json();
+      expect(questions.map((q: { id: string }) => q.id)).not.toContain(q1.id);
+    });
+
+    it("starts none for a form that is archived meanwhile", async () => {
+      const { formTemplateId } = await start();
+      let begun: Promise<Response>;
+      await prisma.$transaction(async (tx) => {
+        await tx.formTemplate.update({ where: { id: formTemplateId }, data: { isActive: false } });
+        begun = startInterview(post("/api/forms/interview/start", { formTemplateId }));
+        await waitingFor('%"FormTemplate"%FOR SHARE%', 1);
+      }, { timeout: 15_000 });
+      expect((await begun!).status).toBe(404);
+      expect(await prisma.interviewSession.count({ where: { formTemplateId } })).toBe(1);
+    });
+
+    it("goes by whose it is once its turn comes", async () => {
+      const { organizationId } = await prisma.user.findUniqueOrThrow({ where: { id: ids.user } });
+      const owner = ids.user;
+      const worker = await prisma.user.create({ data: { email: `${S}-worker@test.local`, organizationId } });
+      try {
+        const { id } = await start({ ...bothAnswered, userId: worker.id });
+        ids.user = worker.id;
+        let waiting: Promise<Response>[] = [];
+        await prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT "id" FROM "InterviewSession" WHERE "id" = ${id} FOR UPDATE`;
+          waiting = [send(id, q1.id, "grey_water", "interview"), patch(id, { status: "COMPLETED" })];
+          await waitingFor('%"InterviewSession"%FOR UPDATE%', 2);
+          await prisma.user.update({
+            where: { id: worker.id },
+            data: { organizationId: null, organizationLeftId: organizationId, organizationLeftAt: new Date() },
+          });
+        }, { timeout: 15_000 });
+        expect((await Promise.all(waiting)).map((r) => r.status)).toEqual([404, 404]);
+        expect(await read(id)).toMatchObject({ status: "STARTED", answers: bothAnswered.answers });
+      } finally {
+        ids.user = owner;
+        await prisma.user.delete({ where: { id: worker.id } });
+      }
     });
 
     it.each(["[1,2]", "null", '"text"', "not json"])(
@@ -850,11 +983,32 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
     });
     expect(untouched.result).toEqual({ proposed: true });
 
+    // Nor is it saved for someone who loses the job while they wait their turn.
+    const other = await prisma.user.create({ data: { email: `${S}-taker@test.local` } });
+    const job = { where: { id: inspection.id } };
+    let waiting: Promise<Response>;
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`whs-incident:${inspection.id}`}, 0))`;
+      waiting = send();
+      await waitingFor("%pg_advisory_xact_lock%", 1);
+      await prisma.inspection.update({ ...job, data: { userId: other.id } });
+    }, { timeout: 15_000 });
+    expect((await waiting!).status).toBe(404);
+    expect(await prisma.wHSIncident.count({ where: { inspectionId: inspection.id } })).toBe(0);
+    await prisma.inspection.update({ ...job, data: { userId: ids.user } });
+    await prisma.user.delete({ where: { id: other.id } });
+
     // Every tap is told about the same incident, whichever one recorded it.
     const sent = await Promise.all([send(), send(), send()]);
     expect(sent.map((r) => r.status).sort()).toEqual([200, 200, 201]);
     const told = await Promise.all(sent.map((r) => r.json()));
     expect(new Set(told.map((b) => b.data.incidentId)).size).toBe(1);
+    expect(told[0].data.hazard).toEqual({ hazardType: "asbestos", severity: "HIGH", location: null });
+    // Corrected since, so that is what a late tap is told.
+    await prisma.wHSIncident.update({
+      where: { id: told[0].data.incidentId },
+      data: { severity: "CRITICAL", location: "Roof" },
+    });
     const again = await send();
     expect(again.status).toBe(200);
 
@@ -862,6 +1016,9 @@ describe.skipIf(!process.env.DATABASE_URL)("interviews and hazards, saved once a
       where: { userId: ids.user },
     });
     expect(incidents).toHaveLength(1);
-    expect((await again.json()).data.incidentId).toBe(incidents[0].id);
+    expect((await again.json()).data).toEqual({
+      incidentId: incidents[0].id,
+      hazard: { hazardType: "asbestos", severity: "CRITICAL", location: "Roof" },
+    });
   });
 });

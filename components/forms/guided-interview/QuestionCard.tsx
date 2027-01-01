@@ -46,9 +46,10 @@ interface QuestionCardProps {
   onDraft?: (draft: AnswerDraft) => void;
   /** Rejects, with why, when the answer was not saved. */
   onAnswer: (answer: any) => Promise<void> | void;
-  isLoading?: boolean;
-  answeredQuestions?: number;
+  /** Which question this is, of those that are asked. */
+  questionNumber?: number;
   totalQuestions?: number;
+  progressPercentage?: number;
 }
 
 /**
@@ -59,9 +60,9 @@ export function QuestionCard({
   initial,
   onDraft,
   onAnswer,
-  isLoading: _isLoading = false,
-  answeredQuestions = 0,
+  questionNumber = 1,
   totalQuestions = 0,
+  progressPercentage = 0,
 }: QuestionCardProps) {
   const [answer, setAnswerState] = useState<any>(initial?.answer ?? null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -76,6 +77,8 @@ export function QuestionCard({
     (next: unknown) => {
       if (isSubmitting) return;
       setAnswerState(next);
+      // That was about what was there before.
+      setProblem(null);
       onDraft?.({ answer: next, problem: null });
     },
     [isSubmitting, onDraft],
@@ -332,7 +335,7 @@ export function QuestionCard({
               <div className="flex-shrink-0 mt-1">
                 <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-primary/20 to-primary/10 flex items-center justify-center border border-primary/20">
                   <span className="text-sm font-bold text-primary">
-                    {answeredQuestions + 1}
+                    {questionNumber}
                   </span>
                 </div>
               </div>
@@ -424,22 +427,21 @@ export function QuestionCard({
         </div>
 
         {/* Progress indicator - Enhanced */}
-        {answeredQuestions > 0 && totalQuestions > 0 && (
+        {totalQuestions > 0 && (
           <div className="pt-2 border-t border-border/50">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>
-                Question {answeredQuestions + 1} of {totalQuestions}
+                Question {questionNumber} of {totalQuestions}
               </span>
               <span className="font-medium">
-                {Math.round(((answeredQuestions + 1) / totalQuestions) * 100)}%
-                complete
+                {progressPercentage}% complete
               </span>
             </div>
             <div className="mt-2 h-1.5 bg-muted rounded-full overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-primary to-primary/80 rounded-full transition-all duration-500 ease-out"
                 style={{
-                  width: `${((answeredQuestions + 1) / totalQuestions) * 100}%`,
+                  width: `${progressPercentage}%`,
                 }}
               />
             </div>

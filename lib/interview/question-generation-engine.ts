@@ -14,6 +14,12 @@ import {
 import { isQuestionShown, sameAnswer } from "./conditions";
 import { INTERVIEW_QUESTION_LIBRARY } from "./question-templates";
 
+/** A kind of job by the name the questions go by. The pages use another. */
+function jobKind(jobType: string | undefined): string | undefined {
+  if (jobType === "MOULD_REMEDIATION") return "MOLD";
+  return jobType === "FIRE_DAMAGE" ? "FIRE" : jobType;
+}
+
 /**
  * QuestionGenerationEngine
  * Core service for generating interview questions with standards backing
@@ -54,6 +60,8 @@ export class QuestionGenerationEngine {
     const { questionIds } = context;
     if (questionIds) return questionLibrary.filter((q) => questionIds.has(q.id));
 
+    const jobType = jobKind(context.jobType);
+
     // Filter questions based on context
     return questionLibrary.filter((q) => {
       // Tier-based filtering
@@ -66,12 +74,12 @@ export class QuestionGenerationEngine {
       }
 
       // Job type filtering (if applicable)
-      if (q.id.includes("mold") && context.jobType !== "MOLD") return false;
-      if (q.id.includes("fire") && context.jobType !== "FIRE") return false;
+      if (q.id.includes("mold") && jobType !== "MOLD") return false;
+      if (q.id.includes("fire") && jobType !== "FIRE") return false;
       if (
         !q.id.includes("mold") &&
         !q.id.includes("fire") &&
-        context.jobType === "MOLD"
+        jobType === "MOLD"
       ) {
         // Only show water-specific for MOLD if generic
         if (q.id.includes("water_source")) return false;
@@ -174,17 +182,15 @@ export class QuestionGenerationEngine {
       return { shouldSkip: false };
     }
 
-    // Find the most recent answer that affects this question
+    // A rule is about the answer to its own question, and no other.
+    const answer = previousAnswers.get(question.id);
     for (const rule of question.skipLogic) {
-      // Check if any previous answer matches the skip condition
-      for (const [, answer] of previousAnswers) {
-        if (this.answerMatches(answer, rule.answerValue)) {
-          return {
-            shouldSkip: true,
-            nextQuestionId: rule.nextQuestionId,
-            reason: rule.reason,
-          };
-        }
+      if (this.answerMatches(answer, rule.answerValue)) {
+        return {
+          shouldSkip: true,
+          nextQuestionId: rule.nextQuestionId,
+          reason: rule.reason,
+        };
       }
     }
 

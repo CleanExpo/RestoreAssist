@@ -565,7 +565,12 @@ export class InterviewFlowEngine {
         (new Date().getTime() - startedAt.getTime()) / 60000,
       ),
       totalQuestionsCount: questionResponse.totalQuestionsCount,
-      questionsAnsweredCount: Object.keys(savedAnswers).length,
+      // A blank is no answer, and one that is ruled out is not asked for.
+      questionsAnsweredCount: questionResponse.questions.filter(
+        (q) =>
+          isAnswered(savedAnswers[q.id]) &&
+          isQuestionShown(q, (field) => savedAnswers[field]),
+      ).length,
       progressPercentage: 0,
       standardsCovered: questionResponse.standardsCovered,
       autoPopulatedFields: new Map(),
@@ -574,15 +579,20 @@ export class InterviewFlowEngine {
     // Re-process field mappings for all answers
     Object.entries(savedAnswers).forEach(([questionId, answer]) => {
       const question = state.allQuestions.find((q) => q.id === questionId);
-      if (question) {
+      if (
+        question &&
+        isAnswered(answer) &&
+        isQuestionShown(question, (field) => savedAnswers[field])
+      ) {
         this.processFieldMappings(state, question, answer, 100);
       }
     });
 
     // Find current question (next unanswered)
-    const currentQuestion = questionResponse.questions.find(
-      (q) => !isAnswered(savedAnswers[q.id]),
+    const shown = questionResponse.questions.filter((q) =>
+      isQuestionShown(q, (field) => savedAnswers[field]),
     );
+    const currentQuestion = shown.find((q) => !isAnswered(savedAnswers[q.id]));
     if (currentQuestion) {
       state.currentQuestionIndex = questionResponse.questions.findIndex(
         (q) => q.id === currentQuestion.id,

@@ -35,6 +35,20 @@ const notFound = (request: NextRequest) =>
   });
 
 /**
+ * The hazard as it is saved now, for the page to read out. It can have been
+ * corrected since it was proposed.
+ */
+const asSaved = (incident: {
+  incidentType: string;
+  severity: string;
+  location: string | null;
+}) => ({
+  hazardType: incident.incidentType,
+  severity: incident.severity,
+  location: incident.location,
+});
+
+/**
  * The answer to a second tap, or a retry after the first answer was lost: which
  * incident it is. An incident can be moved to another job or deleted since, and
  * then it is not on this one.
@@ -46,9 +60,9 @@ async function alreadyRecorded(
 ) {
   const incident = await prisma.wHSIncident.findFirst({
     where: { id: incidentId, inspectionId },
-    select: { id: true },
+    select: { incidentType: true, severity: true, location: true },
   });
-  if (incident) return Response.json({ data: { incidentId } });
+  if (incident) return Response.json({ data: { incidentId, hazard: asSaved(incident) } });
   return apiError(request, {
     code: "CONFLICT",
     message:
@@ -135,7 +149,7 @@ export async function POST(request: NextRequest) {
     // Already confirmed: this is a second tap, or a retry after the answer was
     // lost. The hazard is recorded, so say which incident it is.
     if (state.confirmed === true && typeof state.incidentId === "string") {
-      return alreadyRecorded(
+      return await alreadyRecorded(
         request,
         state.incidentId,
         proposal.session.inspectionId,
@@ -196,7 +210,7 @@ export async function POST(request: NextRequest) {
           });
           return created;
         }),
-    })) as { id: string } | null;
+    })) as ({ id: string } & Parameters<typeof asSaved>[0]) | null;
     if (!incident) {
       // Another tap confirmed it while this one waited: answer with its incident.
       const winner = await prisma.teacherToolCall.findUnique({
@@ -208,7 +222,7 @@ export async function POST(request: NextRequest) {
         unknown
       >;
       if (confirmed === true && typeof incidentId === "string") {
-        return alreadyRecorded(
+        return await alreadyRecorded(
           request,
           incidentId,
           proposal.session.inspectionId,
@@ -221,7 +235,10 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    return Response.json({ data: { incidentId: incident.id } }, { status: 201 });
+    return Response.json(
+      { data: { incidentId: incident.id, hazard: asSaved(incident) } },
+      { status: 201 },
+    );
   } catch (error) {
     // Lost the job after the check above.
     if (error instanceof ToolAccessError) return notFound(request);

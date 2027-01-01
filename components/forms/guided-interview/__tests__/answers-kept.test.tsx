@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Question } from "@/lib/interview";
 import {
   AISuggestedQuestion,
@@ -10,6 +10,7 @@ import {
   type FollowUp,
 } from "../AISuggestedQuestion";
 import { GuidedInterviewPanel } from "../GuidedInterviewPanel";
+import { ProgressRing } from "../ProgressRing";
 import { QuestionCard } from "../QuestionCard";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -131,32 +132,55 @@ describe("in an interview", () => {
   const ask = (id: string, sequenceNumber: number) => question({ id, sequenceNumber, text: `Ask ${id}` });
   const tier1 = ["one", "two", "three"].map((id, i) => ask(id, i + 1));
   const tier2 = [ask("four", 6)];
-  let answer: (body: { questionId: string }) => Response | Promise<Response>;
-  const saved = (questionId: string) =>
-    Response.json({
-      totalAnswered: 4, totalQuestions: 4, progressPercentage: 100, revision: `r-${questionId}`,
-      sessionStatus: "COMPLETED",
+  type Sent = { questionId: string; answer: unknown; replaces: string | null; moreToSave: boolean };
+  let answer: (body: Sent) => Response | Promise<Response>;
+  let sent: Sent[];
+  let userId: string;
+  let given: { questionId: string; questionText: string; answer: unknown; revision: string }[];
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    sent = [];
+    userId = "u1";
+    answer = ({ questionId }) => saved(questionId);
+    given = tier1.map((q) => ({ questionId: q.id, questionText: q.text, answer: `was ${q.id}`, revision: "r" }));
+  });
+  const session = () => ({
+    id: "s1", userId, formTemplateId: "t1", responses: given,
+    status: given.some((a) => a.questionId === "four") ? "COMPLETED" : "IN_PROGRESS",
+  });
+  const saved = (questionId: string) => {
+    given = [
+      ...given.filter((a) => a.questionId !== questionId),
+      {
+        questionId, questionText: questionId.startsWith("ai-") ? "AI follow-up: Any smell?" : `Ask ${questionId}`,
+        answer: sent.at(-1)?.answer, revision: `r-${questionId}`,
+      },
+    ];
+    const answered = given.filter((a) => !a.questionId.startsWith("ai-")).length;
+    return Response.json({
+      totalAnswered: answered, totalQuestions: 4, progressPercentage: answered * 25,
+      revision: `r-${questionId}`, session: session(),
     });
+  };
   const open = async (onComplete?: ComponentProps<typeof GuidedInterviewPanel>["onComplete"]) => {
     for (const quiet of ["log", "error"] as const) vi.spyOn(console, quiet).mockImplementation(() => {});
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/suggest-next")) return Response.json({ question: "Any smell?", reasoning: "" });
-      if (url.endsWith("/answer")) return answer(JSON.parse(String(init?.body)));
+      if (url.endsWith("/answer")) {
+        sent.push(JSON.parse(String(init?.body)));
+        return answer(sent.at(-1)!);
+      }
       if (url.endsWith("/start")) {
         return Response.json({
-          sessionId: "s1", questions: tier1, tieredQuestions: { tier1, tier2, tier3: [], tier4: [] },
+          sessionId: "s1", session: session(), questions: tier1, tieredQuestions: { tier1, tier2, tier3: [], tier4: [] },
           estimatedDuration: 5, standardsCovered: [],
         });
       }
-      return Response.json({
-        session: {
-          id: "s1", formTemplateId: "t1", status: "IN_PROGRESS",
-          responses: tier1.map((q) => ({ questionId: q.id, questionText: q.text, answer: `was ${q.id}`, revision: "r" })),
-        },
-      });
+      return Response.json({ session: session() });
     }));
-    render(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onComplete={onComplete} />);
+    const view = render(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onComplete={onComplete} />);
     await screen.findByText("Ask four");
+    return view;
   };
   const box = () => screen.getByPlaceholderText("Enter your answer...");
   const back = () => fireEvent.click(screen.getByRole("button", { name: "Back" }));
@@ -183,11 +207,7 @@ describe("in an interview", () => {
     back();
     expect(await screen.findByText("Ask three")).toBeInTheDocument();
     // On to the one still open, with what was typed and why it was refused.
-    answer = ({ questionId }) =>
-      Response.json({
-        totalAnswered: 3, totalQuestions: 4, progressPercentage: 75, revision: `r-${questionId}`,
-        sessionStatus: "IN_PROGRESS",
-      });
+    answer = ({ questionId }) => saved(questionId);
     go();
     expect(await screen.findByText("Ask four")).toBeInTheDocument();
     expect(box()).toHaveValue("Under the sink");
@@ -196,7 +216,6 @@ describe("in an interview", () => {
 
   it("does not finish over a follow-up that is typed or still saving, and then includes it", async () => {
     const onComplete = vi.fn();
-    answer = ({ questionId }) => saved(questionId);
     await open(onComplete);
     fireEvent.click(await screen.findByRole("button", { name: "Answer this" }));
     const typed = () => screen.getByLabelText("Your answer to the AI suggested question");
@@ -212,7 +231,7 @@ describe("in an interview", () => {
     answer = () => new Promise<Response>((resolve) => { save = resolve; });
     fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
     expect(finish()).toBeDisabled();
-    await act(async () => save(saved("ai")));
+    await act(async () => save(saved(sent.at(-1)!.questionId)));
     await waitFor(() => expect(finish()).toBeEnabled());
     fireEvent.click(finish());
     expect(onComplete.mock.calls[0][0].at(-1)).toMatchObject({
@@ -222,7 +241,6 @@ describe("in an interview", () => {
 
   it("finishes without a follow-up once it is dismissed", async () => {
     const onComplete = vi.fn();
-    answer = ({ questionId }) => saved(questionId);
     await open(onComplete);
     fireEvent.click(await screen.findByRole("button", { name: "Answer this" }));
     fireEvent.change(screen.getByLabelText(/AI suggested question/), { target: { value: "Hm" } });
@@ -233,4 +251,141 @@ describe("in an interview", () => {
     fireEvent.click(screen.getByRole("button", { name: "View full summary" }));
     expect(onComplete.mock.calls[0][0]).toHaveLength(4);
   });
+
+  const followUpBox = () => screen.getByLabelText("Your answer to the AI suggested question");
+  const type = (value: string) => fireEvent.change(box(), { target: { value } });
+  const refused = () => Response.json({ error: { message: "Not taken." } }, { status: 422 });
+
+  it("comes back to a correction that was not saved before it can be finished", async () => {
+    await open();
+    back();
+    await screen.findByText("Ask three");
+    answer = refused;
+    type("A new three");
+    go();
+    expect(await screen.findByText("Not taken.")).toBeInTheDocument();
+    answer = ({ questionId }) => saved(questionId);
+    back();
+    await screen.findByText("Ask two");
+    go();
+    expect(await screen.findByText("Ask three")).toBeInTheDocument();
+    expect(box()).toHaveValue("A new three");
+    fireEvent.click(screen.getByRole("button", { name: "1" }));
+    await screen.findByText("Ask one");
+    go();
+    // The correction first, then the one still open.
+    await waitFor(() => expect(box()).toHaveValue("A new three"));
+    go();
+    expect(await screen.findByText("Ask four")).toBeInTheDocument();
+    expect(sent.filter((s) => s.questionId === "three").at(-1)?.answer).toBe("A new three");
+  });
+
+  it("keeps what was typed when the page is left, for the same person only", async () => {
+    const view = await open();
+    type("Under the sink");
+    fireEvent.click(await screen.findByRole("button", { name: "Answer this" }));
+    fireEvent.change(followUpBox(), { target: { value: "Yes, musty" } });
+    view.unmount();
+
+    userId = "someone-else";
+    const theirs = await open();
+    expect(box()).toHaveValue("");
+    expect(screen.queryByDisplayValue("Yes, musty")).not.toBeInTheDocument();
+    theirs.unmount();
+
+    userId = "u1";
+    const again = await open();
+    expect(box()).toHaveValue("Under the sink");
+    expect(followUpBox()).toHaveValue("Yes, musty");
+    fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(screen.queryByDisplayValue("Yes, musty")).not.toBeInTheDocument());
+    go();
+    expect(await screen.findByText("Interview Complete")).toBeInTheDocument();
+    again.unmount();
+    // Saved, so there is nothing left to keep.
+    expect(window.sessionStorage).toHaveLength(0);
+  });
+
+  it("says when more is still to be saved, so that it is not finished early", async () => {
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Answer this" }));
+    fireEvent.change(followUpBox(), { target: { value: "Yes, musty " } });
+    type("Tap");
+    go();
+    await screen.findByText(/Save your follow-up answer/);
+    fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent.map((s) => s.moreToSave)).toEqual([true, false]);
+    // As it was typed.
+    expect(sent[1].answer).toBe("Yes, musty ");
+  });
+
+  it("replaces only the answer somebody has seen, when several were changed elsewhere", async () => {
+    await open();
+    back();
+    await screen.findByText("Ask three");
+    type("My three");
+    fireEvent.click(screen.getByRole("button", { name: "1" }));
+    await screen.findByText("Ask one");
+    // Meanwhile another page answers both.
+    given = given.map((a) => ({ ...a, answer: `their ${a.questionId}`, revision: `theirs-${a.questionId}` }));
+    const conflict = ({ questionId }: Sent) =>
+      Response.json(
+        { error: {}, current: given.find((a) => a.questionId === questionId), session: session() },
+        { status: 409 },
+      );
+    answer = conflict;
+    type("My one");
+    go();
+    expect(await screen.findByText(/already answered: their one/)).toBeInTheDocument();
+    answer = ({ questionId }) => saved(questionId);
+    go();
+    await waitFor(() => expect(box()).toHaveValue("My three"));
+    answer = conflict;
+    go();
+    expect(await screen.findByText(/already answered: their three/)).toBeInTheDocument();
+    expect(sent.map((s) => [s.questionId, s.replaces])).toEqual([
+      ["one", "r"], ["one", "theirs-one"], ["three", "r"],
+    ]);
+  });
+
+  it("says which question is on the page, going back too", async () => {
+    await open();
+    expect(screen.getByText("Question 4 of 4")).toBeInTheDocument();
+    back();
+    expect(await screen.findByText("Question 3 of 4")).toBeInTheDocument();
+    expect(screen.getByText("75% complete")).toBeInTheDocument();
+  });
+
+  it("asks again for a saved answer that cannot be right, showing what was there", async () => {
+    const reading = question({ id: "four", sequenceNumber: 6, text: "Ask four", type: "numeric" });
+    tier2[0] = { ...reading, id: "q5_temperature" };
+    given = [...given, { questionId: "q5_temperature", questionText: "Ask four", answer: "0x10", revision: "old" }];
+    await open();
+    expect(screen.getByRole("alert")).toHaveTextContent(/needs correcting: 0x10/);
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "21" } });
+    // That was about what was there before.
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    go();
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ answer: 21, replaces: "old" });
+    tier2[0] = ask("four", 6);
+  });
+});
+
+it("shows a part of the interview as locked only when it has none of its questions", () => {
+  const onUpgrade = vi.fn();
+  const onQuestionSelect = vi.fn();
+  const allQuestions = [5, 6, 9].map((n) => question({ id: `q${n}`, sequenceNumber: n }));
+  render(
+    <ProgressRing
+      current={1} total={3} tier={1} allQuestions={allQuestions}
+      onQuestionSelect={onQuestionSelect} onUpgrade={onUpgrade}
+    />,
+  );
+  for (const tier of ["1", "2", "3"]) fireEvent.click(screen.getByRole("button", { name: tier }));
+  expect(onQuestionSelect.mock.calls.flat()).toEqual(["q5", "q6", "q9"]);
+  expect(onUpgrade).not.toHaveBeenCalled();
+  fireEvent.click(screen.getAllByRole("button").at(-1)!);
+  expect(onUpgrade).toHaveBeenCalledWith(4);
 });

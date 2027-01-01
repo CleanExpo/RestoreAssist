@@ -62,18 +62,24 @@ const INTERVIEW_SESSION_WRITABLE_FIELDS = new Set([
   "reportId",
 ]);
 
-const MINE = { userId: "user_1" };
+const OWNER = "user_1";
 /** An interview that asks these questions. */
 const asks = (...ids: string[]) => ({
   standardsReferences: JSON.stringify(Object.fromEntries(ids.map((id) => [id, []]))),
   userTierLevel: "STANDARD",
   answers: null,
 });
+const VALID: Record<string, string> = {
+  q5_temperature: "20",
+  q6_humidity: "50",
+  q11_plumbing_affected: "yes",
+  q12_safety_hazards: "no",
+};
 const given = (questionId: string) => ({
   id: `r-${questionId}`,
   questionId,
   questionText: questionId,
-  answerValue: "answered",
+  answerValue: VALID[questionId] ?? "answered",
   answerType: "TEXT",
   answeredAt: new Date("2026-01-01T00:01:00Z"),
 });
@@ -327,6 +333,30 @@ describe("InterviewAnalyticsService — dead-metric fix (RA-6975)", () => {
     ).toBeUndefined();
   });
 
+  it("does not count a question the answers rule out as skipped", async () => {
+    const row = (area: string) => ({
+      status: "COMPLETED", startedAt: null, completedAt: null, autoPopulatedFields: null,
+      answers: JSON.stringify({ q3_affected_area: area }),
+      responses: [{ ...given("q7_structural_damage"), answerValue: "" }],
+    });
+    interviewSessionFindMany.mockResolvedValueOnce([row("0_10")]).mockResolvedValueOnce([row("gt_50")]);
+    const skipped = async () =>
+      (await InterviewAnalyticsService.getTemplatePerformanceAnalytics("t1")).mostDifficultQuestions;
+    expect(await skipped()).toEqual([]);
+    expect(await skipped()).toEqual([{ questionId: "q7_structural_damage", skipRate: 100 }]);
+  });
+
+  it.each([
+    ["summary", () => InterviewAnalyticsService.getUserAnalyticsSummary("u1")],
+    ["totals", () => InterviewAnalyticsService.getAggregateStatisticsForUser("u1")],
+    ["templates", () => InterviewAnalyticsService.getTemplatePerformanceListForUser("u1")],
+    ["one template", () => InterviewAnalyticsService.getTemplatePerformanceAnalytics("t1")],
+    ["team", () => InterviewAnalyticsService.getUserPerformanceList(["u1"])],
+  ])("does not show a %s of nothing when it could not be read", async (_name, run) => {
+    interviewSessionFindMany.mockRejectedValue(new Error("db down"));
+    await expect(run()).rejects.toThrow("db down");
+  });
+
   it("still counts a genuinely empty answerValue as a skip", async () => {
     interviewSessionFindMany.mockResolvedValueOnce([
       {
@@ -410,7 +440,7 @@ describe("InterviewAnalyticsService — write-side schema validity (RA-6983)", (
 
     const metrics = await InterviewAnalyticsService.trackSessionCompletion(
       "sess_1",
-      MINE,
+      OWNER,
       3,
       0.9,
       0,
@@ -437,7 +467,7 @@ describe("InterviewAnalyticsService — write-side schema validity (RA-6983)", (
 
     const metrics = await InterviewAnalyticsService.trackSessionCompletion(
       "sess_missing",
-      MINE,
+      OWNER,
       0,
       0,
       0,
@@ -454,7 +484,7 @@ describe("InterviewAnalyticsService — write-side schema validity (RA-6983)", (
 
     const metrics = await InterviewAnalyticsService.trackSessionCompletion(
       "sess_1",
-      MINE,
+      OWNER,
       3,
       0.9,
       1,
@@ -484,23 +514,36 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
     ...over,
   });
   const complete = () =>
-    InterviewAnalyticsService.trackSessionCompletion("sess_2", MINE, 0, 0, 0);
+    InterviewAnalyticsService.trackSessionCompletion("sess_2", OWNER, 0, 0, 0);
 
   it("counts the questions the interview asks, not a hardcoded 25, and nothing else", async () => {
     interviewSessionFindUnique.mockResolvedValue(
       finished({
         ...asks("q5_temperature", "q6_humidity", "q11_plumbing_affected", "q12_safety_hazards"),
-        responses: [given("q5_temperature"), given("never-asked")],
+        responses: [...Object.keys(VALID).map(given), given("never-asked")],
       }),
     );
     expect(await complete()).toMatchObject({
       totalQuestions: 4,
-      questionsAnswered: 1,
-      completionRate: 25,
+      questionsAnswered: 4,
+      completionRate: 100,
+    });
+    // The lists show the same figures.
+    expect(interviewSessionUpdate.mock.calls.at(-1)?.[0].data).toMatchObject({
+      totalAnswersGiven: 4,
+      totalQuestionsAsked: 4,
     });
   });
 
-  it("works out the questions of an interview that did not save them, and saves them once", async () => {
+  it("does not finish one with questions open, though it was once marked finished", async () => {
+    interviewSessionFindUnique.mockResolvedValue(
+      finished({ ...asks("q5_temperature", "q6_humidity"), responses: [given("q5_temperature")] }),
+    );
+    await expect(complete()).rejects.toThrow("One question still needs an answer");
+    expect(interviewSessionUpdate).not.toHaveBeenCalled();
+  });
+
+  it("works out the questions of an interview that did not save them, and goes by those", async () => {
     interviewSessionFindUnique.mockResolvedValue(
       finished({
         ...asks(),
@@ -510,8 +553,8 @@ describe("InterviewAnalyticsService — real totalQuestions + completionRate (RA
       }),
     );
     interviewSessionUpdate.mockImplementation(strictInterviewSessionUpdate);
-    // q7, q10a: nothing has brought them in.
-    expect(await complete()).toMatchObject({ totalQuestions: 14, questionsAnswered: 1 });
+    // Asks 16, less the one answered, and q7 and q10a, which nothing has brought in.
+    await expect(complete()).rejects.toThrow(/\d+ questions still need an answer/);
     const { data } = interviewSessionUpdate.mock.calls[0][0];
     expect(Object.keys(JSON.parse(data.standardsReferences))).toHaveLength(16);
   });
@@ -536,7 +579,7 @@ describe("InterviewAnalyticsService — completion write failure (RA-6989 — wa
     // route mapped to a false 404. It must now propagate so the route's
     // `fromException` maps it to a 500.
     await expect(
-      InterviewAnalyticsService.trackSessionCompletion("sess_1", MINE, 0, 0, 0),
+      InterviewAnalyticsService.trackSessionCompletion("sess_1", OWNER, 0, 0, 0),
     ).rejects.toThrow("db down");
   });
 
@@ -544,7 +587,7 @@ describe("InterviewAnalyticsService — completion write failure (RA-6989 — wa
     interviewSessionFindUnique.mockResolvedValue(null);
 
     await expect(
-      InterviewAnalyticsService.trackSessionCompletion("sess_missing", MINE, 0, 0, 0),
+      InterviewAnalyticsService.trackSessionCompletion("sess_missing", OWNER, 0, 0, 0),
     ).resolves.toBeNull();
     expect(interviewSessionUpdate).not.toHaveBeenCalled();
     expect(eventCreate).not.toHaveBeenCalled();

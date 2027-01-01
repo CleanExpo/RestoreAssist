@@ -329,6 +329,25 @@ describe("VoiceAssistant", () => {
     expect(screen.queryByText("Confirm WHS hazard")).not.toBeInTheDocument();
   });
 
+  it.each([
+    [200, { data: { incidentId: "whs-1", hazard: { hazardType: "electrical", severity: "LOW", location: "Hall" } } }, /Recorded: electrical hazard/],
+    [409, { error: { message: "This hazard was removed from the job." } }, /This hazard was removed from the job/],
+    [503, { error: { message: "Internal detail" } }, /Could not record the hazard. Please try again/],
+  ])("says what was saved, or why it was not (%s)", async (status, body, said) => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/live-teacher/session") return sessionOk;
+      if (url === "/api/live-teacher/hazard/confirm") return Response.json(body, { status });
+      return streamResponse([
+        `data: ${JSON.stringify({ type: "tool_proposal", id: "tc-1", toolName: "flag_whs_hazard", args: { hazardType: "asbestos", severity: "HIGH" } })}\n\n`,
+        `data: ${JSON.stringify({ type: "done", utteranceId: "u1", clauseRefs: [], confidence: 0.6 })}\n\n`,
+      ]);
+    }));
+    render(<VoiceAssistant inspectionId="insp1" />);
+    ask("There's asbestos in the ceiling");
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm & record" }));
+    expect(await screen.findByText(said)).toBeInTheDocument();
+  });
+
   it("dismisses a WHS proposal without recording anything", async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url === "/api/live-teacher/session") return Promise.resolve(sessionOk);

@@ -237,7 +237,7 @@ export default function InterviewsPage() {
             Guided Interviews
           </h1>
           <p className="text-sm text-neutral-500 dark:text-slate-400 mt-1">
-            Record what happened on site, guided by the IICRC standards
+            Record what happened on site, one question at a time
           </p>
         </div>
         <div className="flex items-center gap-2">

@@ -1,4 +1,4 @@
-import { isAnswered, readAnswer } from "./answer-value";
+import { answerProblem, isAnswered, readAnswer } from "./answer-value";
 import { isQuestionShown, sameAnswerTo } from "./conditions";
 import { QuestionGenerationEngine } from "./question-generation-engine";
 import { INTERVIEW_QUESTION_LIBRARY } from "./question-templates";
@@ -49,14 +49,23 @@ export interface InterviewMakeup {
   standardsReferences: string | null;
   totalQuestionsAsked: number;
   userTierLevel: string;
+  /** The business's own questions it asks that are still in use, by id. */
+  ownQuestions?: ReadonlyMap<string, AskedQuestion>;
+}
+
+export type AskedQuestion = Pick<Question, "text" | "type" | "options" | "range">;
+
+/** The ids an interview asks that are not among the standard questions. */
+export function ownQuestionIds(stored: string | null): string[] {
+  return [...(askedQuestions(stored) ?? [])].filter((id) => !LIBRARY.has(id));
 }
 
 /**
  * The questions of an interview started before they were saved with it. Its
  * plan is on the interview, and the only kind of job with other questions was
  * mould, which leaves out where the water came from. The number asked says
- * which it was. Where that was not kept, the first question having no answer
- * when later ones do says so.
+ * which it was. Where that was not kept nothing does, and asking where the
+ * water came from once more loses less than never asking it.
  */
 function recoverQuestions(
   interview: InterviewMakeup,
@@ -75,11 +84,9 @@ function recoverQuestions(
     .filter(({ questionId, answer }) => LIBRARY.has(questionId) && isAnswered(answer))
     .map(({ questionId }) => questionId);
   const leftOut = water.filter((q) => !mould.includes(q)).map((q) => q.id);
-  const wasMould = answered.some((id) => leftOut.includes(id))
-    ? false
-    : interview.totalQuestionsAsked === water.length
-      ? false
-      : interview.totalQuestionsAsked === mould.length || answered.length > 0;
+  const wasMould =
+    !answered.some((id) => leftOut.includes(id)) &&
+    interview.totalQuestionsAsked === mould.length;
   // Whatever was answered was asked.
   const ids = new Set([...(wasMould ? mould : water).map((q) => q.id), ...answered]);
   return INTERVIEW_QUESTION_LIBRARY.filter((q) => ids.has(q.id));
@@ -167,6 +174,21 @@ export function currentAnswers(
   return found;
 }
 
+/**
+ * An answer that counts. An older interview can hold one that is no answer to
+ * its question, such as a reading no instrument gives: it waits to be corrected.
+ */
+function validAnswer(
+  questionId: string,
+  answers: Map<string, CurrentAnswer>,
+  own?: ReadonlyMap<string, AskedQuestion>,
+): unknown {
+  const answer = answers.get(questionId)?.answer;
+  if (!isAnswered(answer)) return undefined;
+  const question = LIBRARY.get(questionId) ?? own?.get(questionId);
+  return question && answerProblem(question, answer) ? undefined : answer;
+}
+
 /** Whether a question still applies, given the other answers. */
 export function stillApplies(
   questionId: string,
@@ -174,7 +196,7 @@ export function stillApplies(
 ): boolean {
   return isQuestionShown(
     LIBRARY.get(questionId) ?? {},
-    (field) => answers.get(field)?.answer,
+    (field) => validAnswer(field, answers),
   );
 }
 
@@ -197,9 +219,10 @@ export function interviewProgress(
   interview: InterviewMakeup,
   answers: Map<string, CurrentAnswer>,
 ): InterviewProgress {
-  const has = (id: string) => isAnswered(answers.get(id)?.answer);
+  const own = interview.ownQuestions;
+  const has = (id: string) => validAnswer(id, answers, own) !== undefined;
   const counted = [...madeOf(interview, answers).asked].filter(
-    (id) => (has(id) || LIBRARY.has(id)) && stillApplies(id, answers),
+    (id) => (has(id) || LIBRARY.has(id) || own?.has(id)) && stillApplies(id, answers),
   );
   const open = counted.filter((id) => !has(id));
   const total = counted.length;
@@ -210,5 +233,39 @@ export function interviewProgress(
     percentage: total > 0 ? Math.round((answered / total) * 100) : 0,
     finished: open.length === 0,
     open,
+  };
+}
+
+/**
+ * An interview as the page takes it: where it is up to, and its answers. Every
+ * route that changes one gives this back, read in the same transaction, so what
+ * is on the page is never older than what was saved.
+ */
+export function interviewForPage(interview: {
+  id: string;
+  userId: string;
+  formTemplateId: string;
+  reportId: string | null;
+  status: string;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  answers: string | null;
+  responses: SavedResponse[];
+}) {
+  const answers = currentAnswers(interview.answers, interview.responses);
+  const all = [...answers.values()];
+  const { id, userId, formTemplateId, reportId, status, startedAt, completedAt } = interview;
+  return {
+    id,
+    userId,
+    formTemplateId,
+    reportId,
+    status,
+    startedAt,
+    completedAt,
+    responses: all.filter((a) => stillApplies(a.questionId, answers)),
+    // Answered, then ruled out by a later correction. Kept in case it is
+    // corrected back, and never shown as part of the interview.
+    ruledOut: all.filter((a) => !stillApplies(a.questionId, answers)),
   };
 }
