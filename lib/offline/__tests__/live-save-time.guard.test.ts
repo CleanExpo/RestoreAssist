@@ -223,12 +223,15 @@ it("reads .ts and .tsx files each as their own language, and refuses one it can'
   expect(() => readingSaves("a.tsx", `${generic} ${save}`)).toThrow("can't be read");
 });
 
+/** The queue writes its own entries. offline-existing-job.test.ts checks that they keep the time. */
+const QUEUE = "lib/nir-sync-queue.ts";
+
 it("every web app screen that saves a reading sends when it was taken", () => {
   const files = execFileSync("git", ["ls-files", "-z", "--", "app", "components", "hooks", "lib"], {
     encoding: "utf8",
   })
     .split("\0")
-    .filter((file) => CODE.test(file) && !file.includes("__tests__") && !file.startsWith("app/api/"));
+    .filter((file) => CODE.test(file) && !file.includes("__tests__") && !file.startsWith("app/api/") && file !== QUEUE);
   const savers = files
     .map((file) => ({ file, saves: readingSaves(file, readFileSync(file, "utf8")) }))
     .filter(({ saves }) => saves.length > 0);
