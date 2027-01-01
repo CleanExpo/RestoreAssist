@@ -16,7 +16,7 @@
  *   wet    = reading > wetThreshold
  */
 
-import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 
 export interface DryStandard {
   material: string;
