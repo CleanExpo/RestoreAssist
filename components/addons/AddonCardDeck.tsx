@@ -335,6 +335,12 @@ export interface AddonCardDeckProps {
    * loading, on a load error, or with nothing to offer, nothing is drawn.
    */
   inContext?: boolean;
+  /**
+   * RA-9200: one short row of small cards that scrolls inside itself, for the
+   * dashboard home. Same packs, verdicts and controls as the full deck. Prices
+   * show only beside the owner's offer, so staff see who to ask and no money.
+   */
+  compactRow?: boolean;
 }
 
 const LABEL_STYLE: Record<AddonLabel, string> = {
@@ -379,6 +385,7 @@ function AddonCardDeckContent({
   intro,
   only,
   inContext = false,
+  compactRow = false,
 }: AddonCardDeckProps) {
   // Pending purchase keys are stored per account (see readPendingKey). No
   // purchase starts until the signed-in account is known.
@@ -529,6 +536,16 @@ function AddonCardDeckContent({
   // RA-8667: an offer on another screen adds nothing to that screen until it
   // has a verdict to show: no skeleton, and no error line on an invoice.
   if (inContext && (loading || loadError)) return null;
+
+  if (loading && compactRow) {
+    return (
+      <div className={cn("space-y-2", className)} aria-busy="true">
+        <div aria-hidden className="h-15 animate-pulse rounded-md bg-muted sm:h-5" />
+        <div aria-hidden className="h-52 animate-pulse rounded-xl bg-muted" />
+        <p className="sr-only">Loading Field Add-Ons</p>
+      </div>
+    );
+  }
 
   if (loading) {
     return (
@@ -689,6 +706,68 @@ function AddonCardDeckContent({
             </section>
           );
         })}
+      </div>
+    );
+  }
+
+  if (compactRow) {
+    return (
+      <div className={cn("space-y-2", className)}>
+        {intro && audience ? (
+          <p className="text-sm text-muted-foreground">{intro[audience]}</p>
+        ) : null}
+        <ul
+          aria-label="Field Add-Ons"
+          className="flex snap-x gap-3 overflow-x-auto overscroll-x-contain pb-2"
+        >
+          {drawn.map((addon) => {
+            const cardState = cardAccess({ access }, addon.sku, owned.has(addon.sku));
+            const seatUse = addon.perSeat ? seats : null;
+            return (
+              <li
+                key={addon.sku}
+                data-testid={`addon-card-${addon.sku}`}
+                className="flex w-60 shrink-0 snap-start flex-col rounded-xl border border-brand-mist bg-white p-3 dark:border-white/10 dark:bg-slate-900"
+              >
+                <h3 className="text-sm font-semibold text-brand-navy dark:text-slate-100">
+                  {addon.name}
+                </h3>
+                <p className="mt-1 text-xs text-muted-foreground">{addon.description}</p>
+                {audience === "owner" ? (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    <span className="block text-sm font-semibold tabular-nums text-brand-navy dark:text-slate-100">
+                      {formatPrice(addon)}
+                    </span>
+                    {addonTermsLine(addon.currency)}
+                  </p>
+                ) : null}
+                {seatUse ? (
+                  <p className="mt-1 text-xs font-medium text-brand-navy dark:text-slate-100">
+                    {seatUseLine(seatUse)}
+                  </p>
+                ) : null}
+                <div className="mt-auto space-y-2 pt-2">
+                  {/* A pack on sale needs no label beside its own button. */}
+                  {cardState.action === "buy" || cardState.action === "add_seat" ? null : (
+                    <p className="text-xs text-muted-foreground">
+                      <span
+                        data-testid={`addon-label-${addon.sku}`}
+                        className={cn(
+                          "inline-block rounded-md px-2 py-0.5 font-semibold ring-1",
+                          LABEL_STYLE[cardState.label],
+                        )}
+                      >
+                        {ADDON_LABEL_TEXT[cardState.label]}
+                      </span>
+                      {cardState.reason ? <span className="mt-1 block">{cardState.reason}</span> : null}
+                    </p>
+                  )}
+                  {renderControl(addon, cardState)}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
       </div>
     );
   }

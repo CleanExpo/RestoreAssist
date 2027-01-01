@@ -25,6 +25,10 @@ export type OcrExtraction =
       surfaceType?: string;
       rawText?: string | null;
       confidence?: "high" | "medium" | "low";
+      /** Meter make read off the photo; null when not recognised. */
+      deviceVendor?: string | null;
+      /** Meter model read off the photo; null when not read. */
+      deviceModel?: string | null;
     }
   | {
       type: "environmental";

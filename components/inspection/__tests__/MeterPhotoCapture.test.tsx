@@ -145,6 +145,9 @@ describe("MeterPhotoCapture — moisture photo to logged reading", () => {
       surfaceType: "timber",
       moistureLevel: 18.5,
       source: "ocr",
+      // Finishing Engine PHO-02/PHO-04: what the photo showed is kept.
+      unit: "WME",
+      deviceVendor: "Protimeter",
     });
     expect(saved.notes).toContain("18.5% WME");
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
@@ -221,6 +224,68 @@ describe("MeterPhotoCapture — moisture photo to logged reading", () => {
   });
 });
 
+describe("Finishing Engine checks on the confirm form", () => {
+  it("tells the tech, before saving, what the photo did not show", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, {
+        reading: { ...READING, brand: "unknown", readingUnit: "unknown" },
+      }),
+    );
+    render(<MeterPhotoCapture inspectionId="insp_1" mode="moisture" />);
+    await attachMeterPhoto();
+    clickRead();
+    const panel = await screen.findByRole("status", { name: "Before you save" });
+    const ids = Array.from(panel.querySelectorAll("li")).map((li) =>
+      li.getAttribute("data-question-id"),
+    );
+    // Make/model and units missing; material not yet entered.
+    expect(ids).toEqual(["PHO-02", "PHO-04", "PHO-07"]);
+
+    fireEvent.change(screen.getByPlaceholderText(/concrete, timber/i), {
+      target: { value: "timber" },
+    });
+    await waitFor(() =>
+      expect(panel.querySelector('[data-question-id="PHO-07"]')).toBeNull(),
+    );
+  });
+
+  it("still opens the save screen when the vision reply carries a non-string model", async () => {
+    // Review P1 on PR 2897: `reading.model?.trim()` threw on a number or
+    // object, the catch showed "Network error" and the confirm form never
+    // mounted, so the reading could not be saved at all.
+    for (const model of [2100, { name: "Surveymaster" }, ["MMS2"], true]) {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(200, { reading: { ...READING, model } }),
+      );
+      const { unmount } = render(
+        <MeterPhotoCapture inspectionId="insp_1" mode="moisture" />,
+      );
+      await attachMeterPhoto();
+      clickRead();
+      await screen.findByText(/Confirm Moisture Reading/i);
+      expect(screen.queryByText(/Network error/i)).toBeNull();
+      unmount();
+    }
+  });
+
+  it("shows nothing to fix when the photo carried everything", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { reading: { ...READING, model: "Surveymaster" } }),
+    );
+    render(<MeterPhotoCapture inspectionId="insp_1" mode="moisture" />);
+    await attachMeterPhoto();
+    clickRead();
+    await screen.findByText(/Confirm Moisture Reading/i);
+    fireEvent.change(screen.getByPlaceholderText(/concrete, timber/i), {
+      target: { value: "timber" },
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("status", { name: "Before you save" })).toBeNull(),
+    );
+  });
+});
+
 describe("meterReadingToExtraction", () => {
   it("carries the reading, unit, display text and confidence across", () => {
     expect(meterReadingToExtraction(READING)).toEqual({
@@ -231,7 +296,23 @@ describe("meterReadingToExtraction", () => {
       materialType: null,
       rawText: "18.5% WME",
       confidence: "high",
+      deviceVendor: "Protimeter",
+      deviceModel: null,
     });
+  });
+
+  it("stores a null device model, never throws, when model is not a string", () => {
+    for (const model of [2100, { name: "x" }, ["MMS2"], true, null]) {
+      const extraction = meterReadingToExtraction({
+        ...READING,
+        model,
+      } as unknown as Parameters<typeof meterReadingToExtraction>[0]);
+      expect(extraction.deviceModel).toBeNull();
+    }
+    expect(
+      meterReadingToExtraction({ ...READING, model: "  Surveymaster " })
+        .deviceModel,
+    ).toBe("Surveymaster");
   });
 
   it("keeps an unreadable display null rather than inventing a zero reading", () => {

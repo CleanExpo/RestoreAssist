@@ -29,6 +29,10 @@ export type ToolMode =
   | "missing"; // Missing wall / pass-through — gap only
 
 import {
+  fitViewportToBounds,
+  type AutoPlanSpec,
+} from "@/lib/sketch/auto-plan-canvas";
+import {
   fabricObjectToSelected,
   shouldClearSelectionOnEmptyCanvasClick,
 } from "@/lib/sketch/selected-object";
@@ -247,6 +251,17 @@ export interface FabricCanvasRef {
   canRedo: boolean;
   /** Rematerialize wall bands after thickness / opening changes. */
   refreshWallBands: () => void;
+  /**
+   * Place an auto-built plan (rooms + doors) through the same factories the
+   * Room and Door tools use, then fit it in view. Returns what was placed.
+   */
+  placeAutoPlan: (spec: AutoPlanSpec) => AutoPlanPlacement;
+}
+
+export interface AutoPlanPlacement {
+  rooms: number;
+  openings: number;
+  viewport: OverlayViewport | null;
 }
 
 const MAX_HISTORY = 50;
@@ -357,6 +372,9 @@ const SketchCanvas = forwardRef<FabricCanvasRef, SketchCanvasProps>(
     const drawStartRef = useRef<Point | null>(null);
     const polygonPtsRef = useRef<Point[]>([]);
     const refreshWallBandsRef = useRef<() => void>(() => {});
+    const placeAutoPlanRef = useRef<(spec: AutoPlanSpec) => AutoPlanPlacement>(
+      () => ({ rooms: 0, openings: 0, viewport: null }),
+    );
     const [historyState, setHistoryState] = useState({
       canUndo: false,
       canRedo: false,
@@ -544,6 +562,7 @@ const SketchCanvas = forwardRef<FabricCanvasRef, SketchCanvasProps>(
         canUndo: historyState.canUndo,
         canRedo: historyState.canRedo,
         refreshWallBands: () => refreshWallBandsRef.current(),
+        placeAutoPlan: (spec) => placeAutoPlanRef.current(spec),
       }),
       [saveState, undo, redo, historyState, withoutRoomReports],
     );
@@ -2436,6 +2455,123 @@ const SketchCanvas = forwardRef<FabricCanvasRef, SketchCanvasProps>(
           }
         };
 
+        // Auto floor plan: rooms through the Room tool's factory, doors and
+        // gaps through the Door / Missing-wall factory, hosted on room edges
+        // exactly as a hand-placed opening is, so wall bands, re-anchoring on
+        // move, save and report all treat them the same.
+        placeAutoPlanRef.current = (spec) => {
+          const c = canvas as unknown as {
+            add: (...o: unknown[]) => void;
+            getObjects: () => unknown[];
+            renderAll: () => void;
+            getWidth?: () => number;
+            getHeight?: () => number;
+            discardActiveObject?: () => void;
+          };
+          const ppm = pxPerMetreRef.current;
+          const idByKey = new Map<string, string>();
+          const roomObjByKey = new Map<string, unknown>();
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          let roomsPlaced = 0;
+
+          spec.rooms.forEach((room, i) => {
+            const points = room.cornersM.map((p) => ({ x: p.x * ppm, y: p.y * ppm }));
+            const d = describeToolObject({
+              tool: "room",
+              points,
+              pxPerMetre: ppm,
+              text: room.name,
+            });
+            if (!d) return;
+            const obj = materialize(d);
+            if (!obj) return;
+            const roomId = `room-${Date.now()}-${i}-${Math.round(Math.random() * 1e6)}`;
+            (obj as { data?: Record<string, unknown> }).data = {
+              ...d.data,
+              ...room.data,
+              id: roomId,
+              label: room.name,
+            };
+            const labelObj = new F.Text(d.label?.text ?? room.name, {
+              left: d.label?.left,
+              top: d.label?.top,
+              fontSize: 14,
+              fill: "#1C2E47",
+              originX: "center",
+              originY: "center",
+              selectable: false,
+              evented: false,
+            });
+            (labelObj as { data?: unknown }).data = {
+              type: "room-label",
+              roomFor: roomId,
+            };
+            c.add(obj, labelObj);
+            addRoomEdgeDimLabels(points, roomId);
+            idByKey.set(room.key, roomId);
+            roomObjByKey.set(room.key, obj);
+            roomsPlaced++;
+            for (const p of points) {
+              minX = Math.min(minX, p.x);
+              minY = Math.min(minY, p.y);
+              maxX = Math.max(maxX, p.x);
+              maxY = Math.max(maxY, p.y);
+            }
+          });
+
+          let openingsPlaced = 0;
+          for (const o of spec.openings) {
+            const roomObj = roomObjByKey.get(o.roomKey);
+            const roomId = idByKey.get(o.roomKey);
+            if (!roomObj || !roomId) continue;
+            const rd = (roomObj as { data?: Record<string, unknown> }).data ?? {};
+            const pts = polygonAbsolutePoints(roomObj);
+            if (!pts || pts.length < 4) continue;
+            const edge = roomEdgeHostSegments(roomId, pts).find(
+              (e) => e.edgeIndex === o.edgeIndex,
+            );
+            if (!edge) continue;
+            const d = describeToolObject({
+              tool: o.tool,
+              points: [pointAtParametric(o.t, edge.seg)],
+              pxPerMetre: ppm,
+              wallSegment: edge.seg,
+              wallThicknessPx: wallThicknessPx(readWallThicknessM(rd), ppm),
+              openingWidthM: o.widthM,
+              hostWallId: edge.wallId,
+            });
+            if (!d) continue;
+            const obj = materialize(d);
+            if (!obj) continue;
+            c.add(obj);
+            openingsPlaced++;
+          }
+
+          c.discardActiveObject?.();
+          refreshWallBands();
+
+          let viewport: OverlayViewport | null = null;
+          if (roomsPlaced > 0 && c.getWidth && c.getHeight) {
+            viewport = resetDockZoom(
+              canvas as unknown as Pick<
+                DockZoomCanvas,
+                "setZoom" | "setViewportTransform" | "viewportTransform"
+              >,
+              fitViewportToBounds(
+                { minX, minY, maxX, maxY },
+                c.getWidth(),
+                c.getHeight(),
+              ),
+            );
+            onViewportChangeRef.current?.(viewport);
+          }
+          c.renderAll();
+          return { rooms: roomsPlaced, openings: openingsPlaced, viewport };
+        };
+
         canvas.on("mouse:down", (opt: unknown) => {
           const e = (opt as { e: MouseEvent }).e;
           const tool = toolModeRef.current;
@@ -3187,6 +3323,7 @@ const SketchCanvas = forwardRef<FabricCanvasRef, SketchCanvasProps>(
           // Routed through the ref, as the handle does, so it always reaches
           // the current closure rather than the one captured at init.
           refreshWallBands: () => refreshWallBandsRef.current(),
+          placeAutoPlan: (spec) => placeAutoPlanRef.current(spec),
         });
         onViewportChangeRef.current?.(
           overlayViewportFromVpt(

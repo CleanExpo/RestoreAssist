@@ -58,6 +58,7 @@ const SHARED_SURFACES = [
   "components/GlobalSearch.tsx",
   "components/TrialBanner.tsx",
   "components/dashboard/SimpleModeExploreBanner.tsx",
+  "components/dashboard/Today.tsx",
   "components/dashboard/AiProviderBanner.tsx",
   "components/dashboard/TechLicenceBanner.tsx",
   "components/dashboard/InboundJobAlert.tsx",
