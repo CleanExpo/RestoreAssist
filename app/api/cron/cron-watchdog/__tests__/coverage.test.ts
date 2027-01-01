@@ -168,6 +168,8 @@ describe("production cron schedule (RA-7645)", () => {
         "sync-invoices",
         "sync-xero-payments",
         "trial-reminders",
+        "founding-trial",
+        "founding-trial-owed",
         "winback",
       ].sort(),
     );

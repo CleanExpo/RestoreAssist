@@ -14,6 +14,11 @@
  * Self-hides when there is nothing awaiting review.
  */
 
+import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  FINISHED_JOB_KEPT_ON_SCREEN,
+  isFinishedJobRefusal,
+} from "@/lib/inspections/finished-job";
 import { useCallback, useEffect, useId, useState } from "react";
 
 interface Submission {
@@ -72,6 +77,10 @@ export function ClientEvidenceReviewPanel({
         { method: "POST" },
       );
       const body = await res.json();
+      if (isFinishedJobRefusal(res.status, body)) {
+        setMessage(apiErrorMessage(body) ?? FINISHED_JOB_KEPT_ON_SCREEN);
+        return;
+      }
       if (!res.ok) throw new Error();
       setSubmissions([]);
       setMessage(`Added ${body.data.promoted} item(s) to the report.`);

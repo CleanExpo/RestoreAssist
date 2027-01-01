@@ -16,6 +16,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // ── Shared tx mock for prisma.$transaction(async (tx) => ...) ──────────────────
 const txInvoicePaymentCreate = vi.fn();
 const txInvoiceUpdate = vi.fn();
+const txInvoiceFindFirst = vi.fn();
 const txInvoiceAuditLogCreate = vi.fn();
 const txInvoicePaymentFindFirst = vi.fn();
 const directInvoiceAuditLogCreate = vi.fn();
@@ -40,7 +41,6 @@ vi.mock("@/lib/prisma", () => ({
     invoice: {
       findFirst: vi.fn(),
       update: vi.fn(),
-      updateMany: vi.fn(),
     },
     integration: {
       findUnique: vi.fn(),
@@ -53,9 +53,12 @@ vi.mock("@/lib/prisma", () => ({
         invoicePayment: {
           create: txInvoicePaymentCreate,
           findFirst: txInvoicePaymentFindFirst,
+          findMany: async () => [],
+          aggregate: async () => ({ _sum: { amount: null } }),
         },
-        invoice: { update: txInvoiceUpdate },
+        invoice: { update: txInvoiceUpdate, findFirst: txInvoiceFindFirst },
         invoiceAuditLog: { create: txInvoiceAuditLogCreate },
+        $queryRaw: async () => [],
       }),
     ),
   },
@@ -90,6 +93,9 @@ vi.mock("@/lib/integrations/myob/client", () => ({
   })),
 }));
 
+const closeStaleCheckouts = vi.hoisted(() => vi.fn(async (_invoiceId: string) => {}));
+vi.mock("@/lib/invoices/checkout-session", () => ({ closeStaleCheckouts }));
+
 import { prisma } from "@/lib/prisma";
 import { processWebhookEvent } from "../webhook-processor";
 
@@ -104,9 +110,6 @@ const mockFindFirstInvoice = prisma.invoice.findFirst as ReturnType<
   typeof vi.fn
 >;
 const mockUpdateInvoice = prisma.invoice.update as ReturnType<typeof vi.fn>;
-const mockUpdateManyInvoice = prisma.invoice.updateMany as ReturnType<
-  typeof vi.fn
->;
 const mockFindUniqueIntegration = prisma.integration.findUnique as ReturnType<
   typeof vi.fn
 >;
@@ -211,34 +214,30 @@ describe("processWebhookEvent — XERO payment delegates to the Xero batch", () 
       id: "local-1",
       status: "SENT",
       totalIncGST: 110000, // $1,100 inc GST (cents)
-      amountPaid: 0,
-      amountDue: 110000,
     });
-    mockUpdateManyInvoice.mockResolvedValue({ count: 1 });
+    txInvoiceFindFirst.mockResolvedValue({
+      status: "SENT", amountPaid: 0, totalIncGST: 110000, currency: "AUD", userId: "user-x",
+    });
+    txInvoicePaymentCreate.mockResolvedValue({ id: "pay-x" });
 
-    // Mock the Xero Payments API — full payment (AmountDue: 0 → PAID).
-    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
+    // Xero's answers: the payment, then the invoice's own record (AmountDue: 0 → PAID).
+    const fetchSpy = vi.spyOn(global, "fetch").mockImplementation(async (url) =>
       new Response(
-        JSON.stringify({
-          Payments: [
-            {
-              Amount: 1100,
-              Invoice: { InvoiceID: "xero-inv-1", AmountDue: 0 },
-            },
-          ],
-        }),
+        JSON.stringify(
+          String(url).includes("/Payments/")
+            ? { Payments: [{ Amount: 1100, Invoice: { InvoiceID: "xero-inv-1" } }] }
+            : { Invoices: [{ InvoiceID: "xero-inv-1", Status: "PAID", AmountPaid: 1100, AmountDue: 0, AmountCredited: 0 }] },
+        ),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
     );
 
     await processWebhookEvent("evt-xero-1");
 
-    // The batch resolved and wrote the REAL amount onto the invoice, once, and
-    // only over the balance it had just read (RA-9211).
-    expect(mockUpdateManyInvoice).toHaveBeenCalledTimes(1);
-    expect(mockUpdateManyInvoice).toHaveBeenCalledWith(
+    // The batch resolved and wrote the REAL amount onto the invoice.
+    expect(txInvoiceUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ id: "local-1", userId: "user-x", workspaceId: null, externalSyncProvider: { in: ["XERO", "xero"] }, externalInvoiceId: "xero-inv-1", status: "SENT", amountPaid: 0, amountDue: 110000 }),
+        where: expect.objectContaining({ id: "local-1", userId: "user-x", workspaceId: null, externalSyncProvider: { in: ["XERO", "xero"] }, externalInvoiceId: "xero-inv-1" }),
         data: expect.objectContaining({
           status: "PAID",
           amountPaid: 110000,
@@ -247,9 +246,17 @@ describe("processWebhookEvent — XERO payment delegates to the Xero batch", () 
       }),
     );
 
-    // The broken generic $0 path (which uses $transaction) was NOT taken.
-    expect(mockTransaction).not.toHaveBeenCalled();
-    expect(txInvoicePaymentCreate).not.toHaveBeenCalled();
+    // RA-8807: one payment row, for the real amount. Never the generic $0 row.
+    expect(txInvoicePaymentCreate).toHaveBeenCalledOnce();
+    expect(txInvoicePaymentCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          amount: 110000,
+          externalPaymentId: "xero-pay-1",
+          externalProvider: "XERO",
+        }),
+      }),
+    );
 
     fetchSpy.mockRestore();
   });
@@ -690,6 +697,13 @@ describe("processWebhookEvent — QUICKBOOKS payment resolution via the QBO API"
     // No new payment row, no balance increment — the retry is a no-op credit.
     expect(txInvoicePaymentCreate).not.toHaveBeenCalled();
     expect(txInvoiceUpdate).not.toHaveBeenCalled();
+    // The first run may have stopped before it closed the payment page.
+    expect(closeStaleCheckouts).toHaveBeenCalledWith("local-r");
+
+    closeStaleCheckouts.mockClear();
+    mockTransaction.mockRejectedValueOnce(Object.assign(new Error("duplicate"), { code: "P2002" }));
+    await processWebhookEvent("evt-qbo-retry");
+    expect(closeStaleCheckouts).toHaveBeenCalledWith("local-r");
   });
 });
 

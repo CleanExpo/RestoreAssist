@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback, useEffect, useMemo } from "react";
+import React, { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -26,12 +26,71 @@ import {
   InterviewQuestionAnswerSummary,
   InterviewValidationPanel,
 } from "@/components/forms/guided-interview";
+import { unsavedAnswers } from "@/components/forms/guided-interview/unsaved-answers";
 import type { InterviewQuestionAnswer } from "@/components/forms/guided-interview";
 import {
   clearLocalSnapshot,
   useInterviewAutosave,
   type AutosaveStatus,
 } from "@/lib/interview/use-interview-autosave";
+import { answerText } from "@/lib/interview/answer-value";
+import { apiErrorMessage } from "@/lib/api-error-message";
+
+/** A finished interview, as it is saved. */
+interface FinishedInterview {
+  responses: InterviewQuestionAnswer[];
+  reportId: string | null;
+  /** An older one can be finished with questions never answered. */
+  unanswered?: number;
+}
+
+/** The interview is not there any more, so nothing of it is saved. */
+class InterviewGoneError extends Error {}
+
+/**
+ * An interview as it is saved now: finished, or not. Rejects when it could not
+ * be read, which says neither.
+ */
+async function readFinished(
+  id: string,
+): Promise<(FinishedInterview & { userId: string }) | null> {
+  const res = await fetch(`/api/interviews/${id}`);
+  if (res.status === 404) throw new InterviewGoneError();
+  const { session } = res.ok ? await res.json() : { session: null };
+  if (!session?.responses) throw new Error("The interview could not be read.");
+  return session.status === "COMPLETED"
+    ? {
+        responses: session.responses,
+        reportId: session.reportId ?? null,
+        unanswered: session.unanswered,
+        userId: session.userId,
+      }
+    : null;
+}
+
+/** Saves these answers as a file on this device. */
+function download({ responses, reportId, unanswered }: FinishedInterview) {
+  const exportData = {
+    interviewSummary: responses.map((qa) => ({
+      question: qa.questionText,
+      answer: answerText(qa.questionId, qa.answer),
+    })),
+    ...(unanswered ? { questionsNotAnswered: unanswered } : {}),
+    timestamp: new Date().toISOString(),
+    reportId,
+  };
+  const blob = new Blob([JSON.stringify(exportData, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `interview-summary-${Date.now()}.json`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
 
 /**
  * Guided Interview Page
@@ -59,92 +118,168 @@ export default function InterviewPage() {
   const [questionsAndAnswers, setQuestionsAndAnswers] = useState<
     InterviewQuestionAnswer[] | null
   >(null);
-  const [viewOnlyReportId, setViewOnlyReportId] = useState<string | null>(null);
+  // The report the interview is saved with. The link can name another, or none.
+  const [linkedReportId, setLinkedReportId] = useState<string | null>(null);
+  const [unanswered, setUnanswered] = useState(0);
+  const showFinished = useCallback((saved: FinishedInterview) => {
+    setQuestionsAndAnswers(saved.responses);
+    setLinkedReportId(saved.reportId ?? null);
+    setUnanswered(saved.unanswered ?? 0);
+  }, []);
+
+  // The newest thing asked for. Anything older, or for another interview, says
+  // nothing about what is on the page by the time it is answered.
+  const newest = useRef(0);
+  const begin = useCallback(() => {
+    const mine = ++newest.current;
+    return () => newest.current === mine;
+  }, []);
 
   // RA-1213: debounced autosave + status indicator for in-progress interviews.
   const autosave = useInterviewAutosave();
+  const [unsaved, setUnsaved] = useState(false);
+  const { enqueue } = autosave;
   const handleAnswersChange = useCallback(
     (payload: { sessionId: string; answers: InterviewQuestionAnswer[] }) => {
-      autosave.enqueue(payload.sessionId, payload.answers);
+      enqueue(payload.sessionId, payload.answers);
     },
-    [autosave],
+    [enqueue],
   );
 
   // View-only summary: when opened with sessionId only (e.g. from reports "View summary")
-  useEffect(() => {
-    if (!sessionId || formTemplateId) return;
-    let cancelled = false;
-    const load = async () => {
+  const viewOnly = Boolean(sessionId) && !formTemplateId;
+  const loadSummary = useCallback(
+    async () => {
+      const isCurrent = begin();
+      setInterviewStatus("loading");
       try {
         const res = await fetch(`/api/interviews/${sessionId}`);
-        if (cancelled) return;
+        if (!isCurrent()) return;
         if (!res.ok) {
           setInterviewStatus("error");
           return;
         }
-        const data = await res.json();
-        const session = data.session;
-        if (!session || session.status !== "COMPLETED" || cancelled) {
-          if (!cancelled) router.push("/dashboard/reports");
+        const { session } = await res.json();
+        if (!isCurrent()) return;
+        if (session?.status !== "COMPLETED") {
+          router.push("/dashboard/reports");
           return;
         }
-        const qa: InterviewQuestionAnswer[] = (session.responses || []).map(
-          (r: {
-            questionId: string;
-            questionText: string;
-            answerValue: string | null;
-          }) => ({
-            questionId: r.questionId,
-            questionText: r.questionText || "",
-            answer:
-              r.answerValue != null
-                ? (() => {
-                    try {
-                      return JSON.parse(r.answerValue);
-                    } catch {
-                      return r.answerValue;
-                    }
-                  })()
-                : null,
-          }),
-        );
-        if (!cancelled) {
-          setQuestionsAndAnswers(qa);
-          setViewOnlyReportId(session.reportId ?? null);
-          setInterviewStatus("completed");
-        }
+        showFinished({ ...session, responses: session.responses ?? [] });
+        setInterviewStatus("completed");
       } catch {
-        if (!cancelled) setInterviewStatus("error");
-      }
-    };
-    setInterviewStatus("loading");
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, formTemplateId, router]);
-
-  const handleInterviewComplete = useCallback(
-    async (qa: InterviewQuestionAnswer[]) => {
-      setQuestionsAndAnswers(qa);
-      setInterviewStatus("completed");
-
-      const sessionIdForSave = searchParams.get("sessionId");
-      if (sessionIdForSave) {
-        try {
-          await fetch(`/api/interviews/${sessionIdForSave}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ status: "COMPLETED" }),
-          });
-          // RA-1213: interview submitted, discard local autosave snapshot.
-          clearLocalSnapshot(sessionIdForSave);
-        } catch {
-          // Non-blocking: summary still shown
-        }
+        if (isCurrent()) setInterviewStatus("error");
       }
     },
-    [searchParams],
+    [begin, sessionId, router, showFinished],
+  );
+  useEffect(() => {
+    if (viewOnly) void loadSummary();
+  }, [viewOnly, loadSummary]);
+  // Nothing is opened to look at a summary: opening one can change it.
+  const status =
+    viewOnly && interviewStatus === "in_progress" ? "loading" : interviewStatus;
+
+  // Whether the interview just answered has been marked finished.
+  const [finishing, setFinishing] = useState<
+    | { state: "saving" | "saved" | "gone" }
+    | { state: "failed" | "unknown"; sessionId: string; why: string }
+  >({ state: "saved" });
+
+  // One panel to an interview. The link can change to another one while this
+  // page stays open; a new interview getting its own link is the same one.
+  const asked = sessionId ?? `new:${formTemplateId}:${reportId ?? ""}:${jobType}`;
+  const [panel, setPanel] = useState({ key: 0, interview: asked, asked });
+  if (panel.asked !== asked) {
+    const same = panel.interview === asked;
+    setPanel({ key: same ? panel.key : panel.key + 1, interview: asked, asked });
+    if (!same) {
+      setInterviewStatus("in_progress");
+      setQuestionsAndAnswers(null);
+      setLinkedReportId(null);
+      setUnanswered(0);
+      setUnsaved(false);
+      setFinishing({ state: "saved" });
+    }
+  }
+  useEffect(
+    () => () => {
+      newest.current++;
+    },
+    [panel.key, viewOnly],
+  );
+  const handleOpened = useCallback(
+    (opened: { sessionId: string; reportId: string | null }) => {
+      setPanel((now) => ({ ...now, interview: opened.sessionId }));
+      setLinkedReportId(opened.reportId);
+    },
+    [],
+  );
+
+  const finishInterview = useCallback(async (id: string) => {
+    const isCurrent = begin();
+    const show = (to: Parameters<typeof setFinishing>[0], saved?: FinishedInterview) => {
+      // Another interview is on the page by now.
+      if (!isCurrent()) return;
+      if (saved) showFinished(saved);
+      setFinishing(to);
+    };
+    setFinishing({ state: "saving" });
+    let refused: string | null = null;
+    let saved: (FinishedInterview & { userId: string }) | null = null;
+    try {
+      const res = await fetch(`/api/interviews/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "COMPLETED" }),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.ok && body?.session?.responses) saved = body.session;
+      else if (res.status === 404) {
+        show({ state: "gone" });
+        return;
+      }
+      // Anything else says nothing about an earlier try that went unanswered.
+      else if ([400, 409, 422].includes(res.status)) {
+        refused = apiErrorMessage(body) ?? "Try again in a moment.";
+      }
+    } catch {
+      // The answer was lost, which does not say whether it was finished.
+    }
+    if (!saved && refused === null) {
+      try {
+        saved = await readFinished(id);
+        refused = "Check your connection, then try again.";
+      } catch (error) {
+        if (error instanceof InterviewGoneError) {
+          show({ state: "gone" });
+          return;
+        }
+        show({
+          state: "unknown",
+          sessionId: id,
+          why: "Check your connection, then try again.",
+        });
+        return;
+      }
+    }
+    if (!saved) {
+      show({ state: "failed", sessionId: id, why: refused ?? "" });
+      return;
+    }
+    // RA-1213: interview submitted, discard local autosave snapshot.
+    clearLocalSnapshot(id);
+    unsavedAnswers.finished({ id, ...saved });
+    show({ state: "saved" }, saved);
+  }, [begin, showFinished]);
+
+  const handleInterviewComplete = useCallback(
+    async (qa: InterviewQuestionAnswer[], id: string) => {
+      setQuestionsAndAnswers(qa);
+      setInterviewStatus("completed");
+      await finishInterview(id);
+    },
+    [finishInterview],
   );
 
   const [showCancelDialog, setShowCancelDialog] = useState(false);
@@ -169,50 +304,35 @@ export default function InterviewPage() {
     [router],
   );
 
-  const handleExportSummary = useCallback(() => {
-    if (!questionsAndAnswers) return;
+  const shownInterview = sessionId ?? panel.interview;
+  const handleExportSummary = useCallback(async () => {
+    const isCurrent = begin();
     try {
-      const exportData = {
-        interviewSummary: questionsAndAnswers.map((qa) => ({
-          question: qa.questionText,
-          answer:
-            typeof qa.answer === "string"
-              ? qa.answer
-              : Array.isArray(qa.answer)
-                ? qa.answer.join(", ")
-                : JSON.stringify(qa.answer),
-        })),
-        timestamp: new Date().toISOString(),
-        reportId: reportId || null,
-      };
-      const blob = new Blob([JSON.stringify(exportData, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `interview-summary-${Date.now()}.json`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      // What is downloaded is what is saved now, not what this page last read.
+      const saved = await readFinished(shownInterview).catch(() => null);
+      if (!isCurrent()) return;
+      if (!saved) {
+        toast.error(
+          "Nothing was downloaded. The interview could not be read, or it was opened again on another page. Reload this page to see it.",
+        );
+        return;
+      }
+      showFinished(saved);
+      download(saved);
     } catch (error) {
       console.error("Error exporting summary:", error);
       toast.error(
         `Export failed: ${error instanceof Error ? error.message : "Unknown error"}`,
       );
     }
-  }, [questionsAndAnswers, reportId]);
+  }, [begin, shownInterview, showFinished]);
 
   const handleSkipInterview = useCallback(() => {
-    if (reportId) {
-      router.push(`/dashboard/reports/${reportId}`);
-    } else {
-      router.push("/dashboard/reports");
-    }
-  }, [reportId, router]);
+    router.push(
+      linkedReportId ? `/dashboard/reports/${linkedReportId}` : "/dashboard/reports",
+    );
+  }, [linkedReportId, router]);
 
-  const reportIdOrViewOnly = reportId || viewOnlyReportId;
   if (!formTemplateId && !sessionId) {
     return (
       <div className="py-8">
@@ -235,24 +355,27 @@ export default function InterviewPage() {
         <p className="mt-2 text-slate-600 dark:text-slate-400">
           Answer questions to capture details for this report
         </p>
-        {reportId && (
+        {linkedReportId && (
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-500">
-            Linked to Report: <span className="font-medium">{reportId}</span>
+            Linked to Report: <span className="font-medium">{linkedReportId}</span>
           </p>
         )}
-        {interviewStatus === "in_progress" && (
+        {status === "in_progress" && (
           <AutosaveIndicator
-            status={autosave.status}
+            unsaved={unsaved}
+            status={autosave.sessionId === shownInterview ? autosave.status : "idle"}
             lastSavedAt={autosave.lastSavedAt}
           />
         )}
       </div>
 
-      {interviewStatus === "in_progress" && (
+      {status === "in_progress" && (
         <div className="flex-1 flex flex-col overflow-hidden">
           <div className="flex-1 overflow-y-auto px-6 py-6">
             <div className="max-w-9xl mx-auto">
               <GuidedInterviewPanel
+                key={panel.key}
+                onOpened={handleOpened}
                 formTemplateId={formTemplateId}
                 jobType={jobType}
                 postcode={postcode}
@@ -269,6 +392,7 @@ export default function InterviewPage() {
                 onCancel={handleCancel}
                 showAutoPopulatedFields={false}
                 onAnswersChange={handleAnswersChange}
+                onUnsavedChange={setUnsaved}
               />
             </div>
           </div>
@@ -286,33 +410,110 @@ export default function InterviewPage() {
         </div>
       )}
 
-      {interviewStatus === "completed" && questionsAndAnswers && (
+      {status === "completed" && questionsAndAnswers && (
         <div className="flex-1 overflow-y-auto px-6 py-6">
           <div className="max-w-9xl mx-auto space-y-6">
-            <Alert className="border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/20">
-              <CheckCircle2 className="h-4 w-4 text-success" />
-              <AlertDescription className="text-success">
-                <strong>Interview completed.</strong> Review your answers below.
-              </AlertDescription>
-            </Alert>
-            {sessionId && (
+            {finishing.state === "saved" && unanswered > 0 && (
+              <Alert>
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>
+                  <strong>
+                    This interview was finished with {unanswered}{" "}
+                    {unanswered === 1 ? "question" : "questions"} not answered.
+                  </strong>{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => router.push(`/dashboard/interviews/${shownInterview}`)}
+                  >
+                    Open it to answer {unanswered === 1 ? "it" : "them"}
+                  </button>
+                </AlertDescription>
+              </Alert>
+            )}
+            {finishing.state === "gone" && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>
+                  <strong>This interview is no longer there.</strong> It may have
+                  been deleted, so the answers below are not saved. Download them
+                  before you leave this page if you need them.
+                </AlertDescription>
+              </Alert>
+            )}
+            {finishing.state === "saved" && unanswered === 0 && (
+              <Alert className="border-green-200 dark:border-green-800 bg-green-50 dark:bg-green-900/20">
+                <CheckCircle2 className="h-4 w-4 text-success" />
+                <AlertDescription className="text-success">
+                  <strong>Interview completed.</strong> Review your answers below.
+                </AlertDescription>
+              </Alert>
+            )}
+            {finishing.state === "saving" && (
+              <Alert>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <AlertDescription>Finishing your interview…</AlertDescription>
+              </Alert>
+            )}
+            {finishing.state === "unknown" && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>
+                  <strong>We could not tell whether this was finished.</strong>{" "}
+                  Your answers are saved, and trying again is safe. {finishing.why}{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => void finishInterview(finishing.sessionId)}
+                  >
+                    Try again
+                  </button>
+                </AlertDescription>
+              </Alert>
+            )}
+            {finishing.state === "failed" && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>
+                  <strong>This interview is not finished yet.</strong> Your
+                  answers are saved. {finishing.why}{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => void finishInterview(finishing.sessionId)}
+                  >
+                    Try again
+                  </button>
+                </AlertDescription>
+              </Alert>
+            )}
+            {/* Checks what was saved, once it is known. */}
+            {finishing.state === "saved" && (
               <InterviewValidationPanel
-                sessionId={sessionId}
+                // What it found was about the answers as they were then.
+                key={JSON.stringify([shownInterview, questionsAndAnswers])}
+                sessionId={shownInterview}
                 questionsAndAnswers={questionsAndAnswers}
               />
             )}
             <InterviewQuestionAnswerSummary
               questionsAndAnswers={questionsAndAnswers}
               onBackToReports={handleBackToReports}
-              onGoToReport={reportIdOrViewOnly ? handleGoToReport : undefined}
-              onExport={handleExportSummary}
-              reportId={reportIdOrViewOnly}
+              onGoToReport={linkedReportId ? handleGoToReport : undefined}
+              onExport={
+                finishing.state === "saved"
+                  ? handleExportSummary
+                  : finishing.state === "gone"
+                    ? () => download({ responses: questionsAndAnswers, reportId: linkedReportId })
+                    : undefined
+              }
+              reportId={linkedReportId}
             />
           </div>
         </div>
       )}
 
-      {interviewStatus === "loading" && (
+      {status === "loading" && (
         <div className="flex-1 flex items-center justify-center px-6 py-6">
           <div className="flex flex-col items-center gap-3">
             <Loader2 className="h-8 w-8 animate-spin text-brand-harbour-500" />
@@ -323,60 +524,16 @@ export default function InterviewPage() {
         </div>
       )}
 
-      {interviewStatus === "error" && (
+      {status === "error" && (
         <div className="flex-1 flex items-center justify-center px-6 py-6">
           <div className="max-w-9xl w-full space-y-4">
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
               Failed to load interview summary.
-              {sessionId && !formTemplateId && (
+              {viewOnly && (
                 <button
                   type="button"
                   className="ml-3 underline"
-                  onClick={() => {
-                    setInterviewStatus("loading");
-                    void (async () => {
-                      try {
-                        const res = await fetch(`/api/interviews/${sessionId}`);
-                        if (!res.ok) {
-                          setInterviewStatus("error");
-                          return;
-                        }
-                        const data = await res.json();
-                        const session = data.session;
-                        if (!session || session.status !== "COMPLETED") {
-                          router.push("/dashboard/reports");
-                          return;
-                        }
-                        const qa: InterviewQuestionAnswer[] = (
-                          session.responses || []
-                        ).map(
-                          (r: {
-                            questionId: string;
-                            questionText: string;
-                            answerValue: string | null;
-                          }) => ({
-                            questionId: r.questionId,
-                            questionText: r.questionText || "",
-                            answer:
-                              r.answerValue != null
-                                ? (() => {
-                                    try {
-                                      return JSON.parse(r.answerValue);
-                                    } catch {
-                                      return r.answerValue;
-                                    }
-                                  })()
-                                : null,
-                          }),
-                        );
-                        setQuestionsAndAnswers(qa);
-                        setViewOnlyReportId(session.reportId ?? null);
-                        setInterviewStatus("completed");
-                      } catch {
-                        setInterviewStatus("error");
-                      }
-                    })();
-                  }}
+                  onClick={() => void loadSummary()}
                 >
                   Retry
                 </button>
@@ -399,7 +556,8 @@ export default function InterviewPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Cancel interview?</AlertDialogTitle>
             <AlertDialogDescription>
-              Progress on this interview will be lost and cannot be recovered.
+              The answers you have saved are kept. You can carry on later from
+              Interviews.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -422,12 +580,27 @@ export default function InterviewPage() {
  * Three states per ticket: "Saving…" / "All changes saved" / "Failed to save — retrying".
  */
 function AutosaveIndicator({
+  unsaved,
   status,
   lastSavedAt,
 }: {
+  unsaved: boolean;
   status: AutosaveStatus;
   lastSavedAt: Date | null;
 }) {
+  if (unsaved) {
+    return (
+      <p
+        className="mt-2 inline-flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400"
+        role="status"
+        aria-live="polite"
+      >
+        <CloudOff className="h-3.5 w-3.5" aria-hidden="true" />
+        Something you entered is not saved yet
+      </p>
+    );
+  }
+
   if (status === "idle") return null;
 
   if (status === "saving") {

@@ -34,7 +34,7 @@ on:
     - cron: "11 20 * * *"
     # daily@21 invoice-reminders
     - cron: "11 21 * * *"
-    # daily@22 trial-reminders
+    # daily@22 trial-reminders, founding-trial
     - cron: "11 22 * * *"
     # daily@23 winback
     - cron: "11 23 * * *"
@@ -54,9 +54,10 @@ on:
           - cron-watchdog
           - invoice-reminders
           - trial-reminders
+          - founding-trial
           - winback
       probe_production:
-        description: "With dry_run: call only the routes that honour ?dryRun=1 (trial-reminders), to prove the secret reaches the live host"
+        description: "With dry_run: call only the routes that honour ?dryRun=1 (trial-reminders, founding-trial, founding-trial-owed), to prove the secret reaches the live host"
         type: boolean
         default: false
 

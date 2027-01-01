@@ -34,6 +34,8 @@ vi.mock("@/lib/email", async (importActual) => ({
 
 import { GET as cronWatchdog } from "@/app/api/cron/cron-watchdog/route";
 import { GET as invoiceReminders } from "@/app/api/cron/invoice-reminders/route";
+import { GET as foundingTrial } from "@/app/api/cron/founding-trial/route";
+import { GET as foundingTrialOwed } from "@/app/api/cron/founding-trial-owed/route";
 import { GET as pricingSetupReminders } from "@/app/api/cron/pricing-setup-reminders/route";
 import { GET as retryFailedWebhooks } from "@/app/api/cron/retry-failed-webhooks/route";
 import { GET as storageMirror } from "@/app/api/cron/storage-mirror/route";
@@ -73,6 +75,8 @@ const ALL_PATHS = PRODUCTION_ENABLED.map((cron) => cron.path).sort();
 const ROUTES: Record<string, (request: NextRequest) => Promise<Response>> = {
   "cron-watchdog": cronWatchdog,
   "invoice-reminders": invoiceReminders,
+  "founding-trial": foundingTrial,
+  "founding-trial-owed": foundingTrialOwed,
   "pricing-setup-reminders": pricingSetupReminders,
   "retry-failed-webhooks": retryFailedWebhooks,
   "storage-mirror": storageMirror,
@@ -290,6 +294,8 @@ describe.skipIf(!process.env.DATABASE_URL)(
         "sync-invoices",
         "cron-watchdog",
         "trial-reminders",
+        "founding-trial",
+        "founding-trial-owed",
         "winback",
         "pricing-setup-reminders",
         "invoice-reminders",

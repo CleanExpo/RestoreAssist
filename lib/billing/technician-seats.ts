@@ -22,7 +22,7 @@
  * it has bought. A business with no seat row that takes a technician gets the
  * marker, so it locks once the trial ends until seats are bought. The free
  * window is therefore the longer of the 15 days from signup and the trial
- * itself (a 60-day Founding Trial keeps its technicians to day 60).
+ * itself (a 90-day Founding Trial keeps its technicians to day 90).
  *
  * Known limit (founder ruling 04/12/2026, "Yes, fix it next"; RA-8895): a
  * business holding a bought seat row gets no marker for technicians added
