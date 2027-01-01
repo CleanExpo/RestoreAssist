@@ -121,7 +121,7 @@ export interface Source {
   url?: string;
   /**
    * For IICRC standards: the standard key. The citation is resolved per job
-   * jurisdiction by applicableStandard(): S500 is AS-IICRC S500:2025 everywhere,
+   * jurisdiction by applicableStandard(): S500 has one edition everywhere,
    * the others the AS-IICRC adoption in AU and the ANSI original in NZ. Never hand-typed.
    */
   standard?: "S500" | "S520" | "S540" | "S700";
