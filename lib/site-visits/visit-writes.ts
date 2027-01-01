@@ -27,6 +27,7 @@ import { apiError } from "@/lib/api-errors";
 import { writeWithinInspectionScope } from "@/lib/auth/assert-tenancy";
 import { FILE_EVIDENCE_STATUS_SELECT, rejectedOnlyFileUrls } from "@/lib/evidence/countable-evidence";
 import { evaluateVisitSubmission, isVisitLockedStatus, type MissingItem, type VisitPatch } from "./visit-gate";
+import type { BillableEquipmentType } from "@/lib/billable/equipment-types";
 
 export const JOB_CLOSED_MESSAGE = "This job is closed. Reopen it before recording or changing a site visit.";
 
@@ -200,6 +201,68 @@ export function submitVisit(
       },
     });
     return { id: visitId, visitNumber: visit.visitNumber, submittedAt: now };
+  });
+}
+
+/**
+ * Place one hire unit on the job during an open visit (gap sweep item 1).
+ * The same label cannot be on site twice: it must be removed first.
+ */
+export function placeEquipmentUnit(
+  scope: Prisma.InspectionWhereInput,
+  args: {
+    inspectionId: string;
+    visitId: string;
+    userId: string;
+    unitLabel: string;
+    equipmentType: BillableEquipmentType;
+    now: Date;
+  },
+) {
+  const { inspectionId, visitId, now } = args;
+  return underJobLock(scope, now, inspectionId, async (tx) => {
+    await openVisitInTx(tx, inspectionId, visitId, "This visit has been submitted. Start a new visit to place equipment.");
+    const onSite = await tx.siteEquipmentUnit.findFirst({
+      where: { inspectionId, unitLabel: args.unitLabel, removedAt: null },
+      select: { id: true },
+    });
+    if (onSite) {
+      throw new VisitRefusal(409, "CONFLICT", `Unit ${args.unitLabel} is already on site. Remove it before placing it again.`);
+    }
+    return tx.siteEquipmentUnit.create({
+      data: {
+        inspectionId,
+        unitLabel: args.unitLabel,
+        equipmentType: args.equipmentType,
+        placedVisitId: visitId,
+        placedAt: now,
+        placedById: args.userId,
+      },
+      select: { id: true, unitLabel: true, equipmentType: true, placedAt: true, removedAt: true },
+    });
+  });
+}
+
+/** Take one hire unit off the job during an open visit. */
+export function removeEquipmentUnit(
+  scope: Prisma.InspectionWhereInput,
+  args: { inspectionId: string; visitId: string; unitId: string; userId: string; now: Date },
+) {
+  const { inspectionId, visitId, now } = args;
+  return underJobLock(scope, now, inspectionId, async (tx) => {
+    await openVisitInTx(tx, inspectionId, visitId, "This visit has been submitted. Start a new visit to remove equipment.");
+    const unit = await tx.siteEquipmentUnit.findFirst({
+      where: { id: args.unitId, inspectionId },
+      select: { id: true, removedAt: true, placedAt: true },
+    });
+    if (!unit) throw new VisitRefusal(404, "NOT_FOUND", "Equipment unit not found");
+    if (unit.removedAt) throw new VisitRefusal(409, "CONFLICT", "This unit has already been removed.");
+    const removedAt = now.getTime() < unit.placedAt.getTime() ? unit.placedAt : now;
+    return tx.siteEquipmentUnit.update({
+      where: { id: unit.id },
+      data: { removedAt, removedVisitId: visitId, removedById: args.userId },
+      select: { id: true, unitLabel: true, equipmentType: true, placedAt: true, removedAt: true },
+    });
   });
 }
 

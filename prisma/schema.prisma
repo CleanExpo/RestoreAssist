@@ -197,6 +197,8 @@ model User {
   jobAppointmentsAssigned JobAppointment[]      @relation("JobAppointmentAssignee")
   siteVisitsStarted       SiteVisit[]           @relation("SiteVisitTechnician")
   siteVisitsSubmitted     SiteVisit[]           @relation("SiteVisitSubmitter")
+  siteEquipmentUnitsPlaced SiteEquipmentUnit[]  @relation("SiteEquipmentUnitPlacedBy")
+  siteEquipmentUnitsRemoved SiteEquipmentUnit[] @relation("SiteEquipmentUnitRemovedBy")
   chatMessages           ChatMessage[]
   usageEvents             UsageEvent[]          @relation("usageEvents")
   emailConnection         EmailConnection?
@@ -2553,6 +2555,7 @@ model Inspection {
   authorisations  Authorisation[]
   jobAppointments JobAppointment[]
   siteVisits      SiteVisit[]
+  siteEquipmentUnits SiteEquipmentUnit[]
 
   // RA-261 NIR phase 1 — re-modelled here per issue #963.
   // Tables existed on prod (via repair hotfix #960) but had no Prisma models.
@@ -9216,10 +9219,45 @@ model SiteVisit {
   createdAt        DateTime                   @default(now())
   updatedAt        DateTime                   @updatedAt
 
+  equipmentUnitsPlaced  SiteEquipmentUnit[] @relation("SiteEquipmentUnitPlacedVisit")
+  equipmentUnitsRemoved SiteEquipmentUnit[] @relation("SiteEquipmentUnitRemovedVisit")
+
   @@unique([inspectionId, visitNumber])
   @@index([frontPhotoId])
   @@index([technicianId])
   @@index([submittedById])
+}
+
+/// One piece of hire equipment on a job, unit by unit: which visit placed it
+/// and which visit took it away. Hire days per unit are counted from these
+/// (lib/billable/hire-days.ts) and offered as invoice suggestions, never billed
+/// on their own. Written only under the job lock (lib/site-visits/visit-writes.ts).
+model SiteEquipmentUnit {
+  id              String     @id @default(cuid())
+  inspectionId    String
+  inspection      Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  /// The business's own asset tag or label for the unit, e.g. "AM-07".
+  unitLabel       String
+  /// One of BILLABLE_EQUIPMENT_TYPES (lib/billable/equipment-types.ts).
+  equipmentType   String
+  placedVisitId   String
+  placedVisit     SiteVisit  @relation("SiteEquipmentUnitPlacedVisit", fields: [placedVisitId], references: [id], onDelete: Cascade)
+  placedAt        DateTime
+  placedById      String?
+  placedBy        User?      @relation("SiteEquipmentUnitPlacedBy", fields: [placedById], references: [id], onDelete: SetNull)
+  removedVisitId  String?
+  removedVisit    SiteVisit? @relation("SiteEquipmentUnitRemovedVisit", fields: [removedVisitId], references: [id], onDelete: SetNull)
+  removedAt       DateTime?
+  removedById     String?
+  removedBy       User?      @relation("SiteEquipmentUnitRemovedBy", fields: [removedById], references: [id], onDelete: SetNull)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  @@index([inspectionId, removedAt])
+  @@index([placedVisitId])
+  @@index([removedVisitId])
+  @@index([placedById])
+  @@index([removedById])
 }
 
 /// V1 Phase 5 — minimum scheduling model (P5-1)
