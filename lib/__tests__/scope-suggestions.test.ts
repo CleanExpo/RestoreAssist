@@ -1,5 +1,6 @@
 /** Submitting a job suggests the work it still needs, not work that is on it already. */
 import { describe, expect, it } from "vitest";
+import { estimateCosts } from "../nir-cost-estimation";
 import { suggestScopeItems, type ScopedAlready } from "../scope-suggestions";
 
 const job = {
@@ -64,5 +65,30 @@ describe("suggested scope items", () => {
     const asked = { quantity: 1, unit: "job" };
     expect(suggested([on("antimicrobial_treatment", asked)]).get("apply_antimicrobial")).toBe(25);
     expect(suggested([on("antimicrobial_treatment", { ...asked, isSelected: false })]).has("apply_antimicrobial")).toBe(false);
+  });
+
+  // RA-9363: work still to be confirmed has an item for each room.
+  it.each([
+    ["remove_carpet", "Carpet", true],
+    ["demolish_drywall", "Plasterboard", false],
+  ])("charge once for each room left, when one of them has %s already", async (itemType, surfaceType, isSelected) => {
+    const sizes = { hall: 8, den: 12, study: 5, loft: 7 };
+    const affectedAreas = Object.entries(sizes).map(([id, affectedSquareFootage]) => ({
+      id, roomZoneId: id, affectedSquareFootage,
+      materials: [{ surfaceType, moistureLevel: 35, unconfirmed: id !== "loft" }],
+    }));
+    const left = suggestScopeItems(
+      { category: "1", class: "2", waterSource: "Clean Water", affectedAreas },
+      [on(itemType, { areaId: "hall", quantity: 8, unit: "m²", isSelected })],
+    ).filter((item) => item.itemType === itemType);
+    expect(left.map((item) => [/only if .*: (\w+)$/.exec(item.description)?.[1], item.quantity])).toEqual([
+      [undefined, 7], ["den", 12], ["study", 5],
+    ]);
+    expect(left.every((item) => item.clauseRefs?.length)).toBe(true);
+    const cost = async (items: { itemType: string; quantity?: number | null; unit?: string | null; description: string }[]) => {
+      const estimate = await estimateCosts(items as never);
+      return "subtotal" in estimate ? estimate.subtotal : estimate;
+    };
+    expect(await cost(left)).toEqual(await cost([{ itemType, description: "All of it", quantity: 24, unit: "m²" }]));
   });
 });
