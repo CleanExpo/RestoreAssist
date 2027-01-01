@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Plus, Trash2, User, FileText } from "lucide-react";
 import toast from "react-hot-toast";
@@ -19,6 +19,12 @@ import {
 } from "@/lib/gst-rules";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
+import { lineItemsError } from "@/lib/invoices/line-items-error";
+import {
+  ANOTHER_CUSTOMER,
+  forAnotherCustomer,
+  type FormCustomer,
+} from "@/lib/invoices/former-customer";
 
 interface Client {
   id: string;
@@ -39,7 +45,9 @@ interface LineItem {
 }
 
 interface FetchedInvoice {
+  updatedAt?: string;
   id: string;
+  clientId?: string | null;
   invoiceNumber: string;
   status: string;
   currency: string;
@@ -73,6 +81,20 @@ export default function EditInvoicePage({
 }) {
   const router = useRouter();
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
+  // The version on screen. A save replaces that version only.
+  const [openedAt, setOpenedAt] = useState<string>();
+  const [savedCustomer, setSavedCustomer] = useState({
+    clientId: "",
+    name: "",
+    email: "",
+    phone: "",
+    address: "",
+    abn: "",
+  });
+  // Whose details are in the form, so choosing a client fills them in once.
+  const shownClientId = useRef("");
+  // Whoever the details were filled in for.
+  const former = useRef<FormCustomer | null>(null);
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -107,10 +129,13 @@ export default function EditInvoicePage({
       description: "",
       category: "",
       quantity: 1,
-      unitPrice: 0,
+      unitPrice: NaN,
       gstRate: DEFAULT_GST_TREATMENT.ratePercent,
     },
   ]);
+
+  // Only a line the invoice already has is sent with its id.
+  const savedLineIds = useRef(new Set<string>());
 
   const [discountType, setDiscountType] = useState<"amount" | "percentage">(
     "amount",
@@ -120,10 +145,8 @@ export default function EditInvoicePage({
   const [shippingAmount, setShippingAmount] = useState("");
 
   const [notes, setNotes] = useState("");
-  const [terms, setTerms] = useState(
-    "Payment is due within 30 days from the date of this invoice. Late payments may incur additional charges.",
-  );
-  const [footer, setFooter] = useState("Thank you for your business!");
+  const [terms, setTerms] = useState("");
+  const [footer, setFooter] = useState("");
 
   useEffect(() => {
     const resolve = async () => {
@@ -147,6 +170,21 @@ export default function EditInvoicePage({
         }
         const data = await res.json();
         const inv: FetchedInvoice = data.invoice;
+        setOpenedAt(inv.updatedAt);
+        const linkedId = inv.clientId ?? "";
+        const saved = {
+          clientId: linkedId,
+          name: inv.customerName || "",
+          email: inv.customerEmail || "",
+          phone: inv.customerPhone || "",
+          address: inv.customerAddress || "",
+          abn: inv.customerABN || "",
+        };
+        setSavedCustomer(saved);
+        former.current = saved;
+        shownClientId.current = linkedId;
+        setSelectedClientId(linkedId);
+        setCustomerType(linkedId ? "client" : "manual");
         const invoiceGstRate = getGstTreatmentForCurrency(inv.currency).ratePercent;
         setDefaultGstRate(invoiceGstRate);
         if (inv.status !== "DRAFT") {
@@ -176,6 +214,7 @@ export default function EditInvoicePage({
           );
           setDueInDays(days >= 0 ? days : 30);
         }
+        savedLineIds.current = new Set(inv.lineItems?.map((li) => li.id));
         setLineItems(
           inv.lineItems?.length
             ? inv.lineItems.map((li) => ({
@@ -193,7 +232,7 @@ export default function EditInvoicePage({
                   description: "",
                   category: "",
                   quantity: 1,
-                  unitPrice: 0,
+                  unitPrice: NaN,
                   gstRate: invoiceGstRate,
                 },
               ],
@@ -212,11 +251,8 @@ export default function EditInvoicePage({
           setShippingAmount((inv.shippingAmount / 100).toFixed(2));
         }
         setNotes(inv.notes || "");
-        setTerms(
-          inv.terms ||
-            "Payment is due within 30 days from the date of this invoice. Late payments may incur additional charges.",
-        );
-        setFooter(inv.footer || "Thank you for your business!");
+        setTerms(inv.terms || "");
+        setFooter(inv.footer || "");
       } catch {
         setFetchError("Failed to load invoice");
       } finally {
@@ -226,27 +262,40 @@ export default function EditInvoicePage({
     fetchInvoice();
   }, [invoiceId]);
 
-  useEffect(() => {
+  // Only when the person changes one of these: the saved due date is theirs,
+  // and opening the invoice must not move it.
+  const moveDueDate = (from: string, days: number) => {
     // Parse the YYYY-MM-DD input as a LOCAL calendar date (not UTC).
-    const [y, m, d] = invoiceDate.split("-").map((n) => parseInt(n, 10));
+    const [y, m, d] = from.split("-").map((n) => parseInt(n, 10));
     if (!y || !m || !d) return;
-    const date = new Date(y, m - 1, d);
-    setDueDate(
-      addDaysLocalDateInputValue(date, parseInt(String(dueInDays), 10)),
-    );
-  }, [invoiceDate, dueInDays]);
+    setDueDate(addDaysLocalDateInputValue(new Date(y, m - 1, d), days));
+  };
 
   useEffect(() => {
-    if (selectedClientId && clients.length) {
-      const client = clients.find((c) => c.id === selectedClientId);
-      if (client) {
-        setCustomerName(client.name);
-        setCustomerEmail(client.email);
-        setCustomerPhone(client.phone || "");
-        setCustomerAddress(client.address || "");
-      }
-    }
-  }, [selectedClientId, clients]);
+    if (selectedClientId === shownClientId.current) return;
+    // The invoice's own client comes back as the invoice has them: what was
+    // typed for this invoice can differ from what is kept for the client.
+    const client =
+      selectedClientId && selectedClientId === savedCustomer.clientId
+        ? { ...savedCustomer, id: savedCustomer.clientId }
+        : clients.find((c) => c.id === selectedClientId);
+    if (!client) return;
+    shownClientId.current = client.id;
+    setCustomerName(client.name);
+    setCustomerEmail(client.email);
+    setCustomerPhone(client.phone || "");
+    setCustomerAddress(client.address || "");
+    // A client has no saved ABN, and the last customer's is not theirs.
+    const abn = client.id === savedCustomer.clientId ? savedCustomer.abn : "";
+    setCustomerABN(abn);
+    former.current = {
+      name: client.name,
+      email: client.email,
+      phone: client.phone || "",
+      address: client.address || "",
+      abn,
+    };
+  }, [selectedClientId, clients, savedCustomer]);
 
   useEffect(() => {
     fetch("/api/clients?limit=100")
@@ -256,6 +305,27 @@ export default function EditInvoicePage({
       .finally(() => setLoadingClients(false));
   }, []);
 
+  /** Takes the former customer off the form once it names another. */
+  const noteAnotherCustomer = () => {
+    const theirs = forAnotherCustomer(former.current, {
+      name: customerName,
+      email: customerEmail,
+      phone: customerPhone,
+      address: customerAddress,
+      abn: customerABN,
+    });
+    if (!theirs) return false;
+    former.current = null;
+    shownClientId.current = "";
+    setCustomerType("manual");
+    setSelectedClientId("");
+    setCustomerPhone(theirs.phone);
+    setCustomerAddress(theirs.address);
+    setCustomerABN(theirs.abn);
+    toast(ANOTHER_CUSTOMER);
+    return true;
+  };
+
   const addLineItem = () => {
     setLineItems((prev) => [
       ...prev,
@@ -264,7 +334,7 @@ export default function EditInvoicePage({
         description: "",
         category: "",
         quantity: 1,
-        unitPrice: 0,
+        unitPrice: NaN,
         gstRate: defaultGstRate,
       },
     ]);
@@ -294,7 +364,7 @@ export default function EditInvoicePage({
     const { subtotalExGST, gstAmount, totalIncGST } = calculateInvoiceTotals({
       lineItems: lineItems.map((item) => ({
         quantity: item.quantity,
-        unitPrice: dollarsToCents(item.unitPrice),
+        unitPrice: dollarsToCents(item.unitPrice || 0),
         gstRate: item.gstRate,
       })),
       discountAmount:
@@ -328,18 +398,18 @@ export default function EditInvoicePage({
       toast.error("Customer email is required");
       return;
     }
-    const hasValidItems = lineItems.some(
-      (item) =>
-        item.description.trim() && item.quantity > 0 && item.unitPrice > 0,
-    );
-    if (!hasValidItems) {
-      toast.error("At least one valid line item is required");
+    if (noteAnotherCustomer()) return;
+
+    const lineError = lineItemsError(lineItems);
+    if (lineError) {
+      toast.error(lineError);
       return;
     }
 
     setLoading(true);
     try {
       const payload: Record<string, unknown> = {
+        expectedUpdatedAt: openedAt,
         customerName: customerName.trim(),
         customerEmail: customerEmail.trim(),
         customerPhone: customerPhone.trim() || null,
@@ -347,27 +417,34 @@ export default function EditInvoicePage({
         customerABN: customerABN.trim() || null,
         invoiceDate,
         dueDate,
-        lineItems: lineItems
-          .filter((item) => item.description.trim() && item.quantity > 0)
-          .map((item) => ({
-            description: item.description.trim(),
-            category: item.category?.trim() || null,
-            quantity: item.quantity,
-            unitPrice: dollarsToCents(item.unitPrice),
-            gstRate: item.gstRate,
-          })),
+        lineItems: lineItems.map((item) => ({
+          id: savedLineIds.current.has(item.id) ? item.id : undefined,
+          description: item.description.trim(),
+          category: item.category?.trim() || null,
+          quantity: item.quantity,
+          unitPrice: dollarsToCents(item.unitPrice),
+          gstRate: item.gstRate,
+        })),
         notes: notes.trim() || null,
         terms: terms.trim() || null,
         footer: footer.trim() || null,
       };
-      if (discountType === "amount" && discountAmount) {
-        payload.discountAmount = dollarsToCents(parseFloat(discountAmount));
-      } else if (discountType === "percentage" && discountPercentage) {
-        payload.discountPercentage = parseFloat(discountPercentage);
-      }
-      if (shippingAmount) {
-        payload.shippingAmount = dollarsToCents(parseFloat(shippingAmount));
-      }
+      // Typed in by hand means no client, so an earlier link is taken off.
+      payload.clientId =
+        customerType === "client" && selectedClientId ? selectedClientId : null;
+      // Always sent: an emptied field must clear the saved discount or
+      // shipping, and a field left out keeps it.
+      payload.discountAmount =
+        discountType === "amount" && discountAmount
+          ? dollarsToCents(parseFloat(discountAmount))
+          : null;
+      payload.discountPercentage =
+        discountType === "percentage" && discountPercentage
+          ? parseFloat(discountPercentage)
+          : null;
+      payload.shippingAmount = shippingAmount
+        ? dollarsToCents(parseFloat(shippingAmount))
+        : null;
 
       const res = await fetch(`/api/invoices/${invoiceId}`, {
         method: "PUT",
@@ -380,7 +457,7 @@ export default function EditInvoicePage({
         router.push(`/dashboard/invoices/${invoiceId}`);
       } else {
         const err = await res.json().catch(() => ({}));
-        toast.error(err.error || "Failed to update invoice");
+        toast.error(apiErrorMessage(err) || "Failed to update invoice");
       }
     } catch (err) {
       console.error(err);
@@ -437,8 +514,12 @@ export default function EditInvoicePage({
 
       <form method="post"
         onSubmit={handleSubmit}
-        className="grid grid-cols-1 lg:grid-cols-3 gap-6"
       >
+        {/* What is typed while it is being saved would not be in it. */}
+        <fieldset
+          disabled={loading}
+          className="m-0 grid min-w-0 grid-cols-1 gap-6 border-0 p-0 lg:grid-cols-3"
+        >
         <div className="lg:col-span-2 space-y-6">
           <div className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-6">
             <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">
@@ -463,7 +544,20 @@ export default function EditInvoicePage({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCustomerType("manual")}
+                  onClick={() => {
+                    setCustomerType("manual");
+                    setSelectedClientId("");
+                    // The form still shows the client, and this is someone else.
+                    if (shownClientId.current) {
+                      setCustomerName("");
+                      setCustomerEmail("");
+                      setCustomerPhone("");
+                      setCustomerAddress("");
+                      setCustomerABN("");
+                    }
+                    shownClientId.current = "";
+                    former.current = null;
+                  }}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg border-2 transition-colors ${
                     customerType === "manual"
                       ? "border-brand-harbour-500 bg-brand-harbour-500/10 text-brand-harbour-600 dark:text-brand-harbour-400"
@@ -487,6 +581,12 @@ export default function EditInvoicePage({
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white"
                 >
                   <option value="">Choose a client...</option>
+                  {savedCustomer.clientId &&
+                    !clients.some((c) => c.id === savedCustomer.clientId) && (
+                      <option value={savedCustomer.clientId}>
+                        {savedCustomer.name}
+                      </option>
+                    )}
                   {clients.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
@@ -505,6 +605,7 @@ export default function EditInvoicePage({
                   type="text"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
+                  onBlur={noteAnotherCustomer}
                   required
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                 />
@@ -518,6 +619,7 @@ export default function EditInvoicePage({
                     type="email"
                     value={customerEmail}
                     onChange={(e) => setCustomerEmail(e.target.value)}
+                    onBlur={noteAnotherCustomer}
                     required
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                   />
@@ -620,12 +722,13 @@ export default function EditInvoicePage({
                     <input
                       type="number"
                       step="0.01"
-                      value={item.unitPrice}
+                      value={Number.isNaN(item.unitPrice) ? "" : item.unitPrice}
                       onChange={(e) =>
                         updateLineItem(
                           item.id,
                           "unitPrice",
-                          parseFloat(e.target.value) || 0,
+                          // Emptied is not free: it has to be typed.
+                          parseFloat(e.target.value),
                         )
                       }
                       required
@@ -643,7 +746,7 @@ export default function EditInvoicePage({
                       <LineExIncPrices
                         amounts={lineAmountsCents(
                           item.quantity,
-                          dollarsToCents(item.unitPrice),
+                          dollarsToCents(item.unitPrice || 0),
                           item.gstRate,
                         )}
                       />
@@ -779,7 +882,10 @@ export default function EditInvoicePage({
                 <input
                   type="date"
                   value={invoiceDate}
-                  onChange={(e) => setInvoiceDate(e.target.value)}
+                  onChange={(e) => {
+                    setInvoiceDate(e.target.value);
+                    moveDueDate(e.target.value, dueInDays);
+                  }}
                   required
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                 />
@@ -791,9 +897,11 @@ export default function EditInvoicePage({
                 <input
                   type="number"
                   value={dueInDays}
-                  onChange={(e) =>
-                    setDueInDays(parseInt(e.target.value, 10) || 0)
-                  }
+                  onChange={(e) => {
+                    const days = parseInt(e.target.value, 10) || 0;
+                    setDueInDays(days);
+                    moveDueDate(invoiceDate, days);
+                  }}
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                 />
               </div>
@@ -860,6 +968,7 @@ export default function EditInvoicePage({
             </button>
           </div>
         </div>
+        </fieldset>
       </form>
     </div>
   );

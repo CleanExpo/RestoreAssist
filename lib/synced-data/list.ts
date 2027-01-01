@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
+import { cameIn, notImportable, readMarks } from "@/lib/integrations/synced-marks";
+import { stillHere } from "@/lib/integrations/unimported";
 import type {
   ExternalDataSource,
   SyncedClientRow,
@@ -57,6 +59,7 @@ async function listXeroClients(
   const search = params.search?.trim();
   const where = {
     integrationId: integration.id,
+    ...cameIn,
     ...(search
       ? {
           OR: [
@@ -74,10 +77,16 @@ async function listXeroClients(
       where,
       skip: (params.page - 1) * params.limit,
       take: params.limit,
-      orderBy: { name: "asc" },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
     }),
     prisma.externalClient.count({ where }),
   ]);
+  const importedAs = await stillHere(
+    params.userId,
+    integration.workspaceId,
+    "client",
+    rows.map((row) => row.contactId),
+  );
 
   return {
     connected: true,
@@ -90,10 +99,11 @@ async function listXeroClients(
       email: row.email,
       phone: row.phone,
       address: row.address,
-      importedNativeId: row.contactId,
+      importedNativeId: importedAs(row.contactId),
       jobCount: null,
       lastSyncedAt: row.lastSyncedAt.toISOString(),
-      canImport: !row.contactId,
+      goneFromSource: readMarks(row.rawData).gone,
+      canImport: !importedAs(row.contactId) && !notImportable(row.rawData, "Xero"),
     })),
   };
 }
@@ -137,7 +147,7 @@ async function listAscoraClients(
       completedDate: true,
       updatedAt: true,
     },
-    orderBy: { completedDate: "desc" },
+    orderBy: [{ completedDate: "desc" }, { id: "asc" }],
     take: 5000,
   });
 
@@ -223,6 +233,7 @@ async function listXeroJobs(
   const search = params.search?.trim();
   const where = {
     integrationId: integration.id,
+    ...cameIn,
     ...(search
       ? {
           OR: [
@@ -241,10 +252,16 @@ async function listXeroJobs(
       where,
       skip: (params.page - 1) * params.limit,
       take: params.limit,
-      orderBy: { lastSyncedAt: "desc" },
+      orderBy: [{ lastSyncedAt: "desc" }, { id: "asc" }],
     }),
     prisma.externalJob.count({ where }),
   ]);
+  const importedAs = await stillHere(
+    params.userId,
+    integration.workspaceId,
+    "report",
+    rows.map((row) => row.claimId),
+  );
 
   // Resolve client names for display when clientExternalId is present.
   const clientIds = [
@@ -286,9 +303,10 @@ async function listXeroJobs(
       claimType: null,
       totalExTax: null,
       completedAt: null,
-      importedNativeId: row.claimId,
+      importedNativeId: importedAs(row.claimId),
       lastSyncedAt: row.lastSyncedAt.toISOString(),
-      canImport: !row.claimId,
+      goneFromSource: readMarks(row.rawData).gone,
+      canImport: !importedAs(row.claimId) && !notImportable(row.rawData, "Xero"),
     })),
   };
 }
@@ -334,7 +352,7 @@ async function listAscoraJobs(
       where,
       skip: (params.page - 1) * params.limit,
       take: params.limit,
-      orderBy: [{ completedDate: "desc" }, { updatedAt: "desc" }],
+      orderBy: [{ completedDate: "desc" }, { updatedAt: "desc" }, { id: "asc" }],
     }),
     prisma.historicalJob.count({ where }),
   ]);
@@ -368,7 +386,7 @@ async function listAscoraJobs(
         where: ascoraWhere,
         skip: (params.page - 1) * params.limit,
         take: params.limit,
-        orderBy: { completedAt: "desc" },
+        orderBy: [{ completedAt: "desc" }, { id: "asc" }],
       }),
       prisma.ascoraJob.count({ where: ascoraWhere }),
     ]);

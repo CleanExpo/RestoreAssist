@@ -23,9 +23,10 @@ const idemComplete = vi.fn(async () => ({ count: 1 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     $transaction: (callback: (tx: unknown) => Promise<unknown>) => callback({
+      $executeRaw: async () => 0,
       report: { create: (...a: unknown[]) => reportCreate(...a) },
       client: {
-        findFirst: (...a: unknown[]) => clientFindFirst(...a),
+        findMany: async (...a: unknown[]) => [await clientFindFirst(...a)].filter(Boolean),
         create: (...a: unknown[]) => clientCreate(...a),
         update: (...a: unknown[]) => clientUpdate(...a),
       },
@@ -123,7 +124,7 @@ describe("POST /api/reports/initial-entry never binds a real job to a sample cli
       async (args: { where: { isSample?: boolean } }) =>
         args.where.isSample === false
           ? null
-          : { id: "c-sample", email: "sample@example.com", isSample: true },
+          : { id: "c-sample", email: "john.smith@abcco.com.au", isSample: true },
     );
 
     const res = await POST(req(QUICK_FILL_BODY));

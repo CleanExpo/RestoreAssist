@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -28,6 +29,7 @@ import {
   getStatusConfig,
   isDraft,
   isCancelled,
+  isOutstanding,
   type InvoiceStatus,
 } from "@/lib/invoice-status";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
@@ -38,6 +40,17 @@ import {
 } from "@/lib/client/parse-api-error";
 import { DetailLoadErrorPanel } from "@/components/dashboard/DetailLoadErrorPanel";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { shownDiscountCents } from "@/lib/invoices/calc";
+import { deleteInvoiceUrl } from "@/lib/invoices/delete-invoice-url";
+import {
+  EMAIL_NOT_CONFIRMED,
+  lastEmailUnconfirmed,
+} from "@/lib/invoices/email-not-confirmed";
+import {
+  choosePaymentIntent,
+  clearPaymentIntent,
+  settlePaymentIntents,
+} from "@/lib/invoices/payment-intent";
 import { AddonOffer } from "@/components/addons/AddonOffer";
 import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
 
@@ -85,6 +98,7 @@ interface VariationInvoice {
 }
 
 interface Invoice {
+  updatedAt?: string;
   id: string;
   invoiceNumber: string;
   status: string;
@@ -92,6 +106,7 @@ interface Invoice {
   dueDate: string;
   paidDate?: string;
   sentDate?: string;
+  viewedDate?: string | null;
 
   customerName: string;
   customerEmail: string;
@@ -104,6 +119,8 @@ interface Invoice {
   totalIncGST: number;
   amountPaid: number;
   amountDue: number;
+  /** Credit taken off the balance. It is not a payment. */
+  creditedCents?: number;
 
   discountAmount?: number;
   discountPercentage?: number;
@@ -122,6 +139,7 @@ interface Invoice {
 
   lineItems: LineItem[];
   payments: Payment[];
+  emails?: { emailType: string; sentAt: string; resendEmailId: string | null }[];
   auditLogs: AuditLog[];
 
   // P1-MNY-01: computed by GET /api/invoices/[id] (flag, workspace, PAYMENTS
@@ -148,6 +166,7 @@ export default function InvoiceDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const router = useRouter();
+  const userId = useSession().data?.user?.id;
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<ParsedApiError | null>(null);
@@ -167,6 +186,9 @@ export default function InvoiceDetailPage({
   const [deleting, setDeleting] = useState(false);
   const [variations, setVariations] = useState<VariationInvoice[]>([]);
   const [loadingVariations, setLoadingVariations] = useState(false);
+  const [variationsFailed, setVariationsFailed] = useState(false);
+  // One send, however often it is tried, until its answer arrives.
+  const sendKey = useRef<{ key: string; version?: string } | null>(null);
 
   useEffect(() => {
     const getParams = async () => {
@@ -176,6 +198,9 @@ export default function InvoiceDetailPage({
     getParams();
   }, [params]);
 
+  // Only the newest load is shown: a slow one from before a change is not.
+  const newestLoad = useRef(0);
+
   useEffect(() => {
     if (!invoiceId) return;
     void fetchInvoice();
@@ -183,26 +208,36 @@ export default function InvoiceDetailPage({
   }, [invoiceId]);
 
   useEffect(() => {
+    if (!invoiceId || !userId) return;
+    void sayWhatWasRecorded();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each person and invoice
+  }, [invoiceId, userId]);
+
+  const fetchVariations = useCallback(async () => {
     if (!invoiceId) return;
-    const fetchVariations = async () => {
-      setLoadingVariations(true);
-      try {
-        const response = await fetch(`/api/invoices/${invoiceId}/variations`);
-        if (response.ok) {
-          const data = await response.json();
-          setVariations(data.variations ?? []);
-        }
-      } catch (error) {
-        console.error("Failed to fetch variations:", error);
-      } finally {
-        setLoadingVariations(false);
-      }
-    };
-    fetchVariations();
+    setLoadingVariations(true);
+    setVariationsFailed(false);
+    try {
+      const response = await fetch(`/api/invoices/${invoiceId}/variations`);
+      if (!response.ok) throw new Error(`Variations answered ${response.status}`);
+      const data = await response.json();
+      setVariations(data.variations ?? []);
+    } catch (error) {
+      console.error("Failed to fetch variations:", error);
+      setVariationsFailed(true);
+    } finally {
+      setLoadingVariations(false);
+    }
   }, [invoiceId]);
+
+  useEffect(() => {
+    void fetchVariations();
+  }, [fetchVariations]);
 
   const fetchInvoice = async () => {
     if (!invoiceId) return;
+    const load = ++newestLoad.current;
+    const isNewest = () => load === newestLoad.current;
 
     try {
       setLoading(true);
@@ -210,12 +245,15 @@ export default function InvoiceDetailPage({
       const response = await fetch(`/api/invoices/${invoiceId}`);
       if (response.ok) {
         const data = await response.json();
-        setInvoice(data.invoice);
+        if (isNewest()) setInvoice(data.invoice);
       } else {
+        const problem = await parseApiError(response);
+        if (!isNewest()) return;
         setInvoice(null);
-        setLoadError(await parseApiError(response));
+        setLoadError(problem);
       }
     } catch (error) {
+      if (!isNewest()) return;
       setInvoice(null);
       setLoadError({
         code: "NETWORK",
@@ -224,29 +262,90 @@ export default function InvoiceDetailPage({
       });
       console.error("Failed to fetch invoice:", error);
     } finally {
-      setLoading(false);
+      if (isNewest()) setLoading(false);
     }
   };
 
+  const typedPayment = {
+    amount: Math.round(parseFloat(paymentAmount) * 100), // Convert to cents
+    paymentMethod,
+    reference: paymentReference || null,
+    notes: paymentNotes || null,
+  };
+  // As it is now, for an answer that comes back later.
+  const typedNow = useRef("");
+  typedNow.current = JSON.stringify(typedPayment);
+
+  const clearPaymentForm = () => {
+    setPaymentAmount("");
+    setPaymentReference("");
+    setPaymentNotes("");
+  };
+
+  /**
+   * Tells the person about a payment whose answer never came and which was
+   * recorded after all. True when there was one, so it is on the invoice now.
+   */
+  const sayWhatWasRecorded = async () => {
+    if (!invoiceId || !userId) return false;
+    const recorded = await settlePaymentIntents({ userId, invoiceId });
+    if (recorded.length === 0) return false;
+    // Left on the form, the payment that was recorded is one press from being
+    // recorded again. Another one being typed stays.
+    if (recorded.some(({ details }) => details === typedNow.current)) clearPaymentForm();
+    const amounts = recorded.map(
+      ({ details }) => `$${(JSON.parse(details).amount / 100).toFixed(2)}`,
+    );
+    toast.success(
+      `Your earlier payment of ${amounts.join(" and ")} was recorded. If you have another one to record, add it now.`,
+    );
+    await fetchInvoice();
+    return true;
+  };
+
   const handleSendInvoice = async () => {
-    if (!invoiceId) return;
+    if (!invoiceId || !invoice) return;
 
     try {
+      // Another version on the screen is another send.
+      const version = invoice.updatedAt;
+      if (sendKey.current?.version !== version) sendKey.current = null;
+      sendKey.current ??= { key: `invoice-send:${crypto.randomUUID()}`, version };
       const response = await fetch(`/api/invoices/${invoiceId}/send`, {
         method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": sendKey.current.key,
+        },
+        body: JSON.stringify({ expectedUpdatedAt: version }),
       });
+      const answer = await response.json().catch(() => null);
+      if (response.ok && typeof answer?.confirmed !== "boolean") {
+        // Cut off: it may have gone. The key and the page stay as they are, so
+        // pressing Send again asks about this one and never sends another.
+        toast.error(
+          "We could not confirm the invoice was sent. Press Send again to check: it will not go twice.",
+        );
+        return;
+      }
+      if (response.status < 500 && response.status !== 409) {
+        sendKey.current = null;
+      }
 
       if (response.ok) {
-        toast.success("Invoice sent successfully");
+        if (answer.confirmed) toast.success("Invoice sent successfully");
+        else toast.error(EMAIL_NOT_CONFIRMED);
         fetchInvoice();
       } else {
-        const error = await response.json();
+        const error = answer ?? {};
         const message =
           (typeof error.error === "string" && error.error) ||
           error.error?.message ||
           error.message ||
           "Failed to send invoice";
         toast.error(message);
+        // Show what changed before it can be sent again.
+        if (response.status === 409) fetchInvoice();
       }
     } catch (error) {
       console.error("Failed to send invoice:", error);
@@ -309,7 +408,8 @@ export default function InvoiceDetailPage({
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!invoiceId || !invoice) return;
+    if (!invoiceId || !invoice || !userId) return;
+    const on = { userId, invoiceId };
 
     const amount = parseFloat(paymentAmount);
     if (isNaN(amount) || amount <= 0) {
@@ -317,35 +417,63 @@ export default function InvoiceDetailPage({
       return;
     }
 
-    if (amount > invoice.amountDue / 100) {
-      toast.error("Payment amount exceeds amount due");
-      return;
-    }
+    const typed = typedPayment;
 
     try {
       setRecordingPayment(true);
+      // An earlier try that was recorded is said first, so this one is only
+      // sent by someone who has seen it.
+      if (await sayWhatWasRecorded()) return;
+      const chosen = await choosePaymentIntent(on, typed, invoice.amountDue);
+      if ("refused" in chosen) {
+        if (chosen.refused === "check-last-try") fetchInvoice();
+        toast.error(
+          {
+            "over-balance": "Payment amount exceeds amount due",
+            "check-last-try":
+              "Your last try may already have been recorded. Check the payments on this invoice, then try again if it is not there.",
+            "not-kept":
+              "Nothing was recorded. This browser is not letting RestoreAssist keep a note of the payment, so it could be recorded twice. Allow site data for RestoreAssist, or use another browser.",
+          }[chosen.refused],
+        );
+        return;
+      }
+      const { intent } = chosen;
 
       const response = await fetch(`/api/invoices/${invoiceId}/payments`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amount: Math.round(amount * 100), // Convert to cents
-          paymentMethod,
-          reference: paymentReference || null,
-          notes: paymentNotes || null,
-        }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": intent.key,
+        },
+        body: intent.body,
       });
+      const answer = await response.json().catch(() => null);
+      // Recorded, or refused after looking for this very payment. Any other
+      // answer says nothing about an earlier try: being signed out, a page in
+      // place of an answer, or one that was cut off.
+      const recorded = response.ok && Boolean(answer?.payment?.id);
+      if (recorded || (response.status === 400 && answer)) {
+        clearPaymentIntent(on, intent.key);
+      }
 
-      if (response.ok) {
-        toast.success("Payment recorded successfully");
+      if (response.ok && !recorded) {
+        toast.error(
+          "We could not confirm the payment was recorded. Check the payments on this invoice, then try again if it is not there.",
+        );
+        fetchInvoice();
+      } else if (recorded) {
+        toast.success(
+          response.headers.get("Idempotent-Replayed")
+            ? "That payment was already recorded. It has not been added again. If this is another one, record it again."
+            : "Payment recorded successfully",
+        );
         setShowRecordPayment(false);
-        setPaymentAmount("");
-        setPaymentReference("");
-        setPaymentNotes("");
+        clearPaymentForm();
         fetchInvoice();
       } else {
-        const error = await response.json();
-        toast.error(error.message || "Failed to record payment");
+        toast.error(apiErrorMessage(answer) || "Failed to record payment");
+        fetchInvoice();
       }
     } catch (error) {
       console.error("Failed to record payment:", error);
@@ -369,13 +497,15 @@ export default function InvoiceDetailPage({
       });
 
       if (response.ok) {
-        const _data = await response.json();
-        toast.success(`Invoice synced successfully to ${provider}`);
-        fetchInvoice();
+        const { warning } = await response.json().catch(() => ({}));
+        if (warning) toast(warning, { duration: 15_000 });
+        else toast.success(`Invoice synced successfully to ${provider}`);
       } else {
-        const error = await response.json();
-        toast.error(error.error || `Failed to sync to ${provider}`);
+        const error = await response.json().catch(() => null);
+        toast.error(apiErrorMessage(error) || `Failed to sync to ${provider}`);
       }
+      // Either way the invoice now says how it went.
+      fetchInvoice();
     } catch (error) {
       console.error("Failed to sync invoice:", error);
       toast.error("An error occurred while syncing the invoice");
@@ -389,17 +519,20 @@ export default function InvoiceDetailPage({
 
     setDeleting(true);
     try {
-      const response = await fetch(`/api/invoices/${invoiceId}`, {
-        method: "DELETE",
-      });
+      const response = await fetch(deleteInvoiceUrl(invoice), { method: "DELETE" });
 
       if (response.ok) {
         setShowDeleteDialog(false);
         toast.success("Invoice deleted successfully");
         router.push("/dashboard/invoices");
       } else {
-        const error = await response.json();
-        toast.error(error.message || "Failed to delete invoice");
+        const error = await response.json().catch(() => null);
+        toast.error(apiErrorMessage(error) || "Failed to delete invoice");
+        // Show what changed before it can be deleted.
+        if (response.status === 409) {
+          setShowDeleteDialog(false);
+          fetchInvoice();
+        }
       }
     } catch (error) {
       console.error("Failed to delete invoice:", error);
@@ -503,7 +636,8 @@ export default function InvoiceDetailPage({
   const canEdit = draft;
   const canDelete = draft || cancelled;
   const canSend = draft;
-  const canRecordPayment = !draft && !cancelled && invoice.amountDue > 0;
+  const canRecordPayment =
+    isOutstanding(invoice.status) && invoice.amountDue > 0;
 
   return (
     <div className="space-y-6 pb-12">
@@ -708,6 +842,25 @@ export default function InvoiceDetailPage({
         )}
       </div>
 
+      {lastEmailUnconfirmed(invoice) && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          <AlertTriangle className="h-4 w-4" aria-hidden />
+          <span className="flex-1">{EMAIL_NOT_CONFIRMED}</span>
+          {invoice.status === "SENT" && (
+            <button
+              type="button"
+              onClick={handleSendInvoice}
+              className="min-h-11 rounded-lg border border-amber-400 px-4 font-medium"
+            >
+              Send it again
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Sync Error Display */}
       {invoice.externalSyncStatus === "FAILED" && invoice.externalSyncError && (
         <div className="bg-red-500/10 border border-red-500/20 rounded-lg p-4">
@@ -858,24 +1011,24 @@ export default function InvoiceDetailPage({
                     {(
                       (invoice.subtotalExGST -
                         (invoice.shippingAmount ?? 0) +
-                        (invoice.discountAmount ?? 0)) /
+                        shownDiscountCents(invoice)) /
                       100
                     ).toFixed(2)}
                   </span>
                 </div>
-                {invoice.discountAmount && invoice.discountAmount > 0 && (
+                {shownDiscountCents(invoice) > 0 && (
                   <div className="flex justify-between text-sm text-success">
                     <span>Discount</span>
-                    <span>-${(invoice.discountAmount / 100).toFixed(2)}</span>
+                    <span>-${(shownDiscountCents(invoice) / 100).toFixed(2)}</span>
                   </div>
                 )}
-                {invoice.shippingAmount && invoice.shippingAmount > 0 && (
+                {(invoice.shippingAmount ?? 0) > 0 && (
                   <div className="flex justify-between text-sm">
                     <span className="text-slate-600 dark:text-slate-400">
                       Shipping
                     </span>
                     <span className="font-medium text-slate-900 dark:text-white">
-                      ${(invoice.shippingAmount / 100).toFixed(2)}
+                      ${((invoice.shippingAmount ?? 0) / 100).toFixed(2)}
                     </span>
                   </div>
                 )}
@@ -894,17 +1047,21 @@ export default function InvoiceDetailPage({
                   </span>
                 </div>
                 {invoice.amountPaid > 0 && (
-                  <>
-                    <div className="flex justify-between text-sm text-success">
-                      <span>Amount Paid</span>
-                      <span>-${(invoice.amountPaid / 100).toFixed(2)}</span>
-                    </div>
-                    <div className="flex justify-between text-lg font-bold text-amber-600 dark:text-amber-400">
-                      <span>Amount Due</span>
-                      <span>${(invoice.amountDue / 100).toFixed(2)}</span>
-                    </div>
-                  </>
+                  <div className="flex justify-between text-sm text-success">
+                    <span>Amount Paid</span>
+                    <span>-${(invoice.amountPaid / 100).toFixed(2)}</span>
+                  </div>
                 )}
+                {!!invoice.creditedCents && (
+                  <div className="flex justify-between text-sm text-success">
+                    <span>Credit Applied</span>
+                    <span>-${(invoice.creditedCents / 100).toFixed(2)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between text-lg font-bold text-amber-600 dark:text-amber-400">
+                  <span>Amount Due</span>
+                  <span>${(invoice.amountDue / 100).toFixed(2)}</span>
+                </div>
               </div>
             </div>
           </div>
@@ -950,7 +1107,7 @@ export default function InvoiceDetailPage({
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                 Variations
               </h2>
-              {!loadingVariations && (
+              {!loadingVariations && !variationsFailed && (
                 <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                   {variations.length}
                 </span>
@@ -970,6 +1127,17 @@ export default function InvoiceDetailPage({
                     className="h-14 bg-slate-100 dark:bg-slate-700/50 rounded-lg animate-pulse"
                   />
                 ))}
+              </div>
+            ) : variationsFailed ? (
+              <div role="alert" className="text-sm text-slate-600 dark:text-slate-300">
+                The variations could not be loaded.{" "}
+                <button
+                  type="button"
+                  onClick={() => void fetchVariations()}
+                  className="font-medium text-brand-harbour-500 underline"
+                >
+                  Try again
+                </button>
               </div>
             ) : variations.length === 0 ? (
               <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -1148,7 +1316,6 @@ export default function InvoiceDetailPage({
                   value={paymentAmount}
                   onChange={(e) => setPaymentAmount(e.target.value)}
                   required
-                  max={(invoice.amountDue / 100).toFixed(2)}
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                 />
               </div>

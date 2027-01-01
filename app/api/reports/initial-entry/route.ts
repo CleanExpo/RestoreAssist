@@ -588,10 +588,11 @@ export async function POST(request: NextRequest) {
       // in one transaction. A refusal or failed insert leaves none of them.
       let report;
       let successPayload;
+      const own = await ownRecords(user.id);
       try {
         const result = await prisma.$transaction(async (tx) => {
           await deductCreditsAndTrackUsage(user.id, tx);
-          const match = await matchClientForReport(tx, user.id, {
+          const match = await matchClientForReport(tx, own, {
             name: data.clientName,
             email: clientEmail || null,
             phone: clientPhone || null,

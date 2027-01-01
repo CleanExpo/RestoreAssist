@@ -52,6 +52,7 @@ browser/mobile-pull-refresh.spec.ts      unrun:local-only browser check run by h
 browser/room-identity.spec.ts            unrun:local-only browser check run by hand through config/playwright.room-identity-local.config.ts; no workflow runs that config
 crm-health.spec.ts                       workflow:sketch-e2e.yml
 dashboard-connected-journey.spec.ts      workflow:sketch-e2e.yml
+demo-floor-plan-restorer.spec.ts         workflow:sketch-e2e.yml
 dr-nrpg-inbound-job.spec.ts              workflow:sketch-e2e.yml
 floorplan-upload-ai.spec.ts              workflow:sketch-e2e.yml
 third-party-report.spec.ts               workflow:sketch-e2e.yml
