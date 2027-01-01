@@ -94,7 +94,6 @@ const STRIPE_CLIENT = /["']@\/lib\/stripe["']|["']stripe["']|\bgetStripe\b/;
  * invoice's stale Checkout session after recording a payment.
  */
 const LIB_CALLERS: readonly string[] = [
-  "lib/integrations/xero/webhook-processor.ts",
   "lib/invoices/external-payment.ts",
   "lib/invoices/left-open-checkouts.ts",
   "lib/invoices/reconcile-stripe-payment-intent.ts",
@@ -149,7 +148,7 @@ const writerNames = Object.entries(LIB_WRITER_FILES).flatMap(([file, readers]) =
 const WRITER_CALL = new RegExp(`\\b(?:${writerNames.join("|")})\\b`);
 /** Reach a writer through a caller above, so a route that imports one is flagged too. */
 const LIB_CALLER_IMPORT = new RegExp(
-  `(?:${LIB_CALLERS.map((f) => f.replace(/\.ts$/, "")).join("|")}|lib/integrations/webhook-processor|lib/jobs/webhook-queue)["']`,
+  `(?:${LIB_CALLERS.map((f) => f.replace(/\.ts$/, "")).join("|")}|lib/integrations/webhook-processor|lib/integrations/xero/(?:webhook-processor|reconcile-invoice)|lib/jobs/webhook-queue)["']`,
 );
 
 const routes = sources("app/api")
