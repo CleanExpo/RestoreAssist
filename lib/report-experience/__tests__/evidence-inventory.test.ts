@@ -87,6 +87,7 @@ describe("evidence inventory", () => {
     ].sort();
     expect(silentLinks).toEqual([
       "Inspection.captureTokens",
+      "Inspection.meetTechnicianLinks",
       "Inspection.report",
       "Inspection.usageEvents",
       "Inspection.user",

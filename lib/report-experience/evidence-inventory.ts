@@ -252,6 +252,7 @@ export const INSPECTION_LINKS: Readonly<Record<string, LinkUse>> = {
   client: ["other", "one"],
   insurerProfile: ["other", "one"],
   captureTokens: ["system", "many"],
+  meetTechnicianLinks: ["system", "many"],
   clientEvidenceSubmissions: ["document", "many"],
   rooms: ["finding", "many"],
   mobileInspections: ["finding", "many"],

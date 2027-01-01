@@ -1,5 +1,6 @@
 "use client";
 
+import { containsBannedStandardNames } from "@/lib/meet-technician/banned-names";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
@@ -14,6 +15,7 @@ type ProfileForm = {
   logoUrl: string | null;
   primaryColor: string;
   accentColor: string;
+  aboutCopy: string;
   email: string;
 };
 
@@ -32,6 +34,7 @@ export function OrganizationProfileSetting() {
     logoUrl: null,
     primaryColor: "#1C2E47",
     accentColor: "#8A6B4E",
+    aboutCopy: "",
     email: "",
   });
   const [loading, setLoading] = useState(true);
@@ -54,6 +57,7 @@ export function OrganizationProfileSetting() {
           logoUrl: data?.logoUrl ?? null,
           primaryColor: data?.primaryColor ?? "#1C2E47",
           accentColor: data?.accentColor ?? "#8A6B4E",
+          aboutCopy: data?.aboutCopy ?? "",
           email: data?.email ?? "",
         });
       })
@@ -85,6 +89,7 @@ export function OrganizationProfileSetting() {
       setForm((prev) => ({
         ...prev,
         ...body.data,
+        aboutCopy: body.data?.aboutCopy ?? "",
         email: body.data?.email ?? "",
       }));
     } catch (error) {
@@ -290,6 +295,28 @@ export function OrganizationProfileSetting() {
                 />
               </div>
             </div>
+          </div>
+
+          <div className="space-y-2 text-sm text-slate-800 dark:text-slate-200">
+            <label htmlFor="org-bio">Business bio</label>
+            <textarea
+              id="org-bio"
+              rows={4}
+              maxLength={600}
+              value={form.aboutCopy}
+              onChange={(e) => setForm((f) => ({ ...f, aboutCopy: e.target.value }))}
+              className="block w-full rounded-md border border-slate-600 bg-white p-3 dark:bg-slate-900"
+            />
+            <p className="text-right">{form.aboutCopy.length}/600</p>
+            <p>
+              Shown to customers on your &apos;Meet your technician&apos; page. Don&apos;t name
+              IICRC or S500 here — those names won&apos;t be shown to customers.
+            </p>
+            {containsBannedStandardNames(form.aboutCopy) && (
+              <p role="alert" className="text-amber-800 dark:text-amber-300">
+                Remove the standard names to show this bio to customers.
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-700 pt-4">

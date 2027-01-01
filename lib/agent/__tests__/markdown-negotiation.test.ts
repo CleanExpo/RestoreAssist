@@ -38,7 +38,7 @@ describe("every published markdown page is negotiated", () => {
 describe("paths the app must own", () => {
   const OWNED = [
     "/api", "/auth", "/billing", "/capture", "/compliance", "/dashboard",
-    "/invite", "/invoices", "/portal", "/reports", "/setup", "/sign", "/_next",
+    "/invite", "/invoices", "/meet", "/portal", "/reports", "/setup", "/sign", "/_next",
   ];
   it("never answer a markdown request with a document or a markdown 404", () => {
     for (const root of OWNED) {
