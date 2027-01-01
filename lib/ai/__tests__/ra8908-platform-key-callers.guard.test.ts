@@ -764,7 +764,6 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       // lib/ai/contents-manifest.ts no longer imports the router: its caller
       // passes the workspace dispatcher (budget enforced, usage logged).
       "lib/ai/index.ts": ["model-router", "restoreassist-ai-client"],
-      "lib/ai/lifecycle/on-close.ts": ["model-router"],
       "lib/ai/model-router.ts": ["gemma-client", "restoreassist-ai-client"],
       "lib/ai/workspace-byok-dispatch.ts": ["model-router"],
       "lib/services/weakness-detection/llm-contradiction-check.ts": [

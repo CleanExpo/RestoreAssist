@@ -25,9 +25,15 @@ vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-const routeAiRequest = vi.fn();
-vi.mock("@/lib/ai/model-router", () => ({
-  routeAiRequest: (...a: unknown[]) => routeAiRequest(...a),
+const callAIProvider = vi.fn();
+vi.mock("@/lib/ai-provider", () => ({
+  getLatestAIIntegration: async () => ({
+    id: "pc_test",
+    name: "Anthropic Claude",
+    apiKey: "sk-ant-synthetic",
+    provider: "anthropic",
+  }),
+  callAIProvider: (...a: unknown[]) => callAIProvider(...a),
 }));
 vi.mock("@/lib/pulse/notify-client-change", () => ({
   notifyClientStepChange: async () => undefined,
@@ -325,7 +331,7 @@ async function seedJob(
 
 describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
   beforeAll(async () => {
-    routeAiRequest.mockResolvedValue({ text: "Job complete." });
+    callAIProvider.mockResolvedValue("Job complete.");
     const account = async (who: Person, role: "ADMIN" | "MANAGER" | "USER") => {
       const user = await prisma.user.create({
         data: {
@@ -883,13 +889,13 @@ describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
   });
 
   it("the paid invoice reaches the close summary and the owner closes the job", async () => {
-    routeAiRequest.mockClear();
+    callAIProvider.mockClear();
     const draft = await buildCloseSummary({
       inspectionId: jobs.forOwner.inspection,
       userId: people.owner.id,
     });
     expect(draft.ok).toBe(true);
-    expect(routeAiRequest.mock.calls[0]?.[0].userPrompt).toContain(
+    expect(callAIProvider.mock.calls[0]?.[1].prompt).toContain(
       "$1,100.00 AUD",
     );
 

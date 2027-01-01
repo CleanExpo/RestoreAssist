@@ -111,10 +111,10 @@ describe("POST /api/inspections/[id]/close-summary", () => {
       routeParams,
     );
     expect(res.status).toBe(200);
-    // Exactly these three: the job, the caller, the workspace. Nothing from the body.
+    // Exactly these two: the job and the caller. Nothing from the body.
     expect(buildCloseSummary).toHaveBeenCalledTimes(1);
     expect(buildCloseSummary.mock.calls[0]).toEqual([
-      { inspectionId: "ins_1", userId: "u_1", orgId: "ws_1" },
+      { inspectionId: "ins_1", userId: "u_1" },
     ]);
   });
 
