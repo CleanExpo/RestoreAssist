@@ -23,7 +23,7 @@ const DEMO_SWMS_DRAFT: SwmsDraft = {
         "Remove standing water before commencing restoration works",
       ],
       clauseRefs: [
-        "ANSI/IICRC S500:2021 §7.2 — Stabilisation: water removal sequence",
+        "AS-IICRC S500:2025 §7.2 — Stabilisation: water removal sequence",
       ],
     },
     {
@@ -36,12 +36,12 @@ const DEMO_SWMS_DRAFT: SwmsDraft = {
         "Antimicrobial application on affected porous materials",
         "Document moisture and drying per monitoring plan",
       ],
-      clauseRefs: ["ANSI/IICRC S500:2021 §9.2 — Category 2 protocols"],
+      clauseRefs: ["AS-IICRC S500:2025 §9.2 — Category 2 protocols"],
     },
   ],
   clauseRefs: [
-    "ANSI/IICRC S500:2021 §7.2 — Stabilisation: water removal sequence",
-    "ANSI/IICRC S500:2021 §9.2 — Category 2 protocols",
+    "AS-IICRC S500:2025 §7.2 — Stabilisation: water removal sequence",
+    "AS-IICRC S500:2025 §9.2 — Category 2 protocols",
   ],
   stateWhsRefs: ["Work Health and Safety Act 2011 (Qld)"],
   signatoriesRequired: ["Site supervisor", "Lead technician"],

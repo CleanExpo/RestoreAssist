@@ -39,7 +39,7 @@ describe("admin setup findings (17/12/2026 audit)", () => {
     expect(welcome).toContain("AS-IICRC S500:2025 as the reference standard");
     for (const src of [shell, welcome]) {
       expect(src).not.toMatch(/aligned to IICRC S500/);
-      expect(src).not.toMatch(/S500:2021/);
+      expect(src).not.toMatch(/S500:(?!2025)/);
     }
   });
 });

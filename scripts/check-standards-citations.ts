@@ -224,6 +224,14 @@ function scanText(file: string, text: string): void {
   });
 }
 
+/** A docs/ record with its date in its path (an audit, a handoff): history, kept as written. */
+const DATED_RECORD = /^docs[\\/].*\d{4}-?\d{2}-?\d{2}/;
+/**
+ * A copy of question bank v0. Its header says to change the bank at its source
+ * and never in place. Its clause references are stored, never shown.
+ */
+const QUESTION_BANK = join("lib", "finishing-engine", "question-bank.ts");
+
 function walk(dir: string, ext: RegExp, onFile: (f: string) => void): void {
   let entries: string[];
   try {
@@ -248,7 +256,7 @@ function walk(dir: string, ext: RegExp, onFile: (f: string) => void): void {
     const full = join(dir, entry);
     const st = statSync(full);
     if (st.isDirectory()) walk(full, ext, onFile);
-    else if (ext.test(entry)) onFile(full);
+    else if (ext.test(entry) && !DATED_RECORD.test(full) && full !== QUESTION_BANK) onFile(full);
   }
 }
 

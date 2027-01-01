@@ -109,8 +109,8 @@ number? See `docs/harness-runs/2026-12-21/hygienist-review.md`.
 2. **S500 edition: CORRECTED FINDING.** `STANDARDS_VERSIONS.S500 = 2021` is
    right: it is the ANSI original. The AU governing document is modelled by
    `AS_IICRC_ADOPTIONS` / `applicableStandard()` (AS-IICRC S500:2025). Knowledge
-   Factory citations now resolve per jurisdiction (AU → AS-IICRC, NZ → ANSI).
-   Remaining: about 1,000 hand-typed "S500:2021" lines in 232 files should move
+   Factory citations now resolve per jurisdiction (S500 is AS-IICRC S500:2025 in both).
+   Remaining: hand-typed edition lines should move
    to `applicableStandard()` — a staged migration, internal lines only while
    RA-8844 governs customer surfaces.
 3. **NZ asbestos and lead: DONE.** Presumption years come from the regulatory
