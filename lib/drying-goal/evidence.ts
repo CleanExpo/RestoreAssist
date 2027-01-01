@@ -82,7 +82,7 @@ const words = (text: string | null | undefined) =>
 const bareWords = (text: string) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 
 /** A humidity or temperature reading says nothing about how wet a material is. */
-const isMoisture = (row: DryingReading) =>
+export const isMoisture = (row: DryingReading) =>
   isMoistureContentUnit(row.unit) || meterScale(row.unit) !== null;
 
 type Db = Pick<PrismaClient, "moistureReading" | "sketchRoom">;
@@ -93,16 +93,21 @@ export async function loadDryingEvidence(db: Db, inspectionId: string): Promise<
     select: DRYING_READING_SELECT,
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
+  return { rows, sharedRoomNames: await loadSharedRoomNames(db, inspectionId) };
+}
+
+/** Room names that two rooms on this job's sketches share. */
+export async function loadSharedRoomNames(
+  db: Pick<Db, "sketchRoom">,
+  inspectionId: string,
+): Promise<string[]> {
   const rooms = await db.sketchRoom.findMany({
     where: { sketch: { inspectionId } },
     select: { name: true },
   });
   const seen = new Map<string, number>();
   for (const { name } of rooms) seen.set(words(name), (seen.get(words(name)) ?? 0) + 1);
-  return {
-    rows,
-    sharedRoomNames: [...seen].filter(([name, n]) => name && n > 1).map(([name]) => name).sort(),
-  };
+  return [...seen].filter(([name, n]) => name && n > 1).map(([name]) => name).sort();
 }
 
 /**

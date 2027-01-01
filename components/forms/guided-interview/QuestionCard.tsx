@@ -30,13 +30,26 @@ import { Badge } from "@/components/ui/badge";
 import { HelpCircle, Loader2, ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Question } from "@/lib/interview";
+import { answerProblem } from "@/lib/interview/answer-value";
+
+/** What is on a card and not saved, and why it was not. */
+export interface AnswerDraft {
+  answer: unknown;
+  problem: string | null;
+}
 
 interface QuestionCardProps {
   question: Question;
+  /** What the card opens with: something left unsaved, or the saved answer. */
+  initial?: AnswerDraft;
+  /** Told of every change, so that leaving the card loses nothing. */
+  onDraft?: (draft: AnswerDraft) => void;
+  /** Rejects, with why, when the answer was not saved. */
   onAnswer: (answer: any) => Promise<void> | void;
-  isLoading?: boolean;
-  answeredQuestions?: number;
+  /** Which question this is, of those that are asked. */
+  questionNumber?: number;
   totalQuestions?: number;
+  progressPercentage?: number;
 }
 
 /**
@@ -44,48 +57,63 @@ interface QuestionCardProps {
  */
 export function QuestionCard({
   question,
+  initial,
+  onDraft,
   onAnswer,
-  isLoading: _isLoading = false,
-  answeredQuestions = 0,
+  questionNumber = 1,
   totalQuestions = 0,
+  progressPercentage = 0,
 }: QuestionCardProps) {
-  const [answer, setAnswer] = useState<any>(null);
+  const [answer, setAnswerState] = useState<any>(initial?.answer ?? null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
+  const [problem, setProblem] = useState<string | null>(initial?.problem ?? null);
+  const [selectedItems, setSelectedItems] = useState<Set<string>>(
+    new Set(Array.isArray(initial?.answer) ? initial.answer : []),
+  );
+
+  // Nothing changes while an answer is being saved: what is on the card is
+  // what was sent.
+  const setAnswer = useCallback(
+    (next: unknown) => {
+      if (isSubmitting) return;
+      setAnswerState(next);
+      // That was about what was there before.
+      setProblem(null);
+      onDraft?.({ answer: next, problem: null });
+    },
+    [isSubmitting, onDraft],
+  );
 
   /**
    * Handle question answer
    */
   const handleSubmit = useCallback(async () => {
-    if (answer === null || answer === undefined || answer === "") {
-      return;
-    }
+    const invalid = answerProblem(question, answer);
+    setProblem(invalid);
+    if (invalid) return;
 
+    setIsSubmitting(true);
     try {
-      setIsSubmitting(true);
-
-      // Add a small delay for better UX (shows the button loading state)
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
       await onAnswer(answer);
-
-      // Reset for next question with a brief delay for smooth transition
-      setTimeout(() => {
-        setAnswer(null);
-        setSelectedItems(new Set());
-      }, 200);
     } catch (error) {
-      console.error("Error submitting answer:", error);
+      // What was entered stays, so it can be sent again.
+      const why =
+        error instanceof Error && error.message
+          ? error.message
+          : "Your answer was not saved. Check your connection and try again.";
+      setProblem(why);
+      onDraft?.({ answer, problem: why });
     } finally {
       setIsSubmitting(false);
     }
-  }, [answer, onAnswer]);
+  }, [answer, onAnswer, onDraft, question]);
 
   /**
    * Handle checkbox selection for multiselect
    */
   const handleCheckboxChange = useCallback(
     (value: string, checked: boolean) => {
+      if (isSubmitting) return;
       const newSelected = new Set(selectedItems);
       if (checked) {
         newSelected.add(value);
@@ -95,17 +123,19 @@ export function QuestionCard({
       setSelectedItems(newSelected);
       setAnswer(Array.from(newSelected));
     },
-    [selectedItems],
+    [isSubmitting, selectedItems, setAnswer],
   );
 
   /**
    * Render appropriate input based on question type
    */
   const renderInput = () => {
+    // An older interview can hold a yes or no as true or false.
+    const chosen = answer === true ? "yes" : answer === false ? "no" : answer;
     switch (question.type) {
       case "yes_no":
         return (
-          <RadioGroup value={answer} onValueChange={setAnswer}>
+          <RadioGroup value={chosen} onValueChange={setAnswer}>
             <div className="flex items-center space-x-2">
               <RadioGroupItem value="yes" id="yes" />
               <Label htmlFor="yes" className="cursor-pointer">
@@ -129,7 +159,7 @@ export function QuestionCard({
 
       case "multiple_choice":
         return (
-          <RadioGroup value={answer} onValueChange={setAnswer}>
+          <RadioGroup value={chosen} onValueChange={setAnswer}>
             <div className="space-y-3">
               {question.options?.map((option) => (
                 <div
@@ -231,7 +261,7 @@ export function QuestionCard({
           <Input
             type="number"
             placeholder={question.exampleAnswer || "Enter a number..."}
-            value={answer || ""}
+            value={answer ?? ""}
             onChange={(e) =>
               setAnswer(e.target.value ? Number(e.target.value) : "")
             }
@@ -244,7 +274,7 @@ export function QuestionCard({
             <Input
               type="number"
               placeholder="Value"
-              value={answer?.value || ""}
+              value={answer?.value ?? ""}
               onChange={(e) =>
                 setAnswer({
                   ...answer,
@@ -305,7 +335,7 @@ export function QuestionCard({
               <div className="flex-shrink-0 mt-1">
                 <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-primary/20 to-primary/10 flex items-center justify-center border border-primary/20">
                   <span className="text-sm font-bold text-primary">
-                    {answeredQuestions + 1}
+                    {questionNumber}
                   </span>
                 </div>
               </div>
@@ -351,47 +381,18 @@ export function QuestionCard({
       <CardContent className="space-y-6 pt-2">
         {/* Input field */}
         <div className="space-y-4">
-          <div className="animate-in fade-in slide-in-from-bottom-2 duration-300">
+          <fieldset
+            disabled={isSubmitting}
+            className="animate-in fade-in slide-in-from-bottom-2 duration-300"
+          >
             {renderInput()}
-          </div>
+          </fieldset>
         </div>
 
-        {/* Field mappings info - Enhanced */}
-        {question.fieldMappings && question.fieldMappings.length > 0 && (
-          <div className="bg-gradient-to-r from-emerald-50 to-green-50 dark:from-emerald-950/30 dark:to-green-950/30 border-2 border-emerald-200/80 dark:border-emerald-800/60 rounded-xl p-4 shadow-sm">
-            <div className="flex items-start gap-2 mb-3">
-              <div className="w-5 h-5 rounded-full bg-emerald-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                <div className="w-2 h-2 rounded-full bg-emerald-500" />
-              </div>
-              <div className="flex-1">
-                <p className="text-sm font-semibold text-success mb-1">
-                  Auto-population Preview
-                </p>
-                <p className="text-xs text-success">
-                  Answering this question will automatically fill{" "}
-                  {question.fieldMappings.length} field
-                  {question.fieldMappings.length > 1 ? "s" : ""} in your report
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2 mt-3">
-              {question.fieldMappings.map((mapping, idx) => (
-                <div
-                  key={idx}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-success-subtle text-success-subtle-foreground border border-success-subtle-foreground/30"
-                >
-                  <span className="text-xs font-medium">
-                    {mapping.formFieldId}
-                  </span>
-                  {mapping.confidence < 100 && (
-                    <span className="text-[10px] text-success">
-                      {mapping.confidence}%
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
+        {problem && (
+          <p role="alert" className="text-sm font-medium text-destructive">
+            {problem}
+          </p>
         )}
 
         {/* Submit button - Enhanced */}
@@ -426,22 +427,21 @@ export function QuestionCard({
         </div>
 
         {/* Progress indicator - Enhanced */}
-        {answeredQuestions > 0 && totalQuestions > 0 && (
+        {totalQuestions > 0 && (
           <div className="pt-2 border-t border-border/50">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>
-                Question {answeredQuestions + 1} of {totalQuestions}
+                Question {questionNumber} of {totalQuestions}
               </span>
               <span className="font-medium">
-                {Math.round(((answeredQuestions + 1) / totalQuestions) * 100)}%
-                complete
+                {progressPercentage}% complete
               </span>
             </div>
             <div className="mt-2 h-1.5 bg-muted rounded-full overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-primary to-primary/80 rounded-full transition-all duration-500 ease-out"
                 style={{
-                  width: `${((answeredQuestions + 1) / totalQuestions) * 100}%`,
+                  width: `${progressPercentage}%`,
                 }}
               />
             </div>

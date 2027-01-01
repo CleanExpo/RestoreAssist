@@ -10,6 +10,7 @@
  */
 import { isChargeable } from "@/lib/invoices/chargeable";
 import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
+import { recordExternalInvoicePayment } from "@/lib/invoices/external-payment";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import * as PrismaPackage from "@prisma/client";
@@ -240,7 +241,7 @@ const creditEvidence = () =>
 
 /** "Paid This Month" on the invoices page, from the real route. */
 async function paidThisMonth() {
-  await db.invoice.updateMany({ data: { paidDate: new Date() } });
+  await db.invoicePayment.updateMany({ data: { paymentDate: new Date() } });
   const res = await analytics(new NextRequest("http://localhost/api/invoices/analytics"));
   return (await res.json()).stats.paidThisMonth;
 }
@@ -278,6 +279,28 @@ describe("each Xero path records the payment it settles", () => {
     });
     expect(await db.invoiceAuditLog.count({ where: { action: "payment_received" } })).toBe(1);
   });
+});
+
+it("is paid in full on the day the last of the money came, in whatever order it is heard of", async () => {
+  await db.invoicePayment.create({
+    data: {
+      id: "later", amount: 10_000, currency: "AUD", paymentMethod: "CASH",
+      paymentDate: new Date("2025-12-20"), invoiceId: "inv-1", userId: "user-1", reconciled: false,
+    },
+  });
+  await db.invoice.updateMany({ data: { amountPaid: 10_000, amountDue: 100_000, status: "PARTIALLY_PAID" } });
+  await recordExternalInvoicePayment({
+    invoiceId: "inv-1",
+    invoiceScope: { externalInvoiceId: XERO_INVOICE, externalSyncProvider: "XERO", userId: "user-1", workspaceId: null },
+    provider: "XERO",
+    externalInvoiceId: XERO_INVOICE,
+    invoice: { userId: "user-1", currency: "AUD" },
+    payment: {
+      externalPaymentId: "pay-1", amountCents: 100_000, paymentDate: new Date("2025-12-01"), reference: null, notes: "",
+    },
+  });
+  const { status, paidDate } = await db.invoice.findUniqueOrThrow({ where: { id: "inv-1" } });
+  expect({ status, paidDate }).toEqual({ status: "PAID", paidDate: new Date("2025-12-20") });
 });
 
 describe("an online payment page opened for the old balance", () => {

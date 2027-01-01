@@ -26,6 +26,7 @@ import {
   MOISTURE_GUIDE_VALUES,
   dryingGoalAchievedMessage,
   dryingGoalCertificate,
+  isProgressReading,
 } from "@/lib/iicrc-dry-standards";
 import { resolveTimeZone } from "@/lib/calendar/zoned-time";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
@@ -51,6 +52,7 @@ import {
   signOffRecord,
   type DryingJudgement,
   type MeasuredAgain,
+  isMoisture,
 } from "@/lib/drying-goal/evidence";
 
 // Guide snapshot stored on the record at POST. At evaluation time a job's
@@ -199,12 +201,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       };
 
       // Read the highest initial moisture reading for this inspection (if any)
-      const readings = await prisma.moistureReading.findMany({
-        where: { inspectionId },
-        select: { moistureLevel: true, surfaceType: true },
-        take: 200,
-        orderBy: { recordedAt: "desc" },
-      });
+      const readings = judged.evidence.rows.filter((r) => isMoisture(r) && isProgressReading(r));
 
       if (readings.length > 0) {
         const maxMC = Math.max(

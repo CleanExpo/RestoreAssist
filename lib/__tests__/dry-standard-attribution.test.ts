@@ -136,8 +136,8 @@ describe("built output carries no standard label on the moisture goal", () => {
       lossSourceIdentified: true,
       affectedAreaM2: 12,
       moistureReadings: [
-        { location: "Lounge", surfaceType: "timber", moistureLevel: 22, target: 12.5, targetBasis: "reference", status: "WET" },
-        { location: "Hall", surfaceType: "carpet", moistureLevel: 9, target: 3, targetBasis: "guide", status: "DRYING" },
+        { location: "Lounge", surfaceType: "timber", reading: "22% WME", goal: { text: "≤12.5% WME", basis: "reference" }, status: "ABOVE GOAL" },
+        { location: "Hall", surfaceType: "carpet", reading: "9% MC", goal: { text: "≤3% MC", basis: "guide" }, status: "ABOVE GOAL" },
       ],
       equipment: [],
       totalEstimatedAmps: 0,

@@ -17,6 +17,7 @@
  * Falls back to <input capture="environment"> on web.
  */
 
+import { captureMoment, takenAtHeader } from "@/lib/offline/device-clock";
 import { useRef, useState } from "react";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
@@ -390,6 +391,7 @@ function MoistureConfirm({
       return;
     }
 
+    const taken = captureMoment();
     setSaving(true);
     setError(null);
 
@@ -449,6 +451,7 @@ function MoistureConfirm({
         inspectionId,
         firstSentAt,
         capturedBy,
+        taken,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -486,6 +489,7 @@ function MoistureConfirm({
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });
@@ -755,6 +759,7 @@ function EnvironmentalConfirm({
       return;
     }
 
+    const taken = captureMoment();
     setSaving(true);
     setError(null);
 
@@ -806,6 +811,7 @@ function EnvironmentalConfirm({
         inspectionId,
         firstSentAt,
         capturedBy,
+        taken,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -835,6 +841,7 @@ function EnvironmentalConfirm({
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });

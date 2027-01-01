@@ -29,7 +29,7 @@ const MUTATION_ID_HEADER = "x-restoreassist-mutation-id";
 const TTL_MS = 24 * 60 * 60 * 1000; // 24h — matches Stripe
 const MAX_KEY_LEN = 255;
 const MIN_KEY_LEN = 8;
-const MAX_BODY_CACHE_BYTES = 1_000_000; // 1MB — skip caching larger responses
+export const MAX_BODY_CACHE_BYTES = 1_000_000; // 1MB — skip caching larger responses
 
 type IdempotencyStatus = "PENDING" | "COMPLETE";
 
@@ -636,6 +636,15 @@ export async function withIdempotency(
     handler: () => handler(bodyText),
     successCompletedInHandler: options.successCompletedInHandler,
   });
+}
+
+/**
+ * For a write that is safe to send twice: the key keeps two from running at
+ * once, and a retry is answered from what is saved now, never from a copy.
+ */
+export function neverReplayed(response: NextResponse): NextResponse {
+  response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  return response;
 }
 
 /** Test-only: clear the durable idempotency store between tests. */

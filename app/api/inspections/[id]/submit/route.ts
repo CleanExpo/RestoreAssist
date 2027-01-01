@@ -52,6 +52,8 @@ import { InspectionStatus } from "@prisma/client";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
 import { notifyOfficeOfSubmittedVisit } from "@/lib/office-notice/submit-notice";
 import { attendanceDateFromVisits } from "@/lib/site-visits/attendance-date";
+import { DRYING_READING_SELECT, type DryingReading } from "@/lib/drying-goal/evidence";
+import { currentReadings, wettestPerSurface } from "@/lib/moisture/current-readings";
 import { linkedReadingsAreaConflict, readingMatchesArea, unlinkedReadingsAreaAmbiguity } from "@/lib/moisture/reading-room-join";
 
 // POST - Submit inspection for processing
@@ -110,14 +112,8 @@ export async function POST(
             // reading's record out of that count.
             where: { invalidatedAt: null },
             select: {
-              id: true,
-              location: true,
-              sketchRoomId: true,
-              isBaseline: true,
-              sketchRoom: { select: { id: true, name: true } },
-              surfaceType: true,
-              moistureLevel: true,
-              depth: true,
+              ...DRYING_READING_SELECT,
+              sketchRoom: { select: { id: true, name: true, floorNumber: true } },
             },
           },
           affectedAreas: {
@@ -769,13 +765,12 @@ async function processInspectionComplete(
   );
 
   // Step 3: Check building code triggers
-  const maxMoisture = Math.max(
-    ...inspection.moistureReadings.map((r: any) => r.moistureLevel),
-    0,
-  );
+  // Only material readings count: never a reference, humidity or temperature.
+  const points = currentReadings(inspection.moistureReadings as DryingReading[]);
+  const maxMoisture = Math.max(...points.map(({ row }) => row.moistureLevel), 0);
 
-  const hasDrywall = inspection.moistureReadings.some(
-    (r: any) =>
+  const hasDrywall = points.some(
+    ({ row: r }) =>
       r.surfaceType?.toLowerCase().includes("drywall") ||
       r.surfaceType?.toLowerCase().includes("gyprock"),
   );
@@ -798,15 +793,13 @@ async function processInspectionComplete(
     class: primaryClass,
     waterSource: inspection.affectedAreas[0]?.waterSource || "Clean Water",
     affectedAreas: inspection.affectedAreas.map((area: any) => {
-      const matchedReading = inspection.moistureReadings.find((r: any) =>
-        readingMatchesArea(r, area),
-      );
       return {
         roomZoneId: area.roomZoneId,
         // determineScopeItems treats this field as m² (Australian metric).
         affectedSquareFootage: resolveAreaSqm(area),
-        surfaceType: matchedReading?.surfaceType,
-        moistureLevel: matchedReading?.moistureLevel,
+        // Every wet material in the room, or the wettest one's work is all
+        // that gets scoped.
+        materials: wettestPerSurface(points.filter(({ row }) => readingMatchesArea(row, area))),
       };
     }),
     buildingCodeRequirements: buildingCodeRequirements || undefined,

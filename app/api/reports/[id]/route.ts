@@ -27,6 +27,7 @@ import {
 } from "@/lib/billing/paid-base-plan";
 import { canSeeMoney, keepHiddenMoney, moneySafe, withoutMoneyWrites } from "@/lib/auth/redact-money";
 import { claimTypeChangeRefusal } from "@/lib/claims/claim-profiles";
+import { checkReportCustomer, customerMovedRefusal, isGone } from "@/lib/reports/report-customer";
 
 export async function GET(
   request: NextRequest,
@@ -392,6 +393,13 @@ export async function PUT(
         ? sanitizeString(body.description, 5000)
         : undefined;
 
+    const own = await ownRecords(session.user.id);
+    const customer = await checkReportCustomer(request, existingReport, own, {
+      clientName: sanitisedClientName,
+      shown: body.customerShown,
+    });
+    if (customer.refusal) return customer.refusal;
+
     // A finished report with no date, or only the one it was due, gets the one
     // its figures go by, so this edit doesn't move it. One saved since the
     // report was read stands.
@@ -409,7 +417,8 @@ export async function PUT(
 
     // Update the report with the same field mapping as POST
     const updatedReport = await prisma.report.update({
-      where: { id, ...(await ownRecords(session.user.id)) },
+      // Its customer still so as it is written.
+      where: { id, ...own, ...customer.where },
       data: {
         // Basic fields (sanitised)
         title: sanitisedTitle,
@@ -530,7 +539,11 @@ export async function PUT(
           },
         },
       },
+    }).catch((error: unknown) => {
+      if (isGone(error)) return null;
+      throw error;
     });
+    if (!updatedReport) return customerMovedRefusal(request);
 
     // RA-8281 B1 round 13: a saved row answers with its equipment priced now,
     // never the cached rate or the cached equipmentCostTotal.

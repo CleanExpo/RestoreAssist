@@ -6,7 +6,7 @@
  * watching Postgres. Runs only with DATABASE_URL (CI Unit Tests job,
  * npm run test:db).
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import type { Prisma } from "@prisma/client";
 
@@ -22,6 +22,7 @@ vi.mock("@/lib/pulse/notify-client-change", () => ({
 import { prisma } from "@/lib/prisma";
 import { waitsBehind } from "@/lib/__tests__/helpers/waits-behind";
 import { transition } from "@/lib/progress/service";
+import { __resetRateLimitStore } from "@/lib/rate-limiter";
 import { GET, POST, PUT } from "../route";
 import { PATCH as groupReadings } from "../../group-readings/route";
 
@@ -160,6 +161,35 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     expect(await goalOf(job.id)).toEqual({ goalAchieved: false, signedOffBy: null });
     // A refusal leaves the job as it was, so it never looks freshly worked on.
     expect(await touched()).toEqual(before);
+  });
+
+  it("the drying projection still counts a high first reading behind 200 newer ones (RA-9362)", async () => {
+    const job = await seedDryJob("long history");
+    await prisma.moistureReading.create({
+      data: reading(job.id, { location: "Kitchen", moistureLevel: 40, recordedAt: new Date("2026-01-01T00:00:00Z") }),
+    });
+    await prisma.moistureReading.createMany({
+      data: Array.from({ length: 201 }, () => reading(job.id, { moistureLevel: 8 })),
+    });
+    const res = await GET(new NextRequest(`http://localhost/api/inspections/${job.id}/drying-goal`), {
+      params: Promise.resolve({ id: job.id }),
+    });
+    expect((await res.json()).projectedCompletion.day).toBeGreaterThan(0);
+  });
+
+  it("the drying projection leaves out withdrawn readings and humidity (RA-9362)", async () => {
+    const job = await seedDryJob("withdrawn history");
+    const old = { location: "Kitchen", recordedAt: new Date("2026-01-01T00:00:00Z") };
+    await prisma.moistureReading.create({
+      data: { ...reading(job.id, { ...old, moistureLevel: 40 }), invalidatedAt: new Date() },
+    });
+    await prisma.moistureReading.create({
+      data: { ...reading(job.id, { ...old, moistureLevel: 70 }), unit: "RH" },
+    });
+    const res = await GET(new NextRequest(`http://localhost/api/inspections/${job.id}/drying-goal`), {
+      params: Promise.resolve({ id: job.id }),
+    });
+    expect((await res.json()).projectedCompletion.day).toBe(0);
   });
 
   const step = (reportId: string, key: "certify_drying" | "initiate_closeout" = "certify_drying") =>
@@ -319,6 +349,75 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
       if (what === "started") {
         expect(await prisma.dryingGoalRecord.count({ where: { inspectionId: job.id } })).toBe(0);
       }
+    });
+  });
+
+  describe("grouping readings (RA-8804)", () => {
+    const group = async (id: string, assignments: unknown) =>
+      (
+        await groupReadings(
+          new NextRequest(`http://localhost/api/inspections/${id}/group-readings`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ assignments, clearUnlisted: true }),
+          }),
+          { params: Promise.resolve({ id }) },
+        )
+      ).status;
+
+    // The route takes ten a minute from one person.
+    beforeEach(() => __resetRateLimitStore());
+
+    it("a reading deleted or withdrawn since the preview refuses the lot", async () => {
+      const job = await seedDryJob("stale groups");
+      const labels = () =>
+        prisma.moistureReading.findMany({
+          where: { inspectionId: job.id },
+          select: { id: true, affectedArea: true },
+          orderBy: { id: "asc" },
+        });
+      const { id: withdrawn } = await prisma.moistureReading.findFirstOrThrow({
+        where: { inspectionId: job.id, id: { not: job.hall } },
+      });
+      await prisma.moistureReading.update({ where: { id: withdrawn }, data: { invalidatedAt: new Date() } });
+      await prisma.moistureReading.updateMany({ where: { inspectionId: job.id }, data: { affectedArea: "As it was" } });
+      const before = await labels();
+      for (const readingIds of [["gone"], [job.hall, "gone"], [job.hall, withdrawn]]) {
+        expect(await group(job.id, [{ name: "Ground floor", readingIds }]), readingIds.join()).toBe(409);
+      }
+      expect(await labels()).toEqual(before);
+      // The one still there can be grouped by itself.
+      expect(await group(job.id, [{ name: "Ground floor", readingIds: [job.hall] }])).toBe(200);
+    });
+
+    it("one bad group refuses the lot and leaves every label", async () => {
+      const job = await seedDryJob("bad groups");
+      const hall = { name: "Ground floor", readingIds: [job.hall] };
+      const labels = () =>
+        prisma.moistureReading.findMany({
+          where: { inspectionId: job.id },
+          select: { id: true, affectedArea: true },
+          orderBy: { id: "asc" },
+        });
+      await prisma.moistureReading.updateMany({
+        where: { inspectionId: job.id },
+        data: { affectedArea: "As it was" },
+      });
+      const before = await labels();
+      for (const bad of [
+        [null],
+        [hall, null],
+        [hall, { name: " ", readingIds: ["x"] }],
+        [hall, { name: "Upstairs", readingIds: [] }],
+        [hall, { name: "Upstairs", readingIds: ["x", 7] }],
+        [hall, { name: "Upstairs", readingIds: [job.hall] }],
+      ]) {
+        expect(await group(job.id, bad), JSON.stringify(bad)).toBe(400);
+      }
+      expect(await labels()).toEqual(before);
+      // The same reading listed twice in one group is only one reading.
+      expect(await group(job.id, [{ ...hall, readingIds: [job.hall, job.hall] }])).toBe(200);
+      expect((await labels()).find((r) => r.id === job.hall)!.affectedArea).toBe("Ground floor");
     });
   });
 });

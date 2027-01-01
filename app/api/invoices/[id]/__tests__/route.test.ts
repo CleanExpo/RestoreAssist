@@ -13,19 +13,28 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
 
 const txInvoiceUpdate = vi.fn();
-const txLineItemDeleteMany = vi.fn();
+const txSavedLines = vi.fn();
 const txAuditCreate = vi.fn();
+const txSavedAdjustments = vi.fn();
+const txLineTotals = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     invoice: { findUnique: vi.fn() },
+    invoiceLineItem: { findMany: vi.fn() },
     $transaction: vi.fn(async (cb: any) =>
       cb({
         // D-025 row lock; its effect is proven in the DB integration test.
         // RA-8273: the row lock now returns the locked status row.
         $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
-        invoiceLineItem: { deleteMany: txLineItemDeleteMany },
-        invoice: { update: txInvoiceUpdate },
+        invoiceLineItem: {
+          findMany: txSavedLines,
+          aggregate: txLineTotals,
+        },
+        invoice: {
+          update: txInvoiceUpdate,
+          findUniqueOrThrow: txSavedAdjustments,
+        },
         invoiceAuditLog: { create: txAuditCreate },
       }),
     ),
@@ -39,12 +48,22 @@ import { PUT } from "../route";
 const mockSession = getServerSession as unknown as ReturnType<typeof vi.fn>;
 const p = prisma as unknown as {
   invoice: { findUnique: ReturnType<typeof vi.fn> };
+  invoiceLineItem: { findMany: ReturnType<typeof vi.fn> };
   $transaction: ReturnType<typeof vi.fn>;
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
   mockSession.mockResolvedValue({ user: { id: "u_1" } });
+  txSavedLines.mockResolvedValue([]);
+  p.invoiceLineItem.findMany.mockResolvedValue([]);
+  txSavedAdjustments.mockResolvedValue({
+    updatedAt: new Date(OPENED),
+    discountAmount: null,
+    discountPercentage: null,
+    shippingAmount: null,
+  });
+  txLineTotals.mockResolvedValue({ _sum: { subtotal: 20000, gstAmount: 2000 } });
   // Existing DRAFT invoice owned by the user.
   p.invoice.findUnique.mockResolvedValue({
     id: "inv_1",
@@ -56,10 +75,12 @@ beforeEach(() => {
   });
 });
 
-const putReq = (body: unknown) =>
+/** Only the version the caller opened is changed. */
+const OPENED = "2026-10-03T01:00:00.000Z";
+const putReq = (body: any) =>
   new NextRequest("http://localhost/api/invoices/inv_1", {
     method: "PUT",
-    body: JSON.stringify(body),
+    body: JSON.stringify({ expectedUpdatedAt: OPENED, ...body }),
     headers: { "content-type": "application/json" },
   });
 
@@ -103,7 +124,9 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
 
   // RA-7650: a generated invoice can carry a negative "Rounding" line, and the
   // draft must still save.
-  it("saves a draft carrying a negative Rounding line", async () => {
+  it("saves a draft carrying the negative Rounding line it was generated with", async () => {
+    p.invoiceLineItem.findMany.mockResolvedValue([{ id: "rounding", subtotal: -268 }]);
+    txSavedLines.mockResolvedValue([{ id: "rounding", gstRate: 10 }]);
     let captured: any;
     txInvoiceUpdate.mockImplementation(async (arg: any) => {
       captured = arg;
@@ -115,6 +138,7 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
         lineItems: [
           { description: "Drying", quantity: 1, unitPrice: 11177 },
           {
+            id: "rounding",
             description: "Rounding",
             category: "Rounding",
             quantity: 1,
@@ -147,11 +171,14 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
   });
 
   it("rejects Rounding lines that take the invoice below zero", async () => {
+    p.invoiceLineItem.findMany.mockResolvedValue([{ id: "rounding", subtotal: -268 }]);
+    txSavedLines.mockResolvedValue([{ id: "rounding", gstRate: 10 }]);
     const res = await PUT(
       putReq({
         lineItems: [
           { description: "Drying", quantity: 1, unitPrice: 100 },
           {
+            id: "rounding",
             description: "Rounding",
             category: "Rounding",
             quantity: 1,
@@ -163,7 +190,8 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
     );
 
     expect(res.status).toBe(400);
-    expect(p.$transaction).not.toHaveBeenCalled();
+    expect((await res.json()).error.message).toMatch(/less than zero/);
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 
   it("accepts valid line items and persists correct, finite totals", async () => {
@@ -221,25 +249,13 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
     expect(data.amountDue).toBe(18900);
   });
 
-  it("rounds fractional-cent unit prices instead of truncating", async () => {
-    let captured: any;
-    txInvoiceUpdate.mockImplementation(async (arg: any) => {
-      captured = arg;
-      return { id: "inv_1", ...arg.data, lineItems: [] };
-    });
-
+  it("refuses part of a cent instead of rounding or cutting it", async () => {
     const res = await PUT(putReq({
-      // 1 x 1099.9 cents: parseInt truncated to 1099 (understated).
-      // Math.round(parseFloat(...)) rounds to 1100 cents (correct nearest cent).
       lineItems: [{ description: "Drying", quantity: 1, unitPrice: 1099.9 }],
     }), { params });
 
-    expect(res.status).toBe(200);
-    const data = captured.data;
-    expect(data.subtotalExGST).toBe(1100);
-    expect(data.gstAmount).toBe(110);
-    expect(data.totalIncGST).toBe(1210);
-    expect(data.amountDue).toBe(1210);
+    expect(res.status).toBe(400);
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 
   it("uses the stored NZD invoice currency for newly supplied default-rate items", async () => {
@@ -279,9 +295,10 @@ describe("PUT /api/invoices/[id] adjustment-only validation (no lineItems)", () 
 
     expect(res.status).toBe(400);
     const json = await res.json();
-    expect(json.error.code).toBe("VALIDATION");
+    // Refused for the discount itself, checked against the locked figures.
+    expect(json.error).toMatchObject({ code: "VALIDATION", fields: { discountAmount: expect.any(String) } });
+    expect(p.$transaction).toHaveBeenCalledOnce();
     // Invoice never written — no corrupt discount reaches the ledger export.
-    expect(p.$transaction).not.toHaveBeenCalled();
     expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 
@@ -300,5 +317,246 @@ describe("PUT /api/invoices/[id] adjustment-only validation (no lineItems)", () 
     expect(p.$transaction).toHaveBeenCalledOnce();
     expect(txInvoiceUpdate).toHaveBeenCalledOnce();
     expect(captured.data.discountAmount).toBe(500);
+  });
+
+  const save = async (body: unknown) => {
+    let data: any;
+    txInvoiceUpdate.mockImplementation(async (arg: any) => {
+      data = arg.data;
+      return { id: "inv_1", ...arg.data, lineItems: [] };
+    });
+    const res = await PUT(putReq(body), { params });
+    expect(res.status).toBe(200);
+    return data;
+  };
+
+  it("moves the totals and the amount due with the discount", async () => {
+    const data = await save({ discountAmount: 500 });
+    expect(data).toMatchObject({
+      discountAmount: 500,
+      subtotalExGST: 19500,
+      gstAmount: 1950,
+      totalIncGST: 21450,
+      amountDue: 21450,
+    });
+  });
+
+  it("keeps a saved discount in the totals when only shipping changes", async () => {
+    txSavedAdjustments.mockResolvedValue({
+      updatedAt: new Date(OPENED),
+      discountAmount: 5000,
+      discountPercentage: null,
+      shippingAmount: 0,
+    });
+    const data = await save({ shippingAmount: 1000 });
+    expect(data).toMatchObject({
+      discountAmount: 5000,
+      shippingAmount: 1000,
+      subtotalExGST: 16000,
+      gstAmount: 1600,
+      totalIncGST: 17600,
+    });
+  });
+
+  it("clears a saved amount when a percentage replaces it", async () => {
+    txSavedAdjustments.mockResolvedValue({
+      updatedAt: new Date(OPENED),
+      discountAmount: 5000,
+      discountPercentage: null,
+      shippingAmount: null,
+    });
+    const data = await save({ discountPercentage: 10 });
+    expect(data).toMatchObject({
+      discountAmount: null,
+      discountPercentage: 10,
+      totalIncGST: 19800,
+    });
+  });
+
+  it("leaves the totals alone when no adjustment is sent", async () => {
+    const data = await save({ notes: "Gate code changed" });
+    expect(data).not.toHaveProperty("totalIncGST");
+    expect(data).not.toHaveProperty("discountAmount");
+  });
+});
+
+describe("PUT /api/invoices/[id] from a copy opened earlier", () => {
+  const opened = "2026-10-03T01:00:00.000Z";
+  const lineItems = [{ description: "Drying", quantity: 1, unitPrice: 20000 }];
+  const savedAt = (at: string) =>
+    txSavedAdjustments.mockResolvedValue({
+      updatedAt: new Date(at),
+      discountAmount: null,
+      discountPercentage: null,
+      shippingAmount: null,
+    });
+  const put = (body: object) =>
+    PUT(putReq({ ...body, expectedUpdatedAt: opened }), { params });
+
+  it.each([{ lineItems }, { notes: "Gate code changed" }])(
+    "keeps the newer version and writes nothing (%o)",
+    async (body) => {
+      savedAt("2026-10-03T01:05:00.000Z");
+      expect((await put(body)).status).toBe(409);
+      expect(txInvoiceUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ lineItems }, { notes: "Gate code changed" }])(
+    "saves over the version that was opened (%o)",
+    async (body) => {
+      savedAt(opened);
+      txInvoiceUpdate.mockResolvedValue({ id: "inv_1", lineItems: [] });
+      expect((await put(body)).status).toBe(200);
+      expect(txInvoiceUpdate).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([{ lineItems }, { notes: "Gate code changed" }, { discountAmount: 500 }])(
+    "refuses a page that does not say which version it opened (%o)",
+    async (body) => {
+      const res = await PUT(putReq({ ...body, expectedUpdatedAt: undefined }), { params });
+      expect(res.status).toBe(409);
+      expect(p.$transaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it("takes the public link off when the invoice goes to someone else", async () => {
+    txInvoiceUpdate.mockResolvedValue({ id: "inv_1", lineItems: [] });
+    await put({ customerEmail: "next@example.com" });
+    expect(txInvoiceUpdate.mock.calls[0][0].data).toMatchObject({
+      publicToken: null,
+      publicTokenExpiresAt: null,
+    });
+    await put({ notes: "Gate code changed" });
+    expect(txInvoiceUpdate.mock.calls[1][0].data).not.toHaveProperty("publicToken");
+  });
+
+  it("refuses the same line sent twice", async () => {
+    const line = { id: "l1", description: "Drying", quantity: 1, unitPrice: 100 };
+    txSavedLines.mockResolvedValue([{ id: "l1", gstRate: 10 }]);
+    txInvoiceUpdate.mockResolvedValue({ id: "inv_1", lineItems: [] });
+    // One of it is a line of this invoice, and is saved.
+    expect((await put({ lineItems: [line] })).status).toBe(200);
+    txInvoiceUpdate.mockClear();
+    expect((await put({ lineItems: [line, line] })).status).toBe(400);
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("refuses lines whose GST takes the invoice below zero", async () => {
+    p.invoiceLineItem.findMany.mockResolvedValue([{ id: "r", subtotal: -10000 }]);
+    txSavedLines.mockResolvedValue([{ id: "r", gstRate: 10 }]);
+    txInvoiceUpdate.mockResolvedValue({ id: "inv_1", lineItems: [] });
+    const withRounding = (gstRate: number) =>
+      put({
+        lineItems: [
+          { description: "GST-free", quantity: 1, unitPrice: 10000, gstRate: 0 },
+          { id: "r", description: "Rounding", category: "Rounding", quantity: 1, unitPrice: -10000, gstRate },
+        ],
+      });
+    // The invoice's own Rounding line is taken, and only its GST is refused.
+    expect((await withRounding(0)).status).toBe(200);
+    txInvoiceUpdate.mockClear();
+    const res = await withRounding(10);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toMatch(/less than zero/);
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("refuses a version that is not a date", async () => {
+    const res = await PUT(putReq({ expectedUpdatedAt: "yesterday" }), { params });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("PUT /api/invoices/[id] lines already on the invoice", () => {
+  it("changes them in place, adds new ones and removes the rest", async () => {
+    txSavedLines.mockResolvedValue([
+      { id: "kept", gstRate: 10 },
+      { id: "retaxed", gstRate: 10 },
+      { id: "gone", gstRate: 10 },
+    ]);
+    let sent: any;
+    txInvoiceUpdate.mockImplementation(async (arg: any) => {
+      sent = arg.data.lineItems;
+      return { id: "inv_1", lineItems: [] };
+    });
+    const line = { description: "Drying", quantity: 1, unitPrice: 20000 };
+    const res = await PUT(
+      putReq({
+        lineItems: [
+          { ...line, id: "kept", gstRate: 10 },
+          { ...line, id: "retaxed", gstRate: 0 },
+          { ...line, gstRate: 10 },
+          { ...line, id: "", gstRate: 10 },
+        ],
+      }),
+      { params },
+    );
+    expect(res.status).toBe(200);
+    expect(sent.deleteMany).toEqual({ id: { in: ["gone"] } });
+    expect(sent.update.map((u: any) => u.where.id)).toEqual(["kept", "retaxed"]);
+    // Nothing the form does not show is written, so the database keeps it.
+    for (const field of ["taxType", "xeroAccountCode", "unit", "discountAmount"]) {
+      expect(sent.update[0].data).not.toHaveProperty(field);
+    }
+    expect(sent.update[0].data.estimateLineItemId).toBeUndefined();
+    expect(sent.update[1].data.taxType).toBe("EXEMPTOUTPUT");
+    expect(sent.create).toHaveLength(2);
+    expect(sent.create.every((c: any) => !("id" in c))).toBe(true);
+  });
+});
+
+describe("PUT /api/invoices/[id] new lines with a saved discount", () => {
+  const lineItems = [{ description: "Drying", quantity: 1, unitPrice: 20000 }];
+  const save = async (body: unknown) => {
+    let data: any;
+    txInvoiceUpdate.mockImplementation(async (arg: any) => {
+      data = arg.data;
+      return { id: "inv_1", ...arg.data, lineItems: [] };
+    });
+    const res = await PUT(putReq(body), { params });
+    return { status: res.status, data };
+  };
+  beforeEach(() => {
+    txSavedAdjustments.mockResolvedValue({
+      updatedAt: new Date(OPENED),
+      discountAmount: 5000,
+      discountPercentage: null,
+      shippingAmount: 1000,
+    });
+  });
+
+  it("takes the saved discount and shipping into the total when they are not sent", async () => {
+    const { data } = await save({ lineItems });
+    expect(data).toMatchObject({
+      discountAmount: 5000,
+      shippingAmount: 1000,
+      totalIncGST: 17600,
+      amountDue: 17600,
+    });
+  });
+
+  it("clears them when they are sent empty", async () => {
+    const { data } = await save({
+      lineItems,
+      discountAmount: null,
+      discountPercentage: null,
+      shippingAmount: null,
+    });
+    expect(data).toMatchObject({
+      discountAmount: null,
+      discountPercentage: null,
+      shippingAmount: null,
+      totalIncGST: 22000,
+    });
+  });
+
+  it("refuses new lines worth less than the saved discount, and writes nothing", async () => {
+    const { status } = await save({
+      lineItems: [{ description: "Call out", quantity: 1, unitPrice: 4000 }],
+    });
+    expect(status).toBe(400);
+    expect(txInvoiceUpdate).not.toHaveBeenCalled();
   });
 });
