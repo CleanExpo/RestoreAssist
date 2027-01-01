@@ -1,3 +1,4 @@
+import { companyOf, nameCompany } from "@/lib/integrations/synced-marks";
 import { XERO_BINDING_SELECT, updateXeroBinding } from "@/lib/services/xero/binding";
 /**
  * OAuth Handler Utilities
@@ -314,6 +315,8 @@ export async function disconnectIntegration(
     });
   }
 
+  // Whose records these are cannot be told afterwards.
+  await nameCompany(prisma, integrationId, companyOf(integration));
   const data = {
       status: "DISCONNECTED",
       accessToken: null,
@@ -343,11 +346,13 @@ export async function logSync(
   recordsFailed: number = 0,
   errorMessage?: string,
   expectedProvider?: string,
+  startedAt?: Date,
 ): Promise<void> {
   await assertOAuthIntegration(integrationId, expectedProvider);
   await prisma.integrationSyncLog.create({
     data: {
       integrationId,
+      ...(startedAt ? { startedAt } : {}),
       syncType,
       status,
       recordsProcessed,

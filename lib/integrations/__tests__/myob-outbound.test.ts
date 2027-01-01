@@ -16,6 +16,7 @@ vi.mock("@/lib/services/myob/credentials", () => ({
 }));
 
 import { syncInvoiceToMYOB } from "../myob";
+import { ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE } from "@/lib/invoices/__tests__/fixtures/adjusted-invoice";
 
 const integration = {
   provider: "MYOB",
@@ -66,6 +67,47 @@ const BASE = "https://api.myob.com/accountright"; // sandbox default
 beforeEach(() => {
   vi.clearAllMocks();
   getValidMYOBAccessToken.mockResolvedValue({ ok: true, data: "synthetic-decrypted-access" });
+});
+
+describe("syncInvoiceToMYOB — discount and shipping", () => {
+  it.each([ADJUSTED_INVOICE, PERCENT_ADJUSTED_INVOICE])(
+    "sends lines and freight that add up to the invoice total (%#)",
+    async (adjusted) => {
+      let sent: any;
+      vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
+        const url = String(input);
+        if (url.includes("$filter")) return jsonResponse({ Items: [] });
+        if (url.endsWith("/Contact/Customer")) {
+          return createdResponse(`${BASE}/cf_1/Contact/Customer/cust_1`);
+        }
+        if (init?.method === "POST") {
+          sent = JSON.parse(init.body);
+          return createdResponse(`${BASE}/cf_1/Sale/Invoice/inv_1`);
+        }
+        return jsonResponse({ UID: "inv_1" });
+      });
+
+      await syncInvoiceToMYOB(baseInvoice(adjusted), integration);
+
+      const lines = sent.Lines.map((line: any) => [
+        Math.round(line.Total * 100),
+        line.TaxCode?.UID === "GST",
+      ]);
+      expect(lines).toEqual([
+        [11000, true],
+        [10000, false],
+        [-1100, true],
+        [-1000, false],
+      ]);
+      // The invoice says its amounts include GST, so the unit prices do too.
+      expect(sent.IsTaxInclusive).toBe(true);
+      expect(sent.Lines.map((line: any) => line.UnitPrice)).toEqual([110, 100, -11, -10]);
+      expect(sent.Freight).toBe(55);
+      expect(
+        lines.reduce((sum: number, l: any) => sum + l[0], 0) + sent.Freight * 100,
+      ).toBe(adjusted.totalIncGST);
+    },
+  );
 });
 
 describe("syncInvoiceToMYOB — create", () => {
@@ -261,5 +303,72 @@ describe("syncInvoiceToMYOB — error classification", () => {
       syncInvoiceToMYOB(baseInvoice(), integration),
     ).rejects.toThrow(/token refreshed, will retry/);
     expect(getValidMYOBAccessToken).toHaveBeenLastCalledWith("integ_myob", { forceRefresh: true });
+  });
+});
+
+describe("syncInvoiceToMYOB — terms and notes", () => {
+  it("counts the days between the two dates, and keeps internal notes here", async () => {
+    let sent: any;
+    vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
+      const url = String(input);
+      if (url.includes("$filter")) return jsonResponse({ Items: [] });
+      if (url.endsWith("/Contact/Customer")) {
+        return createdResponse(`${BASE}/cf_1/Contact/Customer/cust_1`);
+      }
+      if (init?.method === "POST") {
+        sent = JSON.parse(init.body);
+        return createdResponse(`${BASE}/cf_1/Sale/Invoice/inv_1`);
+      }
+      return jsonResponse({ UID: "inv_1" });
+    });
+    await syncInvoiceToMYOB(
+      baseInvoice({
+        // Made at midnight and due at the end of its last day: 14 days, not 15.
+        invoiceDate: "2026-07-01T00:00:00.000Z",
+        dueDate: "2026-07-15T10:00:00.000Z",
+        notes: "STAFF_ONLY",
+      }),
+      integration,
+    );
+    expect(sent.Terms.BalanceDueDate).toBe(14);
+    expect(JSON.stringify(sent)).not.toContain("STAFF_ONLY");
+  });
+});
+
+describe("syncInvoiceToMYOB — after a try that gave no answer", () => {
+  const calls: Array<{ url: string; method: string }> = [];
+  const myob = (found: object[]) => {
+    calls.length = 0;
+    vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
+      const url = decodeURIComponent(String(input));
+      const method = init?.method ?? "GET";
+      calls.push({ url, method });
+      if (url.includes("/Sale/Invoice?$filter")) return jsonResponse({ Items: found });
+      if (url.includes("$filter")) return jsonResponse({ Items: [] });
+      if (url.endsWith("/Contact/Customer")) return createdResponse(`${BASE}/cf_1/Contact/Customer/cust_1`);
+      if (method === "POST") return createdResponse(`${BASE}/cf_1/Sale/Invoice/inv_new`);
+      return jsonResponse({ UID: found.length ? "inv_there" : "inv_new", RowVersion: "1" });
+    });
+  };
+  const madeOne = () => calls.some(({ url, method }) => method === "POST" && url.endsWith("/Sale/Invoice"));
+
+  it("changes the one it had made for this customer", async () => {
+    myob([{ UID: "inv_there" }]);
+    const result = await syncInvoiceToMYOB(baseInvoice({ mayBeThere: true }), integration);
+    expect(result.invoiceId).toBe("inv_there");
+    expect(madeOne()).toBe(false);
+    expect(calls.find(({ url }) => url.includes("/Sale/Invoice?$filter"))!.url).toContain(
+      "Number eq 'RA-2026-0002' and Customer/UID eq guid'cust_1'",
+    );
+  });
+
+  it("makes one when it had not, and does not look when nothing was tried", async () => {
+    myob([]);
+    await syncInvoiceToMYOB(baseInvoice({ mayBeThere: true }), integration);
+    expect(madeOne()).toBe(true);
+    myob([{ UID: "someone_elses" }]);
+    await syncInvoiceToMYOB(baseInvoice(), integration);
+    expect(madeOne()).toBe(true);
+    expect(calls.some(({ url }) => url.includes("/Sale/Invoice?$filter"))).toBe(false);
   });
 });

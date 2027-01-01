@@ -13,11 +13,58 @@ import { authOptions } from "@/lib/auth";
 import {
   QuestionGenerationEngine,
 } from "@/lib/interview";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { withIdempotency } from "@/lib/idempotency";
+import {
+  completeIdempotentSuccessInTransaction,
+  getIdempotencyKey,
+  neverReplayed,
+  withIdempotency,
+} from "@/lib/idempotency";
+import { lockInterview } from "@/lib/interview/complete-interview";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord } from "@/lib/auth/assert-tenancy";
 import { readOptionalBodyId } from "@/lib/auth/body-id";
+import {
+  askedQuestions,
+  currentAnswers,
+  interviewForPage,
+  interviewProgress,
+  questionsRecord,
+} from "@/lib/interview/saved-answers";
+
+/** The kinds of job an interview can be started for, by every name in use. */
+const JOB_TYPES = [
+  "WATER_DAMAGE",
+  "FIRE_DAMAGE",
+  "MOULD_REMEDIATION",
+  "STORM_DAMAGE",
+  "MOLD",
+  "FIRE",
+];
+const EXPERIENCE_LEVELS = ["novice", "experienced", "expert"];
+
+/** What is wrong with the details an interview is started with, if anything. */
+function detailsProblem(body: Record<string, unknown>): string | null {
+  const given = (value: unknown) => value !== undefined && value !== null && value !== "";
+  const { jobType, postcode, experienceLevel } = body;
+  if (given(jobType) && !JOB_TYPES.includes(jobType as string)) {
+    return "That is not a kind of job an interview can be started for.";
+  }
+  if (given(postcode) && !(typeof postcode === "string" && /^\d{4}$/.test(postcode))) {
+    return "The postcode must be four digits.";
+  }
+  if (given(experienceLevel) && !EXPERIENCE_LEVELS.includes(experienceLevel as string)) {
+    return "experienceLevel must be novice, experienced or expert.";
+  }
+  return null;
+}
+
+/** The form was archived while the interview was being started. */
+class TemplateGoneError extends Error {}
+
+/** Another attempt took over this one's key, so this one saves nothing. */
+class AttemptReplacedError extends Error {}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -49,7 +96,7 @@ export async function POST(request: NextRequest) {
 
       let body: any;
       try {
-        body = rawBody ? JSON.parse(rawBody) : {};
+        body = (rawBody ? JSON.parse(rawBody) : null) ?? {};
       } catch {
         return apiError(request, {
           code: "VALIDATION",
@@ -60,10 +107,19 @@ export async function POST(request: NextRequest) {
       const { formTemplateId, jobType, postcode, experienceLevel, reportId } =
         body;
 
-      if (!formTemplateId) {
+      if (typeof formTemplateId !== "string" || !formTemplateId) {
         return apiError(request, {
           code: "VALIDATION",
           message: "formTemplateId is required",
+          status: 400,
+        });
+      }
+
+      const badDetails = detailsProblem(body);
+      if (badDetails) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: badDetails,
           status: 400,
         });
       }
@@ -91,6 +147,41 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      // Carrying on: the questions this interview started with, whatever job
+      // type the link names, and no second interview.
+      const resumeRef = readOptionalBodyId(
+        body.resumeSessionId,
+        "resumeSessionId",
+      );
+      if (!resumeRef.ok) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: resumeRef.message,
+          status: 400,
+        });
+      }
+      const resumeId = resumeRef.id;
+      // Only looked at here. It is opened again once everything it needs is
+      // there, so one that cannot be opened is left as it was.
+      const resumed = resumeId
+        ? await prisma.$transaction((tx) => lockInterview(tx, resumeId, user.id))
+        : null;
+      if (resumeId && !resumed) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Interview session not found",
+          status: 404,
+        });
+      }
+
+      if (resumed && resumed.formTemplateId !== formTemplateId) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "This interview was started from a different form.",
+          status: 400,
+        });
+      }
+
       // Get form template — scope to the caller's own templates or shared
       // system templates so a crafted formTemplateId cannot bind an
       // InterviewSession to another tenant's private template (IDOR).
@@ -99,7 +190,7 @@ export async function POST(request: NextRequest) {
           id: formTemplateId,
           OR: [{ userId: session.user.id }, { isSystemTemplate: true }],
           // RA-7957: an archived template starts no new interviews.
-          isActive: true,
+          ...(resumed ? {} : { isActive: true }),
         },
       });
 
@@ -119,6 +210,8 @@ export async function POST(request: NextRequest) {
         userId: user.id,
         userTierLevel: (user.interviewTier?.toLowerCase() ||
           "standard") as SubscriptionTier,
+        questionIds:
+          (resumed && askedQuestions(resumed.standardsReferences)) || undefined,
       };
 
       // Generate questions (already filtered by tier in QuestionGenerationEngine)
@@ -138,8 +231,8 @@ export async function POST(request: NextRequest) {
 
       // Use the tiered questions directly - they're already filtered by userTierLevel
       const filteredTieredQuestions = questionResponse.tieredQuestions;
-      const totalAvailable = Object.values(filteredTieredQuestions).flat()
-        .length;
+      const allQuestions = Object.values(filteredTieredQuestions).flat();
+      const totalAvailable = allQuestions.length;
 
       if (totalAvailable === 0) {
         // Safer than 500 — the client renders "Please check your subscription tier"
@@ -162,22 +255,13 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Create interview session in database (optionally linked to a report)
-      const interviewSession = await prisma.interviewSession.create({
-        data: {
-          userId: user.id,
-          formTemplateId,
-          reportId: linkedReportId ?? undefined,
-          status: "STARTED",
-          userTierLevel: user.interviewTier || "STANDARD",
-          technicianExperience: experienceLevel || "experienced",
-          estimatedTimeMinutes: questionResponse.estimatedDurationMinutes,
-          totalQuestionsAsked: totalAvailable,
-        },
-      });
-
-      // Flatten all questions for the questions array
-      const allQuestions = Object.values(filteredTieredQuestions).flat();
+      // Also says which questions this interview was made of.
+      const standardsReferences = questionsRecord(allQuestions);
+      const userTierLevel = user.interviewTier ?? "STANDARD";
+      const progress = interviewProgress(
+        { standardsReferences, totalQuestionsAsked: totalAvailable, userTierLevel },
+        currentAnswers(null, []),
+      );
 
       // Ensure tier1 has questions, otherwise use first questions from all tiers
       const tier1Questions =
@@ -186,22 +270,112 @@ export async function POST(request: NextRequest) {
           : allQuestions.slice(0, Math.min(5, allQuestions.length));
 
       // Return response with Tier 1 questions (always shown first)
-      const response = {
+      const reply = (
+        interview: Parameters<typeof interviewForPage>[0],
+        total: number,
+      ) => ({
         success: true,
-        sessionId: interviewSession.id,
+        sessionId: interview.id,
+        session: interviewForPage(interview),
         estimatedDuration: questionResponse.estimatedDurationMinutes,
-        totalQuestions: allQuestions.length,
+        totalQuestions: total,
         currentTier: 1,
         questions: tier1Questions,
         tieredQuestions: filteredTieredQuestions,
         standardsCovered: questionResponse.standardsCovered || [],
         message: `Starting guided interview. Tier 1: ${tier1Questions.length} essential questions. Estimated time: ${questionResponse.estimatedDurationMinutes} minutes.`,
-      };
+      });
+      if (resumed) {
+        const opened = await prisma.$transaction(async (tx) => {
+          const now = await lockInterview(tx, resumed.id, user.id);
+          // Opening it again is how someone carries on with one they abandoned.
+          if (now?.status !== "ABANDONED") return now;
+          await tx.interviewSession.update({
+            where: { id: now.id },
+            data: { status: "IN_PROGRESS", abandonedAt: null },
+          });
+          return { ...now, status: "IN_PROGRESS" as const };
+        });
+        if (!opened) {
+          return apiError(request, {
+            code: "NOT_FOUND",
+            message: "Interview session not found",
+            status: 404,
+          });
+        }
+        const { total } = interviewProgress(
+          opened,
+          currentAnswers(opened.answers, opened.responses),
+        );
+        return neverReplayed(NextResponse.json(reply(opened, total)));
+      }
 
-      return NextResponse.json(response);
+      // Create interview session in database (optionally linked to a report).
+      // The answer to a retry is saved with it, so a retry after any failure
+      // finds this interview and never starts a second one.
+      const keyResult = getIdempotencyKey(request);
+      const key = keyResult.ok ? keyResult.key : null;
+      const started = await prisma.$transaction(async (tx) => {
+        // Held until this is saved, so archiving the form waits for it or stops it.
+        const inUse = await tx.$queryRaw<{ id: string }[]>(
+          Prisma.sql`SELECT "id" FROM "FormTemplate" WHERE "id" = ${formTemplateId} AND "isActive" FOR SHARE`,
+        );
+        if (inUse.length === 0) throw new TemplateGoneError();
+        const created = await tx.interviewSession.create({
+          data: {
+            userId: user.id,
+            formTemplateId,
+            reportId: linkedReportId ?? undefined,
+            status: "STARTED",
+            userTierLevel,
+            technicianExperience: experienceLevel || "experienced",
+            estimatedTimeMinutes: questionResponse.estimatedDurationMinutes,
+            totalQuestionsAsked: progress.total,
+            standardsReferences,
+          },
+        });
+        const answer = reply({ ...created, responses: [] }, progress.total);
+        if (
+          key &&
+          !(await completeIdempotentSuccessInTransaction({
+            tx,
+            scope: userId,
+            key,
+            method: request.method,
+            path: request.nextUrl.pathname,
+            rawBody,
+            responseBody: JSON.stringify(answer),
+          }))
+        ) {
+          throw new AttemptReplacedError();
+        }
+        return answer;
+      });
+
+      return NextResponse.json(started, {
+        headers: key
+          ? { "X-RestoreAssist-Idempotency-Completed-In-Transaction": "true" }
+          : {},
+      });
     } catch (error) {
+      if (error instanceof TemplateGoneError) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Form template not found",
+          status: 404,
+        });
+      }
+      if (error instanceof AttemptReplacedError) {
+        return neverReplayed(
+          apiError(request, {
+            code: "CONFLICT",
+            message: "This interview is already being started. Try again in a moment.",
+            status: 409,
+          }),
+        );
+      }
       // RA-786: do not leak error.message to clients.
       return fromException(request, error, { stage: "start" });
     }
-  });
+  }, { successCompletedInHandler: "when-marked" });
 }

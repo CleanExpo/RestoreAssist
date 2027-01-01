@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownsRecord } from "@/lib/auth/own-records";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError } from "@/lib/api-errors";
@@ -130,10 +131,10 @@ export async function POST(request: NextRequest) {
       if (reportId) {
         const report = await prisma.report.findUnique({
           where: { id: reportId },
-          select: { id: true, userId: true },
+          select: { id: true, userId: true, createdAt: true },
         });
 
-        if (!report || report.userId !== userId) {
+        if (!report || !(await ownsRecord(userId, report))) {
           return apiError(request, {
             code: "NOT_FOUND",
             message: "Report not found",
