@@ -12,9 +12,9 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
+import type { Prisma } from "@prisma/client";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   assertInspectionAssignedWrite,
@@ -26,14 +26,32 @@ import {
   MOISTURE_GUIDE_VALUES,
   dryingGoalAchievedMessage,
   dryingGoalCertificate,
-  dryingGoalProgressMessage,
-  evaluateDryingGoal,
-  pickReferenceReadings,
 } from "@/lib/iicrc-dry-standards";
+import { resolveTimeZone } from "@/lib/calendar/zoned-time";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
+import {
+  INACTIVE_INSPECTION_STATUSES,
+  isActiveInspectionStatus,
+} from "@/lib/inspections/active-status";
+import { FINISHED_JOB_CODE, FINISHED_JOB_STATUS } from "@/lib/inspections/finished-job";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
+import {
+  READINGS_CHANGED_SINCE_MET,
+  READINGS_CHANGED_WHILE_SIGNING,
+  SIGN_OFF_UNPROVEN,
+  attestedReadings,
+  evidenceVersion,
+  holdDryingReadings,
+  judgeAsSigned,
+  judgeDrying,
+  loadDryingEvidence,
+  signOffCovers,
+  signOffLapsedBecause,
+  signOffRecord,
+  type DryingJudgement,
+  type MeasuredAgain,
+} from "@/lib/drying-goal/evidence";
 
 // Guide snapshot stored on the record at POST. At evaluation time a job's
 // reference reading for the material always wins over this snapshot.
@@ -43,6 +61,75 @@ function buildMaterialTargets(): Record<string, number> {
     targets[std.material] = std.dryThreshold;
   }
   return targets;
+}
+
+/** The answer for a goal that is not met: nothing recorded, and what is outstanding. */
+function notMetResponse(judged: DryingJudgement) {
+  return NextResponse.json({
+    status: "IN_PROGRESS",
+    message: judged.outstanding.join(" "),
+    readingsChecked: judged.points.length,
+    failingReadings: judged.above.map(({ row, goal }) => ({
+      location: row.location,
+      surfaceType: row.surfaceType,
+      moistureLevel: row.moistureLevel,
+      target: goal!.target,
+      basis: goal!.basis,
+      gap: parseFloat((row.moistureLevel - goal!.target).toFixed(2)),
+    })),
+    // Names the readings this answer is about, so the screen can drop it when
+    // they change.
+    evidenceVersion: evidenceVersion(judged),
+    goalBases: judged.bases,
+  });
+}
+
+const isObject = (body: unknown): body is Record<string, unknown> =>
+  typeof body === "object" && body !== null && !Array.isArray(body);
+
+const isAnswers = (value: unknown): value is MeasuredAgain =>
+  isObject(value) && Object.values(value).every((id) => typeof id === "string");
+
+const notAnObject = (request: NextRequest) =>
+  apiError(request, {
+    code: "VALIDATION",
+    message: "The request body must be a JSON object",
+    status: 400,
+  });
+
+/** Refuses a sign-off from inside its transaction, so the job is left untouched. */
+class SignOffRefused extends Error {
+  /** Null when another sign-off got there first. */
+  constructor(readonly judged: DryingJudgement | null) {
+    super("Drying sign-off refused");
+  }
+}
+
+const jobFinished = (request: NextRequest) =>
+  apiError(request, {
+    code: FINISHED_JOB_CODE,
+    message: "This job has ended, so its drying record can't be changed.",
+    status: FINISHED_JOB_STATUS,
+  });
+
+/** The write's own scope, narrowed so a job closed a moment ago is left alone too. */
+const whileActive = (scope: Prisma.InspectionWhereInput): Prisma.InspectionWhereInput => ({
+  AND: [scope, { status: { notIn: [...INACTIVE_INSPECTION_STATUSES] } }],
+});
+
+/**
+ * The scoped write changed nothing: the job ended while this was being sent, or
+ * the caller no longer reaches it. Only someone who still does is told which.
+ */
+async function writeRefused(
+  request: NextRequest,
+  scope: Prisma.InspectionWhereInput,
+  message: string,
+) {
+  const job = await prisma.inspection.findFirst({ where: scope, select: { status: true } });
+  return job && !isActiveInspectionStatus(job.status)
+    ? jobFinished(request)
+    : apiError(request, { code: "NOT_FOUND", message, status: 404 });
 }
 
 interface RouteParams {
@@ -83,7 +170,34 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     let targetCurve = null;
     let projectedCompletion = null;
 
+    let current = null;
+
     if (record) {
+      // RA-8804: a sign-off covers the readings it was made on. The screen
+      // asks for a new one when they have changed since.
+      const judged = judgeAsSigned(
+        await loadDryingEvidence(prisma, inspectionId),
+        record.materialTargets,
+        record.finalReadingsSnapshot,
+      );
+      const job = await prisma.inspection.findUnique({
+        where: { id: inspectionId },
+        select: { user: { select: { organization: { select: { timezone: true } } } } },
+      });
+      current = {
+        signOffCurrent: Boolean(
+          record.signedOffBy && signOffCovers(record.finalReadingsSnapshot, judged),
+        ),
+        signOffUnproven: Boolean(
+          record.signedOffBy &&
+            signOffLapsedBecause(record.finalReadingsSnapshot) === SIGN_OFF_UNPROVEN,
+        ),
+        timeZone: resolveTimeZone(job?.user?.organization?.timezone),
+        evidenceVersion: evidenceVersion(judged),
+        evidence: attestedReadings(judged),
+        outstanding: judged.outstanding,
+      };
+
       // Read the highest initial moisture reading for this inspection (if any)
       const readings = await prisma.moistureReading.findMany({
         where: { inspectionId },
@@ -135,7 +249,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     }
 
     return NextResponse.json({
-      dryingGoal: record,
+      dryingGoal: record && { ...record, ...current },
       targetCurve,
       projectedCompletion,
     });
@@ -159,7 +273,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   // RA-1266: prevents duplicate drying-goal row creation on retry.
   return withIdempotency(request, userId, async (rawBody) => {
     try {
-      let body: any;
+      let body: unknown;
       try {
         body = rawBody ? JSON.parse(rawBody) : {};
       } catch {
@@ -169,7 +283,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           status: 400,
         });
       }
-      const { targetCategory, targetClass } = body as {
+      if (!isObject(body)) return notAnObject(request);
+      const { targetCategory, targetClass } = body as unknown as {
         targetCategory: string;
         targetClass: string;
       };
@@ -221,7 +336,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       }
       const inspection = await prisma.inspection.findFirst({
         where: tenancy.data.inspectionManyWhere,
-        select: { id: true },
+        select: { id: true, status: true },
       });
       if (!inspection) {
         return apiError(request, {
@@ -230,6 +345,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           status: 404,
         });
       }
+      if (!isActiveInspectionStatus(inspection.status)) return jobFinished(request);
 
       // Use create-and-catch instead of findUnique+create to eliminate the TOCTOU
       // race where two simultaneous POST requests both read null and both attempt create.
@@ -238,7 +354,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // D-028: re-check the caller's reach inside the write, so a
         // reassignment between the check and the write changes 0 rows.
         record = await writeWithinInspectionScope(
-          tenancy.data.inspectionManyWhere,
+          whileActive(tenancy.data.inspectionManyWhere),
           { updatedAt: new Date() },
           (tx) =>
             tx.dryingGoalRecord.create({
@@ -264,11 +380,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         throw err;
       }
       if (!record) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "Inspection not found",
-          status: 404,
-        });
+        return writeRefused(request, tenancy.data.inspectionManyWhere, "Inspection not found");
       }
 
       void notifyClientDryingChange(inspectionId);
@@ -296,10 +408,44 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
 
     const { id: inspectionId } = await params;
-    const body = await request.json().catch(() => ({}));
-    // A truthy `signedOffBy` asks for sign-off. The signatory recorded is
-    // always the signed-in user, never a name from the request body.
-    const signOffRequested = Boolean((body as { signedOffBy?: unknown }).signedOffBy);
+    let body: unknown;
+    try {
+      body = JSON.parse((await request.text()) || "{}");
+    } catch {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Invalid JSON body",
+        status: 400,
+      });
+    }
+    if (!isObject(body)) return notAnObject(request);
+    // `signedOffBy: true` asks for sign-off; older callers send a name instead.
+    // The signatory recorded is always the signed-in user, never that name.
+    const { signedOffBy, evidenceVersion: shownVersion, measuredAgain = null } = body;
+    const valid =
+      (signedOffBy == null || typeof signedOffBy === "boolean" || typeof signedOffBy === "string") &&
+      (shownVersion == null || typeof shownVersion === "string") &&
+      (measuredAgain === null || isAnswers(measuredAgain));
+    if (!valid) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message:
+          "signedOffBy must be true, evidenceVersion must be text, and measuredAgain must name readings",
+        status: 400,
+      });
+    }
+    const named = typeof signedOffBy === "string" ? signedOffBy.trim() : "";
+    const signOffRequested =
+      signedOffBy === true || (named !== "" && !/^(false|no|0|null|undefined)$/i.test(named));
+
+    // Nobody signs without saying which readings they were shown.
+    if (signOffRequested && !shownVersion) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Open the drying goal and check the latest readings, then sign off.",
+        status: 400,
+      });
+    }
 
     // Verify ownership
     // D-028: the owner's reach, plus the technician assigned to the job.
@@ -313,22 +459,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
     const inspection = await prisma.inspection.findFirst({
       where: tenancy.data.inspectionManyWhere,
-      include: {
-        moistureReadings: {
-          select: {
-            id: true,
-            location: true,
-            surfaceType: true,
-            moistureLevel: true,
-            isBaseline: true,
-            isMonitoringPoint: true,
-            unit: true,
-            invalidatedAt: true,
-            recordedAt: true,
-            createdAt: true,
-          },
-        },
-      },
+      select: { id: true, status: true },
     });
     if (!inspection) {
       return apiError(request, {
@@ -337,6 +468,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         status: 404,
       });
     }
+
+    if (!isActiveInspectionStatus(inspection.status)) return jobFinished(request);
 
     const record = await (prisma as any).dryingGoalRecord.findUnique({
       where: { inspectionId },
@@ -349,43 +482,36 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       });
     }
 
-    if (record.goalAchieved) {
+    type Evidence = Awaited<ReturnType<typeof loadDryingEvidence>>;
+    const asSigned = (evidence: Evidence) =>
+      judgeAsSigned(evidence, record.materialTargets, record.finalReadingsSnapshot);
+    // A sign-off needs its own answers: one sent without any never reuses the
+    // answers from an earlier signature. A plain check keeps the signed ones.
+    const judge = (evidence: Evidence) =>
+      measuredAgain === null && !signOffRequested
+        ? asSigned(evidence)
+        : judgeDrying(evidence, record.materialTargets, measuredAgain ?? {});
+    const seen = await loadDryingEvidence(prisma, inspectionId);
+    const firstLook = judge(seen);
+    const unchanged = signOffCovers(record.finalReadingsSnapshot, asSigned(seen));
+    // Nothing to do when the goal was met on these same readings, unless it
+    // still lacks the sign-off this request asks for.
+    if (record.goalAchieved && unchanged && (record.signedOffBy || !signOffRequested)) {
       return NextResponse.json({
         status: "ACHIEVED",
         goalAchievedAt: record.goalAchievedAt,
         totalDryingDays: record.totalDryingDays,
-        message: `Drying Goal: ACHIEVED — certified ${record.goalAchievedAt?.toISOString()}`,
+        message: record.signedOffBy
+          ? `Drying certified and signed off ${record.signedOffAt?.toISOString()}. The goal was met ${record.goalAchievedAt?.toISOString()}.`
+          : `Drying goal met ${record.goalAchievedAt?.toISOString()}. It still needs a sign-off.`,
       });
     }
-
-    const materialTargets = record.materialTargets as Record<string, number>;
-    const readings = latestMonitoringReadingsForDryingGoal(
-      inspection.moistureReadings,
-    );
-
-    if (readings.length === 0) {
-      return NextResponse.json({
-        status: "IN_PROGRESS",
-        message: "No moisture readings recorded yet.",
-        readingsChecked: 0,
-        failingReadings: [],
-      });
-    }
-
-    // Reference reading (unaffected like material, same building) first;
-    // the stored guide snapshot only where no reference exists.
-    const references = pickReferenceReadings(inspection.moistureReadings);
-    const evaluation = evaluateDryingGoal(readings, materialTargets, references);
-    const failingReadings = evaluation.failing;
-    const readingSnapshot = evaluation.snapshot;
-
-    if (failingReadings.length > 0) {
-      return NextResponse.json({
-        status: "IN_PROGRESS",
-        message: dryingGoalProgressMessage(failingReadings.length),
-        readingsChecked: readings.length,
-        failingReadings,
-        goalBases: evaluation.bases,
+    if (!firstLook.met) return notMetResponse(firstLook);
+    // A plain check must never replace a recorded sign-off with an unsigned one.
+    if (record.goalAchieved && !signOffRequested) {
+      return notMetResponse({
+        ...firstLook,
+        outstanding: [record.signedOffBy ? signOffLapsedBecause(record.finalReadingsSnapshot) : READINGS_CHANGED_SINCE_MET],
       });
     }
 
@@ -406,36 +532,80 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const now = new Date();
     const startedAt = record.startedAt;
     const dryingMs = now.getTime() - startedAt.getTime();
-    const totalDryingDays = Math.ceil(dryingMs / (1000 * 60 * 60 * 24));
+    const daysToNow = Math.ceil(dryingMs / (1000 * 60 * 60 * 24));
 
     // Scoped and conditional: a reassignment, or a concurrent certify, between
-    // the read above and this write changes 0 rows.
-    const updated = await writeWithinInspectionScope(
-      tenancy.data.inspectionManyWhere,
+    // the read above and this write changes 0 rows. The readings are held and
+    // judged again here, so a wet reading saved since the first look still
+    // stops the certification.
+    const outcome = await writeWithinInspectionScope(
+      whileActive(tenancy.data.inspectionManyWhere),
       { updatedAt: now },
       async (tx) => {
+        const judged = judge(await loadDryingEvidence(tx as unknown as typeof prisma, inspectionId));
+        if (!judged.met) throw new SignOffRefused(judged);
+        // Dry, but not the readings the signer was shown.
+        if (evidenceVersion(judged) !== (shownVersion ?? evidenceVersion(firstLook))) {
+          throw new SignOffRefused({ ...judged, outstanding: [READINGS_CHANGED_WHILE_SIGNING] });
+        }
         const claimed = await tx.dryingGoalRecord.updateMany({
-          where: { inspectionId, goalAchieved: false },
+          where: {
+            inspectionId,
+            goalAchieved: record.goalAchieved,
+            signedOffAt: record.signedOffAt,
+          },
           data: {
             goalAchieved: true,
-            goalAchievedAt: now,
-            totalDryingDays,
-            finalReadingsSnapshot: readingSnapshot as unknown as Prisma.InputJsonValue,
+            // Signing a goal already met on these same readings keeps the date
+            // it was met. Changed readings are a new certification.
+            ...(record.goalAchieved && signOffCovers(record.finalReadingsSnapshot, asSigned(judged.evidence))
+              ? {}
+              : { goalAchievedAt: now, totalDryingDays: daysToNow }),
+            finalReadingsSnapshot: signOffRecord(judged),
             signedOffBy: signOffRequested ? session.user.id : null,
             signedOffAt: signOffRequested ? now : null,
           },
         });
-        if (claimed.count === 0) return null;
-        return tx.dryingGoalRecord.findUnique({ where: { inspectionId } });
+        // Someone else's sign-off won, so undo the touch on the job as well.
+        if (claimed.count === 0) throw new SignOffRefused(null);
+        if (record.goalAchieved) {
+          // The earlier certification stays on the job's history.
+          await tx.auditLog.create({
+            data: {
+              inspectionId,
+              action: record.signedOffBy ? "Drying goal signed off again" : "Drying goal signed off",
+              entityType: "DryingGoalRecord",
+              entityId: record.id,
+              userId: session.user.id,
+              previousValue: JSON.stringify({
+                goalAchievedAt: record.goalAchievedAt,
+                totalDryingDays: record.totalDryingDays,
+                signedOffBy: record.signedOffBy,
+                signedOffAt: record.signedOffAt,
+                finalReadingsSnapshot: record.finalReadingsSnapshot,
+              }),
+            },
+          });
+        }
+        const certified = await tx.dryingGoalRecord.findUnique({ where: { inspectionId } });
+        return certified && { judged, record: certified };
       },
-    );
-    if (!updated) {
-      return apiError(request, {
-        code: "NOT_FOUND",
-        message: "Drying goal not found or already certified",
-        status: 404,
-      });
+      { lockFirst: (tx) => holdDryingReadings(tx, inspectionId) },
+    ).catch((error: unknown) => {
+      if (error instanceof SignOffRefused) return error;
+      throw error;
+    });
+    const gone = "Drying goal not found or already certified";
+    if (outcome instanceof SignOffRefused && outcome.judged) return notMetResponse(outcome.judged);
+    if (outcome instanceof SignOffRefused) {
+      return apiError(request, { code: "NOT_FOUND", message: gone, status: 404 });
     }
+    if (!outcome?.record) return writeRefused(request, tenancy.data.inspectionManyWhere, gone);
+
+    const { record: updated } = outcome;
+    const { points, bases } = outcome.judged;
+    const totalDryingDays = updated.totalDryingDays ?? daysToNow;
+    const measuredAgainCount = points.filter((p) => p.status === "measured-again").length;
 
     void notifyClientDryingChange(inspectionId);
 
@@ -443,20 +613,23 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       status: "ACHIEVED",
       goalAchievedAt: updated.goalAchievedAt,
       totalDryingDays: updated.totalDryingDays,
-      readingsChecked: readings.length,
-      goalBases: evaluation.bases,
+      readingsChecked: points.length,
+      goalBases: bases,
       signedOffBy: updated.signedOffBy,
       // Plain statement of the basis; never names a standard (RA-8508).
-      certificate: dryingGoalCertificate(
-        updated.goalAchievedAt?.toISOString(),
-        totalDryingDays,
-        evaluation.bases,
-      ),
-      message: dryingGoalAchievedMessage(
-        readings.length,
-        totalDryingDays,
-        evaluation.bases,
-      ),
+      // Null until someone signs: met is not certified (RA-8804).
+      certificate:
+        updated.signedOffBy &&
+        dryingGoalCertificate(
+          updated.goalAchievedAt?.toISOString(),
+          totalDryingDays,
+          bases,
+        ),
+      message:
+        dryingGoalAchievedMessage(points.length - measuredAgainCount, totalDryingDays, bases) +
+        (measuredAgainCount > 0
+          ? ` ${measuredAgainCount} earlier reading(s) above goal were measured again.`
+          : ""),
     });
   } catch (error) {
     return fromException(request, error, { stage: "drying-goal-put" });
