@@ -63,7 +63,7 @@ describe("renderDryingUpdateEmail", () => {
   // email must never expose a raw moisture reading, threshold or MC% value.
   it("never exposes raw moisture readings, thresholds or percentages", () => {
     const rawMoistureValues = [37.42, 68.91];
-    const areas = buildDryingTimeline({
+    const areas = buildDryingTimeline({ sharedRoomNames: [],
       areas: [
         { id: "a1", roomZoneId: "Kitchen" },
         { id: "a2", roomZoneId: "Hallway" },
@@ -73,25 +73,25 @@ describe("renderDryingUpdateEmail", () => {
           location: "Kitchen",
           surfaceType: "plasterboard",
           moistureLevel: rawMoistureValues[0],
-          recordedAt: "2026-07-01T00:00:00.000Z",
+          recordedAt: new Date("2026-07-01T00:00:00.000Z"),
         },
         {
           location: "Kitchen",
           surfaceType: "plasterboard",
           moistureLevel: 22,
-          recordedAt: "2026-07-04T00:00:00.000Z",
+          recordedAt: new Date("2026-07-04T00:00:00.000Z"),
         },
         {
           location: "Hallway",
           surfaceType: "timber",
           moistureLevel: rawMoistureValues[1],
-          recordedAt: "2026-07-01T00:00:00.000Z",
+          recordedAt: new Date("2026-07-01T00:00:00.000Z"),
         },
         {
           location: "Hallway",
           surfaceType: "timber",
           moistureLevel: 60,
-          recordedAt: "2026-07-04T00:00:00.000Z",
+          recordedAt: new Date("2026-07-04T00:00:00.000Z"),
         },
       ],
       now: new Date("2026-07-06T00:00:00.000Z"),
