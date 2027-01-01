@@ -16,11 +16,11 @@ import {
   Search,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { paymentAmountToDollars } from "@/lib/invoices/payment-amount";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { apiErrorMessage } from "@/lib/api-error-message";
-import { writtenDay } from "@/lib/invoices/written-day";
+import { useOrganizationGst } from "@/hooks/use-organization-gst";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -29,6 +29,8 @@ import { writtenDay } from "@/lib/invoices/written-day";
 interface Payment {
   id: string;
   paymentDate: string;
+  /** The invoice's own date, to tell how long the money took. */
+  invoiceDate: string;
   invoiceId: string;
   invoiceNumber: string;
   clientName: string;
@@ -50,11 +52,7 @@ function formatCurrency(amount: number): string {
 
 function formatDate(dateStr: string): string {
   if (!dateStr) return "—";
-  const d = writtenDay(dateStr);
-  if (isNaN(d.getTime())) return dateStr;
-  const dd = String(d.getDate()).padStart(2, "0");
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const yyyy = d.getFullYear();
+  const [yyyy, mm, dd] = dateStr.split("-");
   return `${dd}/${mm}/${yyyy}`;
 }
 
@@ -98,7 +96,9 @@ const PAGE_SIZE = 25;
 
 export default function PaymentRegisterPage() {
   const [allPayments, setAllPayments] = useState<Payment[]>([]);
-  const [truncated, setTruncated] = useState(false);
+  const { today } = useOrganizationGst();
+  /** The load on its way. An older one that is slow must not replace it. */
+  const loadId = useRef(0);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
@@ -117,6 +117,7 @@ export default function PaymentRegisterPage() {
   // ---------------------------------------------------------------------------
 
   const fetchPayments = useCallback(async () => {
+    const load = ++loadId.current;
     setLoading(true);
     setFetchError(null);
     try {
@@ -130,23 +131,29 @@ export default function PaymentRegisterPage() {
           reconciledFilter === "RECONCILED" ? "true" : "false",
         );
 
-      const res = await fetch(`/api/invoices/payments?${params}`);
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(
-          apiErrorMessage(body) ?? "Failed to load payments",
-        );
+      // Every page of them: the totals and the export are of them all.
+      const received: any[] = [];
+      for (let next: string | null = ""; next !== null; ) {
+        if (next) params.set("after", next);
+        const res = await fetch(`/api/invoices/payments?${params}`);
+        const body = await res.json().catch(() => null);
+        if (load !== loadId.current) return;
+        if (!res.ok || !Array.isArray(body?.payments)) {
+          throw new Error(apiErrorMessage(body) ?? "Failed to load payments");
+        }
+        received.push(...body.payments);
+        next = body.next ?? null;
       }
-      const data = await res.json();
 
       // Normalise API shape → our Payment interface
-      const normalised: Payment[] = (data.payments ?? []).map(
+      const normalised: Payment[] = received.map(
         (p: any) => ({
           id: p.id,
           paymentDate: p.paymentDate ? p.paymentDate.substring(0, 10) : "",
+          invoiceDate: p.invoice?.invoiceDate ? p.invoice.invoiceDate.substring(0, 10) : "",
           invoiceId: p.invoice?.id ?? p.invoiceId ?? "",
           invoiceNumber: p.invoice?.invoiceNumber ?? "",
-          clientName: p.invoice?.client?.name ?? "",
+          clientName: p.invoice?.customerName ?? "",
           paymentMethod: p.paymentMethod,
           reference: p.reference ?? null,
           amount: paymentAmountToDollars(p.amount),
@@ -159,14 +166,14 @@ export default function PaymentRegisterPage() {
       );
 
       setAllPayments(normalised);
-      setTruncated(data.truncated === true);
     } catch (err) {
+      if (load !== loadId.current) return;
       setAllPayments([]);
       setFetchError(
         err instanceof Error ? err.message : "Failed to load payments",
       );
     } finally {
-      setLoading(false);
+      if (load === loadId.current) setLoading(false);
     }
   }, [fromDate, toDate, methodFilter, reconciledFilter]);
 
@@ -203,29 +210,22 @@ export default function PaymentRegisterPage() {
   // Stats (computed from unfiltered allPayments, scoped to current month)
   // ---------------------------------------------------------------------------
 
-  const now = new Date();
-  const mtdPayments = allPayments.filter((p) => {
-    if (!p.paymentDate) return false;
-    const d = writtenDay(p.paymentDate);
-    return (
-      d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()
-    );
-  });
+  const thisMonth = today().slice(0, 7);
+  const mtdPayments = allPayments.filter((p) => p.paymentDate.startsWith(thisMonth));
 
   const totalReceivedMTD = mtdPayments.reduce((sum, p) => sum + p.amount, 0);
   const unreconciledCount = allPayments.filter((p) => !p.reconciled).length;
   const mtdCount = mtdPayments.length;
 
-  // Average days to pay (using reconciledAt as a proxy for "paid date" — or paymentDate itself)
-  // We use paymentDate directly since we don't have dueDate on the payment record here
+  // From the day on the invoice to the day the money came.
   const avgDaysToPay = (() => {
     const withDates = allPayments.filter(
-      (p) => p.paymentDate && p.reconciledAt,
+      (p) => p.paymentDate && p.invoiceDate,
     );
     if (withDates.length === 0) return 0;
     const total = withDates.reduce((sum, p) => {
       const diff =
-        new Date(p.reconciledAt!).getTime() - new Date(p.paymentDate).getTime();
+        new Date(p.paymentDate).getTime() - new Date(p.invoiceDate).getTime();
       return sum + Math.max(0, Math.round(diff / 86400000));
     }, 0);
     return Math.round(total / withDates.length);
@@ -309,7 +309,7 @@ export default function PaymentRegisterPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `payment-register-${new Date().toISOString().substring(0, 10)}.csv`;
+    link.download = `payment-register-${today()}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -672,11 +672,6 @@ export default function PaymentRegisterPage() {
         </div>
 
         {/* Pagination */}
-        {!loading && truncated && (
-          <p role="status" className="px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
-            Only the newest 200 payments are shown, and the figures on this page cover only those. Narrow the dates to see older ones.
-          </p>
-        )}
         {!loading && filtered.length > PAGE_SIZE && (
           <div className="flex items-center justify-between px-4 py-3 border-t">
             <p className="text-sm text-muted-foreground">

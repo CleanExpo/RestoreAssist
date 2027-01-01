@@ -22,6 +22,9 @@ vi.mock("@/lib/locale/format", async (actual) => {
 });
 const push = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: { user: { id: "owner_1" } }, status: "authenticated" }),
+}));
 vi.mock("react-hot-toast", () => ({
   default: { success: vi.fn(), error: vi.fn() },
 }));
@@ -69,6 +72,8 @@ async function open(original: object, variations: object[] = []) {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -106,6 +111,36 @@ describe("invoice variations page", () => {
     const [line] = JSON.parse(String(post()![1]!.body)).lineItems;
     expect(line).toMatchObject({ quantity: 1, unitPrice: 100 });
     expect(line).not.toHaveProperty("gstRate");
+  });
+
+  it("makes one variation however often a lost answer is tried again", async () => {
+    const keys: Array<string | null> = [];
+    const original = invoice("AUD", 10, 11_000);
+    await open(original);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") {
+          return Response.json(url.endsWith("/variations") ? { original, variations: [] } : { invoice: original });
+        }
+        keys.push(new Headers(init.headers).get("Idempotency-Key"));
+        if (keys.length === 1) throw new TypeError("Failed to fetch");
+        return Response.json({ variation: { id: "v_1" } }, { status: 201, headers: { "Idempotent-Replayed": "true" } });
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Create Variation/ }));
+    fireEvent.change(screen.getByPlaceholderText(/Describe the reason/), { target: { value: "Extra room" } });
+    fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value: "100" } });
+    const save = async () =>
+      act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Save Variation/ }));
+      });
+    await save();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/could not confirm a variation/)));
+    await save();
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/already made/)));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it("shows each variation in its own currency", async () => {

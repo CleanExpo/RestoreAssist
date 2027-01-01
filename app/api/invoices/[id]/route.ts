@@ -31,6 +31,8 @@ import {
   readText,
 } from "@/lib/invoices/read-invoice";
 import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
+import { inBusinessDays } from "@/lib/invoices/billing-day";
+import { sameDetail } from "@/lib/invoices/former-customer";
 import { mergeAdjustments } from "@/lib/invoices/merge-adjustments";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
 import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
@@ -243,8 +245,9 @@ export async function GET(
       ? { available: true as const }
       : { available: false as const, reason: online.reason };
 
+    const [dated] = await inBusinessDays(session.user.id, [invoice]);
     return NextResponse.json({
-      invoice: { ...invoice, onlinePayment },
+      invoice: { ...dated, onlinePayment },
     });
   } catch (error: any) {
     return fromException(request, error, { stage: "invoice-get" });
@@ -451,27 +454,30 @@ export async function PUT(
 
     const invoicedOn = readDay(invoiceDate, "invoiceDate");
     const dueOn = readDay(dueDate, "dueDate");
+    // An older one was kept with a time. What counts is the day it was here.
+    const [was] = await inBusinessDays(session.user.id, [existing]);
     const moved = (sent: Date | undefined, saved: Date) =>
-      sent !== undefined && sent.toISOString().slice(0, 10) !== saved.toISOString().slice(0, 10);
+      sent !== undefined && sent.getTime() !== saved.getTime();
     // Dates it already had can be left as they are.
-    if (moved(invoicedOn, existing.invoiceDate) || moved(dueOn, existing.dueDate)) {
-      checkDueDate(invoicedOn ?? existing.invoiceDate, dueOn ?? existing.dueDate);
+    if (moved(invoicedOn, was.invoiceDate) || moved(dueOn, was.dueDate)) {
+      checkDueDate(invoicedOn ?? was.invoiceDate, dueOn ?? was.dueDate);
     }
 
     // Another email or client may be another customer. Whatever would stay on
     // the invoice from the last one has to be said to be theirs.
     const stays = (sent: string | null | undefined, saved: string | null) =>
-      Boolean(saved?.trim()) && (sent === undefined ? !clientChanged : sent === saved);
+      Boolean(saved?.trim()) && (sent === undefined ? !clientChanged : sameDetail(sent, saved));
     if (
       body.customerConfirmed !== true &&
       (clientChanged || differs(sentEmail, existing.customerEmail)) &&
-      (stays(customerPhone, existing.customerPhone) ||
+      (stays(customerName, existing.customerName) ||
+        stays(customerPhone, existing.customerPhone) ||
         stays(customerAddress, existing.customerAddress) ||
         stays(customerABN, existing.customerABN) ||
         (!clientChanged && existing.clientId !== null))
     ) {
       throw new InvoiceInputError(
-        "The customer changed, and the phone, address, ABN or client on this invoice may be the last one's. Reload the page, check them, then save again.",
+        "The customer changed, and the name, phone, address, ABN or client on this invoice may be the last one's. Reload the page, check them, then save again.",
         { customerConfirmed: "Must be true once the customer's details were checked" },
       );
     }

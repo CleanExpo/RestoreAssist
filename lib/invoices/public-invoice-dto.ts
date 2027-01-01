@@ -76,7 +76,19 @@ export const PUBLIC_INVOICE_SELECT = {
   publicTokenExpiresAt: true,
   // Loads the workspace owner's Business details too: the public invoice is
   // headed by the business, not the staff member who raised it.
-  user: { select: INVOICE_SELLER_USER_SELECT },
+  // Its time zone says which day an older date, kept with a time, was.
+  user: {
+    select: {
+      ...INVOICE_SELLER_USER_SELECT,
+      organization: {
+        select: {
+          ...INVOICE_SELLER_USER_SELECT.organization.select,
+          country: true,
+          timezone: true,
+        },
+      },
+    },
+  },
   lineItems: {
     orderBy: { sortOrder: "asc" },
     select: {

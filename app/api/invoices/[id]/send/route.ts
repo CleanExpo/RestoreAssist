@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoiceSentEmail } from "@/lib/invoices/email-templates";
+import { inBusinessDays } from "@/lib/invoices/billing-day";
 import { isDraft } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
@@ -185,10 +186,11 @@ export async function POST(
       // unless that domain is verified on the Mailtrap account.
       const fromAddress = getFromEmail();
 
+      const [dated] = await inBusinessDays(userId, [invoice]);
       const emailHtml = generateInvoiceSentEmail({
         invoiceNumber: invoice.invoiceNumber,
-        invoiceDate: invoice.invoiceDate,
-        dueDate: invoice.dueDate,
+        invoiceDate: dated.invoiceDate,
+        dueDate: dated.dueDate,
         totalIncGST: invoice.totalIncGST,
         amountDue: invoice.amountDue,
         customerName: invoice.customerName,

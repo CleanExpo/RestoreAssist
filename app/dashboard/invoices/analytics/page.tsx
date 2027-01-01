@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { writtenDay } from "@/lib/invoices/written-day";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -34,16 +33,9 @@ interface MonthlyRevenueRow {
 interface AnalyticsData {
   stats: AnalyticsStats;
   monthlyRevenue: MonthlyRevenueRow[];
-}
-
-interface InvoiceForComputed {
-  id: string;
-  customerName: string;
-  status: string;
-  totalIncGST: number;
-  amountDue: number;
-  amountPaid: number;
-  dueDate: string;
+  statusCounts: Record<string, number>;
+  ageing: AgingBucket[];
+  topClients: TopClient[];
 }
 
 interface AgingBucket {
@@ -61,13 +53,6 @@ interface TopClient {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const OVERDUE_STATUSES = new Set([
-  "SENT",
-  "VIEWED",
-  "PARTIALLY_PAID",
-  "OVERDUE",
-]);
-
 function fmt(cents: number): string {
   return new Intl.NumberFormat("en-AU", {
     style: "currency",
@@ -81,69 +66,6 @@ function monthLabel(yyyyMM: string): string {
   const [year, month] = yyyyMM.split("-").map(Number);
   const date = new Date(year, month - 1, 1);
   return date.toLocaleDateString("en-AU", { month: "short", year: "2-digit" });
-}
-
-function computeAgingBuckets(invoices: InvoiceForComputed[]): AgingBucket[] {
-  const buckets: AgingBucket[] = [
-    { label: "< 30 days", count: 0, amount: 0 },
-    { label: "30–60 days", count: 0, amount: 0 },
-    { label: "61–90 days", count: 0, amount: 0 },
-    { label: "90+ days", count: 0, amount: 0 },
-  ];
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  for (const inv of invoices) {
-    if (!OVERDUE_STATUSES.has(inv.status)) continue;
-    if (inv.amountDue <= 0) continue;
-    const due = writtenDay(inv.dueDate);
-    due.setHours(0, 0, 0, 0);
-    if (due >= today) continue; // not yet overdue
-
-    const diffDays = Math.floor((today.getTime() - due.getTime()) / 86_400_000);
-
-    if (diffDays < 30) {
-      buckets[0].count++;
-      buckets[0].amount += inv.amountDue;
-    } else if (diffDays < 60) {
-      buckets[1].count++;
-      buckets[1].amount += inv.amountDue;
-    } else if (diffDays < 90) {
-      buckets[2].count++;
-      buckets[2].amount += inv.amountDue;
-    } else {
-      buckets[3].count++;
-      buckets[3].amount += inv.amountDue;
-    }
-  }
-
-  return buckets;
-}
-
-function computeTopClients(invoices: InvoiceForComputed[]): TopClient[] {
-  const map = new Map<string, TopClient>();
-
-  for (const inv of invoices) {
-    if (!map.has(inv.customerName)) {
-      map.set(inv.customerName, {
-        name: inv.customerName,
-        totalInvoiced: 0,
-        invoiceCount: 0,
-        outstanding: 0,
-      });
-    }
-    const client = map.get(inv.customerName)!;
-    client.totalInvoiced += inv.totalIncGST;
-    client.invoiceCount++;
-    if (OVERDUE_STATUSES.has(inv.status) && inv.amountDue > 0) {
-      client.outstanding += inv.amountDue;
-    }
-  }
-
-  return Array.from(map.values())
-    .sort((a, b) => b.totalInvoiced - a.totalInvoiced)
-    .slice(0, 5);
 }
 
 // ─── Skeleton loaders ─────────────────────────────────────────────────────────
@@ -166,7 +88,6 @@ function SummaryCardSkeleton() {
 
 export default function InvoiceAnalyticsPage() {
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
-  const [invoices, setInvoices] = useState<InvoiceForComputed[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -176,19 +97,11 @@ export default function InvoiceAnalyticsPage() {
       setLoading(true);
       setError(null);
       try {
-        const [analyticsRes, invoicesRes] = await Promise.all([
-          fetch("/api/invoices/analytics"),
-          fetch("/api/invoices?limit=500"),
-        ]);
+        const analyticsRes = await fetch("/api/invoices/analytics");
 
         if (!analyticsRes.ok) throw new Error("Failed to load analytics");
         const analyticsData = await analyticsRes.json();
         setAnalytics(analyticsData);
-
-        if (invoicesRes.ok) {
-          const invoicesData = await invoicesRes.json();
-          setInvoices(invoicesData.invoices ?? []);
-        }
       } catch (err: any) {
         setError(err.message ?? "Unknown error");
       } finally {
@@ -199,16 +112,15 @@ export default function InvoiceAnalyticsPage() {
     loadData();
   }, [reloadKey]);
 
-  // Derived data from invoices list
-  const agingBuckets = computeAgingBuckets(invoices);
-  const topClients = computeTopClients(invoices);
+  const agingBuckets = analytics?.ageing ?? [];
+  const topClients = analytics?.topClients ?? [];
 
   // Last 6 months from the monthly revenue data
   const last6Months = (analytics?.monthlyRevenue ?? []).slice(0, 6).reverse();
   const maxMonthRevenue = Math.max(...last6Months.map((r) => r.revenue), 1);
 
   const hasData =
-    (analytics?.stats.totalRevenue ?? 0) > 0 || invoices.length > 0;
+    Object.values(analytics?.statusCounts ?? {}).some((count) => count > 0);
 
   // ── Render ──────────────────────────────────────────────────────────────────
   return (

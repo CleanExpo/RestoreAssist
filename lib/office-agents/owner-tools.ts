@@ -17,6 +17,9 @@
 import { prisma } from "@/lib/prisma";
 import { INACTIVE_INSPECTION_STATUSES } from "@/lib/inspections/active-status";
 import { REPORT_DELIVERY_EVIDENCE_ACTIONS } from "@/lib/lifecycle/report-delivery";
+import { billingTimeZone } from "@/lib/invoices/billing-day";
+import { dayKept } from "@/lib/invoices/written-day";
+import { dayIn, startOfDayIn } from "@/lib/locale/zoned-day";
 import type { OfficeToolContext, OfficeToolResult } from "./types";
 
 export const OWNER_LIST_LIMIT = 20;
@@ -150,7 +153,10 @@ export const getUnpaidInvoices: OwnerTool = async (ctx, reach) => {
   const unpaid = {
     AND: [reach.money, { status: { in: [...UNPAID_STATUSES] } }],
   };
-  const overdue = { AND: [unpaid, { dueDate: { lt: now } }] };
+  // Late once the day it was due has gone by where the business is.
+  const timeZone = await billingTimeZone(ctx.userId);
+  const today = dayIn(now, timeZone);
+  const overdue = { AND: [unpaid, { dueDate: { lt: startOfDayIn(today, timeZone) } }] };
   const [totals, overdueTotals, rows] = await Promise.all([
     prisma.invoice.groupBy({
       by: ["currency"],
@@ -195,7 +201,7 @@ export const getUnpaidInvoices: OwnerTool = async (ctx, reach) => {
         customer: r.customerName,
         amountDue: dollars(r.amountDue),
         currency: r.currency,
-        daysOverdue: daysSince(r.dueDate, now),
+        daysOverdue: daysSince(dayKept(r.dueDate, timeZone), new Date(`${today}T00:00:00Z`)),
       })),
     },
   };

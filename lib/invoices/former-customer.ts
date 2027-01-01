@@ -7,10 +7,22 @@ export interface CustomerFields {
   abn: string;
 }
 
-const DETAILS = ["phone", "address", "abn"] as const;
-const LABELS = { phone: "phone", address: "address", abn: "ABN" };
+const DETAILS = ["name", "phone", "address", "abn"] as const;
+const LABELS = { name: "name", phone: "phone", address: "address", abn: "ABN" };
 
 const plain = (text: string) => text.trim().toLowerCase();
+
+/**
+ * The same detail, however it is written: capitals, spaces and punctuation say
+ * nothing about whose it is.
+ */
+export function sameDetail(a: string | null | undefined, b: string | null | undefined): boolean {
+  const bare = (text: string | null | undefined) => {
+    const whole = (text ?? "").normalize("NFKC").trim().toLowerCase();
+    return whole.replace(/[^\p{L}\p{N}]/gu, "") || whole;
+  };
+  return bare(a) === bare(b);
+}
 
 /** The invoice goes to another address than the one the details were for. */
 export function goesElsewhere(former: CustomerFields, now: CustomerFields): boolean {
@@ -19,14 +31,13 @@ export function goesElsewhere(former: CustomerFields, now: CustomerFields): bool
 
 /** What is still on the form from the customer it was for before. */
 export function carriedOver(former: CustomerFields, now: CustomerFields) {
-  return DETAILS.filter((field) => now[field].trim() && now[field] === former[field]);
+  return DETAILS.filter((field) => now[field].trim() && sameDetail(now[field], former[field]));
 }
 
 /** The form without them. What was typed for the new customer stays. */
 export function withoutFormer(former: CustomerFields, now: CustomerFields): CustomerFields {
   const left = { ...now };
   for (const field of carriedOver(former, now)) left[field] = "";
-  if (plain(now.name) === plain(former.name)) left.name = "";
   return left;
 }
 

@@ -14,6 +14,7 @@ import { billingTimeZone } from "@/lib/invoices/billing-day";
 import { dayIn, startOfDayIn } from "@/lib/locale/zoned-day";
 
 const MONTHLY_BUCKETS = 13;
+const TOP_CLIENTS = 5;
 
 export async function GET(request: NextRequest) {
   try {
@@ -119,6 +120,52 @@ export async function GET(request: NextRequest) {
       }),
     ]);
 
+    // How late what is owed is, in whole days, over every invoice.
+    /** The moment the day so many days ago began. */
+    const daysAgo = (days: number) =>
+      startOfDayIn(new Date(Date.UTC(year, month - 1, day - days)).toISOString().slice(0, 10), timeZone);
+    const owed = { ...where, amountDue: { gt: 0 }, status: { in: [...OUTSTANDING_STATUSES] } };
+    const lateness: { label: string; dueDate: { gte?: Date; lt: Date } }[] = [
+      { label: "< 30 days", dueDate: { gte: daysAgo(29), lt: startOfToday } },
+      { label: "30–60 days", dueDate: { gte: daysAgo(60), lt: daysAgo(29) } },
+      { label: "61–90 days", dueDate: { gte: daysAgo(90), lt: daysAgo(60) } },
+      { label: "90+ days", dueDate: { lt: daysAgo(90) } },
+    ];
+    const [ageing, topRows] = await Promise.all([
+      Promise.all(
+        lateness.map(async ({ label, dueDate }) => {
+          const { _sum, _count } = await prisma.invoice.aggregate({
+            where: { ...owed, dueDate },
+            _sum: { amountDue: true },
+            _count: true,
+          });
+          return { label, count: _count, amount: _sum.amountDue ?? 0 };
+        }),
+      ),
+      prisma.invoice.groupBy({
+        by: ["customerName"],
+        where: { ...where, status: { notIn: [...EXCLUDED_FROM_REVENUE] } },
+        _sum: { totalIncGST: true },
+        _count: { _all: true },
+        orderBy: [{ _sum: { totalIncGST: "desc" } }, { customerName: "asc" }],
+        take: TOP_CLIENTS,
+      }),
+    ]);
+    const owedRows = topRows.length
+      ? await prisma.invoice.groupBy({
+          by: ["customerName"],
+          where: { ...owed, customerName: { in: topRows.map((row) => row.customerName) } },
+          _sum: { amountDue: true },
+        })
+      : [];
+    const owedBy = new Map(owedRows.map((row) => [row.customerName, row._sum.amountDue ?? 0]));
+    const topClients = topRows.map((row) => ({
+      name: row.customerName,
+      totalInvoiced: row._sum.totalIncGST ?? 0,
+      invoiceCount: row._count._all,
+      outstanding: owedBy.get(row.customerName) ?? 0,
+    }));
+
     const totalRevenue = totalRevenueResult._sum.totalIncGST ?? 0;
     const outstanding = outstandingResult._sum.amountDue ?? 0;
     const draftTotal = draftTotalResult._sum.totalIncGST ?? 0;
@@ -179,6 +226,8 @@ export async function GET(request: NextRequest) {
       },
       statusCounts,
       monthlyRevenue: monthlyRevenueFormatted,
+      ageing,
+      topClients,
     });
   } catch (error: any) {
     console.error("Error fetching invoice analytics:", error);

@@ -1,4 +1,5 @@
 import { businessTimeZone, zonedDay } from "@/lib/locale/zoned-day";
+import { hasTimedDay, onBusinessDays } from "@/lib/invoices/written-day";
 import { prisma } from "@/lib/prisma";
 
 async function businessOf(userId: string) {
@@ -17,6 +18,16 @@ export async function billingToday(userId: string, now = new Date()): Promise<Da
 /** The time zone the business keeps its days in. */
 export async function billingTimeZone(userId: string): Promise<string> {
   return businessTimeZone(await businessOf(userId));
+}
+
+/**
+ * Invoices or payments with their dates as the business's days. Only an older
+ * date, kept with a time, needs its time zone looked up.
+ */
+export async function inBusinessDays<T extends object>(userId: string, rows: T[]): Promise<T[]> {
+  if (!rows.some(hasTimedDay)) return rows;
+  const timeZone = await billingTimeZone(userId);
+  return rows.map((row) => onBusinessDays(row, timeZone));
 }
 
 /** A day so many days later. Both are kept as their first moment in UTC. */

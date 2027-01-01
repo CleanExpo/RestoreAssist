@@ -19,11 +19,12 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { getStatusConfig } from "@/lib/invoice-status";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
-import { formatDate, formatMoney, getCurrency } from "@/lib/locale/format";
+import { formatDate, formatMoney, formatWrittenDay, getCurrency } from "@/lib/locale/format";
 import toast from "react-hot-toast";
 import { useAsyncAction } from "@/lib/client/use-async-action";
-import { apiErrorMessage } from "@/lib/api-error-message";
-import { writtenDay } from "@/lib/invoices/written-day";
+import { useSession } from "next-auth/react";
+import { postVariationOnce } from "@/lib/invoices/post-invoice-once";
+import { strictNumber } from "@/lib/invoices/strict-number";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -118,6 +119,7 @@ export default function InvoiceVariationsPage({
 }) {
   const router = useRouter();
   const { id } = use(params);
+  const userId = useSession().data?.user?.id;
 
   const [invoice, setInvoice] = useState<InvoiceSummary | null>(null);
   const [variations, setVariations] = useState<VariationInvoice[]>([]);
@@ -157,7 +159,7 @@ export default function InvoiceVariationsPage({
   // ─── Form submit ────────────────────────────────────────────────────────────
 
   const { run: runSubmit, loading: submitting } = useAsyncAction(async () => {
-    const amount = parseFloat(form.amount);
+    const amount = strictNumber(form.amount);
 
     // Build a single line item representing this variation adjustment.
     // REDUCTION uses a negative unit price so the delta math works naturally.
@@ -181,39 +183,25 @@ export default function InvoiceVariationsPage({
 
     const notes = form.notes.trim() || undefined;
 
-    try {
-      // Sent to the original on screen, so the figures shown are the ones used:
-      // if it has since been deleted, the save is refused.
-      const res = await fetch(`/api/invoices/${invoice?.id}/variations`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          // RA-1266 / RA-7097 — double-submit must not mint two variation invoices.
-          "Idempotency-Key": crypto.randomUUID(),
-        },
-        body: JSON.stringify({ lineItems, notes }),
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(apiErrorMessage(err) ?? "Failed to create variation");
-      }
-
-      toast.success("Variation created");
-      setForm(EMPTY_FORM);
-      setShowForm(false);
-      await fetchData();
-    } catch (err: unknown) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to create variation",
-      );
+    // Sent to the original on screen, so the figures shown are the ones used:
+    // if it has since been deleted, the save is refused. Pressed again after an
+    // answer that never came, it doesn't make a second one.
+    const made = await postVariationOnce(userId ?? "", invoice?.id ?? "", { lineItems, notes });
+    if (made.kind !== "made") {
+      toast.error(made.message);
+      if (made.kind === "check-last") await fetchData();
+      return;
     }
+    toast.success(made.already ? "This variation was already made, so it was not made again" : "Variation created");
+    setForm(EMPTY_FORM);
+    setShowForm(false);
+    await fetchData();
   });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    const amount = parseFloat(form.amount);
+    const amount = strictNumber(form.amount);
     if (!form.reason.trim()) {
       toast.error("Reason is required");
       return;
@@ -273,7 +261,7 @@ export default function InvoiceVariationsPage({
               {formatMoney(invoice.totalIncGST, country)}
             </span>
           </p>
-          <p>Due: {formatDate(writtenDay(invoice.dueDate), country)}</p>
+          <p>Due: {formatWrittenDay(invoice.dueDate, country)}</p>
         </CardContent>
       </Card>
 

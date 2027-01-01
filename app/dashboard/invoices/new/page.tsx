@@ -124,6 +124,8 @@ export default function NewInvoicePage() {
     if (gstReady && !dateChosen.current) setInvoiceDate(today());
   }, [gstReady, today]);
   const [dueInDays, setDueInDays] = useState(30);
+  // A due date someone typed stays until they give a number of days instead.
+  const dueDateTyped = useRef(false);
   const [dueDate, setDueDate] = useState(() =>
     addDaysLocalDateInputValue(new Date(), 30),
   );
@@ -230,7 +232,7 @@ export default function NewInvoicePage() {
     // Parse the YYYY-MM-DD input as a LOCAL calendar date (not UTC) so the
     // derived due date stays on the user's local calendar.
     const [y, m, d] = invoiceDate.split("-").map((n) => parseInt(n, 10));
-    if (!y || !m || !d) return;
+    if (!y || !m || !d || dueDateTyped.current) return;
     const date = new Date(y, m - 1, d);
     setDueDate(addDaysLocalDateInputValue(date, parseInt(dueInDays.toString(), 10)));
   }, [invoiceDate, dueInDays]);
@@ -909,7 +911,10 @@ export default function NewInvoicePage() {
                 <input
                   type="number"
                   value={dueInDays}
-                  onChange={(e) => setDueInDays(parseInt(e.target.value) || 0)}
+                  onChange={(e) => {
+                    dueDateTyped.current = false;
+                    setDueInDays(parseInt(e.target.value) || 0);
+                  }}
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                 />
               </div>
@@ -921,7 +926,10 @@ export default function NewInvoicePage() {
                 <input
                   type="date"
                   value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
+                  onChange={(e) => {
+                    dueDateTyped.current = true;
+                    setDueDate(e.target.value);
+                  }}
                   required
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                 />

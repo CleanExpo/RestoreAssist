@@ -1,3 +1,5 @@
+import { dayIn, startOfDayIn } from "@/lib/locale/zoned-day";
+
 /**
  * The day an invoice date was written as, for showing or editing it. One written
  * as a day is kept as that day's first moment in UTC, and west of Greenwich that
@@ -11,4 +13,66 @@ export function writtenDay(value: Date | string | null | undefined): Date | null
   return at.getTime() % 86_400_000 === 0
     ? new Date(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate())
     : at;
+}
+
+/**
+ * The day an invoice date stands for where the business is, kept the way a day
+ * is now: its first moment in UTC. An older one was kept with a time.
+ */
+export function dayKept(value: Date, timeZone: string): Date {
+  return value.getTime() % 86_400_000 === 0 ? value : new Date(`${dayIn(value, timeZone)}T00:00:00Z`);
+}
+
+const DAYS = ["invoiceDate", "dueDate", "paidDate", "paymentDate"] as const;
+
+/** True when a date on it, or on a payment of it, was kept with a time. */
+export function hasTimedDay(row: object): boolean {
+  const { payments, ...fields } = row as Record<string, unknown>;
+  return (
+    DAYS.some((field) => {
+      const value = fields[field];
+      return value instanceof Date && value.getTime() % 86_400_000 !== 0;
+    }) ||
+    (Array.isArray(payments) && payments.some(hasTimedDay))
+  );
+}
+
+/**
+ * An invoice or a payment with its dates as the business's days, and its
+ * payments' too, so that every screen, PDF and email gives the same ones.
+ */
+export function onBusinessDays<T extends object>(row: T, timeZone: string): T {
+  const given = { ...row } as T & Record<string, unknown>;
+  for (const field of DAYS) {
+    const value = (row as Record<string, unknown>)[field];
+    if (value instanceof Date) Object.assign(given, { [field]: dayKept(value, timeZone) });
+  }
+  const { payments } = row as { payments?: unknown };
+  if (Array.isArray(payments)) {
+    Object.assign(given, { payments: payments.map((payment) => onBusinessDays(payment, timeZone)) });
+  }
+  return given;
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * From one day to another where the business is, both included, whether the
+ * date was kept as a day or as a moment. Null when one of them isn't a date.
+ */
+export function betweenDays(
+  from: string | null,
+  to: string | null,
+  timeZone: string,
+): { gte?: Date; lt?: Date; lte?: Date } | null {
+  const range: { gte?: Date; lt?: Date; lte?: Date } = {};
+  if (from) range.gte = DAY.test(from) ? startOfDayIn(from, timeZone) : new Date(from);
+  if (to && DAY.test(to)) {
+    const next = new Date(new Date(`${to}T00:00:00Z`).getTime() + 86_400_000);
+    if (Number.isNaN(next.getTime())) return null;
+    range.lt = startOfDayIn(next.toISOString().slice(0, 10), timeZone);
+  } else if (to) {
+    range.lte = new Date(to);
+  }
+  return Object.values(range).some((at) => Number.isNaN(at.getTime())) ? null : range;
 }

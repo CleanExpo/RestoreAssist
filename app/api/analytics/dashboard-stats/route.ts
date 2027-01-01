@@ -10,6 +10,8 @@ import {
   finishedJobWhere,
 } from "@/lib/inspections/active-status";
 import { EXCLUDED_FROM_REVENUE } from "@/lib/invoice-status";
+import { billingTimeZone } from "@/lib/invoices/billing-day";
+import { monthAt } from "@/lib/locale/zoned-day";
 import { moneySafe } from "@/lib/auth/redact-money";
 
 const DRYING_SAMPLE_CAP = 5000;
@@ -43,7 +45,7 @@ export async function GET(request: NextRequest) {
 
     const now = new Date();
     const thirtyDaysAgo = new Date(now.getTime() - 30 * DAY_MS);
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const thisMonth = monthAt(now, await billingTimeZone(session.user.id));
 
     // 1. Active jobs: inspections that are not finished
     const activeJobs = await prisma.inspection.count({
@@ -98,7 +100,7 @@ export async function GET(request: NextRequest) {
     const revenueMtdResult = await prisma.invoice.aggregate({
       where: {
         ...moneyReach.data,
-        invoiceDate: { gte: startOfMonth },
+        invoiceDate: thisMonth,
         status: { notIn: [...EXCLUDED_FROM_REVENUE] },
       },
       _sum: {

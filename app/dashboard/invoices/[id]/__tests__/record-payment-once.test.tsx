@@ -66,6 +66,8 @@ let slow: Promise<void> | null;
 let shippingAmount: number;
 /** What the balance is by the time the page asks about a lost payment. */
 let dueWhenAsked: number | null;
+/** Whether the business's own day can be read. */
+let zoneKnown = true;
 
 beforeEach(async () => {
   keys = [];
@@ -133,6 +135,9 @@ beforeEach(async () => {
         const answer = answers.shift();
         if (answer === "lost") throw new TypeError("network");
         return { ok: answer === 200, status: answer, json: async () => ({ confirmed }) };
+      }
+      if (url === "/api/gst-treatment") {
+        return { ok: zoneKnown, status: zoneKnown ? 200 : 500, json: async () => ({ data: { country: "AU" } }) };
       }
       if (init?.method === "DELETE") {
         deleted.push(url);
@@ -580,6 +585,31 @@ it.each([
   });
   expect(toast[kind]).toHaveBeenLastCalledWith(expect.stringMatching(message));
   if (kind === "error") expect(toast.success).not.toHaveBeenCalled();
+});
+
+it("keeps the day with the rest of a payment left on the form", async () => {
+  const day = () => document.querySelector<HTMLInputElement>("#payment-day")!;
+  await open();
+  fireEvent.change(amountBox(), { target: { value: "30" } });
+  fireEvent.change(day(), { target: { value: "2026-12-01" } });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await open();
+  expect(amountBox().value).toBe("30");
+  expect(day().value).toBe("2026-12-01");
+});
+
+it("asks for the day when the business's own isn't known", async () => {
+  cleanup();
+  zoneKnown = false;
+  try {
+    await act(async () => {
+      render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+    });
+    await open();
+    expect(document.querySelector<HTMLInputElement>("#payment-day")!.value).toBe("");
+  } finally {
+    zoneKnown = true;
+  }
 });
 
 it("sends the day the money came, not the day it is written down", async () => {

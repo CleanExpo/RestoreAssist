@@ -14,9 +14,12 @@ export async function oneTabAtATime<T>(name: string, work: () => T, noTurns: () 
   }
   if (!locks) return inTurn(name, work, noTurns);
   let begun = false;
+  const giveUp = new AbortController();
+  const tooLong = setTimeout(() => giveUp.abort(), TURN_WAIT_MS);
   try {
-    return (await locks.request(name, async () => {
+    return (await locks.request(name, { signal: giveUp.signal }, async () => {
       begun = true;
+      clearTimeout(tooLong);
       return work();
     })) as T;
   } catch (error) {
@@ -24,6 +27,8 @@ export async function oneTabAtATime<T>(name: string, work: () => T, noTurns: () 
     // means nothing was done.
     if (begun) throw error;
     return noTurns();
+  } finally {
+    clearTimeout(tooLong);
   }
 }
 

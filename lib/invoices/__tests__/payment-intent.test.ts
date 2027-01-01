@@ -46,7 +46,7 @@ it("passes over anything that is not a payment", () => {
 /** Web Locks as the browser runs them: one holder per name, in turn. */
 function stubLocks() {
   const last = new Map<string, Promise<unknown>>();
-  const request = <T>(name: string, work: () => Promise<T>) => {
+  const request = <T>(name: string, _options: LockOptions, work: () => Promise<T>) => {
     const turn = (last.get(name) ?? Promise.resolve()).then(work);
     last.set(name, turn.catch(() => {}));
     return turn;
@@ -59,7 +59,7 @@ it("waits for another tab that is still choosing, then uses its key", async () =
   const request = stubLocks();
   const typed = { amount: 3000, reference: null };
   let finish = () => {};
-  const otherTab = request(KEPT, async () => {
+  const otherTab = request(KEPT, {}, async () => {
     await new Promise<void>((resolve) => (finish = resolve));
     savePaymentIntent(INV_1, {
       key: "other-tab",
@@ -231,4 +231,21 @@ it("takes turns another way when the browser won't even say if it has Web Locks"
     },
   });
   expect(await oneTabAtATime("pay", () => "sent", () => "not-kept")).toBe("sent");
+});
+
+it("does nothing when a turn never comes from Web Locks", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: (_name: string, { signal }: LockOptions) =>
+          new Promise((_done, refuse) => signal!.addEventListener("abort", () => refuse(signal!.reason))),
+      },
+    });
+    const chosen = choosePaymentIntent(INV_1, { amount: 3000 }, 11000);
+    await vi.advanceTimersByTimeAsync(TURN_WAIT_MS);
+    expect(await chosen).toEqual({ refused: "not-kept" });
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -22,6 +22,14 @@ export function zonedDay(at: Date, business: BusinessPlace): Date {
   return new Date(`${dayIn(at, businessTimeZone(business))}T00:00:00Z`);
 }
 
+/** The month a moment falls in where the business is, from its start to the next one's. */
+export function monthAt(at: Date, timeZone: string): { gte: Date; lt: Date } {
+  const [year, month] = dayIn(at, timeZone).split("-").map(Number);
+  const start = (ahead: number) =>
+    startOfDayIn(new Date(Date.UTC(year, month - 1 + ahead, 1)).toISOString().slice(0, 10), timeZone);
+  return { gte: start(0), lt: start(1) };
+}
+
 /**
  * The moment a day begins in a time zone ahead of UTC, as the business's all
  * are. A date kept as its day alone, at midnight UTC, falls after it too.

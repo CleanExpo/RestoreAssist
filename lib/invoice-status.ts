@@ -4,6 +4,7 @@
  * Matches Prisma enum InvoiceStatus.
  */
 
+import { toLocalDateInputValue } from "@/lib/invoices/calc";
 import { writtenDay } from "@/lib/invoices/written-day";
 
 // ─── Type (matches Prisma InvoiceStatus enum) ───────────────────────────────
@@ -178,13 +179,12 @@ export function isOverdueByDate(
   status: string,
   dueDate: Date | string,
   amountDue: number,
+  /** Today where the business is, such as 2027-01-31. Else this computer's. */
+  today: string = toLocalDateInputValue(),
 ): boolean {
   if (amountDue <= 0) return false;
   if (!isOutstanding(status)) return false;
-  const due = writtenDay(dueDate);
-  const startOfToday = new Date();
-  startOfToday.setHours(0, 0, 0, 0);
-  return due < startOfToday;
+  return toLocalDateInputValue(writtenDay(dueDate)) < today;
 }
 
 /**
@@ -196,9 +196,9 @@ export function getEffectiveStatus(invoice: {
   status: string;
   dueDate: Date | string;
   amountDue: number;
-}): InvoiceStatus {
+}, today?: string): InvoiceStatus {
   const { status, dueDate, amountDue } = invoice;
   const stored = status as InvoiceStatus;
-  if (isOverdueByDate(status, dueDate, amountDue)) return "OVERDUE";
+  if (isOverdueByDate(status, dueDate, amountDue, today)) return "OVERDUE";
   return INVOICE_STATUSES.includes(stored) ? stored : "DRAFT";
 }

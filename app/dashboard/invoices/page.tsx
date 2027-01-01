@@ -39,6 +39,7 @@ import { DeleteConfirmationDialog } from "@/components/DeleteConfirmationDialog"
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
 import { SimpleDashboardPageFrame } from "@/app/dashboard/components/SimpleDashboardPageFrame";
 import { workspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
+import { useOrganizationGst } from "@/hooks/use-organization-gst";
 import { writtenDay } from "@/lib/invoices/written-day";
 
 interface Invoice {
@@ -69,6 +70,7 @@ export default function InvoicesPage() {
   const { data: _session, status } = useSession();
   const router = useRouter();
 
+  const { today } = useOrganizationGst();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
 
@@ -198,7 +200,7 @@ export default function InvoicesPage() {
     dueDate: string;
     amountDue: number;
   }) => {
-    const effective = getEffectiveStatus(invoice);
+    const effective = getEffectiveStatus(invoice, today());
     const config = getStatusConfig(effective);
     return (
       <span

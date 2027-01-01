@@ -178,7 +178,9 @@ export default function InvoiceDetailPage({
   const [paymentMethod, setPaymentMethod] = useState("BANK_TRANSFER");
   const [paymentReference, setPaymentReference] = useState("");
   const [paymentDay, setPaymentDay] = useState("");
-  const { today } = useOrganizationGst();
+  const { today, ready: dayKnown, failed: dayFailed } = useOrganizationGst();
+  // The day is the business's own, and the person's once they have set it.
+  const dayTyped = useRef(false);
   const [paymentNotes, setPaymentNotes] = useState("");
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [creatingCheckout, setCreatingCheckout] = useState(false);
@@ -288,14 +290,25 @@ export default function InvoiceDetailPage({
     setPaymentAmount("");
     setPaymentReference("");
     setPaymentNotes("");
-    setPaymentDay(today());
+    dayTyped.current = false;
+    setPaymentDay(usualDay());
   };
 
-  // The day it is now, not the day the page was opened or one left from before.
+  /** Today where the business is. Blank when that isn't known: it has to be said. */
+  const usualDay = () => (dayKnown && !dayFailed ? today() : "");
+
+  // A payment left on the form keeps its day. Without one, it is the day it is
+  // now, not the day the page was opened.
   const openPaymentForm = () => {
-    setPaymentDay(today());
+    if (!paymentAmount && !paymentReference && !paymentNotes) dayTyped.current = false;
+    if (!dayTyped.current) setPaymentDay(usualDay());
     setShowRecordPayment(true);
   };
+
+  useEffect(() => {
+    if (showRecordPayment && !dayTyped.current) setPaymentDay(usualDay());
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once the business's day is known
+  }, [dayKnown, dayFailed, today]);
 
   /**
    * Tells the person about a payment whose answer never came and which was
@@ -303,11 +316,14 @@ export default function InvoiceDetailPage({
    */
   const sayWhatWasRecorded = async () => {
     if (!invoiceId || !userId) return false;
+    const typedAt = typing.current;
     const recorded = await settlePaymentIntents({ userId, invoiceId });
     if (recorded.length === 0) return false;
     // Left on the form, the payment that was recorded is one press from being
-    // recorded again. Another one being typed stays.
-    if (recorded.some(({ details }) => details === typedNow.current)) clearPaymentForm();
+    // recorded again. Another one being typed stays, also when it is the same.
+    if (typing.current === typedAt && recorded.some(({ details }) => details === typedNow.current)) {
+      clearPaymentForm();
+    }
     const amounts = recorded.map(
       ({ details }) => `$${(JSON.parse(details).amount / 100).toFixed(2)}`,
     );
@@ -626,7 +642,7 @@ export default function InvoiceDetailPage({
     status: invoice.status,
     dueDate: invoice.dueDate,
     amountDue: invoice.amountDue,
-  });
+  }, today());
   const statusConfig = getStatusConfig(effectiveStatus);
 
   const statusIcons: Record<
@@ -1174,7 +1190,7 @@ export default function InvoiceDetailPage({
                     status: v.status,
                     dueDate: v.dueDate,
                     amountDue: v.amountDue,
-                  });
+                  }, today());
                   const vStatusConfig = getStatusConfig(vEffectiveStatus);
                   const vAmount = getVariationAmountDisplay(
                     v.totalIncGST,
@@ -1360,7 +1376,10 @@ export default function InvoiceDetailPage({
                   type="date"
                   value={paymentDay}
                   max={today()}
-                  onChange={(e) => setPaymentDay(e.target.value)}
+                  onChange={(e) => {
+                    dayTyped.current = true;
+                    setPaymentDay(e.target.value);
+                  }}
                   required
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                 />
@@ -1416,7 +1435,7 @@ export default function InvoiceDetailPage({
                 </button>
                 <button
                   type="submit"
-                  disabled={recordingPayment}
+                  disabled={recordingPayment || !dayKnown}
                   className="flex-1 px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg transition-colors disabled:opacity-50"
                 >
                   {recordingPayment ? "Recording..." : "Record Payment"}

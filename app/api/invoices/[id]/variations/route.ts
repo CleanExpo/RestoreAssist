@@ -12,7 +12,8 @@ import {
   resolveLineGstRatePercent,
 } from "@/lib/gst-rules";
 import { inheritGstRate } from "@/lib/invoices/inherit-gst-rate";
-import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
+import { MAX_CENTS, totalTooLarge, validateAdjustments } from "@/lib/invoices/validate-adjustments";
+import { strictNumber } from "@/lib/invoices/strict-number";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertFinancialWriter } from "@/lib/auth/assert-tenancy";
@@ -22,7 +23,7 @@ import {
   invoiceSequenceScope,
   issueInvoiceNumber,
 } from "@/lib/invoices/invoice-number";
-import { billingToday, daysLater } from "@/lib/invoices/billing-day";
+import { billingToday, daysLater, inBusinessDays } from "@/lib/invoices/billing-day";
 
 // GET /api/invoices/[id]/variations - Get invoice variations
 export async function GET(
@@ -161,9 +162,10 @@ export async function GET(
       });
     }
 
+    const [first] = await inBusinessDays(session.user.id, [original ?? invoice]);
     return NextResponse.json({
-      original: original ?? invoice,
-      variations: allVariations,
+      original: first,
+      variations: await inBusinessDays(session.user.id, allVariations),
     });
   } catch (error) {
     console.error("Error fetching invoice variations:", error);
@@ -221,6 +223,13 @@ export async function POST(
           status: 400,
         });
       }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Invalid JSON body",
+          status: 400,
+        });
+      }
       const {
         notes,
         lineItems,
@@ -240,8 +249,16 @@ export async function POST(
 
       for (let index = 0; index < lineItems.length; index++) {
         const item = lineItems[index];
-        const quantity = parseFloat(item.quantity);
-        const unitPriceDollars = parseFloat(item.unitPrice);
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: `Line item ${index + 1} must be a line`,
+            fields: { [`lineItems.${index}`]: "Must be a line" },
+            status: 400,
+          });
+        }
+        const quantity = strictNumber(item.quantity);
+        const unitPriceDollars = strictNumber(item.unitPrice);
         if (!Number.isFinite(quantity) || quantity < 0) {
           return apiError(request, {
             code: "VALIDATION",
@@ -338,18 +355,18 @@ export async function POST(
           : resolveLineGstRatePercent(item.gstRate, gstTreatment);
 
       const lineItemsForCalc = lineItems.map((item: any) => ({
-        quantity: item.quantity,
+        quantity: Number(item.quantity),
         unitPrice: dollarsToCents(Number(item.unitPrice)),
         gstRate: lineGstRate(item),
       }));
       const discountAmountCents = discountAmount
-        ? dollarsToCents(parseFloat(discountAmount))
+        ? dollarsToCents(strictNumber(discountAmount))
         : null;
       const shippingAmountCents = shippingAmount
-        ? dollarsToCents(parseFloat(shippingAmount))
+        ? dollarsToCents(strictNumber(shippingAmount))
         : null;
       const discountPercentageNum = discountPercentage
-        ? parseFloat(discountPercentage)
+        ? strictNumber(discountPercentage)
         : null;
 
       // Pre-discount line subtotal for adjustment bounds (mirrors create route).
@@ -380,6 +397,15 @@ export async function POST(
       const subtotal = totals.subtotalExGST;
       const gst = totals.gstAmount;
       const total = totals.totalIncGST;
+      if (
+        Math.abs(total) > MAX_CENTS ||
+        lineItemsForCalc.some(
+          ({ quantity, unitPrice }: { quantity: number; unitPrice: number }) =>
+            Math.abs(unitPrice) > MAX_CENTS || Math.abs(quantity * unitPrice) > MAX_CENTS,
+        )
+      ) {
+        return totalTooLarge(request);
+      }
 
       // RA-7097 — sequence + create + audit logs in one transaction so a
       // mid-flight failure cannot leave an orphaned sequence number or a
@@ -389,13 +415,13 @@ export async function POST(
       const dueDate = daysLater(invoiceDate, 30);
 
       const discountAmountPersisted = discountAmount
-        ? dollarsToCents(parseFloat(discountAmount))
+        ? dollarsToCents(strictNumber(discountAmount))
         : 0;
       const discountPercentagePersisted = discountPercentage
-        ? parseFloat(discountPercentage)
+        ? strictNumber(discountPercentage)
         : null;
       const shippingAmountPersisted = shippingAmount
-        ? dollarsToCents(parseFloat(shippingAmount))
+        ? dollarsToCents(strictNumber(shippingAmount))
         : 0;
 
       // One number sequence per business, not per staff member.
@@ -454,7 +480,7 @@ export async function POST(
                 return {
                   description: item.description,
                   category: item.category || null,
-                  quantity: item.quantity,
+                  quantity: Number(item.quantity),
                   unitPrice: unitPriceCents,
                   subtotal: lineSubtotal,
                   gstRate,
@@ -518,7 +544,8 @@ export async function POST(
         return created;
       });
 
-      return NextResponse.json({ variation }, { status: 201 });    } catch (error) {
+      return NextResponse.json({ variation }, { status: 201 });
+    } catch (error) {
       console.error("Error creating invoice variation:", error);
       return fromException(request, error, { stage: "create-variation" });
     }

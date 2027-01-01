@@ -1,4 +1,4 @@
-import { billingToday } from "@/lib/invoices/billing-day";
+import { billingTimeZone, billingToday, inBusinessDays } from "@/lib/invoices/billing-day";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -16,6 +16,7 @@ import {
   totalTooLarge,
   validateAdjustments,
 } from "@/lib/invoices/validate-adjustments";
+import { betweenDays } from "@/lib/invoices/written-day";
 import { applyInvoiceAdjustments } from "@/lib/invoices/calc";
 import {
   InvoiceInputError,
@@ -113,9 +114,15 @@ export async function GET(request: NextRequest) {
     }
 
     if (from || to) {
-      where.invoiceDate = {};
-      if (from) where.invoiceDate.gte = new Date(from);
-      if (to) where.invoiceDate.lte = new Date(to);
+      const range = betweenDays(from, to, await billingTimeZone(session.user.id));
+      if (!range) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "from and to must be dates",
+          status: 400,
+        });
+      }
+      where.invoiceDate = range;
     }
 
     const [invoices, total] = await Promise.all([
@@ -200,7 +207,7 @@ export async function GET(request: NextRequest) {
     ]);
 
     return NextResponse.json({
-      invoices,
+      invoices: await inBusinessDays(session.user.id, invoices),
       pagination: {
         page,
         limit,

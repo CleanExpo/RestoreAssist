@@ -327,6 +327,6 @@ it("names only the details that are on the invoice", async () => {
   const { save } = await open({ clientId: null, customerPhone: "07 1111" });
   fireEvent.change(screen.getByDisplayValue("mock@example.com"), { target: { value: "else@example.com" } });
   await save();
-  expect(screen.getByRole("alert")).toHaveTextContent("Their phone and ABN are on this invoice.");
+  expect(screen.getByRole("alert")).toHaveTextContent("Their name, phone and ABN are on this invoice.");
   expect(screen.getByRole("alert")).not.toHaveTextContent(/client record/);
 });

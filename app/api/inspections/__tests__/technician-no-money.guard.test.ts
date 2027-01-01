@@ -683,3 +683,13 @@ describe("RA-8494 static guard: every money handler is classified", () => {
     expect(unclassified(planted)).toEqual([]);
   });
 });
+
+// It is on the list for naming a rate, not an amount. Anything more than that
+// would be money sent to everyone who signs in.
+it("lets the tax treatment answer with nothing but the rate and the time zone", () => {
+  const src = readFileSync(path.join(APP_ROOT, "api/gst-treatment/route.ts"), "utf8");
+  const replies = [...src.matchAll(/NextResponse\.json\(([^;]*)\);/g)].map(([, reply]) => reply);
+  expect(replies).toEqual(["{ data: { ...treatment, timezone } }"]);
+  expect(src).toContain("const treatment = await resolveUserGstTreatment(session.user.id);");
+  expect(src).toContain("const timezone = await billingTimeZone(session.user.id);");
+});

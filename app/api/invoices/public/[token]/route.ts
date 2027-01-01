@@ -17,6 +17,8 @@ import {
   PUBLIC_INVOICE_SELECT,
   type PublicInvoiceDto,
 } from "@/lib/invoices/public-invoice-dto";
+import { onBusinessDays } from "@/lib/invoices/written-day";
+import { businessTimeZone } from "@/lib/locale/zoned-day";
 import { invoiceSeller } from "@/lib/invoices/invoice-seller";
 
 /** The applied credit could not be read, so the figures can't be shown. */
@@ -41,12 +43,13 @@ function toPublicInvoiceDto(
   invoice: SelectedInvoice,
   creditedCents: number,
 ): PublicInvoiceDto {
+  const { invoiceDate, dueDate } = onBusinessDays(invoice, businessTimeZone(invoice.user?.organization));
   return {
     id: invoice.id,
     invoiceNumber: invoice.invoiceNumber,
     status: invoice.status,
-    invoiceDate: invoice.invoiceDate,
-    dueDate: invoice.dueDate,
+    invoiceDate,
+    dueDate,
     customerName: invoice.customerName,
     customerEmail: invoice.customerEmail,
     customerAddress: invoice.customerAddress,

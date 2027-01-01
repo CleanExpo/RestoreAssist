@@ -15,21 +15,24 @@ interface UnansweredInvoice {
   warned?: boolean;
   /** The forms it was sent from. Each is one invoice someone meant to make. */
   drafts?: string[];
-  /** It was made, but another of those forms has not been told yet. */
+  /**
+   * It was made. A tab that was duplicated is the same form in two places, and
+   * the other one may not have been told, so the note stays for its day.
+   */
   made?: boolean;
 }
 
-export const CHECK_LAST_INVOICE =
-  "Your last try may already have made an invoice. Look in your invoices for it, then try again if it is not there.";
+const checkLast = ({ name, look }: Made) =>
+  `Your last try may already have made ${name}. Look in ${look} for it, then try again if it is not there.`;
 
-const NOT_ANSWERED =
-  "We could not confirm the invoice was made. Try again: the same details will not make a second one.";
+const notAnswered = ({ name }: Made) =>
+  `We could not confirm ${name} was made. Try again: the same details will not make a second one.`;
 
-export const NOT_KEPT =
-  "This was not sent. This browser is not letting RestoreAssist keep a note of the invoice, so it could be made twice. If you tried it before, look in your invoices for it first. Then allow site data for RestoreAssist, or use another browser.";
+const notKept = ({ name, look }: Made) =>
+  `This was not sent. This browser is not letting RestoreAssist keep a note of ${name}, so it could be made twice. If you tried it before, look in ${look} for it first. Then allow site data for RestoreAssist, or use another browser.`;
 
-export const NOT_SIGNED_IN =
-  "This was not sent. We could not tell who is signed in. Look in your invoices if you tried it before, then reload the page and try again.";
+const notSignedIn = ({ look }: Made) =>
+  `This was not sent. We could not tell who is signed in. Look in ${look} if you tried it before, then reload the page and try again.`;
 
 export type PostedInvoice =
   /** `already`: an earlier try had made it. */
@@ -40,11 +43,20 @@ export type PostedInvoice =
 /** The server keeps an answer for a day. After that the key protects nothing. */
 const KEPT_MS = 23 * 60 * 60 * 1000;
 
-const prefix = (userId: string) => `new-invoice:${userId}:`;
+/** What is made, and where its notes are kept: for one person, and one kind. */
+interface Made {
+  notes: string;
+  url: string;
+  /** The made invoice's id, from the answer. */
+  idOf: (answer: any) => unknown;
+  /** What the person calls it, and where they can look for it. */
+  name: string;
+  look: string;
+}
 
 /** True once it is really kept: without that, a reload could make a second one. */
-function save(userId: string, sent: UnansweredInvoice): boolean {
-  const name = prefix(userId) + sent.key;
+function save(notes: string, sent: UnansweredInvoice): boolean {
+  const name = notes + sent.key;
   const value = JSON.stringify(sent);
   try {
     localStorage.setItem(name, value);
@@ -55,8 +67,8 @@ function save(userId: string, sent: UnansweredInvoice): boolean {
 }
 
 /** This tab's form, the same after a reload, until its invoice is made. */
-function thisDraft(userId: string): string {
-  const name = `${prefix(userId)}draft`;
+function thisDraft(notes: string): string {
+  const name = `${notes}draft`;
   try {
     const draft = sessionStorage.getItem(name) ?? crypto.randomUUID();
     sessionStorage.setItem(name, draft);
@@ -66,33 +78,29 @@ function thisDraft(userId: string): string {
   }
 }
 
-/** This form's invoice was made. Another form that sent it too may still ask. */
-function settle(userId: string, key: string) {
-  const draft = thisDraft(userId);
-  const sent = readUnanswered(userId).find((one) => one.key === key);
-  const drafts = sent?.drafts?.filter((other) => other !== draft) ?? [];
-  if (!sent || drafts.length === 0 || !save(userId, { ...sent, drafts, made: true })) {
-    forget(userId, key);
-  }
+/** It was made. This tab's next invoice is another form. */
+function settle(notes: string, key: string) {
+  const sent = readUnanswered(notes).find((one) => one.key === key);
+  if (!sent || !save(notes, { ...sent, made: true })) forget(notes, key);
   try {
-    sessionStorage.removeItem(`${prefix(userId)}draft`);
+    sessionStorage.removeItem(`${notes}draft`);
   } catch {
     // The next invoice is then taken for this one only if it is the same.
   }
 }
 
-function forget(userId: string, key: string) {
+function forget(notes: string, key: string) {
   try {
-    localStorage.removeItem(prefix(userId) + key);
+    localStorage.removeItem(notes + key);
   } catch {
     // It stays, and the same details go out under the same key.
   }
 }
 
-function readUnanswered(userId: string): UnansweredInvoice[] {
+function readUnanswered(notes: string): UnansweredInvoice[] {
   try {
     return Object.keys(localStorage)
-      .filter((name) => name.startsWith(prefix(userId)))
+      .filter((name) => name.startsWith(notes))
       .flatMap((name) => {
         try {
           const sent = JSON.parse(localStorage.getItem(name) ?? "null");
@@ -118,72 +126,103 @@ async function fingerprint(body: string): Promise<string> {
 type ChosenKey = { key: string } | { refused: "check-last" | "not-kept" };
 
 /** The key to send these details under, or why they should not be sent. */
-function chooseKey(userId: string, details: string): Promise<ChosenKey> {
-  return oneTabAtATime(prefix(userId), (): ChosenKey => {
-    const draft = thisDraft(userId);
+function chooseKey(notes: string, details: string): Promise<ChosenKey> {
+  return oneTabAtATime(notes, (): ChosenKey => {
+    const draft = thisDraft(notes);
     // One already made is of use only to a form that sent it. For any other,
     // the same details are another invoice.
-    const known = readUnanswered(userId);
+    const known = readUnanswered(notes);
     const unanswered = known.filter((sent) => !sent.made || sent.drafts?.includes(draft));
     const isOld = (sent: UnansweredInvoice) => Date.now() - sent.at > KEPT_MS;
     const same = unanswered.find((sent) => sent.details === details);
     if (same && !isOld(same)) {
       const drafts = [...new Set([...(same.drafts ?? []), draft])];
-      return save(userId, { ...same, drafts }) ? { key: same.key } : { refused: "not-kept" };
+      return save(notes, { ...same, drafts }) ? { key: same.key } : { refused: "not-kept" };
     }
     const unseen = unanswered.filter((sent) => !sent.warned);
     // Too old to be sent again safely, and once warned of, of no more use.
-    for (const sent of known.filter(isOld)) forget(userId, sent.key);
+    for (const sent of known.filter(isOld)) forget(notes, sent.key);
     if (unseen.length > 0 || same) {
       for (const sent of unseen) {
-        if (!isOld(sent)) save(userId, { ...sent, warned: true });
+        if (!isOld(sent)) save(notes, { ...sent, warned: true });
       }
       return { refused: "check-last" };
     }
-    const key = `new-invoice:${crypto.randomUUID()}`;
-    return save(userId, { key, details, at: Date.now(), drafts: [draft] }) ? { key } : { refused: "not-kept" };
+    const key = `${notes.split(":")[0]}:${crypto.randomUUID()}`;
+    return save(notes, { key, details, at: Date.now(), drafts: [draft] }) ? { key } : { refused: "not-kept" };
   }, () => ({ refused: "not-kept" }));
 }
 
+const newInvoice = (userId: string): Made => ({
+  notes: `new-invoice:${userId}:`,
+  url: "/api/invoices",
+  idOf: (answer) => answer?.invoice?.id,
+  name: "an invoice",
+  look: "your invoices",
+});
+
+/** Makes a new invoice, once. */
+export const postInvoiceOnce = (userId: string, payload: object) =>
+  postOnce(userId, newInvoice(userId), payload);
+
+/** Makes a variation of an invoice, once. */
+export const postVariationOnce = (userId: string, invoiceId: string, payload: object) =>
+  postOnce(
+    userId,
+    {
+      notes: `new-variation:${userId}:${invoiceId}:`,
+      url: `/api/invoices/${invoiceId}/variations`,
+      idOf: (answer) => answer?.variation?.id,
+      name: "a variation",
+      look: "this invoice's variations",
+    },
+    payload,
+  );
+
+export const CHECK_LAST_INVOICE = checkLast(newInvoice(""));
+export const NOT_KEPT = notKept(newInvoice(""));
+export const NOT_SIGNED_IN = notSignedIn(newInvoice(""));
+
 /**
- * Makes a new invoice so that pressing the button again after a lost answer
+ * Makes an invoice so that pressing the button again after a lost answer
  * gives back the first one. The try is kept until the answer names the invoice
  * or clearly refuses it. When the details changed after such a try, nothing is
  * sent the first time, so the person can look for the invoice.
  */
-export async function postInvoiceOnce(
+async function postOnce(
   userId: string,
+  made: Made,
   payload: object,
 ): Promise<PostedInvoice> {
   // The note is kept for one person. Without knowing who, it would be shared.
-  if (!userId) return { kind: "refused", message: NOT_SIGNED_IN };
+  if (!userId) return { kind: "refused", message: notSignedIn(made) };
   const body = JSON.stringify(payload);
-  const chosen = await chooseKey(userId, await fingerprint(body));
+  const chosen = await chooseKey(made.notes, await fingerprint(body));
   if ("refused" in chosen) {
     return chosen.refused === "check-last"
-      ? { kind: "check-last", message: CHECK_LAST_INVOICE }
-      : { kind: "refused", message: NOT_KEPT };
+      ? { kind: "check-last", message: checkLast(made) }
+      : { kind: "refused", message: notKept(made) };
   }
   const { key } = chosen;
 
   let response: Response;
   try {
-    response = await fetch("/api/invoices", {
+    response = await fetch(made.url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Idempotency-Key": key },
       body,
     });
   } catch {
-    return { kind: "unanswered", message: NOT_ANSWERED };
+    return { kind: "unanswered", message: notAnswered(made) };
   }
   // A cut-off answer cannot be read, and says nothing.
   const answer = await response.json().catch(() => null);
   if (response.ok) {
-    const id = answer?.invoice?.id;
+    const id = made.idOf(answer);
     if (typeof id !== "string" || !id) {
-      return { kind: "unanswered", message: NOT_ANSWERED };
+      return { kind: "unanswered", message: notAnswered(made) };
     }
-    settle(userId, key);
+    settle(made.notes, key);
     return {
       kind: "made",
       id,
@@ -192,9 +231,9 @@ export async function postInvoiceOnce(
   }
   // Refused for what it says. Any other answer, such as being signed out, says
   // nothing about an earlier try.
-  if (response.status === 400 || response.status === 404) forget(userId, key);
+  if (response.status === 400 || response.status === 404) forget(made.notes, key);
   return {
     kind: "refused",
-    message: apiErrorMessage(answer) ?? `Failed to create invoice (${response.status})`,
+    message: apiErrorMessage(answer) ?? `Failed to make ${made.name} (${response.status})`,
   };
 }

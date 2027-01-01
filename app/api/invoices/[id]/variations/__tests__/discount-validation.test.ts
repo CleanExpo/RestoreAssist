@@ -57,6 +57,32 @@ vi.mock("@/lib/prisma", () => {
 
 import { POST } from "../route";
 
+const line = { description: "Labour", quantity: 1, unitPrice: 10 };
+
+describe("POST /api/invoices/[id]/variations: what was typed", () => {
+  it.each([
+    ["nothing", null],
+    ["a list", []],
+    ["a line that is nothing", { lineItems: [null] }],
+    ["a quantity with a unit", { lineItems: [{ ...line, quantity: "2h" }] }],
+    ["a price in words", { lineItems: [{ ...line, unitPrice: "99c" }] }],
+    ["a price too large to keep", { lineItems: [{ ...line, unitPrice: 1_000_000_000_000 }] }],
+    ["a discount in words", { lineItems: [line], discountAmount: "5 dollars" }],
+  ])("refuses %s, and makes nothing", async (_name, body) => {
+    invoiceCreate.mockClear();
+    const res = await POST(
+      new NextRequest("http://localhost/api/invoices/inv_1/variations", {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json" },
+      }),
+      { params: Promise.resolve({ id: "inv_1" }) },
+    );
+    expect(res.status).toBe(400);
+    expect(invoiceCreate).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /api/invoices/[id]/variations: discount bound", () => {
   it("accepts a full discount equal to the line's decimal-rounded subtotal (0.69 x $22.50 = $15.53)", async () => {
     const res = await POST(

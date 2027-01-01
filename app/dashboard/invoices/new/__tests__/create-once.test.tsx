@@ -33,6 +33,8 @@ let answers: Array<() => Response | Promise<Response>>;
 let jobAnswers: () => void;
 /** Holds back the list of clients until it is called. */
 let clientsWait: Promise<void> | null;
+/** Holds back the business's own country and zone. */
+let zoneWait: Promise<void> | null;
 const made = () => Response.json({ invoice: { id: "inv_1" } }, { status: 201 });
 const lost = () => {
   throw new TypeError("Failed to fetch");
@@ -45,10 +47,12 @@ beforeEach(() => {
   address.query = "";
   timezone = null;
   clientsWait = null;
+  zoneWait = null;
   vi.spyOn(console, "error").mockImplementation(() => {});
   sent = [];
   answers = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url === "/api/gst-treatment") await zoneWait;
     if (url === "/api/gst-treatment") return Response.json({ data: timezone ? { country: "NZ", timezone } : { country: "AU" } });
     if (url.startsWith("/api/inspections/")) {
       await new Promise<void>((answer) => (jobAnswers = answer));
@@ -113,6 +117,10 @@ it("asks the person to look first when the details changed after a lost answer",
   answers = [lost];
   await create();
   type("Email *", "jo.mock@example.com");
+  // The name was for the last address, so whose it is gets asked first.
+  await create();
+  expect(toast.error).toHaveBeenLastCalledWith(ANSWER_FIRST);
+  fireEvent.click(screen.getByRole("button", { name: /^same customer/i }));
   await create();
   expect(sent).toHaveLength(1);
   expect(toast.error).toHaveBeenLastCalledWith(CHECK_LAST_INVOICE);
@@ -165,6 +173,10 @@ it("uses a new key after the server refused what was typed", async () => {
   answers = [() => Response.json({ error: { message: "No" } }, { status: 400 })];
   await create();
   type("Email *", "jo.mock@example.com");
+  // The name was for the last address, so whose it is gets asked first.
+  await create();
+  expect(toast.error).toHaveBeenLastCalledWith(ANSWER_FIRST);
+  fireEvent.click(screen.getByRole("button", { name: /^same customer/i }));
   await create();
   expect(sent).toHaveLength(2);
   expect(sent[1].key).not.toBe(sent[0].key);
@@ -300,6 +312,55 @@ it("dates the invoice by the business's own day until another is chosen", async 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("keeps a due date that was typed before the business's day was known", async () => {
+  timezone = "Pacific/Auckland";
+  let known!: () => void;
+  zoneWait = new Promise((done) => (known = done));
+  const create = await open();
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  type("Due Date *", "2099-02-03");
+  await act(async () => known());
+  await create();
+  expect(sent[0].body).toMatchObject({ dueDate: "2099-02-03" });
+});
+
+it("gives a tab that was duplicated the invoice the other one made", async () => {
+  const fill = () => {
+    type("Customer Name *", "Jo Mock");
+    type("Email *", "jo@example.com");
+  };
+  answers = [lost];
+  let create = await open();
+  fill();
+  await create();
+  const copied = { ...sessionStorage };
+  await create();
+  // The other tab is the same form, and was never told.
+  cleanup();
+  sessionStorage.clear();
+  for (const [name, value] of Object.entries(copied)) sessionStorage.setItem(name, value);
+  create = await open();
+  fill();
+  await create();
+  expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
+});
+
+it("asks about details that were only written another way", async () => {
+  address.query = "customerName=Mock+A&customerEmail=a%40example.com";
+  const create = await open();
+  type("Address", "1 Example St");
+  fireEvent.blur(field("Address"));
+  type("Customer Name *", "Jo Mock");
+  type("Email *", "jo@example.com");
+  type("Address", "1 EXAMPLE ST. ");
+  await create();
+  expect(sent).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
+  await create();
+  expect(sent[0].body).toMatchObject({ customerName: "Jo Mock", customerAddress: null });
 });
 
 it("sends an emptied footer as empty, not as none", async () => {
