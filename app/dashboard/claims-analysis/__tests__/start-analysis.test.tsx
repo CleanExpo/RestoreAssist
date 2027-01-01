@@ -81,6 +81,7 @@ async function run(opts: Options = {}) {
   const noop = () => undefined;
   const names = [
     "folderId",
+    "folderName",
     "files",
     "maxDocuments",
     "toast",
@@ -91,9 +92,13 @@ async function run(opts: Options = {}) {
     "abortControllerRef",
     "fetch",
     "setShowNewAnalysisForm",
+    "setAnalysedFolder",
+    "setSelectedDocument",
+    "setViewMode",
   ];
   const startAnalysis = new Function(...names, compiled)(
     "folder-1",
+    "March jobs",
     Array.from({ length: opts.files ?? 1 }, (_, i) => ({ id: `f${i}`, name: `f${i}.pdf` })),
     opts.maxDocuments ?? "",
     {
@@ -106,6 +111,9 @@ async function run(opts: Options = {}) {
     noop,
     abortControllerRef,
     fetchMock,
+    noop,
+    noop,
+    noop,
     noop,
   ) as () => Promise<void>;
   await startAnalysis();

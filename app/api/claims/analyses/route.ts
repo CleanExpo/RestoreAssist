@@ -4,11 +4,13 @@
  * Returns analyses with filtering and pagination
  */
 
+import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
+import { moneySafe } from "@/lib/auth/redact-money";
 
 export async function GET(request: NextRequest) {
   try {
@@ -39,9 +41,7 @@ export async function GET(request: NextRequest) {
     const skip = (page - 1) * limit;
 
     const where: any = {
-      batch: {
-        userId,
-      },
+      batch: await ownRecords(userId),
     };
 
     if (batchId) {
@@ -86,8 +86,9 @@ export async function GET(request: NextRequest) {
       prisma.claimAnalysis.count({ where }),
     ]);
 
+    // The pagination's own "total" is a count, so only the rows are priced.
     return NextResponse.json({
-      analyses,
+      analyses: await moneySafe(session, analyses),
       pagination: {
         page,
         limit,

@@ -57,63 +57,31 @@ import { useSession } from "next-auth/react";
 import { useState, useRef, useEffect, useCallback } from "react";
 import toast from "react-hot-toast";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  issueGroup,
+  type ClaimAnalysisSummary,
+  type ClaimResult,
+  type ClaimScores,
+} from "@/lib/claims/analysis-summary";
 
 /** Most documents analyze-batch accepts in one batch (RA-8043e). */
 const MAX_DOCUMENTS_PER_BATCH = 100;
 
-interface MissingElementsSummary {
-  iicrc: number;
-  australianStandards: number;
-  ohs: number;
-  whs: number;
-  scopeOfWorks: number;
-  billing: number;
-  documentation: number;
-  equipment: number;
-  monitoring: number;
+/** Adds the counts, or shows a dash when one of them was never saved. */
+function countOrDash(...counts: Array<number | null | undefined>) {
+  return counts.reduce<number | string>(
+    (sum, n) => (typeof sum === "string" || n == null ? "—" : sum + n),
+    0,
+  );
 }
 
-interface ScoresSummary {
-  completeness: number;
-  compliance: number;
-  standardization: number;
-  scopeAccuracy: number;
-  billingAccuracy: number;
-}
+/** A score as a percentage, or a dash when it was never saved. */
+const percentOrDash = (score: number | null | undefined) =>
+  score == null ? "—" : `${score.toFixed(0)}%`;
 
-interface GapAnalysisResult {
+type GapAnalysisResult = ClaimResult & {
   fileName: string;
   fileId: string;
-  issues: Array<{
-    category: string;
-    elementName: string;
-    description: string;
-    severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
-    standardReference?: string;
-    isBillable?: boolean;
-    estimatedCost?: number;
-    estimatedHours?: number;
-    suggestedLineItem?: string;
-  }>;
-  missingElements: {
-    iicrc: number;
-    australianStandards?: number;
-    ohs: number;
-    whs?: number;
-    scopeOfWorks?: number;
-    billing: number;
-    documentation: number;
-    equipment?: number;
-    monitoring?: number;
-  };
-  scores: {
-    completeness: number;
-    compliance: number;
-    standardization: number;
-    scopeAccuracy?: number;
-    billingAccuracy?: number;
-  };
-  estimatedMissingRevenue?: number;
   standardsReferenced?: string[];
   complianceGaps?: string[];
   reportStructure?: {
@@ -128,39 +96,30 @@ interface GapAnalysisResult {
     strengths: string[];
     standardizationLevel: "LOW" | "MEDIUM" | "HIGH";
   };
-}
-
-interface AnalysisSummary {
-  totalFiles: number;
-  totalIssues: number;
-  totalMissingElements: {
-    iicrc: number;
-    ohs: number;
-    billing: number;
-    documentation: number;
-  };
-  averageScores: {
-    completeness: number;
-    compliance: number;
-    standardization: number;
-  };
-  totalEstimatedMissingRevenue: number;
-  topIssues: Array<{
-    category: string;
-    elementName: string;
-    description: string;
-    severity: string;
-    count: number;
-    totalCost: number;
-    isBillable?: boolean;
-  }>;
-}
+};
 
 interface DriveFile {
   id: string;
   name: string;
   size?: string;
   mimeType: string;
+}
+
+const SCORE_RINGS: Array<[keyof ClaimScores, string]> = [
+  ["completeness", "Completeness"],
+  ["compliance", "Compliance"],
+  ["standardization", "Standardisation"],
+  ["scopeAccuracy", "Scope Accuracy"],
+];
+
+/** Says so when a score's average leaves out reports that were saved without it. */
+function scoresNote({ totalFiles, failedFiles, scoredFiles }: ClaimAnalysisSummary) {
+  const analysed = totalFiles - failedFiles;
+  if (analysed === 0) return "No report could be analysed";
+  const partial = SCORE_RINGS.filter(
+    ([key]) => scoredFiles[key] < analysed,
+  ).map(([key, label]) => `${label}: ${scoredFiles[key]} of ${analysed} reports have a score`);
+  return ["Averages across all analysed reports", ...partial].join(". ");
 }
 
 export default function ClaimsAnalysisPage() {
@@ -179,7 +138,9 @@ export default function ClaimsAnalysisPage() {
   const [analysisResults, setAnalysisResults] = useState<GapAnalysisResult[]>(
     [],
   );
-  const [summary, setSummary] = useState<AnalysisSummary | null>(null);
+  // The folder the figures on the page came from, whatever the form says now.
+  const [analysedFolder, setAnalysedFolder] = useState("");
+  const [summary, setSummary] = useState<ClaimAnalysisSummary | null>(null);
   const [processing, setProcessing] = useState(false);
   const [selectedDocument, setSelectedDocument] =
     useState<GapAnalysisResult | null>(null);
@@ -223,6 +184,7 @@ export default function ClaimsAnalysisPage() {
       if (data.results?.length && data.summary) {
         setAnalysisResults(data.results);
         setSummary(data.summary);
+        setAnalysedFolder(data.batch?.folderName ?? "");
       } else {
         setAnalysisResults([]);
         setSummary(null);
@@ -364,6 +326,8 @@ export default function ClaimsAnalysisPage() {
     setProcessing(true);
     setAnalysisResults([]);
     setSummary(null);
+    setSelectedDocument(null);
+    setViewMode("list");
     setBatchProgress(null);
 
     const controller = new AbortController();
@@ -375,6 +339,7 @@ export default function ClaimsAnalysisPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           folderId: trimmedFolderId,
+          folderName,
           maxDocuments: maxDocs,
           stream: true,
         }),
@@ -453,10 +418,17 @@ export default function ClaimsAnalysisPage() {
             } else if (event.type === "complete") {
               setAnalysisResults(event.results || []);
               setSummary(event.summary || null);
+              setAnalysedFolder(folderName);
               setShowNewAnalysisForm(false);
-              toast.success(
-                `Analysis completed! Processed ${event.results?.length || 0} file(s)`,
-              );
+              const total = event.summary?.totalFiles ?? 0;
+              const failed = event.summary?.failedFiles ?? 0;
+              if (failed === total) {
+                toast.error("None of the files could be analysed");
+              } else if (failed > 0) {
+                toast(`Analysed ${total - failed} of ${total} files. The rest couldn't be analysed.`);
+              } else {
+                toast.success(`Analysis completed! Processed ${total} file(s)`);
+              }
             } else if (event.type === "error") {
               toast.error(event.error || "Failed to perform analysis");
               streamFailed = true;
@@ -607,7 +579,7 @@ export default function ClaimsAnalysisPage() {
                       await exportClaimsPDF(
                         analysisResults,
                         summary,
-                        folderName,
+                        analysedFolder,
                       );
                       toast.success("PDF downloaded", { id: "claims-pdf" });
                     } catch (e) {
@@ -986,36 +958,15 @@ export default function ClaimsAnalysisPage() {
                 <CardHeader>
                   <CardTitle className="text-lg">Quality scores</CardTitle>
                   <CardDescription>
-                    Average completeness and compliance across all analysed
-                    reports
+                    {scoresNote(summary)}
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <ScoreRingGroup
-                    scores={[
-                      {
-                        value: summary.averageScores.completeness,
-                        label: "Completeness",
-                      },
-                      {
-                        value: summary.averageScores.compliance,
-                        label: "Compliance",
-                      },
-                      {
-                        value: summary.averageScores.standardization,
-                        label: "Standardisation",
-                      },
-                      ...(summary.averageScores &&
-                      (summary.averageScores as ScoresSummary).scopeAccuracy
-                        ? [
-                            {
-                              value: (summary.averageScores as ScoresSummary)
-                                .scopeAccuracy!,
-                              label: "Scope Accuracy",
-                            },
-                          ]
-                        : []),
-                    ]}
+                    scores={SCORE_RINGS.flatMap(([key, label]) => {
+                      const value = summary.averageScores[key];
+                      return value === null ? [] : [{ value, label }];
+                    })}
                     size="md"
                   />
                 </CardContent>
@@ -1067,21 +1018,29 @@ export default function ClaimsAnalysisPage() {
             <StatCardGrid columns={4}>
               <StatCard
                 title="Files Analysed"
-                value={summary.totalFiles}
-                subtitle={`${summary.totalFiles} PDF reports processed`}
+                value={summary.totalFiles - summary.failedFiles}
+                subtitle={
+                  summary.failedFiles > 0
+                    ? `${summary.failedFiles} more couldn't be analysed`
+                    : "PDF reports processed"
+                }
                 icon={FileText}
                 variant="info"
               />
               <StatCard
                 title="Total Issues"
                 value={summary.totalIssues}
-                subtitle={`${(summary.totalIssues / summary.totalFiles).toFixed(1)} avg per report`}
+                subtitle={`${(summary.totalIssues / Math.max(1, summary.totalFiles - summary.failedFiles)).toFixed(1)} avg per report`}
                 icon={AlertTriangle}
                 variant="warning"
               />
               <StatCard
                 title="Revenue Recovery"
-                value={`$${summary.totalEstimatedMissingRevenue.toFixed(2)}`}
+                value={
+                  summary.totalEstimatedMissingRevenue === null
+                    ? "Hidden"
+                    : `$${summary.totalEstimatedMissingRevenue.toFixed(2)}`
+                }
                 subtitle="Estimated missing billable revenue"
                 icon={DollarSign}
                 variant="success"
@@ -1114,58 +1073,58 @@ export default function ClaimsAnalysisPage() {
                   {[
                     {
                       label: "IICRC",
-                      value: summary.totalMissingElements.iicrc || 0,
+                      value: countOrDash(summary.totalMissingElements.iicrc),
                       tone: "text-brand-harbour-600 dark:text-brand-harbour-400",
                     },
                     {
                       label: "AU Standards",
                       value:
-                        (
-                          summary.totalMissingElements as MissingElementsSummary
-                        ).australianStandards || 0,
+                        countOrDash(
+                          summary.totalMissingElements.australianStandards,
+                        ),
                       tone: "text-success",
                     },
                     {
                       label: "OH&S/WHS",
                       value:
-                        (summary.totalMissingElements.ohs || 0) +
-                        ((
-                          summary.totalMissingElements as MissingElementsSummary
-                        ).whs || 0),
+                        countOrDash(
+                          summary.totalMissingElements.ohs,
+                          summary.totalMissingElements.whs,
+                        ),
                       tone: "text-destructive",
                     },
                     {
                       label: "Scope",
                       value:
-                        (
-                          summary.totalMissingElements as MissingElementsSummary
-                        ).scopeOfWorks || 0,
+                        countOrDash(
+                          summary.totalMissingElements.scopeOfWorks,
+                        ),
                       tone: "text-amber-600 dark:text-amber-400",
                     },
                     {
                       label: "Billing",
-                      value: summary.totalMissingElements.billing || 0,
+                      value: countOrDash(summary.totalMissingElements.billing),
                       tone: "text-emerald-600 dark:text-emerald-400",
                     },
                     {
                       label: "Documentation",
-                      value: summary.totalMissingElements.documentation || 0,
+                      value: countOrDash(summary.totalMissingElements.documentation),
                       tone: "text-muted-foreground",
                     },
                     {
                       label: "Equipment",
                       value:
-                        (
-                          summary.totalMissingElements as MissingElementsSummary
-                        ).equipment || 0,
+                        countOrDash(
+                          summary.totalMissingElements.equipment,
+                        ),
                       tone: "text-orange-600 dark:text-orange-400",
                     },
                     {
                       label: "Monitoring",
                       value:
-                        (
-                          summary.totalMissingElements as MissingElementsSummary
-                        ).monitoring || 0,
+                        countOrDash(
+                          summary.totalMissingElements.monitoring,
+                        ),
                       tone: "text-sky-600 dark:text-sky-400",
                     },
                   ].map((cell) => (
@@ -1191,7 +1150,22 @@ export default function ClaimsAnalysisPage() {
           <TabsContent value="analyses" className="space-y-4">
             {viewMode === "list" ? (
               <div className="space-y-3">
-                {analysisResults.map((result, idx) => (
+                {analysisResults.map((result, idx) => result.failed ? (
+                  <Card
+                    key={`${result.fileId}-${idx}`}
+                    className="border-neutral-200 dark:border-slate-700/60 bg-white! dark:bg-slate-900/50!"
+                  >
+                    <CardHeader>
+                      <CardTitle className="text-base sm:text-lg truncate">
+                        {result.fileName}
+                      </CardTitle>
+                      <CardDescription>
+                        This file couldn&apos;t be analysed, so it isn&apos;t in
+                        the averages.
+                      </CardDescription>
+                    </CardHeader>
+                  </Card>
+                ) : (
                   <Card
                     key={`${result.fileId}-${idx}`}
                     className="border-neutral-200 dark:border-slate-700/60 bg-white! dark:bg-slate-900/50! cursor-pointer transition-colors hover:border-brand-harbour-500/40"
@@ -1225,27 +1199,23 @@ export default function ClaimsAnalysisPage() {
                         {[
                           {
                             label: "Completeness",
-                            value: `${result.scores.completeness.toFixed(0)}%`,
+                            value: percentOrDash(result.scores.completeness),
                           },
                           {
                             label: "Compliance",
-                            value: `${result.scores.compliance.toFixed(0)}%`,
+                            value: percentOrDash(result.scores.compliance),
                           },
                           {
                             label: "Scope",
-                            value: result.scores.scopeAccuracy
-                              ? `${result.scores.scopeAccuracy.toFixed(0)}%`
-                              : "—",
+                            value: percentOrDash(result.scores.scopeAccuracy),
                           },
                           {
                             label: "Billing",
-                            value: result.scores.billingAccuracy
-                              ? `${result.scores.billingAccuracy.toFixed(0)}%`
-                              : "—",
+                            value: percentOrDash(result.scores.billingAccuracy),
                           },
                           {
                             label: "Standardisation",
-                            value: `${result.scores.standardization.toFixed(0)}%`,
+                            value: percentOrDash(result.scores.standardization),
                           },
                         ].map((score) => (
                           <div
@@ -1266,15 +1236,17 @@ export default function ClaimsAnalysisPage() {
                           IICRC {result.missingElements.iicrc}
                         </span>
                         <span className="rounded-full border border-border px-2.5 py-1 text-muted-foreground">
-                          AU {result.missingElements.australianStandards || 0}
+                          AU {countOrDash(result.missingElements.australianStandards)}
                         </span>
                         <span className="rounded-full border border-border px-2.5 py-1 text-muted-foreground">
                           OH&S/WHS{" "}
-                          {(result.missingElements.ohs || 0) +
-                            (result.missingElements.whs || 0)}
+                          {countOrDash(
+                            result.missingElements.ohs,
+                            result.missingElements.whs,
+                          )}
                         </span>
                         <span className="rounded-full border border-border px-2.5 py-1 text-muted-foreground">
-                          Scope {result.missingElements.scopeOfWorks || 0}
+                          Scope {countOrDash(result.missingElements.scopeOfWorks)}
                         </span>
                       </div>
                       {result.issues.length > 0 && (
@@ -1449,7 +1421,7 @@ export default function ClaimsAnalysisPage() {
                           IICRC (
                           {
                             selectedDocument.issues.filter(
-                              (i) => i.category === "IICRC_COMPLIANCE",
+                              (i) => issueGroup(i.category) === "iicrc",
                             ).length
                           }
                           )
@@ -1458,7 +1430,7 @@ export default function ClaimsAnalysisPage() {
                           AU (
                           {
                             selectedDocument.issues.filter(
-                              (i) => i.category === "AUSTRALIAN_STANDARD",
+                              (i) => issueGroup(i.category) === "australian",
                             ).length
                           }
                           )
@@ -1467,9 +1439,7 @@ export default function ClaimsAnalysisPage() {
                           OH&S (
                           {
                             selectedDocument.issues.filter(
-                              (i) =>
-                                i.category === "OH_S_POLICY" ||
-                                i.category === "WHS_REQUIREMENT",
+                              (i) => issueGroup(i.category) === "ohs",
                             ).length
                           }
                           )
@@ -1478,7 +1448,7 @@ export default function ClaimsAnalysisPage() {
                           Scope (
                           {
                             selectedDocument.issues.filter(
-                              (i) => i.category === "SCOPE_OF_WORKS",
+                              (i) => issueGroup(i.category) === "scope",
                             ).length
                           }
                           )
@@ -1487,7 +1457,7 @@ export default function ClaimsAnalysisPage() {
                           Billing (
                           {
                             selectedDocument.issues.filter(
-                              (i) => i.category === "BILLING_ITEM",
+                              (i) => issueGroup(i.category) === "billing",
                             ).length
                           }
                           )
@@ -1496,7 +1466,7 @@ export default function ClaimsAnalysisPage() {
                           Docs (
                           {
                             selectedDocument.issues.filter(
-                              (i) => i.category === "DOCUMENTATION",
+                              (i) => issueGroup(i.category) === "docs",
                             ).length
                           }
                           )
@@ -1691,24 +1661,7 @@ export default function ClaimsAnalysisPage() {
                           className="space-y-3"
                         >
                           {selectedDocument.issues
-                            .filter((issue) => {
-                              if (category === "iicrc")
-                                return issue.category === "IICRC_COMPLIANCE";
-                              if (category === "australian")
-                                return issue.category === "AUSTRALIAN_STANDARD";
-                              if (category === "ohs")
-                                return (
-                                  issue.category === "OH_S_POLICY" ||
-                                  issue.category === "WHS_REQUIREMENT"
-                                );
-                              if (category === "scope")
-                                return issue.category === "SCOPE_OF_WORKS";
-                              if (category === "billing")
-                                return issue.category === "BILLING_ITEM";
-                              if (category === "docs")
-                                return issue.category === "DOCUMENTATION";
-                              return false;
-                            })
+                            .filter((issue) => issueGroup(issue.category) === category)
                             .map((issue, idx) => (
                               <Card
                                 key={idx}
@@ -2006,7 +1959,7 @@ export default function ClaimsAnalysisPage() {
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <Badge variant="outline">{issue.count}×</Badge>
-                          {issue.isBillable && issue.totalCost > 0 ? (
+                          {issue.isBillable && issue.totalCost ? (
                             <Badge className="bg-success-subtle text-success-subtle-foreground border border-success-subtle-foreground/30">
                               ${issue.totalCost.toFixed(2)}
                             </Badge>

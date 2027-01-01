@@ -14,7 +14,7 @@ interface ExportIssue {
   severity: string;
   standardReference?: string;
   isBillable?: boolean;
-  estimatedCost?: number;
+  estimatedCost?: number | null;
   estimatedHours?: number;
   suggestedLineItem?: string;
 }
@@ -22,24 +22,37 @@ interface ExportIssue {
 interface ExportResult {
   fileName: string;
   fileId: string;
+  /** The file couldn't be analysed. */
+  failed?: boolean;
   issues: ExportIssue[];
-  missingElements: Record<string, number>;
-  scores: Record<string, number>;
-  estimatedMissingRevenue?: number;
+  /** Null when the reader may not see prices. */
+  estimatedMissingRevenue?: number | null;
 }
 
 interface ExportSummary {
   totalFiles: number;
+  failedFiles?: number;
   totalIssues: number;
-  totalEstimatedMissingRevenue: number;
-  averageScores: Record<string, number>;
+  /** Null when the reader may not see prices. */
+  totalEstimatedMissingRevenue: number | null;
+  /** Null for a score no analysis has. */
+  averageScores: Record<string, number | null>;
   topIssues?: Array<{
     elementName: string;
     severity: string;
     count: number;
-    totalCost: number;
+    totalCost: number | null;
   }>;
 }
+
+/** Null when the reader may not see prices. */
+const dollars = (amount: number | null) =>
+  amount === null ? "Hidden" : `$${amount.toFixed(2)}`;
+
+const NOT_ANALYSED = "This file couldn't be analysed.";
+
+const percent = (score: number | null) =>
+  score === null ? "Not recorded" : `${score.toFixed(1)}%`;
 
 /**
  * Export analysis results as CSV and trigger download
@@ -88,6 +101,9 @@ export function exportClaimsCSV(
     "",
     "",
   ]);
+  if (summary.failedFiles) {
+    rows.push(["Files that couldn't be analysed", String(summary.failedFiles), "", "", "", "", "", "", "", ""]);
+  }
   rows.push([
     "Total Issues",
     String(summary.totalIssues),
@@ -108,7 +124,7 @@ export function exportClaimsCSV(
     "",
     "",
     "",
-    `$${summary.totalEstimatedMissingRevenue.toFixed(2)}`,
+    dollars(summary.totalEstimatedMissingRevenue),
     "",
     "",
   ]);
@@ -116,7 +132,7 @@ export function exportClaimsCSV(
     Object.entries(summary.averageScores).forEach(([key, value]) => {
       rows.push([
         `Avg ${key}`,
-        `${(value as number).toFixed(1)}%`,
+        percent(value),
         "",
         "",
         "",
@@ -134,6 +150,9 @@ export function exportClaimsCSV(
 
   // Data rows
   for (const result of results) {
+    if (result.failed) {
+      rows.push([result.fileName, "", "", "", NOT_ANALYSED, "", "", "", "", ""]);
+    }
     for (const issue of result.issues) {
       rows.push([
         result.fileName,
@@ -213,14 +232,14 @@ function buildClaimsReportHTML(
     <div style="margin: 12px 0;">
       <span class="metric">
         <span class="metric-value">${summary.totalFiles}</span>
-        <br /><span class="metric-label">Documents</span>
+        <br /><span class="metric-label">Documents${summary.failedFiles ? ` (${summary.failedFiles} couldn't be analysed)` : ""}</span>
       </span>
       <span class="metric">
         <span class="metric-value">${summary.totalIssues}</span>
         <br /><span class="metric-label">Issues Found</span>
       </span>
       <span class="metric">
-        <span class="metric-value">$${summary.totalEstimatedMissingRevenue.toFixed(2)}</span>
+        <span class="metric-value">${dollars(summary.totalEstimatedMissingRevenue)}</span>
         <br /><span class="metric-label">Revenue Recovery</span>
       </span>
     </div>
@@ -235,7 +254,7 @@ function buildClaimsReportHTML(
       </tr>
       <tr>
         ${Object.entries(summary.averageScores)
-          .map(([, v]) => html`<td>${(v as number).toFixed(1)}%</td>`)}
+          .map(([, v]) => html`<td>${percent(v)}</td>`)}
       </tr>
     </table>
     `
@@ -256,7 +275,7 @@ function buildClaimsReportHTML(
           <td>${i.elementName}</td>
           <td class="severity-${i.severity.toLowerCase()}">${i.severity}</td>
           <td>${i.count}</td>
-          <td>$${i.totalCost.toFixed(2)}</td>
+          <td>${dollars(i.totalCost)}</td>
         </tr>
       `,
         )}
@@ -270,7 +289,11 @@ function buildClaimsReportHTML(
         (r, idx) => html`
     <div class="${idx > 0 ? "page-break" : ""}">
       <h2>${r.fileName}</h2>
-      <p>Issues: ${r.issues.length} | Revenue: $${(r.estimatedMissingRevenue || 0).toFixed(2)}</p>
+      ${
+        r.failed
+          ? NOTHING
+          : html`<p>Issues: ${r.issues.length} | Revenue: ${dollars(r.estimatedMissingRevenue === undefined ? 0 : r.estimatedMissingRevenue)}</p>`
+      }
       ${
         r.issues.length > 0
           ? html`
@@ -289,7 +312,7 @@ function buildClaimsReportHTML(
           )}
       </table>
       `
-          : html`<p>No issues found.</p>`
+          : html`<p>${r.failed ? NOT_ANALYSED : "No issues found."}</p>`
       }
     </div>
     `,
