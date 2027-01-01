@@ -392,8 +392,7 @@ export default function VisualScopeOfWorksViewer({
                 {licensedTrades.length > 0
                   ? `, and ${licensedTrades.length} licensed trade requirement${licensedTrades.length > 1 ? "s" : ""}`
                   : ""}
-                . All works will be conducted in accordance with IICRC S500
-                standards and relevant Australian regulations.
+                . Reference standard: AS-IICRC S500:2025.
               </p>
             </div>
           </div>

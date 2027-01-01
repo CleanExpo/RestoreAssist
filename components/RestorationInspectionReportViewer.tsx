@@ -421,7 +421,7 @@ export default function RestorationInspectionReportViewer({
     // Water classification per IICRC S500
     if (data.incident.waterCategory && data.incident.waterClass) {
       summaryParts.push(
-        `In accordance with IICRC S500 classification standards, the water has been categorised as ${data.incident.waterCategory} and classified as ${data.incident.waterClass}.`,
+        `Reference standard: AS-IICRC S500:2025. The water has been categorised as ${data.incident.waterCategory} and classified as ${data.incident.waterClass}.`,
       );
     }
 
@@ -437,11 +437,11 @@ export default function RestorationInspectionReportViewer({
       const moistureLevel = data.summary.averageMoisture;
       if (moistureLevel > 20) {
         summaryParts.push(
-          `Moisture readings indicate significant saturation with an average moisture level of ${moistureLevel.toFixed(1)}%, requiring immediate remediation in accordance with IICRC S500 protocols.`,
+          `Moisture readings indicate significant saturation with an average moisture level of ${moistureLevel.toFixed(1)}%, requiring immediate remediation.`,
         );
       } else if (moistureLevel > 15) {
         summaryParts.push(
-          `Moisture assessment reveals elevated moisture levels averaging ${moistureLevel.toFixed(1)}%, necessitating structured drying procedures per IICRC S500 guidelines.`,
+          `Moisture assessment reveals elevated moisture levels averaging ${moistureLevel.toFixed(1)}%, necessitating structured drying procedures.`,
         );
       } else {
         summaryParts.push(
@@ -492,7 +492,7 @@ export default function RestorationInspectionReportViewer({
     // Duration and cost
     if (data.summary.estimatedDuration) {
       summaryParts.push(
-        `The estimated restoration duration is ${data.summary.estimatedDuration} day${data.summary.estimatedDuration > 1 ? "s" : ""}, subject to ongoing monitoring and verification per IICRC S500 completion criteria.`,
+        `The estimated restoration duration is ${data.summary.estimatedDuration} day${data.summary.estimatedDuration > 1 ? "s" : ""}, subject to ongoing monitoring and verification.`,
       );
     }
 

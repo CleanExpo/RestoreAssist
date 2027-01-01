@@ -42,7 +42,7 @@ export default function AdminRagPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [standard, setStandard] = useState("S500");
-  const [edition, setEdition] = useState("2021");
+  const [edition, setEdition] = useState("2025");
   const [fileName, setFileName] = useState("paste.txt");
   const [text, setText] = useState("");
   const [ingesting, setIngesting] = useState(false);

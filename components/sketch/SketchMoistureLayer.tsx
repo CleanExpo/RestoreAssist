@@ -6,7 +6,7 @@
  * Renders as an absolutely-positioned div over the Fabric.js canvas.
  * Pins are React nodes (not Fabric objects) so they survive canvas reloads.
  *
- * IICRC S500:2021 §8.1 — moisture class colours:
+ * IICRC S500:2025 §8.1 — moisture class colours:
  *   Class 1 (< 15% WME) → green
  *   Class 2 (15–25%)    → yellow
  *   Class 3 (25–40%)    → orange

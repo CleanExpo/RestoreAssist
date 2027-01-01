@@ -60,13 +60,13 @@ const GAPS_TOOL_FRAME = `data: ${JSON.stringify({
         field: "photos",
         severity: "warn",
         description: "No photos captured for this inspection",
-        clauseRef: "S500:2021 §9.2.5",
+        clauseRef: "S500:2025 §9.2.5",
       },
       {
         field: "iicrcClassification",
         severity: "block",
-        description: "IICRC S500:2021 water category and class not yet determined",
-        clauseRef: "S500:2021 §10.4.1",
+        description: "IICRC S500:2025 water category and class not yet determined",
+        clauseRef: "S500:2025 §10.4.1",
       },
     ],
   },
@@ -82,13 +82,13 @@ const EMPTY_GAPS_FRAME = `data: ${JSON.stringify({
 
 const TOKEN_FRAME = `data: ${JSON.stringify({
   type: "token",
-  content: "Two items are outstanding [S500:2021 §9.2.5].",
+  content: "Two items are outstanding [S500:2025 §9.2.5].",
 })}\n\n`;
 
 const DONE_FRAME = `data: ${JSON.stringify({
   type: "done",
   utteranceId: "u1",
-  clauseRefs: ["S500:2021 §9.2.5"],
+  clauseRefs: ["S500:2025 §9.2.5"],
   confidence: 0.9,
 })}\n\n`;
 
@@ -157,9 +157,9 @@ describe("InspectionSidekick", () => {
     const checklist = screen.getByRole("region", {
       name: "Report gap checklist",
     });
-    expect(within(checklist).getByText(/S500:2021 §9\.2\.5/u)).toBeInTheDocument();
+    expect(within(checklist).getByText(/S500:2025 §9\.2\.5/u)).toBeInTheDocument();
     expect(
-      within(checklist).getByText(/S500:2021 §10\.4\.1.*blocking/u),
+      within(checklist).getByText(/S500:2025 §10\.4\.1.*blocking/u),
     ).toBeInTheDocument();
     const photoRow = screen.getByLabelText("Edit photos") as HTMLInputElement;
     expect(photoRow.value).toMatch(/No photos captured/u);
@@ -196,7 +196,7 @@ describe("InspectionSidekick", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     const copied = writeText.mock.calls[0][0] as string;
     expect(copied).toContain("water category and class");
-    expect(copied).toContain("[S500:2021 §10.4.1]");
+    expect(copied).toContain("[S500:2025 §10.4.1]");
     expect(copied).not.toContain("No photos captured");
   });
 
@@ -324,7 +324,7 @@ describe("checklistFromToolCalls", () => {
               field: "photos",
               severity: "warn",
               description: "No photos",
-              clauseRef: "S500:2021 §9.2.5",
+              clauseRef: "S500:2025 §9.2.5",
             },
           ],
         },
@@ -335,7 +335,7 @@ describe("checklistFromToolCalls", () => {
         key: "photos",
         included: true,
         text: "No photos",
-        clauseRef: "S500:2021 §9.2.5",
+        clauseRef: "S500:2025 §9.2.5",
         severity: "warn",
       },
     ]);
@@ -348,7 +348,7 @@ describe("mergeChecklist", () => {
       key: "photos",
       included: true,
       text: "No photos",
-      clauseRef: "S500:2021 §9.2.5",
+      clauseRef: "S500:2025 §9.2.5",
       severity: "warn",
     },
   ];

@@ -59,7 +59,7 @@ const STEPS: TourStep[] = [
   {
     icon: ClipboardCheck,
     title: "Inspections",
-    body: "Log moisture readings, psychrometric data and stabilisation progress against S500:2021 categories and classes. Readings sync into every report you create.",
+    body: "Log moisture readings, psychrometric data and stabilisation progress against S500:2025 categories and classes. Readings sync into every report you create.",
   },
   {
     icon: MessageSquare,

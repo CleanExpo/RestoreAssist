@@ -201,10 +201,10 @@ const GROUPS: readonly ComparisonGroup[] = [
         // ingestion is blocked pending legal clearance. Alignment is what the
         // build supports and what app/features/page.tsx now claims: the
         // section index ships, the licensed wording does not.
-        capability: "IICRC S500:2021 section structure",
+        capability: "IICRC S500:2025 section structure",
         free: { included: true },
         paid: { included: true },
-        note: "Reports are structured on, and cite, indexed S500:2021 section numbers. That is alignment with the standard, not certification against it — no one is certifying your job but you.",
+        note: "Reports are structured on, and cite, indexed S500:2025 section numbers. That is alignment with the standard, not certification against it — no one is certifying your job but you.",
       },
       {
         // Same shape as the report-types row above. app/api/reports/parse-pdf
