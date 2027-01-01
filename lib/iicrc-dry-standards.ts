@@ -16,7 +16,7 @@
  *   wet    = reading > wetThreshold
  */
 
-import { isMoistureContentUnit } from "@/lib/moisture/units";
+import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
 
 export interface DryStandard {
   material: string;
@@ -223,6 +223,25 @@ export function pickReferenceReadings(
   const out: Record<string, number> = {};
   for (const [key, v] of newest) out[key] = v.mc;
   return out;
+}
+
+/**
+ * RA-9362: the references a reading can fairly be held to, which are those taken
+ * on its own meter scale. `onlyOnAnotherScale` means the material has a goal of
+ * its own, but nobody knows what it is on this scale, so neither that number nor
+ * the guide value can call the reading dry.
+ */
+export function referencesOnScale(
+  readings: ReadonlyArray<ReferenceCandidate>,
+  reading: { surfaceType: string; unit: string | null | undefined },
+): { references: Record<string, number>; onlyOnAnotherScale: boolean } {
+  const scale = meterScale(reading.unit);
+  const references = pickReferenceReadings(readings.filter((r) => meterScale(r.unit) === scale));
+  const key = materialKey(reading.surfaceType);
+  return {
+    references,
+    onlyOnAnotherScale: !(key in references) && key in pickReferenceReadings(readings),
+  };
 }
 
 /**

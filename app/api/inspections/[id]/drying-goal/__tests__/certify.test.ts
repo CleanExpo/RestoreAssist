@@ -33,6 +33,10 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     (await m.claim(scope, data))
       ? work({
           dryingGoalRecord: { updateMany: m.txUpdateMany, findUnique: m.txFindUnique },
+          moistureReading: {
+            findMany: async () => (await m.inspectionFindFirst()).moistureReadings,
+          },
+          sketchRoom: { findMany: async () => [] },
         })
       : null,
 }));
@@ -40,10 +44,15 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findFirst: m.inspectionFindFirst },
     dryingGoalRecord: { findUnique: m.recordFindUnique },
+    moistureReading: {
+      findMany: async () => (await m.inspectionFindFirst()).moistureReadings,
+    },
+    sketchRoom: { findMany: async () => [] },
   },
 }));
 
 import { PUT } from "../route";
+import { evidenceVersion, judgeDrying } from "@/lib/drying-goal/evidence";
 
 const SCOPE = { id: "insp_1", technicianId: "tech_1", user: { organizationId: "org_1" } };
 
@@ -69,6 +78,16 @@ const put = (body: unknown) =>
     { params: Promise.resolve({ id: "insp_1" }) },
   );
 
+/** Asks to sign for the readings the panel is showing. */
+const sign = async (signedOffBy: unknown) => {
+  const { id, moistureReadings } = await m.inspectionFindFirst();
+  const { materialTargets } = await m.recordFindUnique();
+  const shown = evidenceVersion(
+    judgeDrying({ rows: moistureReadings, sharedRoomNames: [] }, materialTargets),
+  );
+  return id && put({ signedOffBy, evidenceVersion: shown });
+};
+
 beforeEach(() => {
   vi.resetAllMocks();
   m.claim.mockResolvedValue(true);
@@ -80,14 +99,17 @@ beforeEach(() => {
         location: "Hall",
         surfaceType: "Drywall",
         moistureLevel: 5,
+        isMonitoringPoint: true,
         recordedAt: new Date("2026-10-10T00:00:00Z"),
         createdAt: new Date("2026-10-10T00:00:00Z"),
       },
+      { id: "r0", location: "Study", surfaceType: "Drywall", moistureLevel: 6, isBaseline: true, recordedAt: new Date("2026-10-10T00:00:00Z"), createdAt: new Date("2026-10-10T00:00:00Z") },
     ],
   });
   m.recordFindUnique.mockResolvedValue({
     inspectionId: "insp_1",
     goalAchieved: false,
+    signedOffAt: null,
     materialTargets: { Drywall: 20 },
     startedAt: new Date("2026-10-08T00:00:00Z"),
     iicrcReference: "IICRC S500:2025 §11.4",
@@ -105,7 +127,7 @@ describe("drying-goal PUT certification (D-028)", () => {
   it("refuses the assigned technician when the readings would certify, and writes nothing", async () => {
     m.session.mockResolvedValue({ user: { id: "tech_1" } });
     grant(true);
-    const res = await put({ signedOffBy: "Any Name" });
+    const res = await sign("Any Name");
     expect(res.status, await res.clone().text()).toBe(403);
     expect(m.claim).not.toHaveBeenCalled();
     expect(m.txUpdateMany).not.toHaveBeenCalled();
@@ -133,10 +155,18 @@ describe("drying-goal PUT certification (D-028)", () => {
     expect(m.txUpdateMany).not.toHaveBeenCalled();
   });
 
+  it.each(["false", "   ", "No", "0"])("the text %j is not a request to sign", async (signedOffBy) => {
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    grant(false);
+    const res = await put({ signedOffBy });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(m.txUpdateMany.mock.calls[0][0].data.signedOffBy).toBeNull();
+  });
+
   it("records the signed-in owner as signatory, never the name in the body", async () => {
     m.session.mockResolvedValue({ user: { id: "owner_1" } });
     grant(false);
-    const res = await put({ signedOffBy: "Someone Else" });
+    const res = await sign("Someone Else");
     expect(res.status, await res.clone().text()).toBe(200);
     const data = m.txUpdateMany.mock.calls[0][0].data;
     expect(data.signedOffBy).toBe("owner_1");
@@ -145,8 +175,13 @@ describe("drying-goal PUT certification (D-028)", () => {
     expect(m.txUpdateMany.mock.calls[0][0].where).toEqual({
       inspectionId: "insp_1",
       goalAchieved: false,
+      signedOffAt: null,
     });
-    expect(m.claim).toHaveBeenCalledWith(SCOPE, expect.anything());
+    // The write itself leaves a job that ended a moment ago alone.
+    expect(m.claim).toHaveBeenCalledWith(
+      { AND: [SCOPE, { status: { notIn: ["COMPLETED", "REJECTED", "CLOSED", "ARCHIVED"] } }] },
+      expect.anything(),
+    );
   });
 
   it("without a sign-off request the goal is certified with no signatory", async () => {
@@ -157,11 +192,20 @@ describe("drying-goal PUT certification (D-028)", () => {
     expect(m.txUpdateMany.mock.calls[0][0].data.signedOffBy).toBeNull();
   });
 
+  it("refuses a sign-off that doesn't say which readings it is for", async () => {
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    grant(false);
+    const res = await put({ signedOffBy: true });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toMatch(/check the latest readings/);
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("a reassignment that lands before the write certifies nothing (404)", async () => {
     m.session.mockResolvedValue({ user: { id: "owner_1" } });
     grant(false);
     m.claim.mockResolvedValue(false);
-    const res = await put({ signedOffBy: true });
+    const res = await sign(true);
     expect(res.status).toBe(404);
     expect(m.txUpdateMany).not.toHaveBeenCalled();
   });

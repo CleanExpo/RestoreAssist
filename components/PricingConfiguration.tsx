@@ -1,5 +1,6 @@
 "use client";
 
+import { planStatusForLocks } from "@/lib/billing/paid-base-plan-copy";
 import { useState, useEffect, useRef } from "react";
 import {
   parseRateInput,
@@ -107,7 +108,7 @@ export default function PricingConfiguration({
       const response = await fetch("/api/user/profile");
       if (response.ok) {
         const data = await response.json();
-        setSubscriptionStatus(data.profile?.subscriptionStatus || null);
+        setSubscriptionStatus(planStatusForLocks(data.profile));
       }
     } catch (error) {
       console.error("Error fetching subscription status:", error);
@@ -122,8 +123,7 @@ export default function PricingConfiguration({
       let currentSubscriptionStatus = subscriptionStatus;
       if (profileResponse.ok) {
         const profileData = await profileResponse.json();
-        currentSubscriptionStatus =
-          profileData.profile?.subscriptionStatus || null;
+        currentSubscriptionStatus = planStatusForLocks(profileData.profile);
         setSubscriptionStatus(currentSubscriptionStatus);
       }
 

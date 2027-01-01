@@ -33,6 +33,7 @@ import {
   logCacheMetrics,
 } from "@/lib/anthropic/features/prompt-cache";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 export type ExtractReportReason = AnthropicReason | "PARSE_FAILED";
 
@@ -382,7 +383,7 @@ export async function extractReportFromUpload(args: {
     });
   }
 
-  const first = gatewayResult.data.content[0];
+  const first = firstTextBlock(gatewayResult.data);
   if (!first || first.type !== "text") {
     return fail("PARSE_FAILED", {
       detail: "Model returned a non-text content block",

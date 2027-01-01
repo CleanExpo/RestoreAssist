@@ -12,6 +12,7 @@ describe("testHelpersBlocked — two-key test-helper guard", () => {
     "ALLOW_TEST_HELPERS",
     "VERCEL_ENV",
     "ALLOW_TEST_HELPERS_IN_PROD_ENV",
+    "NEXTAUTH_URL",
   ] as const;
   const saved: Record<string, string | undefined> = {};
 
@@ -62,5 +63,26 @@ describe("testHelpersBlocked — two-key test-helper guard", () => {
     delete process.env.ALLOW_TEST_HELPERS_IN_PROD_ENV;
     process.env.ALLOW_TEST_HELPERS = "true";
     expect(testHelpersBlocked()).toBe(true);
+  });
+
+  // Production runs on DigitalOcean, which never sets VERCEL_ENV, so the
+  // Vercel key above cannot see it. The canonical address can.
+  it("BLOCKS the DigitalOcean production app even with every flag set", () => {
+    process.env.ALLOW_TEST_HELPERS = "true";
+    process.env.ALLOW_TEST_HELPERS_IN_PROD_ENV = "true";
+    process.env.NEXTAUTH_URL = "https://restoreassist.app";
+    expect(testHelpersBlocked()).toBe(true);
+    process.env.NEXTAUTH_URL = "https://www.restoreassist.app/";
+    expect(testHelpersBlocked()).toBe(true);
+    process.env.NEXTAUTH_URL = "https://restoreassist.com.au";
+    expect(testHelpersBlocked()).toBe(true);
+  });
+
+  it("still allows local and sandbox addresses with the opt-in", () => {
+    process.env.ALLOW_TEST_HELPERS = "true";
+    process.env.NEXTAUTH_URL = "http://localhost:3000";
+    expect(testHelpersBlocked()).toBe(false);
+    process.env.NEXTAUTH_URL = "https://restoreassist-sandbox.vercel.app";
+    expect(testHelpersBlocked()).toBe(false);
   });
 });

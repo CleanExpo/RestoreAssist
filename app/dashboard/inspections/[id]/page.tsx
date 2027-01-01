@@ -36,6 +36,7 @@ import { resolveAreaSqm } from "@/lib/units";
 import { parseReadingInput } from "@/lib/forms/parse-reading-input";
 import MoistureMappingCanvas from "@/components/inspection/MoistureMappingCanvas";
 import { pickReferenceReadings } from "@/lib/iicrc-dry-standards";
+import { captureMoment, takenAtHeader } from "@/lib/offline/device-clock";
 import { useConfirmDialog } from "@/components/ConfirmDialog";
 import { NirPilotSurvey } from "@/components/nir-pilot-survey";
 import { MobileNav } from "@/components/mobile/MobileNav";
@@ -234,6 +235,7 @@ interface Inspection {
   jobNumber?: string | null;
   propertyAddress: string;
   propertyPostcode: string;
+  propertyYearBuilt?: number | null;
   technicianName: string | null;
   technicianId: string | null;
   // The job owner (Inspection.userId). Absent on the demo inspection.
@@ -1090,6 +1092,8 @@ export default function InspectionDetailPage({
       toast.error("Enter temperature and humidity before saving");
       return;
     }
+    // RA-9362: a slow save must not stand in front of a newer reading.
+    const taken = captureMoment();
     setSavingEnv(true);
     try {
       const dewPoint = calcDewPoint(
@@ -1100,7 +1104,7 @@ export default function InspectionDetailPage({
         `/api/inspections/${inspection!.id}/environmental`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...takenAtHeader(taken) },
           body: JSON.stringify({ ...envForm, dewPoint }),
         },
       );
@@ -1121,6 +1125,7 @@ export default function InspectionDetailPage({
       toast.error("Enter a moisture level before adding the reading");
       return;
     }
+    const taken = captureMoment();
     setAddingMoisture(true);
     try {
       const sketchRoomId =
@@ -1130,7 +1135,7 @@ export default function InspectionDetailPage({
           : null;
       const res = await fetch(`/api/inspections/${inspection!.id}/moisture`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...takenAtHeader(taken) },
         body: JSON.stringify({ ...moistureForm, sketchRoomId }),
       });
       const data = await res.json();
@@ -1583,15 +1588,17 @@ export default function InspectionDetailPage({
             className="hidden sm:block w-px h-6 bg-neutral-200 dark:bg-slate-700 mx-0.5"
             aria-hidden="true"
           />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleShareWithClient}
-            disabled={shareLoading}
-            className="gap-1.5"
-          >
-            Send to Client
-          </Button>
+          {!moneyWithheld && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleShareWithClient}
+              disabled={shareLoading}
+              className="gap-1.5"
+            >
+              Send to Client
+            </Button>
+          )}
           <Button variant="outline" size="sm" className="gap-1.5" asChild>
             <Link href={`/dashboard/inspections/${inspection.id}/voice`}>
               <Mic className="h-4 w-4" />
@@ -1844,6 +1851,9 @@ export default function InspectionDetailPage({
         onReopened={() => fetchInspection()}
       />
 
+      {/* Captures still on this device, whichever tab is open (RA-7968) */}
+      <EvidenceQueueRecovery inspectionId={inspection.id} onSynced={() => void refreshPhotos()} />
+
       {/* Tabs */}
       <section className={cn(INSPECTION_HUB_CARD, "overflow-hidden")}>
       <div
@@ -2090,6 +2100,7 @@ export default function InspectionDetailPage({
               <PortalInvitePanel
                 inspectionId={inspection.id}
                 preselectedClientId={inspection.clientId ?? null}
+                moneyWithheld={moneyWithheld}
               />
             </div>
           </div>
@@ -2633,11 +2644,16 @@ export default function InspectionDetailPage({
               inspectionId={inspection.id}
               propertyAddress={inspection.propertyAddress ?? undefined}
               propertyPostcode={inspection.propertyPostcode ?? undefined}
+              propertyYearBuilt={inspection.propertyYearBuilt ?? undefined}
               autoFetchFloorPlan={autoFetchFloorPlan}
               onSketchPersisted={() => void refetchSketchRooms()}
               sketchReloadToken={sketchReloadToken}
               focusSketchRoomId={sketchFocusRoomId}
               mapMoistureForRoom={sketchMapMoisture}
+              roomSeeds={affectedAreas.map((a) => ({
+                name: a.roomZoneId,
+                areaM2: a.affectedAreaSqm,
+              }))}
               className="w-full"
             />
             <aside className="hidden xl:flex flex-col gap-3 sticky top-4">
@@ -2675,7 +2691,10 @@ export default function InspectionDetailPage({
             </div>
           </details>
           <div className="space-y-3 flex-shrink-0">
-            <ClientPortalLinkButton inspectionId={inspection.id} />
+            <ClientPortalLinkButton
+              inspectionId={inspection.id}
+              moneyWithheld={moneyWithheld}
+            />
             <ClientEvidenceReviewPanel inspectionId={inspection.id} />
             <SketchMeasurementChecklistLoader
               inspectionId={inspection.id}
@@ -3824,7 +3843,6 @@ export default function InspectionDetailPage({
               </div>
               {/* end button group — RA-448 */}
             </div>
-            <EvidenceQueueRecovery inspectionId={inspection.id} onSynced={() => void refreshPhotos()} />
             {inspection.photos.length > 0 ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                 {inspection.photos.map((photo) => (

@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
     // Tenant ADMIN is every self-registered owner (RA-7592). This returns
     // platform MRR, churn, trial expiry and credit balances, plus the name and
     // email of other tenants' add-on purchasers. Platform-support staff only.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     // RA-1320 — serve from cache if fresh

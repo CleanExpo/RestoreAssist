@@ -22,7 +22,16 @@ vi.mock("@/lib/prisma", () => ({
       create: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
-    invoice: { findUnique: vi.fn() },
+    invoice: {
+      findUnique: vi.fn(async () => ({
+        id: "inv_1",
+        userId: "u_1",
+        invoiceNumber: "INV-0001",
+        workspace: { ownerId: "u_1", stripeConnectAccountId: "acct_firm" },
+      })),
+    },
+    invoiceAuditLog: { create: vi.fn(async () => ({})), findMany: vi.fn(async () => []) },
+    notification: { create: vi.fn(async () => ({})) },
     $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
   },
 }));
@@ -46,6 +55,9 @@ vi.mock("next/headers", () => ({
 vi.mock("@/lib/lifecycle/subscribers/invoice-paid", () => ({
   onInvoicePaid: vi.fn().mockResolvedValue({ ok: true }),
 }));
+
+// Who may see prices is proven in stale-checkouts.test.ts.
+vi.mock("@/lib/auth/redact-money");
 
 process.env.STRIPE_WEBHOOK_SECRET = "whsec_platform_fixture";
 
@@ -133,5 +145,23 @@ describe("platform webhook with Connect invoice payments on", () => {
       }),
     );
     expect(console.error).toHaveBeenCalled();
+    // The business cannot see RestoreAssist's Stripe account, so it is told.
+    expect(prisma.notification.create).toHaveBeenCalledTimes(1);
+    const notice = vi.mocked(prisma.notification.create).mock.calls[0][0].data;
+    expect(notice).toMatchObject({ userId: "u_1", type: "ERROR" });
+    expect(notice.message).toContain("INV-0001");
+    expect(notice.message).toContain("RestoreAssist's Stripe account");
+  });
+
+  it("flag on: answers 500 when the business could not be told, so Stripe sends it again", async () => {
+    process.env.INVOICE_ONLINE_PAYMENT_ENABLED = "true";
+    vi.mocked(prisma.notification.create).mockRejectedValueOnce(new Error("database unavailable"));
+    const res = await POST(req());
+    expect(res.status).toBe(500);
+    const written = vi
+      .mocked(prisma.stripeWebhookEvent.updateMany)
+      .mock.calls.map((c) => (c[0] as { data: { status?: string } }).data.status);
+    expect(written).toContain("FAILED");
+    expect(written).not.toContain("SKIPPED");
   });
 });

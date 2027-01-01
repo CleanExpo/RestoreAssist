@@ -6,6 +6,7 @@ import {
   TRIAL_EXPIRED_PAY_REASON,
   TRIAL_EXPIRED_PAY_ROUTE,
   TRIAL_EXPIRED_REFUSAL_CODE,
+  isCurrentTrial,
   isExpiredTrialWindow,
   hardPaywallUpgradeRoute,
   isTrialExpiredPayRoute,
@@ -133,4 +134,31 @@ describe("trial-expired pay-route helper (RA-7462)", () => {
     expect(readSrc("lib/report-limits.ts")).toContain("trialExpiredRefusal");
     expect(readSrc("proxy.ts")).toContain("hardPaywallUpgradeRoute");
   });
+});
+
+describe("isCurrentTrial (RA-7893)", () => {
+  const ends = "2026-01-15T00:00:00.000Z";
+  const endsMs = Date.parse(ends);
+
+  it.each([
+    ["before its end", true, endsMs - 1],
+    ["at the exact end", true, endsMs],
+    ["just after its end", false, endsMs + 1],
+  ])("a trial %s: current is %s", (_name, current, now) => {
+    expect(isCurrentTrial("TRIAL", ends, now)).toBe(current);
+  });
+
+  it.each([null, undefined, "not-a-date"])(
+    "refuses a trial with the unusable end date %s",
+    (trialEndsAt) => {
+      expect(isCurrentTrial("TRIAL", trialEndsAt, endsMs - 1)).toBe(false);
+    },
+  );
+
+  it.each(["ACTIVE", "CANCELED", "PAST_DUE", null])(
+    "does not call the status %s a trial",
+    (status) => {
+      expect(isCurrentTrial(status, ends, endsMs - 1)).toBe(false);
+    },
+  );
 });

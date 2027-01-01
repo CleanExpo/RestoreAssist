@@ -24,6 +24,8 @@ vi.mock("@/lib/prisma", () => ({
     report: {
       findUnique: (...args: unknown[]) => reportFindUnique(...args),
     },
+    // No Founding Trial grant event: only the complimentary row decides here.
+    subscriptionEvent: { findFirst: async () => null },
     featureEntitlement: {
       findFirst: (...args: unknown[]) => featureEntitlementFindFirst(...args),
     },

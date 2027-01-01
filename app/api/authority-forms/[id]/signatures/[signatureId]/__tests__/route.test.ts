@@ -10,6 +10,9 @@ const instanceFindUnique = vi.fn();
 const sigUpdateMany = vi.fn();
 const sigFindFirst = vi.fn();
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
 }));
