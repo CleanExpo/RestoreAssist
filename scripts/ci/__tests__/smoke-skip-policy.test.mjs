@@ -156,13 +156,15 @@ function canSkip(file, seen = new Set()) {
   const source = readFileSync(file, "utf8");
   if (/skip|fixme/i.test(source)) return true;
   return [
-    ...source.matchAll(/(?:from|import|require)\s*\(?\s*["'](\.[^"']+)["']/g),
+    ...source.matchAll(
+      /(?:from|import|require)\s*\(?\s*["']((?:\.|@\/)[^"']+)["']/g,
+    ),
   ].some(([, specifier]) => {
     const target = path.resolve(path.dirname(file), specifier);
     const found = [target, `${target}.ts`, `${target}/index.ts`].find(
       (candidate) => statSync(candidate, { throwIfNoEntry: false })?.isFile(),
     );
-    // Code that cannot be read is assumed able to skip.
+    // Code not found this way, such as an "@/" import, is assumed able to skip.
     return !found || canSkip(found, seen);
   });
 }
@@ -212,9 +214,10 @@ test("canSkip follows local imports and treats unreadable code as able to skip",
       'import {\n  a,\n} from "./sign-in-helper";',
     );
     const missing = write("missing.spec.ts", "import './not-there';");
+    const alias = write("alias.spec.ts", 'import { a } from "@/lib/a";');
 
     assert.equal(canSkip(plain), false);
-    for (const file of [hook, fixme, helper, missing]) {
+    for (const file of [hook, fixme, helper, missing, alias]) {
       assert.equal(canSkip(file), true, path.basename(file));
     }
   } finally {
