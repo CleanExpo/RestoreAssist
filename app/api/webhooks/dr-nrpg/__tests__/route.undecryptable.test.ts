@@ -18,8 +18,10 @@ const drNrpgWebhookLogCreate = vi.fn();
 const drNrpgWebhookEventCreate = vi.fn();
 const inspectionCreate = vi.fn();
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
+    $executeRaw: vi.fn().mockResolvedValue(1),
     drNrpgIntegration: {
       findMany: (...a: unknown[]) => drNrpgIntegrationFindMany(...a),
       findUnique: vi.fn(),
@@ -35,13 +37,13 @@ vi.mock("@/lib/prisma", () => ({
     },
     drNrpgWebhookEvent: {
       create: (...a: unknown[]) => drNrpgWebhookEventCreate(...a),
-      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     inspection: {
       create: (...a: unknown[]) => inspectionCreate(...a),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
 vi.mock("@/lib/webhook-audit", () => ({
   recordWebhookFailure: vi.fn(),

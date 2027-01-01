@@ -157,7 +157,7 @@ describe("GET /api/forms/interview/analytics?templateId=... — ownership check"
     expect(sessionUserIds).toEqual(["user_1", "teammate_a"]);
   });
 
-  it("lets platform support see any template across every firm [ra-8043b]", async () => {
+  it("refuses RestoreAssist staff the template of another firm [ra-9330]", async () => {
     process.env.PLATFORM_SUPPORT_USER_IDS = "user_1";
     userFindUnique.mockResolvedValue({
       id: "user_1",
@@ -171,11 +171,8 @@ describe("GET /api/forms/interview/analytics?templateId=... — ownership check"
 
     const response = await GET(getRequest("?templateId=tpl_other"));
 
-    expect(response.status).toBe(200);
-    expect(getTemplatePerformanceAnalytics).toHaveBeenCalledWith(
-      "tpl_other",
-      undefined,
-    );
+    expect(response.status).toBe(403);
+    expect(getTemplatePerformanceAnalytics).not.toHaveBeenCalled();
   });
 
   it("404s when the templateId does not exist", async () => {

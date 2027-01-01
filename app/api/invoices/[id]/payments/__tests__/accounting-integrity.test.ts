@@ -13,9 +13,12 @@ const requireAddon = vi.fn();
 const transaction = vi.fn();
 const tx = vi.hoisted(() => ({
   invoice: { findUnique: vi.fn(), updateMany: vi.fn() },
-  invoicePayment: { create: vi.fn() },
+  invoicePayment: {
+    create: vi.fn(),
+    aggregate: vi.fn(async () => ({ _max: { paymentDate: null as Date | null } })),
+  },
   invoicePaymentAllocation: { create: vi.fn() },
-  invoiceAuditLog: { create: vi.fn() },
+  invoiceAuditLog: { create: vi.fn(), findFirst: vi.fn(async () => null as object | null) },
 }));
 
 vi.mock("next-auth", () => ({
@@ -25,7 +28,11 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/entitlements", () => ({
   requireAddon: (...args: unknown[]) => requireAddon(...args),
 }));
+// Whose business the invoice bills to is proven in entitlement-gate.test.ts.
+vi.mock("@/lib/organization-credits", () => ({ resourceBillsToCaller: async () => true }));
 vi.mock("@/lib/idempotency", () => ({
+  MAX_BODY_CACHE_BYTES: 1_000_000,
+  getIdempotencyKey: () => ({ ok: true, key: null }),
   withIdempotency: async (
     request: NextRequest,
     _scope: string,
@@ -43,11 +50,13 @@ vi.mock("@/lib/stripe", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    // RA-7893 pre-check (selects createdAt) is not what this file tests. The
-    // other read is the payment-page check, after the payment is saved.
+    // The first read (selects createdAt) finds the caller's own invoice. The
+    // other is the payment-page check, after the payment is saved.
     invoice: {
       findUnique: async ({ select }: { select: Record<string, unknown> }) =>
-        select.createdAt ? null : checkout.saved,
+        select.createdAt
+          ? { userId: "user_1", createdAt: new Date() }
+          : checkout.saved,
     },
     invoiceAuditLog: {
       create: async () => ({}),
@@ -64,14 +73,19 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+import { INVOICE_STATUSES } from "@/lib/invoice-status";
 import { POST } from "../route";
 
-function request(amount: number) {
+const headers = { "Content-Type": "application/json", "Idempotency-Key": "payment-key-1" };
+
+/** `shown` is the balance on the screen. */
+function request(amount: number, shown = 10_000) {
   return new NextRequest("http://localhost/api/invoices/invoice_1/payments", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({
       amount,
+      expectedAmountDue: shown,
       paymentMethod: "BANK_TRANSFER",
       reference: "BANK-123",
     }),
@@ -203,8 +217,13 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
     const response = await POST(
       new NextRequest("http://localhost/api/invoices/invoice_1/payments", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amount: 5_000, paymentMethod: "EFT", reference: "BANK-123" }),
+        headers,
+        body: JSON.stringify({
+          amount: 5_000,
+          paymentMethod: "EFT",
+          reference: "BANK-123",
+          expectedAmountDue: 10_000,
+        }),
       }),
       params,
     );
@@ -220,7 +239,7 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
     checkout.saved = { ...invoice(6_000, 4_000), invoiceNumber: "INV-1", workspace: null };
     checkout.expire.mockResolvedValue({});
 
-    const response = await POST(request(5_000), params);
+    const response = await POST(request(5_000, 4_000), params);
 
     expect(response.status).toBe(400);
     // This may be the retry of a payment saved just before the server stopped,
@@ -229,6 +248,17 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
     expect(tx.invoice.updateMany).not.toHaveBeenCalled();
     expect(tx.invoicePayment.create).not.toHaveBeenCalled();
     expect(tx.invoicePaymentAllocation.create).not.toHaveBeenCalled();
+  });
+
+  it("records the rest of an invoice partly credited in Xero (RA-8807)", async () => {
+    tx.invoice.findUnique.mockResolvedValue(invoice(4_000, 4_000));
+    tx.invoiceAuditLog.findFirst.mockResolvedValueOnce({ metadata: { creditCents: 2_000, otherCents: 0 } });
+    await POST(request(4_000, 4_000), params);
+    expect(tx.invoice.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ amountPaid: 8_000, amountDue: 0, status: "PAID" }),
+      }),
+    );
   });
 
   it("fails closed when the stored invoice balance is inconsistent", async () => {
@@ -257,6 +287,33 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
     expect(tx.invoicePaymentAllocation.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["without a key", { "Content-Type": "application/json" }, { expectedAmountDue: 10_000 }],
+    ["without the balance it showed", headers, {}],
+    ["with a balance that is not an amount", headers, { expectedAmountDue: "10000" }],
+  ])("records nothing for a page from before this rule, %s", async (_name, sent, shown) => {
+    tx.invoice.findUnique.mockResolvedValue(invoice(0, 10_000));
+    const response = await POST(
+      new NextRequest("http://localhost/api/invoices/invoice_1/payments", {
+        method: "POST",
+        headers: sent as Record<string, string>,
+        body: JSON.stringify({ amount: 4_000, paymentMethod: "CASH", ...shown }),
+      }),
+      params,
+    );
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.message).toMatch(/Reload it/);
+    expect(tx.invoicePayment.create).not.toHaveBeenCalled();
+  });
+
+  it.each(INVOICE_STATUSES)("takes a payment on a %s invoice only while it is outstanding", async (status) => {
+    tx.invoice.findUnique.mockResolvedValue({ ...invoice(0, 10_000), status });
+    const response = await POST(request(4_000), params);
+    const open = ["SENT", "VIEWED", "PARTIALLY_PAID", "OVERDUE"].includes(status);
+    expect(response.status).toBe(open ? 201 : 400);
+    expect(tx.invoicePayment.create).toHaveBeenCalledTimes(open ? 1 : 0);
+  });
+
   it("returns a conflict after repeated concurrent balance changes", async () => {
     tx.invoice.findUnique.mockResolvedValue(invoice(0, 10_000));
     tx.invoice.updateMany.mockResolvedValue({ count: 0 });
@@ -268,4 +325,26 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
     expect(tx.invoicePayment.create).not.toHaveBeenCalled();
     expect(tx.invoicePaymentAllocation.create).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  ["the day it came, not the day it was written down", "2026-11-03", null, "2026-11-03"],
+  ["the day of a later payment already recorded", "2026-11-03", "2026-11-20", "2026-11-20"],
+])("is paid in full on %s", async (_name, paymentDate, earlier, expected) => {
+  tx.invoicePayment.aggregate.mockResolvedValue({ _max: { paymentDate: earlier && new Date(earlier) } });
+  tx.invoice.findUnique
+    .mockResolvedValueOnce(invoice(4_000, 6_000))
+    .mockResolvedValueOnce({ ...invoice(10_000, 0), lineItems: [], payments: [] });
+  const res = await POST(
+    new NextRequest("http://localhost/api/invoices/invoice_1/payments", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ amount: 6_000, expectedAmountDue: 6_000, paymentMethod: "CASH", paymentDate }),
+    }),
+    params,
+  );
+  expect(res.status).toBe(201);
+  const { data } = tx.invoice.updateMany.mock.calls[0][0];
+  expect(data.status).toBe("PAID");
+  expect(data.paidDate.toISOString().slice(0, 10)).toBe(expected);
 });

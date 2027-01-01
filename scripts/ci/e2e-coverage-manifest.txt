@@ -48,10 +48,12 @@ browser/auth-recovery.spec.ts            unrun:local-only browser check run by h
 browser/dashboard-header.spec.ts         unrun:local-only browser check run by hand through config/playwright.dashboard-header-local.config.ts; no workflow runs that config
 browser/inspection-photo-upload.spec.ts  unrun:local-only browser check run by hand through config/playwright.photo-local.config.ts; no workflow runs that config
 browser/integrations-identity.spec.ts    unrun:local-only browser check run by hand through config/playwright.integrations-local.config.ts; no workflow runs that config
+browser/marketing-cookie-head.spec.ts   workflow:pr-checks.yml
 browser/mobile-pull-refresh.spec.ts      unrun:local-only browser check run by hand through config/playwright.pull-refresh-local.config.ts; no workflow runs that config
 browser/room-identity.spec.ts            unrun:local-only browser check run by hand through config/playwright.room-identity-local.config.ts; no workflow runs that config
 crm-health.spec.ts                       workflow:sketch-e2e.yml
 dashboard-connected-journey.spec.ts      workflow:sketch-e2e.yml
+demo-floor-plan-restorer.spec.ts         workflow:sketch-e2e.yml
 dr-nrpg-inbound-job.spec.ts              workflow:sketch-e2e.yml
 floorplan-upload-ai.spec.ts              workflow:sketch-e2e.yml
 third-party-report.spec.ts               workflow:sketch-e2e.yml
@@ -113,6 +115,7 @@ trial-no-paywall.spec.ts                 smoke
 v1-reference-claim.spec.ts               workflow:sketch-e2e.yml
 v2-sketch-workflow.spec.ts               a1
 walkthrough/client.spec.ts               unrun:three-persona walkthrough; runs only against an already-running localhost server via walkthrough.config.ts, which refuses non-local URLs and starts no server; no pipeline boots one
+walkthrough/finished-job.spec.ts         unrun:RA-7968 recorded walk; runs only against an already-running localhost server and photo stand-in via walkthrough.config.ts, which refuses non-local URLs and starts no server; no pipeline boots one
 walkthrough/owner.spec.ts                unrun:three-persona walkthrough; runs only against an already-running localhost server via walkthrough.config.ts, which refuses non-local URLs and starts no server; no pipeline boots one
 walkthrough/technician.spec.ts           unrun:three-persona walkthrough; runs only against an already-running localhost server via walkthrough.config.ts, which refuses non-local URLs and starts no server; no pipeline boots one
 warehouse.spec.ts                        workflow:sketch-e2e.yml

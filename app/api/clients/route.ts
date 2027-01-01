@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
+import { findClientByEmail } from "@/lib/clients/keep-client-details";
 import { withIdempotency } from "@/lib/idempotency";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -205,7 +206,7 @@ export async function POST(request: NextRequest) {
         status,
       } = body;
 
-      if (!name || !email) {
+      if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !email.trim()) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Name and email are required",
@@ -223,43 +224,40 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // RA-8535: matched without case, as matchClientForReport and the Zoho
-      // mirror already do, so the same person cannot be added twice under a
-      // different capitalisation. The email is stored as typed.
-      const existingClient = await prisma.client.findFirst({
-        where: {
-          ...(await ownRecords(userId)),
-          email: { equals: email, mode: "insensitive" },
-        },
-        select: { id: true },
-      });
+      // RA-8535: matched without case, and one at a time for each mailbox, as
+      // every import and sync does, so the same person cannot be added twice
+      // under a different capitalisation. The email is stored as typed.
+      const own = await ownRecords(userId);
+      const client = await prisma.$transaction(async (tx) =>
+        (await findClientByEmail(tx, own, email))
+          ? null
+          : tx.client.create({
+              data: {
+                name,
+                email: email.trim(),
+                phone,
+                address,
+                company,
+                contactPerson,
+                notes: notesResult.value,
+                status: status || "ACTIVE",
+                userId,
+              },
+              include: {
+                _count: {
+                  select: { reports: true },
+                },
+              },
+            }),
+      );
 
-      if (existingClient) {
+      if (!client) {
         return apiError(request, {
           code: "CONFLICT",
           message: "Client with this email already exists",
           status: 400,
         });
       }
-
-      const client = await prisma.client.create({
-        data: {
-          name,
-          email,
-          phone,
-          address,
-          company,
-          contactPerson,
-          notes: notesResult.value,
-          status: status || "ACTIVE",
-          userId,
-        },
-        include: {
-          _count: {
-            select: { reports: true },
-          },
-        },
-      });
 
       scheduleZohoCustomerPush(userId, {
         id: client.id,

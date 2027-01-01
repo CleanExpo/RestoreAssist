@@ -44,6 +44,27 @@ export function lineSubtotalCents(
     .toNumber();
 }
 
+/** GST on an amount in cents, worked out in decimal. A half cent rounds up. */
+export function gstCents(amountCents: number, ratePercent: number): number {
+  return shareCents(amountCents, ratePercent, 100);
+}
+
+/**
+ * amount × part ÷ whole in cents, in decimal. $1.65 × 1155 ÷ 1650 is $1.155; a
+ * double holds that as slightly less and so rounded it down.
+ */
+export function shareCents(
+  amountCents: number,
+  part: number,
+  whole: number,
+): number {
+  return new Decimal(amountCents)
+    .mul(part)
+    .div(whole)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_CEIL)
+    .toNumber();
+}
+
 /**
  * One line's ex-GST, GST and inc-GST amounts in cents, by the invoice rule:
  * round the line to cents first, then take GST on the rounded line. Credit
@@ -55,7 +76,7 @@ export function lineAmountsCents(
   gstRatePercent: number,
 ): { subtotal: number; gstAmount: number; total: number } {
   const subtotal = lineSubtotalCents(quantity, unitPriceCents);
-  const gstAmount = Math.round(subtotal * (gstRatePercent / 100));
+  const gstAmount = gstCents(subtotal, gstRatePercent);
   return { subtotal, gstAmount, total: subtotal + gstAmount };
 }
 
@@ -107,9 +128,81 @@ export interface InvoiceCalcResult {
 }
 
 /**
+ * A percentage discount in cents, HALF_UP in decimal: 29% of $114.50 is $33.205,
+ * which a double holds as slightly less and so rounded down to $33.20.
+ */
+export function percentageDiscountCents(
+  subtotalCents: number,
+  percentage: number,
+): number {
+  return shareCents(subtotalCents, percentage, 100);
+}
+
+/**
+ * The discount in cents to print on an invoice. A percentage is saved without
+ * its amount, so work it out from what the lines add up to before it.
+ */
+export function shownDiscountCents(invoice: {
+  subtotalExGST: number;
+  discountAmount?: number | null;
+  discountPercentage?: number | null;
+  shippingAmount?: number | null;
+  lineItems: { subtotal: number }[];
+}): number {
+  if (invoice.discountAmount) return invoice.discountAmount;
+  if (!invoice.discountPercentage) return 0;
+  const lines = invoice.lineItems.reduce((sum, line) => sum + line.subtotal, 0);
+  return Math.max(
+    0,
+    lines - (invoice.subtotalExGST - (invoice.shippingAmount ?? 0)),
+  );
+}
+
+/**
+ * Take the discount off, then add shipping, for lines already added up.
+ *
+ * The per-item-weighted GST total is scaled to the discounted base (not a flat
+ * `subtotal * 0.1`, which would override mixed per-item rates). A fixed amount
+ * wins over a percentage. Shipping is taxed at the document's own rate.
+ */
+export function applyInvoiceAdjustments(
+  lines: { subtotalExGST: number; gstAmount: number },
+  adjustments: Pick<
+    InvoiceCalcInput,
+    "discountAmount" | "discountPercentage" | "shippingAmount"
+  >,
+  defaultGstRatePercent: number,
+): InvoiceCalcResult {
+  const { discountAmount, discountPercentage, shippingAmount } = adjustments;
+  let { subtotalExGST, gstAmount } = lines;
+
+  const preDiscountSubtotal = subtotalExGST;
+  const discount =
+    discountAmount ||
+    (discountPercentage
+      ? percentageDiscountCents(subtotalExGST, discountPercentage)
+      : 0);
+  if (discount) {
+    subtotalExGST -= discount;
+    gstAmount =
+      preDiscountSubtotal > 0
+        ? shareCents(gstAmount, subtotalExGST, preDiscountSubtotal)
+        : 0;
+  }
+
+  if (shippingAmount) {
+    subtotalExGST += shippingAmount;
+    gstAmount += gstCents(shippingAmount, defaultGstRatePercent);
+  }
+
+  return { subtotalExGST, gstAmount, totalIncGST: subtotalExGST + gstAmount };
+}
+
+/**
  * Compute invoice totals identically to the create/update API routes.
  *
  * Mirrors, line-for-line, the server algorithm:
+ *  (every "round" is in decimal, a half cent up)
  *  1. per-item: subtotal = round(qty * unitPrice); itemGst = round(subtotal * gstRate/100)
  *  2. discount (amount OR percentage): subtract from subtotal, then scale the
  *     weighted gstAmount proportionally — gstAmount = round(gstAmount *
@@ -144,42 +237,17 @@ export function calculateInvoiceTotals(
 
     const subtotal = lineSubtotalCents(quantity, unitPrice);
     const gstRate = item.gstRate ?? defaultGstRatePercent;
-    const itemGst = Math.round(subtotal * (gstRate / 100));
+    const itemGst = gstCents(subtotal, gstRate);
 
     subtotalExGST += subtotal;
     gstAmount += itemGst;
   }
 
-  // Apply discounts — matches server: scale the per-item-weighted GST total
-  // proportionally to the discounted base (NOT a flat round(subtotal * 0.1),
-  // which would override mixed per-item gstRate on a discounted invoice).
-  const preDiscountSubtotal = subtotalExGST;
-  if (discountAmount) {
-    subtotalExGST -= discountAmount;
-    gstAmount =
-      preDiscountSubtotal > 0
-        ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
-        : 0;
-  } else if (discountPercentage) {
-    const discount = Math.round(subtotalExGST * (discountPercentage / 100));
-    subtotalExGST -= discount;
-    gstAmount =
-      preDiscountSubtotal > 0
-        ? Math.round(gstAmount * (subtotalExGST / preDiscountSubtotal))
-        : 0;
-  }
-
-  // Add shipping — server charges GST on shipping/freight.
-  if (shippingAmount) {
-    subtotalExGST += shippingAmount;
-    gstAmount += Math.round(
-      shippingAmount * (defaultGstRatePercent / 100),
-    );
-  }
-
-  const totalIncGST = subtotalExGST + gstAmount;
-
-  return { subtotalExGST, gstAmount, totalIncGST };
+  return applyInvoiceAdjustments(
+    { subtotalExGST, gstAmount },
+    { discountAmount, discountPercentage, shippingAmount },
+    defaultGstRatePercent,
+  );
 }
 
 /**

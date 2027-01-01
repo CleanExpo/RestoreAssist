@@ -51,6 +51,7 @@ export const KNOWN_APP_ROOTS = new Set([
   "pricing",
   "privacy",
   "pulse",
+  "report-check",
   "reports",
   "resources",
   "seat-required",
@@ -64,6 +65,7 @@ export const KNOWN_APP_ROOTS = new Set([
   "support",
   "terms",
   "trial",
+  "trial-feedback",
 ]);
 
 /**
