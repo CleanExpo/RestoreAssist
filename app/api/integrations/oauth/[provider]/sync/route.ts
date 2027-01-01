@@ -27,6 +27,8 @@ import {
   BOOKKEEPING_SKU,
   isBookkeepingProvider,
 } from "@/lib/billing/bookkeeping-addon";
+import { readObject } from "@/lib/integrations/import-request";
+import { notSavedNote } from "@/lib/integrations/external-sync-client";
 import { mapXeroUpstreamError } from "@/lib/integrations/xero/upstream-errors";
 
 export async function POST(
@@ -113,7 +115,7 @@ export async function POST(
     }
 
     // Parse request body for sync type
-    const body = await request.json().catch(() => ({}));
+    const body = await readObject(request);
     const syncClients = body.syncClients !== false;
     const syncJobs = body.syncJobs !== false;
 
@@ -124,8 +126,8 @@ export async function POST(
         { expectedTenantId: integration.tenantId ?? undefined, expectedUserId: session.user.id, expectedWorkspaceId: integration.workspaceId },
       );
       return NextResponse.json({
-        success: true, clientsSynced: clientsCount, jobsSynced: jobsCount,
-        message: `Synced ${clientsCount} clients and ${jobsCount} jobs from Xero`,
+        success: true, clientsSynced: clientsCount, jobsSynced: jobsCount, notSaved: client.notSaved,
+        message: `Synced ${clientsCount} clients and ${jobsCount} jobs from Xero${notSavedNote(client.notSaved)}`,
       });
     }
 
@@ -164,7 +166,8 @@ export async function POST(
         success: true,
         clientsSynced: clientsCount,
         jobsSynced: jobsCount,
-        message: `Synced ${clientsCount} clients and ${jobsCount} jobs from ${PROVIDER_CONFIG[provider].name}`,
+        notSaved: client.notSaved,
+        message: `Synced ${clientsCount} clients and ${jobsCount} jobs from ${PROVIDER_CONFIG[provider].name}${notSavedNote(client.notSaved)}`,
       });
     } catch (syncError) {
       // Update status to error

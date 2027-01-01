@@ -2,24 +2,8 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installFakeSignatureCanvas } from "@/tests/helpers/fake-signature-canvas";
 import SignaturePad from "../SignaturePad";
-
-function armCanvas() {
-  HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
-    setTransform: vi.fn(),
-    scale: vi.fn(),
-    beginPath: vi.fn(),
-    moveTo: vi.fn(),
-    lineTo: vi.fn(),
-    stroke: vi.fn(),
-    clearRect: vi.fn(),
-  })) as never;
-  HTMLCanvasElement.prototype.toDataURL = vi.fn(
-    () => "data:image/png;base64,AA",
-  );
-  HTMLCanvasElement.prototype.setPointerCapture = vi.fn();
-  HTMLCanvasElement.prototype.releasePointerCapture = vi.fn();
-}
 
 function drawInk(canvas: HTMLCanvasElement) {
   fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1 });
@@ -56,7 +40,7 @@ async function sign() {
 describe("SignaturePad tells the consent step which claim step is signed (RA-8805)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    armCanvas();
+    installFakeSignatureCanvas();
   });
 
   it("sends the step id to pre-attest and to attest", async () => {

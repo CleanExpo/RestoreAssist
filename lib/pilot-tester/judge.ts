@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/prisma";
+import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
+import { endUnsentCheck, holdCheckCost, keepCheckCost, recordLateCheckCost, requireOpenCheck, WAIT_FOR_PILOT_LOCK } from "@/lib/pilot-tester/check-cost";
+import { isClash, pilotPrisma as prisma, retryClash } from "@/lib/pilot-tester/turns";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
   approvePilotNoChargeInTransaction,
   PilotContractError,
+  provenPilotCostUsd,
   requirePilotWorkspaceActorInTransaction,
+  resolveUnresolvedPilotGeneration,
   withPilotWorkspaceProviderAuthority,
 } from "@/lib/pilot-tester/budget-contract";
 
@@ -61,7 +65,7 @@ export async function judgePilotAssessment(input: {
   idempotencyKey: string;
 }): Promise<PilotJudgeReceipt> {
   assertJudgeIdempotencyKey(input.idempotencyKey);
-  const attempt = await claimJudgeReceipt(input);
+  const attempt = await retryClash(() => claimJudgeReceipt(input));
   if (attempt.kind === "replay") {
     return attempt.receipt;
   }
@@ -106,19 +110,28 @@ export async function judgePilotAssessment(input: {
     throw new PilotJudgeError(503, "Server-owned pilot judge is not configured");
   }
   const start = Date.now();
-  let response: Awaited<ReturnType<Anthropic["messages"]["create"]>>;
+  let response: Anthropic.Message;
+  let isSent = false;
+  let reply: Anthropic.Message | undefined;
   try {
     const client = new Anthropic({ apiKey });
-    response = await withPilotWorkspaceProviderAuthority(
+    response = await retryClash(() => withPilotWorkspaceProviderAuthority(
       input.actorUserId,
       input.workspaceId,
-      () => client.messages.create({
-        model: JUDGE_MODEL,
-        max_tokens: Math.min(400, policy.maxOutputTokens ?? 400),
-        system: JUDGE_SYSTEM_PROMPT,
-        messages: [{ role: "user", content: `Grade this exact assessment JSON:\n${exactPayload}` }],
-      }),
-    );
+      async (tx) => {
+        await requireOpenCheck(tx, "JUDGE", attempt.receiptId);
+        isSent = true;
+        reply = await client.messages.create({
+          model: JUDGE_MODEL,
+          max_tokens: Math.min(400, policy.maxOutputTokens ?? 400),
+          system: JUDGE_SYSTEM_PROMPT,
+          messages: [{ role: "user", content: `Grade this exact assessment JSON:\n${exactPayload}` }],
+        });
+        const repliedCostUsd = judgeCostUsd(reply);
+        if (repliedCostUsd) await keepCheckCost(tx, "JUDGE", attempt.receiptId, repliedCostUsd);
+        return reply;
+      },
+    ), () => !isSent);
   } catch (error) {
     if (error instanceof PilotContractError && error.code === "PILOT_SANDBOX_NOT_FOUND") {
       await finalizeJudgeReceiptTerminal({
@@ -128,14 +141,32 @@ export async function judgePilotAssessment(input: {
       });
       throw new PilotJudgeError(404, "Pilot sandbox workspace not found");
     }
-    await markJudgeReceiptUnresolved({
-      workspaceId: input.workspaceId,
-      reservationId,
-      receiptId: attempt.receiptId,
-      errorStatus: 502,
-      errorMessage: "Pilot judge provider request failed",
-    });
-    throw new PilotJudgeError(502, "Pilot judge provider request failed");
+    if (!isSent) {
+      await endUnsentCheck("JUDGE", attempt.receiptId);
+      throw new PilotJudgeError(409, "Pilot judge check is no longer open");
+    }
+    // The provider may have answered before the lock's transaction failed.
+    const repliedCostUsd = reply ? judgeCostUsd(reply) : null;
+    if (repliedCostUsd && isClash(error)) {
+      // Only the saved cost was undone. Keep it again and use the paid reply.
+      await holdCheckCost(attempt.receiptId, repliedCostUsd, true).catch(() => undefined);
+    } else if (repliedCostUsd) {
+      await recordLateCheckCost({
+        kind: "JUDGE", receiptId: attempt.receiptId, reservationId, costUsd: repliedCostUsd,
+        errorMessage: "Pilot judge reply was lost after the provider charged for it",
+      });
+      throw new PilotJudgeError(502, "Pilot judge provider request failed");
+    } else {
+      await markJudgeReceiptUnresolved({
+        workspaceId: input.workspaceId,
+        reservationId,
+        receiptId: attempt.receiptId,
+        errorStatus: 502,
+        errorMessage: "Pilot judge provider request failed",
+      });
+      throw new PilotJudgeError(502, "Pilot judge provider request failed");
+    }
+    response = reply!;
   }
   const costUsd = judgeCostUsd(response);
   if (costUsd === null) {
@@ -168,10 +199,11 @@ export async function judgePilotAssessment(input: {
     });
     throw new PilotJudgeError(502, "Pilot judge provider cost exceeded the authorised task policy");
   }
-  const text = response.content.find((part) => part.type === "text");
   let parsed: Record<string, unknown>;
   try {
+    const text = response.content.find((part) => part.type === "text");
     parsed = JSON.parse((text?.type === "text" ? text.text : "").replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim());
+    if (parsed === null || typeof parsed !== "object") throw new Error("not an object");
   } catch {
     await finalizeJudgeReceiptTerminal({
       workspaceId: input.workspaceId,
@@ -300,19 +332,10 @@ async function claimJudgeReceipt(input: {
     }
     const reservation = await tx.pilotBudgetReservation.findFirst({
       where: { id: generation.pilotBudgetReservationId, workspaceId: input.workspaceId, reconciledAt: null },
-      include: {
-        assessmentGenerations: { select: { costEstimateUsd: true } },
-        generationReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-        judgeReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-        adjusterReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-      },
+      include: PILOT_COMMITTED_ROWS,
     });
     if (!reservation) throw new PilotJudgeError(404, "Active pilot reservation not found");
-    const committed = reservation.assessmentGenerations.reduce((sum, row) => sum + Number(row.costEstimateUsd ?? 0), 0) +
-      Number(reservation.judgeCostUsd ?? 0) + Number(reservation.adjusterCostUsd ?? 0) + Number(reservation.failedAttemptCostUsd ?? 0) +
-      (reservation.generationReceipts ?? []).reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0) +
-      reservation.judgeReceipts.reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0) +
-      reservation.adjusterReceipts.reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0);
+    const committed = pilotCommittedUsd(reservation);
     const remaining = Number(reservation.reservedUsd) - committed;
     if (!Number.isFinite(remaining) || remaining + 1e-9 < authorisedMaxCostUsd) {
       throw new PilotJudgeError(409, "Pilot reservation cannot guarantee the judge maximum cost");
@@ -388,7 +411,23 @@ function resolveExistingReceipt(
   throw new PilotJudgeError(409, "Pilot judge request is already in progress; retry shortly");
 }
 
-async function finalizeJudgeReceiptTerminal(data: {
+type JudgeOutcome = Parameters<typeof endJudgeReceipt>[0];
+
+async function finalizeJudgeReceiptTerminal(data: JudgeOutcome) {
+  try {
+    await retryClash(() => endJudgeReceipt(data));
+  } catch (error) {
+    if (data.costUsd !== undefined) {
+      await recordLateCheckCost({
+        kind: "JUDGE", receiptId: data.receiptId, reservationId: data.reservationId,
+        costUsd: data.costUsd, errorMessage: "Pilot judge charge arrived after its receipt had changed",
+      });
+    }
+    throw error;
+  }
+}
+
+async function endJudgeReceipt(data: {
     workspaceId: string;
     reservationId: string;
     receiptId: string;
@@ -415,9 +454,10 @@ async function finalizeJudgeReceiptTerminal(data: {
     if (data.costMode !== "none") {
       const budget = await tx.pilotBudgetReservation.updateMany({
         where: { id: data.reservationId, workspaceId: data.workspaceId, reconciledAt: null },
+        // A successful cost is read from its receipt, so this only checks the budget is open.
         data: data.costMode === "failedAttempt"
           ? { failedAttemptCostUsd: { increment: data.costUsd ?? 0 } }
-          : { judgeCostUsd: { increment: data.costUsd ?? 0 } },
+          : { reconciledAt: null },
       });
       if (budget.count !== 1) {
         throw new PilotJudgeError(409, "Pilot budget reservation has already been reconciled");
@@ -444,7 +484,7 @@ async function finalizeJudgeReceiptTerminal(data: {
     if (receipt.count !== 1) {
       throw new PilotJudgeError(409, "Pilot judge receipt is no longer pending");
     }
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK });
 }
 
 async function markJudgeReceiptUnresolved(data: {
@@ -474,7 +514,7 @@ async function markJudgeReceiptUnresolved(data: {
     if (receipt.count !== 1) {
       throw new PilotJudgeError(409, "Pilot judge receipt is no longer pending");
     }
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, ...WAIT_FOR_PILOT_LOCK });
 }
 
 /** Explicit operator resolution for an ambiguous provider outcome. This never
@@ -495,17 +535,17 @@ export async function resolveUnresolvedPilotJudge(input: {
     (input.outcome === "CHARGED" ? input.costUsd <= 0 : input.costUsd !== 0)
   ) throw new PilotJudgeError(400, "Invalid unresolved judge resolution evidence");
 
-  return prisma.$transaction(async (tx) => {
+  const settled = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await requirePilotWorkspaceActorInTransaction(tx, input.actorUserId, input.workspaceId);
     const row = await tx.pilotJudgeReceipt.findFirst({
       where: { id: input.receiptId, workspaceId: input.workspaceId },
       select: {
         id: true, reservationId: true, status: true, resolutionOutcome: true,
-        resolutionEvidence: true, costUsd: true, authorisedMaxCostUsd: true, resolvedById: true,
+        resolutionEvidence: true, costUsd: true, authorisedMaxCostUsd: true, resolvedById: true, receipt: true,
       },
     });
-    if (!row) throw new PilotJudgeError(404, "Pilot judge receipt not found");
+    if (!row) return null;
     if (["FAILED", "OVERAGE", "NOT_CHARGED"].includes(row.status) && row.resolutionOutcome) {
       if (
         row.resolutionOutcome !== input.outcome || row.costUsd !== input.costUsd ||
@@ -514,6 +554,9 @@ export async function resolveUnresolvedPilotJudge(input: {
       return { receiptId: row.id, status: row.status, resolutionOutcome: row.resolutionOutcome };
     }
     if (row.status !== "UNRESOLVED") throw new PilotJudgeError(409, "Pilot judge receipt is not unresolved");
+    if (input.costUsd < provenPilotCostUsd(row.receipt) - 1e-9) {
+      throw new PilotJudgeError(409, "Pilot judge cost is below its proven charge");
+    }
     if (input.outcome === "CONFIRMED_NOT_CHARGED") {
       const approval = await approvePilotNoChargeInTransaction(tx, {
         workspaceId: input.workspaceId, receiptKind: "JUDGE", receiptId: row.id,
@@ -549,6 +592,8 @@ export async function resolveUnresolvedPilotJudge(input: {
     if (updated.count !== 1) throw new PilotJudgeError(409, "Pilot judge resolution raced with another operator");
     return { receiptId: row.id, status: input.costUsd > row.authorisedMaxCostUsd + 1e-9 ? "OVERAGE" : "FAILED", resolutionOutcome: input.outcome };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  // Deleting its inspection moves an unfinished check to a generation receipt with the same id.
+  return settled ?? resolveUnresolvedPilotGeneration({ ...input, movedCheck: "JUDGE" });
 }
 
 function parseStoredReceipt(value: unknown): PilotJudgeReceipt {
@@ -600,7 +645,7 @@ function sha256Json(value: unknown) {
 }
 
 function judgeCostUsd(response: Awaited<ReturnType<Anthropic["messages"]["create"]>>): number | null {
-  if (!("usage" in response) || !response.usage) return null;
+  if (typeof response !== "object" || !("usage" in response) || !response.usage) return null;
   const inputTokens = response.usage.input_tokens;
   const outputTokens = response.usage.output_tokens;
   if (!Number.isInteger(inputTokens) || inputTokens <= 0 || !Number.isInteger(outputTokens) || outputTokens < 0) return null;

@@ -17,6 +17,7 @@ import {
   callAnthropicWithFallback,
   type AnthropicReason,
 } from "./anthropic-gateway";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 const SYSTEM_PROMPT = `You are a professional water damage restoration assistant helping to gather information from a client about a water damage incident.
 
@@ -109,7 +110,7 @@ export async function generateInterviewQuestion(args: {
   }
 
   const message = gatewayResult.data;
-  const firstBlock = message.content[0];
+  const firstBlock = firstTextBlock(message);
   const responseText =
     firstBlock?.type === "text"
       ? firstBlock.text

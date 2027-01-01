@@ -36,6 +36,16 @@ const samplePayload = { readings: sampleReadings };
 describe("groupReadings", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it("a reading the model names twice is counted once", async () => {
+    const text = JSON.stringify({ groups: [{ name: "Bedroom", readingIds: ["r1", "r1", "r2"] }] });
+    vi.mocked(callAnthropic).mockResolvedValueOnce({ ok: true, data: { id: "msg_1", content: [{ type: "text", text }] } as never });
+    const r = await groupReadings({ userId: "user-1", apiKey: "sk-ant-test", payload: samplePayload });
+    expect(r).toMatchObject({
+      ok: true,
+      data: { groups: [{ readingIds: ["r1", "r2"], averages: [{ average: 20 }], elevatedCount: 2 }] },
+    });
+  });
+
   it("returns ok with parsed groups on success", async () => {
     vi.mocked(callAnthropic).mockResolvedValueOnce({
       ok: true,
@@ -66,7 +76,7 @@ describe("groupReadings", () => {
       expect(r.data.groups).toHaveLength(2);
       expect(r.data.groups[0].name).toBe("Master Bedroom");
       expect(r.data.groups[0].readingIds).toEqual(["r1", "r2"]);
-      expect(r.data.groups[0].averageMoisture).toBeCloseTo(20, 2);
+      expect(r.data.groups[0].averages).toEqual([{ scale: null, average: 20 }]);
       expect(r.data.groups[0].elevatedCount).toBe(2);
       expect(r.data.unsortedReadingIds).toEqual([]);
     }
