@@ -230,7 +230,20 @@ export async function POST(request: NextRequest) {
       }
 
       // Use the tiered questions directly - they're already filtered by userTierLevel
-      const filteredTieredQuestions = questionResponse.tieredQuestions;
+      const filteredTieredQuestions = { ...questionResponse.tieredQuestions };
+      // The business's own questions come last. They are waited for, so they
+      // have to be asked.
+      const ownQuestions = [...(resumed?.ownQuestions ?? [])].map(([id, own], i) => ({
+        id,
+        ...own,
+        sequenceNumber: 1_000 + i,
+        standardsReference: [],
+        standardsJustification: "",
+        fieldMappings: [],
+      }));
+      if (ownQuestions.length > 0) {
+        filteredTieredQuestions.tier4 = [...filteredTieredQuestions.tier4, ...ownQuestions];
+      }
       const allQuestions = Object.values(filteredTieredQuestions).flat();
       const totalAvailable = allQuestions.length;
 

@@ -158,7 +158,9 @@ export async function POST(request: NextRequest) {
         }
 
         const answers = savedAnswers(interview.answers);
-        if (!extra) answers[questionId] = answer;
+        // "Yes" again to one saved as true changes nothing, not even that.
+        const kept = repeated ? earlier.answer : answer;
+        if (!extra) answers[questionId] = kept;
         const stored = JSON.stringify(answers);
         let responses = interview.responses;
         let revision = earlier?.revision ?? "";
@@ -172,7 +174,7 @@ export async function POST(request: NextRequest) {
               interviewSessionId: sessionId,
               questionId,
               questionText: question.text,
-              answerValue: storeAnswer(answer),
+              answerValue: storeAnswer(kept),
               answerType: question.type.toUpperCase() as QuestionType,
               answeredAt: new Date(),
             },
@@ -187,9 +189,10 @@ export async function POST(request: NextRequest) {
         const after = currentAnswers(stored, responses);
         const progress = interviewProgress(interview, after);
         // A finished interview stays finished when an answer is corrected, as
-        // long as every question it now asks has an answer.
+        // long as every question it now asks has an answer. Saying one again
+        // never finishes it: another page can have more to save since.
         const wasFinished = interview.status === "COMPLETED";
-        const finished = progress.finished && (wasFinished || !moreToSave);
+        const finished = progress.finished && (wasFinished || (!moreToSave && !repeated));
 
         await tx.interviewSession.update({
           where: { id: sessionId },
