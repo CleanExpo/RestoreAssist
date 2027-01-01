@@ -20,7 +20,8 @@ interface DayItem {
   day: string;
   dayNumber: number;
   reports: number;
-  revenue: number;
+  /** Null for a reader who may not see prices. */
+  revenue: number | null;
 }
 
 interface ActivityByDayProps {
@@ -127,8 +128,10 @@ export default function ActivityByDay({
             contentStyle={CHART_TOOLTIP_STYLE}
             formatter={
               ((value: number, _name: string, props: { payload?: DayItem }) => [
-                `${value} reports · $${(props?.payload?.revenue ?? 0).toLocaleString()}`,
-                "Reports · Revenue",
+                props?.payload?.revenue == null
+                  ? `${value} reports`
+                  : `${value} reports · $${props.payload.revenue.toLocaleString()}`,
+                props?.payload?.revenue == null ? "Reports" : "Reports · Revenue",
               ]) as any
             }
             labelFormatter={(label) => `Day: ${label}`}
@@ -151,7 +154,7 @@ export default function ActivityByDay({
       >
         <div>
           <p className={cn("text-xs", "text-muted-foreground")}>
-            Total reports (week)
+            Total reports
           </p>
           <p
             className={cn(
@@ -162,19 +165,21 @@ export default function ActivityByDay({
             {data.reduce((s, d) => s + d.reports, 0)}
           </p>
         </div>
-        <div>
-          <p className={cn("text-xs", "text-muted-foreground")}>
-            Total revenue (week pattern)
-          </p>
-          <p
-            className={cn(
-              "text-lg font-semibold",
-              "text-foreground",
-            )}
-          >
-            ${data.reduce((s, d) => s + d.revenue, 0).toLocaleString()}
-          </p>
-        </div>
+        {data.some((d) => d.revenue != null) && (
+          <div>
+            <p className={cn("text-xs", "text-muted-foreground")}>
+              Total revenue
+            </p>
+            <p
+              className={cn(
+                "text-lg font-semibold",
+                "text-foreground",
+              )}
+            >
+              ${data.reduce((s, d) => s + (d.revenue ?? 0), 0).toLocaleString()}
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

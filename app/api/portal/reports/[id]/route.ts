@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
+import { MAKERS_TIME_ZONE, timeZoneReader } from "@/lib/reports/report-time-zone";
 import { toClientPortalReportDetail } from "@/lib/portal/client-safe-report";
 
 // GET /api/portal/reports/[id] - Get single report for logged-in client (bearer JWT)
@@ -25,6 +26,7 @@ export async function GET(
       },
       select: {
         id: true,
+        userId: true,
         title: true,
         status: true,
         propertyAddress: true,
@@ -32,6 +34,7 @@ export async function GET(
         createdAt: true,
         updatedAt: true,
         completionDate: true,
+        lastEditedAt: true,
         client: {
           select: {
             name: true,
@@ -45,6 +48,7 @@ export async function GET(
             businessName: true,
             businessPhone: true,
             businessEmail: true,
+            ...MAKERS_TIME_ZONE,
           },
         },
         approvals: {
@@ -72,7 +76,7 @@ export async function GET(
     }
 
     return NextResponse.json({
-      report: toClientPortalReportDetail(report),
+      report: toClientPortalReportDetail(report, await timeZoneReader()(report)),
     });
   } catch (error) {
     console.error("Error fetching report:", error);

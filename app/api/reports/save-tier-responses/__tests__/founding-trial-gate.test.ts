@@ -37,6 +37,13 @@ import {
   FOUNDING_TRIAL_GRANTED_EVENT,
 } from "@/lib/billing/founding-trial-grant";
 import { PAID_BASE_PLAN_MESSAGE } from "@/lib/billing/paid-base-plan-copy";
+import { prisma as database } from "@/lib/prisma";
+
+// A save is one transaction: here, on the same stand-in.
+Object.assign(database, {
+  $transaction: (run: (tx: unknown) => unknown) => run(database),
+  $queryRaw: async () => [],
+});
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -143,8 +150,12 @@ describe("POST /api/reports/save-tier-responses — founding-trial grant", () =>
     expect(res.status).toBe(200);
     expectOwnerGrantLookup();
     expect(reportUpdate).toHaveBeenCalledExactlyOnceWith({
-      where: { id: "report-1" },
-      data: { tier2Responses: JSON.stringify({ q1: "yes" }) },
+      where: { id: "report-1", userId: "user-1" },
+      data: {
+        tier2Responses: JSON.stringify({ q1: "yes" }),
+        lastEditedBy: expect.any(String),
+        lastEditedAt: expect.any(Date),
+      },
     });
   });
 

@@ -82,4 +82,16 @@ describe("list handlers keep the setup sample visible (RA-7711)", () => {
     expect(clientCount.mock.calls[0][0].where).not.toHaveProperty("isSample");
     expect(clientFindMany.mock.calls[0][0].where.AND).toEqual(TENANCY.AND);
   });
+
+  it("shows an estimate that comes to nothing, not a blank", async () => {
+    reportFindMany.mockResolvedValue([
+      { id: "r1", estimates: [{ totalIncGST: 0 }] },
+      { id: "r2", estimates: [] },
+      // Priced on the report itself, with no estimate made.
+      { id: "r3", estimates: [], totalCost: 1250.5 },
+    ]);
+    const res = await getReports(new NextRequest("http://localhost/api/reports"));
+    const { reports } = await res.json();
+    expect(reports.map((r: { estimatedCost: unknown }) => r.estimatedCost)).toEqual([0, null, 1250.5]);
+  });
 });
