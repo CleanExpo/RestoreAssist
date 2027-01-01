@@ -105,4 +105,22 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
     }
     expect(compared).toBeGreaterThan(500);
   });
+
+  it("picks the same one of two equal readings however they were loaded, so a saved answer still fits", () => {
+    const at = new Date("2026-12-01T00:00:00.000Z");
+    const reading = (id: string, over: object) =>
+      ({
+        ...row({}), id, location: "Hall", depth: "Surface", affectedArea: null, mapX: 1, mapY: 1, sketchRoomId: null,
+        sketchRoom: null, invalidatedAt: null, isMonitoringPoint: true, recordedAt: at, createdAt: at, ...over,
+      }) as unknown as DryingReading;
+    const wet = reading("a", { moistureLevel: 40, recordedAt: new Date(at.getTime() - 60_000) });
+    const reference = reading("r", { moistureLevel: 12, location: "Study", isBaseline: true, isMonitoringPoint: false });
+    const [b, c] = ["b", "c"].map((id) => reading(id, { moistureLevel: 8, mapX: 2 }));
+    const later = reading("0", { moistureLevel: 8, mapX: 2, createdAt: new Date(at.getTime() + 1) });
+    const orders = [[wet, reference, b, c, later], [later, c, b, reference, wet], [wet, later, c, reference, b]];
+    for (const rows of orders) {
+      const { points } = judgeDrying({ rows, sharedRoomNames: [] }, {}, { a: "b" });
+      expect(points.map((p) => [p.row.id, p.status]).sort()).toEqual([["a", "measured-again"], ["b", "at-goal"]]);
+    }
+  });
 });

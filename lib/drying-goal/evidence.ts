@@ -121,10 +121,15 @@ export function sharedRoomNamesOf(rooms: ReadonlyArray<{ name: string }>): strin
 
 /**
  * Newest first. Two readings taken at the same time put the wetter one first:
- * the order they reached the server says nothing about which came later.
+ * the order they reached the server says nothing about which came later. Two
+ * that are equal in both go in the order the sign-off loads them, so every
+ * screen picks the same one, which a saved "measured again" answer names.
  */
 const newestFirst = (a: GoalReading, b: GoalReading) =>
-  b.recordedAt.getTime() - a.recordedAt.getTime() || b.moistureLevel - a.moistureLevel;
+  b.recordedAt.getTime() - a.recordedAt.getTime() ||
+  b.moistureLevel - a.moistureLevel ||
+  (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0) ||
+  ((a.id ?? "") < (b.id ?? "") ? -1 : 1);
 
 const sameTime = (a: GoalReading, b: GoalReading) =>
   a.recordedAt.getTime() === b.recordedAt.getTime();
@@ -176,7 +181,8 @@ export interface JudgedPoint {
 export type GoalReading = Pick<
   DryingReading,
   "surfaceType" | "moistureLevel" | "unit" | "isBaseline" | "isMonitoringPoint" | "recordedAt" | "invalidatedAt"
->;
+> &
+  Partial<Pick<DryingReading, "id" | "createdAt">>;
 
 /** Why a reading has nothing to be held to. */
 export type NoGoal =

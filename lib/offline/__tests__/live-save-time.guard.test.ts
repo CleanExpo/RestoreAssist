@@ -26,7 +26,23 @@ function sendsTheTime(call: ts.CallExpression): boolean {
   );
 }
 
-/** Each request that posts a reading, and whether it sends the time. An address no request uses counts as false. */
+/** True for `queueWrite({ endpoint, taken, … })`, which keeps the time with the reading until there is signal. */
+function keepsTheTime(use: ts.Node): boolean {
+  const entry = use.parent;
+  return (
+    ts.isShorthandPropertyAssignment(use) &&
+    ts.isObjectLiteralExpression(entry) &&
+    ts.isCallExpression(entry.parent) &&
+    entry.parent.expression.getText() === "queueWrite" &&
+    !entry.properties.some((p) => ts.isSpreadAssignment(p)) &&
+    entry.properties.some((p) => ts.isShorthandPropertyAssignment(p) && p.name.text === "taken")
+  );
+}
+
+/**
+ * Every use of an address that saves a reading, and whether it is a plain
+ * request that sends the time. Any other use could send it too, so it is refused.
+ */
 function readingSaves(file: string, code: string): boolean[] {
   const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const all: ts.Node[] = [];
@@ -35,23 +51,35 @@ function readingSaves(file: string, code: string): boolean[] {
     ts.forEachChild(node, collect);
   };
   collect(source);
-  const addresses = all.filter((node) => ts.isTemplateExpression(node) && SAVES.test(node.getText()));
-  const nameOf = (address: ts.Node) =>
-    ts.isVariableDeclaration(address.parent) ? address.parent.name.getText() : address.getText();
-  const requests = all.filter(
-    (node): node is ts.CallExpression =>
-      ts.isCallExpression(node) && /^(fetch|sendAs\(.*\))$/s.test(node.expression.getText()),
-  );
-  // Every request that could be using one of these addresses, so none can hide behind another.
-  const names = new Set(addresses.map(nameOf));
-  const saves = requests.filter((call) => names.has(call.arguments[0]?.getText() ?? "")).map(sendsTheTime);
-  const unused = addresses.filter((address) => {
-    const scope = ts.isVariableDeclaration(address.parent) ? (ts.findAncestor(address, ts.isBlock) ?? source) : address.parent;
-    return !requests.some(
-      (call) => call.arguments[0]?.getText() === nameOf(address) && call.pos >= scope.pos && call.end <= scope.end,
+  const uses = new Set<ts.Node>();
+  for (const address of all.filter((node) => ts.isTemplateExpression(node) && SAVES.test(node.getText()))) {
+    const named = address.parent;
+    if (!ts.isVariableDeclaration(named)) {
+      uses.add(address);
+      continue;
+    }
+    const scope = ts.findAncestor(address, ts.isBlock) ?? source;
+    const found = all.filter(
+      (node) =>
+        ts.isIdentifier(node) &&
+        node.text === named.name.getText() &&
+        node.pos >= scope.pos &&
+        node.end <= scope.end &&
+        !(ts.isVariableDeclaration(node.parent) && node.parent.name === node) &&
+        !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
+        !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node),
     );
-  });
-  return [...saves, ...unused.map(() => false)];
+    for (const use of found.length > 0 ? found : [address]) uses.add(use);
+  }
+  return [...uses]
+    .sort((a, b) => a.pos - b.pos)
+    .map(({ parent, pos }) =>
+      ts.isCallExpression(parent)
+        ? /^(fetch|sendAs\(.*\))$/s.test(parent.expression.getText()) &&
+          parent.arguments[0]?.pos === pos &&
+          sendsTheTime(parent)
+        : keepsTheTime(parent),
+    );
 }
 
 it("only the request's own headers count", () => {
@@ -72,6 +100,13 @@ it("a request can't hide behind another, or lose the time again", () => {
   expect(code(`await fetch(url, { headers: {} }); await fetch(url, ${timed});`)).toEqual([false, true]);
   expect(code(`await fetch(url, ${timed}); if (again) { const url = ${ADDRESS}; await fetch(url, { headers: {} }); }`)).toEqual([true, false]);
   expect(code("send(url);")).toEqual([false]);
+  expect(code("queueWrite({ url, taken });")).toEqual([true]);
+  expect(code("queueWrite({ url, payload });")).toEqual([false]);
+  for (const hidden of ["window.fetch(url, { body })", "fetch(new URL(url, location.origin), { body })", "save({ url })", "fetch(again ? url : url, { body })"]) {
+    const found = code(`await fetch(url, ${timed}); await ${hidden};`);
+    expect(found[0], hidden).toBe(true);
+    expect(found.slice(1), hidden).toContain(false);
+  }
   for (const options of [
     "{ headers: { ...takenAtHeader(taken) }, ...defaults }",
     "{ ...defaults, headers: { ...takenAtHeader(taken) } }",
