@@ -12,12 +12,28 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { apiError } from "@/lib/api-errors";
+import { strictNumber } from "./strict-number";
+
+/** The largest amount the database can hold, about $21.4 million. */
+export const MAX_CENTS = 2_147_483_647;
+
+export function totalTooLarge(request: NextRequest): NextResponse {
+  return apiError(request, {
+    code: "VALIDATION",
+    message: "The invoice total is too large to save",
+    status: 400,
+  });
+}
 
 export interface InvoiceAdjustments {
   discountAmount?: unknown;
   discountPercentage?: unknown;
   shippingAmount?: unknown;
 }
+
+/** An emptied form field is no adjustment, the same as null. */
+const isSent = (value: unknown) =>
+  value !== undefined && value !== null && value !== "";
 
 /**
  * Returns a 400 `apiError` NextResponse when an adjustment field is invalid,
@@ -31,13 +47,13 @@ export function validateAdjustments(
   { discountAmount, discountPercentage, shippingAmount }: InvoiceAdjustments,
   subtotalExGST: number,
 ): NextResponse | null {
-  if (discountAmount !== undefined && discountAmount !== null) {
-    const amount = Number(discountAmount);
-    if (!Number.isFinite(amount) || amount < 0 || amount > subtotalExGST) {
+  if (isSent(discountAmount)) {
+    const amount = strictNumber(discountAmount);
+    if (!Number.isInteger(amount) || amount < 0 || amount > Math.min(subtotalExGST, MAX_CENTS)) {
       return apiError(request, {
         code: "VALIDATION",
         message:
-          "discountAmount must be a non-negative number no greater than the subtotal",
+          "discountAmount must be whole cents, no less than 0 and no greater than the subtotal",
         status: 400,
         fields: {
           discountAmount: "Must be between 0 and the subtotal",
@@ -46,8 +62,8 @@ export function validateAdjustments(
     }
   }
 
-  if (discountPercentage !== undefined && discountPercentage !== null) {
-    const percent = Number(discountPercentage);
+  if (isSent(discountPercentage)) {
+    const percent = strictNumber(discountPercentage);
     if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
       return apiError(request, {
         code: "VALIDATION",
@@ -60,15 +76,15 @@ export function validateAdjustments(
     }
   }
 
-  if (shippingAmount !== undefined && shippingAmount !== null) {
-    const shipping = Number(shippingAmount);
-    if (!Number.isFinite(shipping) || shipping < 0) {
+  if (isSent(shippingAmount)) {
+    const shipping = strictNumber(shippingAmount);
+    if (!Number.isInteger(shipping) || shipping < 0 || shipping > MAX_CENTS) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "shippingAmount must be a non-negative number",
+        message: "shippingAmount must be whole cents, no less than 0",
         status: 400,
         fields: {
-          shippingAmount: "Must be a non-negative number",
+          shippingAmount: "Must be whole cents, 0 or more",
         },
       });
     }

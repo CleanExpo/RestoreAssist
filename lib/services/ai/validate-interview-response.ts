@@ -25,6 +25,7 @@ import {
   callAnthropicWithFallback,
   type AnthropicReason,
 } from "./anthropic-gateway";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 const MAX_FIELD_CHARS = 600;
 const MAX_FINDINGS = 20;
@@ -140,7 +141,7 @@ Validate these answers against IICRC S500:2021 and return findings.`;
   }
 
   const message = gatewayResult.data;
-  const firstBlock = message.content[0];
+  const firstBlock = firstTextBlock(message);
   const responseText =
     firstBlock?.type === "text" ? firstBlock.text.trim() : "";
 

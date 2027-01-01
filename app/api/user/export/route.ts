@@ -6,10 +6,50 @@ import { withoutCachedEquipmentMoney } from "@/lib/reports/stored-equipment-pric
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
+import { resolveExportScope } from "@/lib/account/export-scope";
+
+const PROFILE_ONLY_NOTE = {
+  profile:
+    "This download has your profile only, because you have belonged to another business. Ask the owner of that business for job records.",
+  unconfirmed:
+    "This download has your profile only, because we could not confirm which business your job records belong to. Try again later, or ask the business owner for job records.",
+};
+
+/** The signed-in person's own details, without sensitive fields. */
+function readProfile(userId: string) {
+  return prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      businessName: true,
+      businessAddress: true,
+      businessABN: true,
+      businessPhone: true,
+      businessEmail: true,
+      createdAt: true,
+    },
+  });
+}
+
+/** JSON the browser saves as `restoreassist-<name>-<date>.json`. */
+function downloadJson(name: "export" | "profile", data: unknown) {
+  const filename = `restoreassist-${name}-${new Date().toISOString().split("T")[0]}.json`;
+  return new NextResponse(JSON.stringify(data, null, 2), {
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Disposition": `attachment; filename="${filename}"`,
+    },
+  });
+}
 
 /**
  * Export user data as JSON
- * Includes all reports, clients, and settings
+ * Includes the profile and every report, client, inspection and estimate the
+ * person created. Someone with any trace of another business gets the profile
+ * only (RA-9291, see `lib/account/export-scope.ts`).
  */
 export async function GET(request: NextRequest) {
   try {
@@ -30,24 +70,28 @@ export async function GET(request: NextRequest) {
     });
     if (rateLimited) return rateLimited;
 
+    const scope = await resolveExportScope(session.user.id);
+    if (scope !== "full") {
+      const profile = await readProfile(session.user.id);
+      if (!profile) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Account not found. Sign in again.",
+          status: 404,
+        });
+      }
+      return downloadJson("profile", {
+        exportedAt: new Date().toISOString(),
+        exportVersion: "1.0",
+        scope: "profile",
+        note: PROFILE_ONLY_NOTE[scope],
+        user: profile,
+      });
+    }
+
     // Fetch all user data in parallel
     const [user, reports, clients, inspections, estimates] = await Promise.all([
-      prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          role: true,
-          businessName: true,
-          businessAddress: true,
-          businessABN: true,
-          businessPhone: true,
-          businessEmail: true,
-          createdAt: true,
-          // Exclude sensitive fields
-        },
-      }),
+      readProfile(session.user.id),
       prisma.report.findMany({
         where: { userId: session.user.id },
         // RA-1333: capped at 1000 to prevent OOM on large accounts.
@@ -130,17 +174,8 @@ export async function GET(request: NextRequest) {
       },
     };
 
-    // Return as downloadable JSON
-    const filename = `restoreassist-export-${new Date().toISOString().split("T")[0]}.json`;
-
     // RA-8494: a technician's export carries their records without the business's prices.
-    const safeExport = await moneySafe(session, exportData);
-    return new NextResponse(JSON.stringify(safeExport, null, 2), {
-      headers: {
-        "Content-Type": "application/json",
-        "Content-Disposition": `attachment; filename="${filename}"`,
-      },
-    });
+    return downloadJson("export", await moneySafe(session, exportData));
   } catch (error) {
     return fromException(request, error, { stage: "export" });
   }

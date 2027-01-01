@@ -9,7 +9,12 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { generateMouldScope, type ContaminationClass } from "../scope-mould";
+import {
+  generateMouldScope,
+  generateMouldScopeByCondition,
+  containmentTierFromExtent,
+  type ContaminationClass,
+} from "../scope-mould";
 import { type CompanyPricingRates } from "../nir-cost-estimation";
 
 const MOCK_PRICING: CompanyPricingRates = {
@@ -172,5 +177,42 @@ describe("generateMouldScope", () => {
     const items = run(1, 0, 1);
     const vacuum = items.find((i) => i.itemType === "hepa_vacuum");
     expect(vacuum?.quantity).toBe(0);
+  });
+});
+
+
+describe("generateMouldScopeByCondition (condition decides, extent sizes)", () => {
+  const by = (condition: 1 | 2 | 3, area: number, hvac = false) =>
+    generateMouldScopeByCondition({ condition, affectedAreaM2: area, estimatedDays: 3, hvacInvolved: hvac, pricingConfig: MOCK_PRICING });
+  const types = (xs: { itemType: string }[]) => xs.map((x) => x.itemType);
+
+  it("Condition 1 needs no remediation, however large the area", () => {
+    expect(by(1, 80)).toEqual([]);
+  });
+
+  it("Condition 2 cleans settled spores and removes nothing, however large the area", () => {
+    const t = types(by(2, 80));
+    expect(t).toEqual(["hepa_vacuum", "damp_wipe_clean"]);
+    expect(t).not.toContain("mould_physical_removal");
+    expect(t).not.toContain("containment_setup");
+  });
+
+  it("Condition 3 always removes growth, even under 1 m²", () => {
+    expect(types(by(3, 0.5))).toContain("mould_physical_removal");
+  });
+
+  it("Condition 3 extent sizes containment; HVAC adds the HVAC inspection", () => {
+    expect(types(by(3, 0.5))).not.toContain("containment_setup");
+    expect(types(by(3, 5))).toContain("containment_setup");
+    expect(types(by(3, 25))).toContain("negative_air_machine");
+    expect(types(by(3, 2, true))).toContain("hvac_inspection");
+  });
+
+  it("does not offer an antimicrobial wipe as remediation for growth", () => {
+    expect(types(by(3, 25))).not.toContain("antimicrobial_wipe");
+  });
+
+  it("maps extent to the legacy containment tiers", () => {
+    expect([containmentTierFromExtent(1, false), containmentTierFromExtent(5, false), containmentTierFromExtent(11, false), containmentTierFromExtent(1, true)]).toEqual([1, 2, 3, 4]);
   });
 });

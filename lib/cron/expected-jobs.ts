@@ -54,9 +54,11 @@ export const MONITORED_CRONS: readonly CronExpectation[] = [
   // ── hourly ────────────────────────────────────────────────────────────
   { path: "sync-ascora-labour", jobName: "sync-ascora-labour", label: "Ascora labour importer", maxStalenessMinutes: 140 * MIN },
   { path: "sync-invoices", jobName: "sync-invoices", label: "Invoice sync backstop", maxStalenessMinutes: 140 * MIN },
+  { path: "founding-trial-owed", jobName: "founding-trial-owed", label: "Founding Trial emails still owed", maxStalenessMinutes: 140 * MIN },
   // ── daily ─────────────────────────────────────────────────────────────
   { path: "cleanup", jobName: "cleanup", label: "Daily cleanup", maxStalenessMinutes: 28 * HOUR },
   { path: "trial-reminders", jobName: "trial-reminders", label: "Trial reminders", maxStalenessMinutes: 28 * HOUR },
+  { path: "founding-trial", jobName: "founding-trial", label: "Founding Trial notices and feedback", maxStalenessMinutes: 28 * HOUR },
   { path: "pricing-setup-reminders", jobName: "pricing-setup-reminders", label: "Pricing setup reminders", maxStalenessMinutes: 28 * HOUR },
   { path: "media-cleanup", jobName: "media-cleanup", label: "PII media cleanup", maxStalenessMinutes: 140 * MIN },
   { path: "backfill-progress", jobName: "backfill-progress", label: "Progress backfill", maxStalenessMinutes: 28 * HOUR },

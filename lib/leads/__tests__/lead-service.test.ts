@@ -340,13 +340,15 @@ describe("listLeads", () => {
     ]);
   });
 
-  it("scope own keeps an operator to its own organisation, with no operator line (RA-8011 Slice C, D3)", async () => {
+  it("staff list only their own business, whatever the scope, with no operator line (RA-9330)", async () => {
     await seed("l-a");
     await seed("l-b", { clientId: "c-b" });
-    const own = await listLeads(as("operator"), { page: 1, limit: 20, scope: "own" });
-    if (!own.ok) throw new Error("own list failed");
-    expect(own.data.leads).toEqual([]);
-    expect(own.data.pagination.total).toBe(0);
+    for (const scope of [{}, { scope: "own" as const }]) {
+      const own = await listLeads(as("staff"), { page: 1, limit: 20, ...scope });
+      if (!own.ok) throw new Error("own list failed");
+      expect(own.data.leads).toEqual([]);
+      expect(own.data.pagination.total).toBe(0);
+    }
     expect(tenancyLines()).toHaveLength(0);
 
     const tenant = await listLeads(as("admin-a"), { page: 1, limit: 20, scope: "own" });

@@ -99,68 +99,41 @@ describe("resolveLeadWriteReach (RA-8011)", () => {
   });
 });
 
-describe("isPlatformReach (RA-8011 A3)", () => {
+describe("staff reach no lead outside their own business (RA-9330)", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it("is true for an allowlisted ADMIN on a read and on a write", async () => {
+  it("an allowlisted ADMIN reads and writes only their own business's leads", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "admin-a");
-    expect(isPlatformReach(await resolveLeadReach(sessionFor("admin-a")))).toBe(true);
-    expect(isPlatformReach(await resolveLeadWriteReach(sessionFor("admin-a")))).toBe(true);
-  });
-
-  it("is false for a tenant ADMIN who is not on the allowlist", async () => {
-    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "someone-else");
+    expect(await readable("admin-a")).toEqual(["l-a", "l-m", "l-t"]);
+    expect(await writable("admin-a")).toEqual(["l-a", "l-m", "l-t"]);
     expect(isPlatformReach(await resolveLeadReach(sessionFor("admin-a")))).toBe(false);
     expect(isPlatformReach(await resolveLeadWriteReach(sessionFor("admin-a")))).toBe(false);
   });
 
-  it("is false for a MANAGER and a technician even when named on the allowlist", async () => {
+  it("the allowlist widens no other role", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "manager-a,tech-a");
-    expect(isPlatformReach(await resolveLeadReach(sessionFor("manager-a")))).toBe(false);
-    expect(isPlatformReach(await resolveLeadReach(sessionFor("tech-a")))).toBe(false);
+    expect(await readable("tech-a")).toEqual(["l-t"]);
+    expect(await writable("manager-a")).toEqual(["l-m"]);
   });
 
-  it("is false for a refused reach", async () => {
-    expect(isPlatformReach(await resolveLeadReach(null))).toBe(false);
-  });
-
-  it("an operator's filter spans every tenant while a tenant admin's does not", async () => {
-    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "admin-a");
-    expect(await readable("admin-a")).toEqual(["l-a", "l-m", "l-t", "l-b"]);
-    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "");
-    expect(await readable("admin-a")).toEqual(["l-a", "l-m", "l-t"]);
-  });
-});
-
-describe("resolveLeadReach singleTenant (RA-8011 Slice C, D3)", () => {
-  afterEach(() => vi.unstubAllEnvs());
-
-  async function readableSingle(userId: string) {
-    const reach = await resolveLeadReach(sessionFor(userId), { singleTenant: true });
-    if (!reach.ok) throw new Error(reach.reason);
-    return {
-      ids: LEADS.filter((l) => matches(l, reach.data as object)).map((l) => l.id),
-      platform: isPlatformReach(reach),
-    };
-  }
-
-  it("keeps an operator to their own organisation, not every tenant", async () => {
-    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "admin-a");
-    expect(await readableSingle("admin-a")).toEqual({
-      ids: ["l-a", "l-m", "l-t"],
-      platform: false,
+  // The operator log is written from this flag, so ordinary work must never set it.
+  describe.each(["admin-a", "manager-a", "tech-a", "admin-b"])("%s is never logged as staff", (who) => {
+    it.each([
+      ["listed", who],
+      ["not listed", "someone-else"],
+      ["with an empty list", ""],
+    ])("%s", async (_name, allowlist) => {
+      vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", allowlist);
+      const reaches = [
+        await resolveLeadReach(sessionFor(who)),
+        await resolveLeadWriteReach(sessionFor(who)),
+      ];
+      expect(reaches.map((r) => r.ok)).toEqual([true, true]);
+      expect(reaches.map(isPlatformReach)).toEqual([false, false]);
     });
   });
 
-  it("changes nothing for a tenant caller", async () => {
-    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "");
-    for (const [userId, ids] of [
-      ["admin-a", ["l-a", "l-m", "l-t"]],
-      ["manager-a", ["l-a", "l-m", "l-t"]],
-      ["tech-a", ["l-t"]],
-      ["admin-b", ["l-b"]],
-    ] as const) {
-      expect(await readableSingle(userId)).toEqual({ ids, platform: false });
-    }
+  it("isPlatformReach is false for a refused reach", async () => {
+    expect(isPlatformReach(await resolveLeadReach(null))).toBe(false);
   });
 });

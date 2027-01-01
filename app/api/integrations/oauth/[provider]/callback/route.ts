@@ -21,6 +21,7 @@ import {
   type IntegrationProvider,
 } from "@/lib/integrations/oauth-handler";
 import { createClientForIntegration } from "@/lib/integrations";
+import { companyOf, nameCompany, settleCompany } from "@/lib/integrations/synced-marks";
 import { isIntegrationDevMode } from "@/lib/integrations/dev-mode";
 import { track, isFirstTime } from "@/lib/analytics/track";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -158,6 +159,9 @@ export async function GET(
       }
     }
 
+    // Whose records are here already, before the connection can change hands.
+    await nameCompany(prisma, integration.id, companyOf({ ...integration, provider }));
+
     // Create client and exchange code for tokens
     const client = await createClientForIntegration(integration.id);
     await client.exchangeCodeForTokens(
@@ -183,6 +187,10 @@ export async function GET(
     if (!ready.ok) {
       return redirectWithError(request, "connection_not_ready", providerParam);
     }
+
+    await prisma.$transaction((tx) =>
+      settleCompany(tx, integration.id, companyOf({ ...ready.data, provider })),
+    );
 
     // Clear config (remove stored state and code verifier)
     await prisma.integration.update({

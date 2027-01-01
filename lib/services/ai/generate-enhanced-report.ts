@@ -34,6 +34,7 @@ import {
   resolveStateInfo,
   type StateInfo,
 } from "@/lib/state-detection";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 const AU_LAW_INVENTION_GUARD =
   "Jurisdiction was not recorded. Do not invent a safety Act, building code, or Australian instrument.";
@@ -645,7 +646,7 @@ export async function generateEnhancedReport(args: {
   }
 
   const message = gatewayResult.data;
-  const firstBlock = message.content[0];
+  const firstBlock = firstTextBlock(message);
   const enhancedReport =
     firstBlock?.type === "text" ? firstBlock.text : JSON.stringify(firstBlock);
 

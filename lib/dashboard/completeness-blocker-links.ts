@@ -17,9 +17,11 @@ const BLOCKER_META: Record<
   CompletenessBlockerId,
   { label: string; action: string }
 > = {
+  // RA-9200: no screen links a customer to a job that already exists, so this
+  // opens the job, as date of loss does.
   client: {
     label: "Customer linked to job",
-    action: "Link client",
+    action: "Open job",
   },
   s500: {
     label: "Water category and class",
@@ -65,17 +67,17 @@ export function completenessBlockerHref(
 ): string {
   const base = `/dashboard/inspections/${inspectionId}`;
   switch (blockerId as CompletenessBlockerId) {
-    case "client":
-      return `${base}?tab=insurer`;
     case "s500":
       return `${base}?tab=classification`;
+    case "client":
     case "loss_date":
-      // RA-8337: the insurer tab has no date field. Until RA-8332 adds one,
-      // there is nowhere on the job to set it, so open the job itself.
+      // RA-8337, RA-9200: the insurer tab has neither a customer nor a date
+      // field. Until a screen can set them, open the job itself.
       return base;
     case "baseline":
     case "monitoring":
-      return `${base}?tab=moisture`;
+      // RA-9200: the job page's moisture form cannot mark a reading as either.
+      return `${base}/field#readings`;
     case "photos":
       return `${base}?tab=photos`;
     case "scope":
@@ -120,11 +122,11 @@ export function completenessSectionHref(
 
 /**
  * False when no screen on the job can clear this blocker yet, so the UI
- * should show the label without a fix link. Only date of loss today
- * (waits on RA-8332).
+ * should show the label without a fix link: date of loss (waits on RA-8332)
+ * and the customer (only the API can link one).
  */
 export function completenessBlockerHasFix(blockerId: string): boolean {
-  return blockerId !== "loss_date";
+  return blockerId !== "loss_date" && blockerId !== "client";
 }
 
 export function completenessBlockerLabel(blockerId: string): string {
