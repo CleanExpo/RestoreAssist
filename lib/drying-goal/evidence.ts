@@ -78,6 +78,10 @@ export const READINGS_CHANGED_WHILE_SIGNING =
 const words = (text: string | null | undefined) =>
   (text ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 
+/** Two names typed for one place, whatever the case or spacing. */
+export const sameName = (a: string | null | undefined, b: string | null | undefined) =>
+  words(a) === words(b);
+
 /** The words alone, so "Hall: west" and "Hall - west" both name the Hall. */
 const bareWords = (text: string) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 
@@ -135,6 +139,13 @@ const guideEntry = (row: DryingReading) => {
 
 /** One name per material: "Timber / Hardwood" and "timber" are the same entry. */
 const surface = (row: DryingReading) => guideEntry(row)?.material ?? words(row.surfaceType);
+
+/** What the judge takes as one kind of reading: place, depth, material and meter scale. */
+export const readingKind = (row: DryingReading) =>
+  JSON.stringify([words(row.location), words(row.depth), surfaceAndScale(row)]);
+
+/** The guide's own name for a reading's material, or the name as typed. */
+export const materialOf = (row: DryingReading) => surface(row);
 
 const surfaceAndScale = (row: DryingReading) =>
   JSON.stringify([surface(row), meterScale(row.unit)]);

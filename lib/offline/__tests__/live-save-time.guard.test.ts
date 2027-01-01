@@ -9,47 +9,49 @@ import { expect, it } from "vitest";
 
 const SAVES = /^`\/api\/inspections\/\$\{[^}]+\}\/(?:moisture|environmental)`$/;
 
-/** Each place that posts a reading, and whether that request's own headers carry the time. */
+/** True when the last thing the request's only headers do is add the time. Anything less plain is refused. */
+function sendsTheTime(call: ts.CallExpression): boolean {
+  const options = call.arguments[1];
+  if (!options || !ts.isObjectLiteralExpression(options)) return false;
+  if (options.properties.some((p) => ts.isSpreadAssignment(p))) return false;
+  const named = options.properties.filter((p) => /^["']?headers["']?$/.test(p.name?.getText() ?? ""));
+  if (named.length !== 1 || !ts.isPropertyAssignment(named[0])) return false;
+  const headers = named[0].initializer;
+  const last = ts.isObjectLiteralExpression(headers) ? headers.properties.at(-1) : undefined;
+  return (
+    last !== undefined &&
+    ts.isSpreadAssignment(last) &&
+    ts.isCallExpression(last.expression) &&
+    last.expression.expression.getText() === "takenAtHeader"
+  );
+}
+
+/** Each request that posts a reading, and whether it sends the time. An address no request uses counts as false. */
 function readingSaves(file: string, code: string): boolean[] {
   const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const named = (node: ts.ObjectLiteralExpression, name: string) =>
-    node.properties.find(
-      (p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === name,
-    )?.initializer;
-  const found: boolean[] = [];
-  /** The fetch (or sendAs) that uses this address, given to it directly or by name in the same block. */
-  const requestOf = (address: ts.Node): ts.CallExpression | undefined => {
-    if (ts.isCallExpression(address.parent)) return address.parent;
-    if (!ts.isVariableDeclaration(address.parent)) return undefined;
-    const name = address.parent.name.getText();
-    let hit: ts.CallExpression | undefined;
-    const look = (node: ts.Node) => {
-      if (ts.isCallExpression(node) && node.arguments[0]?.getText() === name && /^(fetch|sendAs\(.*\))$/s.test(node.expression.getText())) hit = node;
-      ts.forEachChild(node, look);
-    };
-    look(ts.findAncestor(address, ts.isBlock) ?? source);
-    return hit;
+  const all: ts.Node[] = [];
+  const collect = (node: ts.Node) => {
+    all.push(node);
+    ts.forEachChild(node, collect);
   };
-  const visit = (node: ts.Node) => {
-    if (ts.isTemplateExpression(node) && SAVES.test(node.getText())) {
-      const options = requestOf(node)?.arguments.find((a): a is ts.ObjectLiteralExpression =>
-        ts.isObjectLiteralExpression(a),
-      );
-      const headers = options && named(options, "headers");
-      found.push(
-        Boolean(
-          headers &&
-            ts.isObjectLiteralExpression(headers) &&
-            headers.properties.some(
-              (p) => ts.isSpreadAssignment(p) && p.expression.getText().startsWith("takenAtHeader("),
-            ),
-        ),
-      );
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return found;
+  collect(source);
+  const addresses = all.filter((node) => ts.isTemplateExpression(node) && SAVES.test(node.getText()));
+  const nameOf = (address: ts.Node) =>
+    ts.isVariableDeclaration(address.parent) ? address.parent.name.getText() : address.getText();
+  const requests = all.filter(
+    (node): node is ts.CallExpression =>
+      ts.isCallExpression(node) && /^(fetch|sendAs\(.*\))$/s.test(node.expression.getText()),
+  );
+  // Every request that could be using one of these addresses, so none can hide behind another.
+  const names = new Set(addresses.map(nameOf));
+  const saves = requests.filter((call) => names.has(call.arguments[0]?.getText() ?? "")).map(sendsTheTime);
+  const unused = addresses.filter((address) => {
+    const scope = ts.isVariableDeclaration(address.parent) ? (ts.findAncestor(address, ts.isBlock) ?? source) : address.parent;
+    return !requests.some(
+      (call) => call.arguments[0]?.getText() === nameOf(address) && call.pos >= scope.pos && call.end <= scope.end,
+    );
+  });
+  return [...saves, ...unused.map(() => false)];
 }
 
 it("only the request's own headers count", () => {
@@ -61,6 +63,26 @@ it("only the request's own headers count", () => {
     readingSaves("a.tsx", "async () => { const url = `/api/inspections/${id}/moisture`; await fetch(url, " + options + "); }");
   expect(named("{ headers: { ...takenAtHeader(taken) } }")).toEqual([true]);
   expect(named("{ headers: {} }")).toEqual([false]);
+});
+
+it("a request can't hide behind another, or lose the time again", () => {
+  const ADDRESS = "`/api/inspections/${id}/moisture`";
+  const timed = "{ headers: { ...takenAtHeader(taken) } }";
+  const code = (body: string) => readingSaves("a.tsx", `async () => { const url = ${ADDRESS}; ${body} }`);
+  expect(code(`await fetch(url, { headers: {} }); await fetch(url, ${timed});`)).toEqual([false, true]);
+  expect(code(`await fetch(url, ${timed}); if (again) { const url = ${ADDRESS}; await fetch(url, { headers: {} }); }`)).toEqual([true, false]);
+  expect(code("send(url);")).toEqual([false]);
+  for (const options of [
+    "{ headers: { ...takenAtHeader(taken) }, ...defaults }",
+    "{ ...defaults, headers: { ...takenAtHeader(taken) } }",
+    "{ headers: { ...takenAtHeader(taken) }, headers: {} }",
+    "{ headers: { ...(takenAtHeader(taken) && {}) } }",
+    "{ headers: { ...takenAtHeader(taken), ...others } }",
+    "{ headers }",
+    "options",
+  ]) {
+    expect(code(`await fetch(url, ${options});`), options).toEqual([false]);
+  }
 });
 
 it("every screen that saves a reading sends when it was taken", () => {

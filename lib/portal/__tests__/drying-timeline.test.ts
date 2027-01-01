@@ -524,4 +524,48 @@ describe("buildDryingTimeline - what the sign-off knows, the client's view knows
     expect(complete({ readings })).toBe(false);
     expect(complete({ readings, finalReadingsSnapshot: { measuredAgain: { a: "b" } } })).toBe(true);
   });
+
+  const hall = (readings: ReturnType<typeof reading>[]) =>
+    buildDryingTimeline({ areas: [{ id: "h", roomZoneId: "Hall" }], readings, sharedRoomNames: [], now: NOW });
+
+  it("a wet point typed as 'hall ' still belongs to the Hall", () => {
+    const wet = [reading("a", 40, FIVE_DAYS_AGO), reading("c", 38, NOW, { location: " hall " })];
+    const dryWall = reading("b", 0.5, NOW, { surfaceType: "plasterboard" });
+    for (const readings of [wet, [...wet, dryWall]]) {
+      const [state] = hall(readings);
+      expect(state.estimateLabel).not.toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+      expect(state.status).toBe("needs-attention");
+    }
+  });
+
+  it.each(["Timber", "Timber / Hardwood", " timber "])(
+    "timber that isn't drying needs attention when it is typed as %j the second time",
+    (surfaceType) => {
+      const again = (over: object) => hall([reading("a", 40, FIVE_DAYS_AGO), reading("b", 40, NOW, over)]);
+      expect(again({ surfaceType })).toEqual(again({}));
+      expect(again({ surfaceType })[0].status).toBe("needs-attention");
+    },
+  );
+
+  it("the forecast is the same whichever name the material was first typed under", () => {
+    const from = (surfaceType: string) =>
+      hall([reading("a", 40, FIVE_DAYS_AGO, { surfaceType }), reading("b", 30, NOW)]);
+    expect(from("Timber / Hardwood")).toEqual(from("timber"));
+  });
+
+  it("a withdrawn reading changes nothing the client sees", () => {
+    const kept = [reading("a", 40, FIVE_DAYS_AGO), reading("b", 24, NOW)];
+    const withdrawn = [reading("c", 90, NOW), reading("d", 90, new Date(FIVE_DAYS_AGO.getTime() - 864e5))].map((r) => ({
+      ...r,
+      invalidatedAt: NOW,
+    }));
+    expect(hall([...kept, ...withdrawn])).toEqual(hall(kept));
+  });
+
+  it("two readings at one moment give one answer, in either order", () => {
+    const tied = [reading("a", 40, FIVE_DAYS_AGO), reading("b", 5, FIVE_DAYS_AGO)];
+    expect(hall(tied)).toEqual(hall([...tied].reverse()));
+    const later = [reading("c", 39, NOW), reading("d", 20, NOW)];
+    expect(hall([...tied, ...later])).toEqual(hall([...later.reverse(), ...tied]));
+  });
 });

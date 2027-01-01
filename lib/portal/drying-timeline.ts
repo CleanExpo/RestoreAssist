@@ -12,8 +12,14 @@
  */
 
 import { computeTargetCurve } from "@/lib/drying/target-curve";
-import { isMoisture, judgeAsSigned, type DryingReading } from "@/lib/drying-goal/evidence";
-import { meterScale } from "@/lib/moisture/units";
+import {
+  isMoisture,
+  judgeAsSigned,
+  materialOf,
+  readingKind,
+  sameName,
+  type DryingReading,
+} from "@/lib/drying-goal/evidence";
 
 const DEFAULT_CATEGORY = "Category 2";
 const DEFAULT_CLASS = "Class 2";
@@ -102,16 +108,17 @@ export function buildDryingTimeline(
     input.finalReadingsSnapshot,
   );
 
+  const kinds = firstAndNewest(input.readings);
   const states: AreaDryingState[] = [];
 
   for (const area of input.areas) {
-    const here = points.filter(({ row }) => row.location === area.roomZoneId);
+    const here = points.filter(({ row }) => sameName(row.location, area.roomZoneId));
     if (here.length === 0) continue;
 
     const wet = here.filter((p) => p.status !== "at-goal" && p.status !== "measured-again");
     const allDry = wet.length === 0;
-    const wetMaterials = wet.map(({ row }) =>
-      projectFrom(readingsLike(row, input.readings), now, category, waterClass),
+    const wetMaterials = [...new Set(wet.map(({ row }) => readingKind(row)))].map((kind) =>
+      projectFrom(kinds.get(kind)!, now, category, waterClass),
     );
     const status: AreaDryingStatus = wetMaterials.some(
       (m) => m.gap > ON_TRACK_GAP_TOLERANCE,
@@ -146,43 +153,39 @@ interface Projection {
 }
 
 /**
- * The readings of the same place, material, depth and scale, oldest first. A wet
- * point left behind by a later dry reading nearby keeps the area from being
- * complete, but how the drying is going is told by the newest reading.
+ * The first and newest reading of each kind: place, depth, material and scale. A
+ * wet point left behind by a later dry reading nearby keeps the area from being
+ * complete, but how the drying is going is told by the newest reading. Of two
+ * readings taken at one moment the wetter counts, as it does for the judge.
  */
-function readingsLike(point: DryingReading, rows: DryingReading[]): DryingReading[] {
-  const kind = (r: DryingReading) =>
-    JSON.stringify([
-      r.location,
-      r.surfaceType,
-      (r.depth ?? "").trim().toLowerCase(),
-      meterScale(r.unit),
-    ]);
-  return rows
-    .filter(
-      (r) =>
-        !r.invalidatedAt &&
-        isMoisture(r) &&
-        (!r.isBaseline || r.isMonitoringPoint) &&
-        kind(r) === kind(point),
-    )
-    .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
+function firstAndNewest(rows: DryingReading[]) {
+  const kinds = new Map<string, { first: DryingReading; newest: DryingReading }>();
+  for (const row of rows) {
+    if (row.invalidatedAt || !isMoisture(row) || (row.isBaseline && !row.isMonitoringPoint)) continue;
+    const kind = readingKind(row);
+    const kept = kinds.get(kind);
+    if (!kept) {
+      kinds.set(kind, { first: row, newest: row });
+      continue;
+    }
+    const sooner = row.recordedAt.getTime() - kept.first.recordedAt.getTime();
+    const later = row.recordedAt.getTime() - kept.newest.recordedAt.getTime();
+    if (sooner < 0 || (sooner === 0 && row.moistureLevel > kept.first.moistureLevel)) kept.first = row;
+    if (later > 0 || (later === 0 && row.moistureLevel > kept.newest.moistureLevel)) kept.newest = row;
+  }
+  return kinds;
 }
 
 /** When a wet point should be dry, and how far behind it is. Says nothing about whether it is dry. */
 function projectFrom(
-  readings: DryingReading[],
+  { first, newest }: { first: DryingReading; newest: DryingReading },
   now: Date,
   category: string,
   waterClass: string,
 ): Projection {
-  const earliest = readings[0];
-  const latest = readings[readings.length - 1];
-  const materialType = earliest.surfaceType;
-
   const curve = computeTargetCurve({
-    initialMC: earliest.moistureLevel,
-    materialType,
+    initialMC: first.moistureLevel,
+    materialType: materialOf(first),
     category,
     waterClass,
     roomVolumeM3: DEFAULT_ROOM_VOLUME_M3,
@@ -191,13 +194,13 @@ function projectFrom(
 
   const daysElapsed = Math.max(
     0,
-    Math.floor((now.getTime() - earliest.recordedAt.getTime()) / MS_PER_DAY),
+    Math.floor((now.getTime() - first.recordedAt.getTime()) / MS_PER_DAY),
   );
   const dayIndex = Math.min(daysElapsed, curve.daily.length - 1);
   const expectedTargetMC = curve.daily[dayIndex].targetMC;
 
   return {
-    gap: latest.moistureLevel - expectedTargetMC,
+    gap: newest.moistureLevel - expectedTargetMC,
     daysRemaining: Math.max(curve.projectedCompletionDay - daysElapsed, 0),
   };
 }
