@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
-
-import ts from "typescript";
+import { fileURLToPath } from "node:url";
 
 import {
   assessSkips,
@@ -129,143 +138,178 @@ test("an unreadable report is UNPROVEN, never a pass", () => {
   assert.throws(() => collectSkipped({}), /report/i);
 });
 
-/** True when the condition is certain to hold wherever ALLOW_TEST_HELPERS is off. */
-function skipsWithoutHelpers(node) {
-  if (ts.isParenthesizedExpression(node)) {
-    return skipsWithoutHelpers(node.expression);
-  }
-  if (ts.isBinaryExpression(node)) {
-    const operator = node.operatorToken.kind;
-    if (operator === ts.SyntaxKind.BarBarToken) {
-      return skipsWithoutHelpers(node.left) || skipsWithoutHelpers(node.right);
-    }
-    if (operator === ts.SyntaxKind.AmpersandAmpersandToken) {
-      return skipsWithoutHelpers(node.left) && skipsWithoutHelpers(node.right);
-    }
-    return (
-      operator === ts.SyntaxKind.ExclamationEqualsEqualsToken &&
-      node.left.getText() === "process.env.ALLOW_TEST_HELPERS" &&
-      ts.isStringLiteralLike(node.right) &&
-      node.right.text === "true"
+/**
+ * Smoke tests in files that can skip, but which do run on production.
+ * Add one here only after checking that nothing skips it there.
+ */
+const RUNS_ON_PRODUCTION = ["/signup renders the create-account form (public)"];
+
+/**
+ * True when a spec, or local code it imports, mentions skip or fixme anywhere.
+ *
+ * It deliberately does not work out which tests a skip reaches. Loops, setup hooks and
+ * helpers all decide that differently, so every test in such a file has to be classified.
+ */
+function canSkip(file, seen = new Set()) {
+  if (seen.has(file)) return false;
+  seen.add(file);
+  const source = readFileSync(file, "utf8");
+  if (/skip|fixme/i.test(source)) return true;
+  return [
+    ...source.matchAll(/(?:from|import|require)\s*\(?\s*["'](\.[^"']+)["']/g),
+  ].some(([, specifier]) => {
+    const target = path.resolve(path.dirname(file), specifier);
+    const found = [target, `${target}.ts`, `${target}/index.ts`].find(
+      (candidate) => statSync(candidate, { throwIfNoEntry: false })?.isFile(),
     );
-  }
-  return false;
+    // Code that cannot be read is assumed able to skip.
+    return !found || canSkip(found, seen);
+  });
 }
 
 /**
- * Titles of the @smoke tests in a spec that always skip when ALLOW_TEST_HELPERS is off.
+ * Smoke tests that may skip on production and that nobody has declared.
  *
- * Limit: it reads `test.skip(...)` conditions written in the spec itself. A skip decided
- * inside a helper at run time (trial-no-paywall.spec.ts) is seen only by the smoke run.
+ * @param {object} report Playwright's JSON listing, collected with the test helpers off.
+ * @param {Record<string,string>} declared title -> reason.
+ * @param {string[]} runs titles known to run on production.
+ * @param {(file: string) => boolean} fileCanSkip
  */
-function helperGatedSmokeTitles(source) {
-  const file = ts.createSourceFile(
-    "spec.ts",
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-  );
+function unclassifiedSmokeTests(report, declared, runs, fileCanSkip) {
   const titles = [];
-
-  const calls = (statements) =>
-    statements
-      .filter(ts.isExpressionStatement)
-      .map((statement) => statement.expression)
-      .filter(ts.isCallExpression);
-
-  function visit(statements, inheritedSmoke, inheritedGate) {
-    const found = calls(statements);
-    const gated =
-      inheritedGate ||
-      found.some(
-        (call) =>
-          call.expression.getText() === "test.skip" &&
-          call.arguments.length > 0 &&
-          skipsWithoutHelpers(call.arguments[0]),
-      );
-    for (const call of found) {
-      const isTest = call.expression.getText() === "test";
-      const isGroup = /^test\.describe(\.\w+)?$/.test(
-        call.expression.getText(),
-      );
-      const body = call.arguments.at(-1);
-      if (!(isTest || isGroup) || !body || !ts.isFunctionLike(body)) continue;
-
-      // The tag can sit in the title or in the `{ tag: "@smoke" }` details argument.
-      const smoke =
-        inheritedSmoke ||
-        call.arguments
-          .slice(0, -1)
-          .some((argument) => argument.getText().includes("@smoke"));
-      const inner = ts.isBlock(body.body) ? body.body.statements : [];
-      if (isGroup) {
-        visit(inner, smoke, gated);
-      } else if (
-        smoke &&
-        (gated ||
-          calls(inner).some(
-            (skip) =>
-              skip.expression.getText() === "test.skip" &&
-              skip.arguments.length > 0 &&
-              skipsWithoutHelpers(skip.arguments[0]),
-          ))
-      ) {
-        const title = call.arguments[0];
-        titles.push(
-          ts.isStringLiteralLike(title) ? title.text : title.getText(),
-        );
+  const walk = (suite) => {
+    for (const spec of suite.specs ?? []) {
+      if (Object.hasOwn(declared, spec.title)) continue;
+      // Playwright already knows about skips decided while the file loads.
+      const skips = spec.tests.some((t) => t.expectedStatus === "skipped");
+      if (skips || (fileCanSkip(spec.file) && !runs.includes(spec.title))) {
+        titles.push(spec.title);
       }
     }
-  }
-
-  visit(file.statements, false, false);
+    for (const child of suite.suites ?? []) walk(child);
+  };
+  for (const suite of report.suites) walk(suite);
   return titles;
 }
 
-test("helperGatedSmokeTitles reports only smoke tests that must skip without helpers", () => {
-  const off = 'process.env.ALLOW_TEST_HELPERS !== "true"';
-  const titles = helperGatedSmokeTitles(`
-    test.describe("gated group @smoke", () => {
-      test.skip(${off}, "reason");
-      test("in describe", async () => {});
-    });
-    test.describe.serial("open group @smoke", () => {
-      test("in test", async () => { test.skip(${off}, "reason"); });
-      test("either reason", async () => { test.skip(${off} || !process.env.X, "r"); });
-      test("has another login", async () => { test.skip(${off} && !process.env.X, "r"); });
-      test("always runs", async () => {});
-    });
-    test("tag in details", { tag: "@smoke" }, async () => { test.skip(${off}, "r"); });
-    test("not smoke", async () => { test.skip(${off}, "reason"); });
-  `);
-  assert.deepEqual(titles, [
-    "in describe",
-    "in test",
-    "either reason",
-    "tag in details",
-  ]);
+test("canSkip follows local imports and treats unreadable code as able to skip", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "smoke-can-skip-"));
+  try {
+    const write = (name, source) => {
+      writeFileSync(path.join(dir, name), source);
+      return path.join(dir, name);
+    };
+    write("plain-helper.ts", 'import "./plain.spec";');
+    write("sign-in-helper.ts", "test.skip(!ok);");
+    const plain = write("plain.spec.ts", 'import { a } from "./plain-helper";');
+    const hook = write(
+      "hook.spec.ts",
+      "test.beforeEach(() => { test.skip(true); });",
+    );
+    const fixme = write("fixme.spec.ts", "test.fixme('later', () => {});");
+    const helper = write(
+      "helper.spec.ts",
+      'import {\n  a,\n} from "./sign-in-helper";',
+    );
+    const missing = write("missing.spec.ts", "import './not-there';");
+
+    assert.equal(canSkip(plain), false);
+    for (const file of [hook, fixme, helper, missing]) {
+      assert.equal(canSkip(file), true, path.basename(file));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test("every smoke test that needs ALLOW_TEST_HELPERS is declared for production", () => {
+test("a smoke test that may skip is reported until it is declared or known to run", () => {
+  const spec = (title, file, expectedStatus = "passed") => ({
+    title,
+    file,
+    tests: [{ expectedStatus }],
+  });
+  const listing = {
+    suites: [
+      {
+        specs: [
+          spec("public page", "plain"),
+          spec("undeclared", "skips"),
+          spec("declared", "skips", "skipped"),
+          spec("known to run", "skips"),
+        ],
+        suites: [
+          {
+            specs: [
+              spec("wrongly called running", "skips", "skipped"),
+              spec("skipped while loading", "plain", "skipped"),
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(
+    unclassifiedSmokeTests(
+      listing,
+      { declared: "reason" },
+      ["known to run", "wrongly called running"],
+      (file) => file === "skips",
+    ),
+    ["undeclared", "wrongly called running", "skipped while loading"],
+  );
+});
+
+test("every smoke test that may skip on production is declared for it", () => {
   // RA-9377: production smoke runs only after merge, so an undeclared skip used to be
   // found there, as a red run on main. This finds it in the pull request instead.
-  const root = new URL("../../../e2e/", import.meta.url);
-  const gated = readdirSync(root, { recursive: true })
-    .filter((name) => name.endsWith(".spec.ts"))
-    .flatMap((name) =>
-      helperGatedSmokeTitles(readFileSync(new URL(name, root), "utf8")),
-    );
-  assert.ok(gated.length > 0, "found no helper-gated smoke test to check");
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const env = {
+    ...process.env,
+    CI: "true",
+    PLAYWRIGHT_BASE_URL: "https://restoreassist.app",
+  };
+  // Production smoke has none of these, and the JSON listing must go to stdout.
+  for (const name of [
+    "ALLOW_TEST_HELPERS",
+    "E2E_USER_EMAIL",
+    "E2E_USER_PASSWORD",
+    "PLAYWRIGHT_JSON_OUTPUT_NAME",
+  ]) {
+    delete env[name];
+  }
+  // `--list` loads the specs and prints them. It opens no browser and no connection.
+  const listed = spawnSync(
+    process.execPath,
+    [
+      createRequire(import.meta.url).resolve("@playwright/test/cli"),
+      "test",
+      "-c",
+      "config/playwright.config.ts",
+      "--grep",
+      "@smoke",
+      "--project=chromium",
+      "--no-deps",
+      "--list",
+      "--reporter=json",
+    ],
+    { cwd: root, env, encoding: "utf8", timeout: 120_000 },
+  );
+  assert.equal(listed.status, 0, `${listed.stdout}${listed.stderr}`);
+  const report = JSON.parse(listed.stdout);
+  assert.ok(report.suites.length > 0, "Playwright listed no smoke test");
 
-  const manifest = JSON.parse(
+  const { production } = JSON.parse(
     readFileSync(
       new URL("../smoke-skip-manifest.json", import.meta.url),
       "utf8",
     ),
   );
   assert.deepEqual(
-    gated.filter((title) => !Object.hasOwn(manifest.production, title)),
+    unclassifiedSmokeTests(report, production, RUNS_ON_PRODUCTION, (file) =>
+      canSkip(path.join(report.config.rootDir, file)),
+    ),
     [],
-    "declare these under `production` in scripts/ci/smoke-skip-manifest.json",
+    "Skips on production: declare it, with a reason, under `production` in " +
+      "scripts/ci/smoke-skip-manifest.json. Runs there: add it to RUNS_ON_PRODUCTION.",
   );
 });
