@@ -53,14 +53,14 @@ export async function addonPreviewState(
 ): Promise<{ available: boolean; on: boolean }> {
   const off = { available: false, on: false };
   const userId = session?.user?.id;
-  if (!userId || !isAllowlistedPlatformSupportOperator(userId)) return off;
+  if (!userId || !(await isAllowlistedPlatformSupportOperator(userId))) return off;
   if (
     rejectIfIOSCapacitor(request) ||
     isIosShellUserAgent(request.headers.get("user-agent"))
   ) {
     return off;
   }
-  const operator = verifyPlatformSupportOperator(await verifyAdminFromDb(session));
+  const operator = await verifyPlatformSupportOperator(await verifyAdminFromDb(session));
   if (!operator.user) return off;
   return { available: true, on: addonPreviewCookieIsFor(request.headers, userId) };
 }

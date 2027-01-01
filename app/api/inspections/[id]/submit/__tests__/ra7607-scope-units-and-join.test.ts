@@ -267,6 +267,46 @@ describe("submit route — RA-7607 scope units and room join", () => {
     expect(carpetRemoval?.unit).toBe("m²");
   });
 
+  it("scopes each wet material in the room by its own latest reading (RA-8804)", async () => {
+    const at = (id: string, minute: number, over: object) => ({
+      ...livingRoomReading,
+      id,
+      unit: null,
+      isBaseline: false,
+      isMonitoringPoint: true,
+      invalidatedAt: null,
+      recordedAt: new Date(minute * 60_000),
+      ...over,
+    });
+    const removed = async (readings: unknown[]) => {
+      mockScopeItemCreateMany.mockClear();
+      mockInspectionFindUnique.mockResolvedValue({
+        ...ra7607Inspection,
+        moistureReadings: readings,
+        affectedAreas: [{ ...livingRoomArea, waterSource: "Clean Water" }],
+      });
+      const { POST } = await import("../route");
+      expect((await POST(makeSubmitRequest(), params)).status).toBe(200);
+      return createdScopeItems()
+        .map((item) => item.itemType)
+        .filter((type) => ["remove_carpet", "demolish_drywall"].includes(type))
+        .sort();
+    };
+    const carpet = at("carpet", 1, { moistureLevel: 40 });
+    const wall = at("wall", 2, { surfaceType: "Plasterboard", moistureLevel: 30 });
+    expect(await removed([carpet, wall])).toEqual(["demolish_drywall", "remove_carpet"]);
+    // Neither humidity, a reference nor a wall since dried condemns anything.
+    expect(
+      await removed([
+        carpet,
+        wall,
+        at("humid", 3, { surfaceType: "Plasterboard", location: "Living Room South Wall", moistureLevel: 80, unit: "RH" }),
+        at("reference", 4, { surfaceType: "Plasterboard", location: "Living Room East Wall", moistureLevel: 35, isBaseline: true, isMonitoringPoint: false }),
+        at("dried", 5, { surfaceType: "Plasterboard", moistureLevel: 8 }),
+      ]),
+    ).toEqual(["remove_carpet"]);
+  });
+
   it("leaves classifyIICRC on square feet so class stays 2 for this 22 m² fixture", async () => {
     const expected = await classifyIICRC({
       waterSource: livingRoomArea.waterSource,

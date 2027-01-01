@@ -5,6 +5,7 @@ import {
   applyMinimumCharge,
   dollarsToCents,
   quoteGstAsInvoiced,
+  quoteLinePricesAsInvoiced,
 } from "../quote-calc";
 
 describe("QuoteRequestSchema", () => {
@@ -64,6 +65,35 @@ describe("quoteGstAsInvoiced", () => {
     );
     expect(gst).toBe(275);
     expect(totalIncGST).toBe(3025);
+  });
+});
+
+describe("quoteLinePricesAsInvoiced", () => {
+  const lineItems = [{ description: "Labour", qty: 2, rate: 500 }];
+
+  it("shows the minimum-charge top-up as its own row, not among the quote's lines", () => {
+    const priced = quoteLinePricesAsInvoiced(
+      { lineItems, subtotalExGST: MINIMUM_CHARGE_EX_GST },
+      "AU",
+    );
+    expect(priced.lines).toEqual([{ exGST: 1000, incGST: 1100 }]);
+    expect(priced.minimumChargeLine).toMatchObject({
+      exGST: 1750,
+      incGST: 1925,
+    });
+  });
+
+  it("never adds a negative top-up when the lines exceed the subtotal", () => {
+    expect(
+      quoteLinePricesAsInvoiced({ lineItems, subtotalExGST: 900 }, "AU")
+        .minimumChargeLine,
+    ).toBeNull();
+  });
+
+  it("uses the New Zealand rate for a New Zealand quote", () => {
+    expect(
+      quoteLinePricesAsInvoiced({ lineItems, subtotalExGST: 1000 }, "NZ").lines,
+    ).toEqual([{ exGST: 1000, incGST: 1150 }]);
   });
 });
 

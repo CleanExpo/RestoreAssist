@@ -63,7 +63,7 @@ export const GATE_CATALOGUE: GateEntry[] = [
     key: "evidence.whs.cleared",
     classification: "HARD",
     label: "WHS hold cleared",
-    description: "No open HIGH/CRITICAL WHSIncident on the inspection.",
+    description: "No unresolved HIGH/CRITICAL WHSIncident on the inspection.",
     appliesTo: ["attest_stabilisation", "whs_cleared"],
   },
   {
