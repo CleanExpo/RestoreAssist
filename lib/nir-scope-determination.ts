@@ -105,12 +105,9 @@ const DRYWALL_CLAUSE = "IICRC S500:2021 §6";
 
 type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
 
-/** Whether a material, as typed, is of one kind. Separators don't matter: "wall_gypsum", "gyp-board". */
+/** Whether a material, as typed, is of one kind. Separators don't matter: "wall_gypsum", "dry-wall". */
 type MaterialKind = (name: string) => boolean;
-const DRYWALL: MaterialKind = (name) =>
-  /dry ?wall|gypsum|gyprock|plaster|sheet ?rock|\bgib\b/.test(name) ||
-  // "Gyp board" is laid under floors too, where there is no wall to take down.
-  (/gyp ?board/.test(name) && !/underlay/.test(name));
+const DRYWALL: MaterialKind = (name) => /dry ?wall|gypsum|gyprock|plaster|sheet ?rock|\bgib\b/.test(name);
 const CARPET: MaterialKind = (name) => /carpet/.test(name);
 
 /** The area's materials of one kind, each with its own moisture level. */

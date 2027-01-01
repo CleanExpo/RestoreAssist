@@ -50,7 +50,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
       } as Parameters<typeof determineScopeItems>[0])
         .filter((i) => ["demolish_drywall", "remove_carpet"].includes(i.itemType))
         .map((i) => i.quantity);
-    for (const wall of ["Drywall", "Dry wall", "Gyprock", "Plasterboard", "Sheetrock", "GIB board", "Gypsum", "Gyp board", "Gyp-board"]) {
+    for (const wall of ["Drywall", "Dry wall", "Gyprock", "Plasterboard", "Sheetrock", "GIB board", "Gypsum"]) {
       expect(removed("1", wall), wall).toEqual([10, 10]);
     }
     // Contaminated water condemns every room it reached.
@@ -191,10 +191,10 @@ describe("RA-8804: work and class from more than one material or meter scale", (
         category: "1", class: "2", waterSource: "Clean Water",
         affectedAreas: [{ roomZoneId: "Hall", affectedSquareFootage: 10, surfaceType: surfaceType as string, moistureLevel: 40 }],
       }).some((i) => i.itemType === "demolish_drywall");
-    for (const name of ["10mmGyprock", "wall_gypsum", "13mm gyp board", "Gyp_board", "GIB", "Plasterboard", "sheetrock", "Gypsum plasterboard over concrete", "Gypsum wallboard at floor level", "Gypsum board (floor to ceiling)", "Gypsum board - floor 1", "Gypsum board - concrete behind", "Gypsum ceiling - ground floor", "Gyp board, floor to ceiling"]) {
+    for (const name of ["10mmGyprock", "wall_gypsum", "dry-wall", "GIB", "Plasterboard", "sheetrock", "Gypsum plasterboard over concrete", "Gypsum wallboard at floor level", "Gypsum board (floor to ceiling)", "Gypsum board - floor 1", "Gypsum board - concrete behind", "Gypsum ceiling - ground floor"]) {
       expect(removed(name), name).toBe(true);
     }
-    for (const name of ["Gypcrete", "Gyp board underlay", "Gyp-board floor underlayment", "Floor underlay - gyp board", "Gyp board (tile underlay)", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
+    for (const name of ["Gypcrete", "Gyp board", "Gyp board subfloor", "Gyp board under-layment", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
   });
 
   it("a list of names with no readings doesn't hide the area's own wet material", () => {

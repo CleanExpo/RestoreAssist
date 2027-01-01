@@ -1,10 +1,11 @@
 /**
  * RA-9362 - a reading saved live can be held up by weak signal and arrive after
- * a newer one. Every screen that saves one must send the time Save was pressed.
+ * a newer one. Every screen of the web app that saves one must send the time Save was pressed.
  *
  * This catches the ordinary slips: a request, retry or queued write with the time
  * left off. It can't follow an address built from variables, and it doesn't prove
  * when `taken` was read. Each screen's own tests do that.
+ * The separate `mobile/` app isn't released and doesn't send the time yet (RA-9363).
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -203,7 +204,7 @@ it("reads .ts and .tsx files each as their own language, and refuses one it can'
   expect(() => readingSaves("a.tsx", `${generic} ${save}`)).toThrow("can't be read");
 });
 
-it("every screen that saves a reading sends when it was taken", () => {
+it("every web app screen that saves a reading sends when it was taken", () => {
   const files = execFileSync("git", ["ls-files", "-z", "--", "app", "components", "hooks", "lib"], {
     encoding: "utf8",
   })
