@@ -10,7 +10,9 @@ vi.mock("next-auth", () => ({
   getServerSession: vi.fn().mockResolvedValue({ user: { id: "user_1" } }),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/idempotency", () => ({
+vi.mock("@/lib/idempotency", async (actual) => ({
+  ...(await actual<typeof import("@/lib/idempotency")>()),
+  completeIdempotentSuccessInTransaction: async () => true,
   withIdempotency: async (
     req: NextRequest,
     _userId: string,
@@ -30,7 +32,8 @@ vi.mock("@/lib/prisma", () => {
     invoiceSequence: {
       upsert: vi.fn().mockResolvedValue({ prefix: "RA", lastNumber: 2 }),
     },
-    invoice: { create: invoiceCreate },
+    $queryRaw: async () => [],
+    invoice: { create: invoiceCreate, findUnique: async () => ({ updatedAt: new Date("2026-12-01T00:00:00Z") }) },
     invoiceAuditLog: { create: vi.fn().mockResolvedValue({}) },
   };
   return {
@@ -44,6 +47,7 @@ vi.mock("@/lib/prisma", () => {
           id: "inv_1",
           invoiceNumber: "RA-2026-0001",
           originalInvoiceId: null,
+          updatedAt: new Date("2026-12-01T00:00:00Z"),
           currency: "AUD",
           customerName: "Client",
           customerEmail: "client@example.com",
@@ -57,6 +61,41 @@ vi.mock("@/lib/prisma", () => {
 
 import { POST } from "../route";
 
+const line = { description: "Labour", quantity: 1, unitPrice: 10 };
+
+describe("POST /api/invoices/[id]/variations: what was typed", () => {
+  it.each([
+    ["nothing", null],
+    ["a list", []],
+    ["a line that is nothing", { lineItems: [null] }],
+    ["a quantity with a unit", { lineItems: [{ ...line, quantity: "2h" }] }],
+    ["a price in words", { lineItems: [{ ...line, unitPrice: "99c" }] }],
+    ["a price too large to keep", { lineItems: [{ ...line, unitPrice: 1_000_000_000_000 }] }],
+    ["no quantity", { lineItems: [{ ...line, quantity: 0 }] }],
+    ["a discount that is no amount", { lineItems: [line], discountAmount: false }],
+    ["a percentage that is no number", { lineItems: [line], discountPercentage: false }],
+    ["shipping that is no amount", { lineItems: [line], shippingAmount: false }],
+    ["a percentage off a reduction", { lineItems: [{ ...line, unitPrice: -10 }], discountPercentage: 10 }],
+    ["a category that is no text", { lineItems: [{ ...line, category: [] }] }],
+    ["notes that are no text", { lineItems: [line], notes: {} }],
+    ["terms that are no text", { lineItems: [line], terms: true }],
+    ["a line too large to keep, discounted to nothing", { lineItems: [{ ...line, unitPrice: 20_000_000 }], discountAmount: 20_000_000 }],
+    ["a discount in words", { lineItems: [line], discountAmount: "5 dollars" }],
+  ])("refuses %s, and makes nothing", async (_name, body) => {
+    invoiceCreate.mockClear();
+    const res = await POST(
+      new NextRequest("http://localhost/api/invoices/inv_1/variations", {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json", "Idempotency-Key": "variation-1" },
+      }),
+      { params: Promise.resolve({ id: "inv_1" }) },
+    );
+    expect(res.status).toBe(400);
+    expect(invoiceCreate).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /api/invoices/[id]/variations: discount bound", () => {
   it("accepts a full discount equal to the line's decimal-rounded subtotal (0.69 x $22.50 = $15.53)", async () => {
     const res = await POST(
@@ -67,8 +106,9 @@ describe("POST /api/invoices/[id]/variations: discount bound", () => {
             { description: "Labour", quantity: 0.69, unitPrice: 22.5, gstRate: 10 },
           ],
           discountAmount: "15.53",
+          expectedUpdatedAt: "2026-12-01T00:00:00.000Z",
         }),
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", "Idempotency-Key": "variation-1" },
       }),
       { params: Promise.resolve({ id: "inv_1" }) },
     );

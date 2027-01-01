@@ -41,6 +41,9 @@ function invoice(
     dueDate: FUTURE,
     paidDate: null,
     workspaceId: null,
+    customerName: "Mock Client",
+    customerEmail: "client@example.test",
+    clientId: null,
     createdAt: when,
     ...extra,
   };
@@ -152,11 +155,10 @@ describe("GET /api/invoices/analytics organisation reach (RA-8146)", () => {
     await analyticsFor("admin-a");
     expect(fakePrisma.$queryRaw).not.toHaveBeenCalled();
     expect(fakePrisma.$transaction).toHaveBeenCalledTimes(1);
-    const [ops, options] = (fakePrisma.$transaction as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(ops).toHaveLength(13);
+    const [, options] = (fakePrisma.$transaction as ReturnType<typeof vi.fn>).mock.calls[0];
     // Read Committed gives each aggregate its own snapshot, so an invoice moved
     // between two of them could land in both months or neither.
-    expect(options).toEqual({ isolationLevel: "RepeatableRead" });
+    expect(options).toMatchObject({ isolationLevel: "RepeatableRead" });
   });
 });
 
@@ -210,4 +212,55 @@ it("counts each part payment in the month it came, and none of a refunded invoic
     ],
   });
   expect((await analyticsFor("admin-a")).stats.paidThisMonth).toBe(340);
+});
+
+it("reads every figure at one moment", async () => {
+  // Any read outside the transaction would see the invoice as it is later.
+  (fakePrisma.$transaction as ReturnType<typeof vi.fn>).mockImplementationOnce(
+    async (work: (tx: unknown) => unknown) => {
+      const before = fakePrisma.invoice;
+      const answer = work({ invoice: before, invoicePayment: fakePrisma.invoicePayment });
+      fakePrisma.invoice = { aggregate: () => { throw new Error("outside"); }, groupBy: () => { throw new Error("outside"); } };
+      return Promise.resolve(answer).finally(() => (fakePrisma.invoice = before));
+    },
+  );
+  expect((await analyticsFor("admin-a")).monthlyRevenue).toHaveLength(3);
+});
+
+it("adds up one currency, says which others it left out, and owes nobody a negative", async () => {
+  seed({
+    user: USERS,
+    invoice: [
+      invoice("aud", "admin-a", "SENT", 11000, NOV, { amountDue: 11000, customerName: "A", customerEmail: "a@x.test", dueDate: PAST }),
+      invoice("nzd", "admin-a", "SENT", 500, NOV, { amountDue: 500, currency: "NZD", customerName: "N", customerEmail: "n@x.test" }),
+      invoice("less", "admin-a", "SENT", -3000, NOV, { amountDue: -3000, customerName: "A", customerEmail: "a@x.test", dueDate: PAST }),
+    ],
+    invoicePayment: [],
+  });
+  const body = await analyticsFor("admin-a");
+  expect(body).toMatchObject({ currency: "AUD", otherCurrencies: ["NZD"] });
+  expect(body.stats).toMatchObject({ totalRevenue: 8000, outstanding: 11000, overdue: 11000 });
+  expect(body.monthlyRevenue).toEqual([{ month: "2026-11", revenue: 8000, count: 2 }]);
+  expect(body.topClients).toEqual([{ name: "A", totalInvoiced: 8000, invoiceCount: 2, outstanding: 11000 }]);
+});
+
+it("tells customers of one name apart, and keeps one of two names together", async () => {
+  const of = (id: string, customerName: string, customerEmail: string, cents: number, when: Date, clientId: string | null = null) =>
+    invoice(id, "admin-a", "SENT", cents, when, { amountDue: cents, customerName, customerEmail, clientId });
+  seed({
+    user: USERS,
+    invoice: [
+      of("1", "John Smith", "john.a@x.test", 500, NOV),
+      of("2", "John Smith", "john.b@x.test", 400, NOV),
+      of("3", "Mock Pty", "office@mock.test", 100, PAST, "c1"),
+      of("4", "Mock Pty Ltd", "accounts@mock.test", 100, NOV, "c1"),
+      of("5", "Mock", "Office@mock.test", 100, PAST),
+    ],
+    invoicePayment: [],
+  });
+  expect((await analyticsFor("admin-a")).topClients).toEqual([
+    { name: "John Smith", totalInvoiced: 500, invoiceCount: 1, outstanding: 500 },
+    { name: "John Smith", totalInvoiced: 400, invoiceCount: 1, outstanding: 400 },
+    { name: "Mock Pty Ltd", totalInvoiced: 300, invoiceCount: 3, outstanding: 300 },
+  ]);
 });

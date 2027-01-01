@@ -76,8 +76,8 @@ describe("readLines", () => {
   it("lets only a saved Rounding line be negative, by no more than it was, and never the whole", () => {
     const rounding = { id: "r", description: "Rounding", category: "Rounding", quantity: 1, unitPrice: -50 };
     const was = new Map([["r", -50]]);
-    expect(readLines([line, rounding], AU, was).subtotalExGST).toBe(24700);
-    expect(() => readLines([rounding], AU, was)).toThrow(/less than zero/);
+    expect(readLines([line, rounding], AU, { savedRounding: was }).subtotalExGST).toBe(24700);
+    expect(() => readLines([rounding], AU, { savedRounding: was })).toThrow(/less than zero/);
     for (const wrong of [
       { ...rounding, id: undefined },
       { ...rounding, id: "other" },
@@ -85,10 +85,10 @@ describe("readLines", () => {
       { ...rounding, quantity: 2 },
       { ...rounding, category: "Labour" },
     ]) {
-      expect(() => readLines([line, wrong], AU, was)).toThrow(/whole cents/);
+      expect(() => readLines([line, wrong], AU, { savedRounding: was })).toThrow(/whole cents/);
     }
     // One saved above zero cannot be turned into a discount.
-    expect(() => readLines([line, rounding], AU, new Map([["r", 40]]))).toThrow(/whole cents/);
+    expect(() => readLines([line, rounding], AU, { savedRounding: new Map([["r", 40]]) })).toThrow(/whole cents/);
   });
 
   it("takes no part of a cent and no quantity of nothing", () => {

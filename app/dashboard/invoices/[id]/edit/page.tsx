@@ -47,6 +47,7 @@ interface LineItem {
 interface FetchedInvoice {
   updatedAt?: string;
   id: string;
+  originalInvoiceId?: string | null;
   clientId?: string | null;
   invoiceNumber: string;
   status: string;
@@ -83,6 +84,7 @@ export default function EditInvoicePage({
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
   // The version on screen. A save replaces that version only.
   const [openedAt, setOpenedAt] = useState<string>();
+  const [isVariation, setIsVariation] = useState(false);
   const [savedCustomer, setSavedCustomer] = useState({
     clientId: "",
     name: "",
@@ -194,6 +196,7 @@ export default function EditInvoicePage({
         const data = await res.json();
         const inv: FetchedInvoice = data.invoice;
         setOpenedAt(inv.updatedAt);
+        setIsVariation(Boolean(inv.originalInvoiceId));
         const linkedId = inv.clientId ?? "";
         const saved = {
           clientId: linkedId,
@@ -399,7 +402,7 @@ export default function EditInvoicePage({
       return;
     }
 
-    const lineError = lineItemsError(lineItems);
+    const lineError = lineItemsError(lineItems, isVariation);
     if (lineError) {
       toast.error(lineError);
       return;
@@ -737,9 +740,9 @@ export default function EditInvoicePage({
                         )
                       }
                       required
-                      // RA-7650: a Rounding line can be negative.
+                      // RA-7650: a Rounding line can be negative, and so can a variation.
                       min={
-                        item.category === ROUNDING_LINE_CATEGORY ? undefined : 0
+                        isVariation || item.category === ROUNDING_LINE_CATEGORY ? undefined : 0
                       }
                       className="w-full px-2 py-1.5 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-brand-harbour-500"
                     />

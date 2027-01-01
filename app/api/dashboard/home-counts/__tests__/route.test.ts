@@ -60,12 +60,14 @@ beforeEach(() => {
     invoice: [
       // 25 waiting on payment, more than the list's 20, VIEWED among them
       ...many(25, (i) =>
-        owned(`i${i}`, "admin-a", { status: OUTSTANDING[i % 4] }),
+        owned(`i${i}`, "admin-a", { status: OUTSTANDING[i % 4], amountDue: 11000 }),
       ),
-      owned("i-own", "tech-a", { status: "VIEWED" }),
+      owned("i-own", "tech-a", { status: "VIEWED", amountDue: 11000 }),
+      // A reduction still to be given asks nobody for money.
+      owned("i-less", "admin-a", { status: "SENT", amountDue: -3000 }),
       owned("i-paid", "admin-a", { status: "PAID" }),
       owned("i-draft", "admin-a", { status: "DRAFT" }),
-      owned("i-b", "admin-b", { status: "SENT" }),
+      owned("i-b", "admin-b", { status: "SENT", amountDue: 11000 }),
     ],
     client: [
       // 25 clients, more than the list's default 10

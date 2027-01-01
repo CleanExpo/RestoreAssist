@@ -135,15 +135,23 @@ export interface ReadLines {
   gstAmount: number;
 }
 
-/**
- * `savedRounding` is what each Rounding line already on the invoice comes to,
- * by its id. Only such a line may be negative: nobody can add one, or take more
- * off with it than the invoice was generated with.
- */
+interface LineRules {
+  /**
+   * What each Rounding line already on the invoice comes to, by its id. On an
+   * ordinary invoice only such a line may be negative: nobody can add one, or
+   * take more off with it than the invoice was generated with.
+   */
+  savedRounding?: ReadonlyMap<string, number>;
+  /** A variation can take work off its original, so its lines may be negative. */
+  isVariation?: boolean;
+  /** The rate of a line that names none, when it isn't the business's own. */
+  unnamedRate?: number;
+}
+
 export function readLines(
   value: unknown,
   treatment: GstTreatment,
-  savedRounding: ReadonlyMap<string, number> = new Map(),
+  rules: LineRules = {},
 ): ReadLines {
   if (!Array.isArray(value) || !value.every((l) => l !== null && typeof l === "object" && !Array.isArray(l))) {
     throw new InvoiceInputError("lineItems must be a list of lines");
@@ -152,7 +160,7 @@ export function readLines(
     throw new InvoiceInputError("At least one line item is required");
   }
   const lines = value.map((item: Record<string, unknown>, index) =>
-    readLine(item, index, treatment, savedRounding),
+    readLine(item, index, treatment, rules),
   );
   const ids = lines.flatMap(({ id }) => (id === null ? [] : [id]));
   if (new Set(ids).size !== ids.length) {
@@ -162,7 +170,7 @@ export function readLines(
     lines.reduce((total, { fields }) => total + fields[of], 0);
   const subtotalExGST = sum("subtotal");
   // RA-7650: a negative Rounding line may never take the invoice below zero.
-  if (subtotalExGST < 0) {
+  if (subtotalExGST < 0 && !rules.isVariation) {
     throw new InvoiceInputError("Line items cannot total less than zero");
   }
   return { lines, subtotalExGST, gstAmount: sum("gstAmount") };
@@ -172,7 +180,7 @@ function readLine(
   item: Record<string, unknown>,
   index: number,
   treatment: GstTreatment,
-  savedRounding: ReadonlyMap<string, number>,
+  { savedRounding, isVariation = false, unnamedRate = treatment.ratePercent }: LineRules,
 ): ReadLine {
   const refuse = (field: string, problem: string): never => {
     throw new InvoiceInputError(`Line item ${index + 1}: ${field} ${problem}`, {
@@ -199,16 +207,18 @@ function readLine(
   // RA-7650: only the Rounding line of a generated invoice may be negative.
   const lowest =
     category === ROUNDING_LINE_CATEGORY && id !== null
-      ? Math.min(0, savedRounding.get(id) ?? 0)
+      ? Math.min(0, savedRounding?.get(id) ?? 0)
       : 0;
-  if (!Number.isInteger(unitPrice) || unitPrice * quantity < lowest) {
+  if (!Number.isInteger(unitPrice)) {
+    return refuse("unitPrice", isVariation ? "must be an amount" : "must be an amount in whole cents, 0 or more");
+  }
+  if (!isVariation && unitPrice * quantity < lowest) {
     return refuse("unitPrice", "must be an amount in whole cents, 0 or more");
   }
 
-  const gstRate = isBlank(item.gstRate)
-    ? treatment.ratePercent
-    : strictNumber(item.gstRate);
-  if (gstRate !== 0 && gstRate !== treatment.ratePercent) {
+  const unnamed = isBlank(item.gstRate);
+  const gstRate = unnamed ? unnamedRate : strictNumber(item.gstRate);
+  if (!unnamed && gstRate !== 0 && gstRate !== treatment.ratePercent) {
     return refuse("gstRate", `must be ${treatment.ratePercent}, or 0 for no GST`);
   }
 

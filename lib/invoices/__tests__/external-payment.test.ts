@@ -40,7 +40,10 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
 vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: "user-1" } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 // This database has no businesses in it.
-vi.mock("@/lib/invoices/billing-day", () => ({ billingTimeZone: async () => "Australia/Brisbane" }));
+vi.mock("@/lib/invoices/billing-day", () => ({
+  billingTimeZone: async () => "Australia/Brisbane",
+  billingPlace: async () => ({ timeZone: "Australia/Brisbane", currency: "AUD" }),
+}));
 vi.mock("@/lib/auth/redact-money", () => ({ assertMoneyViewer: async () => ({ ok: true }) }));
 vi.mock("@/lib/auth/assert-tenancy", async (original) => ({
   ...(await original<object>()),
@@ -507,7 +510,7 @@ describe("a Xero credit note settles an invoice only on Xero's own record", () =
     await poll();
     expect(await paidThisMonth()).toBe(0);
     await db.$executeRawUnsafe('DELETE FROM "InvoiceAuditLog"');
-    await seedInvoice();
+    await seedInvoice({ currency: "AUD" });
     xeroHolds({ "pay-1": 800 }, 300);
     await poll();
     expect(await paidThisMonth()).toBe(80_000);

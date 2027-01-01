@@ -35,7 +35,7 @@ import {
   issueInvoiceNumber,
   resyncInvoiceSequence,
 } from "@/lib/invoices/invoice-number";
-import { billingToday, daysLater } from "@/lib/invoices/billing-day";
+import { billingToday, daysLater, inBusinessDays } from "@/lib/invoices/billing-day";
 
 const toCents = (amount: number | null) => dollarsToCents(amount ?? 0);
 
@@ -328,7 +328,8 @@ export async function GET(
       return NextResponse.json({ invoice: null });
     }
 
-    return NextResponse.json({ invoice });
+    const [dated] = await inBusinessDays(session.user.id, [invoice]);
+    return NextResponse.json({ invoice: dated });
   } catch (error) {
     return fromException(request, error, {
       stage: "inspection-generate-invoice-get",

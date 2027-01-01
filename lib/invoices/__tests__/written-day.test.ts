@@ -24,3 +24,9 @@ it("is not overdue on the day it is due", () => {
   const today = toLocalDateInputValue();
   expect(isOverdueByDate("SENT", `${today}T00:00:00.000Z`, 100)).toBe(false);
 });
+
+it("is overdue by the business's own day, not this computer's", () => {
+  process.env.TZ = "UTC";
+  expect(isOverdueByDate("SENT", "2027-01-31T00:00:00.000Z", 100, "2027-01-31")).toBe(false);
+  expect(isOverdueByDate("SENT", "2027-01-31T00:00:00.000Z", 100, "2027-02-01")).toBe(true);
+});

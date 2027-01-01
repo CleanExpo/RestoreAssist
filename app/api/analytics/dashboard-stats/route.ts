@@ -10,6 +10,8 @@ import {
   finishedJobWhere,
 } from "@/lib/inspections/active-status";
 import { EXCLUDED_FROM_REVENUE } from "@/lib/invoice-status";
+import { billingPlace } from "@/lib/invoices/billing-day";
+import { monthAt } from "@/lib/locale/zoned-day";
 import { moneySafe } from "@/lib/auth/redact-money";
 
 const DRYING_SAMPLE_CAP = 5000;
@@ -43,7 +45,8 @@ export async function GET(request: NextRequest) {
 
     const now = new Date();
     const thirtyDaysAgo = new Date(now.getTime() - 30 * DAY_MS);
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const { timeZone, currency } = await billingPlace(session.user.id);
+    const thisMonth = monthAt(now, timeZone);
 
     // 1. Active jobs: inspections that are not finished
     const activeJobs = await prisma.inspection.count({
@@ -94,17 +97,22 @@ export async function GET(request: NextRequest) {
       : 0;
 
     // 3. Revenue MTD: sum of Invoice totalIncGST (cents) / 100 for current calendar month,
-    // leaving out drafts and cancelled invoices
-    const revenueMtdResult = await prisma.invoice.aggregate({
-      where: {
-        ...moneyReach.data,
-        invoiceDate: { gte: startOfMonth },
-        status: { notIn: [...EXCLUDED_FROM_REVENUE] },
-      },
-      _sum: {
-        totalIncGST: true,
-      },
-    });
+    // leaving out drafts and cancelled invoices. Only those in the currency the
+    // business bills in: one that moved country has both, and they don't add up.
+    const counted = {
+      ...moneyReach.data,
+      invoiceDate: thisMonth,
+      status: { notIn: [...EXCLUDED_FROM_REVENUE] },
+    };
+    const [revenueMtdResult, otherCurrency] = await Promise.all([
+      prisma.invoice.aggregate({
+        where: { ...counted, currency },
+        _sum: {
+          totalIncGST: true,
+        },
+      }),
+      prisma.invoice.count({ where: { ...counted, currency: { not: currency } } }),
+    ]);
     const revenueMtdAud = (revenueMtdResult._sum.totalIncGST ?? 0) / 100;
 
     // 4. Completion rate: of jobs created in the last 30d, how many finished
@@ -132,6 +140,8 @@ export async function GET(request: NextRequest) {
       avgDryingDays,
       avgDryingTruncated,
       revenueMtdAud,
+      revenueCurrency: currency,
+      revenueOtherCurrency: otherCurrency > 0,
       completionRatePct,
     }));
   } catch (error) {

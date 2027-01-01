@@ -76,6 +76,8 @@ const prismaMock = vi.hoisted(() => {
 });
 
 vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }));
+// The caller's own time zone, which holds no business figures.
+vi.mock("@/lib/invoices/billing-day", () => ({ billingTimeZone: async () => "Australia/Brisbane" }));
 
 const reachMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveTotalsReach: reachMock }));

@@ -38,6 +38,14 @@ export function formatDate(date: Date, country: Country): string {
   }).format(date);
 }
 
+/** A day on an invoice, as it was written: the same wherever it is read. */
+export function formatWrittenDay(value: Date | string, country: Country): string {
+  return new Intl.DateTimeFormat(getLocale(country), {
+    dateStyle: "medium",
+    timeZone: zoneOfDate(value, DEFAULT_ORGANIZATION_TIMEZONE[country]),
+  }).format(new Date(value));
+}
+
 const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**

@@ -57,6 +57,8 @@ function piEvent(account: string, eventId: string): {
   const event = {
     id: eventId,
     type: "payment_intent.succeeded",
+    // Two days after the payment was begun.
+    created: 1_786_250_000 + 172_800,
     account,
     data: { object: pi },
   } as unknown as Stripe.Event;
@@ -192,6 +194,8 @@ describe.skipIf(!HAS_DB)("Stripe Connect invoice reconcile on a real database (P
       amount: 11_000,
       paymentMethod: "STRIPE",
       stripePaymentIntentId: `pi_${S}`,
+      // The day it was paid, not the day it was begun or recorded.
+      paymentDate: new Date((1_786_250_000 + 172_800) * 1000),
     });
   });
 });

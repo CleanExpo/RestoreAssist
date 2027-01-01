@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getLocale, getCurrency, formatMoney, formatDate } from "../format";
+import { getLocale, getCurrency, formatMoney, formatDate, formatWrittenDay } from "../format";
 
 describe("getLocale", () => {
   it("returns en-AU for AU", () => {
@@ -52,4 +52,15 @@ describe("formatDate", () => {
     expect(result).toMatch(/17/);
     expect(result).toMatch(/2026/);
   });
+});
+
+it.each(["Pacific/Auckland", "America/Los_Angeles", "UTC"])("gives a written day the same in %s", (zone) => {
+  const before = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    expect(formatWrittenDay("2027-01-14T00:00:00.000Z", "AU")).toBe("14 Jan 2027");
+    expect(formatWrittenDay("2027-01-14", "NZ")).toBe("14 Jan 2027");
+  } finally {
+    process.env.TZ = before;
+  }
 });

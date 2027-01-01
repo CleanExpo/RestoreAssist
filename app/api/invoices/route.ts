@@ -1,4 +1,4 @@
-import { billingToday } from "@/lib/invoices/billing-day";
+import { billingTimeZone, billingToday } from "@/lib/invoices/billing-day";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -16,6 +16,9 @@ import {
   totalTooLarge,
   validateAdjustments,
 } from "@/lib/invoices/validate-adjustments";
+import { betweenDays, onBusinessDays } from "@/lib/invoices/written-day";
+import { dayIn, startOfDayIn } from "@/lib/locale/zoned-day";
+import { OUTSTANDING_STATUSES } from "@/lib/invoice-status";
 import { applyInvoiceAdjustments } from "@/lib/invoices/calc";
 import {
   InvoiceInputError,
@@ -41,6 +44,7 @@ import {
   parseEnumList,
 } from "@/lib/validation/parse-enum-list";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { onlyIfStillReadable } from "@/lib/invoices/replayed-invoice";
 import { ownRecords } from "@/lib/auth/own-records";
 import {
   invoiceSequenceScope,
@@ -88,6 +92,7 @@ export async function GET(request: NextRequest) {
       });
     }
     const where: any = { ...reach.data };
+    const timeZone = await billingTimeZone(session.user.id);
 
     // RA-7567: the credit-note picker sends `SENT,PAID` in one query
     // value. Split and validate so Prisma never sees the joined string
@@ -101,7 +106,26 @@ export async function GET(request: NextRequest) {
           status: 400,
         });
       }
-      where.status = enumEqualityOrIn(parsed.values);
+      const { values } = parsed;
+      // The list calls an unpaid one overdue from the day after it was due, and
+      // what is saved on it may still say sent. One sent is also found as that.
+      if (values.includes("OVERDUE")) {
+        where.AND = [
+          ...[where.AND ?? []].flat(),
+          {
+            OR: [
+              { status: enumEqualityOrIn(values) },
+              {
+                status: { in: [...OUTSTANDING_STATUSES] },
+                amountDue: { gt: 0 },
+                dueDate: { lt: startOfDayIn(dayIn(new Date(), timeZone), timeZone) },
+              },
+            ],
+          },
+        ];
+      } else {
+        where.status = enumEqualityOrIn(values);
+      }
     }
 
     if (search) {
@@ -113,9 +137,15 @@ export async function GET(request: NextRequest) {
     }
 
     if (from || to) {
-      where.invoiceDate = {};
-      if (from) where.invoiceDate.gte = new Date(from);
-      if (to) where.invoiceDate.lte = new Date(to);
+      const range = betweenDays(from, to, timeZone);
+      if (!range) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "from and to must be dates, in that order",
+          status: 400,
+        });
+      }
+      where.invoiceDate = range;
     }
 
     const [invoices, total] = await Promise.all([
@@ -200,7 +230,8 @@ export async function GET(request: NextRequest) {
     ]);
 
     return NextResponse.json({
-      invoices,
+      invoices: invoices.map((invoice) => onBusinessDays(invoice, timeZone)),
+      timeZone,
       pagination: {
         page,
         limit,
@@ -527,23 +558,5 @@ export async function POST(request: NextRequest) {
     }
   }, { successCompletedInHandler: "when-marked" });
 
-  // A kept answer shows the invoice as it was first made, so it goes only to
-  // someone who can open that invoice now.
-  if (response.ok && response.headers.get("Idempotent-Replayed") === "true") {
-    const id = (await response.clone().json())?.invoice?.id;
-    const readable =
-      typeof id === "string" &&
-      (await prisma.invoice.findFirst({
-        where: { id, ...(await ownRecords(userId)) },
-        select: { id: true },
-      }));
-    if (!readable) {
-      return apiError(request, {
-        code: "NOT_FOUND",
-        message: "Invoice not found",
-        status: 404,
-      });
-    }
-  }
-  return response;
+  return onlyIfStillReadable(request, response, userId, "invoice");
 }

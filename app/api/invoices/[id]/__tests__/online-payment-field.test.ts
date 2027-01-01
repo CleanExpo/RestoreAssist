@@ -29,6 +29,7 @@ vi.mock("@/lib/organization-credits", async (importOriginal) => ({
 vi.mock("@/lib/prisma", () => {
   const prisma = {
     $transaction: (read: (tx: unknown) => unknown) => read(prisma),
+    user: { findUnique: vi.fn(async () => null) },
     invoice: { findUnique: vi.fn() },
     workspace: { findUnique: vi.fn() },
     featureEntitlement: { findUnique: vi.fn() },

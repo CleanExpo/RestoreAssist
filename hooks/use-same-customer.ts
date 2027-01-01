@@ -52,7 +52,7 @@ export function useSameCustomer({
       goesElsewhere(last, now) &&
       (linked || carriedOver(last, now).length > 0);
     setAsking(ask);
-    if (!ask && (last === null || goesElsewhere(last, now))) former.current = now;
+    if (!ask) former.current = now;
     return ask;
   };
 

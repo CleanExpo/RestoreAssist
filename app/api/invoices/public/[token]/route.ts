@@ -10,6 +10,7 @@ import { applyRateLimit } from "@/lib/rate-limiter";
 import { shownDiscountCents } from "@/lib/invoices/calc";
 import { isChargeable } from "@/lib/invoices/chargeable";
 import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
+import { DEFAULT_TIME_ZONE } from "@/lib/calendar/zoned-time";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
 import { getFinancePartnerUrl } from "@/lib/invoices/finance-link";
@@ -17,10 +18,14 @@ import {
   PUBLIC_INVOICE_SELECT,
   type PublicInvoiceDto,
 } from "@/lib/invoices/public-invoice-dto";
-import { invoiceSeller } from "@/lib/invoices/invoice-seller";
+import { onBusinessDays } from "@/lib/invoices/written-day";
+import { invoiceIssuer, type InvoiceIssuer } from "@/lib/invoices/invoice-issuer";
 
-/** The applied credit could not be read, so the figures can't be shown. */
-class FiguresUnavailable extends Error {}
+/** A part the invoice can't be shown without could not be read. */
+class InvoiceUnavailable extends Error {}
+const unavailable = (message: string) => (cause: unknown): never => {
+  throw new InvoiceUnavailable(message, { cause });
+};
 
 type SelectedInvoice = NonNullable<
   Awaited<ReturnType<typeof prisma.invoice.findFirst<{ select: typeof PUBLIC_INVOICE_SELECT }>>>
@@ -40,13 +45,15 @@ type SelectedInvoice = NonNullable<
 function toPublicInvoiceDto(
   invoice: SelectedInvoice,
   creditedCents: number,
+  issuer: InvoiceIssuer | null,
 ): PublicInvoiceDto {
+  const { invoiceDate, dueDate } = onBusinessDays(invoice, issuer?.timeZone ?? DEFAULT_TIME_ZONE);
   return {
     id: invoice.id,
     invoiceNumber: invoice.invoiceNumber,
     status: invoice.status,
-    invoiceDate: invoice.invoiceDate,
-    dueDate: invoice.dueDate,
+    invoiceDate,
+    dueDate,
     customerName: invoice.customerName,
     customerEmail: invoice.customerEmail,
     customerAddress: invoice.customerAddress,
@@ -75,14 +82,13 @@ function toPublicInvoiceDto(
       sortOrder: li.sortOrder,
     })),
     // Reshaped to the same six business fields as before; only the source
-    // changed, from the staff member to the business (invoiceSeller).
-    contractor: invoice.user ? publicContractor(invoice.user) : null,
+    // changed, from the staff member to the business that issued it.
+    contractor: issuer && publicContractor(issuer.seller),
     expiresAt: invoice.publicTokenExpiresAt,
   };
 }
 
-function publicContractor(user: Parameters<typeof invoiceSeller>[0]) {
-  const seller = invoiceSeller(user);
+function publicContractor(seller: InvoiceIssuer["seller"]) {
   return {
     businessName: seller.businessName,
     businessABN: seller.businessABN,
@@ -133,9 +139,7 @@ export async function GET(
         // is an answer to ask for again, not an invoice with no credit.
         const credited =
           invoice &&
-          (await withAppliedCredit(tx, invoice).catch((error: unknown) => {
-            throw new FiguresUnavailable("Applied credit could not be read", { cause: error });
-          }));
+          (await withAppliedCredit(tx, invoice).catch(unavailable("Applied credit could not be read")));
         return { invoice, credited };
       },
       { isolationLevel: "RepeatableRead" },
@@ -179,7 +183,13 @@ export async function GET(
     // payment (never the reason, which is the restorer's business) and the
     // optional finance partner link. Kept beside the DTO, not in it, so the
     // allowlisted invoice shape is unchanged.
-    const dto = toPublicInvoiceDto(invoice!, credited?.creditedCents ?? 0);
+    const owner = await prisma.invoice.findUnique({
+      where: { id: invoice!.id },
+      select: { workspaceId: true, userId: true, createdAt: true },
+    }).catch(unavailable("The invoice's owner could not be read"));
+    // Who it is from is part of an invoice, so it isn't shown without.
+    const issuer = owner && (await invoiceIssuer(owner).catch(unavailable("The invoice's seller could not be read")));
+    const dto = toPublicInvoiceDto(invoice!, credited?.creditedCents ?? 0, issuer);
     // The checkout's own rule, so Pay now never shows on an invoice it refuses.
     // Best-effort: a failed payment lookup hides Pay now; it never stops the
     // homeowner seeing the invoice.
@@ -187,10 +197,6 @@ export async function GET(
     let online = false;
     if (payable) {
       try {
-        const owner = await prisma.invoice.findUnique({
-          where: { id: dto.id },
-          select: { workspaceId: true, userId: true, createdAt: true },
-        });
         online = owner ? (await getInvoiceOnlinePayment(owner)).available : false;
       } catch (err) {
         console.error("[invoice-public] payment availability lookup failed:", err);
@@ -205,10 +211,10 @@ export async function GET(
       },
     });
   } catch (err) {
-    if (err instanceof FiguresUnavailable) {
+    if (err instanceof InvoiceUnavailable) {
       const response = apiError(request, {
         code: "UPSTREAM_FAILED",
-        message: "We could not load this invoice's figures just now. Please try again in a minute.",
+        message: "We could not load this invoice just now. Please try again in a minute.",
         status: 503,
         err,
         stage: "invoice-public-credit",

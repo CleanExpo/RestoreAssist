@@ -255,13 +255,23 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     for (const change of [
       { customerEmail },
       { customerEmail, customerName: "Someone Else", ...details },
+      // Written another way, they are still the last customer's.
+      {
+        customerEmail,
+        customerName: "Someone Else",
+        customerPhone: null,
+        customerAddress: " 1 EXAMPLE ST. ",
+        customerABN: null,
+      },
+      // So is a name that was left as it was.
+      { customerEmail, customerPhone: null, customerAddress: null, customerABN: null },
       { customerEmail, customerPhone: null, customerAddress: "2 Example St" },
     ]) {
       const refused = await put(invoice.id, { expectedUpdatedAt: updatedAt, ...change });
       expect(refused.status).toBe(400);
     }
     expect(await saved(invoice.id)).toMatchObject({ customerEmail: invoice.customerEmail, ...details });
-    const own = { customerEmail, customerPhone: null, customerAddress: "2 Example St", customerABN: null };
+    const own = { customerEmail, customerName: "Someone Else", customerPhone: null, customerAddress: "2 Example St", customerABN: null };
     expect((await put(invoice.id, { expectedUpdatedAt: updatedAt, ...own })).status).toBe(200);
     const next = await saved(invoice.id);
     expect(next).toMatchObject(own);
@@ -600,9 +610,18 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     });
     const { updatedAt } = await saved(invoice.id);
     expect(
-      (await put(invoice.id, { expectedUpdatedAt: updatedAt, customerEmail: "next@example.test" })).status,
+      (await put(invoice.id, { expectedUpdatedAt: updatedAt, customerEmail: "next@example.test", customerName: "Next Mock" })).status,
     ).toBe(200);
     expect((await saved(invoice.id)).publicToken).toBeNull();
+
+    // So does a new email alone, even for what is said to be the same customer.
+    const again = await prisma.invoice.update({
+      where: { id: invoice.id },
+      data: { publicToken: `${S}-first-customer` },
+    });
+    const corrected = { expectedUpdatedAt: again.updatedAt, customerEmail: "right@example.test", customerConfirmed: true };
+    expect((await put(invoice.id, corrected)).status).toBe(200);
+    expect(await saved(invoice.id)).toMatchObject({ customerName: "Next Mock", publicToken: null });
 
     // And one still on a draft is replaced when it is sent.
     await prisma.invoice.update({

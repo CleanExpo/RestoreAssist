@@ -27,6 +27,7 @@ vi.mock("@/lib/idempotency", () => ({
   withIdempotency: (_req: unknown, _scope: string, fn: () => unknown) => fn(),
 }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: vi.fn(async () => null) }));
+vi.mock("@/lib/invoices/invoice-issuer", () => ({ invoiceIssuer: vi.fn(async () => null) }));
 vi.mock("@/lib/invoices/online-payment-availability", () => ({
   ONLINE_PAYMENT_REASON_MESSAGES: {},
   getInvoiceOnlinePayment: vi.fn(async () => ({

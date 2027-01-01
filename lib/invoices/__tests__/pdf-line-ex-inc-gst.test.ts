@@ -78,6 +78,38 @@ describe("RA-7896 invoice PDF — line prices ex GST and inc GST", () => {
     expect(text.includes("Thank you for your business!")).toBe(thanks);
   });
 
+  it("keeps signs, gaps and addresses that the fonts lack, and measures the seller's own", async () => {
+    const pdf = await generateInvoicePDF({
+      invoice: {
+        id: "inv_signs",
+        invoiceNumber: "INV-SIGNS",
+        status: "SENT",
+        invoiceDate: new Date("2026-10-03T00:00:00Z"),
+        dueDate: new Date("2026-10-17T00:00:00Z"),
+        customerName: "Mock Customer",
+        customerEmail: "owner@tōtara.example",
+        ...MIXED_GST_TOTALS,
+        amountPaid: 0,
+        amountDue: MIXED_GST_TOTALS.totalIncGST,
+        terms: "See https://tōtara.example/pay or ask jō@mock.example. Maps: https://example.test/tōtara?q=ā or tōtara.example/a",
+      },
+      lineItems: [
+        { ...MIXED_GST_LINES[0], description: "3➕4, 3✖4, ➖5, 1↔2, 6\u200B7, 1➡2, 3🟰4, 4🔥5, 🔥 done" },
+        ...MIXED_GST_LINES.slice(1),
+      ],
+      businessInfo: { businessName: "Tōtara Drying", businessEmail: "office@tōtara.example", businessPhone: "07\u00A01111" },
+    });
+    const text = (await pdfText(pdf)).replace(/\s+/g, " ");
+    expect(text).toContain("3+4, 3x4, -5, 1<->2, 6 7, 1->2, 3=4, 4?5, done");
+    expect(text).toContain("Totara Drying");
+    expect(text).toContain("owner@xn--ttara-g9a.example");
+    expect(text).toContain("office@xn--ttara-g9a.example");
+    expect(text).toContain("https://xn--ttara-g9a.example/pay");
+    expect(text).toContain("j?@mock.example");
+    expect(text).toContain("https://example.test/t%C5%8Dtara?q=%C4%81 or xn--ttara-g9a.example/a");
+    expect(text).not.toContain("@totara.example");
+  });
+
   it("prints what a percentage discount took off", async () => {
     // Lines of $195.50, 10% off.
     const pdf = await generateInvoicePDF({

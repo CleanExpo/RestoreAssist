@@ -19,6 +19,14 @@ vi.mock("@/lib/prisma", () => {
     invoice: {
       findFirst: invoiceFindFirst,
       updateMany: invoiceUpdateMany,
+      findUnique: async () => ({ workspaceId: null, userId: "author", createdAt: new Date("2026-07-01") }),
+    },
+    // Who made it, as each test gives them on the invoice.
+    user: {
+      findUnique: async () => {
+        const { user } = (await invoiceFindFirst.mock.results.at(-1)?.value) ?? {};
+        return user ?? null;
+      },
     },
     invoiceAuditLog: { findFirst: auditFindFirst },
     $transaction,

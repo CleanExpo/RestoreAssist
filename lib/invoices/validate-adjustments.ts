@@ -49,7 +49,7 @@ export function validateAdjustments(
 ): NextResponse | null {
   if (isSent(discountAmount)) {
     const amount = strictNumber(discountAmount);
-    if (!Number.isInteger(amount) || amount < 0 || amount > Math.min(subtotalExGST, MAX_CENTS)) {
+    if (!Number.isInteger(amount) || amount < 0 || amount > Math.min(Math.max(subtotalExGST, 0), MAX_CENTS)) {
       return apiError(request, {
         code: "VALIDATION",
         message:
@@ -72,6 +72,14 @@ export function validateAdjustments(
         fields: {
           discountPercentage: "Must be between 0 and 100",
         },
+      });
+    }
+    if (percent > 0 && subtotalExGST < 0) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "A discount cannot be taken off a reduction",
+        status: 400,
+        fields: { discountPercentage: "Must be 0 or left out" },
       });
     }
   }

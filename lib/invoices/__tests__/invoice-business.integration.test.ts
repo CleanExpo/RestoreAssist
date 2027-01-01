@@ -23,6 +23,8 @@ vi.mock("@/lib/lifecycle/subscribers/invoice-paid", () => ({
 import { POST as createInvoice } from "@/app/api/invoices/route";
 import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
 import { prisma } from "@/lib/prisma";
+import { GET as openLink } from "@/app/api/invoices/public/[token]/route";
+import { invoiceIssuer } from "../invoice-issuer";
 import { getInvoiceOnlinePayment } from "../online-payment-availability";
 import { raiseUnrecordedPayment } from "../payment-alerts";
 import { reconcileInvoicePaymentIntent } from "../reconcile-stripe-payment-intent";
@@ -226,6 +228,49 @@ describe.skipIf(!process.env.DATABASE_URL)("card payment of an invoice with no w
     const { event, pi } = payment(unpaidInvoice, b.account, "moved");
     const r = await reconcileInvoicePaymentIntent(event, pi, { connectedAccountId: b.account });
     expect(r.kind).toBe("account-mismatch");
+  });
+
+  it("heads and dates an invoice as the business that issued it, after its maker has moved", async () => {
+    await prisma.organization.update({ where: { id: b.org }, data: { country: "NZ", timezone: "Pacific/Auckland" } });
+    await prisma.organization.update({ where: { id: a.org }, data: { timezone: "Australia/Brisbane" } });
+    for (const [business, name] of [[a, "a"], [b, "b"]] as const) {
+      await prisma.user.update({ where: { id: business.owner }, data: { businessName: `${S} ${name}` } });
+    }
+    await prisma.user.update({
+      where: { id: managerId },
+      data: { organizationLeftId: a.org, organizationLeftAt: new Date(Date.now() - 1000) },
+    });
+    await prisma.invoice.update({
+      where: { id: unpaidInvoice.id },
+      data: {
+        createdAt: new Date(Date.now() - DAY),
+        // 1 April in Brisbane, and 2 April in Auckland.
+        invoiceDate: new Date("2027-04-01T13:00:00Z"),
+        publicToken: `${S}-moved`,
+        publicTokenExpiresAt: new Date(Date.now() + DAY),
+      },
+    });
+    const old = await prisma.invoice.findUniqueOrThrow({ where: { id: unpaidInvoice.id } });
+    expect(await invoiceIssuer(old)).toMatchObject({
+      seller: { businessName: `${S} a` },
+      timeZone: "Australia/Brisbane",
+    });
+    expect(await invoiceIssuer({ userId: managerId, createdAt: new Date(Date.now() + 1000) })).toMatchObject({
+      seller: { businessName: `${S} b` },
+      timeZone: "Pacific/Auckland",
+    });
+    const res = await openLink(new NextRequest("http://localhost/api/invoices/public/x"), {
+      params: Promise.resolve({ token: `${S}-moved` }),
+    });
+    const text = JSON.stringify((await res.json()).invoice);
+    expect(text).toContain(`${S} a`);
+    expect(text).not.toContain(`${S} b`);
+    expect(text).toContain("2027-04-01T00:00:00.000Z");
+  });
+
+  it("puts no business's name on one made before its maker joined any", async () => {
+    const before = await invoiceIssuer({ userId: managerId, createdAt: new Date(Date.now() - 90 * DAY) });
+    expect(before?.seller.businessName).not.toContain(S);
   });
 
   it("tells the business that holds the money after its maker has moved", async () => {

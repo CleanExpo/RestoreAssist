@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { invoiceIssuer } from "@/lib/invoices/invoice-issuer";
 import { mintPublicToken } from "@/lib/invoices/public-token";
 
 /**
@@ -24,6 +25,7 @@ vi.mock("@/lib/prisma", () => {
   };
   return { prisma };
 });
+vi.mock("@/lib/invoices/invoice-issuer", () => ({ invoiceIssuer: vi.fn(async () => null) }));
 vi.mock("@/lib/invoices/online-payment-availability", () => ({
   getInvoiceOnlinePayment: (...a: unknown[]) => onlinePayment(...a),
 }));
@@ -105,9 +107,20 @@ describe("public invoice payment options", () => {
     expect(onlinePayment).not.toHaveBeenCalled();
   });
 
+  it("asks for another try, rather than showing an invoice from nobody, when its seller can't be read", async () => {
+    findFirst.mockResolvedValue(row());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    findUnique.mockRejectedValueOnce(new Error("db down"));
+    expect((await call()).status).toBe(503);
+    vi.mocked(invoiceIssuer).mockRejectedValueOnce(new Error("db down"));
+    const res = await call();
+    expect(res.status).toBe(503);
+    expect(await res.json()).not.toHaveProperty("invoice");
+  });
+
   it("still shows the invoice when the payment lookup fails", async () => {
     findFirst.mockResolvedValue(row());
-    findUnique.mockRejectedValueOnce(new Error("db down"));
+    onlinePayment.mockRejectedValueOnce(new Error("db down"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await call();
     expect(res.status).toBe(200);

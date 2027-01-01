@@ -39,7 +39,10 @@ import { DeleteConfirmationDialog } from "@/components/DeleteConfirmationDialog"
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
 import { SimpleDashboardPageFrame } from "@/app/dashboard/components/SimpleDashboardPageFrame";
 import { workspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
+import { useOrganizationGst } from "@/hooks/use-organization-gst";
 import { writtenDay } from "@/lib/invoices/written-day";
+import { dayIn } from "@/lib/locale/zoned-day";
+import { inOneCurrency } from "@/lib/invoices/in-one-currency";
 
 interface Invoice {
   updatedAt?: string;
@@ -69,6 +72,7 @@ export default function InvoicesPage() {
   const { data: _session, status } = useSession();
   const router = useRouter();
 
+  const { today: usualToday } = useOrganizationGst();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
 
@@ -84,8 +88,10 @@ export default function InvoicesPage() {
     loading,
     error: fetchError,
     refetch: refetchInvoices,
-  } = useFetchWithError<{ invoices: Invoice[] }>(invoiceUrl);
+  } = useFetchWithError<{ invoices: Invoice[]; timeZone?: string }>(invoiceUrl);
   const invoices = invoiceData?.invoices ?? [];
+  const timeZone = invoiceData?.timeZone;
+  const today = () => (timeZone ? dayIn(new Date(), timeZone) : usualToday());
 
   const {
     data: statsApiData,
@@ -99,6 +105,8 @@ export default function InvoicesPage() {
       paidThisMonth: number;
       draftTotal: number;
     };
+    currency?: string;
+    otherCurrencies?: string[];
   }>(status === "authenticated" ? "/api/invoices/analytics" : null);
 
   // Stats derived from useFetch above — never invent zeros on error
@@ -198,7 +206,7 @@ export default function InvoicesPage() {
     dueDate: string;
     amountDue: number;
   }) => {
-    const effective = getEffectiveStatus(invoice);
+    const effective = getEffectiveStatus(invoice, today());
     const config = getStatusConfig(effective);
     return (
       <span
@@ -340,6 +348,12 @@ export default function InvoicesPage() {
           </div>
         </div>
       </div>
+
+      {!statsError && inOneCurrency(statsApiData) && (
+        <p className="-mt-3 mb-6 text-sm text-slate-500 dark:text-slate-400">
+          {inOneCurrency(statsApiData)}
+        </p>
+      )}
 
       {/* Search, Filters, and Bulk Actions */}
       <div className="flex flex-col md:flex-row gap-4 mb-6 items-start md:items-center">

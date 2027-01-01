@@ -297,7 +297,10 @@ export async function reconcileInvoicePaymentIntent(
             );
           }
 
-          const paidAt = new Date();
+          const now = new Date();
+          // When Stripe says it was paid: the payment was begun earlier, and
+          // this may be a later try at recording it.
+          const paidAt = event.created ? new Date(event.created * 1000) : now;
           const invoiceUpdated = await tx.invoice.updateMany({
             where: {
               id: invoiceId,
@@ -324,9 +327,7 @@ export async function reconcileInvoicePaymentIntent(
               amount: amountReceived,
               currency: invoice.currency,
               paymentMethod: "STRIPE",
-              paymentDate: paymentIntent.created
-                ? new Date(paymentIntent.created * 1000)
-                : paidAt,
+              paymentDate: paidAt,
               reference: paymentIntent.id,
               notes: isConnect
                 ? "Automatically reconciled from Stripe Connect webhook"
@@ -337,7 +338,7 @@ export async function reconcileInvoicePaymentIntent(
               invoiceId,
               userId: invoice.userId,
               reconciled: true,
-              reconciledAt: paidAt,
+              reconciledAt: now,
             },
             select: { id: true },
           });

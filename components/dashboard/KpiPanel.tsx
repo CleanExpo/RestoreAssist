@@ -9,6 +9,9 @@ interface DashboardStats {
   activeJobs: number;
   avgDryingDays: number;
   revenueMtdAud: number;
+  revenueCurrency?: string;
+  /** Some of this month's invoices are in another currency, and not counted. */
+  revenueOtherCurrency?: boolean;
   completionRatePct: number;
 }
 
@@ -101,7 +104,7 @@ export default function KpiPanel() {
     );
   }
 
-  const s = stats ?? {
+  const s: DashboardStats = stats ?? {
     activeJobs: 0,
     avgDryingDays: 0,
     revenueMtdAud: 0,
@@ -126,7 +129,9 @@ export default function KpiPanel() {
     {
       label: "Revenue MTD",
       value: `$${s.revenueMtdAud.toLocaleString("en-AU")}`,
-      sublabel: "Revenue this month",
+      sublabel: s.revenueOtherCurrency
+        ? `Revenue this month, in ${s.revenueCurrency} only`
+        : "Revenue this month",
       icon: DollarSign,
       colour: "#10B981",
     },
