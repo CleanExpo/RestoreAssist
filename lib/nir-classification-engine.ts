@@ -337,6 +337,8 @@ export interface InspectionClassificationInput {
     sketchRoom?: { id?: string; name: string } | null;
     /** A reference is dry by definition, so it never speaks for an area. */
     isBaseline?: boolean;
+    /** Withdrawn: it says nothing about the area. */
+    invalidatedAt?: Date | string | null;
     /** Humidity and temperature are not moisture. */
     unit?: string | null;
   }>;
@@ -383,7 +385,9 @@ export function classifyInspection(
       waterSource: area.waterSource,
       affectedSquareFootage: sqmToSqft(area.areaSqm),
       moistureReadings: input.moistureReadings
-        .filter((r) => isMoistureContentUnit(r.unit) && readingMatchesArea(r, area))
+        .filter(
+          (r) => !r.invalidatedAt && isMoistureContentUnit(r.unit) && readingMatchesArea(r, area),
+        )
         .map((r) => ({
           surfaceType: r.surfaceType,
           moistureLevel: r.moistureLevel,

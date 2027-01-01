@@ -223,6 +223,7 @@ vi.mock("@/lib/prisma", () => {
   };
 
   const client: Record<string, unknown> = {
+    sketchRoom: { findMany: async () => [] },
     inspection: {
       findUnique: vi.fn(async () =>
         db.inspection ? structuredClone(db.inspection) : null,

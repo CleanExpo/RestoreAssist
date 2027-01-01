@@ -1,0 +1,108 @@
+/**
+ * RA-9363: the report's moisture table uses the sign-off's rule for a goal, so a
+ * client never reads "within goal" for a wall the sign-off wouldn't pass.
+ */
+import { describe, expect, it } from "vitest";
+import { judgeDrying, type DryingReading } from "@/lib/drying-goal/evidence";
+import { getDryStandard } from "@/lib/iicrc-dry-standards";
+import { reportGoals } from "@/lib/drying-goal/report-goals";
+
+const GUIDE = getDryStandard("timber").dryThreshold;
+
+const row = (over: Record<string, unknown>) => ({
+  surfaceType: "timber",
+  moistureLevel: 12,
+  unit: "PERCENT_MC" as string | null,
+  isBaseline: false,
+  isMonitoringPoint: false,
+  date: "2026-12-01T00:00:00.000Z",
+  ...over,
+});
+const first = (...rows: Record<string, unknown>[]) => reportGoals(rows).rowGoal(0);
+
+describe("RA-9363: one goal rule for the report and the sign-off", () => {
+  it("gives no verdict on a reading whose scale nobody recorded once others name theirs", () => {
+    expect(first(row({ unit: null }), row({ unit: "WME", surfaceType: "carpet" }))).toEqual({ goalText: "—", status: "—" });
+    // Nobody named a scale on the whole job: the guide applies, as on older reports.
+    expect(first(row({ unit: null })).status).toBe("WITHIN GOAL");
+  });
+
+  it("never lets a point being dried be its own reference", () => {
+    const wet = row({ moistureLevel: 40, isBaseline: true, isMonitoringPoint: true });
+    expect(first(wet)).toEqual({ goalText: `≤${GUIDE}%`, status: "ABOVE GOAL" });
+    expect(reportGoals([wet]).table()).toEqual([{ material: "timber", target: `≤${GUIDE}% MC`, basis: "guide" }]);
+  });
+
+  it("holds to the drier of two references taken at the same time, in either order", () => {
+    const refs = [row({ isBaseline: true, moistureLevel: 20 }), row({ isBaseline: true, moistureLevel: 10 })];
+    for (const pair of [refs, [...refs].reverse()]) {
+      expect(first(row({ moistureLevel: 18 }), ...pair).goalText).toBe("≤10%");
+      expect(first(row({ moistureLevel: 18 }), ...pair).status).not.toBe("WITHIN GOAL");
+    }
+  });
+
+  it("knows a material by the guide's own label, whatever scale its reference is on", () => {
+    const reference = row({ surfaceType: "Timber / Hardwood", isBaseline: true, moistureLevel: 30, unit: "WME" });
+    expect(first(row({}), reference)).toEqual({ goalText: "—", status: "—" });
+    expect(first(row({ unit: "WME", moistureLevel: 28 }), reference)).toEqual({ goalText: "≤30% WME", status: "WITHIN GOAL" });
+  });
+
+  it("gives no verdict on a WME reading with no WME reference", () => {
+    expect(first(row({ unit: "WME", moistureLevel: 5 }))).toEqual({ goalText: "—", status: "—" });
+    expect(reportGoals([row({ unit: "WME" })]).table()).toEqual([{ material: "timber", target: null, basis: null }]);
+  });
+
+  it("lists each material once for each meter scale, with the goal its rows use", () => {
+    const rows = [
+      row({ moistureLevel: 13 }),
+      row({ unit: "WME", moistureLevel: 20 }),
+      row({ isBaseline: true, moistureLevel: 11 }),
+      row({ isBaseline: true, unit: "WME", moistureLevel: 17 }),
+    ];
+    const goals = reportGoals(rows);
+    expect(goals.table().map((g) => g.target).sort()).toEqual(["≤11% MC", "≤17% WME"]);
+    expect([goals.rowGoal(0).goalText, goals.rowGoal(1).goalText]).toEqual(["≤11%", "≤17% WME"]);
+  });
+
+  it("reads the names older reports saved a reading under", () => {
+    for (const old of [{ material: "timber", value: "40" }, { materialType: "timber", reading: 40 }, { surfaceType: "timber", moisture: "40%" }]) {
+      expect(first(old), JSON.stringify(old)).toEqual({ goalText: `≤${GUIDE}%`, status: "ABOVE GOAL" });
+    }
+    const newest = [
+      { material: "timber", value: 30, isBaseline: true, readingDate: "2026-12-01" },
+      { material: "timber", value: 9, isBaseline: true, readingDate: "2026-12-03" },
+    ];
+    expect(first({ material: "timber", value: 12 }, ...newest).goalText).toBe("≤9%");
+  });
+
+  it("keeps the general guide value for a material the guide doesn't name", () => {
+    expect(first(row({ surfaceType: "hemp render", moistureLevel: 90 })).status).toBe("ABOVE GOAL");
+  });
+
+  it("agrees with the sign-off on every mix of scale, reference and flag", () => {
+    const options = [null, "PERCENT_MC", "WME"].flatMap((unit) =>
+      [[false, false], [true, false], [true, true]].flatMap(([isBaseline, isMonitoringPoint]) =>
+        [8, 20].map((moistureLevel) => ({ unit, isBaseline, isMonitoringPoint, moistureLevel })),
+      ),
+    );
+    let compared = 0;
+    for (const a of options) for (const b of options) for (const surfaceType of ["timber", "Timber / Hardwood"]) {
+      const rows = [row(a), row({ ...b, surfaceType })];
+      const signed = judgeDrying({
+        rows: rows.map((r, i) => ({
+          id: `r${i}`, location: `Wall ${i}`, depth: null, mapX: null, mapY: null, sketchRoomId: null,
+          invalidatedAt: null, ...r, recordedAt: new Date(r.date),
+        })) as unknown as DryingReading[],
+        sharedRoomNames: [],
+      }, {});
+      const report = reportGoals(rows);
+      for (const point of signed.points) {
+        const shown = report.rowGoal(Number(point.row.id.slice(1)));
+        expect(shown.status === "WITHIN GOAL", JSON.stringify(rows)).toBe(point.status === "at-goal");
+        expect(shown.status === "—", JSON.stringify(rows)).toBe(point.status === "not-compared");
+        compared++;
+      }
+    }
+    expect(compared).toBeGreaterThan(500);
+  });
+});

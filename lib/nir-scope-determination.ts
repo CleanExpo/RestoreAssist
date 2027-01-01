@@ -105,17 +105,19 @@ const DRYWALL_CLAUSE = "IICRC S500:2021 §6";
 
 type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
 
-const DRYWALL = /dry ?wall|plaster|sheet ?rock|\bgyp|\bgib\b/;
+const DRYWALL = /dry ?wall|gyprock|gyp[ -]?board|plaster|sheet ?rock|gypsum|\bgib\b/;
 const CARPET = /carpet/;
 
 /** The area's materials of one kind, each with its own moisture level. */
 const materialsNamed = (area: ScopeArea, kind: RegExp): Array<Partial<AreaMaterial>> => {
   // The agents pass areas on unchecked, so the list may be empty, or not hold materials.
   const listed = Array.isArray(area.materials)
-    ? area.materials.filter((m) => typeof m?.surfaceType === "string")
+    ? area.materials.filter((m) => typeof m?.surfaceType === "string" && m.surfaceType.trim())
     : [];
-  return (listed.length > 0 ? listed : [area]).filter((m) =>
-    kind.test(m.surfaceType?.toLowerCase() ?? ""),
+  // Names alone say what is there, not how wet it is, so the area's own reading counts too.
+  const measured = listed.some((m) => Number.isFinite(m.moistureLevel));
+  return (measured ? listed : [...listed, area]).filter(
+    (m) => typeof m.surfaceType === "string" && kind.test(m.surfaceType.toLowerCase()),
   );
 };
 
@@ -215,7 +217,10 @@ export function determineScopeItems(
   // ── Drywall: demolish if high moisture or Cat 2/3 ──────────────────────────
 
   // Contaminated water condemns it in every area it reached; moisture, only where it's wet.
-  const contaminated = (area: ScopeArea) => ["2", "3"].includes(area.category ?? input.category);
+  const contaminated = (area: ScopeArea) => {
+    const own = String(area.category ?? "").match(/[123]/)?.[0];
+    return ["2", "3"].includes(own ?? input.category);
+  };
   const toRemove = (kind: RegExp, limit: number) =>
     areasWith(input.affectedAreas, kind).filter(
       (area) => contaminated(area) || wetIn(area, kind, limit).length > 0,
@@ -223,11 +228,14 @@ export function determineScopeItems(
   // Work that rests only on a figure the limit isn't meant for stays in the
   // scope, and says so: leaving it out would hide what may well be wet.
   const toConfirm = (areas: ScopeArea[], kind: RegExp, limit: number) => {
-    const size = areas
+    const unsure = areas
       .filter((area) => !contaminated(area) && wetIn(area, kind, limit).every((m) => m.unconfirmed))
-      .reduce((sum, area) => sum + area.affectedSquareFootage, 0);
-    return size > 0
-      ? ` Confirm ${Number(size.toFixed(2))} m² before removing it: it was read in WME with no reference reading to compare.`
+      .map((area) => {
+        const size = Number(area.affectedSquareFootage);
+        return size > 0 ? `${area.roomZoneId} (${Number(size.toFixed(2))} m²)` : area.roomZoneId;
+      });
+    return unsure.length > 0
+      ? ` Confirm before removing it in ${unsure.join(", ")}: the reading can't be compared yet. Take a reference reading of the same material on the same meter scale.`
       : "";
   };
   const drywallAreas = toRemove(DRYWALL, 20);

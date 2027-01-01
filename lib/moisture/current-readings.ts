@@ -26,7 +26,7 @@ export interface MaterialLevel {
   moistureLevel: number;
   /** At the job's own goal for it, so it isn't wet whatever the number says. */
   atGoal: boolean;
-  /** The number can't be held to a percentage limit: another meter scale, and no reference on it. */
+  /** The number can't be trusted against a percentage limit until it is compared with a reference. */
   unconfirmed: boolean;
 }
 
@@ -38,9 +38,11 @@ export function wettestPerSurface(
   points: ReadonlyArray<JudgedPoint>,
 ): MaterialLevel[] {
   const bySurface = new Map<string, MaterialLevel>();
-  for (const { row, status } of points) {
+  for (const { row, status, why } of points) {
     const atGoal = status === "at-goal";
-    const unconfirmed = status === "not-compared" && meterScale(row.unit) === "WME";
+    // The limits are % MC, so a % MC figure can be held to them with no reference.
+    const unconfirmed =
+      why !== null && why !== "not-in-guide" && meterScale(row.unit) !== "% MC";
     const key = JSON.stringify([row.surfaceType.trim().toLowerCase(), atGoal, unconfirmed]);
     const wettest = bySurface.get(key);
     if (!wettest || row.moistureLevel > wettest.moistureLevel) {

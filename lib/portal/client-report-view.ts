@@ -18,9 +18,7 @@
  */
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import {
-  moistureRowGoalFrom,
-} from "@/lib/iicrc-dry-standards";
+import { reportGoals, reportLevel } from "@/lib/drying-goal/report-goals";
 import { lineTotal } from "@/lib/estimate-lines";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
@@ -158,6 +156,7 @@ export const CLIENT_REPORT_SELECT = {
           moistureLevel: true,
           unit: true,
           isBaseline: true,
+          isMonitoringPoint: true,
           recordedAt: true,
           createdAt: true,
         },
@@ -401,42 +400,23 @@ function moisture(
       moistureLevel: num(r.moistureLevel, r.value, r.reading, r.moisture),
       unit: str(r.unit),
       isBaseline: r.isBaseline === true,
+      isMonitoringPoint: r.isMonitoringPoint === true,
       date: dateText(r.date, r.readingDate),
     }))
     .filter((r) => r.moistureLevel !== null);
 
   // RA-8508: the same goal and status the PDF prints, from their owner.
-  const references = picked.map((r) => ({
-      surfaceType: r.surfaceType ?? r.material,
-      moistureLevel: r.moistureLevel as number,
-      isBaseline: r.isBaseline,
-      unit: r.unit,
-      invalidatedAt: null,
-      recordedAt: r.date,
-    }));
-  return picked.map((r) => {
+  const goals = reportGoals(picked);
+  return picked.map((r, index) => {
     // Only what the shared owner (lib/moisture/units.ts) counts as moisture
     // content is a percentage of it and has a drying goal. Anything else is
     // printed in its own unit and not judged, so a humidity figure never gets a
     // moisture verdict on a client copy.
-    const content = isMoistureContentUnit(r.unit);
-    const goal = content
-      ? moistureRowGoalFrom(
-          {
-            material: r.material,
-            surfaceType: r.surfaceType,
-            moistureLevel: r.moistureLevel as number,
-            isBaseline: r.isBaseline,
-            unit: r.unit,
-          },
-          references,
-        )
-      : { goalText: "—", status: "—" };
+    const level = r.moistureLevel as number;
     return {
       ...r,
-      readingText: ownUnit(r.moistureLevel as number, content ? "%" : r.unit),
-      goalText: goal.goalText,
-      status: goal.status,
+      readingText: isMoistureContentUnit(r.unit) ? reportLevel(level, r.unit) : ownUnit(level, r.unit),
+      ...goals.rowGoal(index),
     };
   });
 }

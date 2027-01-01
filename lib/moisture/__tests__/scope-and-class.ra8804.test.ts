@@ -113,7 +113,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     const wme = (over: Partial<DryingReading>) => reading({ surfaceType: "Carpet", unit: "WME", ...over });
     const unsure = carpetRemoval([wme({ moistureLevel: 28 })]);
     expect(unsure?.quantity).toBe(10);
-    expect(unsure?.justification).toContain("Confirm 10 m² before removing it");
+    expect(unsure?.justification).toContain("Confirm before removing it in Hall (10 m²)");
 
     const reference = wme({ location: "Study", moistureLevel: 30, isBaseline: true, isMonitoringPoint: false });
     expect(carpetRemoval([reference, wme({ moistureLevel: 28 })])).toBeUndefined();
@@ -125,6 +125,57 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     ]);
     expect(wet?.quantity).toBe(10);
     expect(wet?.justification).not.toContain("Confirm");
+  });
+
+  it("a reading whose scale nobody recorded is confirmed first, and a material the guide doesn't name still goes by its number", () => {
+    const mixed = carpetRemoval([
+      reading({ surfaceType: "Carpet", moistureLevel: 28, unit: null }),
+      reading({ surfaceType: "Timber", location: "Study", moistureLevel: 9, unit: "PERCENT_MC" }),
+    ]);
+    expect(mixed?.justification).toContain("Confirm before removing it in Hall");
+    const named = carpetRemoval([reading({ surfaceType: "Wool carpet", moistureLevel: 28, unit: "PERCENT_MC" })]);
+    expect(named?.quantity).toBe(10);
+    expect(named?.justification).not.toContain("Confirm");
+  });
+
+  it("asks for confirmation in a room nobody has measured the size of", () => {
+    const item = determineScopeItems({
+      category: "1", class: "2", waterSource: "Clean Water",
+      affectedAreas: [{ roomZoneId: "Hall", affectedSquareFootage: 0, materials: [{ surfaceType: "Carpet", moistureLevel: 28, unconfirmed: true }] }],
+    }).find((i) => i.itemType === "remove_carpet");
+    expect(item?.justification).toContain("Confirm before removing it in Hall:");
+  });
+
+  it("knows plasterboard by its trade names, and not a gypsum floor topping", () => {
+    const removed = (surfaceType: unknown) =>
+      determineScopeItems({
+        category: "1", class: "2", waterSource: "Clean Water",
+        affectedAreas: [{ roomZoneId: "Hall", affectedSquareFootage: 10, surfaceType: surfaceType as string, moistureLevel: 40 }],
+      }).some((i) => i.itemType === "demolish_drywall");
+    for (const name of ["10mmGyprock", "wall_gypsum", "13mm gyp board", "GIB", "Plasterboard", "sheetrock"]) {
+      expect(removed(name), name).toBe(true);
+    }
+    for (const name of ["Gypcrete", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
+  });
+
+  it("a list of names with no readings doesn't hide the area's own wet material", () => {
+    const carpetFor = (materials: unknown) =>
+      determineScopeItems({
+        category: "1", class: "2", waterSource: "Clean Water",
+        affectedAreas: [{ roomZoneId: "Hall", affectedSquareFootage: 10, surfaceType: "Carpet", moistureLevel: 40, materials: materials as never }],
+      }).find((i) => i.itemType === "remove_carpet")?.quantity;
+    expect(carpetFor([{ surfaceType: " ", moistureLevel: 1 }])).toBe(10);
+    expect(carpetFor([{ surfaceType: "Carpet" }])).toBe(10);
+  });
+
+  it("reads a category however it was typed", () => {
+    const quantity = (category: string) =>
+      determineScopeItems({
+        category: "1", class: "2", waterSource: "Clean Water",
+        affectedAreas: [{ roomZoneId: "Bath", affectedSquareFootage: 10, category, materials: [{ surfaceType: "Carpet", moistureLevel: 1 }] }],
+      }).find((i) => i.itemType === "remove_carpet")?.quantity;
+    expect(quantity("Category 3")).toBe(10);
+    expect(quantity("unknown")).toBeUndefined();
   });
 
   it("a dry reading in one of two rooms called Hall doesn't clear the other", () => {
@@ -148,6 +199,17 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     for (const over of [{ unit: "RH" }, { isBaseline: true }, { invalidatedAt: new Date() }]) {
       expect(classOf([carpet(60, over)]), JSON.stringify(over)).toBe("1");
     }
+  });
+
+  it("a withdrawn reading never decides a job's class, and isn't saved as its evidence", () => {
+    const classOf = (over: object) =>
+      classifyInspection({
+        affectedAreas: [{ roomZoneId: "Hall", areaSqm: 5, waterSource: "Clean Water" }],
+        moistureReadings: [{ location: "Hall", surfaceType: "carpet", moistureLevel: 60, depth: "Surface", unit: "PERCENT_MC", ...over }],
+        environmentalData: null,
+      }).areas[0].input.moistureReadings;
+    expect(classOf({})).toHaveLength(1);
+    expect(classOf({ invalidatedAt: new Date() })).toHaveLength(0);
   });
 
   it("the %MC guide doesn't call a WME reading elevated", () => {

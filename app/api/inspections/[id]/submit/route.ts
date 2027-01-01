@@ -388,6 +388,8 @@ export async function POST(
       // OR admin. Status-DRAFT predicate still serialises submits.
       // `updatedAt` pins the row submit validated above: a draft save that
       // committed in between bumps it, so stale children cannot be submitted.
+      // Read before the job leaves DRAFT: if this fails, the technician can submit again.
+      const sharedRoomNames = await loadSharedRoomNames(prisma, id);
       // The fire gate is read again inside the claim's transaction, after
       // the claim holds the row lock that every fire write also takes, so a
       // fire edit cannot slip in between the gate and the claim.
@@ -538,6 +540,7 @@ export async function POST(
           id,
           inspection,
           inspection.userId,
+          sharedRoomNames,
         );
         estimated = "costEstimate" in outcome;
       } catch (error) {
@@ -637,6 +640,7 @@ async function processInspectionComplete(
   inspectionId: string,
   inspection: any,
   inspectionOwnerId: string,
+  sharedRoomNames: Awaited<ReturnType<typeof loadSharedRoomNames>>,
 ) {
   // Update status to PROCESSING
   await prisma.inspection.update({
@@ -732,7 +736,7 @@ async function processInspectionComplete(
   // Only material readings count: never a reference, humidity or temperature.
   const points = currentReadings(
     inspection.moistureReadings as DryingReading[],
-    await loadSharedRoomNames(prisma, inspectionId),
+    sharedRoomNames,
   );
   const maxMoisture = Math.max(...points.map(({ row }) => row.moistureLevel), 0);
 

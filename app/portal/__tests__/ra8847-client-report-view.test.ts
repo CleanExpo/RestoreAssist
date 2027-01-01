@@ -901,7 +901,15 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     h.report = row;
   }
 
-  it.each([[null], ["PERCENT_MC"], ["WME"]])(
+  it("a WME reading with no WME reference shows its scale and no verdict", async () => {
+    withReading("WME");
+    for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
+      expect(out).toContain("31% WME");
+      expect(out).not.toMatch(/ABOVE GOAL|WITHIN GOAL|MONITORING/);
+    }
+  });
+
+  it.each([[null], ["PERCENT_MC"]])(
     "moisture content (%s) is a percentage judged against a goal",
     async (unit) => {
       withReading(unit);
@@ -924,7 +932,7 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     const [first] = inspection.moistureReadings as Record<string, unknown>[];
     inspection.moistureReadings = [
       { ...first, moistureLevel: 22, unit: "% MC", isBaseline: false },
-      { ...first, moistureLevel: 30, unit: scale, isBaseline: true },
+      { ...first, moistureLevel: 30, unit: scale, isBaseline: true, isMonitoringPoint: false },
     ];
     h.report = row;
     for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {

@@ -315,6 +315,18 @@ describe("submit route — RA-7607 scope units and room join", () => {
     expect(await removed([carpet, at("dry", 3, { moistureLevel: 1 })])).toEqual([]);
   });
 
+  it("leaves the job in draft when the plan's rooms can't be read, so it can be submitted again", async () => {
+    mockInspectionFindUnique.mockResolvedValue({ ...ra7607Inspection });
+    mockInspectionUpdateMany.mockClear();
+    sketchRooms.mockRejectedValueOnce(new Error("database is away"));
+    const { POST } = await import("../route");
+    expect((await POST(makeSubmitRequest(), params)).status).toBe(500);
+    expect(mockInspectionUpdateMany).not.toHaveBeenCalled();
+    // The same request goes through once the rooms can be read.
+    expect((await POST(makeSubmitRequest(), params)).status).toBe(200);
+    expect(mockInspectionUpdateMany).toHaveBeenCalled();
+  });
+
   it("black water in one room doesn't take up the dry carpet of a clean one", async () => {
     mockInspectionFindUnique.mockResolvedValue({
       ...ra7607Inspection,

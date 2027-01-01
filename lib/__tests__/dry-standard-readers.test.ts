@@ -18,7 +18,6 @@ import { describe, expect, it } from "vitest";
 import { PDFParse } from "pdf-parse";
 import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
 import {
-  dryingGoalTableRows,
   evaluateDryingGoal,
   getDryStandard,
   isProgressReading,
@@ -27,6 +26,7 @@ import {
   readingGoalStatus,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
+import { reportGoals } from "@/lib/drying-goal/report-goals";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
 import { buildDryingTimeline, isAreaAtDryingGoal } from "@/lib/portal/drying-timeline";
@@ -132,19 +132,19 @@ describe("kind 1: every reader gets the goal from the owner", () => {
   });
 
   it("PDF Section 9 lists a guide row for every monitored material without a reference", () => {
-    const rows = dryingGoalTableRows([
+    const rows = reportGoals([
       { surfaceType: "timber", moistureLevel: 12.5, isBaseline: true },
       { surfaceType: "timber", moistureLevel: 15 },
       { surfaceType: "carpet", moistureLevel: 8 },
-    ]);
+    ]).table();
     expect(rows).toEqual([
-      { material: "timber", target: 12.5, basis: "reference" },
-      { material: "carpet", target: getDryStandard("carpet").dryThreshold, basis: "guide" },
+      { material: "timber", target: "≤12.5% MC", basis: "reference" },
+      { material: "carpet", target: `≤${getDryStandard("carpet").dryThreshold}% MC`, basis: "guide" },
     ]);
   });
 
   it("PDF Section 9 shows the full guide table, marked as a guide, when nothing was measured", () => {
-    const rows = dryingGoalTableRows([]);
+    const rows = reportGoals([]).table();
     expect(rows.length).toBeGreaterThan(5);
     expect(rows.every((r) => r.basis === "guide")).toBe(true);
   });
@@ -155,8 +155,8 @@ describe("kind 1: every reader gets the goal from the owner", () => {
       { location: "Lounge", surfaceType: "timber", moistureLevel: 20, unit: null },
     ]);
     expect(rows[0].unit).toBe("RH");
-    const goal = dryingGoalTableRows(rows as never);
-    expect(goal).toEqual([{ material: "timber", target: getDryStandard("timber").dryThreshold, basis: "guide" }]);
+    const goal = reportGoals(rows).table();
+    expect(goal).toEqual([{ material: "timber", target: `≤${getDryStandard("timber").dryThreshold}% MC`, basis: "guide" }]);
   });
 
   it("water assessment counts readings with the owner's status, not its own comparison", () => {

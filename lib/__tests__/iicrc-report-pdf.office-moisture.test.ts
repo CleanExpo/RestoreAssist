@@ -61,11 +61,13 @@ async function officeText(): Promise<string[]> {
   );
 }
 
-/** Reading, threshold and status as drawn after a row's location and material. */
+/** What is drawn after a row's location and material, up to the next row. The font leaves a dash out. */
 function row(text: string[], location: string): string[] {
   const at = text.indexOf(location);
   expect(at, location).toBeGreaterThan(-1);
-  return text.slice(at + 2, at + 5);
+  const rest = text.slice(at + 2, at + 5);
+  const next = rest.findIndex((t) => t.startsWith("Wall ") || t.startsWith("Drying goal"));
+  return next === -1 ? rest : rest.slice(0, next);
 }
 
 describe("the office report prints moisture readings as it did before RA-8847", () => {
@@ -80,16 +82,17 @@ describe("the office report prints moisture readings as it did before RA-8847", 
     const rows = Object.fromEntries(
       READINGS.map((r) => [r.location, row(text, r.location)]),
     );
-    // The values main printed for these rows when this pin was written. The
-    // humidity and temperature rows are the defect RA-8855 describes; the PDF
-    // font drops the "at most" sign in front of each threshold.
+    // RA-9363: a row is judged only when the sign-off could judge it. Once one
+    // reading names its meter scale, a row that doesn't could be on either, and
+    // humidity and temperature (part of RA-8855) are never moisture. The PDF font
+    // drops the "at most" sign in front of each threshold.
     expect(rows).toEqual({
-      "Wall none": ["41%", "1.5%", "ABOVE GOAL"],
+      "Wall none": ["41%"],
       "Wall mc": ["42%", "1.5%", "ABOVE GOAL"],
-      "Wall sign": ["43%", "1.5%", "ABOVE GOAL"],
-      "Wall rh": ["44%", "1.5%", "ABOVE GOAL"],
-      "Wall temp": ["45%", "1.5%", "ABOVE GOAL"],
-      "Wall base": ["9%", "1.5%", "REFERENCE"],
+      "Wall sign": ["43%"],
+      "Wall rh": ["44%"],
+      "Wall temp": ["45%"],
+      "Wall base": ["9%", "REFERENCE"],
     });
     expect(text.join("\n")).not.toContain("ZQX");
   });
