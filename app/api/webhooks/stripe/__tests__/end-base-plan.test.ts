@@ -46,7 +46,7 @@ vi.mock("next/headers", () => ({
 }));
 process.env.STRIPE_WEBHOOK_SECRET = "whsec_test_secret";
 
-import { POST } from "../route";
+import { endBasePlan, POST } from "../route";
 import { stripe } from "@/lib/stripe";
 import { reportError } from "@/lib/observability";
 import { PRICING_CONFIG } from "@/lib/pricing";
@@ -392,5 +392,33 @@ describe("RA-8708: a refund that ends the plan tells the holder once", () => {
 
     expect(state.ledger.size).toBe(0);
     expect(state.notices.size).toBe(0);
+  });
+});
+
+describe("an end that no Stripe event reported is on record", () => {
+  const ends = () => [...state.history.values()].filter((row) => row.eventType === "CANCELED");
+
+  it("records a refunded plan's end, with the change that ends it", async () => {
+    seedUser();
+    stripeHolds("sub_base");
+    expect(await deliver(refund(chargeFor("sub_base")))).toBe(200);
+    expect(ends()).toMatchObject([{ userId: "u1", payload: { subscriptionId: "sub_base" } }]);
+  });
+
+  it("records the end the nightly check finds, once however often it runs", async () => {
+    seedUser();
+    stripeHolds("sub_base", { status: "canceled" });
+    for (let night = 0; night < 2; night++) {
+      await endBasePlan({ userId: "u1", subscription: state.stripe.get("sub_base") as never, cause: "reconciled" });
+    }
+    expect(ends()).toHaveLength(1);
+  });
+
+  it("records no end that was refused", async () => {
+    seedUser();
+    stripeHolds("sub_base");
+    stripeHolds("sub_old");
+    await deliver(refund(chargeFor("sub_old")));
+    expect(ends()).toEqual([]);
   });
 });

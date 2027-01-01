@@ -15,7 +15,9 @@ import {
 } from "pdf-lib";
 import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import { shownDiscountCents } from "@/lib/invoices/calc";
+import { USUAL_FOOTER } from "@/lib/invoices/usual-footer";
 import { isOverdueByDate } from "@/lib/invoice-status";
+import { writtenDay } from "@/lib/invoices/written-day";
 
 interface BusinessInfo {
   businessName?: string | null;
@@ -376,7 +378,7 @@ async function renderInvoicePage(
 const FOOTER_LINES = 2;
 
 function closingLines(footer: string | null | undefined, maxWidth: number, font: PDFFont) {
-  return (footer || "Thank you for your business!")
+  return (footer ?? USUAL_FOOTER)
     .split(/\r?\n/)
     .flatMap((part) => wrapText(sanitizeTextForPDF(part), maxWidth, font, 8));
 }
@@ -1372,7 +1374,7 @@ function formatCurrency(cents: number): string {
  * Format date to Australian format
  */
 function formatDate(date: Date): string {
-  return new Date(date).toLocaleDateString("en-AU", {
+  return writtenDay(date).toLocaleDateString("en-AU", {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -1518,18 +1520,63 @@ function wrapText(
   return lines;
 }
 
+/** Written the same way, or with a plain equal, in the PDF's own fonts. */
+function plainSigns(text: string): string {
+  return text
+    .replace(/[\u2018\u2019\u02BB\u02BC\u2032]/g, "'") // Smart single quotes, okina, prime
+    .replace(/[\u201C\u201D\u2033]/g, '"') // Smart double quotes, double prime
+    .replace(/[\u2010-\u2015\u2212]/g, "-") // Hyphens, dashes and minus
+    .replace(/\u2026/g, "...") // Ellipsis
+    .replace(/\p{Zs}/gu, " ") // Every width of space
+    .replace(/[\u2044\u2215]/g, "/")
+    .replace(/[\u03A9\u2126]/g, "ohm")
+    .replace(/\u03BC/g, "\u00B5");
+}
+
 /**
- * Sanitize text for PDF (remove special characters)
+ * Signs that stand for letters or digits written in the ordinary way, such as
+ * units, ligatures and full-width letters. Any other, such as a digit in a
+ * circle, would join what is beside it and read as another number.
+ */
+const SPELLED_OUT =
+  /[\u2100-\u214F\u2160-\u217F\u3371-\u33DF\uFB00-\uFB06\uFF01-\uFF5E\u{1D400}-\u{1D7FF}]/u;
+
+/**
+ * Text the PDF's own fonts can print. What they lack is written another way
+ * that means the same, or marked with a question mark. It is never left out or
+ * turned into something else.
  */
 function sanitizeTextForPDF(text: string): string {
-  // Replace smart quotes and other problematic characters
-  return text
-    .replace(/[\u2018\u2019]/g, "'") // Smart single quotes
-    .replace(/[\u201C\u201D]/g, '"') // Smart double quotes
-    .replace(/[\u2013\u2014]/g, "-") // En/Em dashes
-    .replace(/[\u2026]/g, "...") // Ellipsis
-    .replace(/[\u00A0]/g, " ") // Non-breaking space
+  const composed = text
+    .normalize("NFC") // An accent typed after its letter belongs to it
     .replace(/[\t\r\n\v\f]+/g, " ") // What is left of tabs and line breaks
     .replace(/[\x00-\x1F\x7F]/g, "") // Control characters have no shape
-    .replace(new RegExp(String.raw`[^\x00-\x7F]`, "g"), ""); // Remove non-ASCII
+    .replace(/\u2265/g, ">=")
+    .replace(/\u2264/g, "<=")
+    .replace(/\u2260/g, "not equal to ")
+    .replace(/\u2248/g, "~")
+    .replace(/\u2192/g, "->")
+    .replace(/\u2122/g, "(TM)")
+    .replace(/\u2120/g, "(SM)")
+    // A fraction is written out, apart from a whole number before it: 1 3/8.
+    .replace(/(\d?)([\u2150-\u215F\u2189])/g, (_sign, whole, fraction) =>
+      `${whole && `${whole} `}${plainSigns(fraction.normalize("NFKD"))}`,
+    )
+    // A power the fonts have, such as m², is drawn. Any other is written m^4,
+    // and a digit below the line 10_12.
+    .replace(/[\u00B2\u00B3\u00B9]*[\u2070-\u207F][\u00B2\u00B3\u00B9\u2070-\u207F]*/g, (power) =>
+      `^${plainSigns(power.normalize("NFKD"))}`,
+    )
+    .replace(/[\u2080-\u208E\u2090-\u209C]+/g, (below) => `_${plainSigns(below.normalize("NFKD"))}`);
+  // They have Western European letters. Another letter keeps its plain form:
+  // the macron goes, not the letter. One without a plain form is marked.
+  return plainSigns(composed).replace(/[^\x00-\x7F\u00A1-\u00FF\u20AC\u2022]/gu, (char) => {
+    const plain = SPELLED_OUT.test(char)
+      ? plainSigns(char.normalize("NFKD"))
+          // The 2 and 3 of a square or cubic unit.
+          .replace(/(?<=[a-z])[23]$/, (power) => (power === "2" ? "\u00B2" : "\u00B3"))
+      : char.normalize("NFD").replace(/\p{M}/gu, "");
+    if (/^[\x20-\x7E\u00A1-\u00FF]+$/.test(plain)) return plain;
+    return /[\p{M}\p{Cf}\p{Extended_Pictographic}]/u.test(char) ? "" : "?";
+  });
 }

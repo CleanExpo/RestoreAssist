@@ -27,6 +27,8 @@ export interface GuardResult {
   passed: boolean;
   /** Human-readable reason, surfaced to the caller on failure. */
   reason?: string;
+  /** The refusal contains invoice or payment information. */
+  financial?: boolean;
   /**
    * JSON of evidence entities verified at guard time. Stored on
    * ProgressTransition.guardSnapshot for audit defence — "at the moment

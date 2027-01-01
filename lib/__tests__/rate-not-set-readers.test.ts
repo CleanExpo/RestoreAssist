@@ -57,6 +57,47 @@ describe("requireRate", () => {
   });
 });
 
+describe("equipment counted in hours and priced by the day", () => {
+  const line = async (quantity: number, unit: string) => (await estimateCosts([{
+    id: "s1", itemType: "lgr_dehumidifier", description: "Dehumidifier", quantity, unit,
+  } as never], undefined, undefined, null)).items[0];
+  it("isn't charged 5 hours as 5 days", async () => {
+    expect(await line(5, "hr")).toMatchObject({ quantity: 5, unit: "hr", subtotal: 0, warning: "NO_RATE_CONFIGURED" });
+  });
+  it("is charged for its days", async () => {
+    expect((await line(5, "day")).subtotal).toBeGreaterThan(0);
+  });
+});
+
+describe("what an item is counted in, and what there is a rate for", () => {
+  const item = (itemType: string, quantity: number | null, unit: string | null, over = {}) =>
+    ({ id: "s1", itemType, description: "Work", quantity, unit, updatedAt: new Date("2026-01-01"), ...over });
+  const price = (one: ReturnType<typeof item>, rates: unknown = null) =>
+    estimateCosts([one as never], undefined, rates as never, null);
+
+  it("doesn't charge rolls as square metres", async () => {
+    const result = await price(item("containment_setup", 4, "rolls"));
+    expect(result.items[0]).toMatchObject({ unit: "rolls", subtotal: 0, warning: "NO_RATE_CONFIGURED" });
+  });
+
+  it.each([
+    ["lgr_dehumidifier", "unit/day"], ["lgr_dehumidifier", "DAYS"], ["demolish_drywall", "sqm"], ["ppe_deploy", "sets"],
+    ["call_out_fee", "visit"], ["call_out_fee", "each"], ["containment_setup", null],
+  ])("prices %s counted in %s", async (itemType, unit) => {
+    expect((await price(item(itemType, 2, unit))).items[0].subtotal).toBeGreaterThan(0);
+  });
+
+  it("prices a checklist's one job, and not three of them, at a rate for an hour", async () => {
+    expect((await price(item("extract_standing_water", 1, "job"))).items[0].subtotal).toBeGreaterThan(0);
+    expect((await price(item("extract_standing_water", 3, "jobs"))).items[0].subtotal).toBe(0);
+  });
+
+  it("blocks the estimate on an unset company rate, whatever the item is counted in", async () => {
+    const unset = { dehumidifierLGRDailyRate: null };
+    expect(await price(item("lgr_dehumidifier", 5, "hr"), unset)).toMatchObject({ status: "blocked", total: null });
+  });
+});
+
 describe("unsetRates / assertRatesSet", () => {
   it("lists every unset field", () => {
     const unset = unsetRates({ callOutFee: 1, administrationFee: null }, [

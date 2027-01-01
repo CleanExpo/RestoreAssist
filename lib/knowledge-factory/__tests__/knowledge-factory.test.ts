@@ -191,14 +191,16 @@ describe("calibration — the learning loop", () => {
 });
 
 describe("standard editions follow the job's jurisdiction", () => {
-  it("AU cites the AS-IICRC adoption; NZ cites the ANSI original", () => {
+  it("AU and NZ cite AS-IICRC S500:2025; NZ cites no other Australian adoption", () => {
     const facts = { waterCategory: "1" };
     const au = runKnowledgeFactory(facts, "AU").lines.flatMap((l) => l.citations);
     const nz = runKnowledgeFactory(facts, "NZ").lines.flatMap((l) => l.citations);
     expect(au).toContain(applicableStandard("S500", "AU"));
     expect(au.some((c) => c.startsWith("AS-IICRC S500"))).toBe(true);
     expect(nz).toContain(applicableStandard("S500", "NZ"));
-    expect(nz.some((c) => c.startsWith("AS-IICRC"))).toBe(false);
+    // Founder ruling 14/12/2026: one S500 edition in every jurisdiction.
+    expect(applicableStandard("S500", "NZ")).toBe("AS-IICRC S500:2025");
+    expect(nz.filter((c) => c.startsWith("AS-IICRC") && !c.startsWith("AS-IICRC S500"))).toEqual([]);
   });
 });
 

@@ -24,7 +24,7 @@ const ALLOWED: Record<string, string> = {
   "app/blog/page.tsx": "BreadcrumbList",
   "app/blog/[slug]/page.tsx": "BreadcrumbList, Article",
   "app/resources/page.tsx": "BreadcrumbList",
-  "app/resources/[slug]/page.tsx": "BreadcrumbList",
+  "app/resources/[slug]/page.tsx": "BreadcrumbList, Article",
 };
 
 function walk(dir: string, out: string[] = []): string[] {

@@ -6,13 +6,16 @@ import { NextRequest } from "next/server";
 import {
   InvoiceInputError,
   checkCurrency,
+  checkDueDate,
   checkEstimateLines,
   readDate,
+  readDay,
   readEmail,
   readId,
   readLines,
   readText,
 } from "../read-invoice";
+import { zonedDay } from "@/lib/locale/zoned-day";
 import { MAX_CENTS, validateAdjustments } from "../validate-adjustments";
 
 const AU = getGstTreatment("AU");
@@ -200,4 +203,64 @@ it.each(["a@-example.com", "a@example-.com", "a@exa_mple.com", "a@example.c!m", 
 
 it.each(["a@ex-ample.com.au", "o'b+1@1st.example", "a@b\u00fccher.example"])("takes %s as an address", (email) =>
   expect(readEmail(email, "customerEmail")).toBe(email),
+);
+
+it.each([".a@b.example", "a.@b.example", "a..b@c.example"])("does not take %s as an address", (email) =>
+  expect(() => readEmail(email, "customerEmail")).toThrow(InvoiceInputError),
+);
+it("takes a dot inside the name", () =>
+  expect(readEmail("a.b.c@d.example", "customerEmail")).toBe("a.b.c@d.example"));
+
+it("does not move 24:00 to the next day", () =>
+  expect(() => readDate("2026-12-31T24:00:00Z", "dueDate")).toThrow(InvoiceInputError));
+
+it("refuses a due date before the invoice's own, whatever the time", () => {
+  const [early, late, before] = ["2026-12-31T01:00:00Z", "2026-12-31T22:00:00Z", "2026-12-30T22:00:00Z"].map((at) => new Date(at));
+  expect(() => checkDueDate(late, early)).not.toThrow();
+  expect(() => checkDueDate(early, before)).toThrow(/before the invoice date/);
+});
+
+describe("the day on an invoice", () => {
+  it("is the one written down, whatever time and zone come after it", () => {
+    expect(readDay("2026-12-10T00:00:00+10:00", "invoiceDate")).toEqual(new Date("2026-12-10T00:00:00Z"));
+    expect(readDay("2026-12-10", "invoiceDate")).toEqual(new Date("2026-12-10T00:00:00Z"));
+    expect(readDay("", "invoiceDate")).toBeUndefined();
+    const day = (value: string) => readDay(value, "dueDate")!;
+    expect(() => checkDueDate(day("2026-12-10T00:00:00+10:00"), day("2026-12-09T19:00:00+10:00"))).toThrow(
+      InvoiceInputError,
+    );
+  });
+
+  it("is today where the business is when none was given", () => {
+    const at = new Date("2026-12-31T14:30:00Z");
+    const on = (country: string, timezone: string) => zonedDay(at, { country, timezone }).toISOString().slice(0, 10);
+    expect(on("AU", "Australia/Brisbane")).toBe("2027-01-01");
+    expect(on("AU", "Australia/Perth")).toBe("2026-12-31");
+    expect(on("NZ", "")).toBe("2027-01-01");
+    expect(zonedDay(at, null)).toEqual(new Date("2027-01-01T00:00:00Z"));
+  });
+});
+
+it.each(["a:b@example.test", "a(b)@example.test", "a\\b@example.test", "a[b]@example.test"])(
+  "refuses %s, which no mail system takes",
+  (email) => expect(() => readEmail(email, "customerEmail")).toThrow(InvoiceInputError),
+);
+it.each(["jo.o'mock+job@example.test", "jo_mock-1@example.test"])("takes %s", (email) =>
+  expect(readEmail(email, "customerEmail")).toBe(email),
+);
+
+it.each([
+  [`${"a".repeat(64)}@example.test`, true],
+  [`${"a".repeat(65)}@example.test`, false],
+  [`a@${"b".repeat(63)}.test`, true],
+  [`a@${"b".repeat(64)}.test`, false],
+  [`a@${`${"b".repeat(60)}.`.repeat(4)}test`, true],
+  [`abcdefghijkl@${`${"b".repeat(60)}.`.repeat(4)}test`, false],
+])("takes only an address a mail system can carry (%#)", (email, fits) => {
+  if (fits) expect(readEmail(email, "customerEmail")).toBe(email);
+  else expect(() => readEmail(email, "customerEmail")).toThrow(InvoiceInputError);
+});
+
+it.each(["0000-12-31", "0026-12-31"])("does not take %s for a date", (day) =>
+  expect(() => readDay(day, "dueDate")).toThrow(InvoiceInputError),
 );

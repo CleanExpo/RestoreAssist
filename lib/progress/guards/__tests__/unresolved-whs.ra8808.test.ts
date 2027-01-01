@@ -91,7 +91,7 @@ function db(incidents: Incident[]) {
         },
       ],
     },
-    invoicePayment: { findMany: async () => [{ invoiceId: "inv_1" }] },
+    invoicePayment: { findMany: async () => [{ invoiceId: "inv_1" }], findFirst: async () => null },
   };
 }
 
@@ -117,7 +117,8 @@ describe.each(BLOCKED_STEPS)("%s", (_step, guard) => {
     for (const severity of ["HIGH", "CRITICAL"]) {
       const res = await guard(db([incident({ status, severity })]), ctx);
       expect(res.passed).toBe(false);
-      expect(res.reason).toContain("HIGH/CRITICAL");
+      // Close Job shows its reason to the office, so it says it in words.
+      expect(res.reason).toMatch(/high(\/| or )critical/i);
     }
   });
 
@@ -184,9 +185,7 @@ describe("one owner for the rule", () => {
       const source = readFileSync(path.join(dir, file), "utf8");
       for (const read of source.matchAll(/wHSIncident\.\w+\(\{\s*([^\n]+)/g)) {
         reads += 1;
-        expect(`${file}: ${read[1]}`).toBe(
-          `${file}: where: unresolvedBlockingIncidents(ctx.inspectionId),`,
-        );
+        expect(read[1]).toMatch(/^where: unresolvedBlockingIncidents\((ctx\.)?inspectionId\),$/);
       }
     }
     expect(reads).toBe(5);

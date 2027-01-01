@@ -100,4 +100,11 @@ it("says on the list when the last email wasn't confirmed", async () => {
   const notes = await screen.findAllByText("Email not confirmed");
   const one = screen.getAllByText("INV-1").length;
   expect(notes).toHaveLength(one);
+  for (const note of notes) {
+    // The smallest thing that holds the note and an invoice number is its own.
+    let card: HTMLElement | null = note;
+    while (card && !/INV-\d/.test(card.textContent ?? "")) card = card.parentElement;
+    expect(card).toHaveTextContent("INV-1");
+    expect(card).not.toHaveTextContent("INV-2");
+  }
 });

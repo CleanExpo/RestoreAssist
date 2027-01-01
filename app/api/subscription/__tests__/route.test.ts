@@ -21,9 +21,14 @@ const stripeMock = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
-}));
+vi.mock("@/lib/prisma", () => {
+  const prisma: Record<string, unknown> = {
+    user: { findUnique: vi.fn(), updateMany: vi.fn() },
+    subscriptionEvent: { findUnique: vi.fn(), create: vi.fn() },
+  };
+  prisma.$transaction = async (work: (tx: unknown) => unknown) => work(prisma);
+  return { prisma };
+});
 
 import { GET } from "../route";
 import { getServerSession } from "next-auth";
@@ -56,7 +61,9 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
       user: { id: "u1", email: "owner@example.com" },
     } as never);
     vi.mocked(prisma.user.findUnique).mockResolvedValue(dbUser as never);
-    vi.mocked(prisma.user.update).mockResolvedValue({} as never);
+    vi.mocked(prisma.user.updateMany).mockResolvedValue({ count: 1 });
+    vi.mocked(prisma.subscriptionEvent.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.subscriptionEvent.create).mockResolvedValue({ id: "h1" } as never);
     stripeMock.prices.retrieve.mockResolvedValue({
       id: "price_1",
       nickname: "Monthly",
@@ -89,7 +96,7 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
     expect(body.subscription.currentPeriodEnd).toBe(2_000_000_000);
     expect(body.subscription.currentPeriodStart).toBe(1_990_000_000);
 
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.subscriptionEndsAt).toEqual(new Date(2_000_000_000 * 1000));
     expect(data.nextBillingDate).toEqual(new Date(2_000_000_000 * 1000));
     expect(data.lastBillingDate).toEqual(new Date(1_990_000_000 * 1000));
@@ -104,7 +111,7 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
       items: { data: [{ price: { id: "price_1" }, current_period_end: 2_000_000_000 }] },
     });
     expect((await GET(makeRequest())).status).toBe(200);
-    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("syncs an owned trialing BASE plan (Founding Trial early upgrade) as ACTIVE, never EXPIRED", async () => {
@@ -116,7 +123,7 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
       items: { data: [{ price: { id: PRICING_CONFIG.prices.monthly }, current_period_end: 2_000_000_000 }] },
     });
     expect((await GET(makeRequest())).status).toBe(200);
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.subscriptionStatus).toBe("ACTIVE");
     expect(data.creditsRemaining).toBe(999999);
   });
@@ -130,7 +137,7 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
       items: { data: [{ price: { id: "price_addon_not_base" }, current_period_end: 2_000_000_000 }] },
     });
     expect((await GET(makeRequest())).status).toBe(200);
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.subscriptionStatus).not.toBe("ACTIVE");
     expect(data.creditsRemaining).toBe(5);
   });
@@ -148,11 +155,55 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
         items: { data: [{ price: { id: PRICING_CONFIG.prices.monthly }, current_period_end: 2_000_000_000 }] },
       });
       expect((await GET(makeRequest())).status).toBe(200);
-      const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+      const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
       expect(data.subscriptionStatus).toBe("EXPIRED");
       expect(data.creditsRemaining).toBe(5);
     },
   );
+
+  describe("what it puts on record", () => {
+    const stripeSays = (status: string) =>
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: "sub_1", status, metadata: { userId: "u1" }, cancel_at_period_end: false,
+        items: { data: [{ price: { id: PRICING_CONFIG.prices.monthly }, current_period_end: 2_000_000_000 }] },
+      });
+    const kept = () => vi.mocked(prisma.subscriptionEvent.create).mock.calls.map(([{ data }]) => data);
+    const holds = (subscriptionStatus: string) =>
+      vi.mocked(prisma.user.findUnique).mockResolvedValue({ ...dbUser, subscriptionStatus } as never);
+
+    it.each(["ACTIVE", "PAST_DUE"])("is an end, when a subscriber who was %s has stopped being paid", async (before) => {
+      holds(before);
+      stripeSays("unpaid");
+      await GET(makeRequest());
+      expect(kept()).toMatchObject([{
+        userId: "u1", eventType: "TIER_CHANGED", stripeEventId: null,
+        payload: { subscriptionId: "sub_1", stripeStatus: "unpaid", previousStatus: before },
+      }]);
+    });
+
+    it("is a beginning, under the one key every way of hearing of it shares", async () => {
+      holds("TRIAL");
+      stripeSays("active");
+      await GET(makeRequest());
+      expect(kept()).toMatchObject([{ eventType: "SUBSCRIPTION_ACTIVATED", stripeEventId: "started:sub_1" }]);
+    });
+
+    it("is nothing when nothing began or ended, or when a webhook was there first", async () => {
+      stripeSays("active");
+      await GET(makeRequest());
+      holds("TRIAL");
+      stripeSays("unpaid");
+      await GET(makeRequest());
+      // The account has changed since it was read.
+      holds("ACTIVE");
+      vi.mocked(prisma.user.updateMany).mockResolvedValue({ count: 0 });
+      await GET(makeRequest());
+      expect(kept()).toEqual([]);
+      expect(vi.mocked(prisma.user.updateMany).mock.lastCall![0]).toMatchObject({
+        where: { id: "u1", subscriptionId: "sub_1", subscriptionStatus: "ACTIVE" },
+      });
+    });
+  });
 
   it("does NOT fabricate dates when Stripe omits the item period", async () => {
     stripeMock.subscriptions.retrieve.mockResolvedValue({
@@ -176,7 +227,7 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
     expect(body.subscription.currentPeriodStart).toBeNull();
 
     // Stored dates must be left untouched — no now()+30d fabrication.
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
+    const data = vi.mocked(prisma.user.updateMany).mock.calls[0][0].data as any;
     expect(data.subscriptionEndsAt).toBeUndefined();
     expect(data.nextBillingDate).toBeUndefined();
     expect(data.lastBillingDate).toBeUndefined();

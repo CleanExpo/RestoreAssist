@@ -1,5 +1,6 @@
+import { shownCompletionDate } from "@/lib/analytics/report-period";
 import ExcelJS from "exceljs";
-import { format } from "date-fns";
+import { zoneOfDate, zoneOfMoment } from "@/lib/locale/format";
 import { versionHistoryForExport } from "@/lib/reports/version-history-export";
 import { getEquipmentGroupById } from "@/lib/equipment-matrix";
 import {
@@ -16,6 +17,8 @@ export interface ExcelExportOptions {
   includeScope?: boolean;
   includeEstimate?: boolean;
   includePhotos?: boolean;
+  /** The business's time zone, whose days and times the dates are. */
+  timeZone?: string | null;
   /**
    * RA-8281 B1 class fix: the report business's CURRENT price list
    * (resolveReportPricing). Stored equipment is priced from it, never from the
@@ -42,6 +45,8 @@ export interface ParsedReport {
   updatedAt: Date | string;
   reportNumber?: string | null;
   inspectionDate?: Date | string | null;
+  completionDate?: Date | string | null;
+  lastEditedAt?: Date | string | null;
   waterCategory?: string | null;
   waterClass?: string | null;
   sourceOfWater?: string | null;
@@ -80,6 +85,7 @@ export interface ParsedReport {
     businessABN?: string | null;
     businessPhone?: string | null;
     businessEmail?: string | null;
+    organization?: { timezone: string } | null;
   } | null;
   client?: {
     name?: string | null;
@@ -109,28 +115,32 @@ function safeParse(value: unknown): any {
   return value;
 }
 
-/**
- * Helper to format date
- */
-function formatDate(date: unknown): string {
-  if (!date) return "N/A";
-  try {
-    return format(new Date(date as string | number | Date), "dd/MM/yyyy HH:mm");
-  } catch {
-    return String(date);
-  }
-}
-
-/**
- * Helper to format date only
- */
-function formatDateOnly(date: unknown): string {
-  if (!date) return "N/A";
-  try {
-    return format(new Date(date as string | number | Date), "dd/MM/yyyy");
-  } catch {
-    return String(date);
-  }
+/** Dates as a workbook prints them: the days and times they were where the business is. */
+function dateWriter(timeZone: string | null | undefined) {
+  const written = (date: unknown, parts: Intl.DateTimeFormatOptions, zoneOf = zoneOfDate): string => {
+    if (!date) return "N/A";
+    const value = date as string | number | Date;
+    const at = new Date(value);
+    if (Number.isNaN(at.getTime())) return String(date);
+    return at
+      .toLocaleString("en-AU", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        ...parts,
+        timeZone: zoneOf(value, timeZone),
+      })
+      .replace(",", "");
+  };
+  return {
+    /** A moment, with its time. */
+    formatDate: (date: unknown) =>
+      written(date, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }, zoneOfMoment),
+    /** A day somebody chose. */
+    formatDateOnly: (date: unknown) => written(date, {}),
+    /** The day of a moment. */
+    formatDayOf: (date: unknown) => written(date, {}, zoneOfMoment),
+  };
 }
 
 /**
@@ -141,6 +151,7 @@ export async function generateSingleReportExcel(
   options: ExcelExportOptions = {},
 ): Promise<ExcelJS.Workbook> {
   const workbook = new ExcelJS.Workbook();
+  const { formatDate, formatDateOnly } = dateWriter(options.timeZone);
   workbook.creator = "RestoreAssist";
   workbook.created = new Date();
   workbook.modified = new Date();
@@ -237,7 +248,10 @@ export async function generateSingleReportExcel(
       field: "Estimated Drying Duration (days)",
       value: report.estimatedDryingDuration?.toString() || "N/A",
     },
-    { field: "Completion Date", value: formatDateOnly(report.completionDate) },
+    {
+      field: "Completion Date",
+      value: formatDateOnly(shownCompletionDate({ ...report, lastEditedAt: report.lastEditedAt ?? null })),
+    },
     { field: "Created At", value: formatDate(report.createdAt) },
     { field: "Last Updated", value: formatDate(report.updatedAt) },
     { field: "Last Edited By", value: report.lastEditedBy || "N/A" },
@@ -1717,9 +1731,10 @@ export async function generateSingleReportExcel(
  */
 export async function generateExcelWorkbook(
   reports: ParsedReport[],
-  _options: ExcelExportOptions = {},
+  options: ExcelExportOptions = {},
 ): Promise<ExcelJS.Workbook> {
   const workbook = new ExcelJS.Workbook();
+  const { formatDateOnly, formatDayOf } = dateWriter(options.timeZone);
   workbook.creator = "RestoreAssist";
   workbook.created = new Date();
   workbook.modified = new Date();
@@ -1753,12 +1768,8 @@ export async function generateExcelWorkbook(
         ? `$${Number(report.totalCost).toFixed(2)}`
         : "N/A",
       affectedArea: report.affectedArea || "N/A",
-      inspectionDate: report.inspectionDate
-        ? format(new Date(report.inspectionDate), "dd/MM/yyyy")
-        : "N/A",
-      createdAt: report.createdAt
-        ? format(new Date(report.createdAt), "dd/MM/yyyy")
-        : "N/A",
+      inspectionDate: formatDateOnly(report.inspectionDate),
+      createdAt: formatDayOf(report.createdAt),
     });
   });
 

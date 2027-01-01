@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { fullMoney } from "@/lib/analytics/report-period";
 import { CHART_SERIES, CHART_TOOLTIP_STYLE } from "@/lib/charts/palette";
 
 // Revenue and reports keep the slots they have across analytics.
@@ -23,7 +24,8 @@ const TooltipAny = Tooltip as any;
 
 interface RevenueChartData {
   date: string;
-  revenue: number;
+  /** Null for a reader who may not see prices: the chart then counts reports. */
+  revenue: number | null;
   reports?: number;
 }
 
@@ -31,12 +33,15 @@ interface RevenueChartProps {
   data: RevenueChartData[];
   loading?: boolean;
   dateRange?: string;
+  /** Revenue by calendar day, whatever the chart groups by. Null when prices are hidden. */
+  daily?: { average: { revenue: number | null }; highest: { revenue: number | null } };
 }
 
 export default function RevenueChart({
   data,
   loading = false,
   dateRange = "30days",
+  daily,
 }: RevenueChartProps) {
   if (loading) {
     return (
@@ -90,6 +95,9 @@ export default function RevenueChart({
     );
   }
 
+  const pricesHidden = data.every((d) => d.revenue === null);
+  const hasReports = data[0]?.reports !== undefined;
+
   return (
     <div
       className={cn(
@@ -105,7 +113,7 @@ export default function RevenueChart({
             "text-foreground",
           )}
         >
-          Revenue Trend
+          {pricesHidden ? "Report Trend" : "Revenue Trend"}
         </h3>
         <span className={cn("text-xs", "text-muted-foreground")}>
           {dateRange}
@@ -132,28 +140,32 @@ export default function RevenueChart({
             textAnchor={data.length > 10 ? "end" : "middle"}
             height={data.length > 10 ? 80 : 30}
           />
-          <YAxis
-            className="text-muted-foreground"
-            style={{ fontSize: "12px" }}
-          />
+          {!pricesHidden && (
+            <YAxis
+              className="text-muted-foreground"
+              style={{ fontSize: "12px" }}
+            />
+          )}
           <TooltipAny
             contentStyle={CHART_TOOLTIP_STYLE}
             className=""
-            formatter={(value: any) => [
-              typeof value === "number" ? `$${value.toLocaleString()}` : value,
-              "Revenue",
+            formatter={(value: any, name: any) => [
+              name === "Revenue" ? fullMoney(Number(value)) : value,
+              name,
             ]}
           />
           <Legend />
-          <Area
-            type="monotone"
-            dataKey="revenue"
-            stroke={REVENUE_COLOUR}
-            fillOpacity={1}
-            fill="url(#colorRevenueTrend)"
-            name="Revenue"
-          />
-          {data[0]?.reports !== undefined && (
+          {!pricesHidden && (
+            <Area
+              type="monotone"
+              dataKey="revenue"
+              stroke={REVENUE_COLOUR}
+              fillOpacity={1}
+              fill="url(#colorRevenueTrend)"
+              name="Revenue"
+            />
+          )}
+          {hasReports && (
             <Bar
               dataKey="reports"
               fill={REPORTS_COLOUR}
@@ -162,7 +174,7 @@ export default function RevenueChart({
               yAxisId="right"
             />
           )}
-          {data[0]?.reports !== undefined && (
+          {hasReports && (
             <YAxis
               yAxisId="right"
               className="text-muted-foreground"
@@ -173,6 +185,7 @@ export default function RevenueChart({
       </ResponsiveContainer>
 
       {/* Stats below chart */}
+      {!pricesHidden && (
       <div
         className={cn(
           "grid grid-cols-3 gap-4 mt-6 pt-6 border-t",
@@ -194,7 +207,7 @@ export default function RevenueChart({
               "text-foreground",
             )}
           >
-            ${data.reduce((sum, d) => sum + d.revenue, 0).toLocaleString()}
+            {fullMoney(data.reduce((sum, d) => sum + (d.revenue ?? 0), 0))}
           </p>
         </div>
         <div>
@@ -212,10 +225,9 @@ export default function RevenueChart({
               "text-foreground",
             )}
           >
-            $
-            {Math.round(
-              data.reduce((sum, d) => sum + d.revenue, 0) / data.length,
-            ).toLocaleString()}
+            {daily?.average.revenue == null
+              ? "-"
+              : fullMoney(daily.average.revenue)}
           </p>
         </div>
         <div>
@@ -233,10 +245,13 @@ export default function RevenueChart({
               "text-foreground",
             )}
           >
-            ${Math.max(...data.map((d) => d.revenue)).toLocaleString()}
+            {daily?.highest.revenue == null
+              ? "-"
+              : fullMoney(daily.highest.revenue)}
           </p>
         </div>
       </div>
+      )}
     </div>
   );
 }

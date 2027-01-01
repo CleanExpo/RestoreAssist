@@ -49,6 +49,35 @@ describe("RA-7896 invoice PDF — line prices ex GST and inc GST", () => {
     );
   });
 
+  it.each([
+    ["", false],
+    [null, true],
+  ])("prints signs and plain letters as typed, and a footer of %j", async (footer, thanks) => {
+    const pdf = await generateInvoicePDF({
+      invoice: {
+        id: "inv_text",
+        invoiceNumber: "INV-TEXT",
+        status: "SENT",
+        invoiceDate: new Date("2026-10-03T00:00:00Z"),
+        dueDate: new Date("2026-10-17T00:00:00Z"),
+        customerName: "Māori Café",
+        customerEmail: "mock@example.com",
+        ...MIXED_GST_TOTALS,
+        amountPaid: 0,
+        amountDue: MIXED_GST_TOTALS.totalIncGST,
+        footer,
+      },
+      lineItems: [{ ...MIXED_GST_LINES[0], description: "Carpet 12 m² 🙂, 1⅜ inch, ⅓ hour, −5 ℃, ≤ 4 μm, 10⁻³ m⁴, 湿" }, ...MIXED_GST_LINES.slice(1)],
+    });
+    const text = await pdfText(pdf);
+    expect(text).toContain("Maori Café");
+    // A sign the fonts lack is written out, never dropped from a measurement.
+    expect(text.replace(/\s+/g, " ").replace("μ", "µ")).toContain(
+      "12 m² , 1 3/8 inch, 1/3 hour, -5 °C, <= 4 µm, 10^-3 m^4, ?",
+    );
+    expect(text.includes("Thank you for your business!")).toBe(thanks);
+  });
+
   it("prints what a percentage discount took off", async () => {
     // Lines of $195.50, 10% off.
     const pdf = await generateInvoicePDF({
@@ -512,6 +541,18 @@ describe("text someone typed", () => {
     const text = await pdfText(await withDescription("Drying \u{1F4A7} room\r\nSecond\tline\u0007 \u2013 done"));
     expect(text).toMatch(/Drying\s+room/);
     expect(text).toMatch(/Second line - done/);
+  });
+
+  it.each([
+    ["12 \u33A7, 3 \u33A5", "12 m/s, 3 m\u00B3"],
+    ["5 \u338D", "5 \u00B5g"],
+    ["1\u215F2 inch", "1 1/2 inch"],
+    ["10\u2081\u2082 and 10\u207F", "10_12 and 10^n"],
+    ["Item 1\u2460", "Item 1?"],
+    ["Cafe\u0301 T\u014Dtara", "Caf\u00E9 Totara"],
+    ["Brand\u2122 \uFB01t, 5\u20116 mm", "Brand(TM) fit, 5-6 mm"],
+  ])("never turns %s into something else", async (typed, printed) => {
+    expect((await pdfText(await withDescription(typed))).replace(/\s+/g, " ").replace("\u03BC", "\u00B5")).toContain(printed);
   });
 
   it("prints all of a very long word, in good time", async () => {

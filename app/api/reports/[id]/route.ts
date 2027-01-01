@@ -12,6 +12,8 @@ import { parseDate } from "@/lib/parse-date";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
+import { reportCompletedAt } from "@/lib/analytics/report-period";
+import { finishedOn, finishStillToCome, saveEdit } from "@/lib/reports/record-edit";
 import {
   currentReportEquipment,
   withCurrentEquipment,
@@ -399,10 +401,16 @@ export async function PUT(
     });
     if (customer.refusal) return customer.refusal;
 
+    // A finished report can't be finished on a day still to come.
+    if (reportCompletedAt(existingReport) && completionDateParsed) {
+      completionDateParsed = await finishedOn(session.user.id, completionDateParsed);
+      if (!completionDateParsed) return finishStillToCome(request);
+    }
+
     // Update the report with the same field mapping as POST
-    const updatedReport = await prisma.report.update({
+    const updatedReport = await saveEdit(session.user.id, id, (edit, stillOwn, tx) => tx.report.update({
       // Its customer still so as it is written.
-      where: { id, ...own, ...customer.where },
+      where: { ...stillOwn, ...customer.where },
       // What was not sent is left as it is, which somebody may have just changed.
       data: {
         // Basic fields (sanitised)
@@ -469,6 +477,8 @@ export async function PUT(
         // Optional fields
         // RA-1300 — validated parse above; left as it is when not supplied.
         completionDate: completionDateParsed ?? undefined,
+        // Someone giving a date is an edit: it is told from a due date by it.
+        ...edit,
         // RA-8494: a technician's save never writes money; their copy of the
         // report was served without it.
         totalCost: mayPrice ? body.totalCost : undefined,
@@ -494,8 +504,6 @@ export async function PUT(
         ...(body.detailedReport !== undefined
           ? {
               aiDraftHumanEditedAt: new Date(),
-              lastEditedAt: new Date(),
-              lastEditedBy: session.user.id,
               // Editing after ack keeps ownership; regenerating AI clears it.
             }
           : {}),
@@ -522,7 +530,7 @@ export async function PUT(
           },
         },
       },
-    }).catch((error: unknown) => {
+    })).catch((error: unknown) => {
       if (isGone(error)) return null;
       throw error;
     });

@@ -3,7 +3,7 @@
 import { AccountMenu } from "@/components/account/AccountMenu";
 import { Fragment } from "react";
 import type React from "react";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useServerIosShell } from "@/components/capacitor/ShellPlatformProvider";
@@ -46,6 +46,10 @@ import {
   GraduationCap,
 } from "lucide-react";
 import { signOutAndConfirm } from "@/lib/oauth-native";
+import {
+  forgetInterviewCopies,
+  keepOnlyInterviewCopiesOf,
+} from "@/lib/interview/device-copies";
 import { useSession } from "next-auth/react";
 import dynamic from "next/dynamic";
 import toast from "react-hot-toast";
@@ -168,6 +172,10 @@ export default function DashboardShell({
   const [savingMode, setSavingMode] = useState(false);
   const { data: session, status } = useSession();
   const accountId = session?.user?.id;
+  // Before the page in it starts anything of this person's own.
+  useLayoutEffect(() => {
+    if (accountId) keepOnlyInterviewCopiesOf(accountId);
+  }, [accountId]);
   const organizationId = session?.user?.organizationId;
   const scopeVerified = session?.user?.organizationScopeVerified !== false;
   const profileScopeKey = JSON.stringify([
@@ -309,6 +317,8 @@ export default function DashboardShell({
     setSigningOut(true);
     try {
       await signOutAndConfirm();
+      // Not when a session only ran out: whoever it was can carry on.
+      forgetInterviewCopies();
       window.location.href = "/login";
     } catch {
       toast.error("Sign-out could not be completed. Please try again.");

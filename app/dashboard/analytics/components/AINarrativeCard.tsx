@@ -8,7 +8,7 @@
  * and error (muted toast + retry) states per ticket spec. A business with no
  * AI key of its own gets a quiet note with a link instead (RA-8908).
  */
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Sparkles, RefreshCw, AlertCircle } from "lucide-react";
 import toast from "react-hot-toast";
 import Link from "next/link";
@@ -17,16 +17,18 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
-export type NarrativePeriod = "month" | "quarter" | "year";
-
 interface NarrativeResponse {
   narrative: string;
   generatedAt: string;
   cacheHit: boolean;
+  asOf?: string;
 }
 
 interface AINarrativeCardProps {
-  period?: NarrativePeriod;
+  /** The page's filters, as every other card sends them. */
+  filters?: Record<string, string>;
+  /** Told what the summary was read from, so the page can keep its cards together. */
+  onAsOf?: (asOf: string | undefined) => void;
 }
 
 /**
@@ -53,8 +55,11 @@ async function hasNoAnthropicConnection(): Promise<boolean> {
   }
 }
 
+const NO_FILTERS: Record<string, string> = {};
+
 export default function AINarrativeCard({
-  period = "month",
+  filters = NO_FILTERS,
+  onAsOf,
 }: AINarrativeCardProps) {
   const [narrative, setNarrative] = useState<string | null>(null);
   const [generatedAt, setGeneratedAt] = useState<string | null>(null);
@@ -64,22 +69,36 @@ export default function AINarrativeCard({
   const [empty, setEmpty] = useState(false);
   const [needsKey, setNeedsKey] = useState(false);
 
-  const fetchNarrative = useCallback(async () => {
+  // A slower answer to an earlier choice must not replace this one's.
+  const latest = useRef(0);
+  const tellPage = useRef(onAsOf);
+  useEffect(() => {
+    tellPage.current = onAsOf;
+  }, [onAsOf]);
+
+  const fetchNarrative = useCallback(async (refresh = false) => {
+    const mine = ++latest.current;
     setLoading(true);
     setError(null);
     setNeedsKey(false);
     try {
-      if (await hasNoAnthropicConnection()) {
+      const noConnection = await hasNoAnthropicConnection();
+      if (mine !== latest.current) return;
+      if (noConnection) {
         setNeedsKey(true);
         return;
       }
       const url = new URL("/api/analytics/narrative", window.location.origin);
-      url.searchParams.set("period", period);
+      for (const [name, value] of Object.entries(filters)) {
+        url.searchParams.set(name, value);
+      }
       url.searchParams.set("compareTo", "previous");
+      if (refresh) url.searchParams.set("refresh", "1");
 
       const res = await fetch(url);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        if (mine !== latest.current) return;
         // Not a fault, and nobody clicked anything: no toast.
         if (body?.code === "AI_KEY_REQUIRED") {
           setNeedsKey(true);
@@ -88,24 +107,31 @@ export default function AINarrativeCard({
         throw new Error(apiErrorMessage(body) || `Request failed (${res.status})`);
       }
       const data: NarrativeResponse = await res.json();
+      if (mine !== latest.current) return;
       setNarrative(data.narrative);
       setGeneratedAt(data.generatedAt);
       setCacheHit(data.cacheHit);
       setEmpty(
         data.narrative.toLowerCase().includes("no reports in the selected"),
       );
+      tellPage.current?.(data.asOf);
     } catch (err) {
+      if (mine !== latest.current) return;
       const message =
         err instanceof Error ? err.message : "Failed to load narrative";
       setError(message);
       toast.error(message, { id: "narrative-error" });
     } finally {
-      setLoading(false);
+      if (mine === latest.current) setLoading(false);
     }
-  }, [period]);
+  }, [filters]);
 
   useEffect(() => {
     fetchNarrative();
+    // Nor one still on its way when the card is taken off the page.
+    return () => {
+      latest.current += 1;
+    };
   }, [fetchNarrative]);
 
   if (loading) {
@@ -213,7 +239,7 @@ export default function AINarrativeCard({
             </div>
             <button
               type="button"
-              onClick={fetchNarrative}
+              onClick={() => fetchNarrative()}
               aria-label="Retry loading AI narrative"
               className={cn(
                 "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium",
@@ -257,11 +283,11 @@ export default function AINarrativeCard({
                   "text-brand-navy dark:text-brand-gold",
                 )}
               >
-                What changed this {period}
+                What changed in this period
               </h3>
               <button
                 type="button"
-                onClick={fetchNarrative}
+                onClick={() => fetchNarrative(true)}
                 aria-label="Refresh AI narrative"
                 className={cn(
                   "p-1.5 rounded-md transition-colors",

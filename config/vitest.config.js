@@ -21,6 +21,7 @@ export default {
       resolve(repoRoot, "config/vitest.db-guard.ts"),
       // Testing Library's 1 s async wait is too tight for a loaded CI runner (RA-9098).
       resolve(repoRoot, "config/vitest.dom-async-timeout.ts"),
+      resolve(repoRoot, "config/vitest.web-locks.ts"),
     ],
     // Serialize test files — prevents concurrent DB mutations (e.g. backfill
     // deleteMany) from racing against tests that hold long-lived DB fixtures.

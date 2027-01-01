@@ -70,7 +70,7 @@ describe("lookup_iicrc", () => {
   it("field-map anchored lookup agrees with the canonical S500 map", async () => {
     const { matches } = await lookupIicrc({
       inspectionId: "insp_1",
-      query: S500_FIELD_MAP.waterCategory.clauseRef.replace(/^S500:2021 §/u, ""),
+      query: S500_FIELD_MAP.waterCategory.clauseRef.replace(/^S500:2025 §/u, ""),
     });
     expect(matches[0].citation).toBe(S500_FIELD_MAP.waterCategory.clauseRef);
   });

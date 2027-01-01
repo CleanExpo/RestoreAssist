@@ -19,11 +19,10 @@ import {
   addDaysLocalDateInputValue,
 } from "@/lib/invoices/calc";
 import { lineItemsError } from "@/lib/invoices/line-items-error";
-import {
-  ANOTHER_CUSTOMER,
-  forAnotherCustomer,
-  type FormCustomer,
-} from "@/lib/invoices/former-customer";
+import { USUAL_FOOTER } from "@/lib/invoices/usual-footer";
+import { ANSWER_FIRST, type CustomerFields } from "@/lib/invoices/former-customer";
+import { useSameCustomer } from "@/hooks/use-same-customer";
+import { SameCustomerQuestion } from "@/components/invoices/SameCustomerQuestion";
 import { postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
 import { LineExIncPrices } from "@/components/invoices/LineExIncPrices";
 import { DEFAULT_GST_TREATMENT } from "@/lib/gst-rules";
@@ -64,6 +63,7 @@ export default function NewInvoicePage() {
     treatment: gstTreatment,
     ready: gstReady,
     failed: gstFailed,
+    today,
   } = useOrganizationGst();
   // RA-7743: the hook starts at the AU default. Show no tax figure and keep
   // saving disabled until the tenant's own treatment is known.
@@ -79,8 +79,8 @@ export default function NewInvoicePage() {
   // Whose details are in the form, so choosing a client fills them in once.
   const shownClientId = useRef("");
   const customerTouched = useRef(false);
-  // Whoever the details were filled in for.
-  const former = useRef<FormCustomer | null>(null);
+  // Named by the link that opened the page, so the list is still to come.
+  const chosenBeforeList = useRef(false);
 
   // Manual customer details (optional prefill from Restoration Documents / Quote)
   const [customerName, setCustomerName] = useState("");
@@ -89,10 +89,40 @@ export default function NewInvoicePage() {
   const [customerAddress, setCustomerAddress] = useState("");
   const [customerABN, setCustomerABN] = useState("");
 
+  const onScreen: CustomerFields = {
+    name: customerName,
+    email: customerEmail,
+    phone: customerPhone,
+    address: customerAddress,
+    abn: customerABN,
+  };
+  const fillIn = (customer: CustomerFields) => {
+    setCustomerName(customer.name);
+    setCustomerEmail(customer.email);
+    setCustomerPhone(customer.phone);
+    setCustomerAddress(customer.address);
+    setCustomerABN(customer.abn);
+  };
+  const { belongsTo, check: checkCustomer, question } = useSameCustomer({
+    now: onScreen,
+    linked: customerType === "client" && selectedClientId !== "",
+    takeOff: (left) => {
+      shownClientId.current = "";
+      setCustomerType("manual");
+      setSelectedClientId("");
+      fillIn(left);
+    },
+  });
+
   // Invoice details
   const [invoiceDate, setInvoiceDate] = useState(() =>
     toLocalDateInputValue(),
   );
+  // The business's own day, unless a date has been chosen.
+  const dateChosen = useRef(false);
+  useEffect(() => {
+    if (gstReady && !dateChosen.current) setInvoiceDate(today());
+  }, [gstReady, today]);
   const [dueInDays, setDueInDays] = useState(30);
   const [dueDate, setDueDate] = useState(() =>
     addDaysLocalDateInputValue(new Date(), 30),
@@ -123,7 +153,7 @@ export default function NewInvoicePage() {
   const [terms, setTerms] = useState(
     "Payment is due within 30 days from the date of this invoice. Late payments may incur additional charges.",
   );
-  const [footer, setFooter] = useState("Thank you for your business!");
+  const [footer, setFooter] = useState(USUAL_FOOTER);
 
   useEffect(() => {
     const name = searchParams.get("customerName");
@@ -134,6 +164,7 @@ export default function NewInvoicePage() {
     if (email) setCustomerEmail(email);
     if (prefillNotes) setNotes(prefillNotes);
     if (clientIdParam) {
+      chosenBeforeList.current = true;
       setCustomerType("client");
       setSelectedClientId(clientIdParam);
     }
@@ -159,6 +190,7 @@ export default function NewInvoicePage() {
         const insp = data.inspection ?? data;
         // The job's client, unless someone has been chosen or typed meanwhile.
         if (insp.clientId && !customerTouched.current) {
+          chosenBeforeList.current = true;
           setCustomerType("client");
           setSelectedClientId(insp.clientId);
         }
@@ -203,26 +235,46 @@ export default function NewInvoicePage() {
     setDueDate(addDaysLocalDateInputValue(date, parseInt(dueInDays.toString(), 10)));
   }, [invoiceDate, dueInDays]);
 
+  // What is on the form, for the client list to read when it comes.
+  const latest = useRef(onScreen);
+  latest.current = onScreen;
+
   useEffect(() => {
     // Auto-fill customer details once when a client is selected
     if (selectedClientId === shownClientId.current) return;
     const client = clients.find((c) => c.id === selectedClientId);
     if (!client) return;
+    const { name, email, phone, address, abn } = latest.current;
+    const typed =
+      [phone, address, abn].some((value) => value.trim()) ||
+      (name.trim() && name !== searchParams.get("customerName")) ||
+      (email.trim() && email !== searchParams.get("customerEmail"));
+    // The link named a client, and someone started typing before the list came.
+    // Whose details those are isn't known, so the two are never mixed.
+    if (chosenBeforeList.current && typed) {
+      chosenBeforeList.current = false;
+      setCustomerType("manual");
+      setSelectedClientId("");
+      toast(
+        `${client.name}'s details were not filled in, because you had started typing. If this invoice is for them, choose them under Existing Client.`,
+        { duration: 10_000 },
+      );
+      return;
+    }
+    chosenBeforeList.current = false;
     shownClientId.current = client.id;
-    setCustomerName(client.name);
-    setCustomerEmail(client.email);
-    setCustomerPhone(client.phone || "");
-    setCustomerAddress(client.address || "");
-    // A client has no saved ABN, and the last customer's is not theirs.
-    setCustomerABN("");
-    former.current = {
+    const details = {
       name: client.name,
       email: client.email,
       phone: client.phone || "",
       address: client.address || "",
+      // A client has no saved ABN, and the last customer's is not theirs.
       abn: "",
     };
-  }, [selectedClientId, clients]);
+    fillIn(details);
+    belongsTo(details);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each client chosen
+  }, [selectedClientId, clients, searchParams]);
 
   const fetchClients = async () => {
     setLoadingClients(true);
@@ -245,27 +297,6 @@ export default function NewInvoicePage() {
     } finally {
       setLoadingClients(false);
     }
-  };
-
-  /** Takes the former customer off the form once it names another. */
-  const noteAnotherCustomer = () => {
-    const theirs = forAnotherCustomer(former.current, {
-      name: customerName,
-      email: customerEmail,
-      phone: customerPhone,
-      address: customerAddress,
-      abn: customerABN,
-    });
-    if (!theirs) return false;
-    former.current = null;
-    shownClientId.current = "";
-    setCustomerType("manual");
-    setSelectedClientId("");
-    setCustomerPhone(theirs.phone);
-    setCustomerAddress(theirs.address);
-    setCustomerABN(theirs.abn);
-    toast(ANOTHER_CUSTOMER);
-    return true;
   };
 
   const addLineItem = () => {
@@ -356,7 +387,10 @@ export default function NewInvoicePage() {
       return;
     }
 
-    if (noteAnotherCustomer()) return;
+    if (checkCustomer()) {
+      toast.error(ANSWER_FIRST);
+      return;
+    }
 
     const lineError = lineItemsError(lineItems);
     if (lineError) {
@@ -384,7 +418,8 @@ export default function NewInvoicePage() {
         })),
         notes: notes.trim() || null,
         terms: terms.trim() || null,
-        footer: footer.trim() || null,
+        // Emptied, it stays empty: the PDF puts the usual words in for none.
+        footer: footer.trim(),
       };
 
       // Add client relationship
@@ -487,18 +522,17 @@ export default function NewInvoicePage() {
                 <button
                   type="button"
                   onClick={() => {
+                    // Pressed again, it changes nothing: whoever the form was
+                    // filled in for is still who it was filled in for.
+                    if (customerType === "manual") return;
                     setCustomerType("manual");
                     setSelectedClientId("");
-                    // The form still shows the client, and this is someone else.
-                    if (shownClientId.current) {
-                      setCustomerName("");
-                      setCustomerEmail("");
-                      setCustomerPhone("");
-                      setCustomerAddress("");
-                      setCustomerABN("");
-                    }
+                    // With no client chosen, the form is for whoever it was for.
+                    if (!shownClientId.current) return;
+                    // It still shows the client, and this is someone else.
+                    fillIn({ name: "", email: "", phone: "", address: "", abn: "" });
+                    belongsTo(null);
                     shownClientId.current = "";
-                    former.current = null;
                   }}
                   className={`flex items-center gap-2 px-4 py-2 rounded-lg border-2 transition-colors ${
                     customerType === "manual"
@@ -521,7 +555,10 @@ export default function NewInvoicePage() {
                   </label>
                   <select
                     value={selectedClientId}
-                    onChange={(e) => setSelectedClientId(e.target.value)}
+                    onChange={(e) => {
+                      chosenBeforeList.current = false;
+                      setSelectedClientId(e.target.value);
+                    }}
                     required
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                   >
@@ -548,7 +585,7 @@ export default function NewInvoicePage() {
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    onBlur={noteAnotherCustomer}
+                    onBlur={checkCustomer}
                     required
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                   />
@@ -563,7 +600,7 @@ export default function NewInvoicePage() {
                       type="email"
                       value={customerEmail}
                       onChange={(e) => setCustomerEmail(e.target.value)}
-                      onBlur={noteAnotherCustomer}
+                      onBlur={checkCustomer}
                       required
                       className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                     />
@@ -577,6 +614,7 @@ export default function NewInvoicePage() {
                       type="tel"
                       value={customerPhone}
                       onChange={(e) => setCustomerPhone(e.target.value)}
+                      onBlur={checkCustomer}
                       className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                     />
                   </div>
@@ -589,6 +627,7 @@ export default function NewInvoicePage() {
                   <textarea
                     value={customerAddress}
                     onChange={(e) => setCustomerAddress(e.target.value)}
+                    onBlur={checkCustomer}
                     rows={2}
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                   />
@@ -602,9 +641,11 @@ export default function NewInvoicePage() {
                     type="text"
                     value={customerABN}
                     onChange={(e) => setCustomerABN(e.target.value)}
+                    onBlur={checkCustomer}
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                   />
                 </div>
+                {question && <SameCustomerQuestion {...question} />}
               </div>
             )}
           </div>
@@ -852,7 +893,10 @@ export default function NewInvoicePage() {
                 <input
                   type="date"
                   value={invoiceDate}
-                  onChange={(e) => setInvoiceDate(e.target.value)}
+                  onChange={(e) => {
+                    dateChosen.current = true;
+                    setInvoiceDate(e.target.value);
+                  }}
                   required
                   className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                 />

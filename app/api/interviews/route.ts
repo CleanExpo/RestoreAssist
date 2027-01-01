@@ -4,6 +4,12 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
+import { questionsInUse } from "@/lib/interview/complete-interview";
+import {
+  currentAnswers,
+  interviewProgress,
+  ownQuestionIds,
+} from "@/lib/interview/saved-answers";
 
 // GET - List interview sessions for current user
 export async function GET(request: NextRequest) {
@@ -45,9 +51,9 @@ export async function GET(request: NextRequest) {
       where.status = status;
     }
 
-    // Explicit select (CLAUDE.md rule 4) — excludes heavy @db.Text JSON blobs
-    // (answers, autoPopulatedFields, standardsReferences, equipmentRecommendations)
-    // that the list view does not render. Detail route returns the full payload.
+    // Explicit select (CLAUDE.md rule 4) — leaves out the heavy JSON columns the
+    // list has no use for. The answers and questions are only read to count
+    // them, and are not sent.
     const [sessions, total] = await Promise.all([
       prisma.interviewSession.findMany({
         where,
@@ -58,7 +64,18 @@ export async function GET(request: NextRequest) {
           completedAt: true,
           abandonedAt: true,
           totalQuestionsAsked: true,
-          totalAnswersGiven: true,
+          standardsReferences: true,
+          answers: true,
+          responses: {
+            select: {
+              id: true,
+              questionId: true,
+              questionText: true,
+              answerValue: true,
+              answerType: true,
+              answeredAt: true,
+            },
+          },
           estimatedTimeMinutes: true,
           actualTimeMinutes: true,
           userTierLevel: true,
@@ -77,8 +94,27 @@ export async function GET(request: NextRequest) {
       prisma.interviewSession.count({ where }),
     ]);
 
+    // Counted now, as the interview itself counts them: a question can have been
+    // withdrawn since the last answer was saved.
+    const ownQuestions = await questionsInUse(prisma, [
+      ...new Set(sessions.flatMap((s) => ownQuestionIds(s.standardsReferences))),
+    ]);
+    const counted = sessions.map(
+      ({ answers, responses, standardsReferences, ...shown }) => {
+        const progress = interviewProgress(
+          { ...shown, standardsReferences, ownQuestions },
+          currentAnswers(answers, responses),
+        );
+        return {
+          ...shown,
+          totalQuestionsAsked: progress.total,
+          totalAnswersGiven: progress.answered,
+        };
+      },
+    );
+
     return NextResponse.json({
-      sessions,
+      sessions: counted,
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     });
   } catch (error) {

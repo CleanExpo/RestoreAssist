@@ -1,5 +1,5 @@
-/** A customer as an invoice form shows them. */
-export interface FormCustomer {
+/** Who an invoice is for, as an invoice form has it. */
+export interface CustomerFields {
   name: string;
   email: string;
   phone: string;
@@ -7,24 +7,36 @@ export interface FormCustomer {
   abn: string;
 }
 
+const DETAILS = ["phone", "address", "abn"] as const;
+const LABELS = { phone: "phone", address: "address", abn: "ABN" };
+
 const plain = (text: string) => text.trim().toLowerCase();
 
-/**
- * What to keep when the form was filled in for one customer and now names
- * another, or null while it is still the same one. As the server has it, the
- * name and the email both changing makes another customer; one alone is a
- * correction. Whatever still reads as the former customer's is not kept.
- */
-export function forAnotherCustomer(
-  former: FormCustomer | null,
-  now: FormCustomer,
-): Pick<FormCustomer, "phone" | "address" | "abn"> | null {
-  if (!former || !now.name.trim() || !now.email.trim()) return null;
-  if (plain(former.name) === plain(now.name) || plain(former.email) === plain(now.email)) return null;
-  const own = (field: "phone" | "address" | "abn") =>
-    plain(now[field]) === plain(former[field]) ? "" : now[field];
-  return { phone: own("phone"), address: own("address"), abn: own("abn") };
+/** The invoice goes to another address than the one the details were for. */
+export function goesElsewhere(former: CustomerFields, now: CustomerFields): boolean {
+  return plain(former.email) !== plain(now.email);
+}
+
+/** What is still on the form from the customer it was for before. */
+export function carriedOver(former: CustomerFields, now: CustomerFields) {
+  return DETAILS.filter((field) => now[field].trim() && now[field] === former[field]);
+}
+
+/** The form without them. What was typed for the new customer stays. */
+export function withoutFormer(former: CustomerFields, now: CustomerFields): CustomerFields {
+  const left = { ...now };
+  for (const field of carriedOver(former, now)) left[field] = "";
+  if (plain(now.name) === plain(former.name)) left.name = "";
+  return left;
+}
+
+/** "phone, address and ABN", naming only those that are there. */
+export function listDetails(fields: ReturnType<typeof carriedOver>): string {
+  const names = fields.map((field) => LABELS[field]);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
 }
 
 export const ANOTHER_CUSTOMER =
-  "This invoice is now for another customer, so the last one's phone, address and ABN were taken off it. Check the details.";
+  "The last customer's details were taken off this invoice. Enter this customer's.";
+
+export const ANSWER_FIRST = "Say whether this is still the same customer first.";

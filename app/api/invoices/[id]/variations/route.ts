@@ -22,6 +22,7 @@ import {
   invoiceSequenceScope,
   issueInvoiceNumber,
 } from "@/lib/invoices/invoice-number";
+import { billingToday, daysLater } from "@/lib/invoices/billing-day";
 
 // GET /api/invoices/[id]/variations - Get invoice variations
 export async function GET(
@@ -383,9 +384,9 @@ export async function POST(
       // RA-7097 — sequence + create + audit logs in one transaction so a
       // mid-flight failure cannot leave an orphaned sequence number or a
       // variation without custody logs. Mirrors app/api/invoices/route.ts.
-      const year = new Date().getFullYear();
-      const dueDate = new Date();
-      dueDate.setDate(dueDate.getDate() + 30);
+      const invoiceDate = await billingToday(userId);
+      const year = invoiceDate.getUTCFullYear();
+      const dueDate = daysLater(invoiceDate, 30);
 
       const discountAmountPersisted = discountAmount
         ? dollarsToCents(parseFloat(discountAmount))
@@ -408,7 +409,7 @@ export async function POST(
           data: {
             invoiceNumber,
             status: "DRAFT",
-            invoiceDate: new Date(),
+            invoiceDate,
             dueDate,
             customerName: originalInvoice.customerName,
             customerEmail: originalInvoice.customerEmail,
