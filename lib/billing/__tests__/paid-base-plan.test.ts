@@ -7,6 +7,8 @@ vi.mock("@/lib/organization-credits", () => ({
 const findFirst = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // No Founding Trial grant event: only the complimentary row decides here.
+    subscriptionEvent: { findFirst: async () => null },
     featureEntitlement: {
       findFirst: (...args: unknown[]) => findFirst(...args),
     },

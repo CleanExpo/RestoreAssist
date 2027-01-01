@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
     // RA-8043d: one Drive service account is shared by every firm, so any
     // folder a firm shares with it is visible to whoever can browse it. Every
     // self-signup is ADMIN, so browsing that Drive is platform staff work.
-    const operator = verifyPlatformSupportOperator(
+    const operator = await verifyPlatformSupportOperator(
       await verifyAdminFromDb(session),
     );
     if (operator.response) return operator.response;

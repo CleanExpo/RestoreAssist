@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownsRecord } from "@/lib/auth/own-records";
 import { getOrganizationOwner } from "@/lib/organization-credits";
 import { AuthoritySignatoryRole } from "@prisma/client";
 import { withIdempotency } from "@/lib/idempotency";
@@ -34,6 +35,7 @@ export async function GET(
       where: { id: reportId },
       select: {
         userId: true,
+        createdAt: true,
         assignedManagerId: true,
         assignedAdminId: true,
       },
@@ -49,7 +51,7 @@ export async function GET(
 
     // Check permissions
     if (
-      report.userId !== userId &&
+      !(await ownsRecord(userId, report)) &&
       report.assignedManagerId !== userId &&
       report.assignedAdminId !== userId
     ) {
@@ -176,7 +178,7 @@ export async function POST(
 
       // Check permissions
       if (
-        report.userId !== userId &&
+        !(await ownsRecord(userId, report)) &&
         report.assignedManagerId !== userId &&
         report.assignedAdminId !== userId
       ) {

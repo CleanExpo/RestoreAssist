@@ -69,6 +69,14 @@ jobs:
         env:
           HUSKY: "0"
 
+      # RA-9229 -- --ignore-scripts also skips the postinstall that generates
+      # the Prisma client. Playwright loads every spec before it picks the
+      # smoke tests, so one spec importing the client stopped all of them.
+      # Quality Checks has the client when it proves the suite collects; this
+      # job must have it too, or that proof says nothing about this job.
+      - name: Generate Prisma client
+        run: npx --no-install prisma generate
+
       # RA-8054 -- the red runs on 12/11 were runner DNS failures inside this
       # download, not production faults, and each one opened the outage issue.
       # Three attempts with a growing pause ride out a transient resolver or

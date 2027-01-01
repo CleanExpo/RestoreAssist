@@ -62,7 +62,7 @@ const EVERY_TICK = ["storage-mirror", "storage-mirror-recovery", "sync-xero-paym
 describe("dueProductionCrons — each job at its own cadence", () => {
   it("a :00 tick fires the 15-minute, 30-minute and hourly jobs, never a daily one", () => {
     expect(duePaths(PRODUCTION_TICK_SCHEDULE, at("2026-09-22T22:00:00Z"))).toEqual(
-      [...EVERY_TICK, "retry-failed-webhooks", "sync-invoices"].sort(),
+      [...EVERY_TICK, "founding-trial-owed", "retry-failed-webhooks", "sync-invoices"].sort(),
     );
   });
 
@@ -86,6 +86,7 @@ describe("dueProductionCrons — each job at its own cadence", () => {
 
   it("each daily job fires only from its own schedule entry", () => {
     expect(duePaths("11 22 * * *", at("2026-09-22T22:03:00Z"))).toEqual([
+      "founding-trial",
       "trial-reminders",
     ]);
     expect(duePaths("11 23 * * *", at("2026-09-22T23:40:00Z"))).toEqual(["winback"]);
@@ -134,6 +135,8 @@ describe("dueProductionCrons — each job at its own cadence", () => {
       "sync-invoices": 24,
       "sync-xero-payments": 96,
       "trial-reminders": 1,
+      "founding-trial": 1,
+      "founding-trial-owed": 24,
       winback: 1,
     });
   });
@@ -193,6 +196,7 @@ describe("triggerProductionCrons", () => {
     expect(urls).toEqual(
       [
         ...EVERY_TICK,
+        "founding-trial-owed",
         "retry-failed-webhooks",
         "sync-invoices",
         ...dailyCatchUpCrons(TICK_2200).map((c) => c.path),
@@ -232,8 +236,8 @@ describe("triggerProductionCrons", () => {
       write,
     });
     expect(code).toBe(1);
-    // Five tick jobs plus four daily catch-up checks.
-    expect(fetchImpl).toHaveBeenCalledTimes(9);
+    // Six tick jobs plus four daily catch-up checks.
+    expect(fetchImpl).toHaveBeenCalledTimes(10);
     expect(allOutput(write)).toMatch(/storage-mirror.*HTTP 500/);
   });
 
@@ -292,6 +296,8 @@ describe("triggerProductionCrons", () => {
     );
     expect(probed).toEqual([
       `${PRODUCTION_ORIGIN}/api/cron/trial-reminders?dryRun=1`,
+      `${PRODUCTION_ORIGIN}/api/cron/founding-trial?dryRun=1`,
+      `${PRODUCTION_ORIGIN}/api/cron/founding-trial-owed?dryRun=1`,
       `${PRODUCTION_ORIGIN}/api/cron/readings-due?dryRun=1`,
     ]);
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(probed);
@@ -368,7 +374,7 @@ describe("cron-production.yml contract", () => {
   });
 });
 
-const DAILY_PATHS = ["pricing-setup-reminders", "cron-watchdog", "trial-reminders", "winback", "readings-due"];
+const DAILY_PATHS = ["pricing-setup-reminders", "cron-watchdog", "trial-reminders", "founding-trial", "winback", "readings-due"];
 
 describe("RA-8215 — daily slot, hourly catch-up and the manual job input", () => {
   it("a daily slot is the latest HH:00 UTC at or before now", () => {
@@ -387,7 +393,7 @@ describe("RA-8215 — daily slot, hourly catch-up and the manual job input", () 
     );
     // cron-watchdog's slot (20:00) is 7 minutes old: its own line runs it first.
     expect(dailyCatchUpCrons(at("2026-12-11T20:07:00Z")).map((c) => c.path).sort()).toEqual(
-      ["pricing-setup-reminders", "readings-due", "trial-reminders", "winback"],
+      ["founding-trial", "pricing-setup-reminders", "readings-due", "trial-reminders", "winback"],
     );
     expect(dailyCatchUpCrons(at("2026-12-11T21:07:00Z")).map((c) => c.path)).toContain(
       "cron-watchdog",
@@ -473,6 +479,7 @@ describe("triggerProductionCrons — RA-8215 catch-up and the job input", () => 
     });
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
       `${PRODUCTION_ORIGIN}/api/cron/trial-reminders`,
+      `${PRODUCTION_ORIGIN}/api/cron/founding-trial`,
     ]);
   });
 

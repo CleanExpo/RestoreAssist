@@ -14,6 +14,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError } from "@/lib/api-errors";
+import { testHelpersBlocked } from "../_helpers";
 import { invalidateAuthorisationCache } from "@/lib/authorisations/most-recent";
 
 // P1 #19 step 1 of 2: enum mirror of prisma `enum AuthorisationLicenceClass`.
@@ -44,7 +45,8 @@ export async function POST(req: NextRequest) {
   // Vercel preview deploys run with NODE_ENV=production, so we cannot use
   // NODE_ENV to gate. The sandbox Vercel project sets ALLOW_TEST_HELPERS=true;
   // prod does not. Local dev sets it via .env.local for the E2E suite to work.
-  if (process.env.ALLOW_TEST_HELPERS !== "true") {
+  // The shared guard also refuses the live app's own address (../_helpers).
+  if (testHelpersBlocked()) {
     return apiError(req, {
       code: "NOT_FOUND",
       message: "Test helpers are not enabled in this environment",

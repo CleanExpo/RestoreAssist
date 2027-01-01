@@ -310,6 +310,41 @@ describe("auditApiRoute", () => {
     );
   });
 
+  it("classifies the public product MCP as a reviewed public route", () => {
+    const findings = auditApiRoute(
+      "app/api/mcp/route.ts",
+      "export async function POST() { return Response.json({ ok: true }); }",
+    );
+
+    expect(findings.some((f) => f.rule === "api-auth-required")).toBe(false);
+    expect(findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          rule: "public-token-route-review",
+          exception: true,
+          severity: "warning",
+        }),
+      ]),
+    );
+  });
+
+  it("does not exempt a future route nested under the public MCP", () => {
+    const findings = auditApiRoute(
+      "app/api/mcp/admin/route.ts",
+      "export async function POST() { return Response.json({ ok: true }); }",
+    );
+
+    expect(findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          rule: "api-auth-required",
+          exception: false,
+          severity: "error",
+        }),
+      ]),
+    );
+  });
+
   it("does not exempt future nested Job File Audit routes", () => {
     const findings = auditApiRoute(
       "app/api/revenue/job-file-audit/status/route.ts",

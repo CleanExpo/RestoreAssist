@@ -6,7 +6,7 @@
  * `/api/onboarding/status` returns `ai_provider` as the only REQUIRED step:
  * without a workspace key, report generation returns 402 and a trial cannot
  * produce the thing it was advertised for. The dashboard only redirected to
- * onboarding when the URL carried `?welcome=1` (app/dashboard/page.tsx), so a
+ * onboarding when the URL carried `?welcome=1` (app/dashboard/DashboardHome.tsx), so a
  * user who signed up, got distracted and came back the next day saw nothing.
  * `OnboardingModal` is mounted nowhere; `OnboardingGuide` only on
  * pricing-config. Nothing covered the returning user.

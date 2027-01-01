@@ -70,6 +70,9 @@ export type ApiErrorCode =
   | "LEAD_READ_ONLY"
   // RA-8011: a 409 for moving a WON lead to another stage. Final in slice B.
   | "LEAD_WON_FINAL"
+  // RA-7968: a 423 for a change to a job that has ended. The code and status
+  // are shared with the capture screens in lib/inspections/finished-job.ts.
+  | "JOB_FINISHED"
   | "PAYMENT_REQUIRED"
   | "AI_SUBSCRIPTION_INACTIVE"
   | "GOVERNOR_UNAVAILABLE"

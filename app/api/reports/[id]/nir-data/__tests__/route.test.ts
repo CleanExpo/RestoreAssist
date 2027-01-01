@@ -6,6 +6,9 @@ const reportFindUnique = vi.fn();
 const reportUpdate = vi.fn();
 const uploadToCloudinary = vi.fn();
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));

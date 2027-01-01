@@ -22,6 +22,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
 import { Prisma } from "@prisma/client";
@@ -91,7 +92,7 @@ export async function POST(
 
   // Ownership check — photo must belong to an inspection the caller owns
   const photo = await prisma.inspectionPhoto.findFirst({
-    where: { id: photoId, inspection: { userId } },
+    where: { id: photoId, inspection: { ...(await ownRecords(userId)) } },
     select: { id: true, url: true, mimeType: true, metadata: true },
   });
   if (!photo) {

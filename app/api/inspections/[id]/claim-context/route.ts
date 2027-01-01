@@ -6,6 +6,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import { loadClaimContext } from "@/lib/margot/claim-context";
 import { evaluateCompletenessForClaimType } from "@/lib/completeness/claim-type-pack";
+import { jsonIfDemoInspection } from "@/lib/inspections/demo-inspection-json";
 
 /** GET — V1 Phase 4 claim context + completeness pack for an inspection. */
 export async function GET(
@@ -22,6 +23,10 @@ export async function GET(
       });
     }
     const { id } = await params;
+
+    const demo = jsonIfDemoInspection(id, "claim-context", session.user.id);
+    if (demo) return demo;
+
     const tenancy = await assertInspectionReadable(session, id);
     if (!tenancy.ok) {
       return apiError(request, {
