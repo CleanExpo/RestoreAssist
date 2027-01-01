@@ -65,6 +65,8 @@ export function readLocalSnapshot(sessionId: string): SnapshotPayload | null {
 
 export interface UseInterviewAutosaveResult {
   status: AutosaveStatus;
+  /** The interview that is about. */
+  sessionId: string | null;
   lastSavedAt: Date | null;
   /** Push a new answers snapshot. Debounced; local snapshot is immediate. */
   enqueue: (sessionId: string, answers: InterviewQuestionAnswer[]) => void;
@@ -72,6 +74,7 @@ export interface UseInterviewAutosaveResult {
 
 export function useInterviewAutosave(): UseInterviewAutosaveResult {
   const [status, setStatus] = useState<AutosaveStatus>("idle");
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
 
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -104,6 +107,8 @@ export function useInterviewAutosave(): UseInterviewAutosaveResult {
 
       if (!res.ok) throw new Error(`PATCH failed: ${res.status}`);
 
+      // Something newer is waiting its turn, and is not saved yet.
+      if (pendingRef.current !== snapshot) return;
       pendingRef.current = null;
       setStatus("saved");
       setLastSavedAt(new Date(snapshot.savedAt));
@@ -133,6 +138,7 @@ export function useInterviewAutosave(): UseInterviewAutosaveResult {
       // localStorage write is synchronous & immediate (offline safety net).
       writeLocalSnapshot(snapshot);
       pendingRef.current = snapshot;
+      setSessionId(sessionId);
       setStatus("saving");
 
       if (timerRef.current) clearTimeout(timerRef.current);
@@ -151,5 +157,5 @@ export function useInterviewAutosave(): UseInterviewAutosaveResult {
     };
   }, []);
 
-  return { status, lastSavedAt, enqueue };
+  return { status, sessionId, lastSavedAt, enqueue };
 }
