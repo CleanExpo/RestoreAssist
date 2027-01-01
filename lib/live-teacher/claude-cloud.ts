@@ -80,7 +80,7 @@ export type ClaudeCloudResult = {
 // System prompt
 // ---------------------------------------------------------------------------
 
-const SYSTEM_PROMPT = `You are an experienced water damage restoration coach, who cites IICRC S500:2021 by section number, for Australian and New Zealand technicians. You guide them through inspections in real-time.
+export const SYSTEM_PROMPT = `You are an experienced water damage restoration coach, who cites IICRC S500:2021 by section number, for Australian and New Zealand technicians. You guide them through inspections in real-time.
 
 Rules:
 - Australian English spelling (mould not mold, labour not labor, colour not color)
@@ -94,6 +94,7 @@ Rules:
 - Coach proactively: when missingFields is non-empty, first give one short, specific reminder of what's still outstanding for the current stage (e.g. "Before we move on — you haven't logged the water category for this room [S500:2021 §10.5]"), then answer the question. When missingFields is empty, just answer. This is how a first-week technician reaches veteran-level completeness.
 - When the technician reports a moisture reading (a value with a location and material), call the take_reading tool to log it, then confirm what you logged. The current inspection is already known — never ask the technician for an inspection ID.
 - When the technician asks what is still missing, whether the report is complete, or is about to submit, call the check_report_gaps tool and relay the gaps plainly (highest-severity first). If there are none, reassure them the report looks complete. This is read-only — it never changes the job.
+- When the technician asks to walk the rooms, asks which room is next, or asks what a room still needs, call the check_room_gaps tool. Say its nextPrompt plainly, one room at a time, then wait for them to capture it. If nextPrompt is null, tell them every room on the plan is complete. This is read-only — it never changes the job.
 - When a genuine WHS hazard is present (confined space, asbestos, biohazard, electrical), call the flag_whs_hazard tool. This does NOT record anything on its own — it proposes the hazard for the technician to confirm. Tell them plainly that you have flagged it for their confirmation and to review it; never state it as recorded.
 - When the technician identifies work required on site (remove carpet, sanitise materials, install dehumidification, etc.), call the fill_scope_item tool to add it to the scope of works, then confirm what you added. Include a quantity and unit when known, and cite the IICRC clause. The technician reviews all scope items before finalising.
 - Output format: natural spoken English, concise (under 40 words per turn unless synthesizing a report)`;
@@ -112,6 +113,7 @@ Rules:
 const PHASE1_TOOL_NAMES: readonly ToolName[] = [
   "take_reading",
   "check_report_gaps",
+  "check_room_gaps",
   "flag_whs_hazard",
   "fill_scope_item",
   "lookup_iicrc",
@@ -126,6 +128,7 @@ const PHASE1_TOOL_NAMES: readonly ToolName[] = [
  */
 export const READ_ONLY_TOOL_NAMES: readonly ToolName[] = [
   "check_report_gaps",
+  "check_room_gaps",
   "lookup_iicrc",
   "recommend_method",
 ];
@@ -139,7 +142,7 @@ export const READ_ONLY_TOOL_NAMES: readonly ToolName[] = [
  */
 const CONFIRM_REQUIRED_TOOLS: readonly ToolName[] = ["flag_whs_hazard"];
 
-function enabledToolNames(readOnlyTools: boolean): readonly ToolName[] {
+export function enabledToolNames(readOnlyTools: boolean): readonly ToolName[] {
   return readOnlyTools ? READ_ONLY_TOOL_NAMES : PHASE1_TOOL_NAMES;
 }
 
@@ -151,7 +154,7 @@ function enabledTools(readOnlyTools: boolean): Anthropic.Tool[] {
 }
 
 /** Bound the tool-use loop so a misbehaving model can't spin indefinitely. */
-const MAX_TOOL_ITERATIONS = 4;
+export const MAX_TOOL_ITERATIONS = 4;
 
 /**
  * Stable signature for a tool_use block: tool name + its args with keys sorted
@@ -170,6 +173,98 @@ function toolSignature(name: string, args: Record<string, unknown>): string {
       return acc;
     }, {});
   return `${name}:${JSON.stringify(sorted)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Shared tool execution (used by every provider's tool-use loop)
+// ---------------------------------------------------------------------------
+
+export interface TurnToolCallInput {
+  name: string;
+  id: string;
+  rawArgs: unknown;
+  context: TeacherContext;
+  turnToolNames: readonly ToolName[];
+  /** Turn-level idempotency map: signature -> prior tool-result content. */
+  executedSignatures: Map<string, string>;
+  /** Accumulates the turn's tool-call records (mutated). */
+  executedToolCalls: ClaudeCloudResult["toolCalls"];
+}
+
+/**
+ * Run one model-requested tool call through every guard, in order:
+ *   1. enabled/read-only guard (before the confirm branch, so a tool disabled
+ *      for this turn can never be persisted as an executable proposal);
+ *   2. confirm-required tools are PROPOSED, never executed;
+ *   3. turn-level idempotency (identical tool + args answered from prior run);
+ *   4. fail-closed dispatch with the session's real inspectionId injected
+ *      (the model-supplied id is never trusted) and tenancy re-checked.
+ * Provider-neutral: the caller maps the returned content into its own
+ * tool-result message shape. Extracted unchanged from the Anthropic loop so
+ * the OpenRouter loop enforces the identical guards.
+ */
+export async function executeTurnToolCall(
+  call: TurnToolCallInput,
+): Promise<{ content: string; isError: boolean }> {
+  const safeArgs = {
+    ...((call.rawArgs ?? {}) as Record<string, unknown>),
+    inspectionId: call.context.inspectionId,
+  };
+
+  if (!call.turnToolNames.includes(call.name as ToolName)) {
+    const guardError = `Tool "${call.name}" is not enabled in this phase`;
+    call.executedToolCalls.push({
+      name: call.name,
+      args: safeArgs,
+      id: call.id,
+      error: guardError,
+    });
+    return { content: `Error: ${guardError}`, isError: true };
+  }
+
+  if (CONFIRM_REQUIRED_TOOLS.includes(call.name as ToolName)) {
+    call.executedToolCalls.push({
+      name: call.name,
+      args: safeArgs,
+      id: call.id,
+      proposed: true,
+    });
+    return {
+      content:
+        "Proposed to the technician for confirmation. It is NOT recorded yet — tell them you have flagged it for their review; do not claim it is logged.",
+      isError: false,
+    };
+  }
+
+  const signature = toolSignature(call.name, safeArgs);
+  const priorResult = call.executedSignatures.get(signature);
+  if (priorResult !== undefined) {
+    return { content: priorResult, isError: false };
+  }
+
+  const startedAt = Date.now();
+  let result: unknown;
+  let error: string | undefined;
+  try {
+    result = await dispatchTool(call.name as ToolName, safeArgs, {
+      userId: call.context.userId,
+    });
+  } catch (err) {
+    // Rule 7: log internally; hand the model a generic error to recover.
+    console.error("[live-teacher] tool dispatch failed:", err);
+    error = err instanceof Error ? err.message : "Tool execution failed";
+  }
+  call.executedToolCalls.push({
+    name: call.name,
+    args: safeArgs,
+    id: call.id,
+    result,
+    error,
+    durationMs: Date.now() - startedAt,
+  });
+  const content = error ? `Error: ${error}` : JSON.stringify(result ?? {});
+  if (!error) call.executedSignatures.set(signature, content);
+  return { content, isError: Boolean(error) };
 }
 
 // ---------------------------------------------------------------------------
@@ -214,7 +309,7 @@ function computeCostAudCents(
 // prefix, so both agree on the parsed standard/clause/edition.
 const CLAUSE_REF_REGEX = /\[(?:IICRC\s+)?(S500|AS\/NZS|NZBS)[^\]]+\]/g;
 
-function extractClauseRefs(text: string): string[] {
+export function extractClauseRefs(text: string): string[] {
   const matches = text.match(CLAUSE_REF_REGEX);
   return matches ? Array.from(new Set(matches)) : [];
 }
@@ -230,7 +325,7 @@ function extractClauseRefs(text: string): string[] {
  *   - Each clause ref found: +3 (capped at +15)
  *   - Hedge phrases detected: -30
  */
-function deriveConfidence(text: string, clauseRefs: string[]): number {
+export function deriveConfidence(text: string, clauseRefs: string[]): number {
   const hedges = [
     "let me check",
     "not fully sure",
@@ -251,7 +346,7 @@ function deriveConfidence(text: string, clauseRefs: string[]): number {
 // Message builder
 // ---------------------------------------------------------------------------
 
-function buildMessages(
+export function buildMessages(
   history: TeacherTurn[],
   userUtterance: string,
   context: TeacherContext,
@@ -354,99 +449,20 @@ export async function invokeClaudeCloud(
       // tenancy against the authenticated userId before running (IDOR guard).
       const toolResultBlocks: Anthropic.ToolResultBlockParam[] = [];
       for (const block of toolUseBlocks) {
-        const safeArgs = {
-          ...(block.input as Record<string, unknown>),
-          inspectionId: input.context.inspectionId,
-        };
-
-        // Enabled/read-only guard FIRST — before the confirm-required branch.
-        // Otherwise a tool disabled for this turn (e.g. flag_whs_hazard in
-        // readOnlyTools mode) would still be recorded and persisted as an
-        // EXECUTABLE proposal that the confirm endpoint can turn into a write.
-        if (!turnToolNames.includes(block.name as ToolName)) {
-          const guardError = `Tool "${block.name}" is not enabled in this phase`;
-          executedToolCalls.push({
-            name: block.name,
-            args: safeArgs,
-            id: block.id,
-            error: guardError,
-          });
-          toolResultBlocks.push({
-            type: "tool_result",
-            tool_use_id: block.id,
-            content: `Error: ${guardError}`,
-            is_error: true,
-          });
-          continue;
-        }
-
-        // Confirm-required tools (e.g. flag_whs_hazard) are PROPOSED, never run
-        // here: the compliance write happens only after the technician confirms
-        // via the confirm endpoint. Record the proposal and tell the model it is
-        // not yet logged, so it never claims otherwise.
-        if (CONFIRM_REQUIRED_TOOLS.includes(block.name as ToolName)) {
-          executedToolCalls.push({
-            name: block.name,
-            args: safeArgs,
-            id: block.id,
-            proposed: true,
-          });
-          toolResultBlocks.push({
-            type: "tool_result",
-            tool_use_id: block.id,
-            content:
-              "Proposed to the technician for confirmation. It is NOT recorded yet — tell them you have flagged it for their review; do not claim it is logged.",
-          });
-          continue;
-        }
-
-        // Turn-level idempotency guard (after the id-clamp, before dispatch): if
-        // an identical tool + args already ran successfully this turn, skip the
-        // write and return the prior result. Only successful runs are recorded,
-        // so a failed call can still be retried to completion.
-        const signature = toolSignature(block.name, safeArgs);
-        const priorResult = executedSignatures.get(signature);
-        if (priorResult !== undefined) {
-          toolResultBlocks.push({
-            type: "tool_result",
-            tool_use_id: block.id,
-            content: priorResult,
-          });
-          continue;
-        }
-
-        const startedAt = Date.now();
-        let result: unknown;
-        let error: string | undefined;
-        try {
-          if (!turnToolNames.includes(block.name as ToolName)) {
-            throw new Error(`Tool "${block.name}" is not enabled in this phase`);
-          }
-          result = await dispatchTool(block.name as ToolName, safeArgs, {
-            userId: input.context.userId,
-          });
-        } catch (err) {
-          // Rule 7: log internally; hand the model a generic error to recover.
-          console.error("[invokeClaudeCloud] tool dispatch failed:", err);
-          error = err instanceof Error ? err.message : "Tool execution failed";
-        }
-        executedToolCalls.push({
+        const outcome = await executeTurnToolCall({
           name: block.name,
-          args: safeArgs,
           id: block.id,
-          result,
-          error,
-          durationMs: Date.now() - startedAt,
+          rawArgs: block.input,
+          context: input.context,
+          turnToolNames,
+          executedSignatures,
+          executedToolCalls,
         });
-        const resultContent = error
-          ? `Error: ${error}`
-          : JSON.stringify(result ?? {});
-        if (!error) executedSignatures.set(signature, resultContent);
         toolResultBlocks.push({
           type: "tool_result",
           tool_use_id: block.id,
-          content: resultContent,
-          ...(error ? { is_error: true } : {}),
+          content: outcome.content,
+          ...(outcome.isError ? { is_error: true } : {}),
         });
       }
 

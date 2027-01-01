@@ -26,7 +26,6 @@ import {
   DRYING_GOAL_BASIS_SHORT,
   isProgressReading,
   pickReferenceReadings,
-  referencesOnScale,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
 import {
@@ -262,26 +261,15 @@ async function buildReport(
     inspection.dryingGoalRecord?.materialTargets,
     inspection.dryingGoalRecord?.finalReadingsSnapshot,
   );
-  const notShownDry = points.some(({ row, status, goal }) => {
-    if (status === "measured-again") return false;
-    if (status === "above-goal") return true;
-    if (goal?.basis === "reference") return false;
-    // The material's own goal was only measured on another meter scale, or on
-    // one nobody recorded, so the guide value can't call this spot dry.
-    const { references: onScale, onlyOnAnotherScale } = referencesOnScale(allReadings, row);
-    if (onlyOnAnotherScale) return true;
-    if (goal) return false;
-    // Nothing fair to hold it to: fall back on the goal the daily log uses.
-    return row.moistureLevel > resolveDryingGoal(row.surfaceType, onScale, undefined, row.unit).target;
-  });
-  const everySpotJudged = points.length > 0 && points.every((p) => p.status !== "not-compared");
-  let overallDryingStatus = lastDayStatus;
-  if (notShownDry) {
-    if (lastDayStatus === "ACHIEVED") overallDryingStatus = "PROGRESSING";
-  } else if (everySpotJudged) {
-    // A fallback is enough to keep the last day's answer, never to improve on it.
-    overallDryingStatus = "ACHIEVED";
-  }
+  // A spot with nothing fair to hold it to isn't dry, whatever the last day says.
+  const everySpotDry =
+    points.length > 0 &&
+    points.every(({ status }) => status === "at-goal" || status === "measured-again");
+  const overallDryingStatus: DryingStatus = everySpotDry
+    ? "ACHIEVED"
+    : lastDayStatus === "ACHIEVED"
+      ? "PROGRESSING"
+      : lastDayStatus;
 
   const currentAvgMoisture =
     dailyLogs.length > 0 ? dailyLogs[dailyLogs.length - 1].avgMoisture : null;

@@ -21,6 +21,8 @@ interface ProgressRingProps {
   tier: number;
   onQuestionSelect?: (questionId: string) => void;
   allQuestions?: Question[];
+  /** Whether the answers so far mean a question is asked. */
+  isAsked?: (question: Question) => boolean;
   onUpgrade?: (tier: number) => void;
 }
 
@@ -42,6 +44,7 @@ export function ProgressRing({
   tier,
   onQuestionSelect,
   allQuestions = [],
+  isAsked = () => true,
   onUpgrade,
 }: ProgressRingProps) {
   const questionsIn = (tierNum: number) =>
@@ -89,7 +92,7 @@ export function ProgressRing({
    * Handle tier click
    */
   const handleTierClick = (tierNum: number) => {
-    const [first] = questionsIn(tierNum);
+    const first = questionsIn(tierNum).find(isAsked);
     // The page decides whether it can be gone back to yet.
     if (first) onQuestionSelect?.(first.id);
   };
@@ -214,7 +217,7 @@ export function ProgressRing({
                       </p>
                     ) : (
                       <p className="text-xs text-muted-foreground">
-                        {tierQuestions.length} questions
+                        {tierQuestions.filter(isAsked).length} questions
                         {tierNum < tier && ` (Completed)`}
                       </p>
                     )}
