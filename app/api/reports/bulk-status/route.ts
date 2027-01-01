@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
-import { reportCompletedAt } from "@/lib/analytics/report-period";
+import { keptCompletion } from "@/lib/analytics/report-period";
 import { ReportStatus } from "@prisma/client";
 import {
   rateLimit,
@@ -137,20 +137,20 @@ export async function PATCH(request: NextRequest) {
       const updateResult = await prisma.$transaction(async (tx) => {
         if (newStatus !== "DRAFT" && newStatus !== "PENDING") {
           // Finished with no date, or only the one it was due: keep the day the
-          // figures go by, which this change would otherwise move to today.
+          // figures go by, which this change would otherwise move to today. An
+          // archived draft was never finished, so its due date goes.
           const finished = await tx.report.findMany({
-            where: { ...chosen, status: { in: ["APPROVED", "COMPLETED"] } },
+            where: { ...chosen, status: { in: ["APPROVED", "COMPLETED", "ARCHIVED"] } },
             select: {
               id: true,
               status: true,
               completionDate: true,
               lastEditedAt: true,
               createdAt: true,
-              updatedAt: true,
             },
           });
           for (const report of finished) {
-            const completionDate = reportCompletedAt(report);
+            const completionDate = keptCompletion(report);
             if (completionDate?.getTime() === report.completionDate?.getTime()) continue;
             // Only while its date is as it was read: one saved meanwhile stands.
             await tx.report.updateMany({

@@ -2,7 +2,6 @@
  * One reading of the analytics filters, shared by the page, every card and the
  * export, so that no two figures on the screen answer for different reports.
  */
-import { stateFromPostcode } from "@/lib/anz/postcode-state";
 
 const DAY = 24 * 60 * 60 * 1000;
 const PRESET_DAYS: Record<string, number> = {
@@ -231,7 +230,7 @@ export function fullMoney(amount: number): string {
   return `${exact < 0 ? "-" : ""}$${size}`;
 }
 
-/** Hours to one decimal: "1.2", and never "0.0" for work that took some time. */
+/** Hours, or days, to one decimal: "1.2", and never "0.0" for work that took some time. */
 export function shownHours(hours: number): string {
   const tenths = Math.round(hours * 10) / 10;
   return tenths === 0 && hours > 0 ? "<0.1" : tenths.toFixed(1);
@@ -264,22 +263,34 @@ export function isDueDate(date: Date, savedAt: Date): boolean {
 }
 
 /**
+ * The last moment somebody is known to have worked on a report that has this
+ * date. Older reports have no edit on record. A date on one of those that isn't
+ * on a whole minute was stamped by the save that finished it. A chosen day may
+ * as well be when the work was due, so only the report's making speaks for it.
+ * `updatedAt` never does: every export and background save moves it.
+ */
+function workedOn(date: Date, { lastEditedAt, createdAt }: { lastEditedAt?: Date | string | null; createdAt: Date | string }): Date {
+  if (lastEditedAt) return new Date(lastEditedAt);
+  return date.getTime() % 60_000 === 0 ? new Date(createdAt) : date;
+}
+
+const isDraft = (status: string) => status === "DRAFT" || status === "PENDING";
+
+/**
  * When a report was finished, or null while it isn't. An edit to a draft
  * finishes nothing, nor does the date it was due going by. A finished report
  * saved before finishing was dated falls back to when someone last worked on
- * it, else to when it was made: never to `updatedAt`, which every export and
- * background save moves.
+ * it, else to when it was made.
  */
 export function reportCompletedAt(report: {
   status: string;
   completionDate: Date | null;
   lastEditedAt: Date | null;
   createdAt: Date;
-  updatedAt: Date;
 }): Date | null {
-  if (report.status === "DRAFT" || report.status === "PENDING") return null;
-  const { completionDate, lastEditedAt, updatedAt } = report;
-  if (completionDate && !isDueDate(completionDate, lastEditedAt ?? updatedAt)) return completionDate;
+  if (isDraft(report.status)) return null;
+  const { completionDate } = report;
+  if (completionDate && !isDueDate(completionDate, workedOn(completionDate, report))) return completionDate;
   return report.status === "COMPLETED" || report.status === "APPROVED"
     ? (report.lastEditedAt ?? report.createdAt)
     : null;
@@ -292,20 +303,29 @@ export function reportCompletedAt(report: {
 export function shownCompletionDate<T extends Date | string>(report: {
   status: string;
   completionDate?: T | null;
-  lastEditedAt?: Date | string | null;
-  updatedAt: Date | string;
+  lastEditedAt: Date | string | null;
+  createdAt: Date | string;
 }): T | null {
-  const { status, completionDate, lastEditedAt, updatedAt } = report;
-  if (status === "DRAFT" || status === "PENDING" || !completionDate) return null;
-  return isDueDate(new Date(completionDate), new Date(lastEditedAt ?? updatedAt)) ? null : completionDate;
+  const { status, completionDate } = report;
+  if (isDraft(status) || !completionDate) return null;
+  const date = new Date(completionDate);
+  return isDueDate(date, workedOn(date, report)) ? null : completionDate;
+}
+
+/**
+ * The date a report keeps when somebody saves it. Past its draft that is the
+ * finish its figures go by, or none: an edit made after the day it was due
+ * would otherwise read as having finished it on that day.
+ */
+export function keptCompletion(report: Parameters<typeof reportCompletedAt>[0]): Date | null {
+  return isDraft(report.status) ? report.completionDate : reportCompletedAt(report);
 }
 
 /**
  * The one event a report shows in recent activity, and when it happened: its
- * completion, else its last change, else its creation. An edit someone made is
- * a change however soon it came. Any other save within a minute is part of
- * making the report. The period has no say in it, so a report reads the same
- * whichever one is asked for.
+ * completion, else its last change, else its creation. Only an edit someone
+ * made is a change: exports and summaries save the report too. The period has no
+ * say in it, so a report reads the same whichever one is asked for.
  */
 export function reportEvent(
   report: Parameters<typeof reportCompletedAt>[0],
@@ -315,10 +335,11 @@ export function reportEvent(
   if (report.lastEditedAt && report.lastEditedAt > report.createdAt) {
     return { type: "updated", at: report.lastEditedAt };
   }
-  return report.updatedAt.getTime() - report.createdAt.getTime() > 60_000
-    ? { type: "updated", at: report.updatedAt }
-    : { type: "created", at: report.createdAt };
+  return { type: "created", at: report.createdAt };
 }
+
+/** A figure less what is left over from adding decimals. Money is given to the cent it is shown to. */
+const exactly = (n: number) => Math.round(n * 1e6) / 1e6;
 
 /**
  * Percentage change, up or down in the direction the figure moved. A period of
@@ -327,7 +348,7 @@ export function reportEvent(
  * over from adding decimals is nothing.
  */
 export function changePercent(now: number, before: number): number {
-  const [current, previous] = [now, before].map((n) => Math.round(n * 1e6) / 1e6);
+  const [current, previous] = [now, before].map(exactly);
   if (previous === 0) return Math.sign(current) * 100;
   return ((current - previous) / Math.abs(previous)) * 100;
 }
@@ -337,7 +358,9 @@ export function changePercent(now: number, before: number): number {
  * nothing before to measure it against.
  */
 export function shownPercent(now: number, before: number): number | null {
-  if (cents(before) === 0 && cents(now) !== 0) return null;
+  // The same nothing as the change is worked out from, and not half a cent: a
+  // few seconds are little of an hour and still something.
+  if (exactly(before) === 0 && exactly(now) !== 0) return null;
   return Math.round(changePercent(now, before) * 10) / 10 + 0;
 }
 
@@ -451,50 +474,4 @@ export function hazardName(stored: string | null | undefined): string {
     starts.some((start) => words.startsWith(start)),
   );
   return named?.[0] ?? (words ? words[0].toUpperCase() + words.slice(1) : "Other");
-}
-
-const STATES: Record<string, string> = {
-  "new south wales": "NSW",
-  victoria: "VIC",
-  queensland: "QLD",
-  "western australia": "WA",
-  "south australia": "SA",
-  tasmania: "TAS",
-  "northern territory": "NT",
-  "australian capital territory": "ACT",
-};
-const STATE_AT_END = new RegExp(
-  `\\b(${[...Object.values(STATES), ...Object.keys(STATES)].join("|")})[\\s,.]*(?:\\d{4})?[\\s,.]*$`,
-  "i",
-);
-/** The country, but not the end of Western or South Australia. */
-const COUNTRY_AT_END = /(?<!\b(?:western|south)\s*)[\s,.]+(?:Australia|AUS?)[\s,.]*$/i;
-/** Localities named after the queen, not the state. Port Victoria is in South Australia. */
-const VICTORIA_LOCALITY = /\b(?:mount|mt\.?|port|lake)\s+victoria[\s,.\d]*$/i;
-
-/**
- * The state a job is in. An address names it at the end, beside the postcode:
- * a state earlier on is a street or suburb (Victoria Street, Brisbane QLD).
- * Without one, an Australian business's postcode decides, the address's own
- * before the one stored beside it, which can be out of date. A New Zealand
- * postcode can match an Australian one, so it never does. Mount Victoria names
- * no state: only its postcode can.
- */
-export function reportState(report: {
-  propertyAddress: string | null;
-  propertyPostcode: string | null;
-  country?: string | null;
-}): string | null {
-  const address = (report.propertyAddress ?? "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(COUNTRY_AT_END, "");
-  const named = address.match(STATE_AT_END)?.[1].toLowerCase();
-  if (named && !VICTORIA_LOCALITY.test(address)) return STATES[named] ?? named.toUpperCase();
-  if ((report.country ?? "AU") !== "AU") return null;
-  return (
-    stateFromPostcode(address.match(/\b(\d{4})[\s,.]*$/)?.[1]) ??
-    stateFromPostcode(report.propertyPostcode) ??
-    null
-  );
 }

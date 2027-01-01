@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import {
@@ -167,7 +167,7 @@ const ACTIVITY_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: "inspection_started", label: "Inspection started" },
   { value: "inspection_submitted", label: "Inspection submitted" },
   { value: "interview_completed", label: "Interview completed" },
-  { value: "invite_sent", label: "Invite sent" },
+  { value: "invite_sent", label: "Invitations" },
   { value: "invite_accepted", label: "Invite accepted" },
   { value: "member_joined", label: "Member joined" },
 ];
@@ -177,8 +177,8 @@ export default function TeamActivityFeed() {
   const [members, setMembers] = useState<TeamMemberOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const asked = useRef(0);
   const [total, setTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [dateRange, setDateRange] = useState("30");
@@ -188,14 +188,16 @@ export default function TeamActivityFeed() {
   const [showFilters, setShowFilters] = useState(false);
 
   const fetchActivities = useCallback(
-    async (pageNum: number, append = false) => {
+    async (cursor: string | null = null) => {
+      // An answer to what was asked before is not an answer to this.
+      const mine = ++asked.current;
       try {
-        if (pageNum === 1) setLoading(true);
-        else setLoadingMore(true);
+        if (cursor) setLoadingMore(true);
+        else setLoading(true);
         setError(null);
 
         const params = new URLSearchParams();
-        params.set("page", String(pageNum));
+        if (cursor) params.set("cursor", cursor);
         params.set("limit", "25");
         params.set("dateRange", dateRange);
         if (roleFilter !== "ALL") params.set("roleFilter", roleFilter);
@@ -203,6 +205,7 @@ export default function TeamActivityFeed() {
         if (activityType) params.set("activityType", activityType);
 
         const res = await fetch(`/api/team/activity?${params.toString()}`);
+        if (mine !== asked.current) return;
         if (!res.ok) {
           if (res.status === 403) {
             setError("Admin or Manager access required");
@@ -212,31 +215,34 @@ export default function TeamActivityFeed() {
         }
 
         const data = await res.json();
+        if (mine !== asked.current) return;
 
-        if (append) {
+        if (cursor) {
           setActivities((prev) => [...prev, ...(data.activities || [])]);
         } else {
           setActivities(data.activities || []);
         }
         setTotal(data.total ?? 0);
-        setHasMore(data.hasMore ?? false);
-        setPage(pageNum);
-        if (data.members && !append) setMembers(data.members);
+        setNextCursor(data.nextCursor ?? null);
+        if (data.members && !cursor) setMembers(data.members);
       } catch (err) {
+        if (mine !== asked.current) return;
         console.error("Error fetching team activity:", err);
         setError(
           err instanceof Error ? err.message : "Failed to load activity",
         );
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (mine === asked.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [dateRange, roleFilter, userId, activityType],
   );
 
   useEffect(() => {
-    fetchActivities(1);
+    fetchActivities();
   }, [fetchActivities]);
 
   const hasActiveFilters = roleFilter !== "ALL" || !!userId || !!activityType;
@@ -275,7 +281,7 @@ export default function TeamActivityFeed() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => fetchActivities(1)}
+              onClick={() => fetchActivities()}
               disabled={loading}
               className="text-xs"
             >
@@ -528,12 +534,12 @@ export default function TeamActivityFeed() {
             </div>
 
             {/* Load More */}
-            {hasMore && (
+            {nextCursor && (
               <div className="pt-3 text-center">
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => fetchActivities(page + 1, true)}
+                  onClick={() => fetchActivities(nextCursor)}
                   disabled={loadingMore}
                   className="text-xs"
                 >

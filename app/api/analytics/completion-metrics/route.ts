@@ -144,7 +144,6 @@ export async function GET(request: NextRequest) {
         id: true,
         status: true,
         createdAt: true,
-        updatedAt: true,
         completionDate: true,
         lastEditedAt: true,
         hazardType: true,
@@ -208,8 +207,8 @@ export async function GET(request: NextRequest) {
     const medianDays = median(completionTimes);
     const percentiles = calculatePercentiles(completionTimes, [95]);
     const p95Days = percentiles[95] || 0;
-    const shown = (days: number) =>
-      completionTimes.length > 0 ? Math.round(days * 10) / 10 : null;
+    // Not rounded: an hour is a part of a day, and rounds to none of one.
+    const shown = (days: number) => (completionTimes.length > 0 ? days : null);
 
     // Group by hazard type
     const hazardMetrics = new Map<

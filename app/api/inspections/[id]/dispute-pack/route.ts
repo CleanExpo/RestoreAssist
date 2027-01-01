@@ -3,9 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownsRecord } from "@/lib/auth/own-records";
-import { canSeeMoney } from "@/lib/auth/redact-money";
 import { generateDisputePack } from "@/lib/dispute-pack";
-import { notStored, withIdempotency } from "@/lib/idempotency";
+import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   DISPUTE_PACK_INSPECTION_STATUSES,
@@ -41,15 +40,9 @@ export async function POST(
 
   // RA-1266: dispute-pack PDF generation is expensive (evidence
   // aggregation + pdf-lib rendering). Pending-slot guard blocks
-  // double-runs. A later retry makes the pack again (see notStored),
-  // and the ledger name keeps out any pack an earlier version stored.
-  return withIdempotency(request, `${userId}:fresh-file`, async () => {
-    // Every answer is made again on a retry with the same key: a refusal goes by
-    // where the job is now, and a file can't be kept as text.
-    return notStored(await makePack());
-  });
-
-  async function makePack(): Promise<NextResponse> {
+  // double-runs; the binary PDF body bypasses cache via the 1MB cap
+  // (same pattern as generate-detailed).
+  return withIdempotency(request, userId, async () => {
     try {
       const inspection = await prisma.inspection.findUnique({
         where: { id },
@@ -86,9 +79,7 @@ export async function POST(
         });
       }
 
-      const pdfBytes = await generateDisputePack(id, userId, prisma, {
-        prices: await canSeeMoney(session),
-      });
+      const pdfBytes = await generateDisputePack(id, userId, prisma);
 
       const filename = `dispute-pack-${inspection.inspectionNumber}.pdf`;
 
@@ -104,5 +95,5 @@ export async function POST(
         stage: "inspection-dispute-pack",
       });
     }
-  }
+  });
 }

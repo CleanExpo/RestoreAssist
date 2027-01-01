@@ -8,7 +8,6 @@
  * provider, once its trial has ended. A Founding Trial allowance covers only
  * the report in the workspace its grant is bound to.
  */
-import { deliveryRecords } from "./helpers/delivery-records";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -26,10 +25,8 @@ vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => fals
 vi.mock("@/lib/entitlements/require-addon", () => ({
   getReadyWorkspaceOwnedBy: async () => h.workspace,
 }));
-const deliveries = deliveryRecords();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    get idempotencyRecord() { return deliveries; },
     user: { findUnique: async ({ where }: { where: { id: string } }) => h.users[where.id] ?? null },
     featureEntitlement: { findUnique: async () => h.grant },
     report: {
@@ -92,7 +89,6 @@ const OWNERS: Record<string, Record<string, unknown>> = {
 };
 
 beforeEach(() => {
-  deliveries.rows.length = 0;
   vi.clearAllMocks();
   h.users = Object.fromEntries(
     Object.entries(OWNERS).map(([id, plan]) => [

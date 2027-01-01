@@ -2,6 +2,7 @@
  * The analytics figures over one set of reports, run through every route that
  * totals them. The database here applies the filters and pages the routes send.
  */
+import ExcelJS from "exceljs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { matches } from "@/lib/__tests__/helpers/where-matches";
@@ -46,6 +47,25 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
 }));
 vi.mock("@/lib/services/ai/analytics-narrative", () => ({ generateAnalyticsNarrative: writeNarrative }));
 vi.mock("@/lib/prisma", () => {
+  /** Only what a query asks for, as the database gives it: a field left out of it isn't there. */
+  const selected = (row: unknown, { select, take, orderBy }: Selection): unknown => {
+    if (Array.isArray(row)) {
+      const newestFirst = orderBy?.createdAt === "desc" ? -1 : 1;
+      return [...row]
+        .sort((a, b) => (+(a.createdAt ?? 0) - +(b.createdAt ?? 0)) * newestFirst)
+        .slice(0, take)
+        .map((each) => selected(each, { select }));
+    }
+    if (!row || !select) return row;
+    return Object.fromEntries(
+      Object.entries(select)
+        .filter(([, wanted]) => wanted)
+        .map(([name, wanted]) => {
+          const value = (row as Record<string, unknown>)[name];
+          return [name, wanted === true ? value : selected(value, wanted as Selection)];
+        }),
+    );
+  };
   const prisma = {
     // Reports are read only through the client a transaction hands over, which
     // sees the database as it stood at one moment.
@@ -70,16 +90,8 @@ vi.mock("@/lib/prisma", () => {
           db.meanwhile?.();
           db.meanwhile = undefined;
         }
-        // A report's estimates in the order, and as many, as the query asks for.
-        const wanted = select?.estimates;
-        if (!wanted?.take) return page;
-        const newestFirst = wanted.orderBy.createdAt === "desc" ? -1 : 1;
-        return page.map((r) => ({
-          ...r,
-          estimates: [...r.estimates]
-            .sort((a, b) => (+(a.createdAt ?? 0) - +(b.createdAt ?? 0)) * newestFirst)
-            .slice(0, wanted.take),
-        }));
+        if (!select) throw new Error("name the fields the card needs");
+        return page.map((r) => selected(r, { select }));
       },
   };
   return { prisma };
@@ -91,7 +103,12 @@ interface Query {
   take: number;
   skip?: number;
   cursor?: { id: string };
-  select?: { estimates?: { take: number; orderBy: { createdAt: "asc" | "desc" } } };
+  select?: Record<string, unknown>;
+}
+interface Selection {
+  select?: Record<string, unknown>;
+  take?: number;
+  orderBy?: { createdAt?: "asc" | "desc" };
 }
 
 import { canSeeMoney } from "@/lib/auth/redact-money";
@@ -120,6 +137,7 @@ function report(createdAt: Date, over: Record<string, unknown> = {}) {
     status: "DRAFT",
     createdAt,
     updatedAt: finished ? completionDate : createdAt,
+    lastEditedAt: finished ? completionDate : (null as Date | null),
     completionDate: null as Date | null,
     totalCost: 100 as number | null,
     estimates: [] as Array<{ totalIncGST: number; createdAt?: Date; updatedAt?: Date }>,
@@ -291,11 +309,13 @@ describe("analytics figures", () => {
       report(daysAgo(days), { status: "COMPLETED", completionDate: daysAgo(days - 1), updatedAt: daysAgo(days - 1) });
     db.reports = [finished(40), report(daysAgo(5), { updatedAt: daysAgo(5) })];
     expect((await get(main, "dateRange=30days")).body.kpis.avgCompletion).toEqual({
-      value: null, formatted: "None finished", change: "—", count: 0,
+      value: null, formatted: "None finished", change: "—", note: "No times in this period to compare", finished: 0, count: 0,
     });
     // Nor a rise, when it is the period before that has nothing.
     db.reports = [finished(5)];
-    expect((await get(main, "dateRange=30days")).body.kpis.avgCompletion).toMatchObject({ value: 24, change: "—", count: 1 });
+    expect((await get(main, "dateRange=30days")).body.kpis.avgCompletion).toMatchObject({
+      value: 24, change: "—", note: "No times before to compare with", count: 1,
+    });
     db.reports = [];
     expect((await get(completion)).body.overall).toMatchObject({ avgDays: null, medianDays: null, p95Days: null });
   });
@@ -344,7 +364,7 @@ describe("analytics figures", () => {
   // The older limits were 5,000 for the page and 10,000 for the export.
   it.each([5001, 10_001])("counts all %i reports, the last one included", async (length) => {
     db.reports = Array.from({ length }, () => report(daysAgo(2)));
-    Object.assign(db.reports[length - 1], { title: "The last one", totalCost: 777, updatedAt: daysAgo(0.1) });
+    Object.assign(db.reports[length - 1], { title: "The last one", totalCost: 777, updatedAt: daysAgo(0.1), lastEditedAt: daysAgo(0.1) });
     const revenue = (length - 1) * 100 + 777;
     const { kpis } = (await get(main)).body;
     expect([kpis.totalReports.value, kpis.totalRevenue.value]).toEqual([length, revenue]);
@@ -721,9 +741,11 @@ describe("recent activity", () => {
     db.reports = [
       report(daysAgo(60), { title: "Finished long ago, edited today", status: "COMPLETED", completionDate: daysAgo(50), updatedAt: daysAgo(0) }),
       report(daysAgo(60), { title: "Finished this week", status: "COMPLETED", completionDate: daysAgo(3), updatedAt: daysAgo(3) }),
-      report(daysAgo(60), { title: "Edited this week", updatedAt: daysAgo(2) }),
+      report(daysAgo(60), { title: "Edited this week", updatedAt: daysAgo(2), lastEditedAt: daysAgo(2) }),
       report(daysAgo(4), { title: "Begun this week" }),
       report(daysAgo(40), { title: "Untouched" }),
+      // An export saved it, and nobody has worked on it.
+      report(daysAgo(40), { title: "Exported", updatedAt: daysAgo(1) }),
     ];
     expect(await titles("dateRange=7days")).toEqual(["Edited this week", "Finished this week", "Begun this week"]);
     expect(await titles("dateRange=7days&limit=2")).toEqual(["Edited this week", "Finished this week"]);
@@ -1192,4 +1214,61 @@ it("refuses a number that isn't whole instead of rounding it", async () => {
   expect((await get(projections, "days=7")).body.projected).toHaveLength(7);
   expect((await get(projections, "days=100000")).body.projected).toHaveLength(365);
   expect((await get(monthly, "months=1000000000")).body.monthlyData).toHaveLength(60);
+});
+
+it("calls a report finished when it is, though nothing says how long it took", async () => {
+  const at = daysAgo(3);
+  // Made with its finish, or dated before it was made.
+  db.reports = [
+    report(at, { status: "COMPLETED", completionDate: at, lastEditedAt: at }),
+    report(at, { status: "COMPLETED", completionDate: daysAgo(5), lastEditedAt: at }),
+  ];
+  expect((await get(main)).body.kpis.avgCompletion).toMatchObject({
+    value: null, formatted: "No time on record", finished: 2, count: 0,
+  });
+  expect((await get(completion)).body.overall).toMatchObject({ avgDays: null, completedReports: 2 });
+});
+
+it("measures a change in seconds against seconds, not against nothing", async () => {
+  const took = (days: number, seconds: number) =>
+    report(daysAgo(days), { status: "COMPLETED", completionDate: new Date(+daysAgo(days) + seconds * 1000) });
+  db.reports = [took(40, 10), took(5, 20)];
+  const { avgCompletion } = (await get(main, "dateRange=30days")).body.kpis;
+  expect(avgCompletion).toMatchObject({ formatted: "<0.1 hrs", change: "+100%" });
+  expect(avgCompletion.note).toBeUndefined();
+});
+
+it("doesn't round an hour's work to no days", async () => {
+  db.reports = [report(daysAgo(2), { status: "COMPLETED", completionDate: new Date(+daysAgo(2) + 3_600_000) })];
+  const { overall } = (await get(completion)).body;
+  for (const days of [overall.avgDays, overall.medianDays, overall.p95Days]) expect(days).toBeCloseTo(1 / 24, 9);
+});
+
+it("prints in the file the hour its period stops at, and what was left out of it", async () => {
+  db.users.tech = { ...db.users.tech, name: "Tess Tech", email: "tess@example.com" } as never;
+  db.reports = [report(daysAgo(3), { userId: "tech", status: "COMPLETED" })];
+  const body = {
+    dateRange: { from: daysAgo(7).toISOString(), to: NOW.toISOString() }, range: "7days",
+    timeZone: "Australia/Brisbane", userId: "tech", hazardType: "Water", status: "COMPLETED",
+  };
+  const file = async (format: string) => {
+    const res = await (exportReports as Route)(
+      new NextRequest("http://localhost/api/analytics/export", { method: "POST", body: JSON.stringify({ ...body, format }) }),
+    );
+    expect(res.status).toBe(200);
+    return Buffer.from(await res.arrayBuffer());
+  };
+  const asked = [
+    ["Report Period", "20 Dec 2026, 12:00 pm to 27 Dec 2026, 12:00 pm"],
+    ["Time Zone", "Australia/Brisbane"],
+    ["Reports By", "Tess Tech"],
+    ["Hazard Type", "Water"],
+    ["Status", "COMPLETED"],
+  ];
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load((await file("excel")) as never);
+  const rows = workbook.getWorksheet("Summary")!.getSheetValues() as unknown[][];
+  expect(rows.slice(2, 7).map((row) => row.slice(1, 3))).toEqual(asked);
+  const pdf = (await file("pdf")).toString("latin1");
+  for (const [label, value] of asked) expect(pdf).toContain(`(${label}: ${value})`);
 });

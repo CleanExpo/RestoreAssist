@@ -32,11 +32,10 @@ vi.mock("@/lib/prisma", () => {
   const prisma = {
     $transaction: (run: (tx: unknown) => unknown, options: unknown) => {
       transaction(options);
-      return run({ claimProgress });
+      return run({ claimProgress, user: { findUnique: async () => viewer } });
     },
-    user: { findUnique: async () => viewer },
   };
-  // Claims are read only through the client a transaction hands over, which sees
+  // Everything is read only through the client a transaction hands over, which sees
   // the database as it stood at one moment.
   const claimProgress = {
       findMany: (...a: unknown[]) => progressFindMany(...a),
@@ -115,7 +114,7 @@ describe("claims board scope (RA-8043)", () => {
   it("asks for a reach that stays in one business, even for platform support [r8-c55]", async () => {
     // resolveTotalsReach is that reach (lib/auth/__tests__/totals-reach.test.ts).
     await boardAs("ADMIN");
-    expect(reportReach).toHaveBeenCalledWith(expect.anything(), "read");
+    expect(reportReach).toHaveBeenCalledWith(expect.anything(), "read", expect.objectContaining({ claimProgress: expect.anything() }));
   });
 
   it("shows an admin in no business their own claims, and calls them that", async () => {

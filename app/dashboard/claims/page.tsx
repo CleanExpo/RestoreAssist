@@ -164,24 +164,26 @@ async function readClaims(
 
 /**
  * An admin's whole business: its people's reports, less what they made for
- * another business before joining, which `readClaims` leaves out. Null when they
- * are in no business. Comes with how many people have left whose claims it can't include, so the page can say so.
+ * another business before joining. Null when they are in no business. Comes
+ * with how many people have left whose claims it can't include, so the page can
+ * say so. All of it is read through the transaction the claims are read in, so
+ * that nobody who joins or leaves meanwhile is in one list and not the other.
  */
 async function businessReports(
   session: Session,
-): Promise<{ organizationId: string; reports: Prisma.ReportWhereInput; leftOut: number } | null> {
-  const admin = await prisma.user.findUnique({
+  tx: Prisma.TransactionClient,
+): Promise<{ reports: Prisma.ReportWhereInput; leftOut: number } | null> {
+  const admin = await tx.user.findUnique({
     where: { id: session.user.id },
     select: { organizationId: true, role: true },
   });
   if (admin?.role !== "ADMIN" || !admin.organizationId) return null;
-  // First: the reach then goes by the same list of people who have left.
-  const work = await businessWork(admin.organizationId);
-  const reach = await resolveTotalsReach<Prisma.ReportWhereInput>(session, "read");
+  const work = await businessWork(admin.organizationId, tx);
+  const reach = await resolveTotalsReach<Prisma.ReportWhereInput>(session, "read", tx);
   if (!reach.ok) throw new Error(reach.reason);
+  const elsewhere = await madeElsewhere(admin.organizationId, tx);
   return {
-    organizationId: admin.organizationId,
-    reports: { AND: [reach.data, work.reports] },
+    reports: { AND: [{ AND: [reach.data, work.reports] }, { NOT: elsewhere }] },
     leftOut: work.leftOut,
   };
 }
@@ -194,35 +196,29 @@ export default async function ClaimsIndexPage({
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) redirect("/login");
 
+  const asked = await searchParams;
+  const askedFor = Number(asked?.page);
+  const read = (wholeBusiness: boolean) =>
+    prisma.$transaction(
+      async (tx) => {
+        const business = wholeBusiness ? await businessReports(session, tx) : null;
+        const report = business?.reports ?? (await ownRecords(session.user.id, tx));
+        // Joined to ClaimProgress so the index shows only rows that have a progress
+        // record (the rest are read-only reports that haven't entered the lifecycle).
+        return { business, ...(await readClaims(tx, { report }, askedFor)) };
+      },
+      { isolationLevel: "RepeatableRead", maxWait: 10_000, timeout: 20_000 },
+    );
+
   // RA-8043: an admin gets their business's reports; anyone else gets their
   // own. If the business's cannot be worked out, an admin falls back to their
   // own reports, never to every tenant.
-  let business: Awaited<ReturnType<typeof businessReports>> = null;
   let businessFailed = false;
-  try {
-    business = await businessReports(session);
-  } catch (error) {
-    console.error("[claims] business reports", error);
-    businessFailed = true;
-  }
-  const ownScope = business ? {} : await ownRecords(session.user.id);
-
-  const asked = await searchParams;
-  const askedFor = Number(asked?.page);
-  const { total, openCount, reviewCount, pageCount, page, claims, board, order } =
-    await prisma.$transaction(async (tx) => {
-      // Read with the claims, so that someone who joins meanwhile is in neither
-      // list or in both.
-      const report = business
-        ? { AND: [business.reports, { NOT: await madeElsewhere(business.organizationId, tx) }] }
-        : ownScope;
-      // Joined to ClaimProgress so the index shows only rows that have a progress
-      // record (the rest are read-only reports that haven't entered the lifecycle).
-      return readClaims(tx, { report }, askedFor);
-    }, {
-      isolationLevel: "RepeatableRead",
-      maxWait: 10_000,
-      timeout: 20_000,
+  const { business, total, openCount, reviewCount, pageCount, page, claims, board, order } =
+    await read(true).catch((error: unknown) => {
+      console.error("[claims] business reports", error);
+      businessFailed = true;
+      return read(false);
     });
 
   // The page before was cut from another order: a claim may have moved past the

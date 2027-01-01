@@ -37,7 +37,7 @@ import {
   validateRateInRange,
 } from "@/lib/nrpg-rate-ranges";
 import Decimal from "decimal.js";
-import { defaultDescription, lineTotal, NO_RATE_PREFIX, plainUnit } from "@/lib/estimate-lines";
+import { lineTotal } from "@/lib/estimate-lines";
 
 // ─── TYPES ────────────────────────────────────────────────────────────────────
 
@@ -78,7 +78,8 @@ export interface BlockedCostEstimateItem
   rateSource: "none";
 }
 
-export { NO_RATE_PREFIX };
+/** Description prefix on a line whose item type has no configured rate. */
+export const NO_RATE_PREFIX = "No rate configured";
 
 /**
  * A rate outside its NRPG range. It names the field and the contractor's own
@@ -378,8 +379,6 @@ function midpoint(field: keyof typeof NRPG_RATE_RANGES): number {
 // ─── MAIN ESTIMATION FUNCTION ─────────────────────────────────────────────────
 
 interface ScopeItemInput {
-  /** The saved item, which its line then names. */
-  id?: string;
   itemType: string;
   description: string;
   quantity?: number | null;
@@ -538,21 +537,19 @@ function buildEstimateItem(
 ): CostEstimateItem | BlockedCostEstimateItem {
   const config =
     SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(scopeItem.itemType)];
-  // RA-8281: the contractor has a price list, so their own rate is the only
-  // rate. An unset one blocks the estimate, whatever the item is counted in.
-  const [unset] = rates && config?.nrpgField ? blockedRates(rates, [config.nrpgField]) : [];
 
-  if (!config || (!unset && !hasRateFor(scopeItem))) {
-    // No rate for this item type, or none for what it is counted in: emit an
-    // explicit $0 warning line so the required item stays visible on the
-    // estimate (RA-7708).
+  if (!config) {
+    // No rate for this item type: emit an explicit $0 warning line so the
+    // required item stays visible on the estimate (RA-7708).
     const description =
-      scopeItem.description || defaultDescription(scopeItem.itemType);
+      scopeItem.description || getDefaultDescription(scopeItem.itemType);
     return {
-      scopeItemId: scopeItem.id,
-      category: config?.category ?? "Other",
+      category: "Other",
       description: `${NO_RATE_PREFIX}: ${description}`,
-      quantity: quantityPriced(scopeItem),
+      quantity:
+        scopeItem.quantity != null && scopeItem.quantity > 0
+          ? scopeItem.quantity
+          : 1,
       unit: scopeItem.unit || "item",
       rate: 0,
       subtotal: 0,
@@ -569,14 +566,15 @@ function buildEstimateItem(
   let rateSource: "company-config" | "nrpg-midpoint";
 
   if (rates && config.nrpgField) {
-    // An unset rate is never replaced by an NRPG midpoint or $0: the line is
-    // shown blocked (B2). It carries no national range figure.
+    // RA-8281: the contractor has a price list, so their own rate is the only
+    // rate. An unset rate is never replaced by an NRPG midpoint or $0: the
+    // line is shown blocked (B2). It carries no national range figure.
+    const [unset] = blockedRates(rates, [config.nrpgField]);
     if (unset) {
       return {
-        scopeItemId: scopeItem.id,
         category: config.category,
         description:
-          scopeItem.description || defaultDescription(scopeItem.itemType),
+          scopeItem.description || getDefaultDescription(scopeItem.itemType),
         quantity: resolveQuantity(scopeItem, config),
         unit: config.unit,
         rate: null,
@@ -614,10 +612,9 @@ function buildEstimateItem(
   // Items with nrpgField: null are market composites — compliant by convention
 
   return {
-    scopeItemId: scopeItem.id,
     category: config.category,
     description:
-      scopeItem.description || defaultDescription(scopeItem.itemType),
+      scopeItem.description || getDefaultDescription(scopeItem.itemType),
     quantity,
     unit: config.unit,
     rate,
@@ -629,51 +626,12 @@ function buildEstimateItem(
   };
 }
 
-/** What is counted rather than measured: a rate for one job is a rate for one of these. */
-const COUNTED = new Set(["job", "item", "each", "ea", "unit", "visit", "assessment", "test", "$", "set", "kit", "system", "lot", "fee"]);
-
-/**
- * Whether there is a rate for this item in what it is counted in. Five hours
- * can't be charged at a rate for a day, nor four rolls at one for a square
- * metre. An item without a quantity goes at its type's usual one, so its unit
- * only matters when it says the item is hired by other time. "1 job", as the
- * checklists write work nobody has measured, is one of whatever it is rated by.
- */
-export function hasRateFor(item: Pick<ScopeItemInput, "itemType" | "quantity" | "unit">): boolean {
-  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
-  if (!config) return false;
-  const [rated, asked] = [config.unit, item.unit || config.unit].map((unit) => {
-    const name = plainUnit(unit);
-    return COUNTED.has(name) ? "one" : name;
-  });
-  if (rated === asked || (asked === "one" && item.quantity === 1)) return true;
-  const time = (unit: string) => unit === "hr" || unit === "day";
-  return item.quantity == null && !(time(rated) && time(asked));
-}
-
-/** The quantity an item is priced at: its own, or the usual one for its type. */
-export function quantityPriced(item: Pick<ScopeItemInput, "itemType" | "quantity">): number {
-  const config = SCOPE_ITEM_NRPG_CONFIG[resolveScopeItemType(item.itemType)];
-  if (config) return resolveQuantity(item, config);
-  return item.quantity != null && item.quantity >= 0 ? item.quantity : 1;
-}
-
-/** The contingency percentage these items are priced with. */
-export function contingencyPercentageFor(items: ScopeItemInput[]): number {
-  return calculateContingencyPercentage(
-    items
-      .filter(hasRateFor)
-      .map((item) => ({ ...item, itemType: resolveScopeItemType(item.itemType) })),
-  );
-}
-
 function resolveQuantity(
-  scopeItem: Pick<ScopeItemInput, "quantity">,
+  scopeItem: ScopeItemInput,
   config: ScopeItemNRPGConfig,
 ): number {
-  // If a quantity is already set on the scope item, honour it. None at all is
-  // a quantity too: hire set to 0 days isn't charged at the usual five.
-  if (scopeItem.quantity != null && scopeItem.quantity >= 0) {
+  // If a quantity is already set on the scope item, honour it
+  if (scopeItem.quantity != null && scopeItem.quantity > 0) {
     return scopeItem.quantity;
   }
 
@@ -692,6 +650,10 @@ function resolveQuantity(
     default:
       return 1;
   }
+}
+
+function getDefaultDescription(itemType: string): string {
+  return itemType.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 // ─── PRICING CONFIG FETCH ─────────────────────────────────────────────────────

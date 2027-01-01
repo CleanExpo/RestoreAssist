@@ -29,11 +29,13 @@ interface KPIData {
     formatted: string;
     change: string;
   } | null;
-  /** The value is null while no report is finished: there is no average. */
+  /** The value is null while no report has a time to measure: there is no average. */
   avgCompletion: {
     value: number | null;
     formatted: string;
     change: string;
+    /** Why there is no change to show, when there isn't. */
+    note?: string;
   };
   completionRate?: {
     value: number;
@@ -82,6 +84,7 @@ export default function KPICards({ data, loading = false }: KPICardsProps) {
     value: string;
     change: string;
     icon: LucideIcon;
+    note?: string;
   }> = [
     {
       label: "Total Reports",
@@ -105,6 +108,7 @@ export default function KPICards({ data, loading = false }: KPICardsProps) {
       label: "Avg Completion",
       value: kpis.avgCompletion.formatted,
       change: kpis.avgCompletion.change,
+      note: kpis.avgCompletion.note,
       icon: Clock,
     },
   ].filter(
@@ -171,7 +175,7 @@ export default function KPICards({ data, loading = false }: KPICardsProps) {
                   ? "Trending up"
                   : card.change.startsWith("-")
                     ? "Trending down"
-                    : "Nothing before to compare with"}
+                    : (card.note ?? "Nothing before to compare with")}
               </p>
             )}
           </div>

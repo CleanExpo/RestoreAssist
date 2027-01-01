@@ -8,7 +8,6 @@
 import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
 import { MYOBClient } from "./client";
 import { prisma } from "@/lib/prisma";
-import { confirming, createFailed, noted } from "../nir-delivery";
 import type { NIRJobPayload } from "../xero/nir-sync";
 import { getGstTreatment } from "@/lib/gst-rules";
 
@@ -162,19 +161,21 @@ export async function syncNIRJobToMYOB(
       .join(" | "),
   };
 
-  const res = await confirming(() =>
-    fetch(`${companyFileUrl}/Sale/Invoice/Service`, { method: "POST", headers, body: JSON.stringify(sale) }),
-  );
+  const res = await fetch(`${companyFileUrl}/Sale/Invoice/Service`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(sale),
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    await noted(() => markIntegrationError(integrationId, `MYOB error: ${res.statusText}`, "MYOB"));
-    throw createFailed(res.status, `MYOB API error: ${res.statusText} — ${JSON.stringify(err)}`);
+    await markIntegrationError(integrationId, `MYOB error: ${res.statusText}`, "MYOB");
+    throw new Error(
+      `MYOB API error: ${res.statusText} — ${JSON.stringify(err)}`,
+    );
   }
 
   const myobSaleId =
     (res.headers.get("Location") || "").split("/").pop() || "unknown";
-  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "MYOB").catch((error) =>
-    console.error("[MYOB NIR] sync not logged:", error),
-  );
+  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "MYOB");
   return { myobSaleId };
 }

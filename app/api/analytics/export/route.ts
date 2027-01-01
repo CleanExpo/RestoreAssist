@@ -54,6 +54,30 @@ function formatDate(date: Date): string {
   });
 }
 
+/** What was asked for, each with its label. */
+type Asked = Array<[label: string, value: string]>;
+
+/** The name of the clock the dates go by: the reader's, or the server's when theirs isn't known. */
+function clockName(timeZone: string | null | undefined): string {
+  try {
+    return new Intl.DateTimeFormat("en-AU", { timeZone: timeZone || undefined }).resolvedOptions().timeZone;
+  } catch {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  }
+}
+
+/** A moment as the reader's clock shows it: "27 Dec 2026, 12:00 pm". */
+function momentText(at: Date, timeZone: string | null | undefined): string {
+  return at.toLocaleString("en-AU", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: clockName(timeZone),
+  });
+}
+
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
 
@@ -123,9 +147,6 @@ async function exportReports(
     }
     const { start, end } = period;
     const dayOf = calendarDay(body.timeZone);
-    const fromDate = dayOf(start);
-    const toDate = dayOf(end);
-
     const target = await analyticsTarget(userId, body.userId);
     if (!target.ok) return apiError(request, target);
 
@@ -146,6 +167,20 @@ async function exportReports(
     }
     reports.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
+    // What the figures answer for, in the words of the page: the days alone
+    // would hide the hour a period stops at and what was left out of it.
+    const person =
+      body.userId && body.userId !== userId
+        ? await prisma.user.findUnique({ where: { id: body.userId }, select: { name: true, email: true } })
+        : null;
+    const asked: Asked = [
+      ["Report Period", `${momentText(start, body.timeZone)} to ${momentText(end, body.timeZone)}`],
+      ["Time Zone", clockName(body.timeZone)],
+      ["Reports By", person ? person.name || person.email : "Your own"],
+      ["Hazard Type", body.hazardType ?? "All"],
+      ["Status", body.status ?? "All"],
+    ];
+
     // Transform data for export
     const clientOf = clientNamer([...reports, ...previous]);
     const exportData: ExportRow[] = reports.map((report) => ({
@@ -162,9 +197,9 @@ async function exportReports(
     if (body.format === "csv") {
       return handleCSVExport(exportData);
     } else if (body.format === "excel") {
-      return await handleExcelExport(exportData, reports, fromDate, toDate);
+      return await handleExcelExport(exportData, reports, asked);
     }
-    return handlePDFExport(exportData, reports, fromDate, toDate);
+    return handlePDFExport(exportData, reports, asked);
   } catch (err) {
     return fromException(request, err, { stage: "export" });
   }
@@ -184,8 +219,7 @@ function handleCSVExport(data: ExportRow[]): NextResponse {
 async function handleExcelExport(
   data: ExportRow[],
   reports: any[],
-  fromDate: Date,
-  toDate: Date,
+  asked: Asked,
 ): Promise<NextResponse> {
   const workbook = new ExcelJS.Workbook();
 
@@ -199,10 +233,7 @@ async function handleExcelExport(
   const totalRevenue = revenueOf(reports);
 
   summarySheet.addRows([
-    {
-      metric: "Report Period",
-      value: `${formatDate(fromDate)} to ${formatDate(toDate)}`,
-    },
+    ...asked.map(([metric, value]) => ({ metric, value })),
     { metric: "Total Reports", value: reports.length },
     { metric: "Total Revenue", value: formatCurrency(totalRevenue) },
     {
@@ -337,8 +368,7 @@ function drawReportTable(doc: jsPDF, data: ExportRow[], top: number): void {
 function handlePDFExport(
   data: ExportRow[],
   reports: any[],
-  fromDate: Date,
-  toDate: Date,
+  asked: Asked,
 ): NextResponse {
   const doc = new jsPDF({ orientation: "landscape" });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -349,15 +379,14 @@ function handlePDFExport(
   doc.text("Analytics Report", pageWidth / 2, yPosition, { align: "center" });
   yPosition += 15;
 
-  // Date range
+  // The period and the filters
   doc.setFontSize(11);
-  doc.text(
-    `Period: ${formatDate(fromDate)} to ${formatDate(toDate)}`,
-    pageWidth / 2,
-    yPosition,
-    { align: "center" },
-  );
-  yPosition += 15;
+  for (const [label, value] of asked) {
+    const { text, whole } = pdfText(value);
+    doc.text(`${label}: ${whole ? text : `${text || "(can't be shown)"} *`}`, pageWidth / 2, yPosition, { align: "center" });
+    yPosition += 6;
+  }
+  yPosition += 9;
 
   // Summary metrics
   doc.setFontSize(12);

@@ -69,7 +69,6 @@ export const CLIENT_REPORT_SELECT = {
   incidentDate: true,
   completionDate: true,
   createdAt: true,
-  updatedAt: true,
   lastEditedAt: true,
   technicianName: true,
   waterCategory: true,
@@ -323,10 +322,10 @@ function date(...values: unknown[]): Date | null {
 /** The report's date as its PDF prints it: none once it is reopened. */
 function completion(r: Rec): Date | null {
   const completionDate = date(r.completionDate);
-  const updatedAt = date(r.updatedAt);
+  const createdAt = date(r.createdAt);
   const status = str(r.status);
-  if (!completionDate || completionDate > new Date() || !updatedAt || !status) return completionDate;
-  return shownCompletionDate({ status, completionDate, updatedAt, lastEditedAt: date(r.lastEditedAt) });
+  if (!completionDate || completionDate > new Date() || !createdAt || !status) return completionDate;
+  return shownCompletionDate({ status, completionDate, createdAt, lastEditedAt: date(r.lastEditedAt) });
 }
 
 const dateText = (...values: unknown[]): string | null =>

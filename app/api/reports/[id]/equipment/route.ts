@@ -1,3 +1,4 @@
+import { recordEdit } from "@/lib/reports/record-edit";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -111,6 +112,7 @@ export async function POST(
     await prisma.report.update({
       where: { id, ...(await ownRecords(user.id)) },
       data: {
+        ...(await recordEdit(user.id, report)),
         psychrometricAssessment: body.psychrometricAssessment
           ? JSON.stringify(body.psychrometricAssessment)
           : null,

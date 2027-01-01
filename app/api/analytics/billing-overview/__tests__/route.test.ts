@@ -115,12 +115,16 @@ describe("what the panel counts", () => {
   const user = (over: Record<string, unknown>) => ({
     id: "u", subscriptionStatus: null, subscriptionPlan: null, subscriptionId: null,
     trialEndsAt: null, subscriptionEndsAt: null, updatedAt: NOW, createdAt: daysAgo(400),
-    subscriptionEvents: [] as Array<{ eventType: string; createdAt: Date }>, ...over,
+    subscriptionEvents: [] as Array<{ eventType: string; createdAt: Date; payload?: Record<string, string> }>, ...over,
   });
   const event = (eventType: string) => (days: number) => ({ eventType, createdAt: daysAgo(days) });
   const started = event("SUBSCRIPTION_ACTIVATED");
   const returned = event("SUBSCRIPTION_REACTIVATED");
   const ended = event("CANCELED");
+  /** A change of status, as the webhook records it. */
+  const changed = (previousStatus: string, stripeStatus: string) => (days: number) => ({
+    eventType: "TIER_CHANGED", createdAt: daysAgo(days), payload: { previousStatus, stripeStatus },
+  });
   const over = async (users: Array<ReturnType<typeof user>>) => {
     type Where = { where?: Record<string, unknown> };
     userCount.mockImplementation(async ({ where }: Where = {}) => users.filter((u) => matches(u, where)).length);
@@ -247,6 +251,50 @@ describe("what the panel counts", () => {
       user({ subscriptionStatus: "CANCELED", createdAt: daysAgo(10), subscriptionEndsAt: daysAgo(2), subscriptionEvents: [ended(2)] }),
     ]);
     expect(metrics).toMatchObject({ canceledLast30Days: 1, churnRate: 0 });
+  });
+
+  it("adds up what is charged now, and gives on its own what starts when free days end", async () => {
+    const monthly = { subscriptionStatus: "ACTIVE", subscriptionPlan: "Monthly Plan", subscriptionId: "s" };
+    const { mrr, arr, committed, subscriptions } = await over([
+      // Subscribed in the trial: Stripe's first period is what is left of it.
+      user({ ...monthly, trialEndsAt: daysAgo(-40), subscriptionEndsAt: daysAgo(-40) }),
+      // Charged at once, though the trial they left had days to run.
+      user({ ...monthly, trialEndsAt: daysAgo(-5), subscriptionEndsAt: daysAgo(-30) }),
+      // Their free days have ended.
+      user({ ...monthly, trialEndsAt: daysAgo(1), subscriptionEndsAt: daysAgo(-29) }),
+    ]);
+    expect(mrr.total).toBe(198);
+    expect(arr.total).toBe(198 * 12);
+    expect(committed).toEqual({ count: 1, monthly: 99 });
+    expect(subscriptions).toMatchObject({ active: 3, byPlan: { monthly: 2 } });
+  });
+
+  it("counts a subscription that stopped being paid, or was paused, as one that left", async () => {
+    const { metrics } = await over([
+      user({ subscriptionStatus: "ACTIVE", subscriptionEvents: [started(200)] }),
+      user({ subscriptionStatus: "EXPIRED", subscriptionEvents: [started(200), changed("PAST_DUE", "unpaid")(6)] }),
+      user({ subscriptionStatus: "EXPIRED", subscriptionEvents: [started(200), changed("ACTIVE", "paused")(6)] }),
+      // Ran out before the thirty days: not there to lose.
+      user({ subscriptionStatus: "EXPIRED", subscriptionEvents: [started(200), changed("PAST_DUE", "unpaid")(50)] }),
+      // Ran out before them and was paid again in them.
+      user({
+        subscriptionStatus: "ACTIVE",
+        subscriptionEvents: [started(200), changed("ACTIVE", "unpaid")(50), changed("EXPIRED", "active")(9)],
+      }),
+      // Only behind on a payment, and then caught up.
+      user({ subscriptionStatus: "ACTIVE", subscriptionEvents: [started(200), changed("PAST_DUE", "active")(4)] }),
+      // A trial that ran out was never subscribed.
+      user({ subscriptionStatus: "EXPIRED", trialEndsAt: daysAgo(4), subscriptionEndsAt: daysAgo(4) }),
+    ]);
+    expect(metrics).toMatchObject({ canceledLast30Days: 2, churnRate: 50 });
+  });
+
+  it("counts an end noticed without an entry for it", async () => {
+    const { metrics } = await over([
+      user({ subscriptionStatus: "ACTIVE", subscriptionEvents: [started(200)] }),
+      user({ subscriptionStatus: "EXPIRED", subscriptionEndsAt: daysAgo(3), subscriptionEvents: [started(200)] }),
+    ]);
+    expect(metrics).toMatchObject({ canceledLast30Days: 1, churnRate: 50 });
   });
 
   it("reads every count as the database stood at one moment", async () => {

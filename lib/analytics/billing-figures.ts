@@ -65,6 +65,10 @@ export function convertedTrial(now: Date): Prisma.UserWhereInput {
           // Only the end of a subscription the account held marks it cancelled.
           { subscriptionStatus: "CANCELED", subscriptionId: { not: null } },
           { subscriptionEvents: { some: { eventType: { in: [...STARTED] } } } },
+          // Or the end of one is on record as the change it was.
+          ...SUBSCRIBED.map((was) => ({
+            subscriptionEvents: { some: { eventType: CHANGED, payload: { path: ["previousStatus"], equals: was } } },
+          })),
         ],
       },
     ],
@@ -73,15 +77,22 @@ export function convertedTrial(now: Date): Prisma.UserWhereInput {
 
 const STARTED = ["SUBSCRIPTION_ACTIVATED", "SUBSCRIPTION_REACTIVATED"] as const;
 const ENDED = "CANCELED";
+/** Any other change of status, with what it was and what Stripe then said of it. */
+const CHANGED = "TIER_CHANGED";
+const SUBSCRIBED: string[] = ["ACTIVE", "PAST_DUE"];
+/** What Stripe calls a subscription it has stopped: unpaid for too long, run out or paused. */
+const STOPPED: string[] = ["unpaid", "incomplete", "incomplete_expired", "paused", "canceled"];
+const RUNNING: string[] = ["active", "trialing", "past_due"];
+
 /** What an account's history says about when it was subscribed. */
 export const SUBSCRIPTION_HISTORY = {
   subscriptionStatus: true,
   subscriptionEndsAt: true,
   createdAt: true,
   subscriptionEvents: {
-    where: { eventType: { in: [...STARTED, ENDED] } },
+    where: { eventType: { in: [...STARTED, ENDED, CHANGED] } },
     orderBy: { createdAt: "asc" },
-    select: { eventType: true, createdAt: true },
+    select: { eventType: true, createdAt: true, payload: true },
   },
 } satisfies Prisma.UserSelect;
 export type SubscriptionHistory = Prisma.UserGetPayload<{ select: typeof SUBSCRIPTION_HISTORY }>;
@@ -90,9 +101,39 @@ export type SubscriptionHistory = Prisma.UserGetPayload<{ select: typeof SUBSCRI
 export const everSubscribed: Prisma.UserWhereInput = {
   OR: [
     { subscriptionStatus: { in: ["ACTIVE", "PAST_DUE", "CANCELED"] } },
-    { subscriptionEvents: { some: { eventType: { in: [...STARTED, ENDED] } } } },
+    { subscriptionEvents: { some: { eventType: { in: [...STARTED, ENDED, CHANGED] } } } },
   ],
 };
+
+/**
+ * Whether an entry in the history is a subscription beginning or ending. One
+ * that stops being paid, or is paused, has ended as surely as one that was
+ * cancelled, and begins again if it is paid. Null for an entry that is neither,
+ * such as what a checkout bought.
+ */
+function turn({ eventType, payload }: SubscriptionHistory["subscriptionEvents"][number]): "began" | "ended" | null {
+  if (eventType === ENDED) return "ended";
+  if (eventType !== CHANGED) return "began";
+  const { previousStatus, stripeStatus } = (payload ?? {}) as Record<string, unknown>;
+  if (typeof previousStatus !== "string" || typeof stripeStatus !== "string") return null;
+  const was = SUBSCRIBED.includes(previousStatus);
+  if (was && STOPPED.includes(stripeStatus)) return "ended";
+  return !was && RUNNING.includes(stripeStatus) ? "began" : null;
+}
+
+/**
+ * Whether an active subscriber is still in the free days they subscribed
+ * during. Nothing is charged until those end, which is also when the period
+ * Stripe gave them does. Someone charged at once has a period that runs past
+ * the trial they left.
+ */
+export function notYetCharged(
+  account: { trialEndsAt: Date | null; subscriptionEndsAt: Date | null },
+  now: Date,
+): boolean {
+  const { trialEndsAt, subscriptionEndsAt } = account;
+  return !!trialEndsAt && !!subscriptionEndsAt && trialEndsAt > now && subscriptionEndsAt <= trialEndsAt;
+}
 
 /**
  * Who left between two moments. `rate` is over those subscribed at the start,
@@ -107,30 +148,34 @@ export function churn(accounts: SubscriptionHistory[], since: Date, now: Date) {
   let lost = 0;
   let undated = 0;
   for (const account of accounts) {
-    const events = account.subscriptionEvents.filter((event) => event.createdAt <= now);
+    const events = account.subscriptionEvents.flatMap((event) => {
+      const which = event.createdAt <= now ? turn(event) : null;
+      return which ? [{ which, createdAt: event.createdAt }] : [];
+    });
     const before = events.filter((event) => event.createdAt < since).at(-1);
     const after = events.find((event) => event.createdAt >= since);
     // An end that was stamped on the account but has no entry in its history,
-    // which older ones don't.
+    // which older ones don't. A trial that ran out is marked expired too, so
+    // that counts only for an account known to have subscribed.
     const stamped =
-      account.subscriptionStatus === "CANCELED" &&
+      (account.subscriptionStatus === "CANCELED" ||
+        (account.subscriptionStatus === "EXPIRED" && events.at(-1)?.which === "began")) &&
       account.subscriptionEndsAt !== null &&
       account.subscriptionEndsAt >= since &&
       account.subscriptionEndsAt <= now;
     const left =
-      (stamped && before?.eventType !== ENDED) ||
+      (stamped && before?.which !== "ended") ||
       events.some(
-        (event, i) =>
-          event.createdAt >= since && event.eventType === ENDED && events[i - 1]?.eventType !== ENDED,
+        (event, i) => event.createdAt >= since && event.which === "ended" && events[i - 1]?.which !== "ended",
       );
     const current = account.subscriptionStatus === "ACTIVE" || account.subscriptionStatus === "PAST_DUE";
-    if (current && !events.some((event) => event.eventType !== ENDED)) undated += 1;
+    if (current && !events.some((event) => event.which === "began")) undated += 1;
     // Subscribed at the start if the last thing before it was a beginning, or
     // the first thing after it an end. With no history, it goes by the account.
     // An account that wasn't there at the start wasn't subscribed then.
     const subscribed =
       account.createdAt < since &&
-      (before ? before.eventType !== ENDED : after ? after.eventType === ENDED : stamped || current);
+      (before ? before.which === "began" : after ? after.which === "ended" : stamped || current);
     if (left) count += 1;
     if (subscribed) atStart += 1;
     if (subscribed && left) lost += 1;

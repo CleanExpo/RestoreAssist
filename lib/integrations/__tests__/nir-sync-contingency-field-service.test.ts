@@ -21,7 +21,7 @@ vi.mock("../oauth-handler", () => ({
     isExpired: false,
   })),
   markIntegrationError: vi.fn(),
-  logSync: vi.fn(async () => {}),
+  logSync: vi.fn(),
 }));
 
 import type { NIRJobPayload } from "../xero/nir-sync";

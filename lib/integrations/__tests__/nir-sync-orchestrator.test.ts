@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { deliveryRecords } from "./helpers/delivery-records";
 
 const { findFirst, findMany, reportFindFirst, syncXero } = vi.hoisted(() => ({
   findFirst: vi.fn(),
@@ -8,10 +7,8 @@ const { findFirst, findMany, reportFindFirst, syncXero } = vi.hoisted(() => ({
   syncXero: vi.fn(),
 }));
 
-const deliveries = deliveryRecords();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    get idempotencyRecord() { return deliveries; },
     integration: { findFirst, findMany },
     report: { findFirst: reportFindFirst },
     // D-030: the dispatcher asks checkIntegrationAccess before calling a
@@ -56,7 +53,6 @@ const payload = {
 describe("NIR specific integration tenant boundary", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    deliveries.rows.length = 0;
     reportFindFirst.mockResolvedValue({ id: "report-1", userId: "owner-user", workspaceId: "workspace-a" });
   });
 

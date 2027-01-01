@@ -35,6 +35,8 @@ interface BillingData {
     yearly: number;
     formatted: string;
   };
+  /** Subscribed, with the first charge still to come. */
+  committed?: { count: number; monthly: number };
   arr: {
     total: number;
     formatted: string;
@@ -276,6 +278,11 @@ export default function BillingOverview() {
                 `, ${data.subscriptions.byPlan.other} on other plans not counted here`}
             </span>
           </div>
+          {!!data.committed?.count && (
+            <p className="text-xs mt-1 text-muted-foreground">
+              Not counted: {data.committed.count} still in free days, ${data.committed.monthly.toLocaleString("en-AU")} a month from when they end
+            </p>
+          )}
         </div>
 
         {/* ARR */}

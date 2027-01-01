@@ -1,3 +1,4 @@
+import { recordEdit } from "@/lib/reports/record-edit";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -364,6 +365,7 @@ export async function POST(
       where: { id, ...(await ownRecords(session.user.id)) },
       data: {
         moistureReadings: nirDataJson,
+        ...(await recordEdit(session.user.id, report)),
       },
     });
 

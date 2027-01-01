@@ -1,3 +1,4 @@
+import { reportState } from "@/lib/report-state";
 import { ownRecords } from "@/lib/auth/own-records";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -19,7 +20,7 @@ import {
   fullMoney,
   shortMoney,
   shownHours,
-  reportState,
+  reportCompletedAt,
   turnaroundHours,
   totalRevenue as revenueOf,
   type ReportPeriod,
@@ -192,7 +193,9 @@ export async function GET(request: NextRequest) {
       .map(turnaroundHours)
       .filter((hours) => hours !== null);
 
-    // With none finished there is no average, which isn't an average of nothing.
+    // One dated no later than it began is finished too, in no known time.
+    const finished = reportsWithCost.filter(reportCompletedAt).length;
+    // With none timed there is no average, which isn't an average of nothing.
     const averageOf = (hours: number[]) =>
       hours.length > 0 ? hours.reduce((sum, h) => sum + h, 0) / hours.length : null;
     const avgCompletionTime = averageOf(turnaroundTimes);
@@ -443,16 +446,23 @@ export async function GET(request: NextRequest) {
         avgReportValue: {
           value: cents(avgReportValue),
           formatted: fullMoney(avgReportValue),
-          change: changeText(avgReportValue, prevAvgReportValue),
+          change: changeText(cents(avgReportValue), cents(prevAvgReportValue)),
         },
         avgCompletion: {
           value: avgCompletionTime,
-          formatted: avgCompletionTime === null ? "None finished" : `${shownHours(avgCompletionTime)} hrs`,
+          formatted: avgCompletionTime !== null
+            ? `${shownHours(avgCompletionTime)} hrs`
+            : finished > 0 ? "No time on record" : "None finished",
           change:
             avgCompletionTime === null || prevAvgCompletion === null
               ? "—"
               : changeText(avgCompletionTime, prevAvgCompletion),
-          /** How many finished reports the average is over. */
+          /** Why there is no change to show, when there isn't. */
+          ...(avgCompletionTime === null
+            ? { note: "No times in this period to compare" }
+            : prevAvgCompletion === null && { note: "No times before to compare with" }),
+          /** How many reports are finished, and how many of those the average is over. */
+          finished,
           count: turnaroundTimes.length,
         },
       },

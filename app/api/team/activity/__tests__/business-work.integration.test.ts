@@ -42,9 +42,9 @@ beforeAll(async () => {
       },
     });
   // Made for the business they left, though changed and finished since.
-  await report("theirs", day(12), { status: "COMPLETED", completionDate: day(1) });
-  const made = day(2);
-  await report("ours", made, { updatedAt: made });
+  await report("theirs", day(12), { status: "COMPLETED", completionDate: day(1), lastEditedAt: day(1) });
+  // An export or a summary has saved it since, which is nobody's work.
+  await report("ours", day(2), { updatedAt: day(1) });
   await report("sample", day(2), { isSample: true });
   const template = await prisma.formTemplate.create({
     data: {
@@ -59,7 +59,9 @@ beforeAll(async () => {
   // Older than the period, but finished in it.
   const old = await prisma.user.create({ data: { email: `${S}-old@test.local`, role: "USER", organizationId: org.id } });
   people.push(old.id);
-  await report("finished", day(60), { userId: old.id, status: "COMPLETED", completionDate: day(1) });
+  await report("finished", day(60), {
+    userId: old.id, status: "COMPLETED", completionDate: day(1), lastEditedAt: day(1),
+  });
 });
 
 afterAll(async () => {
@@ -69,6 +71,7 @@ afterAll(async () => {
   await prisma.report.deleteMany({ where: { userId: { in: people } } });
   await prisma.inspection.deleteMany({ where: { userId: { in: people } } });
   await prisma.user.updateMany({ where: { id: { in: people } }, data: { organizationId: null } });
+  await prisma.outboundEmailDelivery.deleteMany({ where: { recipient: { startsWith: S } } });
   await prisma.organization.deleteMany({ where: { id: { in: orgs } } });
   await prisma.user.deleteMany({ where: { id: { in: people } } });
 });
@@ -76,7 +79,7 @@ afterAll(async () => {
 interface Feed {
   activities: Array<{ id: string; type: string; description: string; actorId: string; timestamp: string }>;
   total: number;
-  hasMore: boolean;
+  nextCursor: string | null;
 }
 const ask = async (query: string): Promise<Feed> => {
   const res = await GET(new NextRequest(`http://localhost/api/team/activity?dateRange=30&${query}`));
@@ -101,18 +104,29 @@ it.skipIf(!process.env.DATABASE_URL)("finds every event of the kind asked for, h
     data: [
       // Finished first, then hidden behind more than a page of newer drafts.
       ...Array.from({ length: 30 }, (_, n) => ({
-        ...row(n), status: (["COMPLETED", "APPROVED", "ARCHIVED"] as const)[n % 3], completionDate: day(20), updatedAt: day(20),
+        ...row(n), status: (["COMPLETED", "APPROVED", "ARCHIVED"] as const)[n % 3], completionDate: day(20), lastEditedAt: day(20),
       })),
-      ...Array.from({ length: 1100 }, (_, n) => ({ ...row(100 + n), status: "DRAFT" as const, updatedAt: day(1) })),
+      ...Array.from({ length: 1100 }, (_, n) => ({ ...row(100 + n), status: "DRAFT" as const, lastEditedAt: day(1) })),
     ],
   });
   const seen: string[] = [];
-  for (let page = 1; ; page++) {
-    const { activities, total, hasMore } = await ask(`activityType=report_completed&userId=${userId}&limit=10&page=${page}`);
-    expect(total).toBe(31); // these and the one finished in the first test
+  let at = "";
+  do {
+    const { activities, total, nextCursor } = await ask(
+      `activityType=report_completed&userId=${userId}&limit=10${at && `&cursor=${encodeURIComponent(at)}`}`,
+    );
+    // These and the one finished in the first test, then the one below as well.
+    expect(total).toBe(at ? 32 : 31);
     seen.push(...activities.map((a) => a.id));
-    if (!hasMore) break;
-  }
+    // Something new at the top moves nobody onto a second page.
+    if (!at) {
+      await prisma.report.create({
+        data: { ...row(99), status: "COMPLETED", completionDate: new Date(), lastEditedAt: new Date() },
+      });
+    }
+    at = nextCursor ?? "";
+  } while (at);
+  expect(seen).toHaveLength(31);
   expect(new Set(seen).size).toBe(31);
   expect((await ask(`activityType=report_updated&userId=${userId}`)).total).toBe(1100);
 });
@@ -138,4 +152,88 @@ it.skipIf(!process.env.DATABASE_URL)("shows nothing for someone outside the team
   const one = await ask(`userId=${people[3]}&limit=100`);
   expect(one.total).toBeGreaterThan(0);
   for (const { actorId } of one.activities) expect(actorId).toBe(people[3]);
+});
+
+it.skipIf(!process.env.DATABASE_URL)("shows an edit to a report finished before the period, by whoever made it", async () => {
+  const userId = people[3];
+  const edited = day(4);
+  await prisma.report.create({
+    data: {
+      id: `${S}-edited`, jobNumber: `${S}-edited`, title: "Edited", clientName: "C", propertyAddress: "1 Test St",
+      hazardType: "WATER", insuranceType: "HOME", userId, createdAt: day(60), status: "COMPLETED",
+      completionDate: day(40), lastEditedAt: edited, lastEditedBy: userId,
+    },
+  });
+  // Past the day the test before filled.
+  const older = `cursor=${encodeURIComponent(`${day(3).toISOString()}_`)}x`;
+  const events = (await ask(`userId=${userId}&limit=100&${older}`)).activities.filter((a) => a.id.includes(`${S}-edited`));
+  expect(events).toMatchObject([{ type: "report_updated", timestamp: edited.toISOString(), actorId: userId }]);
+});
+
+it.skipIf(!process.env.DATABASE_URL)("says what is known of each invitation, and when and as what people joined", async () => {
+  const [ownerId, , technicianId] = people;
+  const organizationId = orgs[0];
+  const sender = await prisma.user.create({ data: { email: `${S}-manager@test.local`, role: "MANAGER", organizationId } });
+  const joiner = await prisma.user.create({
+    data: { email: `${S}-joiner@test.local`, role: "MANAGER", organizationId, createdAt: day(50) },
+  });
+  people.push(sender.id, joiner.id);
+  const invite = (name: string, createdAt: Date, over: Record<string, unknown> = {}) =>
+    prisma.userInvite.create({
+      data: {
+        token: `${S}-${name}-${createdAt.getTime()}`, email: `${S}-${name}@test.local`, role: "USER",
+        organizationId, createdById: sender.id, expiresAt: day(-1), createdAt, ...over,
+      } as never,
+    });
+  const delivery = (name: string, status: string, createdAt: Date) =>
+    prisma.outboundEmailDelivery.create({
+      data: {
+        idempotencyKey: `team-invite-new:${sender.id}:${S}-${name}-${createdAt.getTime()}`, kind: "TEAM_INVITE_NEW",
+        recipient: `${S}-${name}@test.local`, status, payloadHash: "x", createdAt,
+      },
+    });
+  const soon = (at: Date) => new Date(at.getTime() + 500);
+  await invite("sent", day(3));
+  await delivery("sent", "SENT", soon(day(3)));
+  await invite("failed", day(3));
+  await delivery("failed", "FAILED", soon(day(3)));
+  await invite("waiting", day(3));
+  await delivery("waiting", "AMBIGUOUS", soon(day(3)));
+  // The second one's email says nothing of the first's.
+  await invite("twice", day(9));
+  await invite("twice", day(3));
+  await delivery("twice", "SENT", soon(day(3)));
+  // Invited as a technician, and made a manager since.
+  const usedAt = day(5);
+  await invite("joiner", day(6), { usedAt, acceptedUserId: joiner.id, acceptanceProvider: "password" });
+  const changed = day(2);
+  await invite("joiner", changed, {
+    role: "MANAGER", usedAt: changed, createdById: ownerId, acceptanceProvider: "role-change-audit",
+  });
+
+  const said = async (type: string, userId = "") =>
+    (await ask(`activityType=${type}&userId=${userId}&limit=100`)).activities.map((a) => a.description.replaceAll(`${S}-`, ""));
+  expect((await said("invite_sent")).sort()).toEqual([
+    "created an invitation for failed@test.local as Technician, but its email wasn't sent",
+    "created an invitation for joiner@test.local as Technician",
+    "created an invitation for twice@test.local as Technician",
+    "created an invitation for waiting@test.local as Technician. Its email isn't confirmed yet",
+    "invited sent@test.local as Technician",
+    "invited twice@test.local as Technician",
+  ]);
+  expect((await ask("activityType=invite_accepted")).activities).toMatchObject([
+    { actorId: joiner.id, timestamp: usedAt.toISOString(), description: "accepted invitation and joined as Technician" },
+  ]);
+  expect((await ask(`activityType=member_joined&userId=${joiner.id}`)).activities).toMatchObject([
+    { description: "joined the team as Technician", timestamp: usedAt.toISOString() },
+  ]);
+  // No invitation on record: the role they have now isn't the one they joined with.
+  expect(await said("member_joined", sender.id)).toEqual(["joined the team"]);
+  // They came from another business, and nothing says when.
+  expect(await said("member_joined", technicianId)).toEqual([]);
+});
+
+it.skipIf(!process.env.DATABASE_URL)("refuses a place it never gave", async () => {
+  const res = await GET(new NextRequest("http://localhost/api/team/activity?cursor=2"));
+  expect(res.status).toBe(400);
 });

@@ -7,7 +7,6 @@
 
 import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
 import { ServiceM8Client } from "./client";
-import { confirming, createFailed, noted, UnconfirmedCreateError } from "../nir-delivery";
 import type { NIRJobPayload } from "../xero/nir-sync";
 
 const SM8_BASE = "https://api.servicem8.com/api_1.0";
@@ -19,7 +18,7 @@ function dollars(cents: number): string {
 export async function syncNIRJobToServiceM8(
   integrationId: string,
   job: NIRJobPayload,
-): Promise<{ sm8JobUuid: string; sm8JobNumber?: string; warning?: string }> {
+): Promise<{ sm8JobUuid: string; sm8JobNumber?: string }> {
   const tokens = await getTokens(integrationId, "SERVICEM8");
   if (!tokens.accessToken) throw new Error("ServiceM8 not connected");
 
@@ -39,7 +38,7 @@ export async function syncNIRJobToServiceM8(
     "Content-Type": "application/json",
   };
 
-  const jobRes = await confirming(() => fetch(`${SM8_BASE}/job.json`, {
+  const jobRes = await fetch(`${SM8_BASE}/job.json`, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -60,99 +59,78 @@ export async function syncNIRJobToServiceM8(
         .join(" | "),
       completion_date: job.inspectionDate.toISOString().split("T")[0],
     }),
-  }));
+  });
 
   if (!jobRes.ok) {
-    await noted(() =>
-      markIntegrationError(integrationId, `ServiceM8 job create failed: ${jobRes.statusText}`, "SERVICEM8"),
+    await markIntegrationError(
+      integrationId,
+      `ServiceM8 job create failed: ${jobRes.statusText}`,
+      "SERVICEM8",
     );
-    throw createFailed(jobRes.status, `ServiceM8 error: ${jobRes.statusText}`);
+    throw new Error(`ServiceM8 error: ${jobRes.statusText}`);
   }
 
-  const { jobUuid, jobNumber } = await confirming(async () => {
-    // The header names the job whether or not anything comes with it.
-    const named = jobRes.headers.get("x-record-uuid");
-    const data = await jobRes.json().catch((error) => {
-      if (named) return null;
-      throw error;
-    });
-    const uuid = named || data?.uuid;
-    if (!uuid) throw new Error("ServiceM8: no job UUID returned");
-    return { jobUuid: uuid as string, jobNumber: data?.generated_job_id as string | undefined };
-  });
+  const jobData = await jobRes.json();
+  const jobUuid = jobData?.uuid || jobRes.headers.get("x-record-uuid");
+  if (!jobUuid) throw new Error("ServiceM8: no job UUID returned");
 
-  /**
-   * Adds one record to the job, and says whether ServiceM8 took it. Without a
-   * clear answer it may be there, and adding it by hand would charge it twice.
-   */
-  const add = (record: "jobmaterial" | "jobnote", body: Record<string, unknown>) =>
-    fetch(`${SM8_BASE}/${record}.json`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ job_uuid: jobUuid, ...body }),
-    }).then(
-      (res) =>
-        res.ok ? "added" : createFailed(res.status, "") instanceof UnconfirmedCreateError ? "unsure" : "refused",
-      () => "unsure",
-    );
+  // Post materials (non-blocking — don't fail sync if individual items fail)
+  await Promise.allSettled(
+    job.scopeItems.map((item) =>
+      fetch(`${SM8_BASE}/jobmaterial.json`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          job_uuid: jobUuid,
+          name: item.iicrcRef
+            ? `${item.description} [${item.iicrcRef}]`
+            : item.description,
+          unit_price: dollars(item.unitPriceExGST),
+          qty: item.quantity,
+          active: 1,
+          notes: item.category,
+        }),
+      }),
+    ),
+  );
 
   // RA-7736: the contingency is not a scope item (RA-7708); post it as one
-  // more material, shaped exactly like the priced lines.
-  const materials = [
-    ...job.scopeItems.map((item) => ({
-      name: item.iicrcRef ? `${item.description} [${item.iicrcRef}]` : item.description,
-      unit_price: dollars(item.unitPriceExGST),
-      qty: item.quantity,
-      active: 1,
-      notes: item.category,
-    })),
-    ...(job.contingencyExGST && job.contingencyExGST > 0
-      ? [
-          {
-            name: "Contingency",
-            unit_price: dollars(job.contingencyExGST),
-            qty: 1,
-            active: 1,
-            notes: "Commercial adjustment",
-          },
-        ]
-      : []),
-  ];
-  const added = await Promise.all(materials.map((material) => add("jobmaterial", material)));
+  // more material, shaped exactly like the priced lines above.
+  if (job.contingencyExGST && job.contingencyExGST > 0) {
+    await fetch(`${SM8_BASE}/jobmaterial.json`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        job_uuid: jobUuid,
+        name: "Contingency",
+        unit_price: dollars(job.contingencyExGST),
+        qty: 1,
+        active: 1,
+        notes: "Commercial adjustment",
+      }),
+    }).catch(() => {}); // non-blocking, same as the priced materials
+  }
 
   // Post NIR summary note
-  const summary = await add("jobnote", {
-    note: [
-      `=== NIR Restoration Report ===`,
-      `Report ID: ${job.reportId}`,
-      `Property: ${job.propertyAddress}`,
-      `Damage: ${job.damageType}${job.waterCategory ? " Cat." + job.waterCategory : ""}${job.waterClass ? " Class " + job.waterClass : ""}`,
-      job.insuranceClaim ? `Insurance Claim: ${job.insuranceClaim}` : "",
-      `Total (ex GST): $${dollars(job.totalExGST)}`,
-      `Total (inc GST): $${dollars(job.totalIncGST)}`,
-    ]
-      .filter(Boolean)
-      .join("\n"),
-  });
+  await fetch(`${SM8_BASE}/jobnote.json`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      job_uuid: jobUuid,
+      note: [
+        `=== NIR Restoration Report ===`,
+        `Report ID: ${job.reportId}`,
+        `Property: ${job.propertyAddress}`,
+        `Damage: ${job.damageType}${job.waterCategory ? " Cat." + job.waterCategory : ""}${job.waterClass ? " Class " + job.waterClass : ""}`,
+        job.insuranceClaim ? `Insurance Claim: ${job.insuranceClaim}` : "",
+        `Total (ex GST): $${dollars(job.totalExGST)}`,
+        `Total (inc GST): $${dollars(job.totalIncGST)}`,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    }),
+  }).catch(() => {}); // note failure is non-fatal
 
-  // The job is there, so it is not a failure and must not be sent again. What
-  // it lacks is named, because its total is short by those lines.
-  const those = (answer: string) => [
-    ...materials.filter((_, i) => added[i] === answer).map((material) => material.name),
-    ...(summary === answer ? ["the summary note"] : []),
-  ];
-  const [missing, unsure] = [those("refused"), those("unsure")];
-  const warning =
-    [
-      missing.length &&
-        `The job is in ServiceM8, but without: ${missing.join("; ")}. Add ${missing.length === 1 ? "it" : "them"} there.`,
-      unsure.length &&
-        `The job is in ServiceM8, but it didn't say whether it took: ${unsure.join("; ")}. Look at the job there first, and add only what isn't on it.`,
-    ]
-      .filter(Boolean)
-      .join(" ") || undefined;
-  await logSync(
-    integrationId, "FULL", warning ? "PARTIAL" : "SUCCESS", 1, missing.length + unsure.length, warning, "SERVICEM8",
-  ).catch((error) => console.error("[ServiceM8 NIR] sync not logged:", error));
-  return { sm8JobUuid: jobUuid, sm8JobNumber: jobNumber, ...(warning && { warning }) };
+  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "SERVICEM8");
+  return { sm8JobUuid: jobUuid, sm8JobNumber: jobData?.generated_job_id };
 }

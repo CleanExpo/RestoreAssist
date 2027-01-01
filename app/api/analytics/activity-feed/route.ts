@@ -152,7 +152,6 @@ export async function GET(request: NextRequest) {
       clientName: true,
       status: true,
       createdAt: true,
-      updatedAt: true,
       completionDate: true,
       lastEditedAt: true,
       hazardType: true,
@@ -183,7 +182,6 @@ export async function GET(request: NextRequest) {
               OR: [
                 { completionDate: during },
                 { lastEditedAt: during },
-                { updatedAt: during },
                 { createdAt: during },
               ],
             },

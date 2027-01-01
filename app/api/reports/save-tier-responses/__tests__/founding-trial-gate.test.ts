@@ -144,7 +144,11 @@ describe("POST /api/reports/save-tier-responses — founding-trial grant", () =>
     expectOwnerGrantLookup();
     expect(reportUpdate).toHaveBeenCalledExactlyOnceWith({
       where: { id: "report-1" },
-      data: { tier2Responses: JSON.stringify({ q1: "yes" }) },
+      data: {
+        tier2Responses: JSON.stringify({ q1: "yes" }),
+        lastEditedBy: expect.any(String),
+        lastEditedAt: expect.any(Date),
+      },
     });
   });
 

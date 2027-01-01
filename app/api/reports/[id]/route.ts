@@ -13,6 +13,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 import { reportCompletedAt } from "@/lib/analytics/report-period";
+import { recordEdit } from "@/lib/reports/record-edit";
 import {
   currentReportEquipment,
   withCurrentEquipment,
@@ -400,18 +401,9 @@ export async function PUT(
     });
     if (customer.refusal) return customer.refusal;
 
-    // A finished report with no date, or only the one it was due, gets the one
-    // its figures go by, so this edit doesn't move it. One saved since the
-    // report was read stands.
-    const finishedAt = reportCompletedAt(existingReport);
-    if (finishedAt && finishedAt.getTime() !== existingReport.completionDate?.getTime()) {
-      await prisma.report.updateMany({
-        where: { id, completionDate: existingReport.completionDate },
-        data: { completionDate: finishedAt },
-      });
-    }
+    const edit = await recordEdit(session.user.id, existingReport);
     // A finished report can't be finished on a day still to come.
-    if (finishedAt && completionDateParsed && completionDateParsed > new Date()) {
+    if (reportCompletedAt(existingReport) && completionDateParsed && completionDateParsed > new Date()) {
       completionDateParsed = null;
     }
 
@@ -485,7 +477,7 @@ export async function PUT(
         // RA-1300 — validated parse above; falls back to existing value when not supplied.
         completionDate: completionDateParsed ?? undefined,
         // Someone giving a date is an edit: it is told from a due date by it.
-        ...(completionDateParsed && { lastEditedAt: new Date(), lastEditedBy: session.user.id }),
+        ...edit,
         // RA-8494: a technician's save never writes money; their copy of the
         // report was served without it.
         totalCost: mayPrice ? body.totalCost : undefined,
@@ -511,8 +503,6 @@ export async function PUT(
         ...(body.detailedReport !== undefined
           ? {
               aiDraftHumanEditedAt: new Date(),
-              lastEditedAt: new Date(),
-              lastEditedBy: session.user.id,
               // Editing after ack keeps ownership; regenerating AI clears it.
             }
           : {}),

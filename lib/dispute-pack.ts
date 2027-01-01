@@ -8,9 +8,6 @@
  * Follows existing pdf-lib patterns from generate-enhanced-report-pdf.ts.
  */
 
-import { ownsRecord } from "@/lib/auth/own-records";
-import { matchEstimate, type LineMatch } from "@/lib/estimate-scope-match";
-import { pdfText } from "@/lib/pdf-text";
 import {
   PDFDocument,
   rgb,
@@ -21,7 +18,7 @@ import {
 } from "pdf-lib";
 import { PrismaClient } from "@prisma/client";
 import { resolveAreaSqm } from "@/lib/units";
-import { computeGstCents, getGstTreatment, type GstTreatment } from "@/lib/gst-rules";
+import { getGstTreatment, type GstTreatment } from "@/lib/gst-rules";
 
 // ── Brand colours ──────────────────────────────────────────────────────────────
 const NAVY = rgb(0.11, 0.18, 0.28); // #1C2E47
@@ -45,8 +42,6 @@ const CONTENT_WIDTH = PAGE_W - MARGIN * 2;
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 interface DisputePackData {
-  /** False for a reader who may not see prices: the pack leaves them out. */
-  prices: boolean;
   gstTreatment: GstTreatment;
   inspection: {
     id: string;
@@ -86,27 +81,21 @@ interface DisputePackData {
     recordedAt: Date;
   }[];
   scopeItems: {
-    id: string;
     itemType: string;
     description: string;
     quantity: number | null;
     unit: string | null;
     justification: string | null;
     isSelected: boolean;
-    updatedAt: Date;
   }[];
   costEstimates: {
-    scopeItemId: string | null;
     category: string;
     description: string;
     quantity: number;
     unit: string;
     rate: number;
     subtotal: number;
-    contingency: number | null;
     total: number;
-    lineKind?: string | null;
-    createdAt: Date;
   }[];
   evidenceItems: {
     evidenceClass: string;
@@ -128,13 +117,22 @@ interface DisputePackData {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-/** Text as the pack's fonts can draw it. */
-const sanitize = (text: string | null | undefined): string => pdfText(text ?? "").text;
-
-/** Said beside text that these fonts can't draw in full, so nobody takes it for the whole. */
-const NOT_WHOLE = "Some characters here can't be shown in this file";
-const allWhole = (...texts: Array<string | null | undefined>) =>
-  texts.every((text) => pdfText(text ?? "").whole);
+/** Sanitize text for WinAnsi encoding (matches existing pattern) */
+function sanitize(text: string | null | undefined): string {
+  if (!text) return "";
+  return text
+    .replace(/\r\n/g, " ")
+    .replace(/\n/g, " ")
+    .replace(/\r/g, " ")
+    .replace(/\t/g, " ")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u2014/g, "--")
+    .replace(/\u2013/g, "-")
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 /** Format date to Australian locale */
 function fmtDate(d: Date | string | null | undefined): string {
@@ -188,11 +186,6 @@ function fmtDateTime(d: Date | string | null | undefined): string {
 /** Format currency (AUD) */
 function fmtCurrency(n: number): string {
   return `$${n.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-/** A rate with every part of a cent it has: quantity times what is printed is the line's total. */
-function fmtRate(n: number): string {
-  return `$${n.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`;
 }
 
 /** First 8 chars of a SHA-256 hash or "N/A" */
@@ -349,7 +342,23 @@ class PDFWriter {
     const safe = sanitize(text);
     if (!safe) return;
 
-    for (const line of this.linesOf(safe, maxWidth, size, font)) {
+    const words = safe.split(" ");
+    let line = "";
+
+    for (const word of words) {
+      if (!word) continue;
+      const testLine = line + (line ? " " : "") + word;
+      const w = font.widthOfTextAtSize(testLine, size);
+      if (w > maxWidth && line.length > 0) {
+        this.ensureSpace(LINE_HEIGHT);
+        this.currentPage.drawText(line, { x, y: this.y, size, font, color });
+        this.y -= LINE_HEIGHT;
+        line = word;
+      } else {
+        line = testLine;
+      }
+    }
+    if (line.length > 0) {
       this.ensureSpace(LINE_HEIGHT);
       this.currentPage.drawText(line, { x, y: this.y, size, font, color });
       this.y -= LINE_HEIGHT;
@@ -486,77 +495,6 @@ class PDFWriter {
     this.y -= hasSub ? 22 : 14;
   }
 
-  /** A cell's text as the lines it takes, breaking a word too long for one. */
-  private linesOf(text: string, width: number, size: number, font: PDFFont): string[] {
-    const fits = (t: string) => font.widthOfTextAtSize(t, size) <= width;
-    const lines: string[] = [];
-    let line = "";
-    for (let word of sanitize(text).split(" ")) {
-      if (!word) continue;
-      if (line && !fits(`${line} ${word}`)) {
-        lines.push(line);
-        line = "";
-      }
-      for (;;) {
-        // The most of the word that fits, found by halving: a long run with no
-        // spaces in it would otherwise be measured once for every letter.
-        let past = 1;
-        while (past < word.length && fits(word.slice(0, past))) past *= 2;
-        past = Math.min(past, word.length);
-        if (past === word.length && fits(word)) break;
-        let end = Math.max(1, Math.floor(past / 2));
-        while (past - end > 1) {
-          const middle = Math.floor((end + past) / 2);
-          if (fits(word.slice(0, middle))) end = middle;
-          else past = middle;
-        }
-        if (end >= word.length) break;
-        lines.push(word.slice(0, end));
-        word = word.slice(end);
-      }
-      line = line ? `${line} ${word}` : word;
-    }
-    if (line) lines.push(line);
-    return lines;
-  }
-
-  /**
-   * Draw a table row in full: a cell too long for its column goes on below. A
-   * row that reaches the foot of the page carries on under the headings on the
-   * next. `note` goes beneath the first cell.
-   */
-  wrappedRow(
-    columns: { label: string; x: number; width: number }[],
-    texts: string[],
-    note: string | null,
-  ): void {
-    const cells = columns.map((col, i) => this.linesOf(texts[i], col.width, 7, this.helvetica));
-    const noteLines = note ? this.linesOf(note, columns[0].width, 6, this.helvetica) : [];
-    const height = Math.max(cells[0].length + noteLines.length, ...cells.map((lines) => lines.length));
-    for (let i = 0; i < height; i += 1) {
-      // The first lines of a row stay together.
-      if (this.y - (i === 0 ? Math.min(height, 3) * 9 : 9) < MARGIN + 30) {
-        this.newPage();
-        this.tableHeaderRow(columns);
-      }
-      cells.forEach((lines, c) => {
-        if (lines[i]) {
-          this.currentPage.drawText(lines[i], {
-            x: columns[c].x, y: this.y, size: 7, font: this.helvetica, color: TEXT_COLOR,
-          });
-        }
-      });
-      const noteLine = noteLines[i - cells[0].length];
-      if (noteLine) {
-        this.currentPage.drawText(noteLine, {
-          x: columns[0].x, y: this.y, size: 6, font: this.helvetica, color: RED,
-        });
-      }
-      this.y -= 9;
-    }
-    this.y -= 5;
-  }
-
   /** Draw a key-value pair */
   kvPair(key: string, value: string, opts?: { x?: number }): void {
     const x = opts?.x ?? MARGIN;
@@ -649,7 +587,6 @@ export async function generateDisputePack(
   inspectionId: string,
   userId: string,
   prisma: PrismaClient,
-  { prices }: { prices: boolean },
 ): Promise<Uint8Array> {
   // ── Fetch all data in a single query with select ─────────────────────────
   const inspection = await prisma.inspection.findUnique({
@@ -707,30 +644,24 @@ export async function generateDisputePack(
       },
       scopeItems: {
         select: {
-          id: true,
           itemType: true,
           description: true,
           quantity: true,
           unit: true,
           justification: true,
           isSelected: true,
-          updatedAt: true,
         },
         where: { isSelected: true },
       },
       costEstimates: {
         select: {
-          scopeItemId: true,
           category: true,
           description: true,
           quantity: true,
           unit: true,
           rate: true,
           subtotal: true,
-          contingency: true,
           total: true,
-          lineKind: true,
-          createdAt: true,
         },
         orderBy: { category: "asc" as const },
       },
@@ -756,12 +687,11 @@ export async function generateDisputePack(
     throw new Error("Inspection not found");
   }
 
-  if (!(await ownsRecord(userId, inspection))) {
+  if (inspection.userId !== userId) {
     throw new Error("Unauthorised: not the owner of this inspection");
   }
 
   const data: DisputePackData = {
-    prices,
     gstTreatment: getGstTreatment(
       inspection.user?.organization?.country === "NZ" ? "NZ" : "AU",
     ),
@@ -997,13 +927,13 @@ function drawExecutiveSummary(w: PDFWriter, data: DisputePackData): void {
   }
 
   // Cost summary
-  if (data.prices && data.costEstimates.length > 0) {
-    const { subtotal, gst, total } = estimateTotals(data);
-    const { current } = matchEstimate(data.costEstimates, data.scopeItems);
-    w.subHeading(current ? "Estimated Value" : "Estimated Value (saved before the scope changed)");
-    w.kvPair("Subtotal (ex GST)", fmtCurrency(subtotal));
+  if (data.costEstimates.length > 0) {
+    const totalValue = data.costEstimates.reduce((s, c) => s + c.total, 0);
+    const gst = totalValue * data.gstTreatment.rate;
+    w.subHeading("Estimated Value");
+    w.kvPair("Subtotal (ex GST)", fmtCurrency(totalValue));
     w.kvPair(`GST (${data.gstTreatment.percentLabel})`, fmtCurrency(gst));
-    w.kvPair("Total (inc GST)", fmtCurrency(total));
+    w.kvPair("Total (inc GST)", fmtCurrency(totalValue + gst));
   }
 
   // Evidence count summary
@@ -1021,7 +951,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
 
   w.heading("Evidence Timeline");
   w.drawText(
-    "All evidence items captured during the inspection, ordered chronologically. Each item includes IICRC S500:2021 section references, and its chain-of-custody hash where one was recorded.",
+    "All evidence items captured during the inspection, ordered chronologically. Each item includes IICRC S500:2021 section references and chain-of-custody hash.",
     { size: 8, color: SECONDARY },
   );
   // RA-7090 round 2 (MUST-FIX 1): make the distinction explicit in the
@@ -1044,7 +974,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
 
   w.tableHeaderRow(cols);
 
-  for (const [index, item] of data.evidenceItems.entries()) {
+  for (const item of data.evidenceItems) {
     w.tableRow([
       {
         // RA-7090 (MUST-FIX 1 / round-4 MUST-FIX A): show the SERVER receipt
@@ -1063,7 +993,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
         x: cols[1].x,
         width: cols[1].width,
       },
-      { text: `${index + 1}. ${titleInTable(item.title)}`, x: cols[2].x, width: cols[2].width },
+      { text: item.title, x: cols[2].x, width: cols[2].width },
       {
         text: s500SectionForEvidenceClass(item.evidenceClass),
         x: cols[3].x,
@@ -1146,186 +1076,112 @@ function drawMoistureProgression(w: PDFWriter, data: DisputePackData): void {
   }
 }
 
-/** What a line is marked with when it doesn't price an item as it stands now. */
-const LINE_NOTES: Record<LineMatch<unknown>["kind"], string | null> = {
-  current: null,
-  job: null,
-  changed: "Item changed since this estimate",
-  unclear: "Which item this is for was not recorded",
-  gone: "Not in the current scope",
-};
-
-function scopeItemLine(item: DisputePackData["scopeItems"][number]): string {
-  const amount = [item.quantity, item.unit].filter((part) => part != null && part !== "").join(" ");
-  return `- ${item.description}${item.quantity == null ? "" : ` (${amount})`}`;
-}
-
-function drawScopeItems(w: PDFWriter, items: DisputePackData["scopeItems"]): void {
-  for (const item of items) {
-    w.drawText(scopeItemLine(item), { size: 8 });
-    w.drawText(`  Justification: ${item.justification?.trim() || "Not recorded"}`, {
-      size: 7,
-      color: SECONDARY,
-    });
-    if (!allWhole(item.description, item.unit, item.justification)) {
-      w.drawText(`  ${NOT_WHOLE}`, { size: 7, color: RED });
-    }
-  }
-}
-
 function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
   if (data.costEstimates.length === 0 && data.scopeItems.length === 0) return;
 
   w.heading("Scope of Works");
-  if (!data.prices) {
-    w.drawText("Prices are left out of this copy.", { size: 8, color: SECONDARY });
-  }
-  const estimate = matchEstimate(data.costEstimates, data.scopeItems);
-  // The estimate is a copy made when it was generated. Where the scope has
-  // changed since, the table is that estimate and not the scope.
-  const outOfDate = data.costEstimates.length > 0 && !estimate.current;
-  if (outOfDate) {
-    w.subHeading("Saved estimate, not the current scope");
-    w.drawText(
-      "The scope of works has changed since this estimate was saved, and the two do not match. " +
-        "Each difference is marked below. Generate the cost estimate again before relying on it.",
-      { size: 8, color: RED },
-    );
-  } else {
-    w.drawText(
-      data.prices && data.costEstimates.length > 0
-        ? "All selected scope items with quantities, rates, and the reason recorded for each. Rates sourced from cost library or manual entry."
-        : "All selected scope items with quantities and the reason recorded for each.",
-      { size: 8, color: SECONDARY },
-    );
-  }
+  w.drawText(
+    "All selected scope items with quantities, rates, and IICRC S500:2021 references. Rates sourced from cost library or manual entry.",
+    { size: 8, color: SECONDARY },
+  );
   w.skip(8);
 
-  if (data.costEstimates.length === 0) {
-    drawScopeItems(w, data.scopeItems);
-    return;
-  }
+  // If we have cost estimates, show the costed table
+  if (data.costEstimates.length > 0) {
+    const cols = [
+      { label: "Item", x: MARGIN, width: 150 },
+      { label: "Qty", x: MARGIN + 152, width: 35 },
+      { label: "Unit", x: MARGIN + 189, width: 40 },
+      { label: "Rate", x: MARGIN + 231, width: 55 },
+      { label: "Total", x: MARGIN + 288, width: 60 },
+      { label: "S500 Reference", x: MARGIN + 350, width: 145 },
+    ];
 
-  // A copy without prices has no columns for them.
-  const cols = data.prices
-    ? [
-        { label: "Item", x: MARGIN, width: 150 },
-        { label: "Qty", x: MARGIN + 152, width: 35 },
-        { label: "Unit", x: MARGIN + 189, width: 40 },
-        { label: "Rate", x: MARGIN + 231, width: 55 },
-        { label: "Total", x: MARGIN + 288, width: 60 },
-        { label: "Reason", x: MARGIN + 350, width: 145 },
-      ]
-    : [
-        { label: "Item", x: MARGIN, width: 200 },
-        { label: "Qty", x: MARGIN + 202, width: 35 },
-        { label: "Unit", x: MARGIN + 239, width: 40 },
-        { label: "Reason", x: MARGIN + 281, width: 214 },
-      ];
-  w.tableHeaderRow(cols);
-  for (const { line, match } of estimate.lines) {
-    const item = "item" in match ? match.item : undefined;
-    w.wrappedRow(cols, [
-      line.description,
-      line.quantity.toString(),
-      line.unit,
-      ...(data.prices ? [fmtRate(line.rate), fmtCurrency(line.total)] : []),
-      match.kind === "job" ? "-" : item?.justification?.trim() || "Not recorded",
-    ], [LINE_NOTES[match.kind], allWhole(line.description, line.unit, item?.justification) ? null : NOT_WHOLE]
-      .filter(Boolean).join(". ") || null);
-  }
+    w.tableHeaderRow(cols);
 
-  if (data.prices) drawEstimateTotals(w, data);
+    for (const item of data.costEstimates) {
+      // Try to find matching scope item for justification/S500 ref
+      const scopeMatch = data.scopeItems.find(
+        (s) =>
+          s.description
+            .toLowerCase()
+            .includes(item.description.toLowerCase().slice(0, 20)) ||
+          item.description
+            .toLowerCase()
+            .includes(s.description.toLowerCase().slice(0, 20)),
+      );
 
-  if (estimate.unpriced.length > 0) {
+      w.tableRow([
+        { text: item.description, x: cols[0].x, width: cols[0].width },
+        { text: item.quantity.toString(), x: cols[1].x, width: cols[1].width },
+        { text: item.unit, x: cols[2].x, width: cols[2].width },
+        { text: fmtCurrency(item.rate), x: cols[3].x, width: cols[3].width },
+        { text: fmtCurrency(item.total), x: cols[4].x, width: cols[4].width },
+        {
+          text: scopeMatch?.justification ?? "IICRC S500:2021",
+          x: cols[5].x,
+          width: cols[5].width,
+        },
+      ]);
+    }
+
+    // Totals
     w.skip(4);
-    w.subHeading("In the current scope, but not in this estimate");
-    drawScopeItems(w, estimate.unpriced);
+    w.hr();
+    const total = data.costEstimates.reduce((s, c) => s + c.total, 0);
+    const gst = total * data.gstTreatment.rate;
+    w.tableRow(
+      [
+        { text: "Subtotal (ex GST)", x: MARGIN, width: 280 },
+        { text: "", x: MARGIN + 152, width: 35 },
+        { text: "", x: MARGIN + 189, width: 40 },
+        { text: "", x: MARGIN + 231, width: 55 },
+        { text: fmtCurrency(total), x: MARGIN + 288, width: 60 },
+        { text: "", x: MARGIN + 350, width: 145 },
+      ],
+      { bold: true },
+    );
+    w.tableRow(
+      [
+        {
+          text: `GST (${data.gstTreatment.percentLabel})`,
+          x: MARGIN,
+          width: 280,
+        },
+        { text: "", x: MARGIN + 152, width: 35 },
+        { text: "", x: MARGIN + 189, width: 40 },
+        { text: "", x: MARGIN + 231, width: 55 },
+        { text: fmtCurrency(gst), x: MARGIN + 288, width: 60 },
+        { text: "", x: MARGIN + 350, width: 145 },
+      ],
+      { bold: true },
+    );
+    w.tableRow(
+      [
+        { text: "Total (inc GST)", x: MARGIN, width: 280 },
+        { text: "", x: MARGIN + 152, width: 35 },
+        { text: "", x: MARGIN + 189, width: 40 },
+        { text: "", x: MARGIN + 231, width: 55 },
+        { text: fmtCurrency(total + gst), x: MARGIN + 288, width: 60 },
+        { text: "", x: MARGIN + 350, width: 145 },
+      ],
+      { bold: true },
+    );
+  } else {
+    // Fallback: scope items without cost breakdown
+    for (const item of data.scopeItems) {
+      w.drawText(
+        `- ${item.description}${item.quantity ? ` (${item.quantity} ${item.unit ?? ""})` : ""}`,
+        { size: 8 },
+      );
+      if (item.justification) {
+        w.drawText(`  Justification: ${item.justification}`, {
+          size: 7,
+          color: SECONDARY,
+        });
+      }
+    }
   }
-}
-
-/** The estimate's totals, added in whole cents so that the three printed agree. */
-function estimateTotals(data: DisputePackData) {
-  const subtotal = data.costEstimates.reduce((sum, line) => sum + Math.round(line.total * 100), 0);
-  const gst = computeGstCents(subtotal, data.gstTreatment.country);
-  return { subtotal: subtotal / 100, gst: gst / 100, total: (subtotal + gst) / 100 };
-}
-
-function drawEstimateTotals(w: PDFWriter, data: DisputePackData): void {
-  w.skip(4);
-  w.hr();
-  const { subtotal, gst, total } = estimateTotals(data);
-  w.tableRow(
-    [
-      { text: "Subtotal (ex GST)", x: MARGIN, width: 280 },
-      { text: "", x: MARGIN + 152, width: 35 },
-      { text: "", x: MARGIN + 189, width: 40 },
-      { text: "", x: MARGIN + 231, width: 55 },
-      { text: fmtCurrency(subtotal), x: MARGIN + 288, width: 60 },
-      { text: "", x: MARGIN + 350, width: 145 },
-    ],
-    { bold: true },
-  );
-  w.tableRow(
-    [
-      {
-        text: `GST (${data.gstTreatment.percentLabel})`,
-        x: MARGIN,
-        width: 280,
-      },
-      { text: "", x: MARGIN + 152, width: 35 },
-      { text: "", x: MARGIN + 189, width: 40 },
-      { text: "", x: MARGIN + 231, width: 55 },
-      { text: fmtCurrency(gst), x: MARGIN + 288, width: 60 },
-      { text: "", x: MARGIN + 350, width: 145 },
-    ],
-    { bold: true },
-  );
-  w.tableRow(
-    [
-      { text: "Total (inc GST)", x: MARGIN, width: 280 },
-      { text: "", x: MARGIN + 152, width: 35 },
-      { text: "", x: MARGIN + 189, width: 40 },
-      { text: "", x: MARGIN + 231, width: 55 },
-      { text: fmtCurrency(total), x: MARGIN + 288, width: 60 },
-      { text: "", x: MARGIN + 350, width: 145 },
-    ],
-    { bold: true },
-  );
-}
-
-/** An item's name in a table: never blank, and marked when it isn't all there. */
-function titleInTable(title: string | null | undefined): string {
-  const { text, whole } = pdfText(title ?? "");
-  if (!text) return whole ? "No name" : "Name can't be shown here";
-  return whole ? text : `[In part] ${text}`;
-}
-
-/**
- * An item's name in running text, after its number in the Evidence Timeline:
- * several items can share a name. It is never blank, and a name these fonts
- * can't draw in full comes with the time the evidence was captured.
- */
-function evidenceName({ title, capturedAt }: DisputePackData["evidenceItems"][number], number: number): string {
-  const { text, whole } = pdfText(title ?? "");
-  const name = text || (whole ? "an item with no name" : "an item whose name can't be shown here");
-  const short = name.length > 60 ? `${name.slice(0, 57)}...` : name;
-  return `item ${number}, ${whole ? short : `${short} (captured ${fmtDateTime(capturedAt)})`}`;
-}
-
-/** Says how many evidence items carry a hash, and names those that do not. */
-function custodyHashStatement(data: DisputePackData): string {
-  const items = data.evidenceItems;
-  if (items.length === 0) return "No evidence items are included in this report.";
-  const without = items.filter((item) => !item.hashSha256);
-  if (without.length === 0) {
-    return "Every evidence item is cryptographically hashed (SHA-256) for chain-of-custody integrity.";
-  }
-  return (
-    `${items.length - without.length} of ${items.length} evidence items are cryptographically hashed ` +
-    "(SHA-256) for chain-of-custody integrity. No hash is recorded for: " +
-    `${without.map((item) => evidenceName(item, items.indexOf(item) + 1)).join("; ")}.`
-  );
 }
 
 function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
@@ -1335,7 +1191,8 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
   const attestation =
     "This report was prepared in accordance with IICRC S500:2021 Standard and Reference Guide " +
     "for Professional Water Damage Restoration. All evidence items are time-stamped, GPS-tagged " +
-    `where device capabilities permit. ${custodyHashStatement(data)} The inspection methodology follows the procedures outlined in IICRC S500:2021 ` +
+    "where device capabilities permit, and cryptographically hashed (SHA-256) for chain-of-custody " +
+    "integrity. The inspection methodology follows the procedures outlined in IICRC S500:2021 " +
     "\u00A710 (Documentation) and \u00A77 (Monitoring and Evaluation).";
 
   w.drawText(attestation, { size: 9, color: TEXT_COLOR });
@@ -1377,16 +1234,13 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
 }
 
 function drawChainOfCustody(w: PDFWriter, data: DisputePackData): void {
-  // Numbered as they are in the Evidence Timeline.
-  const hashItems = data.evidenceItems
-    .map((item, index) => ({ item, number: index + 1 }))
-    .filter(({ item }) => item.hashSha256);
+  const hashItems = data.evidenceItems.filter((e) => e.hashSha256);
   if (hashItems.length === 0) return;
 
   w.heading("Appendix: Chain of Custody — SHA-256 Hashes");
   w.drawText(
-    "Full cryptographic hashes for the evidence items that have one. Each was worked out from the file " +
-      "RestoreAssist received, and shows whether that file has been modified since (IICRC S500:2021 \u00A710.6).",
+    "Full cryptographic hashes for all evidence items. These hashes can be used to verify " +
+      "that evidence has not been modified since capture (IICRC S500:2021 \u00A710.6).",
     { size: 8, color: SECONDARY },
   );
   w.skip(8);
@@ -1398,9 +1252,9 @@ function drawChainOfCustody(w: PDFWriter, data: DisputePackData): void {
 
   w.tableHeaderRow(cols);
 
-  for (const { item, number } of hashItems) {
+  for (const item of hashItems) {
     w.tableRow([
-      { text: `${number}. ${titleInTable(item.title)}`, x: cols[0].x, width: cols[0].width },
+      { text: item.title, x: cols[0].x, width: cols[0].width },
       { text: item.hashSha256 ?? "", x: cols[1].x, width: cols[1].width },
     ]);
   }

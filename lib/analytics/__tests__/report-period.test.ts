@@ -8,13 +8,13 @@ import {
   clientNamer,
   dayKey,
   isDueDate,
+  keptCompletion,
   periodLabel,
   reportCompletedAt,
   reportEvent,
   shownCompletionDate,
   reportPeriod,
   reportRevenue,
-  reportState,
   shortMoney,
   turnaroundHours,
 } from "@/lib/analytics/report-period";
@@ -219,38 +219,6 @@ describe("completion", () => {
   });
 });
 
-describe("reportState", () => {
-  it.each([
-    ["1 Victoria Street, Brisbane QLD 4000", null, "AU", "QLD"],
-    ["5 Wattle Street, Hobart TAS 7000", null, "AU", "TAS"],
-    ["5 Wattle Street, Hobart", "7000", "AU", "TAS"],
-    ["12 Queensland Ave, Perth, Western Australia 6000, Australia", null, "AU", "WA"],
-    ["1 Victoria Street, Brisbane 4000", null, null, "QLD"],
-    ["3 Queen Street, Auckland 1010", "1010", "NZ", null],
-    ["9 Unknown Road", null, "AU", null],
-    ["4 Station Street, Mount Victoria 2786", null, "AU", "NSW"],
-    ["4 Station Street, Victoria", null, "AU", "VIC"],
-    ["4 Station Street, Mt Victoria", "2786", "AU", "NSW"],
-    ["4 Station Street, Mount Victoria", null, "AU", null],
-    ["4 Station Street, Mount Victoria, Victoria", null, "AU", "VIC"],
-    ["1 Collins Street, Melbourne Victoria 2000", null, "AU", "VIC"],
-    ["1 Collins Street, Melbourne VIC 2000", null, "AU", "VIC"],
-    ["1 Queen Street, Brisbane QLD 4000 AU", null, "AU", "QLD"],
-    ["1 Queen Street, Brisbane 4000 AU", null, "AU", "QLD"],
-    ["1 Hay Street, Perth, Western  Australia", null, "AU", "WA"],
-    ["1 King William Street, Adelaide, South Australia 5000, AUS", null, "AU", "SA"],
-    ["2 Kent Terrace, Mount Victoria 6011", "6011", "NZ", null],
-    // The address wins over a postcode left behind by an earlier address.
-    ["1 Collins Street, Melbourne, Victoria", "2000", "AU", "VIC"],
-    ["1 Collins Street, Melbourne, Victoria 3000", "2000", "AU", "VIC"],
-    ["1 Queen Street, Brisbane, Queensland", "2000", "AU", "QLD"],
-    ["1 Queen Street, Brisbane 4000", "2000", "AU", "QLD"],
-    [null, null, "AU", null],
-  ])("puts %s (%s, %s) in %s", (propertyAddress, propertyPostcode, country, state) => {
-    expect(reportState({ propertyAddress, propertyPostcode, country })).toBe(state);
-  });
-});
-
 describe("clientNamer", () => {
   const typed = (clientName: string) => ({ clientId: null, clientName, client: null });
   const chosen = (clientId: string, name: string, company: string | null = null) => ({
@@ -290,8 +258,10 @@ describe("reportRevenue", () => {
 });
 
 describe("shownCompletionDate", () => {
-  const past = new Date(Date.now() - 86_400_000);
-  const future = new Date(Date.now() + 86_400_000);
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000 - 1);
+  const past = daysAgo(1);
+  const future = daysAgo(-1);
+  const made = { createdAt: daysAgo(9), lastEditedAt: daysAgo(0) };
   it.each([
     ["COMPLETED", past, past],
     ["ARCHIVED", past, past],
@@ -302,15 +272,22 @@ describe("shownCompletionDate", () => {
     ["PENDING", past, null],
     ["COMPLETED", null, null],
   ])("%s with %s shows %s", (status, completionDate, shown) => {
-    expect(shownCompletionDate({ status, completionDate, updatedAt: new Date() })).toBe(shown);
+    expect(shownCompletionDate({ ...made, status, completionDate })).toBe(shown);
   });
   it("never shows a due date that has gone by as the day it was finished", () => {
-    const worked = new Date(Date.now() - 3 * 86_400_000);
-    expect(shownCompletionDate({ status: "COMPLETED", completionDate: past, updatedAt: worked })).toBeNull();
-    // A background save since then finished nothing.
     expect(
-      shownCompletionDate({ status: "COMPLETED", completionDate: past, lastEditedAt: worked, updatedAt: new Date() }),
+      shownCompletionDate({ ...made, status: "COMPLETED", completionDate: past, lastEditedAt: daysAgo(3) }),
     ).toBeNull();
+  });
+  it("takes a chosen day for a due date on an older report with no edit on record", () => {
+    const older = { status: "COMPLETED", createdAt: new Date("2026-03-01T01:02:03.456Z"), lastEditedAt: null };
+    const chosen = new Date("2026-03-10T00:00:00Z");
+    expect(shownCompletionDate({ ...older, completionDate: chosen })).toBeNull();
+    expect(reportCompletedAt({ ...older, completionDate: chosen })).toEqual(older.createdAt);
+    // One to the millisecond was stamped by the save that finished it.
+    const stamped = new Date("2026-03-10T03:04:05.678Z");
+    expect(shownCompletionDate({ ...older, completionDate: stamped })).toBe(stamped);
+    expect(reportCompletedAt({ ...older, completionDate: stamped })).toEqual(stamped);
   });
   it.each([
     ["DRAFT", past, null],
@@ -318,7 +295,21 @@ describe("shownCompletionDate", () => {
     // Still to come: the PDF says it is expected then.
     ["DRAFT", future, future],
   ])("gives a client's %s report with %s the date %s", (status, completionDate, shown) => {
-    const view = toClientReportView({ id: "r1", status, completionDate, updatedAt: new Date() } as never);
+    const view = toClientReportView({ ...made, id: "r1", status, completionDate } as never);
     expect(clientReportPdfData(view).completionDate).toEqual(shown);
+  });
+});
+
+describe("keptCompletion", () => {
+  const createdAt = new Date("2026-03-01T01:02:03Z");
+  const lastEditedAt = new Date("2026-03-05T00:00:00Z");
+  const due = new Date("2026-03-10T00:00:00Z");
+  it.each([
+    // A draft keeps the day it is due.
+    ["DRAFT", due],
+    ["ARCHIVED", null],
+    ["COMPLETED", lastEditedAt],
+  ])("%s, due after its last edit, keeps %s", (status, kept) => {
+    expect(keptCompletion({ status, completionDate: due, lastEditedAt, createdAt })).toEqual(kept);
   });
 });

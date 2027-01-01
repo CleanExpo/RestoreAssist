@@ -38,6 +38,22 @@ export function formatDate(date: Date, country: Country): string {
   }).format(date);
 }
 
+const PLAIN_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The time zone to print a stored date in. A day chosen without a time is kept
+ * as its first moment in UTC and is that day everywhere. Anything else is a
+ * moment, whose day is the one it was where the business is. Give the business's
+ * time zone: without one that fits, it is Sydney.
+ */
+export function zoneOfDate(value: Date | string | number, timezone?: string | null): string {
+  const at = new Date(value).getTime();
+  if (at % 86_400_000 === 0 || (typeof value === "string" && PLAIN_DATE.test(value))) return "UTC";
+  return isTimezoneForCountry("AU", timezone) || isTimezoneForCountry("NZ", timezone)
+    ? timezone
+    : DEFAULT_ORGANIZATION_TIMEZONE.AU;
+}
+
 /**
  * A moment written the way the business reads it. The time zone is the
  * business's own, or its country's default when it has none that fits.

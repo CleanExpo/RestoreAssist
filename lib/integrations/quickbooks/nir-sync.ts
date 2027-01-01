@@ -9,7 +9,6 @@
 import { getTokens, markIntegrationError, logSync } from "../oauth-handler";
 import { QuickBooksClient } from "./client";
 import { prisma } from "@/lib/prisma";
-import { confirming, createFailed, noted } from "../nir-delivery";
 import type { NIRJobPayload } from "../xero/nir-sync";
 import { getGstTreatment } from "@/lib/gst-rules";
 
@@ -146,21 +145,24 @@ export async function syncNIRJobToQuickBooks(
     GlobalTaxCalculation: "TaxExcluded",
   };
 
-  const res = await confirming(() =>
-    fetch(`${base}/invoice`, { method: "POST", headers, body: JSON.stringify(invoice) }),
-  );
+  const res = await fetch(`${base}/invoice`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(invoice),
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    await noted(() => markIntegrationError(integrationId, `QBO error: ${res.statusText}`, "QUICKBOOKS"));
-    throw createFailed(res.status, `QBO API error: ${res.statusText} — ${JSON.stringify(err)}`);
+    await markIntegrationError(integrationId, `QBO error: ${res.statusText}`, "QUICKBOOKS");
+    throw new Error(
+      `QBO API error: ${res.statusText} — ${JSON.stringify(err)}`,
+    );
   }
 
-  const created = await confirming(async () => {
-    const { Id, DocNumber, EmailStatus } = (await res.json()).Invoice;
-    return { qboInvoiceId: Id, qboDocNumber: DocNumber, status: EmailStatus || "NeedToSend" };
-  });
-  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "QUICKBOOKS").catch((error) =>
-    console.error("[QuickBooks NIR] sync not logged:", error),
-  );
-  return created;
+  const data = await res.json();
+  await logSync(integrationId, "FULL", "SUCCESS", 1, 0, undefined, "QUICKBOOKS");
+  return {
+    qboInvoiceId: data.Invoice.Id,
+    qboDocNumber: data.Invoice.DocNumber,
+    status: data.Invoice.EmailStatus || "NeedToSend",
+  };
 }

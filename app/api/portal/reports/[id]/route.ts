@@ -32,6 +32,7 @@ export async function GET(
         createdAt: true,
         updatedAt: true,
         completionDate: true,
+        lastEditedAt: true,
         client: {
           select: {
             name: true,

@@ -45,7 +45,7 @@ const JOINED_PAGE = 500;
  */
 export async function madeElsewhere(
   organizationId: string,
-  db: Pick<Prisma.TransactionClient, "user"> = prisma,
+  db: Prisma.TransactionClient = prisma,
 ): Promise<Array<{ userId: string; createdAt: { gte: Date; lt: Date } }>> {
   const windows: Array<{ userId: string; createdAt: { gte: Date; lt: Date } }> = [];
   for (let after: string | undefined; ; ) {
@@ -62,7 +62,7 @@ export async function madeElsewhere(
     });
     await Promise.all(
       joined.map(async (user) => {
-        const left = await ownLeftWindow(user.id, user);
+        const left = await ownLeftWindow(user.id, user, db);
         if (left) windows.push({ userId: user.id, createdAt: { gte: left.from, lt: left.until } });
       }),
     );

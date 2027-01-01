@@ -284,16 +284,16 @@ function removedMembersOf(organizationId: string): Promise<RemovedMember[]> {
  * workspace, which the reach includes, isn't the business's work.
  *
  * `leftOut` is how many people have left with claims it can't include: those
- * whose start isn't known, and any past the most recent few. Reads the list
- * afresh, and a reach resolved next uses the same one, so a page that shows
- * both agrees with itself.
+ * whose start isn't known, and any past the most recent few. It reads through
+ * the transaction the page reads the work in, and so does the reach: someone
+ * removed meanwhile would otherwise be in neither list.
  */
 export async function businessWork(
   organizationId: string,
+  db: Prisma.TransactionClient,
 ): Promise<{ reports: Prisma.ReportWhereInput; leftOut: number }> {
-  removedMembersCache.delete(organizationId);
-  const included = await removedMembersOf(organizationId);
-  const others = await prisma.user.findMany({
+  const included = await loadRemovedMembers(organizationId, db);
+  const others = await db.user.findMany({
     where: {
       organizationLeftId: organizationId,
       organizationLeftAt: { not: null },
@@ -304,7 +304,7 @@ export async function businessWork(
     select: { id: true, organizationLeftAt: true },
   });
   const claimsLeftOut = others.length
-    ? await prisma.report.groupBy({
+    ? await db.report.groupBy({
         by: ["userId"],
         where: {
           claimProgress: { isNot: null },
@@ -692,11 +692,12 @@ export async function resolveInspectionReach(
 async function resolveReach(
   session: SessionLike | null,
   intent: ScopeIntent,
+  tx?: Prisma.TransactionClient,
 ): Promise<TenancyResult<object>> {
   if (!session?.user?.id) {
     return { ok: false, status: 401, reason: "Unauthorized" };
   }
-  const scope = await resolveTenantScope(session, intent);
+  const scope = await resolveTenantScope(session, intent, tx);
   // Returned pre-wrapped in `AND`. A caller who later writes
   // `where.OR = [...]` for a search box then cannot erase the tenancy filter,
   // because it does not live on `OR`. The merge rule stops being something a
@@ -709,13 +710,15 @@ async function resolveReach(
 
 /**
  * Reach for a total on a dashboard: the same rules as `resolveReach`. Pass
- * `read` for jobs and reports, `read-financial` for money.
+ * `read` for jobs and reports, `read-financial` for money. Given a transaction,
+ * it answers for the people that transaction sees.
  */
 export async function resolveTotalsReach<T extends object>(
   session: SessionLike | null,
   intent: "read" | "read-financial",
+  tx?: Prisma.TransactionClient,
 ): Promise<TenancyResult<T>> {
-  return resolveReach(session, intent) as Promise<TenancyResult<T>>;
+  return resolveReach(session, intent, tx) as Promise<TenancyResult<T>>;
 }
 
 /**

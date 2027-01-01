@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
-import { reportCompletedAt } from "@/lib/analytics/report-period";
+import { recordEdit } from "@/lib/reports/record-edit";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 
@@ -129,11 +129,7 @@ export async function POST(
         data: {
           versionHistory: JSON.stringify(updatedHistory),
           reportVersion: newVersion,
-          lastEditedBy: user.id,
-          lastEditedAt: new Date(),
-          // Finished without a date, or with only the one it was due: keep the
-          // one its figures go by.
-          completionDate: reportCompletedAt(report) ?? report.completionDate,
+          ...(await recordEdit(user.id, report, tx)),
         },
       });
       return { updatedHistory, newVersion };

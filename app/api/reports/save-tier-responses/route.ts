@@ -1,3 +1,4 @@
+import { recordEdit } from "@/lib/reports/record-edit";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -88,7 +89,7 @@ export async function POST(request: NextRequest) {
 
     const updatedReport = await prisma.report.update({
       where: { id: reportId },
-      data: updateData,
+      data: { ...updateData, ...(await recordEdit(user.id, report)) },
     });
 
     return NextResponse.json({

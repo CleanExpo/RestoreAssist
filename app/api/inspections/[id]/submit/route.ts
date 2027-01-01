@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -34,7 +33,6 @@ import { detectMoistureTrendAnomalies } from "@/lib/compliance/moisture-trend-an
 import { detectDuplicateJob } from "@/lib/compliance/duplicate-detector";
 import { withIdempotency } from "@/lib/idempotency";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
-import { createNotification } from "@/lib/notifications";
 import { onNextAction } from "@/lib/lifecycle/subscribers/next-action";
 import { scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
 import { validateSubmissionPayload } from "@/lib/services/inspection/validate-submission";
@@ -535,7 +533,6 @@ export async function POST(
       // an estimate. A refused price (business not proven) or a processing
       // error leaves it unpriced, and syncing would push empty amounts.
       let estimated = false;
-      let refused = false;
       try {
         const outcome = await processInspectionComplete(
           id,
@@ -543,7 +540,6 @@ export async function POST(
           inspection.userId,
         );
         estimated = "costEstimate" in outcome;
-        refused = !estimated;
       } catch (error) {
         console.error("Error processing inspection:", error);
         // Don't fail the submission, but log the error
@@ -582,32 +578,9 @@ export async function POST(
               Cookie: request.headers.get("cookie") || "",
             },
             body: JSON.stringify(syncPayload),
-          })
-            .then(async (res) => {
-              if (!res.ok) {
-                console.error("[NIR Sync] Auto-trigger refused:", res.status, await res.text());
-                return;
-              }
-              // It answers for each system, so a job one of them refused, or
-              // took only in part, is still an answer of 200.
-              const { results = [] } = (await res.json()) as {
-                results?: Array<{ status: string; error?: string; warning?: string; alreadySent?: boolean }>;
-              };
-              const problems = results
-                .map((r) => r.warning ?? (r.status === "error" || r.alreadySent ? r.error : undefined))
-                .filter(Boolean);
-              if (problems.length === 0) return;
-              await createNotification({
-                userId,
-                type: "WARNING",
-                title: "A job didn't fully reach a connected system",
-                message: problems.join(" "),
-                link: `/dashboard/inspections/${id}`,
-              });
-            })
-            .catch((err) =>
-              console.error("[NIR Sync] Auto-trigger failed:", err),
-            );
+          }).catch((err) =>
+            console.error("[NIR Sync] Auto-trigger failed:", err),
+          );
         } catch (syncErr) {
           console.error(
             "[NIR Sync] Could not trigger integration sync:",
@@ -616,20 +589,11 @@ export async function POST(
         }
       }
 
-      // Processing is over by now, so this says where it ended.
-      const reached = estimated
-        ? "ESTIMATED"
-        : refused
-          ? "SCOPED"
-          : ((await prisma.inspection.findUnique({ where: { id }, select: { status: true } }))?.status ?? "SUBMITTED");
       return NextResponse.json({
-        message: estimated
-          ? "Inspection submitted. The scope and cost estimate are ready."
-          : refused
-            ? "Inspection submitted. The scope is ready, but it couldn't be priced. Generate the estimate from the job page to see what is missing."
-            : "Inspection submitted, but the scope and cost estimate couldn't be finished. Generate them from the job page.",
+        message:
+          "Inspection submitted successfully. Processing classification, scope determination, and cost estimation...",
         inspectionId: id,
-        status: reached,
+        status: "SUBMITTED",
         // Surface supplementary gaps and warnings to the caller (mobile app shows follow-up prompts)
         ...(tieredResult.missingSupplementary.length > 0 && {
           missingSupplementary: tieredResult.missingSupplementary.map((f) => ({
@@ -787,7 +751,6 @@ async function processInspectionComplete(
     : null;
 
   // Step 4: Determine scope items
-  // Each gets its id here, so the cost worked out for it below can name it.
   const scopeItems = determineScopeItems({
     category: primaryCategory,
     class: primaryClass,
@@ -805,12 +768,11 @@ async function processInspectionComplete(
     buildingCodeRequirements: buildingCodeRequirements || undefined,
     buildingCodeTriggers: buildingCodeTriggers || undefined,
     environmentalData: inspection.environmentalData,
-  }).map((scopeItem) => ({ ...scopeItem, id: randomUUID() }));
+  });
 
   // Save scope items — one batched write instead of N sequential creates.
   await prisma.scopeItem.createMany({
     data: scopeItems.map((scopeItem) => ({
-      id: scopeItem.id,
       inspectionId,
       itemType: scopeItem.itemType,
       description: scopeItem.description,
@@ -851,15 +813,8 @@ async function processInspectionComplete(
     );
     return { pricingRefused: true as const };
   }
-  // Everything selected on the job is priced, as it is when the estimate is
-  // generated from the job page: work the technician added before submitting
-  // is part of the scope too.
-  const selectedItems = await prisma.scopeItem.findMany({
-    where: { inspectionId, isSelected: true },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-  });
   const costEstimate = await estimateCosts(
-    selectedItems,
+    scopeItems,
     buildingCodeRequirements?.state,
     pricing.rates,
     null,
@@ -877,21 +832,14 @@ async function processInspectionComplete(
     return { pricingRefused: true as const };
   }
 
-  // Save cost estimates — rows built by the shared line helper (RA-7708). They
-  // take the place of an estimate made before submitting, which priced some of
-  // the same work.
-  await prisma.$transaction([
-    prisma.costEstimate.deleteMany({
-      // The project manager's charge is the business's own line, not a price.
-      where: { inspectionId, OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] },
-    }),
-    prisma.costEstimate.createMany({
-      data: buildEstimateLines(costEstimate).map((line) => ({
-        inspectionId,
-        ...line,
-      })),
-    }),
-  ]);
+  // Save cost estimates — rows built by the shared line helper (RA-7708).
+  // One batched write instead of N sequential creates.
+  await prisma.costEstimate.createMany({
+    data: buildEstimateLines(costEstimate).map((line) => ({
+      inspectionId,
+      ...line,
+    })),
+  });
 
   // Update status to ESTIMATED — terminal state of the AI submit
   // pipeline. Promotion to the COMPLETED terminal state is owned by

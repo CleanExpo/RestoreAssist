@@ -34,6 +34,7 @@ export function toClientPortalReportListItem(
     createdAt: Date;
     updatedAt: Date;
     completionDate: Date | null;
+    lastEditedAt: Date | null;
     approvals: { status: string }[];
   },
 ): ClientPortalReportListItem {
@@ -73,6 +74,7 @@ export function toClientPortalReportDetail(report: {
   createdAt: Date;
   updatedAt: Date;
   completionDate: Date | null;
+  lastEditedAt: Date | null;
   // Report.client is optional in the schema (onDelete: SetNull).
   client: { name: string; email: string; phone: string | null } | null;
   user: {

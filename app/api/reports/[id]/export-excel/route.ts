@@ -68,6 +68,7 @@ export async function GET(
             businessEmail: true,
             // RA-8281 B1: the creator's own price list, for resolveReportPricing.
             pricingConfig: true,
+            organization: { select: { timezone: true } },
           },
         },
         client: {
@@ -149,6 +150,7 @@ export async function GET(
       includeScope,
       includeEstimate,
       includePhotos,
+      timeZone: report.user?.organization?.timezone,
       pricingConfig: reportPricing.ok ? reportPricing.pricingConfig : null,
     });
 

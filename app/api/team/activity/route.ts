@@ -1,5 +1,7 @@
 import { reportCompletedAt } from "@/lib/analytics/report-period";
 import { madeElsewhere } from "@/lib/auth/own-records";
+import { isInstantUnreceiptedInvite, isMarkedRoleChangeAudit } from "@/lib/billing/invite-membership";
+import { canonicalEmail } from "@/lib/email-identity";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -31,6 +33,30 @@ export interface ActivityItem {
 }
 
 const PAGE = 1000;
+const DAY = 24 * 60 * 60 * 1000;
+const MINUTE = 60_000;
+
+const roleName = (role: string) => (role === "USER" ? "Technician" : role === "MANAGER" ? "Manager" : role);
+
+/** How an invitation reads, by what is on record of its email. */
+function invitedText(email: string, role: string, delivery: string | undefined): string {
+  const as = `${email} as ${roleName(role)}`;
+  if (delivery === "SENT") return `invited ${as}`;
+  if (delivery === "FAILED") return `created an invitation for ${as}, but its email wasn't sent`;
+  if (delivery) return `created an invitation for ${as}. Its email isn't confirmed yet`;
+  return `created an invitation for ${as}`;
+}
+
+type Place = Pick<ActivityItem, "timestamp" | "id">;
+/** Newest first. Two at the same moment keep one order, so no page repeats or skips one. */
+const inOrder = (a: Place, b: Place) =>
+  a.timestamp === b.timestamp ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : a.timestamp > b.timestamp ? -1 : 1;
+
+/** The last event of the page before, as that page gave it. */
+function placeAfter(cursor: string): Place | null {
+  const [, timestamp, id] = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)_(.+)$/.exec(cursor) ?? [];
+  return timestamp && id ? { timestamp, id } : null;
+}
 
 /** Every matching record, read a page at a time. */
 async function everyPage<T extends { id: string }>(
@@ -63,7 +89,15 @@ export async function GET(request: NextRequest) {
 
     const searchParams = request.nextUrl.searchParams;
     const limit = Math.min(Math.max(parseInt(searchParams.get("limit") || "25") || 25, 1), 100);
-    const page = Math.max(parseInt(searchParams.get("page") || "1") || 1, 1);
+    const cursor = searchParams.get("cursor");
+    const after = cursor ? placeAfter(cursor) : null;
+    if (cursor && !after) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "That page isn't there any more. Refresh to start again",
+        status: 400,
+      });
+    }
     const dateRange = searchParams.get("dateRange") || "30"; // 7, 30, 90 days
     const roleFilter = searchParams.get("roleFilter") || "ALL"; // ALL, MANAGER, USER
     const userIdParam = searchParams.get("userId") || "";
@@ -90,9 +124,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({
         activities: [],
         total: 0,
-        page,
         limit,
-        hasMore: false,
+        nextCursor: null,
         members: [],
       });
     }
@@ -103,7 +136,9 @@ export async function GET(request: NextRequest) {
     const teamMembers = await everyPage((at) =>
       prisma.user.findMany({
         where: { organizationId, role: { in: roles } },
-        select: { id: true, name: true, email: true, role: true, createdAt: true },
+        select: {
+          id: true, name: true, email: true, role: true, createdAt: true, organizationLeftAt: true,
+        },
         ...at,
       }),
     );
@@ -135,7 +170,12 @@ export async function GET(request: NextRequest) {
         ? everyPage((at) =>
             prisma.report.findMany({
               // A report made earlier can still have been finished in this period.
-              where: { ...ownWork, isSample: false, updatedAt: inPeriod },
+              // A summary or an export saves it too, and is nobody's work on it.
+              where: {
+                ...ownWork,
+                isSample: false,
+                OR: [{ createdAt: inPeriod }, { lastEditedAt: inPeriod }, { completionDate: inPeriod }],
+              },
               select: {
                 id: true,
                 jobNumber: true,
@@ -143,9 +183,9 @@ export async function GET(request: NextRequest) {
                 clientName: true,
                 status: true,
                 createdAt: true,
-                updatedAt: true,
                 completionDate: true,
                 lastEditedAt: true,
+                lastEditedBy: true,
                 userId: true,
                 hazardType: true,
               },
@@ -154,10 +194,10 @@ export async function GET(request: NextRequest) {
           )
         : [],
 
-      wanted("invite_sent", "invite_accepted")
+      wanted("invite_sent", "invite_accepted", "member_joined")
         ? everyPage((at) =>
             prisma.userInvite.findMany({
-              where: { organizationId, OR: [{ createdAt: inPeriod }, { usedAt: inPeriod }] },
+              where: { organizationId, OR: [{ createdAt: inPeriod }, { usedAt: { not: null } }] },
               select: {
                 id: true,
                 email: true,
@@ -165,6 +205,8 @@ export async function GET(request: NextRequest) {
                 usedAt: true,
                 createdAt: true,
                 createdById: true,
+                acceptedUserId: true,
+                acceptanceProvider: true,
               },
               ...at,
             }),
@@ -233,8 +275,6 @@ export async function GET(request: NextRequest) {
         },
       });
 
-      const updatedLater =
-        report.updatedAt.getTime() - report.createdAt.getTime() > 60_000;
       // Approving a report finishes it too, and archiving it doesn't undo that.
       const completedAt = reportCompletedAt(report);
       if (completedAt) {
@@ -254,16 +294,27 @@ export async function GET(request: NextRequest) {
             clientName: report.clientName,
           },
         });
-      } else if (updatedLater) {
+      }
+
+      // Worked on later, finished or not. The save that finished it is the
+      // finish, and the one that made it is the making.
+      const edited = report.lastEditedAt;
+      if (
+        edited &&
+        edited.getTime() - report.createdAt.getTime() > MINUTE &&
+        (!completedAt || Math.abs(edited.getTime() - completedAt.getTime()) > MINUTE)
+      ) {
+        const editor = memberMap.get(report.lastEditedBy ?? "") ?? member;
+        if (!chosen.has(editor.id)) continue;
         addActivity({
-          id: `report-updated-${report.id}-${report.updatedAt.getTime()}`,
+          id: `report-updated-${report.id}-${edited.getTime()}`,
           type: "report_updated",
-          actorId: member.id,
-          actorName: member.name || member.email,
-          actorEmail: member.email,
-          actorRole: member.role,
+          actorId: editor.id,
+          actorName: editor.name || editor.email,
+          actorEmail: editor.email,
+          actorRole: editor.role,
           description: `updated report ${report.jobNumber || report.id.slice(0, 8)} (${report.status})`,
-          timestamp: report.updatedAt.toISOString(),
+          timestamp: edited.toISOString(),
           metadata: {
             reportId: report.id,
             jobNumber: report.jobNumber,
@@ -275,10 +326,54 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const chosenEmails = new Set(
-      teamMembers.filter((m) => chosen.has(m.id)).map((m) => m.email.toLowerCase()),
-    );
-    for (const invite of recentInvites) {
+    // Changing a member's role leaves a used invitation behind it. Nobody was
+    // invited, and nobody accepted anything.
+    const invites = recentInvites.filter((i) => !isMarkedRoleChangeAudit(i) && !isInstantUnreceiptedInvite(i));
+    const memberByEmail = new Map(teamMembers.map((m) => [canonicalEmail(m.email), m]));
+    /** Who accepted an invitation. Older ones recorded only the address, which someone else may have had. */
+    const acceptedBy = (invite: (typeof invites)[number]) => {
+      if (invite.acceptedUserId) return memberMap.get(invite.acceptedUserId);
+      const member = memberByEmail.get(invite.email);
+      return member && invite.usedAt && invite.usedAt.getTime() >= member.createdAt.getTime() - DAY ? member : undefined;
+    };
+
+    const sent = invites.filter((i) => i.createdAt >= since && chosen.has(i.createdById));
+    const deliveries = sent.length && wanted("invite_sent")
+      ? await everyPage((at) =>
+          prisma.outboundEmailDelivery.findMany({
+            where: {
+              kind: "TEAM_INVITE_NEW",
+              recipient: { in: [...new Set(sent.map((i) => i.email))] },
+              createdAt: inPeriod,
+            },
+            select: { id: true, idempotencyKey: true, recipient: true, status: true, createdAt: true },
+            ...at,
+          }),
+        )
+      : [];
+    /** What became of an invitation's email: the one its sender's request made before the next invitation. */
+    const deliveryOf = (invite: (typeof invites)[number]): string | undefined => {
+      const next = Math.min(
+        ...sent
+          .filter((i) => i.email === invite.email && i.createdAt > invite.createdAt)
+          .map((i) => i.createdAt.getTime()),
+      );
+      return deliveries.find(
+        (d) =>
+          d.recipient === invite.email &&
+          d.idempotencyKey.startsWith(`team-invite-new:${invite.createdById}:`) &&
+          d.createdAt >= invite.createdAt &&
+          d.createdAt.getTime() < next,
+      )?.status;
+    };
+
+    const joined = new Map<string, { at: Date; role: string }>();
+    for (const invite of invites) {
+      const accepted = acceptedBy(invite);
+      if (accepted && invite.usedAt && invite.usedAt > (joined.get(accepted.id)?.at ?? new Date(0))) {
+        joined.set(accepted.id, { at: invite.usedAt, role: invite.role });
+      }
+
       const sender = memberMap.get(invite.createdById);
       if (!sender && currentUser.role !== "ADMIN") continue;
       if (sender && chosen.has(sender.id)) {
@@ -289,21 +384,22 @@ export async function GET(request: NextRequest) {
           actorName: sender.name || sender.email || "Team",
           actorEmail: sender.email || "",
           actorRole: sender.role,
-          description: `invited ${invite.email} as ${invite.role === "USER" ? "Technician" : invite.role === "MANAGER" ? "Manager" : invite.role}`,
+          description: invitedText(invite.email, invite.role, deliveryOf(invite)),
           timestamp: invite.createdAt.toISOString(),
           metadata: { inviteEmail: invite.email, inviteRole: invite.role },
         });
       }
 
-      if (invite.usedAt && (!narrowed || chosenEmails.has(invite.email.toLowerCase()))) {
+      if (invite.usedAt && (!narrowed || (accepted && chosen.has(accepted.id)))) {
         addActivity({
           id: `invite-accepted-${invite.id}`,
           type: "invite_accepted",
-          actorId: invite.email,
-          actorName: invite.email,
+          // Nobody, rather than an address, when the account isn't known.
+          actorId: accepted?.id ?? invite.acceptedUserId ?? "",
+          actorName: accepted?.name || invite.email,
           actorEmail: invite.email,
           actorRole: invite.role,
-          description: `accepted invitation and joined as ${invite.role === "USER" ? "Technician" : invite.role === "MANAGER" ? "Manager" : invite.role}`,
+          description: `accepted invitation and joined as ${roleName(invite.role)}`,
           timestamp: invite.usedAt.toISOString(),
           metadata: { inviteEmail: invite.email, inviteRole: invite.role },
         });
@@ -312,15 +408,20 @@ export async function GET(request: NextRequest) {
 
     for (const newMember of teamMembers) {
       if (!chosen.has(newMember.id)) continue;
+      // When they joined and as what is on the invitation they accepted. Their
+      // role may have changed since, and isn't said when it isn't on record.
+      const accepted = joined.get(newMember.id);
+      // Someone here from another business joined after their account was made.
+      if (!accepted && newMember.organizationLeftAt) continue;
       addActivity({
         id: `member-joined-${newMember.id}`,
         type: "member_joined",
         actorId: newMember.id,
         actorName: newMember.name || newMember.email,
         actorEmail: newMember.email,
-        actorRole: newMember.role,
-        description: `joined the team as ${newMember.role === "USER" ? "Technician" : newMember.role === "MANAGER" ? "Manager" : newMember.role}`,
-        timestamp: newMember.createdAt.toISOString(),
+        actorRole: accepted?.role ?? newMember.role,
+        description: `joined the team${accepted ? ` as ${roleName(accepted.role)}` : ""}`,
+        timestamp: (accepted?.at ?? newMember.createdAt).toISOString(),
       });
     }
 
@@ -375,15 +476,14 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    activities.sort(
-      (a, b) =>
-        // Two at the same moment keep one order, so no page repeats or skips one.
-        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime() || (a.id < b.id ? -1 : 1),
-    );
+    activities.sort(inOrder);
 
     const total = activities.length;
-    const offset = (page - 1) * limit;
-    const paginated = activities.slice(offset, offset + limit);
+    // From where the page before ended, and not after a count of events: new
+    // ones at the top would push some onto the next page a second time.
+    const left = after ? activities.filter((a) => inOrder(after, a) < 0) : activities;
+    const paginated = left.slice(0, limit);
+    const last = paginated.at(-1);
 
     const membersForFilter = teamMembers.map((m) => ({
       id: m.id,
@@ -395,9 +495,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       activities: paginated,
       total,
-      page,
       limit,
-      hasMore: offset + limit < total,
+      nextCursor: last && left.length > limit ? `${last.timestamp}_${last.id}` : null,
       dateRangeDays: days,
       members: membersForFilter,
     });

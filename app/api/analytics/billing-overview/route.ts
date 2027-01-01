@@ -12,6 +12,7 @@ import {
   convertedTrial,
   endedTrial,
   everSubscribed,
+  notYetCharged,
   recurringRevenue,
   SUBSCRIPTION_HISTORY,
 } from "@/lib/analytics/billing-figures";
@@ -64,6 +65,7 @@ export async function GET(request: NextRequest) {
     const [
       subscriptionCounts,
       activePlans,
+      subscribedInTrial,
       trialsExpiringSoon,
       subscriptionHistories,
       endedTrials,
@@ -89,6 +91,12 @@ export async function GET(request: NextRequest) {
         orderBy: { subscriptionPlan: "asc" },
         _count: { id: true },
         where: { subscriptionStatus: "ACTIVE" },
+      }),
+
+      // Those of them whose trial still has days to run, who may not have been charged
+      prisma.user.findMany({
+        where: { subscriptionStatus: "ACTIVE", trialEndsAt: { gt: now } },
+        select: { subscriptionPlan: true, trialEndsAt: true, subscriptionEndsAt: true },
       }),
 
       // RA-1330 — previously fetched up to 1000 trial users just to
@@ -176,9 +184,14 @@ export async function GET(request: NextRequest) {
       `,
     ], { isolationLevel: "RepeatableRead" });
 
-    const recurring = recurringRevenue(
-      activePlans.map((plan) => ({ name: plan.subscriptionPlan, count: plan._count.id })),
-    );
+    // Somebody who has subscribed but pays nothing until their free days end
+    // brings nothing in yet: what they have agreed to is given on its own.
+    const waiting = subscribedInTrial.filter((account) => notYetCharged(account, now));
+    const committed = recurringRevenue(waiting.map((account) => ({ name: account.subscriptionPlan, count: 1 })));
+    const recurring = recurringRevenue([
+      ...activePlans.map((plan) => ({ name: plan.subscriptionPlan, count: plan._count.id })),
+      ...waiting.map((account) => ({ name: account.subscriptionPlan, count: -1 })),
+    ]);
     const totalMRR = recurring.monthly.revenue + recurring.yearly.revenue;
 
     // Calculate ARR
@@ -232,6 +245,11 @@ export async function GET(request: NextRequest) {
         monthly: recurring.monthly.revenue,
         yearly: recurring.yearly.revenue,
         formatted: `$${totalMRR.toLocaleString("en-AU", { minimumFractionDigits: 2 })}`,
+      },
+      /** Subscribed, with the first charge still to come. */
+      committed: {
+        count: waiting.length,
+        monthly: committed.monthly.revenue + committed.yearly.revenue,
       },
       arr: {
         total: totalARR,

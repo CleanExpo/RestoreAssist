@@ -12,7 +12,9 @@ const db = vi.hoisted(() => ({
   users: [] as Array<Record<string, unknown>>,
   invites: [] as Array<Record<string, unknown>>,
   extra: [] as Array<[string, string, Date, string[]?]>,
-  /** Something that happens just before the claims are read. */
+  /** The one client the page may read through: it sees the database as it stood at one moment. */
+  tx: undefined as unknown,
+  /** Something that happens just as the page starts to read. */
   meanwhile: undefined as (() => void) | undefined,
 }));
 
@@ -20,8 +22,10 @@ vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: async () => ({ user: { id: "owner", role: "ADMIN" } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/organization-credits", () => ({
-  getMembershipStart: async (userId: string, _email: string, organizationId: string) =>
-    db.invites.find((i) => i.userId === userId && i.organizationId === organizationId)?.usedAt ?? null,
+  getMembershipStart: async (userId: string, _email: string, organizationId: string, client?: unknown) => {
+    if (client !== db.tx) throw new Error("read outside the transaction");
+    return db.invites.find((i) => i.userId === userId && i.organizationId === organizationId)?.usedAt ?? null;
+  },
 }));
 vi.mock("@/lib/prisma", () => {
   const claims = () =>
@@ -43,12 +47,7 @@ vi.mock("@/lib/prisma", () => {
     }));
   const visible = ({ where }: { where: Record<string, unknown> }) =>
     claims().filter((claim) => matches(claim, where));
-  const prisma = {
-    $transaction: (run: (tx: unknown) => unknown) => {
-      db.meanwhile?.();
-      db.meanwhile = undefined;
-      return run(prisma);
-    },
+  db.tx = {
     user: {
       findUnique: async ({ where }: { where: { id: string } }) => db.users.find((u) => u.id === where.id) ?? null,
       findMany: async ({ where }: { where: Record<string, unknown> }) => db.users.filter((u) => matches(u, where)),
@@ -70,7 +69,15 @@ vi.mock("@/lib/prisma", () => {
       ],
     },
   };
-  return { prisma };
+  return {
+    prisma: {
+      $transaction: (run: (tx: unknown) => unknown) => {
+        db.meanwhile?.();
+        db.meanwhile = undefined;
+        return run(db.tx);
+      },
+    },
+  };
 });
 
 import ClaimsIndexPage from "../page";
@@ -107,6 +114,17 @@ it("does the same for someone who joins while the page is being read", async () 
   const html = await board();
   expect(html).toContain("Made here");
   expect(html).not.toContain("Made for the first business");
+});
+
+it("keeps the claims of someone removed while the page is being read", async () => {
+  db.invites.push({ userId: "mover", organizationId: "second", usedAt: day(21) });
+  db.meanwhile = () =>
+    Object.assign(db.users.find((u) => u.id === "mover")!, {
+      organizationId: null, organizationLeftAt: day(27), organizationLeftId: "second",
+    });
+  const html = await board();
+  expect(html).toContain("Made here");
+  expect(html).toContain("All claims across the workspace");
 });
 
 it("does the same when the admin is the one who moved", async () => {

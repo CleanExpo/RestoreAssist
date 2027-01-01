@@ -85,6 +85,9 @@ const REPORTS_COLOUR = CHART_SERIES[1];
 /** How many times the page loads again by itself while reports are changing. */
 const MOST_RELOADS = 2;
 
+/** How long the page waits for a card it can do without. */
+const CARD_DEADLINE_MS = 15_000;
+
 /** The figures of an answer that came, or null. One card's answer going missing takes only that card. */
 const figuresIn = async (answer: Promise<Response>) => {
   try {
@@ -102,7 +105,7 @@ interface AnalyticsData {
     totalReports: { value: number; change: string };
     totalRevenue: { value: number; formatted: string; change: string } | null;
     avgReportValue: { value: number; formatted: string; change: string } | null;
-    avgCompletion: { value: number | null; formatted: string; change: string };
+    avgCompletion: { value: number | null; formatted: string; change: string; note?: string };
   };
   period?: { from: string; to: string };
   /** What the figures were read from, for the export to be checked against. */
@@ -379,18 +382,39 @@ function AnalyticsForReader() {
   useEffect(() => {
     // A slower answer to an earlier choice must not replace this one's.
     let current = true;
+    const unwanted = new AbortController();
     pageAsOf.current = undefined;
     const fetchAnalytics = async () => {
       try {
         setLoading(true);
         setError(null);
 
-        const load = (path: string, extra: Record<string, string> = {}, asked = query) => {
+        const load = async (
+          path: string,
+          extra: Record<string, string> = {},
+          asked = query,
+          signal = unwanted.signal,
+        ) => {
           const url = new URL(path, window.location.origin);
           for (const [name, value] of Object.entries({ ...asked, ...extra })) {
             url.searchParams.set(name, value);
           }
-          return fetch(url);
+          return figuresIn(fetch(url, { signal }));
+        };
+        // A card that doesn't answer is shown as missing. It doesn't keep the
+        // rest of the page from the reader.
+        const card = async (...[path, extra, asked]: Parameters<typeof load>) => {
+          const late = new AbortController();
+          const giveUp = () => late.abort();
+          const timer = setTimeout(giveUp, CARD_DEADLINE_MS);
+          unwanted.signal.addEventListener("abort", giveUp);
+          const nothing = new Promise<null>((done) => late.signal.addEventListener("abort", () => done(null)));
+          try {
+            return await Promise.race([load(path, extra, asked, late.signal), nothing]);
+          } finally {
+            clearTimeout(timer);
+            unwanted.signal.removeEventListener("abort", giveUp);
+          }
         };
 
         // The cards are read one by one. If a report changed between two of
@@ -398,11 +422,11 @@ function AnalyticsForReader() {
         for (;;) {
           const [main, projections, completion, activityFeed, movers] = await Promise.all([
             load("/api/analytics"),
-            load("/api/analytics/revenue-projections", { days: "90" }, ownWindow),
-            load("/api/analytics/completion-metrics"),
-            load("/api/analytics/activity-feed", { limit: "50" }),
-            load("/api/analytics/insights"),
-          ].map(figuresIn));
+            card("/api/analytics/revenue-projections", { days: "90" }, ownWindow),
+            card("/api/analytics/completion-metrics"),
+            card("/api/analytics/activity-feed", { limit: "50" }),
+            card("/api/analytics/insights"),
+          ]);
           if (!current) return;
           if (!main) throw new Error("Failed to load analytics");
 
@@ -442,6 +466,7 @@ function AnalyticsForReader() {
     fetchAnalytics();
     return () => {
       current = false;
+      unwanted.abort();
     };
   }, [query, ownWindow]);
 

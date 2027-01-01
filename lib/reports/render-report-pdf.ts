@@ -83,6 +83,7 @@ export async function renderReportPdf(
             select: {
               logoUrl: true,
               primaryColor: true,
+              timezone: true,
               ...WORKSPACE_OWNER_SELECT.organization.select,
             },
           },
@@ -303,6 +304,7 @@ export async function renderReportPdf(
     options.theme ?? resolveOrgBrandTheme(report.user?.organization);
   let pdfBytes = await generateIICRCReportPDF(reportData as any, {
     theme,
+    timeZone: report.user?.organization?.timezone,
     showAiDraftWatermark: isAiDraftPending(report),
   });
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 // One period, one person and one set of filters for every card and the export:
@@ -52,6 +52,8 @@ let analytics: unknown = ANALYTICS;
 let analyticsStatus = 200;
 /** Cards whose request never gets an answer. */
 let lost: string[] = [];
+/** Cards whose request is still waiting for one. */
+let silent: string[] = [];
 beforeEach(() => {
   vi.clearAllMocks();
   asked = [];
@@ -60,12 +62,18 @@ beforeEach(() => {
   analytics = ANALYTICS;
   analyticsStatus = 200;
   lost = [];
+  silent = [];
   Object.assign(signedIn, { status: "authenticated", data: { user: { id: "boss", role: "ADMIN" } } });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
     asked.push(url);
     if (lost.includes(url.pathname)) throw new TypeError("Failed to fetch");
+    if (silent.includes(url.pathname)) {
+      return new Promise<Response>((_, give) =>
+        init?.signal?.addEventListener("abort", () => give(new DOMException("Aborted", "AbortError"))),
+      );
+    }
     const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     if (url.pathname === "/api/analytics") return reply(analytics, analyticsStatus);
     if (url.pathname === "/api/team/members") {
@@ -498,4 +506,22 @@ it("keeps the cards with a window or people of their own when the person has no 
   expect(screen.getByText("Revenue forecast unavailable")).toBeInTheDocument();
   expect(screen.getByText(/recent activity couldn't be loaded/)).toBeInTheDocument();
   await waitFor(() => expect(loads("/monthly-volume")).toBe(1));
+});
+
+it("shows the page without a card that never answers", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    silent = ["/api/analytics/completion-metrics"];
+    render(<AnalyticsPage />);
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(field("Date range")).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(field("Date range")).toBeEnabled();
+    expect(screen.queryByText(/Failed to load analytics/)).toBeNull();
+    // It was called off, not left running.
+    const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes("completion-metrics"))!;
+    expect(call[1]?.signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });
