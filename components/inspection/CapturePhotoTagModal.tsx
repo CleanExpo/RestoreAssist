@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { RAIcon } from "@/components/brand/RAIcon";
+import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 
 export interface CaptureSubmitPayload {
   file: File;
@@ -27,6 +28,8 @@ interface Props {
   onSubmit: (payload: CaptureSubmitPayload) => void;
   uploading?: boolean;
   lockedCaption?: string | null;
+  /** The photo was taken by the account signed in before (RA-7968). */
+  someoneElses?: boolean;
 }
 
 export function CapturePhotoTagModal({
@@ -37,6 +40,7 @@ export function CapturePhotoTagModal({
   onSubmit,
   uploading = false,
   lockedCaption = null,
+  someoneElses = false,
 }: Props) {
   const [caption, setCaption] = useState("");
   const previewUrl = useMemo(
@@ -67,7 +71,7 @@ export function CapturePhotoTagModal({
   };
 
   return (
-    <Dialog open onOpenChange={(o) => !o && onCancel()}>
+    <Dialog open onOpenChange={(o) => !o && !someoneElses && onCancel()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Capture evidence</DialogTitle>
@@ -97,6 +101,7 @@ export function CapturePhotoTagModal({
             </p>
           )}
         </div>
+        <DraftAuthorLock locked={someoneElses} className="space-y-3">
         <Input
           placeholder="Description (optional, e.g. 'moisture in north wall behind dishwasher')"
           value={lockedCaption ?? caption}
@@ -104,9 +109,10 @@ export function CapturePhotoTagModal({
           disabled={lockedCaption !== null}
           maxLength={500}
         />
+        </DraftAuthorLock>
         {lockedCaption !== null && <p role="status" className="text-xs text-amber-700">This photo and caption are fixed while its earlier upload is unverified. Retry the same request, or cancel after saving an original copy and checking the job photo list.</p>}
         <div className="flex gap-2">
-          <Button variant="outline" onClick={onCancel} disabled={uploading} className="flex-1">
+          <Button variant="outline" onClick={onCancel} disabled={uploading || someoneElses} className="flex-1">
             Cancel
           </Button>
           <Button

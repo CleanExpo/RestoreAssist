@@ -70,7 +70,9 @@ export function OfflineJobs() {
   const save = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!open || !owner || busy) return;
-    const form = new FormData(e.currentTarget);
+    // Kept now: the event no longer has it once something has been awaited.
+    const formElement = e.currentTarget;
+    const form = new FormData(formElement);
     const location = String(form.get("location") ?? "").trim();
     const moistureLevel = Number(form.get("moistureLevel"));
     if (!location || !Number.isFinite(moistureLevel) || moistureLevel < 0 || moistureLevel > 100) {
@@ -93,7 +95,7 @@ export function OfflineJobs() {
           isMonitoringPoint: false,
         },
       });
-      e.currentTarget.reset();
+      formElement.reset();
       setWaiting(await countQueuedForOwner(owner, open.id));
       setMessage("Saved on this device. It will be sent when you are back online and signed in.");
     } catch (err) {

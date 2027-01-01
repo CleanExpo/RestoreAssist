@@ -30,8 +30,6 @@ const ROOT = join(__dirname, "..", "..", "..");
  * list cannot outlive its reason.
  */
 const KNOWN_GAPS: Record<string, string> = {
-  invoiceSyncJob:
-    "RA-8423: the invoice sync queue has no scheduled consumer at all; the rescue lands with the consumer.",
   zohoSyncJob:
     "RA-8199: Zoho CRM two-way integration is in progress on its own branch; do not edit it from here.",
 };

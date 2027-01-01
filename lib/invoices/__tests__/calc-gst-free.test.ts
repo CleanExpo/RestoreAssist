@@ -54,6 +54,23 @@ describe("calculateInvoiceTotals — GST-free and mixed rates (RA-7096)", () => 
     expect(r.gstAmount).toBe(1000);
   });
 
+  // Expected figures worked out by hand. Each lands on a half cent, which a
+  // double holds as slightly less.
+  it.each([
+    { unitPrice: 1155, gstRate: 10, discountPercentage: undefined, gst: 116, total: 1271 },
+    { unitPrice: 1650, gstRate: 10, discountPercentage: 30, gst: 116, total: 1271 },
+    { unitPrice: 11450, gstRate: 0, discountPercentage: 29, gst: 0, total: 8129 },
+    { unitPrice: 1450, gstRate: 15, discountPercentage: undefined, gst: 218, total: 1668 },
+  ])("rounds a half cent up (%o)", ({ unitPrice, gstRate, discountPercentage, gst, total }) => {
+    const r = calculateInvoiceTotals({
+      defaultGstRatePercent: 10,
+      lineItems: [{ quantity: 1, unitPrice, gstRate }],
+      discountPercentage,
+    });
+    expect(r.gstAmount).toBe(gst);
+    expect(r.totalIncGST).toBe(total);
+  });
+
   it("handles a mixed-rate invoice", () => {
     const r = calculateInvoiceTotals({
       defaultGstRatePercent: 10,

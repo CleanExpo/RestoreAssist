@@ -46,6 +46,7 @@ vi.mock("@/lib/prisma", () => ({
         throw Object.assign(new Error('relation "ZohoSyncJob" does not exist'), { code: "P2021" });
       },
     },
+    invoiceAuditLog: { findMany: async () => [] },
     cronJobRun: {
       findFirst: async () => null,
       create: async () => ({ id: "run_1" }),

@@ -37,6 +37,7 @@ export interface UseFetchWithErrorResult<T> {
 export function useFetchWithError<T>(
   url: string | null,
   init?: RequestInit,
+  { timeoutMs }: { timeoutMs?: number } = {},
 ): UseFetchWithErrorResult<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<ParsedApiError | null>(null);
@@ -58,6 +59,21 @@ export function useFetchWithError<T>(
     const controller = new AbortController();
     setLoading(true);
     setError(null);
+    // Off unless the caller asks. Covers the body as well as the first answer.
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => {
+            cancelled = true;
+            controller.abort();
+            setData(null);
+            setError({
+              code: "TIMEOUT",
+              message: "The server took too long to answer.",
+              status: 0,
+            });
+            setLoading(false);
+          }, timeoutMs);
 
     (async () => {
       let responseStatus = 0;
@@ -89,15 +105,17 @@ export function useFetchWithError<T>(
           status: responseStatus,
         });
       } finally {
+        clearTimeout(timer);
         if (!cancelled) setLoading(false);
       }
     })();
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
       controller.abort();
     };
-  }, [url, tick]);
+  }, [url, tick, timeoutMs]);
 
   const refetch = useCallback(() => setTick((t) => t + 1), []);
 

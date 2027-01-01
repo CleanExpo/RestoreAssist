@@ -50,7 +50,7 @@ beforeEach(async () => {
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
     if (url === "/api/auth/offline-context") {
-      return new Response(JSON.stringify({ owner: serverOwner }), { status: serverOwner ? 200 : 401 });
+      return new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: serverOwner ? 200 : 401 });
     }
     if (url.endsWith("/moisture") && init?.method === "POST") {
       posted.push({ url, key: new Headers(init.headers).get("Idempotency-Key") });
@@ -122,6 +122,16 @@ describe("a reading saved on the offline page", () => {
       queue.queueOfflineReading({ inspectionId: "job-1", payload, openedFor: B }),
     ).rejects.toThrow(/Nothing was saved/);
     expect(await queue.countQueuedForOwner(A, "job-1")).toBe(1);
+  });
+
+  it("keeps the time it was taken, for the clock check when it is sent (RA-9362)", async () => {
+    await signInOnline(A);
+    await load();
+    const before = Date.now();
+    await queue.queueOfflineReading({ inspectionId: "job-1", payload, openedFor: A });
+    await signInOnline(A); // entries are only read back for a verified account
+    const [entry] = await queue.getPendingEntries();
+    expect(Date.parse(entry.takenAt ?? "")).toBeGreaterThanOrEqual(before);
   });
 
   it("is sent only after that account is verified again, once, with its key", async () => {
