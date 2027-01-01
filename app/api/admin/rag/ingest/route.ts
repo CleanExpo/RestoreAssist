@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
   const auth = await verifyAdminFromDb(session);
   if (auth.response) return auth.response;
   // Platform-owned surface: tenant ADMIN is every self-registered owner.
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
 
   if (!STANDARDS_TEXT_TO_AI_PERMITTED) {

@@ -85,6 +85,33 @@ describe("route-safety one-click unsubscribe capability", () => {
   });
 });
 
+const TRIAL_FEEDBACK_PATH = "app/api/trial-feedback/route.ts";
+const trialFeedbackSource = readFileSync(join(process.cwd(), TRIAL_FEEDBACK_PATH), "utf8");
+
+describe("route-safety trial feedback capability", () => {
+  // The write sits in lib/founding-trial/feedback.ts, so plant one here to
+  // prove the exemption, not the missing write, is what clears the route.
+  const withWrite = `${trialFeedbackSource}\n// prisma.feedback.create(`;
+
+  it("accepts only the exact route with every reviewed control", () => {
+    expect(auditRouteSafety(TRIAL_FEEDBACK_PATH, withWrite)).toEqual([]);
+  });
+
+  it.each([
+    ["signed token check", "readFeedbackToken(token)"],
+    ["signed link before changing emails", 'if (trial && (emails === "stop" || emails === "start")) {'],
+    ["refusal without a trial", "if (!trial) {"],
+    ["limit by address", 'prefix: "trial-feedback-ip"'],
+    ["limit by token", 'prefix: "trial-feedback-token"'],
+  ])("reports the route when its %s control is removed", (_name, marker) => {
+    const mutated = withWrite.replaceAll(marker, "REMOVED_CONTROL");
+    expect(mutated).not.toBe(withWrite);
+    expect(auditRouteSafety(TRIAL_FEEDBACK_PATH, mutated)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ class: "mutation-no-auth" })]),
+    );
+  });
+});
+
 // RA-7647 — every self-signup is role ADMIN, so a route whose only admin gate
 // is verifyAdminFromDb( admits every trial business. The class is flagged
 // even though the route IS gated: this is about the gate being insufficient,

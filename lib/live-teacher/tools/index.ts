@@ -30,6 +30,11 @@ import {
   checkReportGapsSchema,
 } from "./check-report-gaps";
 import {
+  checkRoomGaps,
+  checkRoomGapsDefinition,
+  checkRoomGapsSchema,
+} from "./check-room-gaps";
+import {
   lookupIicrc,
   lookupIicrcDefinition,
   lookupIicrcSchema,
@@ -39,8 +44,12 @@ import {
   recommendMethodDefinition,
   recommendMethodSchema,
 } from "./recommend-method";
-import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import { ToolAccessError } from "./access-error";
+import { assertInspectionTenancy, inspectionReachableInTx } from "@/lib/auth/assert-tenancy";
+import { prisma } from "@/lib/prisma";
+import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 
 // ─── Anthropic tool-use definition array ─────────────────────────────────────
 
@@ -51,6 +60,7 @@ export const TOOL_DEFINITIONS = [
   fillScopeItemDefinition,
   flagWhsHazardDefinition,
   checkReportGapsDefinition,
+  checkRoomGapsDefinition,
   lookupIicrcDefinition,
   recommendMethodDefinition,
 ] as const;
@@ -70,6 +80,14 @@ type AnySchema = z.ZodTypeAny;
 export interface ToolDispatchContext extends FlagWhsHazardContext {
   /** Authenticated user's role; enables the admin tenancy path. */
   role?: string;
+  /**
+   * Saves the tool's write together with the caller's own. Runs after the
+   * access check, which must not hold a second connection inside a transaction.
+   * Only flag_whs_hazard writes through `tx`.
+   */
+  saveWith?: (
+    write: (tx: Prisma.TransactionClient) => Promise<unknown>,
+  ) => Promise<unknown>;
 }
 
 type Handler<S extends AnySchema> = (
@@ -86,6 +104,7 @@ export const TOOL_HANDLERS: Record<ToolName, Handler<AnySchema>> = {
     flagWhsHazard(flagWhsHazardSchema.parse(args), context),
   check_report_gaps: (args) =>
     checkReportGaps(checkReportGapsSchema.parse(args)),
+  check_room_gaps: (args) => checkRoomGaps(checkRoomGapsSchema.parse(args)),
   lookup_iicrc: (args) => lookupIicrc(lookupIicrcSchema.parse(args)),
   recommend_method: (args) =>
     recommendMethod(recommendMethodSchema.parse(args)),
@@ -126,9 +145,29 @@ export async function dispatchTool(
     inspectionId,
   );
   if (!tenancy.ok) {
-    throw new Error(
+    throw new ToolAccessError(
       `Live-Teacher tool "${name}" tenancy check failed (${tenancy.status}): ${tenancy.reason}`,
     );
+  }
+  if (name === "flag_whs_hazard") {
+    const { userId } = context;
+    const saveWith =
+      context.saveWith ??
+      ((write: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+        prisma.$transaction(write));
+    return saveWith(async (tx) => {
+      // Saving waits its turn on the job, and the job can change hands meanwhile.
+      await lockInspectionIncidents(tx, inspectionId);
+      if (!(await inspectionReachableInTx(tx, userId, inspectionId))) {
+        throw new ToolAccessError(
+          `Live-Teacher tool "${name}" is no longer allowed on this inspection`,
+        );
+      }
+      return TOOL_HANDLERS[name](args, { ...context, tx });
+    });
+  }
+  if (context.saveWith) {
+    throw new Error(`Live-Teacher tool "${name}" cannot join a transaction`);
   }
   return TOOL_HANDLERS[name](args, context);
 }

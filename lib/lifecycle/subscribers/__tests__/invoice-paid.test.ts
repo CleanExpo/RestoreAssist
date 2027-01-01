@@ -10,6 +10,22 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { onInvoicePaid } from "../invoice-paid";
 
+// Who works where now, and who may see prices. The recipient rule itself is the
+// real one in lib/invoices/invoice-business.ts.
+const staff = vi.hoisted(() => ({
+  worksFor: {} as Record<string, string>,
+  blind: new Set<string>(),
+  madeFor: {} as Record<string, string | null>,
+}));
+vi.mock("@/lib/auth/redact-money", () => ({
+  canSeeMoney: async (s: { user: { id: string } }) => !staff.blind.has(s.user.id),
+}));
+vi.mock("@/lib/organization-credits", () => ({
+  getResourceTenantOwner: async (creatorId: string) =>
+    creatorId in staff.madeFor ? staff.madeFor[creatorId] : creatorId,
+}));
+vi.mock("@/lib/entitlements/require-addon", () => ({ getReadyWorkspaceOwnedBy: vi.fn() }));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     invoice: {
@@ -40,6 +56,13 @@ beforeEach(() => {
   mockAuditFindFirst.mockResolvedValue(null);
   mockAuditCreate.mockResolvedValue({} as never);
   mockNotificationCreate.mockResolvedValue({} as never);
+  staff.worksFor = {};
+  staff.madeFor = {};
+  staff.blind.clear();
+  vi.mocked(prisma.user.findUnique).mockImplementation((({ where }: { where: { id: string } }) =>
+    Promise.resolve(
+      staff.worksFor[where.id] ? { organization: { ownerId: staff.worksFor[where.id] } } : null,
+    )) as never);
 });
 
 describe("onInvoicePaid", () => {
@@ -74,30 +97,78 @@ describe("onInvoicePaid", () => {
   });
 
   it.each([
-    ["a technician", "USER", "boss-1"],
-    ["a manager", "MANAGER", "creator-1"],
+    ["a technician", true, "boss-1"],
+    ["a manager", false, "creator-1"],
   ])(
     "RA-8066: paid invoice under the business owner, job created by %s",
-    async (_who, role, told) => {
+    async (_who, blind, told) => {
       mockInvoiceFindUnique.mockResolvedValue({
         id: "inv-1",
         userId: "boss-1",
         invoiceNumber: "RA-2026-0001",
         report: { inspection: { id: "insp-1", userId: "creator-1" } },
       } as never);
-      vi.mocked(prisma.user.findUnique).mockResolvedValue({
-        role,
-        organizationId: "org-1",
-        organizationLeftAt: null,
-        organizationLeftId: null,
-        organization: { ownerId: "boss-1" },
-      } as never);
+      staff.worksFor["creator-1"] = "boss-1";
+      if (blind) staff.blind.add("creator-1");
 
       await onInvoicePaid("inv-1");
 
       expect(mockNotificationCreate.mock.calls[0]![0].data.userId).toBe(told);
     },
   );
+
+  describe("someone who has moved to another business", () => {
+    const paid = (over: Record<string, unknown> = {}) =>
+      mockInvoiceFindUnique.mockResolvedValue({
+        id: "inv-1",
+        userId: "maker-1",
+        createdAt: new Date(),
+        invoiceNumber: "RA-2026-0001",
+        workspace: { ownerId: "boss-1" },
+        report: { inspection: { id: "insp-1", userId: "maker-1" } },
+        ...over,
+      } as never);
+    const told = () => mockNotificationCreate.mock.calls.map((c) => c[0].data.userId);
+
+    it("still tells the maker while they work there (positive control)", async () => {
+      paid();
+      staff.worksFor["maker-1"] = "boss-1";
+      await onInvoicePaid("inv-1");
+      expect(told()).toEqual(["maker-1"]);
+    });
+
+    it.each([
+      ["linked to a workspace", {}],
+      ["with no workspace", { workspace: null }],
+    ])("is not told: the owner is, for an invoice %s", async (_n, over) => {
+      paid(over);
+      staff.worksFor["maker-1"] = "boss-2";
+      staff.madeFor["maker-1"] = "boss-1";
+      await onInvoicePaid("inv-1");
+      expect(told()).toEqual(["boss-1"]);
+    });
+
+    it("made the job: the invoice's maker, who still works there, is told", async () => {
+      paid({ report: { inspection: { id: "insp-1", userId: "mover-1" } } });
+      staff.worksFor["mover-1"] = "boss-2";
+      staff.worksFor["maker-1"] = "boss-1";
+      await onInvoicePaid("inv-1");
+      expect(told()).toEqual(["maker-1"]);
+    });
+
+    it("tells nobody when the business cannot be proven, and reports it", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      paid({ workspace: null });
+      staff.worksFor["maker-1"] = "boss-2";
+      staff.madeFor["maker-1"] = null;
+      const result = await onInvoicePaid("inv-1");
+      expect(result).toEqual({ ok: true, notified: false, reason: "no_recipient" });
+      expect(told()).toEqual([]);
+      expect(mockAuditCreate).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalled();
+      error.mockRestore();
+    });
+  });
 
   it("is idempotent — second call with prior audit row writes nothing", async () => {
     mockInvoiceFindUnique.mockResolvedValue({

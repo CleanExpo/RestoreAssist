@@ -22,17 +22,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Separator } from "@/components/ui/separator";
+import { answerText, isAnswered } from "@/lib/interview/answer-value";
+import { extractedFields } from "@/lib/interview/saved-answers";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface InterviewResponse {
-  id: string;
   questionId: string;
   questionText: string;
-  answerValue: string;
-  answerType: string;
+  answer: unknown;
   answeredAt: string | null;
-  createdAt: string;
 }
 
 interface FormTemplate {
@@ -50,6 +49,8 @@ interface InterviewSessionDetail {
   abandonedAt: string | null;
   totalQuestionsAsked: number;
   totalAnswersGiven: number;
+  /** How many of the questions it asks have no answer. */
+  unanswered?: number;
   estimatedTimeMinutes: number;
   actualTimeMinutes: number | null;
   userTierLevel: string;
@@ -90,19 +91,6 @@ function formatDate(iso: string | null) {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function parseJsonField(raw: string | null): Record<string, unknown> | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 function renderValue(value: unknown): string {
@@ -225,7 +213,7 @@ export default function InterviewDetailPage() {
   const statusCfg = STATUS_CONFIG[interview.status] ?? STATUS_CONFIG.STARTED;
   const StatusIcon = statusCfg.icon;
 
-  const autoPopulated = parseJsonField(interview.autoPopulatedFields);
+  const autoPopulated = extractedFields(interview.autoPopulatedFields);
 
   const duration =
     interview.actualTimeMinutes != null
@@ -370,7 +358,7 @@ export default function InterviewDetailPage() {
             </p>
           ) : (
             interview.responses.map((r, index) => (
-              <div key={r.id} className="space-y-2">
+              <div key={r.questionId} className="space-y-2">
                 {index > 0 && <Separator className="my-3" />}
                 {/* Question */}
                 <div className="flex items-start gap-2">
@@ -387,7 +375,9 @@ export default function InterviewDetailPage() {
                 <div className="ml-8">
                   <div className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-neutral-200 dark:border-slate-700">
                     <p className="text-sm text-neutral-800 dark:text-slate-300 whitespace-pre-wrap">
-                      {r.answerValue || (
+                      {isAnswered(r.answer) ? (
+                        answerText(r.questionId, r.answer)
+                      ) : (
                         <span className="italic text-brand-slate dark:text-slate-500">
                           No answer provided
                         </span>
@@ -407,7 +397,7 @@ export default function InterviewDetailPage() {
       </Card>
 
       {/* ── Extracted / Auto-populated Data ────────────────────────────── */}
-      {autoPopulated && Object.keys(autoPopulated).length > 0 && (
+      {Object.keys(autoPopulated).length > 0 && (
         <Card className="border-neutral-200 dark:border-slate-700/50 bg-white dark:bg-slate-900/50">
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-semibold text-neutral-600 dark:text-slate-400 uppercase tracking-wider flex items-center gap-2">
@@ -449,7 +439,9 @@ export default function InterviewDetailPage() {
           Back to Interviews
         </Button>
         {(interview.status === "IN_PROGRESS" ||
-          interview.status === "STARTED") && (
+          interview.status === "STARTED" ||
+          // Finished before every question was needed.
+          (interview.status === "COMPLETED" && Boolean(interview.unanswered))) && (
           <Button
             onClick={() =>
               router.push(
@@ -458,7 +450,9 @@ export default function InterviewDetailPage() {
             }
             className="bg-gradient-to-r from-blue-600 to-brand-harbour-600 text-white hover:from-blue-600 hover:to-brand-harbour-600"
           >
-            Resume Interview
+            {interview.status === "COMPLETED"
+              ? "Answer the questions left"
+              : "Resume Interview"}
           </Button>
         )}
       </div>

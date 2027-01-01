@@ -66,7 +66,7 @@ export function BottomActionBar({
 
         {/* Right section - Next/Complete button */}
         <div className="flex gap-3">
-          {!isComplete && (
+          {!isComplete && onNext && (
             <Button
               onClick={onNext}
               disabled={!canGoNext || disabled}
