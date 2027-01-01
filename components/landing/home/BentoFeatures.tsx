@@ -21,7 +21,7 @@ const FEATURES = [
     lane: "Desk",
     side: "left" as const,
     title: "Reports that hold up at audit",
-    body: "Produce S500:2021-aligned report drafts that cut hours of writing. Every document stays under your review — professional judgement never leaves the operator.",
+    body: "Produce S500:2021-aligned report drafts from what you captured on site. Every document stays under your review — professional judgement never leaves the operator.",
   },
   {
     lane: "Field",
@@ -39,7 +39,7 @@ const FEATURES = [
     lane: "Client",
     side: "right" as const,
     title: "Fewer chase-ups with homeowners",
-    body: "Give homeowners a clear path to track progress, approve scopes, and download documents — fewer phone chases, faster sign-off.",
+    body: "Give homeowners a clear path to track progress, approve scopes, and download documents — all in one place.",
   },
   {
     lane: "Standards",

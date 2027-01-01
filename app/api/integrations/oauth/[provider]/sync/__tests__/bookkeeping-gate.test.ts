@@ -250,3 +250,11 @@ vi.mock("@/lib/services/integrations/select-oauth", async (importOriginal) => {
     return row ? { ok: true, data: row } : { ok: false, reason: "NOT_FOUND" };
   }) };
 });
+
+it("says how many records of a sync could not be saved", async () => {
+  mockRequireAddon.mockResolvedValue({ allowed: true });
+  xero.create.mockResolvedValue({ syncWithLifecycle: xero.sync, notSaved: 2 });
+  const body = await (await POST(makeRequest(), ctx("xero"))).json();
+  expect(body).toMatchObject({ success: true, notSaved: 2 });
+  expect(body.message).toBe("Synced 3 clients and 5 jobs from Xero. 2 could not be saved");
+});

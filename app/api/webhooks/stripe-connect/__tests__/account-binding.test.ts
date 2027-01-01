@@ -30,8 +30,22 @@ const events = vi.hoisted(
     >(),
 );
 
+const tenantOwner = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/organization-credits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/organization-credits")>()),
+  getResourceTenantOwner: tenantOwner,
+}));
+
+// The refusal also tells the business, and fails if it cannot. These are its tables.
+const notice = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    invoice: tx.invoice,
+    invoiceAuditLog: { create: vi.fn(), findMany: vi.fn(async () => []) },
+    notification: { create: notice },
+    user: {
+      findUnique: vi.fn(async () => ({ role: "ADMIN", organizationId: "org", organization: null })),
+    },
     stripeWebhookEvent: {
       create: vi.fn(async ({ data }: { data: { stripeEventId: string; status: string } }) => {
         if (events.has(data.stripeEventId)) {
@@ -64,7 +78,7 @@ vi.mock("@/lib/prisma", () => ({
         },
       ),
     },
-    workspace: { updateMany: vi.fn() },
+    workspace: { updateMany: vi.fn(), findUnique: vi.fn() },
     $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
   },
 }));
@@ -148,6 +162,8 @@ beforeEach(() => {
   vi.mocked(prisma.$transaction).mockImplementation(
     async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
   );
+  notice.mockResolvedValue({});
+  vi.mocked(prisma.workspace.findUnique).mockResolvedValue(null);
   tx.invoice.findUnique.mockResolvedValue({ ...firmAInvoice });
   tx.invoice.updateMany.mockResolvedValue({ count: 1 });
   tx.invoicePayment.findUnique.mockResolvedValue(null);
@@ -174,6 +190,7 @@ describe("Connect payment_intent.succeeded account binding", () => {
   });
 
   it("acct_B paying firm A's invoice: unpaid, one audit row, SKIPPED, 200", async () => {
+    vi.mocked(prisma.workspace.findUnique).mockResolvedValue({ ownerId: "owner_B" } as never);
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(event("acct_B") as never);
     const res = await POST(req());
     expect(res.status).toBe(200);
@@ -190,6 +207,20 @@ describe("Connect payment_intent.succeeded account binding", () => {
     const row = events.get("evt_acct_B");
     expect(row?.status).toBe("SKIPPED");
     expect(row?.errorMessage).toMatch(/acct_B/);
+    // The money is in firm B's account, so B is told, and firm A is not.
+    expect(notice.mock.calls.map(([c]) => c.data.userId)).toEqual(["owner_B"]);
+  });
+
+  it("answers 500 and stays reprocessable when firm B could not be told, then settles", async () => {
+    vi.mocked(prisma.workspace.findUnique).mockResolvedValue({ ownerId: "owner_B" } as never);
+    vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(event("acct_B") as never);
+    notice.mockRejectedValueOnce(new Error("database unavailable"));
+    expect((await POST(req())).status).toBe(500);
+    expect(events.get("evt_acct_B")?.status).toBe("FAILED");
+    expect((await POST(req())).status).toBe(200);
+    expect(events.get("evt_acct_B")?.status).toBe("SKIPPED");
+    expect(notice).toHaveBeenCalledTimes(2);
+    expectUnpaid();
   });
 
   it("a replay of the same mismatched event adds no second audit row and no retry", async () => {
@@ -218,12 +249,18 @@ describe("Connect payment_intent.succeeded account binding", () => {
     expect(events.get("evt_acct_A")?.status).toBe("SKIPPED");
   });
 
-  it("an invoice with no workspace is never paid by a Connect event", async () => {
+  it.each([
+    ["nobody holds the account", null, "owner_A"],
+    ["the account is another business's", { ownerId: "owner_B" }, "owner_A"],
+    ["the invoice's business cannot be proven", { ownerId: "owner_A" }, null],
+  ])("an invoice with no workspace is not paid when %s", async (_why, holder, owner) => {
     tx.invoice.findUnique.mockResolvedValue({
       ...firmAInvoice,
       workspaceId: null,
       workspace: null,
     });
+    vi.mocked(prisma.workspace.findUnique).mockResolvedValue(holder as never);
+    tenantOwner.mockResolvedValue(owner);
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(event("acct_A") as never);
     const res = await POST(req());
     expect(res.status).toBe(200);

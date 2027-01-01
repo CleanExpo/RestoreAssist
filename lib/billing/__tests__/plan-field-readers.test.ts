@@ -22,6 +22,8 @@ const OWNER =
 const SIGN_UP = "writes the row for a new account; never decides access";
 const STRIPE = "Stripe checkout or its webhooks: shared deployment only";
 const STAFF = "RestoreAssist's own staff screens or reports, not a client's access";
+const PROGRAMME =
+  "RestoreAssist's own Founding Trial programme, which only its staff can put a business on: shared deployment only";
 const SHOWN = "draws the status /api/user/profile or /api/user/trial-status answers, which is the effective one";
 const PURE = "pure rule or wording; its callers pass the effective plan or run on the shared deployment only";
 
@@ -42,6 +44,7 @@ const REASONS: Record<string, string> = {
   "app/api/verify-subscription/route.ts": STRIPE,
   "app/api/webhooks/stripe/route.ts": STRIPE,
   "lib/billing/fulfill-one-time.ts": STRIPE,
+  "lib/billing/fulfill-recurring-addon.ts": STRIPE,
   "lib/billing/stripe-status.ts": STRIPE,
   "lib/billing/subscription-notice.ts": STRIPE,
   "lib/billing/subscription-takes-account.ts": STRIPE,
@@ -58,6 +61,13 @@ const REASONS: Record<string, string> = {
   "app/dashboard/admin/founding-trial/page.tsx": STAFF,
   "app/dashboard/admin/users/page.tsx": STAFF,
   "lib/billing/founding-trial-grant.ts": STAFF,
+
+  "app/trial-feedback/page.tsx": PROGRAMME,
+  "lib/founding-trial/cohort.ts": PROGRAMME,
+  "lib/founding-trial/enrolment.ts": PROGRAMME,
+  "lib/founding-trial/planning.ts": PROGRAMME,
+  "lib/founding-trial/programme.ts": PROGRAMME,
+  "lib/founding-trial/records.ts": PROGRAMME,
 
   "app/billing/success/page.tsx": SHOWN,
   "app/billing/upgrade/page.tsx": SHOWN,
@@ -80,6 +90,7 @@ const REASONS: Record<string, string> = {
 
   "lib/billing/addon-access.ts": PURE,
   "lib/billing/addon-preview.ts": PURE,
+  "lib/billing/paid-base-plan-copy.ts": PURE,
   "lib/billing/trial-expired-pay-route.ts": PURE,
   "lib/billing/trial-full-plan.ts": PURE,
   "lib/env-check.ts": PURE,

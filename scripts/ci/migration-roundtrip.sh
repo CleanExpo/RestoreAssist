@@ -125,13 +125,26 @@ require_new_migrations() {
   new_migrations | sed 's/^/  /' >&2
 }
 
+# Remove only the container this run started: by the id docker run printed, never
+# by name, which another worktree's run may own. -v because `docker rm -f` alone
+# keeps the container's unnamed volume, which left one database on disk per run
+# (RA-9241).
+CID=""
+cleanup_db() { [ -z "$CID" ] || docker rm -f -v "$CID" >/dev/null 2>&1 || true; }
+
 start_db() {
   command -v docker >/dev/null 2>&1 || { echo "needs Docker" >&2; exit 127; }
   docker info >/dev/null 2>&1 || { echo "docker CLI present but no reachable daemon" >&2; exit 127; }
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-  docker run -d --name "$CONTAINER" \
+  # A stopped leftover goes, with its volume. Without -f docker refuses to remove
+  # a running container, so another live run is left alone and we stop below.
+  docker rm -v "$CONTAINER" >/dev/null 2>&1 || true
+  if ! CID="$(docker run -d --name "$CONTAINER" \
     -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=ci \
-    -p "${PORT}:5432" "$IMAGE" >/dev/null
+    -p "${PORT}:5432" "$IMAGE")"; then
+    echo "could not start $CONTAINER (is another run using it, or port $PORT?)" >&2
+    echo "If it is a leftover, remove it with: docker rm -f -v $CONTAINER" >&2
+    exit 1
+  fi
   local i
   for i in $(seq 1 40); do
     docker exec "$CONTAINER" pg_isready -U ci -d ci >/dev/null 2>&1 && break
@@ -301,7 +314,7 @@ EOF_HITS
 
   apply)
     require_new_migrations
-    trap 'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true' EXIT
+    trap cleanup_db EXIT
     start_db
     export_db_url
     echo "==> Applying every migration to an EMPTY database"
@@ -353,7 +366,7 @@ EOF_HITS
 
   rollback)
     require_new_migrations
-    trap 'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true' EXIT
+    trap cleanup_db EXIT
     start_db
     export_db_url
     echo "==> Applying every migration"

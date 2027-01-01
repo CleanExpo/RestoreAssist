@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { readOptionalBodyId } from "@/lib/auth/body-id";
 import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   linkInspectionToReport,
   userOwnsClient,
@@ -121,7 +122,7 @@ export async function PATCH(
       }
       if (Object.keys(data).length > 0) {
         await tx.inspection.updateMany({
-          where: { id, userId },
+          where: { id, ...(await ownRecords(userId)) },
           data,
         });
       }
@@ -136,7 +137,7 @@ export async function PATCH(
     }
 
     const inspection = await prisma.inspection.findFirst({
-      where: { id, userId },
+      where: { id, ...(await ownRecords(userId)) },
       select: {
         id: true,
         reportId: true,

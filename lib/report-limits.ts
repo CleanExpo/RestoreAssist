@@ -167,16 +167,24 @@ export async function getUserReportLimits(
     nextReset.setDate(1); // First day of next month
     nextReset.setHours(0, 0, 0, 0);
 
-    await prisma.user.update({
-      where: { id: userId },
+    // Only while it is still due: another request may have begun the month and
+    // counted its report since this was read.
+    const reset = await prisma.user.updateMany({
+      where: { id: userId, monthlyResetDate: user.monthlyResetDate },
       data: {
         monthlyReportsUsed: 0,
         monthlyResetDate: nextReset,
       },
     });
-
-    user.monthlyReportsUsed = 0;
-    user.monthlyResetDate = nextReset;
+    const current =
+      reset.count > 0
+        ? { monthlyReportsUsed: 0, monthlyResetDate: nextReset }
+        : await prisma.user.findUniqueOrThrow({
+            where: { id: userId },
+            select: { monthlyReportsUsed: true, monthlyResetDate: true },
+          });
+    user.monthlyReportsUsed = current.monthlyReportsUsed;
+    user.monthlyResetDate = current.monthlyResetDate;
   }
 
   // RA-7747 — the same mapping getEffectiveSubscription uses. Lifetime buyers
@@ -507,19 +515,24 @@ export async function deductCreditsAndTrackUsage(
       totalCreditsUsed: true,
       monthlyReportsUsed: true,
       monthlyResetDate: true,
+      lifetimeAccess: true,
     },
   });
 
   if (!admin) {
     throw new Error("Admin user not found");
   }
+  // The same plan canCreateReport let through (RA-7747): lifetime buyers are
+  // usually stored as cancelled, and their reports count like anybody's.
+  const licencePlan = effectivePlan(admin);
+  const status = licencePlan.subscriptionStatus;
+  const plan = licencePlan.subscriptionPlan;
 
   let charged = true;
   let counter: ReportChargeCounter = null;
   // A client's own server: the licence decides, and no counter moves. Only the
   // usage tracking below runs. A read-only licence refuses here too, for work
   // that did not come through the proxy.
-  const licencePlan = effectivePlan(admin);
   if (licencePlan.onLicence) {
     if (licencePlan.subscriptionStatus !== "ACTIVE") {
       throw new Error("INSUFFICIENT_CREDITS");
@@ -530,7 +543,7 @@ export async function deductCreditsAndTrackUsage(
   // Using updateMany with creditsRemaining >= 1 as a WHERE condition makes the
   // check and deduct a single atomic operation, preventing the TOCTOU race where
   // two concurrent requests both read balance > 0 and both succeed.
-  else if (admin.subscriptionStatus === "TRIAL") {
+  else if (status === "TRIAL") {
     const result = await db.user.updateMany({
       where: { id: adminId, creditsRemaining: { gte: 1 } },
       data: {
@@ -550,7 +563,7 @@ export async function deductCreditsAndTrackUsage(
     } else {
       counter = "trial";
     }
-  } else if (admin.subscriptionStatus === "ACTIVE") {
+  } else if (status === "ACTIVE") {
     // RA-6968 — the paid monthly cap is enforced ATOMICALLY here, not by the
     // caller's earlier canCreateReport() check. That check-then-increment split
     // is a TOCTOU: two concurrent creates both read availableReports > 0 and
@@ -558,7 +571,7 @@ export async function deductCreditsAndTrackUsage(
     //
     // Resolve the cap (base plan + purchased add-on packs) the same way
     // getUserReportLimits does, so the check and the write never disagree.
-    const baseLimit = resolveBaseReportLimit(admin.subscriptionPlan);
+    const baseLimit = resolveBaseReportLimit(plan);
     let addonFromPurchases = 0;
     try {
       const purchases = await db.addonPurchase.findMany({
@@ -708,7 +721,7 @@ export async function refundCreditsAndTrackUsage(
   const admin = await prisma.user
     .findUnique({
       where: { id: adminId },
-      select: { subscriptionStatus: true },
+      select: { subscriptionStatus: true, lifetimeAccess: true },
     })
     .catch(() => null);
 
@@ -736,6 +749,8 @@ export async function refundCreditsAndTrackUsage(
       ? charge.counter
       : effectivePlan(admin).onLicence
         ? null // a client's own server charges no counter
+        : admin.lifetimeAccess
+        ? "monthly"
         : admin.subscriptionStatus === "TRIAL"
         ? charge.charged
           ? "trial"

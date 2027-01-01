@@ -120,10 +120,12 @@ export function schemaError(v) {
   if (!Array.isArray(v.findings)) return 'findings is not a list';
   for (const f of v.findings) {
     if (!f || typeof f !== 'object' || Array.isArray(f)) return 'a finding is not an object';
-    if (Object.keys(f).sort().join(',') !== 'file,severity,title')
+    if (Object.keys(f).sort().join(',') !== 'evidence,file,introducedByDiff,severity,title')
       return 'a finding has bad fields';
     if (!SEVERITIES.has(f.severity)) return 'a finding has an unknown severity';
-    if (typeof f.title !== 'string' || typeof f.file !== 'string') return 'a finding is malformed';
+    if (typeof f.introducedByDiff !== 'boolean') return 'a finding is malformed';
+    for (const text of [f.title, f.file, f.evidence])
+      if (typeof text !== 'string' || !text.trim()) return 'a finding is malformed';
   }
   return null;
 }
@@ -151,6 +153,10 @@ function assess(raw, codexExit) {
   if (err) return { state: 'failure', description: `Codex verdict invalid: ${err}`, counts: null };
   const counts = Object.fromEntries(SEVERITY_ORDER.map((s) => [s, 0]));
   for (const f of v.findings) counts[f.severity] += 1;
+  // Every reported P0/P1 blocks (RA-9206). Nothing the model writes about where
+  // a problem came from, in introducedByDiff or in its evidence, excuses one:
+  // no data the runner holds can confirm a cause. introducedByDiff is only a
+  // note for whoever reads the verdict.
   const blocking = SEVERITY_ORDER.filter((s) => BLOCKING.has(s)).reduce(
     (n, s) => n + counts[s],
     0

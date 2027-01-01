@@ -15,6 +15,7 @@ import {
 } from "@/lib/dashboard/inspection-comms-readiness";
 import { auditInspectionById } from "@/lib/evidence/field-evidence-audit";
 import { requiredFieldEvidenceGapCount as countRequiredFieldEvidenceGaps } from "@/lib/reports/field-evidence-send-gate";
+import { jsonIfDemoInspection } from "@/lib/inspections/demo-inspection-json";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +33,10 @@ export async function GET(
       });
     }
     const { id } = await params;
+
+    const demo = jsonIfDemoInspection(id, "comms-readiness", session.user.id);
+    if (demo) return demo;
+
     const tenancy = await assertInspectionReadable(session, id);
     if (!tenancy.ok) {
       return apiError(request, {

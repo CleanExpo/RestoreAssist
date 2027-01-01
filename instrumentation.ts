@@ -11,15 +11,13 @@
  */
 import type { Instrumentation } from "next";
 import { isNodeRuntime, readEnv } from "@/lib/env";
-import {
-  installProcessErrorHandlers,
-  redactRoutePath,
-  reportError,
-} from "@/lib/observability";
+import { redactRoutePath, reportError } from "@/lib/observability-report";
 
 export async function register() {
   if (!isNodeRuntime()) return;
   // Errors nobody caught still leave one structured line behind.
+  const { installProcessErrorHandlers } =
+    await import("@/lib/observability-process");
   installProcessErrorHandlers();
   // Self-hosted licence: checked at start-up (then daily, on first use after
   // 24 hours). Logs the state only.

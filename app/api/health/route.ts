@@ -17,7 +17,7 @@ async function callerIsOperator(): Promise<boolean> {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) return false;
     const auth = await verifyAdminFromDb(session);
-    return !verifyPlatformSupportOperator(auth).response;
+    return !(await verifyPlatformSupportOperator(auth)).response;
   } catch {
     return false;
   }

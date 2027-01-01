@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { effectivePlan } from "@/lib/billing/effective-plan";
 import {
@@ -229,8 +230,9 @@ export async function getMembershipStart(
   userId: string,
   email: string,
   organizationId: string,
+  db: Prisma.TransactionClient = prisma,
 ): Promise<Date | null> {
-  return (await latestMembershipStart(userId, email, organizationId))?.usedAt ?? null;
+  return (await latestMembershipStart(userId, email, organizationId, db))?.usedAt ?? null;
 }
 
 /** Invites this user accepted: by receipt, or (pre-receipt) by email. */
@@ -303,13 +305,14 @@ async function latestMembershipStart(
   userId: string,
   email: string,
   organizationId: string,
+  db: Prisma.TransactionClient = prisma,
 ): Promise<{
   usedAt: Date | null;
   organization: { ownerId: string } | null;
 } | null> {
   let before: Date | undefined;
   for (let i = 0; i < MAX_MEMBERSHIP_ROWS; i++) {
-    const row = await prisma.userInvite.findFirst({
+    const row = await db.userInvite.findFirst({
       where: {
         organizationId,
         usedAt: before ? { not: null, lt: before } : { not: null },
@@ -327,7 +330,7 @@ async function latestMembershipStart(
     if (!row?.usedAt) return null;
     let isAudit = isMarkedRoleChangeAudit(row);
     if (!isAudit && isInstantUnreceiptedInvite(row)) {
-      const earlier = await prisma.userInvite.findFirst({
+      const earlier = await db.userInvite.findFirst({
         where: {
           organizationId,
           usedAt: { not: null, lt: row.usedAt },

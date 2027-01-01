@@ -2,6 +2,9 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 // RA-8494: the caller here may see money; the money rule is proven in
 // technician-no-money.test.ts (see lib/auth/__mocks__/redact-money.ts).
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("@/lib/auth/redact-money");
 import { NextRequest } from "next/server";
 
@@ -30,7 +33,7 @@ vi.mock("@/lib/idempotency", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     invoice: { findUnique: vi.fn() },
-    invoiceAuditLog: { create: vi.fn() },
+    invoiceAuditLog: { create: vi.fn(), findMany: vi.fn(async () => []) },
     workspace: { findUnique: vi.fn() },
     featureEntitlement: { findUnique: vi.fn() },
   },
@@ -70,6 +73,8 @@ beforeEach(() => {
     userId: "u_1",
     workspaceId: "ws_A",
     status: "SENT",
+    totalIncGST: 11000,
+    amountPaid: 0,
     amountDue: 11000,
     currency: "AUD",
     invoiceNumber: "INV-0001",

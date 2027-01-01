@@ -1,5 +1,5 @@
 import { refuseNonOwner } from "@/lib/billing/require-billing-owner";
-import { TECHNICIAN_SEATS_ADDON_SUBSCRIPTION_TYPE } from "@/lib/billing/technician-seats-addon";
+import { getRecurringAddonBySubscriptionType } from "@/lib/billing/addon-registry";
 import {
   parseCheckoutReturn,
   planReturnUrls,
@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { validateCsrf } from "@/lib/csrf";
+import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -15,7 +16,11 @@ import { withIdempotency } from "@/lib/idempotency";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { apiError, fromException } from "@/lib/api-errors";
 import { PRICING_CONFIG } from "@/lib/pricing";
-import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
+import { checkoutOutsideGrant } from "@/lib/billing/founding-trial-checkout-guard";
+import {
+  foundingTrialGrantInProgress,
+  ownerHasFoundingTrial,
+} from "@/lib/billing/founding-trial-grant";
 import {
   assertCatalogPrice,
   billingCountryFromOrg,
@@ -58,19 +63,13 @@ function resolveCheckoutPriceId(body: {
     };
   }
 
-  if (body.plan) {
-    if (body.plan === "monthly") return { priceId: monthly };
-    return { error: "Unknown or unsupported plan" };
-  }
-
-  if (body.priceId) {
-    if (body.priceId === monthly) return { priceId: monthly };
+  const planOk = body.plan === undefined || body.plan === "monthly";
+  const priceOk =
+    body.priceId === undefined ||
+    body.priceId === monthly ||
     // Historical client bug: browser sent pricing.ts fallback string.
-    if (body.priceId === CLIENT_PRICE_PLACEHOLDER) {
-      return { priceId: monthly };
-    }
-    return { error: "Unknown or unsupported plan" };
-  }
+    body.priceId === CLIENT_PRICE_PLACEHOLDER;
+  if (!planOk || !priceOk) return { error: "Unknown or unsupported plan" };
 
   // Single-catalog default — server picks the only sellable SKU.
   return { priceId: monthly };
@@ -144,7 +143,7 @@ export async function POST(request: NextRequest) {
 
   // RA-1266: subscription checkout — retried POST leaves stranded
   // Stripe sessions and double-bills when the user eventually completes.
-  return withIdempotency(request, userId, async (rawBody) => {
+  const checkout = (made: (sessionId: string) => void) => withIdempotency(request, userId, async (rawBody) => {
     try {
       // RA-1343: trust only NEXTAUTH_URL (or APP_URL fallback) for Stripe
       // success/cancel URLs. Previously fell back to Host/Origin headers,
@@ -283,22 +282,32 @@ export async function POST(request: NextRequest) {
       }
 
       // R7 / F4 — double-subscription guard. Read Stripe (not the drifted
-      // local subscriptionStatus): if the customer already has a live
-      // active/trialing subscription, do NOT create a second one — route them
-      // to the billing portal to change plans instead. This covers users
+      // local subscriptionStatus): if the customer already has a plan
+      // that can still charge, do NOT create a second one — route them to the
+      // billing portal instead. A past due, unpaid, paused or incomplete plan
+      // counts: it charges again once it is settled. This covers users
       // whose local status is TRIAL/PAST_DUE but who hold a live Stripe sub.
-      const existingSubs = await stripe.subscriptions.list({
-        customer: customerId,
-        status: "all",
-      });
-      // A trial owner who bought a technician seat holds a live seat subscription
-      // and must still be able to buy the plan.
-      const hasLiveSub = existingSubs.data.some(
-        (sub) =>
-          (sub.status === "active" || sub.status === "trialing") &&
-          sub.metadata?.type !== TECHNICIAN_SEATS_ADDON_SUBSCRIPTION_TYPE,
-      );
-      if (hasLiveSub) {
+      // A paid add-on (a technician seat, or one bought before a Founding Trial)
+      // is its own subscription, and its owner must still be able to buy the plan.
+      // Read every page, or enough add-ons could push the plan out of sight.
+      let heldPlan: Stripe.Subscription | undefined;
+      let after: string | undefined;
+      do {
+        const page = await stripe.subscriptions.list({
+          customer: customerId,
+          status: "all",
+          limit: 100,
+          ...(after ? { starting_after: after } : {}),
+        });
+        heldPlan = page.data.find(
+          (sub) =>
+            sub.status !== "canceled" &&
+            sub.status !== "incomplete_expired" &&
+            !getRecurringAddonBySubscriptionType(sub.metadata?.type ?? ""),
+        );
+        after = page.has_more ? page.data.at(-1)?.id : undefined;
+      } while (!heldPlan && after);
+      if (heldPlan) {
         let portalUrl: string | null = null;
         try {
           const portalSession = await stripe.billingPortal.sessions.create({
@@ -312,13 +321,23 @@ export async function POST(request: NextRequest) {
             portalErr instanceof Error ? portalErr.message : portalErr,
           );
         }
+        const live = heldPlan.status === "active" || heldPlan.status === "trialing";
         return NextResponse.json(
           {
-            error: "You already have an active subscription.",
+            error: live
+              ? "You already have an active subscription."
+              : portalUrl
+                ? "You already have a plan that isn't active right now. Update it in billing instead of starting a second one."
+                : "You already have a plan that isn't active right now, and billing couldn't be opened. Please try again shortly, or contact support.",
             portalRequired: true,
             url: portalUrl,
           },
-          { status: 409 },
+          {
+            status: 409,
+            // Not saved for retries: the portal link is short-lived, and the
+            // answer changes once the plan is settled.
+            headers: { "X-RestoreAssist-Idempotency-No-Cache": "true" },
+          },
         );
       }
 
@@ -357,6 +376,25 @@ export async function POST(request: NextRequest) {
         tax_id_collection: { enabled: true },
         customer_update: { name: "auto", address: "auto" },
       });
+      made(checkoutSession.id);
+
+      // The session's first charge date is fixed at creation. If a grant has
+      // started or landed since the date was read, never hand the link out. A
+      // session created before a grant took its hold is found by the grant's
+      // own second Stripe check instead.
+      const grantStarted = await foundingTrialGrantInProgress(prisma, userId);
+      const userNow = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { subscriptionStatus: true, trialEndsAt: true },
+      });
+      if (
+        grantStarted ||
+        userNow?.subscriptionStatus !== user?.subscriptionStatus ||
+        userNow?.trialEndsAt?.getTime() !== user?.trialEndsAt?.getTime() ||
+        (await foundingTrialEndFor(userId, userNow)) !== foundingTrialEnd
+      ) {
+        return trialChanging(request);
+      }
 
       return NextResponse.json({
         sessionId: checkoutSession.id,
@@ -371,13 +409,35 @@ export async function POST(request: NextRequest) {
       });
     }
   });
+
+  // A grant being checked right now is about to move the trial end this
+  // checkout would bill from.
+  return checkoutOutsideGrant(
+    request,
+    { userId },
+    "create-checkout-session",
+    () => trialChanging(request),
+    checkout,
+  );
+}
+
+/** Not saved for retries: the same request succeeds once the trial is settled. */
+function trialChanging(request: NextRequest): NextResponse {
+  const response = apiError(request, {
+    code: "CONFLICT",
+    message:
+      "Your free trial is being updated. Try again in a few minutes. Nothing was charged.",
+    status: 409,
+  });
+  response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  return response;
 }
 
 // Stripe refuses a trial_end less than 48 hours away.
 const STRIPE_MIN_TRIAL_MS = 48 * 60 * 60 * 1000;
 
 /**
- * Founding Trial customers were promised the base plan free for 60 days, then
+ * Founding Trial customers were promised the base plan free for 90 days, then
  * $99/month (founder decision 02/10/2026). If one subscribes early, the first
  * charge lands when the free days end, not on the upgrade day. Returns the Unix
  * trial_end for Checkout, or null to charge now (not a founding customer, or a
@@ -390,13 +450,7 @@ async function foundingTrialEndFor(
   if (user?.subscriptionStatus !== "TRIAL" || !user.trialEndsAt) return null;
   const end = new Date(user.trialEndsAt).getTime();
   if (end - Date.now() < STRIPE_MIN_TRIAL_MS) return null;
-  const founding = await prisma.featureEntitlement.findFirst({
-    where: {
-      stripePriceId: COMPLIMENTARY_PRICE_ID,
-      active: true,
-      workspace: { ownerId: userId },
-    },
-    select: { id: true },
-  });
-  return founding ? Math.floor(end / 1000) : null;
+  return (await ownerHasFoundingTrial(prisma, userId))
+    ? Math.floor(end / 1000)
+    : null;
 }

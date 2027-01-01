@@ -33,12 +33,14 @@ const NOT_AN_EXPORT: Record<string, string> = {
   "PATCH /api/leads/[id]": "an edit; the bare response belongs to the DELETE beside it",
   "POST /api/live-teacher/turn": "new work: a paid AI conversation turn",
   "POST /api/margot/voice": "new work: a paid AI voice reply",
+  "POST /api/mcp": "public product answers for AI assistants; no sign-in and no client records",
   "POST /api/properties/scrape": "import: fetches a listing floor plan",
   "POST /api/pulse/unsubscribe": "a homeowner opting out; answers a web page, not a file",
   "POST /api/reports/parse-pdf": "import: reads an uploaded PDF",
   "POST /api/reports/upload": "import: creates a report from an uploaded PDF",
   "POST /api/self-host/beacon": "RestoreAssist's side only; the bare response is an empty 204",
   "POST /api/test/sketch-pdf-embed": "test helper, never reached by a client",
+  "POST /api/trial-feedback": "feedback on RestoreAssist's own trial; answers a redirect, not a file",
 };
 
 const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
@@ -134,7 +136,8 @@ describe("scheduled jobs in read-only mode", () => {
   /** Jobs that bring in, send or make something: refused once the licence has ended. */
   const REFUSED = [
     "advance-workflows", "backfill-progress", "board-meeting", "brand-ambassador", "cron-watchdog",
-    "dead-letter-review", "design-system-onboarding", "dr-nrpg-liveness", "ingest-standards",
+    "dead-letter-review", "design-system-onboarding", "dr-nrpg-liveness",
+    "founding-trial", "founding-trial-owed", "ingest-standards",
     "override-governance", "pricing-setup-reminders", "process-emails", "provision-tenant-db",
     "pulse-digest", "reconcile-stripe", "retry-failed-webhooks", "scout", "sync-ascora-historical",
     "sync-ascora-labour", "sync-invoices", "sync-qbo-myob-payments", "sync-xero-payments",

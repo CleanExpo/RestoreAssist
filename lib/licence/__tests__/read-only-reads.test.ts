@@ -25,7 +25,8 @@ const h = vi.hoisted(() => ({
     xeroSyncStatus: { findMany: vi.fn() },
     securityEvent: { findFirst: vi.fn() },
     userInvite: { findFirst: vi.fn() },
-    report: { findUnique: vi.fn() },
+    report: { findUnique: vi.fn(), findMany: vi.fn(async () => []) },
+    client: { findMany: vi.fn(async () => []) },
   },
   stripeCustomer: vi.fn(),
   aiKey: vi.fn(),
@@ -189,6 +190,9 @@ const TESTED = "only tests a connection that already exists, which may renew its
 const PLAN = "needs a current plan, which an ended licence does not give";
 const PICTURE = "loads a picture-resizing library; changes nothing stored";
 
+const ANALYTICS_GETS = "the page calls only the analytics get functions; the save is in trackSessionCompletion";
+const SYNC_ONLY = "the setup check only tests the connection; the save is in the client's sync functions";
+
 /** Why a save a GET can reach is not new work. Keyed by the function that saves. */
 const REASONS: Record<string, string> = {
   "app/api/admin/publish/google-play/route.ts#GET": STAFF,
@@ -210,18 +214,21 @@ const REASONS: Record<string, string> = {
   "lib/analytics/track.ts#track": RECORD,
   "lib/auth.ts#authOptions": RECORD,
   "lib/auth.ts#encryptingPrismaAdapter": RECORD,
-  "lib/billing/fulfill-recurring-addon.ts#applyRecurringAddonSubscription": STATUS,
+  "lib/billing/fulfill-recurring-addon.ts#writeAddonEntitlement": STATUS,
   "lib/billing/stripe-connect.ts#syncConnectAccountStatus": STATUS,
   "lib/connections/status.ts#defaultDatabaseProbe imports @/lib/prisma": "only checks that the database answers",
-  "lib/forms/analytics/interview-analytics-service.ts#InterviewAnalyticsService":
-    "the page calls only its get functions; the save is in trackSessionCompletion",
-  "lib/integrations/base-client.ts#BaseIntegrationClient": TESTED,
+  "lib/analytics/first-event.ts#saveFirstEvent": ANALYTICS_GETS,
+  "lib/interview/complete-interview.ts#completeInterview": ANALYTICS_GETS,
+  "lib/interview/complete-interview.ts#lockInterview": ANALYTICS_GETS,
   "lib/integrations/myob/client.ts#MYOBClient": TESTED,
   "lib/integrations/oauth-handler.ts#disconnectIntegration": TESTED,
   "lib/integrations/oauth-handler.ts#logSync": TESTED,
   "lib/integrations/oauth-handler.ts#markIntegrationError": STATUS,
   "lib/integrations/oauth-handler.ts#storeTokens": TESTED,
   "lib/integrations/quickbooks/client.ts#QuickBooksClient": TESTED,
+  "lib/integrations/save-synced.ts#renameWaitingReports": SYNC_ONLY,
+  "lib/integrations/save-synced.ts#saveSyncedClient": SYNC_ONLY,
+  "lib/integrations/save-synced.ts#saveSyncedJob": SYNC_ONLY,
   "lib/integrations/xero/client.ts#XeroClient": TESTED,
   "lib/organization/ensure-owner-organization.ts#ensureOwnerOrganization": SETUP,
   "lib/portal/invitation-transitions.ts#markInvitationExpired": RECORD,

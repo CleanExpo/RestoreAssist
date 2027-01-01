@@ -44,6 +44,7 @@ function trackedJob(overrides: Partial<{ readings: unknown[] }> = {}) {
     createdAt: JOB_CREATED_AT,
     report: { id: "report_1", status: null },
     affectedAreas: [{ id: "a1", roomZoneId: "Master Bedroom" }],
+    claimSketches: [],
     moistureReadings:
       overrides.readings ??
       [
@@ -158,5 +159,36 @@ describe("runPulseDigest — daily digest vs CoP backstop", () => {
 
     expect(dispatchPulseNotification).not.toHaveBeenCalled();
     expect(result.metadata).toMatchObject({ digestsSent: 0, copUpdatesSent: 0 });
+  });
+});
+
+describe("runPulseDigest — an area is complete only when the sign-off would say so (RA-9362)", () => {
+  const reading = (id: string, moistureLevel: number, recordedAt: Date) => ({
+    id, location: "Master Bedroom", surfaceType: "plasterboard", moistureLevel, recordedAt,
+  });
+  const digest = async (readings: unknown[], over: object = {}) => {
+    dispatchPulseNotification.mockClear();
+    dispatchPulseNotification.mockResolvedValue({ status: "SENT", logId: "l", templateKey: "t" });
+    inspectionFindMany.mockResolvedValueOnce([{ ...trackedJob({ readings }), ...over }]);
+    await runPulseDigest();
+    return JSON.stringify(dispatchPulseNotification.mock.calls[0][0]);
+  };
+  const COMPLETE = '"areasAtGoal":1';
+
+  it("not when two rooms share the name", async () => {
+    const readings = [reading("w", 40, JOB_CREATED_AT), reading("d", 0.5, TWENTY_BUSINESS_DAYS_LATER)];
+    const one = await digest(readings);
+    const shared = await digest(readings, {
+      claimSketches: [{ rooms: [{ name: "Master Bedroom" }] }, { rooms: [{ name: "master bedroom" }] }],
+    });
+    expect(one).toContain(COMPLETE);
+    expect(shared).not.toContain(COMPLETE);
+  });
+
+  it("by the goal kept with the job", async () => {
+    const readings = [reading("a", 3, TWENTY_BUSINESS_DAYS_LATER)];
+    expect(await digest(readings)).not.toContain(COMPLETE);
+    dryingGoalFindMany.mockResolvedValue([{ inspectionId: "insp_1", materialTargets: { plasterboard: 5 } }]);
+    expect(await digest(readings)).toContain(COMPLETE);
   });
 });

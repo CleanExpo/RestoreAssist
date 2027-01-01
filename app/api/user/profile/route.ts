@@ -16,6 +16,8 @@ import {
 import { sanitizeString, isValidABN } from "@/lib/sanitize";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { getLicenceStatus, isLicenceEnforcedNow } from "@/lib/licence/licence";
+import { linkAcceptedInvites } from "@/lib/account/accepted-invites";
+import { hasPaidBasePlan } from "@/lib/billing/paid-base-plan";
 
 // Free-trial grant — sourced from PRICING_CONFIG (the SSOT) so the profile
 // auto-create path grants the same 15-day / 30-credit trial as email/register,
@@ -307,6 +309,10 @@ export async function GET(request: NextRequest) {
 
     // Neither a lifetime account nor a licence has trial or billing dates.
     const noPlanDates = subscriptionPlan === "Lifetime" || eff.onLicence;
+    // Whether the paid base plan's features are open: ACTIVE, or a current
+    // Founding Trial. Screens lock on this, never on "TRIAL" alone.
+    const basePlanIncluded = await hasPaidBasePlan(user.id);
+
     return NextResponse.json({
       profile: {
         ...user,
@@ -315,6 +321,7 @@ export async function GET(request: NextRequest) {
           ? "EXPIRED"
           : subscriptionStatus,
         subscriptionPlan: subscriptionPlan,
+        basePlanIncluded,
         creditsRemaining: creditsRemaining,
         trialEndsAt: noPlanDates ? null : user.trialEndsAt?.toISOString(),
         nextBillingDate: noPlanDates
@@ -473,7 +480,7 @@ export async function PUT(request: NextRequest) {
       // If they try, ignore those fields (they're read-only)
     }
 
-    const updatedUser = await prisma.user.update({
+    const updateArgs = {
       where: { id: session.user.id },
       data: updateData,
       select: {
@@ -501,7 +508,14 @@ export async function PUT(request: NextRequest) {
         role: true,
         organizationId: true,
       },
-    });
+    } as const;
+    const updatedUser =
+      email === undefined
+        ? await prisma.user.update(updateArgs)
+        : await prisma.$transaction(async (tx) => {
+            await linkAcceptedInvites(tx, updateArgs.where);
+            return tx.user.update(updateArgs);
+          });
 
     // For Managers/Technicians, get Admin's business info
     let businessInfo = {
