@@ -970,20 +970,28 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     }
   });
 
-  it("the PDF still says a reference was recorded when its figure is all there was, and can't be read (RA-9363)", async () => {
-    const row = reportRow({
-      moistureReadings: JSON.stringify([{ location: "Hall", material: "timber", moistureLevel: "ask Dave", isBaseline: true }]),
-      // An older copy of the readings doesn't come back in its place.
-      detailedReport: JSON.stringify({
-        type: "restoration_inspection_report",
-        moistureReadings: [{ location: "Old", material: "timber", moistureLevel: 11 }],
-      }),
+  it.each([
+    ["an unreadable reference", [{ location: "Hall", material: "timber", moistureLevel: "ask Dave", isBaseline: true }], true],
+    ["a withdrawn reading", [{ location: "Hall", material: "timber", moistureLevel: 38, invalidatedAt: "2026-12-02" }], false],
+    ["the office's first report", { moistureReadings: [{ location: "Hall", surfaceType: "carpet", moistureLevel: 38 }], affectedAreas: [] }, false],
+    ["the monitoring form", [{ location: "Hall", material: "carpet", moistureContent: "38", targetLevel: "3" }], false],
+  ])("an older copy of the readings never stands in for %s (RA-9363)", async (_, saved, referenceRecorded) => {
+    const older = JSON.stringify({
+      type: "restoration_inspection_report",
+      moistureReadings: [{ location: "Old", material: "timber", moistureLevel: 11 }],
     });
-    (row.inspection as Record<string, unknown>).moistureReadings = [];
     const { toClientReportView, clientReportPdfData } = await import("@/lib/portal/client-report-view");
-    const { moistureTable } = clientReportPdfData(toClientReportView(row));
-    expect(moistureTable).toMatchObject({ rows: [], referenceRecorded: true });
-    expect(JSON.stringify(moistureTable)).not.toContain("Dave");
+    const table = (moistureReadings: unknown) => {
+      const row = reportRow({ moistureReadings: JSON.stringify(moistureReadings), detailedReport: older });
+      (row.inspection as Record<string, unknown>).moistureReadings = [];
+      return clientReportPdfData(toClientReportView(row)).moistureTable;
+    };
+    expect(table(saved)).toMatchObject({ rows: [], referenceRecorded });
+    expect(JSON.stringify(table(saved))).not.toContain("Dave");
+    // With nothing saved since, the older copy is all there is.
+    for (const nothing of [[], null, { moistureReadings: [], affectedAreas: [{ roomZoneId: "Hall" }] }]) {
+      expect(table(nothing)?.rows.map((r) => r.location)).toEqual(["Old"]);
+    }
   });
 
   it("the default material on the office form is held to the plasterboard value on both copies (RA-9363)", async () => {

@@ -170,9 +170,11 @@ describe("RA-8804: work and class from more than one material or meter scale", (
       reading({ surfaceType: "Timber", location: "Study", moistureLevel: 9, unit: "PERCENT_MC" }),
     ]);
     expect(mixed?.justification).toContain("Confirm before removing it in Hall");
-    const named = carpetRemoval([reading({ surfaceType: "Wool carpet", moistureLevel: 28, unit: "PERCENT_MC" })]);
-    expect(named?.quantity).toBe(10);
-    expect(named?.justification).not.toContain("Confirm");
+    for (const unit of ["PERCENT_MC", null]) {
+      const named = carpetRemoval([reading({ surfaceType: "Wool carpet", moistureLevel: 28, unit })]);
+      expect(named?.quantity).toBe(10);
+      expect(named?.justification).not.toContain("Confirm");
+    }
   });
 
   it("asks for confirmation in a room nobody has measured the size of", () => {
@@ -192,7 +194,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     for (const name of ["10mmGyprock", "wall_gypsum", "13mm gyp board", "Gyp_board", "GIB", "Plasterboard", "sheetrock", "Gypsum plasterboard over concrete", "Gypsum wallboard at floor level", "Gypsum board (floor to ceiling)", "Gypsum board - floor 1", "Gypsum board - concrete behind", "Gypsum ceiling - ground floor", "Gyp board, floor to ceiling"]) {
       expect(removed(name), name).toBe(true);
     }
-    for (const name of ["Gypcrete", "Gyp board underlay", "Gyp-board floor underlayment", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
+    for (const name of ["Gypcrete", "Gyp board underlay", "Gyp-board floor underlayment", "Floor underlay - gyp board", "Gyp board (tile underlay)", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
   });
 
   it("a list of names with no readings doesn't hide the area's own wet material", () => {

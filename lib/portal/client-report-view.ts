@@ -18,7 +18,7 @@
  */
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { reportMoisture, type ReportMoisture } from "@/lib/drying-goal/report-goals";
+import { hasSavedReadings, reportMoisture, type ReportMoisture } from "@/lib/drying-goal/report-goals";
 import { NAMES_A_SCALE } from "@/lib/moisture/units";
 import { lineTotal } from "@/lib/estimate-lines";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
@@ -403,7 +403,7 @@ function moisture(
     const judged = reportMoisture(source, scaleNamed);
     const rows = judged.rows.filter((r) => r.moistureLevel !== null);
     // An older source never stands in for one whose readings can't be shown.
-    if (judged.rows.length > 0) return { ...judged, rows };
+    if (hasSavedReadings(source)) return { ...judged, rows };
   }
   return reportMoisture([]);
 }

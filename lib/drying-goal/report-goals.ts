@@ -14,7 +14,7 @@ import {
   type MoistureRowStatus,
 } from "@/lib/iicrc-dry-standards";
 import { isMoistureContentUnit, meterScale } from "@/lib/moisture/units";
-import { parseJson, toMoisture } from "@/lib/reports/saved-readings";
+import { parseJson, reportMoistureItems, toMoisture } from "@/lib/reports/saved-readings";
 
 export interface ReportMoistureRow {
   location: string | null;
@@ -67,6 +67,9 @@ function records(source: unknown): Record<string, unknown>[] {
     .filter((r): r is Record<string, unknown> => r !== null && typeof r === "object" && !Array.isArray(r))
     .map((r) => ({ ...r, moistureContent: undefined, wme: undefined }));
 }
+
+/** True when readings are saved here in any layout, judged or not, so no older copy may stand in for them. */
+export const hasSavedReadings = (source: unknown) => records(source).length > 0 || reportMoistureItems(source).length > 0;
 
 /**
  * The guide's own materials, as the office form spells them. A report must not
