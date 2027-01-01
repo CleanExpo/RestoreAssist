@@ -22,7 +22,7 @@ import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
 import { lineItemsError } from "@/lib/invoices/line-items-error";
 import {
   ANOTHER_CUSTOMER,
-  forAnotherCustomer,
+  isAnotherCustomer,
   type FormCustomer,
 } from "@/lib/invoices/former-customer";
 
@@ -288,13 +288,7 @@ export default function EditInvoicePage({
     // A client has no saved ABN, and the last customer's is not theirs.
     const abn = client.id === savedCustomer.clientId ? savedCustomer.abn : "";
     setCustomerABN(abn);
-    former.current = {
-      name: client.name,
-      email: client.email,
-      phone: client.phone || "",
-      address: client.address || "",
-      abn,
-    };
+    former.current = { name: client.name, email: client.email };
   }, [selectedClientId, clients, savedCustomer]);
 
   useEffect(() => {
@@ -307,21 +301,16 @@ export default function EditInvoicePage({
 
   /** Takes the former customer off the form once it names another. */
   const noteAnotherCustomer = () => {
-    const theirs = forAnotherCustomer(former.current, {
-      name: customerName,
-      email: customerEmail,
-      phone: customerPhone,
-      address: customerAddress,
-      abn: customerABN,
-    });
-    if (!theirs) return false;
+    if (!isAnotherCustomer(former.current, { name: customerName, email: customerEmail })) {
+      return false;
+    }
     former.current = null;
     shownClientId.current = "";
     setCustomerType("manual");
     setSelectedClientId("");
-    setCustomerPhone(theirs.phone);
-    setCustomerAddress(theirs.address);
-    setCustomerABN(theirs.abn);
+    setCustomerPhone("");
+    setCustomerAddress("");
+    setCustomerABN("");
     toast(ANOTHER_CUSTOMER);
     return true;
   };
@@ -545,6 +534,9 @@ export default function EditInvoicePage({
                 <button
                   type="button"
                   onClick={() => {
+                    // Pressed again, it changes nothing: whoever the form was
+                    // filled in for is still who it was filled in for.
+                    if (customerType === "manual") return;
                     setCustomerType("manual");
                     setSelectedClientId("");
                     // The form still shows the client, and this is someone else.

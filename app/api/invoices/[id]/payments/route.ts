@@ -83,10 +83,17 @@ export async function POST(
   // the invoice must belong to that business (resourceBillsToCaller): never one
   // its creator made before joining it. Asked before a kept answer is given
   // back, which holds the invoice and its payments.
-  const owned = await prisma.invoice.findUnique({
-    where: { id, ...(await ownRecords(userId)) },
-    select: { userId: true, createdAt: true },
-  });
+  let owned: { userId: string; createdAt: Date } | null;
+  let billsHere = false;
+  try {
+    owned = await prisma.invoice.findUnique({
+      where: { id, ...(await ownRecords(userId)) },
+      select: { userId: true, createdAt: true },
+    });
+    billsHere = owned !== null && (await resourceBillsToCaller(userId, owned));
+  } catch (error: unknown) {
+    return fromException(request, error, { stage: "payment-lookup" });
+  }
   if (!owned) {
     return apiError(request, {
       code: "NOT_FOUND",
@@ -94,7 +101,7 @@ export async function POST(
       status: 404,
     });
   }
-  if (!(await resourceBillsToCaller(userId, owned))) {
+  if (!billsHere) {
     return apiError(request, {
       code: "PAYMENT_REQUIRED",
       message: `The "${PAYMENTS_SKU}" add-on is required for this feature`,

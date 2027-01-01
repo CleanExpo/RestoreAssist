@@ -4,10 +4,17 @@
  * Any more, and the customer would owe one amount here and another there.
  */
 export function externalTotalProblem(
-  invoice: { totalIncGST: number; lineItems?: Array<{ gstRate?: number | null }> | null },
-  saved: { total?: unknown } | null | undefined,
+  invoice: { totalIncGST: number; currency?: string | null; lineItems?: Array<{ gstRate?: number | null }> | null },
+  saved: { total?: unknown; currency?: unknown } | null | undefined,
 ): string | null {
-  const total = saved?.total == null ? NaN : Math.round(Number(saved.total) * 100);
+  if (
+    invoice.currency &&
+    typeof saved?.currency === "string" &&
+    saved.currency.toUpperCase() !== invoice.currency.toUpperCase()
+  ) {
+    return `The invoice was sent, but it is in ${saved.currency} there and ${invoice.currency} here. Check it in your accounting system.`;
+  }
+  const total = typeof saved?.total !== "number" && typeof saved?.total !== "string" ? NaN : Math.round(Number(saved.total) * 100);
   if (!Number.isFinite(total)) {
     return "The invoice was sent, but its total there couldn't be read. Check it in your accounting system, then sync it again.";
   }

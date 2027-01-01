@@ -303,6 +303,57 @@ it("is paid in full on the day the last of the money came, in whatever order it 
   expect({ status, paidDate }).toEqual({ status: "PAID", paidDate: new Date("2025-12-20") });
 });
 
+describe("one payment from an accounting system", () => {
+  const arrives = (amountCents: number, day = "2026-01-10") =>
+    recordExternalInvoicePayment({
+      invoiceId: "inv-1",
+      invoiceScope: { externalInvoiceId: XERO_INVOICE, externalSyncProvider: "XERO", userId: "user-1", workspaceId: null },
+      provider: "XERO",
+      externalInvoiceId: XERO_INVOICE,
+      invoice: { userId: "user-1", currency: "AUD" },
+      payment: { externalPaymentId: "pay-9", amountCents, paymentDate: new Date(day), reference: null, notes: "" },
+    });
+  const byHand = async () => {
+    await db.invoicePayment.create({
+      data: { id: "by-hand", invoiceId: "inv-1", userId: "user-1", amount: 40_000, paymentMethod: "BANK_TRANSFER", paymentDate: new Date("2026-01-09T14:00:00Z") },
+    });
+    await db.invoice.updateMany({ data: { amountPaid: 40_000, amountDue: 70_000, status: "PARTIALLY_PAID" } });
+  };
+  const now = async () => {
+    const { amountPaid, amountDue, status } = await db.invoice.findUniqueOrThrow({ where: { id: "inv-1" } });
+    return { amountPaid, amountDue, status, rows: await db.invoicePayment.count() };
+  };
+
+  it("is the one entered here by hand when the amount and the day are the same", async () => {
+    await byHand();
+    expect(await arrives(40_000)).toEqual({ id: "by-hand" });
+    expect(await now()).toEqual({ amountPaid: 40_000, amountDue: 70_000, status: "PARTIALLY_PAID", rows: 1 });
+    // And again: it has its id now.
+    expect(await arrives(40_000)).toBeNull();
+    expect((await now()).rows).toBe(1);
+  });
+
+  it.each([
+    ["another amount", 30_000, "2026-01-10", 70_000],
+    ["another week", 40_000, "2026-01-20", 80_000],
+  ])("is added when it is %s", async (_name, cents, day, paid) => {
+    await byHand();
+    await arrives(cents, day);
+    expect(await now()).toMatchObject({ amountPaid: paid, amountDue: 110_000 - paid, rows: 2 });
+  });
+
+  it.each(["PAID", "CANCELLED", "WRITTEN_OFF", "REFUNDED"] as const)("leaves a %s invoice as it is, and says so once", async (status) => {
+    await db.invoice.updateMany({ data: { status } });
+    const before = await now();
+    expect(await arrives(5_000)).toBeNull();
+    expect(await arrives(5_000)).toBeNull();
+    expect(await now()).toEqual(before);
+    const said = await db.invoiceAuditLog.findMany({ where: { action: "payment_not_added" } });
+    expect(said).toHaveLength(1);
+    expect(said[0].description).toMatch(/\$50\.00 .*not added here/);
+  });
+});
+
 describe("an online payment page opened for the old balance", () => {
   // The owner closes it, so no caller has to remember to (main's #2902 rule).
   it.each([

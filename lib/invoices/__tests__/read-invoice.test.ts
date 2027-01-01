@@ -6,6 +6,7 @@ import { NextRequest } from "next/server";
 import {
   InvoiceInputError,
   checkCurrency,
+  checkDueDate,
   checkEstimateLines,
   readDate,
   readEmail,
@@ -201,3 +202,18 @@ it.each(["a@-example.com", "a@example-.com", "a@exa_mple.com", "a@example.c!m", 
 it.each(["a@ex-ample.com.au", "o'b+1@1st.example", "a@b\u00fccher.example"])("takes %s as an address", (email) =>
   expect(readEmail(email, "customerEmail")).toBe(email),
 );
+
+it.each([".a@b.example", "a.@b.example", "a..b@c.example"])("does not take %s as an address", (email) =>
+  expect(() => readEmail(email, "customerEmail")).toThrow(InvoiceInputError),
+);
+it("takes a dot inside the name", () =>
+  expect(readEmail("a.b.c@d.example", "customerEmail")).toBe("a.b.c@d.example"));
+
+it("does not move 24:00 to the next day", () =>
+  expect(() => readDate("2026-12-31T24:00:00Z", "dueDate")).toThrow(InvoiceInputError));
+
+it("refuses a due date before the invoice's own, whatever the time", () => {
+  const [early, late, before] = ["2026-12-31T01:00:00Z", "2026-12-31T22:00:00Z", "2026-12-30T22:00:00Z"].map((at) => new Date(at));
+  expect(() => checkDueDate(late, early)).not.toThrow();
+  expect(() => checkDueDate(early, before)).toThrow(/before the invoice date/);
+});

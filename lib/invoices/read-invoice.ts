@@ -37,7 +37,9 @@ export function readText(value: unknown, field: string): string | null | undefin
 export function readEmail(value: string, field: string): string {
   const email = value.trim();
   const label = String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?`;
-  if (new RegExp(`^[^\\s@<>,;"]+@${label}(?:\\.${label})+$`, "u").test(email)) return email;
+  // No dot at either end of the name, or two together: mail systems refuse it.
+  const name = String.raw`[^\s@<>,;".]+(?:\.[^\s@<>,;".]+)*`;
+  if (new RegExp(`^${name}@${label}(?:\\.${label})+$`, "u").test(email)) return email;
   throw new InvoiceInputError("Customer email must be an email address", {
     [field]: "Must be an email address",
   });
@@ -53,7 +55,8 @@ export function readId(value: unknown, field: string): string | null | undefined
 export function readDate(value: unknown, field: string): Date | undefined {
   if (isBlank(value)) return undefined;
   const parts =
-    typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})(?:T.+)?$/.exec(value) : null;
+    // 24:00 would be the next day.
+    typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})(?:T(?!24).+)?$/.exec(value) : null;
   if (parts) {
     const [year, month, day] = parts.slice(1).map(Number);
     const onCalendar = new Date(Date.UTC(year, month - 1, day));
@@ -232,4 +235,13 @@ export async function checkEstimateLines(
       lineItems: "estimateLineItemId must be on this invoice's estimate",
     });
   }
+}
+
+/** An invoice can't be due before its own date. The time of day is no matter. */
+export function checkDueDate(invoiceDate: Date, dueDate: Date) {
+  const day = (date: Date) => date.toISOString().slice(0, 10);
+  if (day(dueDate) >= day(invoiceDate)) return;
+  throw new InvoiceInputError("The due date is before the invoice date", {
+    dueDate: "Must be the invoice date or later",
+  });
 }

@@ -280,6 +280,39 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     expect(await prisma.invoice.count({ where: { id: invoice.id } })).toBe(0);
   });
 
+  it("keeps a footer that was emptied empty, and refuses a due date before the invoice's", async () => {
+    const invoice = await draft();
+    const version = async () => (await saved(invoice.id)).updatedAt;
+    const change = async (body: object) => (await put(invoice.id, { expectedUpdatedAt: await version(), ...body })).status;
+    expect(await change({ footer: null })).toBe(200);
+    expect((await saved(invoice.id)).footer).toBeNull();
+    expect(await change({ footer: "Thanks" })).toBe(200);
+    for (let i = 0; i < 2; i++) {
+      expect(await change({ footer: null })).toBe(200);
+      expect((await saved(invoice.id)).footer).toBe("");
+    }
+    expect(await change({ invoiceDate: "2026-12-10", dueDate: "2026-12-09" })).toBe(400);
+    expect(await change({ invoiceDate: "2026-12-10", dueDate: "2026-12-10" })).toBe(200);
+  });
+
+  it("is no longer linked to a client once it names another customer", async () => {
+    const client = await prisma.client.create({
+      data: { userId, name: "Linked Client", email: "linked@example.test" },
+    });
+    const invoice = await draft();
+    const { updatedAt } = await prisma.invoice.update({
+      where: { id: invoice.id },
+      data: { clientId: client.id },
+    });
+    const body = { customerName: "Someone Else", customerEmail: "else@example.test" };
+    expect((await put(invoice.id, { expectedUpdatedAt: updatedAt, customerName: body.customerName })).status).toBe(200);
+    expect((await saved(invoice.id)).clientId).toBe(client.id);
+    const other = { customerName: "Third Person", customerEmail: "third@example.test" };
+    const { updatedAt: next } = await saved(invoice.id);
+    expect((await put(invoice.id, { expectedUpdatedAt: next, ...other })).status).toBe(200);
+    expect((await saved(invoice.id)).clientId).toBeNull();
+  });
+
   it("keeps nothing of the last customer when the invoice goes to another client", async () => {
     const client = await prisma.client.create({
       data: { userId, name: "Next Client", email: "next@example.test" },
@@ -684,6 +717,21 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     const after = await saved(invoice.id);
     expect(after.status).toBe("VIEWED");
     expect(after.publicToken).toBeTruthy();
+  });
+
+  it.each([
+    ["taken off", null],
+    ["replaced", `${S}-replaced`],
+  ])("leaves the link as it is when it was %s while the email was being refused", async (_name, link) => {
+    const invoice = await draft();
+    expect((await send(invoice.id)).status).toBe(200);
+    await prisma.invoiceEmail.updateMany({ where: { invoiceId: invoice.id }, data: { resendEmailId: "sent-1" } });
+    sendTransactionalEmail.mockImplementation(async () => {
+      await prisma.invoice.update({ where: { id: invoice.id }, data: { publicToken: link } });
+      return { data: null, error: { name: "mailtrap_422", message: "no" } };
+    });
+    expect((await send(invoice.id)).status).toBe(503);
+    expect(await saved(invoice.id)).toMatchObject({ status: "SENT", publicToken: link });
   });
 
   it("isn't left as sent when it was synced while the email was being refused", async () => {

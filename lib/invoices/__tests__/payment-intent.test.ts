@@ -78,6 +78,10 @@ it("waits for another tab that is still choosing, then uses its key", async () =
 
 it.each([true, false])("gives two tries at once one key (Web Locks: %s)", async (locks) => {
   if (locks) stubLocks();
+  else {
+    stubIndexedDB();
+    vi.stubGlobal("navigator", {});
+  }
   const pay = () => choosePaymentIntent(INV_1, { amount: 3000 }, 11000);
   const [first, second] = await Promise.all([pay(), pay()]);
   expect(first).toHaveProperty("intent.key");
@@ -125,16 +129,19 @@ it("takes turns between tabs in a browser without Web Locks", async () => {
     seen.push(readPaymentIntents(INV_1).length);
     savePaymentIntent(INV_1, sent(String(seen.length)));
   };
-  const first = oneTabAtATime("pay", work);
-  const second = oneTabAtATime("pay", work);
+  const first = oneTabAtATime("pay", work, () => {});
+  const second = oneTabAtATime("pay", work, () => {});
   expect(seen).toEqual([]);
   await Promise.all([first, second]);
   expect(seen).toEqual([0, 1]);
-  await expect(oneTabAtATime("pay", () => { throw new Error("no"); })).rejects.toThrow("no");
+  await expect(oneTabAtATime("pay", () => { throw new Error("no"); }, () => {})).rejects.toThrow("no");
 });
 
-it("still does the work when the browser has neither", async () => {
+it("sends nothing when the browser has no way to take turns", async () => {
   vi.stubGlobal("navigator", {});
   vi.stubGlobal("indexedDB", { open: () => { throw new Error("blocked"); } });
-  expect(await oneTabAtATime("pay", () => 1)).toBe(1);
+  const work = vi.fn(() => "sent");
+  expect(await oneTabAtATime("pay", work, () => "not-kept")).toBe("not-kept");
+  expect(work).not.toHaveBeenCalled();
+  expect(await choosePaymentIntent(INV_1, { amount: 100 }, 100)).toEqual({ refused: "not-kept" });
 });

@@ -57,6 +57,10 @@ let confirmed: boolean | undefined;
 /** The answer to a payment is cut off after its status. */
 let cutOff: boolean;
 let deleted: string[];
+/** Holds back the answer to the next payment until it is called. */
+let paymentWait: Promise<void> | null;
+/** What the sync says: null when its answer was cut off. */
+let syncAnswer: object | null;
 /** Holds back the next load of the invoice until it is called. */
 let slow: Promise<void> | null;
 let shippingAmount: number;
@@ -77,6 +81,8 @@ beforeEach(async () => {
   confirmed = true;
   cutOff = false;
   deleted = [];
+  paymentWait = null;
+  syncAnswer = { success: true };
   slow = null;
   shippingAmount = 0;
   dueWhenAsked = null;
@@ -95,6 +101,7 @@ beforeEach(async () => {
         keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
         bodies.push(String(init?.body));
         const answer = answers.shift();
+        await paymentWait;
         if (answer === "lost") throw new TypeError("network");
         return {
           ok: answer === 201,
@@ -105,6 +112,16 @@ beforeEach(async () => {
               : {},
           ),
           json: async () => (answer === 201 && !cutOff ? { payment: { id: "pay_1" } } : {}),
+        };
+      }
+      if (url === "/api/invoices/inv_1/sync") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            if (!syncAnswer) throw new SyntaxError("cut off");
+            return syncAnswer;
+          },
         };
       }
       if (url === "/api/invoices/inv_1/variations" && variationsStatus !== 200) {
@@ -233,6 +250,7 @@ it("uses a new key after a clear refusal", async () => {
   await open();
   await pay("30");
   await pay("30");
+  expect(keys).toHaveLength(2);
   expect(keys[1]).not.toBe(keys[0]);
 });
 
@@ -507,4 +525,29 @@ it("does not put a slow first load over a newer one", async () => {
     arrive();
   });
   expect(screen.getByText("Amount Due").parentElement).toHaveTextContent("$80.00");
+});
+
+it("keeps another payment typed while the first is being recorded", async () => {
+  answers = [201];
+  let recorded!: () => void;
+  paymentWait = new Promise((done) => (recorded = done));
+  await open();
+  await pay("30");
+  fireEvent.change(amountBox(), { target: { value: "45" } });
+  await act(async () => recorded());
+  expect(toast.success).toHaveBeenCalled();
+  expect(amountBox()).toHaveValue(45);
+});
+
+it.each([
+  ["that it could not be confirmed, when the answer was cut off", null, "error", /could not confirm/],
+  ["that it was synced", { success: true }, "success", /synced successfully/],
+] as const)("says %s", async (_name, answer, kind, message) => {
+  syncAnswer = answer;
+  fireEvent.click(await screen.findByRole("button", { name: /sync to accounting/i }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /^.*xero$/i }));
+  });
+  expect(toast[kind]).toHaveBeenLastCalledWith(expect.stringMatching(message));
+  if (kind === "error") expect(toast.success).not.toHaveBeenCalled();
 });

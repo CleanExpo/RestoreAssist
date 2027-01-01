@@ -21,7 +21,7 @@ import {
 import { lineItemsError } from "@/lib/invoices/line-items-error";
 import {
   ANOTHER_CUSTOMER,
-  forAnotherCustomer,
+  isAnotherCustomer,
   type FormCustomer,
 } from "@/lib/invoices/former-customer";
 import { postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
@@ -79,6 +79,8 @@ export default function NewInvoicePage() {
   // Whose details are in the form, so choosing a client fills them in once.
   const shownClientId = useRef("");
   const customerTouched = useRef(false);
+  // Named by the link that opened the page, so the list is still to come.
+  const chosenBeforeList = useRef(false);
   // Whoever the details were filled in for.
   const former = useRef<FormCustomer | null>(null);
 
@@ -134,6 +136,7 @@ export default function NewInvoicePage() {
     if (email) setCustomerEmail(email);
     if (prefillNotes) setNotes(prefillNotes);
     if (clientIdParam) {
+      chosenBeforeList.current = true;
       setCustomerType("client");
       setSelectedClientId(clientIdParam);
     }
@@ -159,6 +162,7 @@ export default function NewInvoicePage() {
         const insp = data.inspection ?? data;
         // The job's client, unless someone has been chosen or typed meanwhile.
         if (insp.clientId && !customerTouched.current) {
+          chosenBeforeList.current = true;
           setCustomerType("client");
           setSelectedClientId(insp.clientId);
         }
@@ -209,19 +213,39 @@ export default function NewInvoicePage() {
     const client = clients.find((c) => c.id === selectedClientId);
     if (!client) return;
     shownClientId.current = client.id;
+    // The list can come after someone has started typing. What they typed stays,
+    // and says whether it is still this client.
+    former.current = { name: client.name, email: client.email };
+    const typed = (value: string, field?: string) =>
+      value.trim() && value !== (field && searchParams.get(field)) ? value : "";
+    const name = typed(customerName, "customerName");
+    const email = typed(customerEmail, "customerEmail");
+    const typing = name || email || typed(customerPhone) || typed(customerAddress) || typed(customerABN);
+    if (chosenBeforeList.current && typing) {
+      chosenBeforeList.current = false;
+      const shown = { name: name || client.name, email: email || client.email };
+      setCustomerName(shown.name);
+      setCustomerEmail(shown.email);
+      if (isAnotherCustomer(former.current, shown)) {
+        former.current = null;
+        shownClientId.current = "";
+        setCustomerType("manual");
+        setSelectedClientId("");
+        return;
+      }
+      if (!customerPhone.trim()) setCustomerPhone(client.phone || "");
+      if (!customerAddress.trim()) setCustomerAddress(client.address || "");
+      return;
+    }
+    chosenBeforeList.current = false;
     setCustomerName(client.name);
     setCustomerEmail(client.email);
     setCustomerPhone(client.phone || "");
     setCustomerAddress(client.address || "");
     // A client has no saved ABN, and the last customer's is not theirs.
     setCustomerABN("");
-    former.current = {
-      name: client.name,
-      email: client.email,
-      phone: client.phone || "",
-      address: client.address || "",
-      abn: "",
-    };
+    // What is typed is read when the client or the list changes, not watched.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedClientId, clients]);
 
   const fetchClients = async () => {
@@ -249,21 +273,16 @@ export default function NewInvoicePage() {
 
   /** Takes the former customer off the form once it names another. */
   const noteAnotherCustomer = () => {
-    const theirs = forAnotherCustomer(former.current, {
-      name: customerName,
-      email: customerEmail,
-      phone: customerPhone,
-      address: customerAddress,
-      abn: customerABN,
-    });
-    if (!theirs) return false;
+    if (!isAnotherCustomer(former.current, { name: customerName, email: customerEmail })) {
+      return false;
+    }
     former.current = null;
     shownClientId.current = "";
     setCustomerType("manual");
     setSelectedClientId("");
-    setCustomerPhone(theirs.phone);
-    setCustomerAddress(theirs.address);
-    setCustomerABN(theirs.abn);
+    setCustomerPhone("");
+    setCustomerAddress("");
+    setCustomerABN("");
     toast(ANOTHER_CUSTOMER);
     return true;
   };
@@ -487,6 +506,9 @@ export default function NewInvoicePage() {
                 <button
                   type="button"
                   onClick={() => {
+                    // Pressed again, it changes nothing: whoever the form was
+                    // filled in for is still who it was filled in for.
+                    if (customerType === "manual") return;
                     setCustomerType("manual");
                     setSelectedClientId("");
                     // The form still shows the client, and this is someone else.
@@ -521,7 +543,10 @@ export default function NewInvoicePage() {
                   </label>
                   <select
                     value={selectedClientId}
-                    onChange={(e) => setSelectedClientId(e.target.value)}
+                    onChange={(e) => {
+                      chosenBeforeList.current = false;
+                      setSelectedClientId(e.target.value);
+                    }}
                     required
                     className="w-full px-3 py-2 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
                   >

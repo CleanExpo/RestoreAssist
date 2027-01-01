@@ -2,29 +2,23 @@
 export interface FormCustomer {
   name: string;
   email: string;
-  phone: string;
-  address: string;
-  abn: string;
 }
 
 const plain = (text: string) => text.trim().toLowerCase();
 
 /**
- * What to keep when the form was filled in for one customer and now names
- * another, or null while it is still the same one. As the server has it, the
- * name and the email both changing makes another customer; one alone is a
- * correction. Whatever still reads as the former customer's is not kept.
+ * Was the form filled in for one customer, and does it now name another? As the
+ * server has it, the name and the email both changing makes another customer;
+ * one alone is a correction. The phone, address and ABN are the former one's
+ * then, as they were or as they were corrected, and none of them is kept.
  */
-export function forAnotherCustomer(
+export function isAnotherCustomer(
   former: FormCustomer | null,
   now: FormCustomer,
-): Pick<FormCustomer, "phone" | "address" | "abn"> | null {
-  if (!former || !now.name.trim() || !now.email.trim()) return null;
-  if (plain(former.name) === plain(now.name) || plain(former.email) === plain(now.email)) return null;
-  const own = (field: "phone" | "address" | "abn") =>
-    plain(now[field]) === plain(former[field]) ? "" : now[field];
-  return { phone: own("phone"), address: own("address"), abn: own("abn") };
+): boolean {
+  if (!former || !now.name.trim() || !now.email.trim()) return false;
+  return plain(former.name) !== plain(now.name) && plain(former.email) !== plain(now.email);
 }
 
 export const ANOTHER_CUSTOMER =
-  "This invoice is now for another customer, so the last one's phone, address and ABN were taken off it. Check the details.";
+  "This invoice is now for another customer, so the phone, address and ABN were taken off it. Enter this customer's.";

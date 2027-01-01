@@ -20,6 +20,7 @@ import {
   InvoiceInputError,
   checkCurrency,
   checkEstimateLines,
+  checkDueDate,
   readDate,
   readEmail,
   readId,
@@ -332,7 +333,9 @@ export async function POST(request: NextRequest) {
       );
       const dueOn = readDate(dueDate, "dueDate");
       if (!dueOn) throw new InvoiceInputError("Due date is required");
-      const invoicedOn = readDate(invoiceDate, "invoiceDate") ?? new Date();
+      const sentDate = readDate(invoiceDate, "invoiceDate");
+      if (sentDate) checkDueDate(sentDate, dueOn);
+      const invoicedOn = sentDate ?? new Date();
       await checkEstimateLines(
         prisma,
         lines.map(({ fields }) => fields.estimateLineItemId),

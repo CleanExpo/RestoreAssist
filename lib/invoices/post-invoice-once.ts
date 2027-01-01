@@ -142,7 +142,7 @@ function chooseKey(userId: string, details: string): Promise<ChosenKey> {
     }
     const key = `new-invoice:${crypto.randomUUID()}`;
     return save(userId, { key, details, at: Date.now(), drafts: [draft] }) ? { key } : { refused: "not-kept" };
-  });
+  }, () => ({ refused: "not-kept" }));
 }
 
 /**

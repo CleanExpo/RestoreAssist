@@ -11,6 +11,7 @@ import { mintPublicToken } from "@/lib/invoices/public-token";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
+import { SENDING_MS } from "@/lib/invoices/sending";
 import {
   EMAIL_SEND_TIMEOUT_MS,
   getFromEmail,
@@ -40,8 +41,6 @@ class ChangedWhileSendingError extends Error {}
 /** Another request is sending it, and has not been answered yet. */
 class AlreadySendingError extends Error {}
 
-/** Longer than a send can take: the email's own limit, and the saves round it. */
-const SENDING_MS = EMAIL_SEND_TIMEOUT_MS + 10_000;
 
 /**
  * True only when the provider said no. A timeout, a dropped connection or a
@@ -306,7 +305,7 @@ export async function POST(
         // as a sync, has saved the invoice since. One paid or sent again since
         // keeps its status.
         await prisma.$transaction(async (tx) => {
-          const undo = (untouched: boolean) =>
+          const undo = (untouched: boolean, sameLink: boolean) =>
             tx.invoice.updateMany({
               where: {
                 id,
@@ -314,17 +313,28 @@ export async function POST(
                 sentDate,
                 amountPaid: invoice.amountPaid,
                 ...(untouched ? { updatedAt: attempt.updatedAt } : {}),
+                ...(sameLink ? { publicToken } : {}),
               },
               data: {
                 status: invoice.status,
                 sentDate: invoice.sentDate,
-                publicToken: invoice.publicToken,
-                publicTokenExpiresAt: invoice.publicTokenExpiresAt,
-                publicTokenRotatedAt: invoice.publicTokenRotatedAt,
+                // A link changed since this began stays as it was changed.
+                ...(sameLink
+                  ? {
+                      publicToken: invoice.publicToken,
+                      publicTokenExpiresAt: invoice.publicTokenExpiresAt,
+                      publicTokenRotatedAt: invoice.publicTokenRotatedAt,
+                    }
+                  : {}),
                 ...(untouched ? { updatedAt: invoice.updatedAt } : {}),
               },
             });
-          if ((await undo(true)).count === 0) await undo(false);
+          if (
+            (await undo(true, true)).count === 0 &&
+            (await undo(false, true)).count === 0
+          ) {
+            await undo(false, false);
+          }
           await tx.invoiceEmail.delete({ where: { id: attempt.emailId } });
           await tx.invoiceAuditLog.delete({ where: { id: attempt.auditId } });
         });

@@ -334,7 +334,7 @@ describe("syncInvoiceToQuickBooks — error classification", () => {
           return jsonResponse({ QueryResponse: { Invoice: [{ Id: "dup_1" }] } });
         }
         if (url.includes("/invoice/dup_1") && method === "GET") {
-          return jsonResponse({ Invoice: { Id: "dup_1", SyncToken: "0" } });
+          return jsonResponse({ Invoice: { Id: "dup_1", SyncToken: "0", CustomerRef: { value: "cust_1" } } });
         }
         if (url.endsWith("/invoice") && method === "POST") {
           if (body.Id === "dup_1") {
@@ -358,8 +358,58 @@ describe("syncInvoiceToQuickBooks — error classification", () => {
       },
     );
 
-    const result = await syncInvoiceToQuickBooks(baseInvoice(), integration);
+    const result = await syncInvoiceToQuickBooks(baseInvoice({ mayBeThere: true }), integration);
     expect(updateHappened).toBe(true);
     expect(result.invoiceId).toBe("dup_1");
+  });
+});
+
+describe("syncInvoiceToQuickBooks — only this invoice is changed", () => {
+  const books = (there: object, { search = 200 } = {}) => {
+    const posts: any[] = [];
+    vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
+      const url = decodeURIComponent(String(input));
+      if (url.includes("FROM Customer")) return jsonResponse({ QueryResponse: {} }, search);
+      if (url.includes("FROM Invoice")) return jsonResponse({ QueryResponse: { Invoice: [{ Id: "42" }] } });
+      if (url.endsWith("/customer")) {
+        posts.push("customer");
+        return jsonResponse({ Customer: { Id: "cust_1" } });
+      }
+      if ((init?.method ?? "GET") === "GET") return jsonResponse({ Invoice: { Id: "42", SyncToken: "1", ...there } });
+      const body = JSON.parse(init.body);
+      posts.push(body);
+      return body.Id
+        ? jsonResponse({ Invoice: { Id: "42", TotalAmt: 110, Balance: 110, CurrencyRef: { value: "AUD" } } })
+        : jsonResponse({ Fault: { Error: [{ code: "6140" }] } }, 400);
+    });
+    return { changed: () => posts.some((post) => post.Id), posts };
+  };
+
+  it.each([
+    ["it never tried to make one", {}, "cust_1"],
+    ["the one there is another customer's", { mayBeThere: true }, "cust_2"],
+  ])("refuses a number that is taken when %s", async (_name, over, owner) => {
+    const qb = books({ CustomerRef: { value: owner } });
+    await expect(syncInvoiceToQuickBooks(baseInvoice(over), integration)).rejects.toThrow(
+      /another invoice numbered RA-2026-0001/,
+    );
+    expect(qb.changed()).toBe(false);
+  });
+
+  it("refuses an id that is now on another number, and takes the number it was given", async () => {
+    const linked = { externalInvoiceId: "42", externalSyncProvider: "QUICKBOOKS" };
+    const qb = books({ DocNumber: "1007" });
+    await expect(syncInvoiceToQuickBooks(baseInvoice(linked), integration)).rejects.toThrow(/now number 1007/);
+    expect(qb.changed()).toBe(false);
+
+    const result = await syncInvoiceToQuickBooks(baseInvoice({ ...linked, externalNumber: "1007" }), integration);
+    expect(result).toMatchObject({ invoiceId: "42", balance: 110, currency: "AUD" });
+    expect(qb.changed()).toBe(true);
+  });
+
+  it("makes no customer when it could not look for one", async () => {
+    const qb = books({}, { search: 500 });
+    await expect(syncInvoiceToQuickBooks(baseInvoice(), integration)).rejects.toThrow(/500/);
+    expect(qb.posts).toEqual([]);
   });
 });

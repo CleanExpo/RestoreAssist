@@ -372,3 +372,34 @@ describe("syncInvoiceToMYOB — after a try that gave no answer", () => {
     expect(calls.some(({ url }) => url.includes("/Sale/Invoice?$filter"))).toBe(false);
   });
 });
+
+describe("syncInvoiceToMYOB — the customer it already has", () => {
+  const books = (status: number, found: object[]) => {
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.spyOn(global, "fetch").mockImplementation(async (input: any, init?: any) => {
+      const url = decodeURIComponent(String(input));
+      const method = init?.method ?? "GET";
+      calls.push({ url, method });
+      if (url.includes("/Contact/Customer?$filter")) return jsonResponse({ Items: found }, status);
+      if (url.endsWith("/Contact/Customer")) return createdResponse(`${BASE}/cf_1/Contact/Customer/cust_new`);
+      if (method === "POST") return createdResponse(`${BASE}/cf_1/Sale/Invoice/inv_new`);
+      return jsonResponse({ UID: "inv_new", RowVersion: "1" });
+    });
+    return calls;
+  };
+  const madeCustomer = (calls: Array<{ url: string; method: string }>) =>
+    calls.some(({ url, method }) => method === "POST" && url.endsWith("/Contact/Customer"));
+
+  it("looks for a person by first and last name, as it keeps one", async () => {
+    const calls = books(200, [{ UID: "cust_9" }]);
+    await syncInvoiceToMYOB(baseInvoice({ customerName: "Pat O'Example" }), integration);
+    expect(calls[0].url).toContain("(FirstName eq 'Pat' and LastName eq 'O''Example')");
+    expect(madeCustomer(calls)).toBe(false);
+  });
+
+  it("makes none when it could not look", async () => {
+    const calls = books(500, []);
+    await expect(syncInvoiceToMYOB(baseInvoice(), integration)).rejects.toThrow(/500/);
+    expect(madeCustomer(calls)).toBe(false);
+  });
+});

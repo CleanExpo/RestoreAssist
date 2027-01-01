@@ -23,6 +23,7 @@ import {
   InvoiceInputError,
   checkCurrency,
   checkEstimateLines,
+  checkDueDate,
   readDate,
   readEmail,
   readId,
@@ -448,22 +449,34 @@ export async function PUT(
     // it. Only the version it opened is replaced.
     const openedAt = readVersion(expectedUpdatedAt);
 
+    const invoicedOn = readDate(invoiceDate, "invoiceDate");
+    const dueOn = readDate(dueDate, "dueDate");
+    const moved = (sent: Date | undefined, saved: Date) =>
+      sent !== undefined && sent.toISOString().slice(0, 10) !== saved.toISOString().slice(0, 10);
+    // Dates it already had can be left as they are.
+    if (moved(invoicedOn, existing.invoiceDate) || moved(dueOn, existing.dueDate)) {
+      checkDueDate(invoicedOn ?? existing.invoiceDate, dueOn ?? existing.dueDate);
+    }
+
     /** A detail not sent stays as it is, unless it was the former client's. */
     const keepOrClear = (value: string | null | undefined) =>
       value === undefined && clientChanged ? null : value;
 
     const updateData: any = {
-      clientId,
+      // Another customer isn't the client it was linked to, unless it says so.
+      clientId: clientId === undefined && clientChanged ? null : clientId,
       customerName,
       customerEmail,
       customerPhone: keepOrClear(customerPhone),
       customerAddress: keepOrClear(customerAddress),
       customerABN: keepOrClear(customerABN),
-      invoiceDate: readDate(invoiceDate, "invoiceDate"),
-      dueDate: readDate(dueDate, "dueDate"),
+      invoiceDate: invoicedOn,
+      dueDate: dueOn,
       notes,
       terms,
-      footer,
+      // Emptied on purpose, so the PDF must not put its usual words back. One
+      // that never had any still gets them.
+      footer: footer === null && existing.footer !== null ? "" : footer,
       // A link made for the former customer must not open this one's invoice.
       ...((customerEmail !== undefined && customerEmail !== existing.customerEmail) ||
       clientChanged

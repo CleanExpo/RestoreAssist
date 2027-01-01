@@ -468,8 +468,11 @@ export default function InvoiceDetailPage({
             ? "That payment was already recorded. It has not been added again. If this is another one, record it again."
             : "Payment recorded successfully",
         );
-        setShowRecordPayment(false);
-        clearPaymentForm();
+        // Another one may have been typed while this was being saved.
+        if (typedNow.current === JSON.stringify(typed)) {
+          setShowRecordPayment(false);
+          clearPaymentForm();
+        }
         fetchInvoice();
       } else {
         toast.error(apiErrorMessage(answer) || "Failed to record payment");
@@ -497,8 +500,13 @@ export default function InvoiceDetailPage({
       });
 
       if (response.ok) {
-        const { warning } = await response.json().catch(() => ({}));
-        if (warning) toast(warning, { duration: 15_000 });
+        // An answer that was cut off may have had something to say.
+        const answer = await response.json().catch(() => null);
+        if (!answer?.success) {
+          toast.error(
+            `We could not confirm how the sync went. Check the invoice here and in ${provider}.`,
+          );
+        } else if (answer.warning) toast(answer.warning, { duration: 15_000 });
         else toast.success(`Invoice synced successfully to ${provider}`);
       } else {
         const error = await response.json().catch(() => null);

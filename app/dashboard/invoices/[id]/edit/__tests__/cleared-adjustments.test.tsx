@@ -241,3 +241,28 @@ it("sends an id only for a line the invoice already has", async () => {
   expect(lines).toMatchObject([{ id: "l1" }, { description: "Labour", unitPrice: 0 }]);
   expect(lines[1]).not.toHaveProperty("id");
 });
+
+it("takes the details off even when one of them was corrected first", async () => {
+  const { sent, save } = await open({ customerPhone: "07 1111" });
+  fireEvent.change(screen.getByDisplayValue("07 1111"), { target: { value: "07 2222" } });
+  const box = (label: string) => screen.getByText(label, { selector: "label" }).nextElementSibling!;
+  fireEvent.change(box("Customer Name *"), { target: { value: "Someone Else" } });
+  fireEvent.change(box("Email *"), { target: { value: "else@example.com" } });
+  await save();
+  await save();
+  expect(sent.at(-1)).toMatchObject({ customerName: "Someone Else", customerPhone: null, customerABN: null });
+});
+
+it("still knows whose details they are when Manual Entry is pressed again", async () => {
+  const { sent, save } = await open({ clientId: null, customerPhone: "07 1111" });
+  fireEvent.click(screen.getByRole("button", { name: /manual/i }));
+  expect(screen.getByDisplayValue("07 1111")).toBeInTheDocument();
+  const box = (label: string) => screen.getByText(label, { selector: "label" }).nextElementSibling!;
+  fireEvent.change(box("Customer Name *"), { target: { value: "Someone Else" } });
+  fireEvent.change(box("Email *"), { target: { value: "else@example.com" } });
+  await save();
+  expect(sent).toHaveLength(0);
+  expect(toast).toHaveBeenLastCalledWith(ANOTHER_CUSTOMER);
+  await save();
+  expect(sent[0]).toMatchObject({ customerPhone: null, customerABN: null });
+});

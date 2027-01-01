@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { beforeEach, expect, it, vi } from "vitest";
 
 const push = vi.hoisted(() => vi.fn());
-const address = vi.hoisted(() => ({ query: "" }));
+const address = vi.hoisted(() => ({ query: "", params: new URLSearchParams() }));
 vi.mock("react-hot-toast", () => ({
   default: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
 }));
@@ -14,7 +14,11 @@ vi.mock("next-auth/react", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, refresh: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(address.query),
+  // The same object until the address changes, as in the browser.
+  useSearchParams: () => {
+    if (address.params.toString() !== address.query) address.params = new URLSearchParams(address.query);
+    return address.params;
+  },
 }));
 
 import toast from "react-hot-toast";
@@ -26,6 +30,8 @@ let sent: Array<{ key: string | null; body: Record<string, unknown> }>;
 let answers: Array<() => Response | Promise<Response>>;
 /** Gives the job's own client, once called. */
 let jobAnswers: () => void;
+/** Holds back the list of clients until it is called. */
+let clientsWait: Promise<void> | null;
 const made = () => Response.json({ invoice: { id: "inv_1" } }, { status: 201 });
 const lost = () => {
   throw new TypeError("Failed to fetch");
@@ -36,6 +42,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   address.query = "";
+  clientsWait = null;
   vi.spyOn(console, "error").mockImplementation(() => {});
   sent = [];
   answers = [];
@@ -46,6 +53,7 @@ beforeEach(() => {
       return Response.json({ inspection: { clientId: "client_a" } });
     }
     if (init?.method !== "POST") {
+      await clientsWait;
       return Response.json({
         clients: [
           { id: "client_a", name: "Mock Client", email: "a@example.com", phone: "07 1", address: "1 Example St" },
@@ -231,6 +239,21 @@ it("does not put the job's client over someone typed in while the job was loadin
   await create();
   expect(sent[0].body).toMatchObject({ customerName: "Jo Mock", customerEmail: "jo@example.com" });
   expect(sent[0].body).not.toHaveProperty("clientId");
+});
+
+it.each([
+  ["a correction", { "Phone": "07 9999" }, { clientId: "client_a", customerName: "Mock Client", customerPhone: "07 9999", customerAddress: "1 Example St" }],
+  ["someone else", { "Customer Name *": "Jo Mock", "Email *": "jo@example.com" }, { customerName: "Jo Mock", customerEmail: "jo@example.com", customerPhone: null }],
+])("keeps what was typed before the client list came: %s", async (_name, details, expected) => {
+  address.query = "clientId=client_a";
+  let listComes!: () => void;
+  clientsWait = new Promise((done) => (listComes = done));
+  const create = await open();
+  for (const [label, value] of Object.entries(details)) type(label, value);
+  await act(async () => listComes());
+  await create();
+  expect(sent[0].body).toMatchObject(expected);
+  if (!("clientId" in expected)) expect(sent[0].body).not.toHaveProperty("clientId");
 });
 
 it("takes the listed client's details off once the form names someone else", async () => {

@@ -2,13 +2,12 @@
  * Runs the work in one browser tab at a time, for work that shares a name.
  * A browser without Web Locks takes turns through IndexedDB instead: only one
  * tab at a time can hold a write transaction on the same store. With neither,
- * the work runs straight away, so the server must still refuse what two tabs
- * could send together.
+ * two tabs could both go ahead, so the work is not done and `noTurns` answers.
  */
-export function oneTabAtATime<T>(name: string, work: () => T): Promise<T> {
+export function oneTabAtATime<T>(name: string, work: () => T, noTurns: () => T): Promise<T> {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   if (locks) return locks.request(name, async () => work()) as Promise<T>;
-  return inTurn(name, work);
+  return inTurn(name, work, noTurns);
 }
 
 const STORE = "turns";
@@ -26,9 +25,9 @@ function openTurns(): Promise<IDBDatabase | null> {
   });
 }
 
-async function inTurn<T>(name: string, work: () => T): Promise<T> {
+async function inTurn<T>(name: string, work: () => T, noTurns: () => T): Promise<T> {
   const db = await openTurns();
-  if (!db) return work();
+  if (!db) return noTurns();
   try {
     return await new Promise<T>((resolve, reject) => {
       let done: (() => void) | null = null;
@@ -42,9 +41,9 @@ async function inTurn<T>(name: string, work: () => T): Promise<T> {
         }
       };
       const finish = () => {
-        // If the turn never came, the work is done without one.
-        run();
-        done?.();
+        // The turn may never have come, and then nothing was done.
+        if (done) done();
+        else resolve(noTurns());
       };
       const turn = db.transaction(STORE, "readwrite");
       turn.oncomplete = finish;

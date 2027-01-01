@@ -11,6 +11,7 @@ import { type Country, getGstTreatment } from "../gst-rules";
 import { getGSTTreatment } from "../gst-treatment-rules";
 import { invoiceAdjustmentLines } from "../invoices/adjustment-lines";
 import { isOAuthIntegration } from "./identity";
+import { numberTaken } from "./sync-error";
 import { isValidXeroAccountCode } from "./xero/account-code-resolver";
 
 async function getInvoiceAccessToken(integration: Integration): Promise<string> {
@@ -79,6 +80,7 @@ interface XeroInvoiceResponse {
   Status: string;
   Total: number;
   AmountDue: number;
+  CurrencyCode?: string;
   DateString: string;
   DueDateString: string;
 }
@@ -157,6 +159,8 @@ export async function syncInvoiceToXero(
             AccountCode: item.xeroAccountCode,
           }),
         TaxType: xeroTaxType(item, gst),
+        // Given, so that Xero's own rounding can't make the total a cent out.
+        ...(typeof item.gstAmount === "number" && { TaxAmount: item.gstAmount / 100 }),
         LineAmount: (item.subtotal / 100).toFixed(2),
         TrackingCategories: tracking,
       };
@@ -182,8 +186,10 @@ export async function syncInvoiceToXero(
   }
 
   // Make API request to Xero
+  // POST would change whichever invoice already has this number. PUT only makes
+  // a new one, and is refused when the number is taken.
   const response = await fetch("https://api.xero.com/api.xro/2.0/Invoices", {
-    method: "POST",
+    method: existingId ? "POST" : "PUT",
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Xero-tenant-id": integration.tenantId!,
@@ -198,64 +204,49 @@ export async function syncInvoiceToXero(
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
 
-    // 409 Conflict: invoice already exists in Xero — switch to full update path.
-    // Xero may return the existing InvoiceID in the Invoices array or Extensions.
-    if (response.status === 409) {
-      const existingId: string | undefined =
-        errorData?.Invoices?.[0]?.InvoiceID ??
-        errorData?.Extensions?.InvoiceID ??
-        undefined;
-
-      if (existingId) {
-        console.log(
-          `[Xero] Invoice already exists (${existingId}), switching to full update path`,
-        );
-        // POST the complete invoice payload to the existing Xero InvoiceID.
-        // Xero uses POST (not PUT) for both create and update on /Invoices/{InvoiceID}.
-        const updateResponse = await fetch(
-          `https://api.xero.com/api.xro/2.0/Invoices/${existingId}`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              "Xero-tenant-id": integration.tenantId!,
-              "Content-Type": "application/json",
-              Accept: "application/json",
-            },
-            body: JSON.stringify({
-              Invoices: [{ ...xeroInvoice, InvoiceID: existingId }],
-            }),
+    // The number is taken. It is this invoice only when a try of its own, for
+    // this customer, made it and gave no answer. Any other is left alone.
+    if (
+      response.status === 409 ||
+      (response.status === 400 && /must be unique/i.test(JSON.stringify(errorData)))
+    ) {
+      const ours =
+        !existingId && invoice.mayBeThere
+          ? await findXeroInvoiceId(
+              invoice.invoiceNumber,
+              invoice.customerName,
+              integration.tenantId!,
+              accessToken,
+            )
+          : null;
+      if (!ours) throw numberTaken("Xero", invoice.invoiceNumber);
+      // Xero uses POST (not PUT) to update, with the whole invoice.
+      const updateResponse = await fetch(
+        `https://api.xero.com/api.xro/2.0/Invoices/${ours}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Xero-tenant-id": integration.tenantId!,
+            "Content-Type": "application/json",
+            Accept: "application/json",
           },
-        );
-        if (!updateResponse.ok) {
-          const updateErrorData = await updateResponse.json().catch(() => ({}));
-          throw new Error(
-            `Xero update failed (${updateResponse.status}) for InvoiceID ${existingId}: ${JSON.stringify(updateErrorData)}`,
-          );
-        }
-        const updateData = await updateResponse.json().catch(() => ({}));
-        const updated = updateData?.Invoices?.[0] as
-          | XeroInvoiceResponse
-          | undefined;
-        if (!updated) {
-          throw new Error(
-            `Xero update returned empty response for InvoiceID ${existingId}: ${JSON.stringify(updateData)}`,
-          );
-        }
-        return {
-          invoiceId: updated.InvoiceID,
-          invoiceNumber: updated.InvoiceNumber,
-          status: updated.Status,
-          total: updated.Total,
-          amountDue: updated.AmountDue,
-          provider: "xero",
-          rawResponse: updated,
-        };
-      }
-      // No existing ID recoverable — throw so queue retries
-      throw new Error(
-        `Xero 409 Conflict — could not recover existing InvoiceID: ${JSON.stringify(errorData)}`,
+          body: JSON.stringify({
+            Invoices: [{ ...xeroInvoice, InvoiceID: ours }],
+          }),
+        },
       );
+      const updateData = await updateResponse.json().catch(() => ({}));
+      if (!updateResponse.ok) {
+        throw new Error(
+          `Xero update failed (${updateResponse.status}) for InvoiceID ${ours}: ${JSON.stringify(updateData)}`,
+        );
+      }
+      const updated = updateData?.Invoices?.[0] as XeroInvoiceResponse | undefined;
+      if (updated?.InvoiceID?.toLowerCase() !== ours.toLowerCase()) {
+        throw new Error(`Xero answered for invoice ${updated?.InvoiceID}, not ${ours}`);
+      }
+      return mapXeroInvoiceResponse(updated);
     }
 
     // 401 Unauthorized / 403 Forbidden: access token expired or revoked.
@@ -311,15 +302,62 @@ export async function syncInvoiceToXero(
     throw new Error(`Xero answered for invoice ${xeroInvoiceResponse.InvoiceID}, not ${existingId}`);
   }
 
+  return mapXeroInvoiceResponse(xeroInvoiceResponse);
+}
+
+function mapXeroInvoiceResponse(answer: XeroInvoiceResponse) {
   return {
-    invoiceId: xeroInvoiceResponse.InvoiceID,
-    invoiceNumber: xeroInvoiceResponse.InvoiceNumber,
-    status: xeroInvoiceResponse.Status,
-    total: xeroInvoiceResponse.Total,
-    amountDue: xeroInvoiceResponse.AmountDue,
+    invoiceId: answer.InvoiceID,
+    invoiceNumber: answer.InvoiceNumber,
+    status: answer.Status,
+    total: answer.Total,
+    amountDue: answer.AmountDue,
+    balance: answer.AmountDue,
+    currency: answer.CurrencyCode,
     provider: "xero",
-    rawResponse: xeroInvoiceResponse,
+    rawResponse: answer,
   };
+}
+
+/** The sales invoice with this number for this customer, or null. */
+async function findXeroInvoiceId(
+  number: string,
+  customerName: string,
+  tenantId: string,
+  accessToken: string,
+): Promise<string | null> {
+  const response = await fetch(
+    `https://api.xero.com/api.xro/2.0/Invoices?InvoiceNumbers=${encodeURIComponent(number)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Xero-tenant-id": tenantId,
+        Accept: "application/json",
+      },
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Xero could not be asked for invoice ${number} (${response.status})`);
+  }
+  const plain = (name: unknown) => String(name ?? "").trim().toLowerCase();
+  const { Invoices = [] } = (await response.json()) as {
+    Invoices?: Array<{
+      InvoiceID: string;
+      InvoiceNumber?: string;
+      Type?: string;
+      Status?: string;
+      Contact?: { Name?: string };
+    }>;
+  };
+  return (
+    Invoices.find(
+      (found) =>
+        found.Type === "ACCREC" &&
+        found.InvoiceNumber === number &&
+        !["VOIDED", "DELETED"].includes(found.Status ?? "") &&
+        plain(found.Contact?.Name) === plain(customerName),
+    )?.InvoiceID ?? null
+  );
 }
 
 /**

@@ -20,6 +20,7 @@ const txInvoiceFindFirst = vi.fn();
 const txInvoiceAuditLogCreate = vi.fn();
 const txInvoicePaymentFindFirst = vi.fn();
 const directInvoiceAuditLogCreate = vi.fn();
+const findEarlierSync = vi.fn(async (_query: { where: object }): Promise<object | null> => null);
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -45,7 +46,10 @@ vi.mock("@/lib/prisma", () => ({
     integration: {
       findUnique: vi.fn(),
     },
-    invoiceAuditLog: { create: (...args: unknown[]) => directInvoiceAuditLogCreate(...args) },
+    invoiceAuditLog: {
+      create: (...args: unknown[]) => directInvoiceAuditLogCreate(...args),
+      findFirst: (query: { where: object }) => findEarlierSync(query),
+    },
     // Generic path wraps the payment insert in a transaction; hand the callback
     // a tx double so we can assert what would have been written.
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
@@ -132,6 +136,8 @@ beforeEach(() => {
   // allocation recorded" so the create path runs; tests re-recording a payment
   // override this to return an existing row.
   txInvoicePaymentFindFirst.mockResolvedValue(null);
+  // The invoice is still being collected, as it is now under the lock.
+  txInvoiceFindFirst.mockResolvedValue({ status: "SENT" });
 });
 
 describe("queued webhook provider identity boundary", () => {
@@ -174,6 +180,16 @@ describe.each(["QUICKBOOKS", "MYOB"])("%s webhook exact workspace scope", provid
     const scope = { userId: "same-user", workspaceId, externalSyncProvider: { in: [provider, provider.toLowerCase()] }, externalInvoiceId: "external-invoice" };
     expect(mockFindFirstInvoice).toHaveBeenCalledWith(expect.objectContaining({ where: scope }));
     expect(txInvoiceUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "local-invoice", ...scope } }));
+    expect(txInvoicePaymentCreate).toHaveBeenCalledOnce();
+  });
+  it("records money that comes to the copy an invoice left behind, from the same company only", async () => {
+    prepare("workspace-a", "nowhere");
+    mockFindUniqueIntegration.mockResolvedValue({ ...identity, workspaceId: "workspace-a", tenantId: "company-1", realmId: "company-1" });
+    findEarlierSync.mockResolvedValueOnce({ invoice: { id: "local-invoice", currency: "AUD", userId: "same-user" } });
+    await processWebhookEvent("scoped-event");
+    const asked = JSON.stringify(findEarlierSync.mock.calls.at(-1)![0].where);
+    for (const part of ["external-invoice", "company-1", "workspace-a", "same-user", provider.toLowerCase()]) expect(asked).toContain(part);
+    expect(txInvoiceUpdate).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "local-invoice", userId: "same-user", workspaceId: "workspace-a" } }));
     expect(txInvoicePaymentCreate).toHaveBeenCalledOnce();
   });
   it.each(["invoice.updated", "invoice.deleted"])("does not attach %s audit events to another workspace", async eventType => {

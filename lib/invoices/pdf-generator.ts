@@ -376,7 +376,7 @@ async function renderInvoicePage(
 const FOOTER_LINES = 2;
 
 function closingLines(footer: string | null | undefined, maxWidth: number, font: PDFFont) {
-  return (footer || "Thank you for your business!")
+  return (footer ?? "Thank you for your business!")
     .split(/\r?\n/)
     .flatMap((part) => wrapText(sanitizeTextForPDF(part), maxWidth, font, 8));
 }
@@ -1531,5 +1531,9 @@ function sanitizeTextForPDF(text: string): string {
     .replace(/[\u00A0]/g, " ") // Non-breaking space
     .replace(/[\t\r\n\v\f]+/g, " ") // What is left of tabs and line breaks
     .replace(/[\x00-\x1F\x7F]/g, "") // Control characters have no shape
-    .replace(new RegExp(String.raw`[^\x00-\x7F]`, "g"), ""); // Remove non-ASCII
+    // The PDF's own fonts have Western European letters and signs, such as m².
+    // A letter they lack keeps its plain form: the macron goes, not the letter.
+    .replace(/[^\x00-\x7F\u00A1-\u00FF\u20AC]/gu, (char) =>
+      char.normalize("NFKD").replace(/[^\x20-\x7E]/g, ""),
+    );
 }

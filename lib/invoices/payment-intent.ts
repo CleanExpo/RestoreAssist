@@ -142,5 +142,5 @@ export function choosePaymentIntent(
     // The person has looked for these and gone on without them.
     for (const sent of unanswered) clearPaymentIntent(on, sent.key);
     return { intent };
-  });
+  }, () => ({ refused: "not-kept" }));
 }

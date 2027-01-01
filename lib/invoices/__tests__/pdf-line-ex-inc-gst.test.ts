@@ -49,6 +49,32 @@ describe("RA-7896 invoice PDF — line prices ex GST and inc GST", () => {
     );
   });
 
+  it.each([
+    ["", false],
+    [null, true],
+  ])("prints signs and plain letters as typed, and a footer of %j", async (footer, thanks) => {
+    const pdf = await generateInvoicePDF({
+      invoice: {
+        id: "inv_text",
+        invoiceNumber: "INV-TEXT",
+        status: "SENT",
+        invoiceDate: new Date("2026-10-03T00:00:00Z"),
+        dueDate: new Date("2026-10-17T00:00:00Z"),
+        customerName: "Māori Café",
+        customerEmail: "mock@example.com",
+        ...MIXED_GST_TOTALS,
+        amountPaid: 0,
+        amountDue: MIXED_GST_TOTALS.totalIncGST,
+        footer,
+      },
+      lineItems: [{ ...MIXED_GST_LINES[0], description: "Carpet 12 m² 🙂" }, ...MIXED_GST_LINES.slice(1)],
+    });
+    const text = await pdfText(pdf);
+    expect(text).toContain("Maori Café");
+    expect(text).toContain("12 m²");
+    expect(text.includes("Thank you for your business!")).toBe(thanks);
+  });
+
   it("prints what a percentage discount took off", async () => {
     // Lines of $195.50, 10% off.
     const pdf = await generateInvoicePDF({
