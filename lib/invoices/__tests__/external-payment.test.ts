@@ -663,6 +663,10 @@ describe("a Xero credit note settles an invoice only on Xero's own record", () =
     xeroHolds({}, 0, { Status: "VOIDED", AmountDue: 0 });
     await poll();
     expect(await books()).toEqual(UNTOUCHED);
+    // The customer may still be asked for it here.
+    expect(told).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("it was voided there and is still owing here") }),
+    );
   });
 
   it("credit evidence beside money received does not stand in for the missing payment row", async () => {

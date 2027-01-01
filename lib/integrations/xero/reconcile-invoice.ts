@@ -8,6 +8,7 @@ import { readXeroInvoiceRecord } from "@/lib/integrations/xero/invoice-balance";
 import {
   applyExternalBalance,
   ExternalRecordBehindError,
+  reportVoided,
   type ExternalBalanceOutcome,
 } from "@/lib/invoices/external-payment";
 
@@ -24,21 +25,20 @@ export async function reconcileXeroInvoice(input: {
   const { xeroInvoiceId, paymentId } = input;
   const attempt = async (final: boolean) => {
     const { voided, ...balance } = readXeroInvoiceRecord(await input.readInvoice(), xeroInvoiceId);
-    if (voided) return "unchanged" as const;
+    const ref = {
+      invoiceId: input.invoiceId,
+      invoiceScope: input.invoiceScope,
+      provider: "XERO" as const,
+      externalInvoiceId: xeroInvoiceId,
+      webhookEventId: input.webhookEventId,
+    };
+    if (voided) return await reportVoided(ref);
     if (paymentId && !balance.payments.some(({ id }) => id.toLowerCase() === paymentId.toLowerCase())) {
       if (!final) throw new ExternalRecordBehindError(input.invoiceId);
       // Not lost: the event is tried again, and the regular check reads it too.
       throw new Error(`Xero's invoice ${xeroInvoiceId} does not list payment ${paymentId} yet`);
     }
-    return await applyExternalBalance({
-      invoiceId: input.invoiceId,
-      invoiceScope: input.invoiceScope,
-      provider: "XERO",
-      externalInvoiceId: xeroInvoiceId,
-      webhookEventId: input.webhookEventId,
-      balance,
-      final,
-    });
+    return await applyExternalBalance({ ...ref, balance, final });
   };
   try {
     return await attempt(false);

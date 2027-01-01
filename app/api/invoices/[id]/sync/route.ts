@@ -388,7 +388,7 @@ export async function POST(
         }
 
         // With its history, in one save: once it is linked elsewhere, that
-        // entry is how money for this copy still finds the invoice. Kept for
+        // entry is how a sync back here finds this copy again. Kept for
         // one that lost its claim too, because this is the invoice it made.
         const saved = await prisma.$transaction(async (tx) => {
           const linked = await tx.invoice.updateMany({

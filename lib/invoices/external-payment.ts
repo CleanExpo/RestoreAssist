@@ -248,6 +248,28 @@ export class ExternalRecordBehindError extends Error {
   }
 }
 
+/**
+ * It was voided or deleted there. Nobody paid it, so nothing changes here, but
+ * the business is told once when it still counts here: owing, or paid.
+ */
+export async function reportVoided(input: ExternalInvoiceRef): Promise<ExternalBalanceOutcome> {
+  const invoice = await prisma.invoice.findFirst({
+    where: { ...input.invoiceScope, id: input.invoiceId },
+    select: { status: true },
+  });
+  if (!invoice) throw new Error(`Invoice ${input.invoiceId} is no longer in scope`);
+  const owing = isOutstanding(invoice.status);
+  if (!owing && invoice.status !== InvoiceStatus.PAID) return "unchanged";
+  await raiseAccountingNotice(input.invoiceId, {
+    kind: "differs",
+    system: SYSTEM_NAMES[input.provider] ?? input.provider,
+    key: `${key(input.externalInvoiceId)}:voided`,
+    amountCents: 0,
+    why: `it was voided there and is ${owing ? "still owing" : "paid"} here`,
+  });
+  return "held";
+}
+
 /** Rows an older version wrote for "paid", with no payment's own id. */
 const INVOICE_KEY = "invoice-paid:";
 const MAX_ROWS = 1000;
