@@ -131,17 +131,17 @@ test("an unreadable report is UNPROVEN, never a pass", () => {
 });
 
 /**
- * Compare the production smoke tests Playwright lists with the recorded decisions.
- * Every test needs exactly one: declared under `production`, or named in `production_runs`.
+ * Compare the production smoke tests Playwright lists with `production_tests`, which
+ * records one decision for each: "runs", or "gap" with its reason under `production`.
  *
  * It does not guess which tests might skip. Two attempts at that were each missed by some
- * ordinary way of writing a test (RA-9377), so a new smoke test needs a decision instead.
+ * ordinary way of writing a test (RA-9377), so a new or moved test needs a decision instead.
  *
- * Limit: a test named in `production_runs` that skips only once it is running, or gains
- * such a skip later, is still found by the production run and not here.
+ * Limit: a test recorded as "runs" that skips only once it is running, or gains such a
+ * skip later, is still found by the production run and not here.
  *
  * @param {object} listing Playwright's JSON listing, collected with the test helpers off.
- * @param {{production: Record<string,string>, production_runs: string[]}} manifest
+ * @param {{production: Record<string,string>, production_tests: Record<string,string>}} manifest
  * @returns {string[]} one line per problem.
  */
 function smokeDecisionProblems(listing, manifest) {
@@ -161,32 +161,36 @@ function smokeDecisionProblems(listing, manifest) {
   };
   for (const suite of listing.suites) walk(suite, []);
 
-  const { production: declared, production_runs: runs } = manifest;
+  const { production: reasons, production_tests: decisions } = manifest;
   const problems = [];
   for (const { id, title, skipped } of tests) {
-    const isDeclared = Object.hasOwn(declared, title);
-    if (isDeclared && runs.includes(id)) {
-      problems.push(`both declared and named as running: ${id}`);
-    } else if (!isDeclared && skipped) {
-      problems.push(`skips on production, not declared: ${id}`);
-    } else if (!isDeclared && !runs.includes(id)) {
+    const decision = Object.hasOwn(decisions, id) ? decisions[id] : undefined;
+    const reason = Object.hasOwn(reasons, title) ? reasons[title] : undefined;
+    if (decision === undefined) {
       problems.push(`no decision recorded: ${id}`);
+    } else if (decision !== "runs" && decision !== "gap") {
+      problems.push(`decision is not "runs" or "gap": ${id}`);
+    } else if (decision === "runs" && skipped) {
+      problems.push(`recorded as running, skips on production: ${id}`);
+    } else if (decision === "runs" && reason !== undefined) {
+      problems.push(`recorded as running, but has a gap reason: ${id}`);
+    } else if (
+      decision === "gap" &&
+      (typeof reason !== "string" || !reason.trim())
+    ) {
+      problems.push(`gap without a reason: ${id}`);
     }
   }
-  for (const [title, reason] of Object.entries(declared)) {
+  const ids = tests.map((t) => t.id);
+  for (const id of Object.keys(decisions)) {
+    const matches = ids.filter((listed) => listed === id).length;
+    if (matches !== 1) problems.push(`matches ${matches} tests: ${id}`);
+  }
+  for (const title of Object.keys(reasons)) {
     // The runner matches on the title alone, so a shared title would excuse both tests.
     const matches = tests.filter((t) => t.title === title).length;
     if (matches !== 1) {
-      problems.push(`declared title matches ${matches} tests: ${title}`);
-    }
-    if (typeof reason !== "string" || !reason.trim()) {
-      problems.push(`declared without a reason: ${title}`);
-    }
-  }
-  for (const id of runs) {
-    const matches = tests.filter((t) => t.id === id).length;
-    if (matches !== 1) {
-      problems.push(`named as running, matches ${matches} tests: ${id}`);
+      problems.push(`gap reason matches ${matches} tests: ${title}`);
     }
   }
   return problems;
@@ -206,56 +210,70 @@ test("smokeDecisionProblems accepts exactly one decision per smoke test", () => 
       },
     ],
   });
-  const manifest = (production, ...extraRuns) => ({
-    production: { gap: "reason", ...production },
-    production_runs: ["a.spec.ts > public", ...extraRuns],
+  const manifest = (reasons, decisions) => ({
+    production: { gap: "reason", ...reasons },
+    production_tests: {
+      "a.spec.ts > public": "runs",
+      "a.spec.ts > group > gap": "gap",
+      ...decisions,
+    },
   });
-  const problems = smokeDecisionProblems;
+  const expect = (specs, [reasons, decisions], problems) =>
+    assert.deepEqual(
+      smokeDecisionProblems(listing(...specs), manifest(reasons, decisions)),
+      problems,
+    );
+  const id = "a.spec.ts > group > new";
 
-  assert.deepEqual(problems(listing(), manifest()), []);
-  // A gap decided only while the test runs is declared the same way.
-  assert.deepEqual(
-    problems(listing(spec("late")), manifest({ late: "r" })),
-    [],
-  );
+  expect([], [], []);
+  expect([spec("new")], [{}, { [id]: "runs" }], []);
+  // A gap decided only while the test runs is recorded the same way.
+  expect([spec("new")], [{ new: "r" }, { [id]: "gap" }], []);
 
-  assert.deepEqual(problems(listing(spec("new")), manifest()), [
-    "no decision recorded: a.spec.ts > group > new",
-  ]);
-  assert.deepEqual(
-    problems(
-      listing(spec("new", "skipped")),
-      manifest({}, "a.spec.ts > group > new"),
-    ),
-    ["skips on production, not declared: a.spec.ts > group > new"],
+  expect([spec("new")], [], [`no decision recorded: ${id}`]);
+  expect(
+    [spec("new")],
+    [{}, { [id]: "maybe" }],
+    [`decision is not "runs" or "gap": ${id}`],
   );
-  // The same title in another group does not inherit a decision.
-  assert.deepEqual(problems(listing(spec("public")), manifest()), [
-    "no decision recorded: a.spec.ts > group > public",
-  ]);
-  assert.deepEqual(problems(listing(spec("gap", "skipped")), manifest()), [
-    "declared title matches 2 tests: gap",
-  ]);
-  assert.deepEqual(problems(listing(), manifest({ gone: "r" }, "gone too")), [
-    "declared title matches 0 tests: gone",
-    "named as running, matches 0 tests: gone too",
-  ]);
-  assert.deepEqual(
-    problems(
-      listing(spec("new"), spec("new")),
-      manifest({}, "a.spec.ts > group > new"),
-    ),
-    ["named as running, matches 2 tests: a.spec.ts > group > new"],
+  expect(
+    [spec("new", "skipped")],
+    [{}, { [id]: "runs" }],
+    [`recorded as running, skips on production: ${id}`],
   );
-  assert.deepEqual(
-    problems(listing(), manifest({}, "a.spec.ts > group > gap")),
-    ["both declared and named as running: a.spec.ts > group > gap"],
+  expect(
+    [spec("new")],
+    [{ new: "r" }, { [id]: "runs" }],
+    [`recorded as running, but has a gap reason: ${id}`],
   );
-  for (const reason of ["", "  ", null]) {
-    assert.deepEqual(problems(listing(), manifest({ gap: reason })), [
-      "declared without a reason: gap",
-    ]);
+  for (const reasons of [{}, { new: "" }, { new: "  " }, { new: null }]) {
+    expect(
+      [spec("new")],
+      [reasons, { [id]: "gap" }],
+      [`gap without a reason: ${id}`],
+    );
   }
+  // A test moved to another group does not keep its decision, whether gap or not.
+  expect(
+    [spec("new")],
+    [{ new: "r" }, { "a.spec.ts > old > new": "gap" }],
+    [`no decision recorded: ${id}`, "matches 0 tests: a.spec.ts > old > new"],
+  );
+  expect(
+    [spec("new"), spec("new")],
+    [{}, { [id]: "runs" }],
+    [`matches 2 tests: ${id}`],
+  );
+  // The runner would excuse both of these for one reason.
+  expect(
+    [spec("public")],
+    [
+      { public: "r" },
+      { "a.spec.ts > public": "gap", "a.spec.ts > group > public": "gap" },
+    ],
+    ["gap reason matches 2 tests: public"],
+  );
+  expect([], [{ gone: "r" }], ["gap reason matches 0 tests: gone"]);
 });
 
 test("every production smoke test has a recorded decision", () => {
@@ -307,7 +325,7 @@ test("every production smoke test has a recorded decision", () => {
   assert.deepEqual(
     smokeDecisionProblems(JSON.parse(listed.stdout), manifest),
     [],
-    "Fix scripts/ci/smoke-skip-manifest.json. Cannot run on production: add the title, " +
-      "with a reason, to `production`. Runs there: add it to `production_runs`.",
+    "Record each test in `production_tests` in scripts/ci/smoke-skip-manifest.json: " +
+      '"runs", or "gap" with the reason under its title in `production`.',
   );
 });
