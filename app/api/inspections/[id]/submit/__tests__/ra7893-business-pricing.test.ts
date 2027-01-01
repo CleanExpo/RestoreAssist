@@ -87,9 +87,11 @@ vi.mock("@/lib/nir-building-codes", () => ({
   checkBuildingCodeTriggers: vi.fn().mockReturnValue(null),
 }));
 
+const PRICED = { items: [{ description: "Call-out", category: "Other", quantity: 1, unit: "job", rate: 100, subtotal: 100, isEstimated: true }], contingency: 0 };
 const mockEstimateCosts = vi.fn();
 const mockResolveInspectionRates = vi.fn();
-vi.mock("@/lib/nir-cost-estimation", () => ({
+vi.mock("@/lib/nir-cost-estimation", async (original) => ({
+  ...(await original<typeof import("@/lib/nir-cost-estimation")>()),
   estimateCosts: (...a: unknown[]) => mockEstimateCosts(...a),
   resolveInspectionRates: (...a: unknown[]) => mockResolveInspectionRates(...a),
 }));
@@ -100,6 +102,9 @@ const mockInspectionUpdate = vi.fn().mockResolvedValue({});
 const mockLiveTeacherFindFirst = vi.fn().mockResolvedValue(null);
 const mockClassificationCreate = vi.fn();
 const mockScopeItemCreateMany = vi.fn().mockResolvedValue({ count: 0 });
+const mockScopeItemFindMany = vi.fn();
+const mockLock = vi.fn().mockResolvedValue([]);
+const mockCostEstimateDeleteMany = vi.fn().mockResolvedValue({ count: 0 });
 const mockCostEstimateCreateMany = vi.fn().mockResolvedValue({ count: 0 });
 
 vi.mock("@/lib/prisma", () => ({
@@ -126,14 +131,18 @@ vi.mock("@/lib/prisma", () => ({
           findFirst: async () => null,
           create: (...a: unknown[]) => mockClassificationCreate(...a),
         },
+        $queryRaw: (...a: unknown[]) => mockLock(...a),
+        inspection: { update: (...a: unknown[]) => mockInspectionUpdate(...a) },
+        scopeItem: {
+          createMany: (...a: unknown[]) => mockScopeItemCreateMany(...a),
+          findMany: (...a: unknown[]) => mockScopeItemFindMany(...a),
+        },
+        costEstimate: {
+          createMany: (...a: unknown[]) => mockCostEstimateCreateMany(...a),
+          deleteMany: (...a: unknown[]) => mockCostEstimateDeleteMany(...a),
+        },
       }),
     affectedArea: { update: vi.fn().mockResolvedValue({}) },
-    scopeItem: {
-      createMany: (...a: unknown[]) => mockScopeItemCreateMany(...a),
-    },
-    costEstimate: {
-      createMany: (...a: unknown[]) => mockCostEstimateCreateMany(...a),
-    },
   },
 }));
 
@@ -216,9 +225,11 @@ describe("submit route — RA-7893 business pricing", () => {
       }),
     );
     mockScopeItemCreateMany.mockResolvedValue({ count: 0 });
+    mockScopeItemFindMany.mockImplementation(async () => mockScopeItemCreateMany.mock.calls[0]?.[0].data ?? []);
+    mockCostEstimateDeleteMany.mockResolvedValue({ count: 0 });
     mockCostEstimateCreateMany.mockResolvedValue({ count: 0 });
     mockLiveTeacherFindFirst.mockResolvedValue(null);
-    mockEstimateCosts.mockResolvedValue({ items: [], contingency: 0 });
+    mockEstimateCosts.mockResolvedValue(PRICED);
   });
 
   it("estimates at the business's rates, resolved from the creator and creation time", async () => {
@@ -240,6 +251,45 @@ describe("submit route — RA-7893 business pricing", () => {
     // No id handed over, so estimateCosts cannot look pricing up by itself.
     expect(userId).toBeNull();
     expect(statusesWritten()).toContain("ESTIMATED");
+    // The answer says where the job ended up, not where it began.
+    expect((await res.json()).status).toBe("ESTIMATED");
+  });
+
+  it("prices the scope items it saved, by the ids it saved them with", async () => {
+    mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: BUSINESS_RATES });
+    const { POST } = await import("../route");
+    expect((await POST(submit(), params)).status).toBe(200);
+
+    const saved = mockScopeItemCreateMany.mock.calls[0][0].data as Array<{ id: string; description: string }>;
+    const priced = mockEstimateCosts.mock.calls[0][0] as Array<{ id: string; description: string }>;
+    expect(saved.length).toBeGreaterThan(1);
+    expect(new Set(saved.map((item) => item.id)).size).toBe(saved.length);
+    expect(priced.map(({ id, description }) => ({ id, description }))).toEqual(
+      saved.map(({ id, description }) => ({ id, description })),
+    );
+  });
+
+  it("prices work added before submitting too, in place of an earlier estimate", async () => {
+    mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: BUSINESS_RATES });
+    const added = { id: "by-hand", itemType: "call_out_fee", description: "Call-out" };
+    mockScopeItemFindMany.mockImplementation(async () => [
+      added,
+      ...(mockScopeItemCreateMany.mock.calls[0]?.[0].data ?? []),
+    ]);
+    const { POST } = await import("../route");
+    expect((await POST(submit(), params)).status).toBe(200);
+
+    expect(mockScopeItemFindMany.mock.lastCall?.[0].where).toEqual({ inspectionId: "insp-1", isSelected: true });
+    expect(mockEstimateCosts.mock.calls[0][0][0]).toEqual(added);
+    // Both times, the scope is read while nobody else can price the job.
+    const [locked, read] = [mockLock, mockScopeItemFindMany].map((mock) => mock.mock.invocationCallOrder);
+    expect(locked).toHaveLength(2);
+    expect(read).toHaveLength(2);
+    expect([locked[0] < read[0], read[0] < locked[1], locked[1] < read[1]]).toEqual([true, true, true]);
+    // The project manager's own line stays.
+    expect(mockCostEstimateDeleteMany).toHaveBeenCalledExactlyOnceWith({
+      where: { inspectionId: "insp-1", OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] },
+    });
   });
 
   it("prices nothing when the inspection's business cannot be proven", async () => {
@@ -252,6 +302,34 @@ describe("submit route — RA-7893 business pricing", () => {
     expect(mockCostEstimateCreateMany).not.toHaveBeenCalled();
     expect(statusesWritten()).toContain("SCOPED");
     expect(statusesWritten()).not.toContain("ESTIMATED");
+    expect((await res.json()).status).toBe("SCOPED");
+  });
+
+  it.each([
+    ["no scope item has a rate", [{ description: "No rate configured: Odd job", warning: "NO_RATE_CONFIGURED", subtotal: 0 }]],
+    ["there is nothing to price", []],
+  ])("keeps what was saved and stays SCOPED when %s", async (_what, items) => {
+    mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: BUSINESS_RATES });
+    mockEstimateCosts.mockResolvedValue({ items, contingency: 0 });
+    const { POST } = await import("../route");
+    expect((await (await POST(submit(), params)).json()).status).toBe("SCOPED");
+    expect(mockCostEstimateDeleteMany).not.toHaveBeenCalled();
+    expect(mockCostEstimateCreateMany).not.toHaveBeenCalled();
+    expect(statusesWritten()).not.toContain("ESTIMATED");
+  });
+
+  it("dates the lines from before the scope was read", async () => {
+    mockResolveInspectionRates.mockResolvedValue({ ok: true, rates: BUSINESS_RATES });
+    let changed = new Date(0);
+    mockEstimateCosts.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      changed = new Date();
+      return PRICED;
+    });
+    const { POST } = await import("../route");
+    await POST(submit(), params);
+    const [line] = mockCostEstimateCreateMany.mock.calls[0][0].data;
+    expect(line.createdAt.getTime()).toBeLessThan(changed.getTime());
   });
 
   // RA-8281 (B2): a blocked estimate (a price-list rate is not set) is not

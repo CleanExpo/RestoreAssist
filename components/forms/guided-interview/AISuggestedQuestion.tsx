@@ -23,6 +23,8 @@ export interface FollowUp {
   reasoning: string;
   open: boolean;
   text: string;
+  /** New each time the text is changed. */
+  edit: string;
   saving: boolean;
   error: string | null;
 }
@@ -119,6 +121,7 @@ export function AISuggestedQuestion({
             reasoning: typeof data.reasoning === "string" ? data.reasoning : "",
             open: false,
             text: "",
+            edit: crypto.randomUUID(),
             saving: false,
             error: null,
           });
@@ -221,7 +224,9 @@ export function AISuggestedQuestion({
               <textarea
                 id="ai-suggestion-answer"
                 value={text}
-                onChange={(e) => change({ text: e.target.value })}
+                onChange={(e) =>
+                  change({ text: e.target.value, edit: crypto.randomUUID() })
+                }
                 readOnly={saving || busy}
                 rows={2}
                 placeholder="Type your answer…"

@@ -8,21 +8,23 @@
  *     (so an offline / crashed browser can still recover)
  *   - 2s debounce, then PATCH /api/interviews/:id with the snapshot
  *     stashed in autoPopulatedFields JSON (no schema change)
- *   - exposes a 3-state indicator: "saving" | "saved" | "error"
+ *   - says how it went: "saving", "saved", "error" while it is tried again, and
+ *     "failed" once it is not
  */
 
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { InterviewQuestionAnswer } from "@/components/forms/guided-interview";
+import { AUTOSAVE_PREFIX } from "./device-copies";
 
-export type AutosaveStatus = "idle" | "saving" | "saved" | "error";
+export type AutosaveStatus = "idle" | "saving" | "saved" | "error" | "failed";
 
 const DEBOUNCE_MS = 2000;
 const MAX_RETRIES = 3;
 
 export function interviewStorageKey(sessionId: string): string {
-  return `ra-interview-autosave:${sessionId}`;
+  return `${AUTOSAVE_PREFIX}${sessionId}`;
 }
 
 interface SnapshotPayload {
@@ -43,8 +45,19 @@ function writeLocalSnapshot(snapshot: SnapshotPayload): void {
   }
 }
 
-export function clearLocalSnapshot(sessionId: string): void {
-  if (typeof window === "undefined") return;
+/** The copy as it is now, to tell later whether it has changed since. */
+export function localSnapshotNow(sessionId: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(interviewStorageKey(sessionId));
+  } catch {
+    return null;
+  }
+}
+
+/** Forgets the copy, unless a newer one has taken its place. */
+export function clearLocalSnapshot(sessionId: string, was: string | null): void {
+  if (typeof window === "undefined" || localSnapshotNow(sessionId) !== was) return;
   try {
     window.localStorage.removeItem(interviewStorageKey(sessionId));
   } catch {
@@ -113,16 +126,20 @@ export function useInterviewAutosave(): UseInterviewAutosaveResult {
       setStatus("saved");
       setLastSavedAt(new Date(snapshot.savedAt));
     } catch (err) {
-      if ((err as Error).name === "AbortError") return;
+      // The page was left, or something newer took its place.
+      if (controller.signal.aborted || (err as Error).name === "AbortError") return;
+      // Something newer has its own turn, and this says nothing about it.
+      if (pendingRef.current !== snapshot) return;
       if (attempt + 1 < MAX_RETRIES) {
         setStatus("error");
         // exponential backoff: 2s, 4s, 8s
         const backoff = DEBOUNCE_MS * Math.pow(2, attempt);
-        setTimeout(() => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
           void flush(attempt + 1);
         }, backoff);
       } else {
-        setStatus("error");
+        setStatus("failed");
       }
     }
   }, []);

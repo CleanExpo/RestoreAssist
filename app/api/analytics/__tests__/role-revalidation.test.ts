@@ -14,12 +14,17 @@ import { NextRequest } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const aggregate = async () => ({ _count: { _all: 0 }, _max: { updatedAt: null } });
+  const prisma = {
     user: { findUnique: vi.fn() },
-    report: { findMany: vi.fn() },
-  },
-}));
+    report: { findMany: vi.fn(), aggregate },
+    estimate: { aggregate },
+    client: { aggregate },
+    $transaction: (run: (tx: unknown) => unknown) => run(prisma),
+  };
+  return { prisma };
+});
 
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
@@ -29,6 +34,17 @@ import { GET as completionMetricsGET } from "../completion-metrics/route";
 
 const CALLER_ID = "caller_1";
 const TARGET_ID = "target_1";
+
+/** The caller as the database has them, beside a technician of their own business. */
+function people(caller: { organizationId: string; role: string }) {
+  const rows: Record<string, unknown> = {
+    [CALLER_ID]: caller,
+    [TARGET_ID]: { id: TARGET_ID, organizationId: "org_1", role: "USER" },
+  };
+  vi.mocked(prisma.user.findUnique).mockImplementation(
+    (async ({ where }: { where: { id: string } }) => rows[where.id] ?? null) as never,
+  );
+}
 
 function makeReq(path: string) {
   return new NextRequest(
@@ -63,17 +79,7 @@ describe("analytics cross-user authz revalidates role from the DB", () => {
         vi.mocked(getServerSession).mockResolvedValue({
           user: { id: CALLER_ID, role: "ADMIN" },
         } as never);
-        vi.mocked(prisma.user.findUnique)
-          // ...but the DB (source of truth) says the caller is now a plain USER.
-          .mockResolvedValueOnce({ organizationId: "org_1", role: "USER" } as never)
-          // A perfectly valid, same-org technician target: if the route trusted
-          // the JWT it would sail past the gate to here and return 200.
-          .mockResolvedValueOnce({
-            id: TARGET_ID,
-            organizationId: "org_1",
-            role: "USER",
-            managedById: null,
-          } as never);
+        people({ organizationId: "org_1", role: "USER" });
 
         const res = await route.get(makeReq(route.path));
 
@@ -86,14 +92,7 @@ describe("analytics cross-user authz revalidates role from the DB", () => {
         vi.mocked(getServerSession).mockResolvedValue({
           user: { id: CALLER_ID, role: "MANAGER" },
         } as never);
-        vi.mocked(prisma.user.findUnique)
-          .mockResolvedValueOnce({ organizationId: "org_1", role: "USER" } as never)
-          .mockResolvedValueOnce({
-            id: TARGET_ID,
-            organizationId: "org_1",
-            role: "USER",
-            managedById: null,
-          } as never);
+        people({ organizationId: "org_1", role: "USER" });
 
         const res = await route.get(makeReq(route.path));
 
@@ -106,14 +105,7 @@ describe("analytics cross-user authz revalidates role from the DB", () => {
         vi.mocked(getServerSession).mockResolvedValue({
           user: { id: CALLER_ID, role: "USER" },
         } as never);
-        vi.mocked(prisma.user.findUnique)
-          .mockResolvedValueOnce({ organizationId: "org_1", role: "ADMIN" } as never)
-          .mockResolvedValueOnce({
-            id: TARGET_ID,
-            organizationId: "org_1",
-            role: "USER",
-            managedById: null,
-          } as never);
+        people({ organizationId: "org_1", role: "ADMIN" });
 
         const res = await route.get(makeReq(route.path));
 

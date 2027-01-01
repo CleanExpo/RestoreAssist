@@ -35,6 +35,8 @@ interface BillingData {
     yearly: number;
     formatted: string;
   };
+  /** Subscribed, with the first charge still to come. */
+  committed?: { count: number; monthly: number };
   arr: {
     total: number;
     formatted: string;
@@ -49,6 +51,7 @@ interface BillingData {
     byPlan: {
       monthly: number;
       yearly: number;
+      other: number;
     };
   };
   metrics: {
@@ -56,11 +59,14 @@ interface BillingData {
     churnRate: number;
     trialsExpiringSoon: number;
     canceledLast30Days: number;
+    /** Subscribers with no start date on record. */
+    undatedSubscribers?: number;
   };
   addonRevenue: {
     thisMonth: number;
     previousMonth: number;
-    change: number;
+    /** In words, such as "+12.5%", or "New" when there was none before. */
+    change: string;
     purchaseCount: number;
     formatted: string;
   };
@@ -184,6 +190,7 @@ export default function BillingOverview() {
   }
 
   if (!data) return null;
+  const addonsGrew = !data.addonRevenue.change.startsWith("-");
 
   const subscriptionPieData = [
     {
@@ -224,12 +231,12 @@ export default function BillingOverview() {
                 "text-foreground",
               )}
             >
-              Revenue & Billing Overview
+              All businesses: revenue and billing
             </h3>
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              Subscription health & revenue metrics
+              Every RestoreAssist customer, whatever the filters above
             </p>
           </div>
         </div>
@@ -267,8 +274,15 @@ export default function BillingOverview() {
             >
               {data.subscriptions.byPlan.monthly} monthly,{" "}
               {data.subscriptions.byPlan.yearly} yearly
+              {data.subscriptions.byPlan.other > 0 &&
+                `, ${data.subscriptions.byPlan.other} on other plans not counted here`}
             </span>
           </div>
+          {!!data.committed?.count && (
+            <p className="text-xs mt-1 text-muted-foreground">
+              Not counted: {data.committed.count} still in free days, ${data.committed.monthly.toLocaleString("en-AU")} a month from when they end
+            </p>
+          )}
         </div>
 
         {/* ARR */}
@@ -307,9 +321,9 @@ export default function BillingOverview() {
             {data.addonRevenue.formatted}
           </p>
           <div className="flex items-center gap-1 mt-1">
-            {data.addonRevenue.change !== 0 ? (
+            {data.addonRevenue.change !== "0%" ? (
               <>
-                {data.addonRevenue.change > 0 ? (
+                {addonsGrew ? (
                   <TrendingUp className="w-3 h-3 text-success" />
                 ) : (
                   <TrendingDown className="w-3 h-3 text-destructive" />
@@ -317,13 +331,12 @@ export default function BillingOverview() {
                 <span
                   className={cn(
                     "text-xs",
-                    data.addonRevenue.change > 0
+                    addonsGrew
                       ? "text-success"
                       : "text-destructive",
                   )}
                 >
-                  {data.addonRevenue.change > 0 ? "+" : ""}
-                  {data.addonRevenue.change}% vs prev
+                  {data.addonRevenue.change} vs prev
                 </span>
               </>
             ) : (
@@ -380,7 +393,7 @@ export default function BillingOverview() {
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              Conversion Rate
+              Trials That Subscribed
             </p>
             <p
               className={cn(
@@ -420,6 +433,11 @@ export default function BillingOverview() {
             >
               {data.metrics.churnRate}%
             </p>
+            {!!data.metrics.undatedSubscribers && (
+              <p className="text-xs text-muted-foreground">
+                Counts {data.metrics.undatedSubscribers} with no start date on record as already subscribed
+              </p>
+            )}
           </div>
         </div>
 
@@ -453,7 +471,7 @@ export default function BillingOverview() {
           </div>
         </div>
 
-        {/* Canceled Last 30 Days */}
+        {/* Ended in the last 30 days: cancelled, unpaid or paused */}
         <div
           className={cn(
             "flex items-center gap-3 p-3 rounded-xl",
@@ -468,7 +486,7 @@ export default function BillingOverview() {
             <p
               className={cn("text-xs", "text-muted-foreground")}
             >
-              Canceled (30d)
+              Subscriptions Ended (30d)
             </p>
             <p
               className={cn(
@@ -566,15 +584,28 @@ export default function BillingOverview() {
                   label: "Monthly Plan",
                   count: data.subscriptions.byPlan.monthly,
                   color: "bg-blue-500",
-                  revenue: `$${(data.subscriptions.byPlan.monthly * 99).toLocaleString()}/mo`,
+                  revenue: `$${data.mrr.monthly.toLocaleString()}/mo`,
                 },
                 {
                   label: "Yearly Plan",
                   count: data.subscriptions.byPlan.yearly,
                   color: "bg-purple-500",
-                  revenue: `$${(data.subscriptions.byPlan.yearly * 99).toLocaleString()}/mo equiv`,
+                  revenue: `$${data.mrr.yearly.toLocaleString()}/mo equiv`,
                 },
-              ].map((plan) => (
+                // Active too, so the lines add up to everyone who is.
+                {
+                  label: "Still In Free Days",
+                  count: data.committed?.count ?? 0,
+                  color: "bg-teal-500",
+                  revenue: "Nothing charged yet",
+                },
+                {
+                  label: "Lifetime And Other Plans",
+                  count: data.subscriptions.byPlan.other,
+                  color: "bg-slate-500",
+                  revenue: "No monthly charge counted",
+                },
+              ].filter((plan, i) => i < 2 || plan.count > 0).map((plan) => (
                 <div
                   key={plan.label}
                   className={cn(
@@ -624,7 +655,7 @@ export default function BillingOverview() {
                 "text-foreground",
               )}
             >
-              Credit Usage (Active Users)
+              Credit Usage (Active and Trial Users)
             </h4>
             <div className="grid grid-cols-2 gap-3">
               <div

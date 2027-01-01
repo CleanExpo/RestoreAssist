@@ -29,10 +29,13 @@ interface KPIData {
     formatted: string;
     change: string;
   } | null;
+  /** The value is null while no report has a time to measure: there is no average. */
   avgCompletion: {
-    value: string;
+    value: number | null;
     formatted: string;
     change: string;
+    /** Why there is no change to show, when there isn't. */
+    note?: string;
   };
   completionRate?: {
     value: number;
@@ -61,10 +64,9 @@ function TrendIcon({ change }: { change: string }): React.ReactNode {
 }
 
 function getTrendColor(change: string): string {
-  if (change.startsWith("+") || change === "0%") {
-    return "text-success";
-  }
-  return "text-destructive";
+  if (change.startsWith("+")) return "text-success";
+  if (change.startsWith("-")) return "text-destructive";
+  return "text-muted-foreground";
 }
 
 export default function KPICards({ data, loading = false }: KPICardsProps) {
@@ -72,7 +74,7 @@ export default function KPICards({ data, loading = false }: KPICardsProps) {
     totalReports: { value: 0, change: "0%" },
     totalRevenue: { value: 0, formatted: "$0", change: "0%" },
     avgReportValue: { value: 0, formatted: "$0", change: "0%" },
-    avgCompletion: { value: "0", formatted: "0 hrs", change: "0%" },
+    avgCompletion: { value: null, formatted: "—", change: "0%" },
   };
 
   const kpis = data || defaultData;
@@ -82,6 +84,7 @@ export default function KPICards({ data, loading = false }: KPICardsProps) {
     value: string;
     change: string;
     icon: LucideIcon;
+    note?: string;
   }> = [
     {
       label: "Total Reports",
@@ -105,6 +108,7 @@ export default function KPICards({ data, loading = false }: KPICardsProps) {
       label: "Avg Completion",
       value: kpis.avgCompletion.formatted,
       change: kpis.avgCompletion.change,
+      note: kpis.avgCompletion.note,
       icon: Clock,
     },
   ].filter(
@@ -171,7 +175,7 @@ export default function KPICards({ data, loading = false }: KPICardsProps) {
                   ? "Trending up"
                   : card.change.startsWith("-")
                     ? "Trending down"
-                    : "No change"}
+                    : (card.note ?? "Nothing before to compare with")}
               </p>
             )}
           </div>

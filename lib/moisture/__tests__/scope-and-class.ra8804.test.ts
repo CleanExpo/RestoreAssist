@@ -236,6 +236,25 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     expect(carpetRemoval(rows())).toBeUndefined();
   });
 
+  it("two names for one material are the same material when a later reading may have replaced a wet one", () => {
+    const wall = (first: string, second: string) =>
+      determineScopeItems({
+        category: "1", class: "2", waterSource: "Clean Water",
+        affectedAreas: [{
+          roomZoneId: "Hall", affectedSquareFootage: 10,
+          materials: wettestPerSurface(currentReadings([
+            reading({ surfaceType: first, moistureLevel: 35, unit: null, recordedAt: new Date(60_000) }),
+            reading({ surfaceType: second, moistureLevel: 1, unit: null, recordedAt: new Date(120_000) }),
+          ], ["hall"])),
+        }],
+      }).find((i) => i.itemType === "demolish_drywall")?.description;
+    const names = ["Plasterboard", "Plasterboard / Drywall"];
+    for (const [first, second] of [names, [...names].reverse()]) {
+      expect(wall(first, second), first).toContain("only if another reading confirms it needs removing");
+      expect(wall(first, "Timber"), first).toBe("Demolish Affected Drywall");
+    }
+  });
+
   it("humidity, references and withdrawn readings never decide the class, whoever asks", () => {
     const carpet = (moistureLevel: number, over = {}) => ({ surfaceType: "carpet", moistureLevel, depth: "Surface", unit: "PERCENT_MC", ...over });
     const classOf = (extra: object[]) =>

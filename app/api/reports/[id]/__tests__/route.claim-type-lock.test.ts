@@ -23,6 +23,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     report: {
       findFirst: (...a: unknown[]) => reportFindFirst(...a),
+      findUnique: (...a: unknown[]) => reportFindFirst(...a),
       update: (...a: unknown[]) => reportUpdate(...a),
     },
   },
@@ -34,6 +35,13 @@ vi.mock("@/lib/reports/report-equipment-response", () => ({
 
 import { PUT } from "../route";
 import { PATCH } from "../sections/route";
+import { prisma as database } from "@/lib/prisma";
+
+// A save is one transaction: here, on the same stand-in.
+Object.assign(database, {
+  $transaction: (run: (tx: unknown) => unknown) => run(database),
+  $queryRaw: async () => [],
+});
 
 const params = { params: Promise.resolve({ id: "r1" }) };
 

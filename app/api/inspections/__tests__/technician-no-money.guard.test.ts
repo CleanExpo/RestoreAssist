@@ -182,6 +182,7 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/cron/backfill-progress/route.ts": "CRON_SECRET only",
   "api/cron/sync-ascora-labour/route.ts": "CRON_SECRET only",
   "api/dashboard/stats/route.ts#GET": "counts of jobs, readings and scope items; no revenue",
+  "api/gst-treatment/route.ts#GET": "answers the tax name, rate and time zone; no amount",
   "api/forms/submit/route.ts#POST": "answers submission id, number, status and the caller's own metadata",
   "api/inspections/[id]/close/route.ts#POST":
     "writes the close summary it was sent; answers { success, transitionId, completedAt }, never the text",

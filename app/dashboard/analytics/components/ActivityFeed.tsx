@@ -25,11 +25,14 @@ interface Activity {
 
 interface ActivityFeedProps {
   activities: Activity[];
+  /** Whose activity this is. */
+  whose?: string;
   loading?: boolean;
 }
 
 export default function ActivityFeed({
   activities,
+  whose,
   loading = false,
 }: ActivityFeedProps) {
   if (loading) {
@@ -163,7 +166,7 @@ export default function ActivityFeed({
           Team Activity Feed
         </h3>
         <span className={cn("text-xs", "text-muted-foreground")}>
-          {activities.length} recent activities
+          {activities.length} recent activities{whose ? `, ${whose}` : ""}
         </span>
       </div>
 

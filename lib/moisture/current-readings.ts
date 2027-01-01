@@ -1,5 +1,6 @@
 import {
   judgeDrying,
+  materialOf,
   sameName,
   type DryingReading,
   type JudgedPoint,
@@ -46,7 +47,7 @@ const mayBeReplaced = ({ row }: JudgedPoint, points: ReadonlyArray<JudgedPoint>)
       later.moistureLevel < row.moistureLevel &&
       later.recordedAt.getTime() > row.recordedAt.getTime() &&
       sameName(later.location, row.location) &&
-      sameName(later.surfaceType, row.surfaceType) &&
+      materialOf(later) === materialOf(row) &&
       sameName(later.depth, row.depth) &&
       meterScale(later.unit) === meterScale(row.unit) &&
       later.mapX === row.mapX &&

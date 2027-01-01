@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
+import {
+  calendarDay,
+  dayKey,
+  hazardName,
+  reportCompletedAt,
+  reportPeriod,
+  turnaroundHours,
+} from "@/lib/analytics/report-period";
+import { everyRow, askedFilters, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
 import { average, median, calculatePercentiles } from "@/lib/analytics-utils";
 
 export async function GET(request: NextRequest) {
@@ -19,131 +27,50 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const dateRange = searchParams.get("dateRange") || "90days";
-    const userIdParam = searchParams.get("userId");
 
-    // If userId is provided, validate that the user belongs to the same organization
-    let targetUserId = session.user.id;
-    if (userIdParam && userIdParam !== session.user.id) {
-      // Re-validate the caller's role from the DB, not the JWT claim (CLAUDE.md
-      // rule 1: the session role is stale). A demoted admin/manager must lose
-      // cross-user access immediately, not at JWT expiry.
-      const currentUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { organizationId: true, role: true },
+    const period = reportPeriod({
+      dateRange,
+      from: searchParams.get("from"),
+      to: searchParams.get("to"),
+      timeZone: searchParams.get("timeZone"),
+    });
+    const filters = askedFilters(searchParams);
+    if (!period || !filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: filters
+          ? "Choose a listed date range, or a start date on or before the end date"
+          : "Choose a listed status, and give each filter once, with a value",
+        status: 400,
       });
-
-      const isAdmin = currentUser?.role === "ADMIN";
-      const isManager = currentUser?.role === "MANAGER";
-
-      // Only Admins and Managers can view other users' analytics
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' analytics",
-          status: 403,
-        });
-      }
-
-      if (!currentUser?.organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-
-      const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
-        select: {
-          id: true,
-          organizationId: true,
-          role: true,
-          managedById: true,
-        },
-      });
-
-      if (
-        !targetUser ||
-        targetUser.organizationId !== currentUser.organizationId
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User not found or not in your organization",
-          status: 403,
-        });
-      }
-
-      // Admin: Can view Managers and Technicians (not other Admins)
-      if (isAdmin) {
-        if (targetUser.role === "ADMIN" && targetUser.id !== session.user.id) {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Cannot view other Admin accounts",
-            status: 403,
-          });
-        }
-      }
-
-      // Manager: Can only view Technicians (all Technicians in the organization)
-      if (isManager) {
-        if (targetUser.role !== "USER") {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Managers can only view Technicians' analytics",
-            status: 403,
-          });
-        }
-        // Managers can view any Technician in their organization (not just the ones they manage)
-        // This allows them to see analytics for all Technicians, similar to how Admins see all team members
-      }
-
-      targetUserId = userIdParam;
     }
 
-    // Get date filter
-    const now = new Date();
-    let startDate: Date;
-
-    switch (dateRange) {
-      case "7days":
-        startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-        break;
-      case "30days":
-        startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-        break;
-      case "90days":
-        startDate = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-        break;
-      default:
-        startDate = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-    }
+    const dayOf = calendarDay(searchParams.get("timeZone"));
 
     // Fetch all reports (for completion rate calculation)
-    const allReports = await prisma.report.findMany({
+    const own = targetReports(session.user.id, searchParams.get("userId"));
+    const { read: allReports, asOf } = await readAsOf(own, () => everyRow(own, filters.hazardType, (page, db, where) => db.report.findMany({
       where: {
-        userId: targetUserId,
-        createdAt: {
-          gte: startDate,
-        },
+        ...where,
+        createdAt: { gte: period.start, lte: period.end },
+        ...filters.status,
       },
-      take: 5000, // CLAUDE.md rule 4
+      ...page,
       select: {
         id: true,
         status: true,
         createdAt: true,
-        updatedAt: true,
         completionDate: true,
+        lastEditedAt: true,
         hazardType: true,
       },
-      orderBy: { createdAt: "asc" },
-    });
+    })));
 
     // Filter completed reports for time calculations
-    const reports = allReports.filter(
-      (r) =>
-        r.status === "COMPLETED" || r.status === "APPROVED" || r.completionDate,
-    );
+    const reports = allReports.filter(reportCompletedAt).map((r) => {
+      const hours = turnaroundHours(r);
+      return { ...r, days: hours === null ? null : hours / 24 };
+    });
 
     // Calculate completion rate
     const totalReports = allReports.length;
@@ -156,11 +83,14 @@ export async function GET(request: NextRequest) {
     // Handle empty data case
     if (reports.length === 0) {
       return NextResponse.json({
+        asOf,
         overall: {
-          avgDays: 0,
-          medianDays: 0,
-          p95Days: 0,
-          totalReports: 0,
+          avgDays: null,
+          medianDays: null,
+          p95Days: null,
+          totalReports,
+          completedReports: 0,
+          completionRate: 0,
         },
         byHazardType: [],
         timeSeries: [],
@@ -173,19 +103,14 @@ export async function GET(request: NextRequest) {
     const timeSeriesData = new Map<string, number[]>();
 
     reports.forEach((report) => {
-      const completionDate = report.completionDate || report.updatedAt;
-      const days =
-        (completionDate.getTime() - report.createdAt.getTime()) /
-        (1000 * 60 * 60 * 24);
-
-      if (days > 0 && days < 365) {
-        // Reasonable completion time
+      const { days } = report;
+      if (days !== null) {
         completionTimes.push(days);
 
         // Group by week
-        const weekStart = new Date(report.createdAt);
+        const weekStart = dayOf(report.createdAt);
         weekStart.setDate(weekStart.getDate() - weekStart.getDay());
-        const weekKey = weekStart.toISOString().split("T")[0];
+        const weekKey = dayKey(weekStart);
 
         const weekData = timeSeriesData.get(weekKey) || [];
         weekData.push(days);
@@ -198,6 +123,8 @@ export async function GET(request: NextRequest) {
     const medianDays = median(completionTimes);
     const percentiles = calculatePercentiles(completionTimes, [95]);
     const p95Days = percentiles[95] || 0;
+    // Not rounded: an hour is a part of a day, and rounds to none of one.
+    const shown = (days: number) => (completionTimes.length > 0 ? days : null);
 
     // Group by hazard type
     const hazardMetrics = new Map<
@@ -210,13 +137,9 @@ export async function GET(request: NextRequest) {
     >();
 
     reports.forEach((report) => {
-      const completionDate = report.completionDate || report.updatedAt;
-      const days =
-        (completionDate.getTime() - report.createdAt.getTime()) /
-        (1000 * 60 * 60 * 24);
-
-      if (days > 0 && days < 365) {
-        const hazard = report.hazardType || "Other";
+      const { days } = report;
+      if (days !== null) {
+        const hazard = hazardName(report.hazardType);
         const existing = hazardMetrics.get(hazard) || {
           hazardType: hazard,
           avgDays: 0,
@@ -264,10 +187,12 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({
+      asOf,
       overall: {
-        avgDays: Math.round(avgDays * 10) / 10,
-        medianDays: Math.round(medianDays * 10) / 10,
-        p95Days: Math.round(p95Days * 10) / 10,
+        // Reports dated before they began are finished, but took no known time.
+        avgDays: shown(avgDays),
+        medianDays: shown(medianDays),
+        p95Days: shown(p95Days),
         totalReports: totalReports,
         completedReports: completedReports,
         completionRate: completionRate,
@@ -277,6 +202,7 @@ export async function GET(request: NextRequest) {
       trend,
     });
   } catch (error) {
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "load" });
   }
 }

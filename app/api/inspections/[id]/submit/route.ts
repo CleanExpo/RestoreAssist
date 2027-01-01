@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -11,9 +12,11 @@ import {
   getBuildingCodeRequirements,
   checkBuildingCodeTriggers,
 } from "@/lib/nir-building-codes";
-import { determineScopeItems } from "@/lib/nir-scope-determination";
+import { suggestScopeItems } from "@/lib/scope-suggestions";
+import { lockForPricing } from "@/lib/estimate-lock";
 import {
   estimateCosts,
+  nothingPriced,
   resolveInspectionRates,
 } from "@/lib/nir-cost-estimation";
 import { isBlockedResult } from "@/lib/pricing/blocked-line";
@@ -118,6 +121,7 @@ export async function POST(
               timeSinceLoss: true,
               category: true,
               class: true,
+              roomId: true,
             },
           },
           // Only `.length` is read by validateTieredCompletion.
@@ -538,6 +542,7 @@ export async function POST(
       // an estimate. A refused price (business not proven) or a processing
       // error leaves it unpriced, and syncing would push empty amounts.
       let estimated = false;
+      let refused = false;
       try {
         const outcome = await processInspectionComplete(
           id,
@@ -547,6 +552,7 @@ export async function POST(
           withdrawnReadings,
         );
         estimated = "costEstimate" in outcome;
+        refused = !estimated;
       } catch (error) {
         console.error("Error processing inspection:", error);
         // Don't fail the submission, but log the error
@@ -596,11 +602,20 @@ export async function POST(
         }
       }
 
+      // Processing is over by now, so this says where it ended.
+      const reached = estimated
+        ? "ESTIMATED"
+        : refused
+          ? "SCOPED"
+          : ((await prisma.inspection.findUnique({ where: { id }, select: { status: true } }))?.status ?? "SUBMITTED");
       return NextResponse.json({
-        message:
-          "Inspection submitted successfully. Processing classification, scope determination, and cost estimation...",
+        message: estimated
+          ? "Inspection submitted. The scope and cost estimate are ready."
+          : refused
+            ? "Inspection submitted. The scope is ready, but it couldn't be priced. Generate the estimate from the job page to see what is missing."
+            : "Inspection submitted, but the scope and cost estimate couldn't be finished. Generate them from the job page.",
         inspectionId: id,
-        status: "SUBMITTED",
+        status: reached,
         // Surface supplementary gaps and warnings to the caller (mobile app shows follow-up prompts)
         ...(tieredResult.missingSupplementary.length > 0 && {
           missingSupplementary: tieredResult.missingSupplementary.map((f) => ({
@@ -763,13 +778,15 @@ async function processInspectionComplete(
       })
     : null;
 
-  // Step 4: Determine scope items
-  const scopeItems = determineScopeItems({
+  // Step 4: Determine scope items, other than those on the job already
+  const scopeInput = {
     category: primaryCategory,
     class: primaryClass,
     waterSource: inspection.affectedAreas[0]?.waterSource || "Clean Water",
     affectedAreas: inspection.affectedAreas.map((area: any, index: number) => {
       return {
+        id: area.id as string,
+        roomId: area.roomId as string | null | undefined,
         // Black water in the bathroom says nothing about the clean hall.
         category: result.areas[index].category,
         roomZoneId: area.roomZoneId,
@@ -783,25 +800,41 @@ async function processInspectionComplete(
     buildingCodeRequirements: buildingCodeRequirements || undefined,
     buildingCodeTriggers: buildingCodeTriggers || undefined,
     environmentalData: inspection.environmentalData,
-  });
-
-  // Save scope items — one batched write instead of N sequential creates.
-  await prisma.scopeItem.createMany({
-    data: scopeItems.map((scopeItem) => ({
-      inspectionId,
-      itemType: scopeItem.itemType,
-      description: scopeItem.description,
-      justification: scopeItem.justification,
-      // RA-7609: persist the reference determineScopeItems already computed.
-      // Do not compose a new citation here (check:standards).
-      clauseRef: scopeItem.clauseRefs?.[0] ?? null,
-      quantity: scopeItem.quantity || null,
-      unit: scopeItem.unit || null,
-      specification: scopeItem.specification || null,
-      autoDetermined: true,
-      isRequired: scopeItem.isRequired,
-      isSelected: true,
-    })),
+  };
+  const scopeItems = await prisma.$transaction(async (tx) => {
+    await lockForPricing(tx, inspectionId);
+    const existing = await tx.scopeItem.findMany({
+      where: { inspectionId },
+      select: {
+        itemType: true, quantity: true, unit: true, isSelected: true,
+        areaId: true, roomId: true, sketchRoomId: true, sketchRoom: { select: { name: true } },
+      },
+    });
+    // Each gets its id here, so the cost worked out for it below can name it.
+    const suggested = suggestScopeItems(scopeInput, existing).map((scopeItem) => ({
+      ...scopeItem,
+      id: randomUUID(),
+    }));
+    // One batched write instead of N sequential creates.
+    await tx.scopeItem.createMany({
+      data: suggested.map((scopeItem) => ({
+        id: scopeItem.id,
+        inspectionId,
+        itemType: scopeItem.itemType,
+        description: scopeItem.description,
+        justification: scopeItem.justification,
+        // RA-7609: persist the reference determineScopeItems already computed.
+        // Do not compose a new citation here (check:standards).
+        clauseRef: scopeItem.clauseRefs?.[0] ?? null,
+        quantity: scopeItem.quantity || null,
+        unit: scopeItem.unit || null,
+        specification: scopeItem.specification || null,
+        autoDetermined: true,
+        isRequired: scopeItem.isRequired,
+        isSelected: true,
+      })),
+    });
+    return suggested;
   });
 
   // Update status to SCOPED
@@ -828,12 +861,53 @@ async function processInspectionComplete(
     );
     return { pricingRefused: true as const };
   }
-  const costEstimate = await estimateCosts(
-    scopeItems,
-    buildingCodeRequirements?.state,
-    pricing.rates,
-    null,
-  );
+  // Everything selected on the job is priced, as it is when the estimate is
+  // generated from the job page: work the technician added before submitting
+  // is part of the scope too.
+  // The scope is read, priced and saved while nobody else prices this job, so
+  // an estimate generated on the job page at the same moment isn't added to.
+  const costEstimate = await prisma.$transaction(async (tx) => {
+    await lockForPricing(tx, inspectionId);
+    // The lines carry the time the scope was read: what is changed after it,
+    // even while this runs, is newer than they are.
+    const createdAt = new Date();
+    const estimate = await estimateCosts(
+      await tx.scopeItem.findMany({
+        where: { inspectionId, isSelected: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      }),
+      buildingCodeRequirements?.state,
+      pricing.rates,
+      null,
+    );
+    if (isBlockedResult(estimate) || nothingPriced(estimate)) return estimate;
+    // Rows built by the shared line helper (RA-7708). They take the place of an
+    // estimate made before submitting, which priced some of the same work.
+    await tx.costEstimate.deleteMany({
+      // The project manager's charge is the business's own line, not a price.
+      where: { inspectionId, OR: [{ lineKind: null }, { lineKind: { not: "SPM" } }] },
+    });
+    await tx.costEstimate.createMany({
+      data: buildEstimateLines(estimate).map((line) => ({
+        inspectionId,
+        createdAt,
+        ...line,
+      })),
+    });
+    // ESTIMATED is the terminal state of the AI submit pipeline, and saved with
+    // the estimate itself, so that neither stands without the other. Promotion
+    // to the COMPLETED terminal state is owned by the explicit user
+    // CloseJobPrompt flow (SP-A close gate, S500:2021 §5.3 Editability
+    // invariant); auto-promoting here races the user's close action and strips
+    // editability before they confirm. Do NOT re-introduce a terminal-state
+    // write in this route — guarded by
+    // app/api/inspections/[id]/submit/__tests__/no-auto-complete.test.ts.
+    await tx.inspection.update({
+      where: { id: inspectionId },
+      data: { status: "ESTIMATED" },
+    });
+    return estimate;
+  });
   // RA-8281 (B2): a line whose price-list rate is not set blocks the
   // estimate. Nothing is saved, so the inspection stays SCOPED, the same as
   // unproven pricing. The blocked lines are shown when the contractor
@@ -847,26 +921,13 @@ async function processInspectionComplete(
     return { pricingRefused: true as const };
   }
 
-  // Save cost estimates — rows built by the shared line helper (RA-7708).
-  // One batched write instead of N sequential creates.
-  await prisma.costEstimate.createMany({
-    data: buildEstimateLines(costEstimate).map((line) => ({
-      inspectionId,
-      ...line,
-    })),
-  });
+  // An estimate in which nothing has a price isn't one. Whatever was saved
+  // before stays, and the job waits for its prices.
+  if (nothingPriced(costEstimate)) {
+    console.warn(`[submit] ${inspectionId}: no scope item could be priced; cost estimate skipped`);
+    return { pricingRefused: true as const };
+  }
 
-  // Update status to ESTIMATED — terminal state of the AI submit
-  // pipeline. Promotion to the COMPLETED terminal state is owned by
-  // the explicit user CloseJobPrompt flow (SP-A close gate, S500:2021
-  // §5.3 Editability invariant); auto-promoting here races the user's
-  // close action and strips editability before they confirm. Do NOT
-  // re-introduce a terminal-state write in this route — guarded by
-  // app/api/inspections/[id]/submit/__tests__/no-auto-complete.test.ts.
-  await prisma.inspection.update({
-    where: { id: inspectionId },
-    data: { status: "ESTIMATED" },
-  });
   // P1 #11.1 — fire-and-forget next-action nudge.
   void onNextAction(inspectionId, InspectionStatus.ESTIMATED).catch((err) =>
     console.error("[next-action] ESTIMATED nudge failed:", err),

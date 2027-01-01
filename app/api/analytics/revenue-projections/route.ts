@@ -1,10 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { linearRegression } from "@/lib/analytics-utils";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { calendarDay, cents, dayKey, reportRevenue } from "@/lib/analytics/report-period";
+import { everyRow, askedFilters, askedNow, askedNumber, readAsOf, TargetRefused, targetReports } from "@/lib/analytics/report-query";
+
+/**
+ * GET /api/analytics/revenue-projections
+ * The forecast has a window of its own: it learns from the last 90 days and
+ * runs for `days` from tomorrow. A person, hazard and status narrow it; a date
+ * range is not read, and the page sends none.
+ */
+
+/** The calendar day a number of days after `day`. */
+const daysAfter = (day: Date, days: number) =>
+  new Date(day.getFullYear(), day.getMonth(), day.getDate() + days);
 
 export async function GET(request: NextRequest) {
   try {
@@ -29,299 +41,114 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const days = parseInt(searchParams.get("days") || "30", 10);
-    const userIdParam = searchParams.get("userId");
-
-    // If userId is provided, validate that the user belongs to the same organization
-    let targetUserId = session.user.id;
-    if (userIdParam && userIdParam !== session.user.id) {
-      // JWT role claim is stale (CLAUDE.md rule 1) — gate on the DB-fresh role
-      // so a demoted admin/manager loses cross-user revenue visibility at once.
-      const currentUser = await prisma.user.findUnique({
-        where: { id: session.user.id },
-        select: { organizationId: true, role: true },
+    const days = askedNumber(searchParams, "days", { otherwise: 30, most: 365 });
+    if (days === null) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "days must be a whole number above 0",
+        status: 400,
       });
-
-      const isAdmin = currentUser?.role === "ADMIN";
-      const isManager = currentUser?.role === "MANAGER";
-
-      // Only Admins and Managers can view other users' analytics
-      if (!isAdmin && !isManager) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message:
-            "Only Admins and Managers can view other team members' analytics",
-          status: 403,
-        });
-      }
-
-      if (!currentUser?.organizationId) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "You are not part of an organization",
-          status: 400,
-        });
-      }
-
-      const targetUser = await prisma.user.findUnique({
-        where: { id: userIdParam },
-        select: {
-          id: true,
-          organizationId: true,
-          role: true,
-          managedById: true,
-        },
-      });
-
-      if (
-        !targetUser ||
-        targetUser.organizationId !== currentUser.organizationId
-      ) {
-        return apiError(request, {
-          code: "FORBIDDEN",
-          message: "User not found or not in your organization",
-          status: 403,
-        });
-      }
-
-      // Admin: Can view Managers and Technicians (not other Admins)
-      if (isAdmin) {
-        if (targetUser.role === "ADMIN" && targetUser.id !== session.user.id) {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Cannot view other Admin accounts",
-            status: 403,
-          });
-        }
-      }
-
-      // Manager: Can only view Technicians (all Technicians in the organization)
-      if (isManager) {
-        if (targetUser.role !== "USER") {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "Managers can only view Technicians' analytics",
-            status: 403,
-          });
-        }
-        // Managers can view any Technician in their organization (not just the ones they manage)
-        // This allows them to see analytics for all Technicians, similar to how Admins see all team members
-      }
-
-      targetUserId = userIdParam;
     }
 
-    // Get last 90 days of data for regression
-    const ninetyDaysAgo = new Date();
-    ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
-
-    const reports = await prisma.report.findMany({
+    // The forecast always learns from the last 90 days where the reader is, today
+    // included. Read two days more: the server's midnight is not the reader's.
+    const dayOf = calendarDay(searchParams.get("timeZone"));
+    const now = askedNow(searchParams);
+    if (!now) {
+      return apiError(request, { code: "VALIDATION", message: "now must be an exact moment", status: 400 });
+    }
+    const today = dayOf(now);
+    const firstDay = dayKey(daysAfter(today, -89));
+    const filters = askedFilters(searchParams, ["days", "now"]);
+    if (!filters) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Choose a listed status, and give each filter once, with a value",
+        status: 400,
+      });
+    }
+    const own = targetReports(session.user.id, searchParams.get("userId"));
+    const { read, asOf } = await readAsOf(own, () => everyRow(own, filters.hazardType, (page, db, where) => db.report.findMany({
       where: {
-        userId: targetUserId,
-        createdAt: {
-          gte: ninetyDaysAgo,
-        },
+        ...where,
+        createdAt: { gte: daysAfter(today, -91), lte: now },
+        ...filters.status,
       },
-      take: 5000, // CLAUDE.md rule 4
-      include: {
+      ...page,
+      select: {
+        id: true,
+        createdAt: true,
+        hazardType: true,
+        totalCost: true,
         estimates: {
           take: 1,
           orderBy: { createdAt: "desc" },
-          select: {
-            totalIncGST: true,
-          },
+          select: { totalIncGST: true },
         },
       },
-      orderBy: { createdAt: "asc" },
-    });
+    })));
 
-    // Group by day
+    const reports = read.filter((report) => dayKey(dayOf(report.createdAt)) >= firstDay);
+
     const dailyRevenue = new Map<string, number>();
     reports.forEach((report) => {
-      const dateKey = report.createdAt.toISOString().split("T")[0];
-      const revenue =
-        report.estimates?.[0]?.totalIncGST || report.totalCost || 0;
-      dailyRevenue.set(dateKey, (dailyRevenue.get(dateKey) || 0) + revenue);
+      const key = dayKey(dayOf(report.createdAt));
+      dailyRevenue.set(key, (dailyRevenue.get(key) || 0) + reportRevenue(report));
     });
 
-    // Convert to array for regression
-    const sortedDates = Array.from(dailyRevenue.keys()).sort();
-
-    // Handle case when there are no reports
-    if (sortedDates.length === 0 || reports.length === 0) {
-      const today = new Date();
-      const historicalForChart: Array<{
-        date: string;
-        revenue: number;
-        isProjected: boolean;
-      }> = [];
-      const projectedData: Array<{
-        date: string;
-        revenue: number;
-        isProjected: boolean;
-        confidence: number;
-      }> = [];
-
-      // Generate empty projections starting from today
-      for (let i = 1; i <= days; i++) {
-        const projectedDate = new Date(today);
-        projectedDate.setDate(projectedDate.getDate() + i);
-        projectedData.push({
-          date: projectedDate.toISOString().split("T")[0],
-          revenue: 0,
-          isProjected: true,
-          confidence: 0.3,
-        });
+    // One point for every one of the 90 days. A day without a report earned
+    // nothing: leaving it out would forecast a report every day.
+    const historical: Array<{ date: string; revenue: number; isProjected: boolean }> = [];
+    if (reports.length > 0) {
+      for (let day = daysAfter(today, -89); day <= today; day = daysAfter(day, 1)) {
+        const date = dayKey(day);
+        historical.push({ date, revenue: dailyRevenue.get(date) || 0, isProjected: false });
       }
-
-      return NextResponse.json({
-        historical: historicalForChart,
-        projected: projectedData,
-        slope: 0,
-        intercept: 0,
-        r_squared: 0,
-        projectedTotals: {
-          days30: 0,
-          days60: 0,
-          days90: 0,
-        },
-        trend: "stable",
-      });
     }
 
-    const regressionData = sortedDates.map((date, index) => ({
-      x: index,
-      y: dailyRevenue.get(date) || 0,
+    const regression = linearRegression(
+      historical.map((day, index) => ({ x: index, y: day.revenue })),
+    );
+    // The forecast starts tomorrow, whenever the last report was.
+    const forecast = (daysAhead: number) =>
+      Math.max(0, regression.slope * (historical.length - 1 + daysAhead) + regression.intercept);
+    // Added up before rounding: ninety days rounded one by one can be $45 out.
+    const forecastTotal = (length: number) =>
+      Math.round(Array.from({ length }, (_, i) => forecast(i + 1)).reduce((sum, value) => sum + value, 0));
+    // Adding decimals leaves a slope of almost nothing on revenue that never
+    // moved. Less than half a cent over the whole time is no trend.
+    const moved = regression.slope * Math.max(0, historical.length - 1);
+    const slope = Math.abs(moved) < 0.005 ? 0 : regression.slope;
+
+    const projected = Array.from({ length: days }, (_, i) => ({
+      date: dayKey(daysAfter(today, i + 1)),
+      revenue: cents(forecast(i + 1)),
+      isProjected: true,
     }));
-
-    // Calculate regression
-    const regression = linearRegression(regressionData);
-
-    // Generate forecast
-    const lastDate = sortedDates[sortedDates.length - 1];
-    const lastDateTime = new Date(lastDate).getTime();
-
-    // Validate lastDateTime is a valid date
-    if (isNaN(lastDateTime)) {
-      const today = new Date();
-      const historicalForChart: Array<{
-        date: string;
-        revenue: number;
-        isProjected: boolean;
-      }> = [];
-      const projectedData: Array<{
-        date: string;
-        revenue: number;
-        isProjected: boolean;
-        confidence: number;
-      }> = [];
-
-      for (let i = 1; i <= days; i++) {
-        const projectedDate = new Date(today);
-        projectedDate.setDate(projectedDate.getDate() + i);
-        projectedData.push({
-          date: projectedDate.toISOString().split("T")[0],
-          revenue: 0,
-          isProjected: true,
-          confidence: 0.3,
-        });
-      }
-
-      return NextResponse.json({
-        historical: historicalForChart,
-        projected: projectedData,
-        slope: 0,
-        intercept: 0,
-        r_squared: 0,
-        projectedTotals: {
-          days30: 0,
-          days60: 0,
-          days90: 0,
-        },
-        trend: "stable",
-      });
-    }
-
-    const historicalForChart = regressionData.map((p, index) => ({
-      date: sortedDates[index],
-      revenue: p.y,
-      isProjected: false,
-    }));
-
-    const projectedData: Array<{
-      date: string;
-      revenue: number;
-      isProjected: boolean;
-      confidence: number;
-    }> = [];
-
-    // Generate projections
-    const lastIndex = regressionData.length - 1;
-
-    // Only calculate RMSE if we have data
-    const _rmse =
-      regressionData.length > 0
-        ? Math.sqrt(
-            regressionData.reduce((sum, p) => {
-              const predicted = regression.slope * p.x + regression.intercept;
-              return sum + Math.pow(p.y - predicted, 2);
-            }, 0) / regressionData.length,
-          )
-        : 0;
-
-    for (let i = 1; i <= days; i++) {
-      const projectedIndex = lastIndex + i;
-      const projectedRevenue = Math.max(
-        0,
-        regression.slope * projectedIndex + regression.intercept,
-      );
-      const projectedDate = new Date(lastDateTime + i * 24 * 60 * 60 * 1000);
-
-      // Validate the projected date is valid
-      if (isNaN(projectedDate.getTime())) {
-        // Fallback to today + i days if date is invalid
-        const fallbackDate = new Date();
-        fallbackDate.setDate(fallbackDate.getDate() + i);
-        projectedData.push({
-          date: fallbackDate.toISOString().split("T")[0],
-          revenue: Math.round(projectedRevenue),
-          isProjected: true,
-          confidence: 0.3,
-        });
-      } else {
-        const confidenceInterval = (1 - i / (days * 1.5)) * 0.4 + 0.6; // Decays from ~1 to ~0.6
-
-        projectedData.push({
-          date: projectedDate.toISOString().split("T")[0],
-          revenue: Math.round(projectedRevenue),
-          isProjected: true,
-          confidence: Math.max(0.3, confidenceInterval),
-        });
-      }
-    }
-
-    // Calculate 30/60/90 day totals
-    const projectedTotals = {
-      days30: projectedData.slice(0, 30).reduce((sum, p) => sum + p.revenue, 0),
-      days60: projectedData.slice(0, 60).reduce((sum, p) => sum + p.revenue, 0),
-      days90: projectedData.slice(0, 90).reduce((sum, p) => sum + p.revenue, 0),
-    };
 
     return NextResponse.json({
-      historical: historicalForChart,
-      projected: projectedData,
-      slope: regression.slope,
+      asOf,
+      historical,
+      /** How many of the 90 days had a report: the rest are filled in as $0. */
+      observedDays: dailyRevenue.size,
+      projected,
+      slope,
       intercept: regression.intercept,
       r_squared: regression.rSquared,
-      projectedTotals,
+      projectedTotals: {
+        days30: forecastTotal(30),
+        days60: forecastTotal(60),
+        days90: forecastTotal(90),
+      },
       trend:
-        regression.slope > 0
+        slope > 0
           ? "improving"
-          : regression.slope < 0
+          : slope < 0
             ? "declining"
             : "stable",
     });
   } catch (error) {
+    if (error instanceof TargetRefused) return apiError(request, error.target);
     return fromException(request, error, { stage: "load" });
   }
 }

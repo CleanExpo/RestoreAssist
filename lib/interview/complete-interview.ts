@@ -16,10 +16,17 @@ export async function ownQuestionsOf(
   db: Pick<Prisma.TransactionClient, "interviewQuestion">,
   standardsReferences: string | null,
 ) {
-  const ownIds = ownQuestionIds(standardsReferences);
-  const own = ownIds.length
+  return questionsInUse(db, ownQuestionIds(standardsReferences));
+}
+
+/** Those of these questions of a business's own that are still in use, by id. */
+export async function questionsInUse(
+  db: Pick<Prisma.TransactionClient, "interviewQuestion">,
+  ids: string[],
+) {
+  const own = ids.length
     ? await db.interviewQuestion.findMany({
-        where: { id: { in: ownIds }, isActive: true },
+        where: { id: { in: ids }, isActive: true },
         select: { id: true, text: true, type: true },
       })
     : [];

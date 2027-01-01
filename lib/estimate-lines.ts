@@ -11,6 +11,24 @@
  */
 import Decimal from "decimal.js";
 
+/** Description prefix on a line whose item type has no configured rate. */
+export const NO_RATE_PREFIX = "No rate configured";
+
+/** One name for a unit however it was typed: "Hours", "hrs" and "hr" are the same. */
+export function plainUnit(unit: string): string {
+  const name = unit.trim().replace(/\s+/g, " ").toLowerCase().replace(/\.$/, "");
+  if (/^(m2|m²|sq ?m|sqm|square met(re|er)s?)$/.test(name)) return "m²";
+  if (/^(h|hrs?|hours?)$/.test(name)) return "hr";
+  // One machine for one day, as the equipment calculator writes it.
+  if (/^(units?[ /-])?days?$/.test(name)) return "day";
+  return name.replace(/s$/, "");
+}
+
+/** What a line is called when its scope item has no words of its own. */
+export function defaultDescription(itemType: string): string {
+  return itemType.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 /**
  * Line total for `qty` units at `rate` AUD per unit: qty × rate, rounded to
  * cents with ROUND_HALF_UP in decimal (not binary floating point, which rounds
