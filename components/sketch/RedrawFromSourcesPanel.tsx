@@ -183,7 +183,7 @@ export function RedrawFromSourcesPanel({
 
   return (
     <section
-      className={`space-y-3 text-white/85 ${className ?? ""}`}
+      className={`space-y-3 text-white/85 ${open ? "basis-full" : ""} ${className ?? ""}`}
       aria-label="Redraw as rooms"
     >
       <button

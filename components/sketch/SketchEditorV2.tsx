@@ -5369,6 +5369,8 @@ export function SketchEditorV2({
           ref={underlayPanelRef}
           className="relative z-10 flex-shrink-0 px-4 pb-4 pt-2 border-t border-white/10 bg-brand-deep"
         >
+          {/* One row while both are closed, so neither takes height from the canvas. */}
+          <div className="flex flex-wrap items-start gap-3">
           <FloorPlanUnderlayLoader
             defaultAddress={propertyAddress}
             defaultPostcode={propertyPostcode}
@@ -5386,7 +5388,7 @@ export function SketchEditorV2({
             hasBackground={!!activeFloor?.backgroundUrl}
             autoFetch={autoFetchFloorPlan && !!propertyAddress}
             openUploadRef={underlayOpenUploadRef}
-            className="border-white/10"
+            className="min-w-60 flex-1 border-white/10"
           />
           {inspectionId && (
             <RedrawFromSourcesPanel
@@ -5394,9 +5396,10 @@ export function SketchEditorV2({
               floorNumber={activeFloor?.floor.floorNumber ?? 0}
               onAddOutline={(o) => void handleAddOutline(o)}
               onUseClientPlan={handleUseClientPlan}
-              className="mt-3 rounded-xl border border-white/10 bg-brand-navy/40 p-3"
+              className="rounded-xl border border-white/10 bg-brand-navy/40 px-3 py-2"
             />
           )}
+          </div>
           {activeFloor?.backgroundUrl && (
             <UnderlayTransformControls
               value={{
