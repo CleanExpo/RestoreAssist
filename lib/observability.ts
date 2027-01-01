@@ -1,5 +1,6 @@
 /**
- * RA-1349 — structured error reporting for Vercel Observability.
+ * RA-1349 — structured error reporting. Production runs on DigitalOcean, whose
+ * runtime log holds these lines; lib/ops/error-alert.ts emails a digest of them.
  *
  * Server logging primitives live in observability-report.ts (Edge-safe).
  * Process handlers live in observability-process.ts (Node-only).
@@ -10,6 +11,7 @@ export {
   scrubTokens,
   redactRoutePath,
   reportError,
+  setErrorSink,
 } from "@/lib/observability-report";
 
 import {

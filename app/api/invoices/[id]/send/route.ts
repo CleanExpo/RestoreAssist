@@ -9,6 +9,7 @@ import { withIdempotency } from "@/lib/idempotency";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { mintPublicToken } from "@/lib/invoices/public-token";
 import { apiError, fromException } from "@/lib/api-errors";
+import { reportError } from "@/lib/observability";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
 import { SENDING_MS } from "@/lib/invoices/sending";
@@ -383,7 +384,11 @@ export async function POST(
       await saveReference()
         .catch(saveReference)
         .catch((error: unknown) =>
-          console.error("Invoice emailed, but its reference was not saved:", error),
+          // Reported, so the error digest shows an email no bounce can be matched to.
+          reportError(error, {
+            route: "/api/invoices/[id]/send",
+            stage: "save-email-reference",
+          }),
         );
 
       return NextResponse.json({

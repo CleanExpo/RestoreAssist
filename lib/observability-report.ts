@@ -34,6 +34,19 @@ export function redactRoutePath(path: string): string {
 const scrubValue = (value: unknown): unknown =>
   typeof value === "string" ? scrubTokens(value) : value;
 
+type ErrorSink = (payload: Record<string, unknown>) => void;
+let errorSink: ErrorSink | undefined;
+
+/**
+ * Registers the one process-wide listener for reported errors (the error
+ * alert digest, lib/ops/error-alert.ts). It receives the payload after it has
+ * been scrubbed. Kept as a registration so this module stays Edge-safe and
+ * imports nothing server-only.
+ */
+export function setErrorSink(sink: ErrorSink | undefined): void {
+  errorSink = sink;
+}
+
 /** Never throws — safe inside catch blocks and onRequestError. */
 export function reportError(error: unknown, context: ErrorContext = {}): void {
   try {
@@ -53,6 +66,11 @@ export function reportError(error: unknown, context: ErrorContext = {}): void {
       ...scrubbedContext,
     };
     console.error("[error]", JSON.stringify(payload));
+    try {
+      errorSink?.(payload);
+    } catch {
+      // The alert digest is best-effort; the log line is already written.
+    }
   } catch {
     try {
       console.error(

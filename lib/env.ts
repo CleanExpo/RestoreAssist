@@ -134,6 +134,7 @@ export const ENV_SCHEMA = {
   NEXT_PUBLIC_APP_URL: { required: false },
   CRON_SECRET: { required: false },
   CRON_ALERT_EMAIL: { required: false },
+  ERROR_ALERT_WEBHOOK_URL: { required: false },
   SIGNUP_ALERT_EMAIL: { required: false },
   SMOKE_TEST_BOT_BYPASS_SECRET: { required: false },
   CONNECTIONS_STATUS_TOKEN: { required: false },

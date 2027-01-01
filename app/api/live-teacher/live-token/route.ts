@@ -11,6 +11,7 @@ import { getProviderCredentials } from "@/lib/workspace/provider-connections";
 import { requireAddon } from "@/lib/entitlements";
 import { AI_COPILOT_SKU } from "@/lib/billing/ai-copilot-addon";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
+import { reportError } from "@/lib/observability";
 
 /**
  * POST /api/live-teacher/live-token
@@ -144,7 +145,11 @@ export async function POST(request: NextRequest) {
   const headers = { "x-goog-api-key": apiKey, "Content-Type": "application/json" };
   const upstreamFailed = (stage: string, status: number) => {
     // Rule 7: log the upstream status, never the key or the upstream body.
-    console.error(`[live-teacher/live-token] Google ${stage} failed`, { status });
+    reportError(new Error(`Google ${stage} failed`), {
+      route: "/api/live-teacher/live-token",
+      stage,
+      status,
+    });
     return apiError(request, {
       code: "UPSTREAM_FAILED",
       message:
