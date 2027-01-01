@@ -10,7 +10,11 @@
     "",
     "Keyed by target because the same spec legitimately RUNS on sandbox (where",
     "ALLOW_TEST_HELPERS is set) and cannot run on production (where it correctly is not).",
-    "A blanket exemption would have excused a real gap on sandbox too."
+    "A blanket exemption would have excused a real gap on sandbox too.",
+    "",
+    "`production_runs` names every smoke test that does run on production, as",
+    "file > group > title. smoke-skip-policy.test.mjs fails a pull request that adds or",
+    "renames a smoke test without listing it in exactly one of the two."
   ],
   "production": {
     "/dashboard/inspections/new renders for a TRIAL user with no upgrade wall": "UNPROVEN ON PRODUCTION. trial-no-paywall.spec.ts signs in via /api/test/sign-in-as, gated behind ALLOW_TEST_HELPERS, which production correctly does not set. Closing this needs a seeded production trial account the smoke can authenticate as -- founder-gated, it is a credential. Until then production smoke proves nothing about a trial user reaching first value.",
@@ -21,8 +25,41 @@
     "login → overview → open job → workflow back → schedule → inbox survives reload": "UNPROVEN ON PRODUCTION. dashboard-connected-journey.spec.ts seeds rows via /api/test/*; ALLOW_TEST_HELPERS is off on production by design.",
     "floor plan tab shows field guide, canvas, and workflow links": "UNPROVEN ON PRODUCTION. inspection-floor-plan-flow.spec.ts seeds rows via /api/test/*; ALLOW_TEST_HELPERS is off on production by design.",
     "overview journey and more sections toggle": "UNPROVEN ON PRODUCTION. inspection-floor-plan-flow.spec.ts seeds rows via /api/test/*; ALLOW_TEST_HELPERS is off on production by design.",
-    "demo sketch API saves and reloads; SWMS does not 500": "UNPROVEN ON PRODUCTION. demo-floor-plan-restorer.spec.ts signs in via /api/test/sign-in-as; ALLOW_TEST_HELPERS is off on production by design. It runs before merge in the Sketch E2E workflow. Owner: RA-9377.",
-    "floor plan tab shows demo banner and building context when a room is selected": "UNPROVEN ON PRODUCTION. Same cause and same pre-merge run as the demo sketch API leg above. Owner: RA-9377."
+    "demo sketch API saves and reloads; SWMS does not 500": "UNPROVEN ON PRODUCTION. demo-floor-plan-restorer.spec.ts signs in via /api/test/sign-in-as; ALLOW_TEST_HELPERS is off on production by design. It runs in the Sketch E2E workflow, on pull requests that touch the sketch paths and on main. Owner: RA-9377.",
+    "floor plan tab shows demo banner and building context when a room is selected": "UNPROVEN ON PRODUCTION. Same cause and same Sketch E2E run as the demo sketch API leg above. Owner: RA-9377."
   },
+  "production_runs": [
+    "home-hero-margot-phone.spec.ts > @smoke RA-8532 home hero links at 390px, a 390px window with a mouse > the Margot greeting card does not cover the hero links",
+    "home-hero-margot-phone.spec.ts > @smoke RA-8532 home hero links at 390px, a touch phone > the Margot greeting card does not cover the hero links",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — public surfaces > /login renders with email + password + sign-in CTA",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — public surfaces > /signup renders without crashing",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — public surfaces > /forgot-password renders the email-step copy",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — public surfaces > /forgot-password does NOT contain the dev 'Check the server console' copy (P0-1 regression guard)",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — auth gates > /dashboard redirects unauthenticated users to /login",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — auth gates > /dashboard/claims redirects unauthenticated users to /login",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — auth gates > /dashboard/telemetry redirects unauthenticated users to /login",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — auth gates > /dashboard/governance redirects unauthenticated users to /login",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — API surfaces > GET /api/health returns 200",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — API surfaces > POST /api/progress/[reportId]/transition rejects unauthenticated callers",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — API surfaces > POST /api/progress/[reportId]/pre-attest rejects unauthenticated callers",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — API surfaces > POST /api/progress/[reportId]/attest rejects unauthenticated callers",
+    "pilot-workflow.spec.ts > @smoke pilot workflow — API surfaces > GET /api/progress/[reportId]/documents/stabilisation-certificate rejects unauthenticated callers",
+    "portal-unknown-token.spec.ts > @smoke homeowner portal refuses an unknown token without a server error > GET /portal/<unknown> renders the expired-link page",
+    "portal-unknown-token.spec.ts > @smoke homeowner portal refuses an unknown token without a server error > GET /api/portal/<unknown>/updates is 404 (or 429 from the limiter)",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > / does not scroll sideways at 390px",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > /how-it-works does not scroll sideways at 390px",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > /features does not scroll sideways at 390px",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > /pricing does not scroll sideways at 390px",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > /about does not scroll sideways at 390px",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > /contact does not scroll sideways at 390px",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > /resources does not scroll sideways at 390px",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > /compliance-library does not scroll sideways at 390px",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > /support does not scroll sideways at 390px",
+    "public-phone-overflow.spec.ts > @smoke RA-8403 public pages fit a phone screen > /help does not scroll sideways at 390px",
+    "signup-pricing-honesty.spec.ts > @smoke RA-7549 signup/pricing honesty > /signup tells a stranger Basic works without an API key",
+    "signup-pricing-honesty.spec.ts > @smoke RA-7549 signup/pricing honesty > /pricing states Basic-without-key and when provider charges apply",
+    "signup-pricing-honesty.spec.ts > @smoke RA-7549 signup/pricing honesty > /auth/signup permanently redirects to /signup (RA-7540)",
+    "trial-no-paywall.spec.ts > @smoke RA-6792 trial first-run — no paywall before first value > /signup renders the create-account form (public)"
+  ],
   "default": {}
 }

@@ -1,15 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -139,146 +131,148 @@ test("an unreadable report is UNPROVEN, never a pass", () => {
 });
 
 /**
- * Smoke tests in files that can skip, but which do run on production.
- * Add one here only after checking that nothing skips it there.
- */
-const RUNS_ON_PRODUCTION = ["/signup renders the create-account form (public)"];
-
-/**
- * True when a spec, or local code it imports, mentions skip or fixme anywhere.
+ * Compare the production smoke tests Playwright lists with the recorded decisions.
+ * Every test needs exactly one: declared under `production`, or named in `production_runs`.
  *
- * It deliberately does not work out which tests a skip reaches. Loops, setup hooks and
- * helpers all decide that differently, so every test in such a file has to be classified.
- */
-function canSkip(file, seen = new Set()) {
-  if (seen.has(file)) return false;
-  seen.add(file);
-  const source = readFileSync(file, "utf8");
-  if (/skip|fixme/i.test(source)) return true;
-  return [
-    ...source.matchAll(
-      /(?:from|import|require)\s*\(?\s*["']((?:\.|@\/)[^"']+)["']/g,
-    ),
-  ].some(([, specifier]) => {
-    const target = path.resolve(path.dirname(file), specifier);
-    const found = [target, `${target}.ts`, `${target}/index.ts`].find(
-      (candidate) => statSync(candidate, { throwIfNoEntry: false })?.isFile(),
-    );
-    // Code not found this way, such as an "@/" import, is assumed able to skip.
-    return !found || canSkip(found, seen);
-  });
-}
-
-/**
- * Smoke tests that may skip on production and that nobody has declared.
+ * It does not guess which tests might skip. Two attempts at that were each missed by some
+ * ordinary way of writing a test (RA-9377), so a new smoke test needs a decision instead.
  *
- * @param {object} report Playwright's JSON listing, collected with the test helpers off.
- * @param {Record<string,string>} declared title -> reason.
- * @param {string[]} runs titles known to run on production.
- * @param {(file: string) => boolean} fileCanSkip
+ * Limit: a test named in `production_runs` that skips only once it is running, or gains
+ * such a skip later, is still found by the production run and not here.
+ *
+ * @param {object} listing Playwright's JSON listing, collected with the test helpers off.
+ * @param {{production: Record<string,string>, production_runs: string[]}} manifest
+ * @returns {string[]} one line per problem.
  */
-function unclassifiedSmokeTests(report, declared, runs, fileCanSkip) {
-  const titles = [];
-  const walk = (suite) => {
+function smokeDecisionProblems(listing, manifest) {
+  const tests = [];
+  const walk = (suite, parents) => {
+    const groups = [...parents, suite.title];
     for (const spec of suite.specs ?? []) {
-      if (Object.hasOwn(declared, spec.title)) continue;
-      // Playwright already knows about skips decided while the file loads.
-      const skips = spec.tests.some((t) => t.expectedStatus === "skipped");
-      if (skips || (fileCanSkip(spec.file) && !runs.includes(spec.title))) {
-        titles.push(spec.title);
-      }
+      tests.push({
+        // The top group is the file Playwright loaded.
+        id: [...groups, spec.title].join(" > "),
+        title: spec.title,
+        // Playwright already knows about a skip decided while the file loads.
+        skipped: spec.tests.some((t) => t.expectedStatus === "skipped"),
+      });
     }
-    for (const child of suite.suites ?? []) walk(child);
+    for (const child of suite.suites ?? []) walk(child, groups);
   };
-  for (const suite of report.suites) walk(suite);
-  return titles;
+  for (const suite of listing.suites) walk(suite, []);
+
+  const { production: declared, production_runs: runs } = manifest;
+  const problems = [];
+  for (const { id, title, skipped } of tests) {
+    const isDeclared = Object.hasOwn(declared, title);
+    if (isDeclared && runs.includes(id)) {
+      problems.push(`both declared and named as running: ${id}`);
+    } else if (!isDeclared && skipped) {
+      problems.push(`skips on production, not declared: ${id}`);
+    } else if (!isDeclared && !runs.includes(id)) {
+      problems.push(`no decision recorded: ${id}`);
+    }
+  }
+  for (const [title, reason] of Object.entries(declared)) {
+    // The runner matches on the title alone, so a shared title would excuse both tests.
+    const matches = tests.filter((t) => t.title === title).length;
+    if (matches !== 1) {
+      problems.push(`declared title matches ${matches} tests: ${title}`);
+    }
+    if (typeof reason !== "string" || !reason.trim()) {
+      problems.push(`declared without a reason: ${title}`);
+    }
+  }
+  for (const id of runs) {
+    const matches = tests.filter((t) => t.id === id).length;
+    if (matches !== 1) {
+      problems.push(`named as running, matches ${matches} tests: ${id}`);
+    }
+  }
+  return problems;
 }
 
-test("canSkip follows local imports and treats unreadable code as able to skip", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "smoke-can-skip-"));
-  try {
-    const write = (name, source) => {
-      writeFileSync(path.join(dir, name), source);
-      return path.join(dir, name);
-    };
-    write("plain-helper.ts", 'import "./plain.spec";');
-    write("sign-in-helper.ts", "test.skip(!ok);");
-    const plain = write("plain.spec.ts", 'import { a } from "./plain-helper";');
-    const hook = write(
-      "hook.spec.ts",
-      "test.beforeEach(() => { test.skip(true); });",
-    );
-    const fixme = write("fixme.spec.ts", "test.fixme('later', () => {});");
-    const helper = write(
-      "helper.spec.ts",
-      'import {\n  a,\n} from "./sign-in-helper";',
-    );
-    const missing = write("missing.spec.ts", "import './not-there';");
-    const alias = write("alias.spec.ts", 'import { a } from "@/lib/a";');
+test("smokeDecisionProblems accepts exactly one decision per smoke test", () => {
+  const spec = (title, expectedStatus = "passed") => ({
+    title,
+    tests: [{ expectedStatus }],
+  });
+  const listing = (...specs) => ({
+    suites: [
+      {
+        title: "a.spec.ts",
+        specs: [spec("public")],
+        suites: [{ title: "group", specs: [spec("gap", "skipped"), ...specs] }],
+      },
+    ],
+  });
+  const manifest = (production, ...extraRuns) => ({
+    production: { gap: "reason", ...production },
+    production_runs: ["a.spec.ts > public", ...extraRuns],
+  });
+  const problems = smokeDecisionProblems;
 
-    assert.equal(canSkip(plain), false);
-    for (const file of [hook, fixme, helper, missing, alias]) {
-      assert.equal(canSkip(file), true, path.basename(file));
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(problems(listing(), manifest()), []);
+  // A gap decided only while the test runs is declared the same way.
+  assert.deepEqual(
+    problems(listing(spec("late")), manifest({ late: "r" })),
+    [],
+  );
+
+  assert.deepEqual(problems(listing(spec("new")), manifest()), [
+    "no decision recorded: a.spec.ts > group > new",
+  ]);
+  assert.deepEqual(
+    problems(
+      listing(spec("new", "skipped")),
+      manifest({}, "a.spec.ts > group > new"),
+    ),
+    ["skips on production, not declared: a.spec.ts > group > new"],
+  );
+  // The same title in another group does not inherit a decision.
+  assert.deepEqual(problems(listing(spec("public")), manifest()), [
+    "no decision recorded: a.spec.ts > group > public",
+  ]);
+  assert.deepEqual(problems(listing(spec("gap", "skipped")), manifest()), [
+    "declared title matches 2 tests: gap",
+  ]);
+  assert.deepEqual(problems(listing(), manifest({ gone: "r" }, "gone too")), [
+    "declared title matches 0 tests: gone",
+    "named as running, matches 0 tests: gone too",
+  ]);
+  assert.deepEqual(
+    problems(
+      listing(spec("new"), spec("new")),
+      manifest({}, "a.spec.ts > group > new"),
+    ),
+    ["named as running, matches 2 tests: a.spec.ts > group > new"],
+  );
+  assert.deepEqual(
+    problems(listing(), manifest({}, "a.spec.ts > group > gap")),
+    ["both declared and named as running: a.spec.ts > group > gap"],
+  );
+  for (const reason of ["", "  ", null]) {
+    assert.deepEqual(problems(listing(), manifest({ gap: reason })), [
+      "declared without a reason: gap",
+    ]);
   }
 });
 
-test("a smoke test that may skip is reported until it is declared or known to run", () => {
-  const spec = (title, file, expectedStatus = "passed") => ({
-    title,
-    file,
-    tests: [{ expectedStatus }],
-  });
-  const listing = {
-    suites: [
-      {
-        specs: [
-          spec("public page", "plain"),
-          spec("undeclared", "skips"),
-          spec("declared", "skips", "skipped"),
-          spec("known to run", "skips"),
-        ],
-        suites: [
-          {
-            specs: [
-              spec("wrongly called running", "skips", "skipped"),
-              spec("skipped while loading", "plain", "skipped"),
-            ],
-          },
-        ],
-      },
-    ],
-  };
-  assert.deepEqual(
-    unclassifiedSmokeTests(
-      listing,
-      { declared: "reason" },
-      ["known to run", "wrongly called running"],
-      (file) => file === "skips",
-    ),
-    ["undeclared", "wrongly called running", "skipped while loading"],
-  );
-});
-
-test("every smoke test that may skip on production is declared for it", () => {
+test("every production smoke test has a recorded decision", () => {
   // RA-9377: production smoke runs only after merge, so an undeclared skip used to be
-  // found there, as a red run on main. This finds it in the pull request instead.
-  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  // found there, as a red run on main. This asks the question in the pull request.
   const env = {
     ...process.env,
     CI: "true",
     PLAYWRIGHT_BASE_URL: "https://restoreassist.app",
   };
-  // Production smoke has none of these, and the JSON listing must go to stdout.
-  for (const name of [
-    "ALLOW_TEST_HELPERS",
-    "E2E_USER_EMAIL",
-    "E2E_USER_PASSWORD",
-    "PLAYWRIGHT_JSON_OUTPUT_NAME",
-  ]) {
-    delete env[name];
+  for (const name of Object.keys(env)) {
+    // Production smoke has no helper or login, and the listing must go to stdout.
+    if (
+      /^(ALLOW_TEST_HELPERS|E2E_USER_.*|PLAYWRIGHT_JSON_OUTPUT_.*)$/.test(name)
+    ) {
+      delete env[name];
+    }
   }
   // `--list` loads the specs and prints them. It opens no browser and no connection.
   const listed = spawnSync(
@@ -295,24 +289,25 @@ test("every smoke test that may skip on production is declared for it", () => {
       "--list",
       "--reporter=json",
     ],
-    { cwd: root, env, encoding: "utf8", timeout: 120_000 },
+    {
+      cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+      env,
+      encoding: "utf8",
+      timeout: 120_000,
+    },
   );
   assert.equal(listed.status, 0, `${listed.stdout}${listed.stderr}`);
-  const report = JSON.parse(listed.stdout);
-  assert.ok(report.suites.length > 0, "Playwright listed no smoke test");
 
-  const { production } = JSON.parse(
+  const manifest = JSON.parse(
     readFileSync(
       new URL("../smoke-skip-manifest.json", import.meta.url),
       "utf8",
     ),
   );
   assert.deepEqual(
-    unclassifiedSmokeTests(report, production, RUNS_ON_PRODUCTION, (file) =>
-      canSkip(path.join(report.config.rootDir, file)),
-    ),
+    smokeDecisionProblems(JSON.parse(listed.stdout), manifest),
     [],
-    "Skips on production: declare it, with a reason, under `production` in " +
-      "scripts/ci/smoke-skip-manifest.json. Runs there: add it to RUNS_ON_PRODUCTION.",
+    "Fix scripts/ci/smoke-skip-manifest.json. Cannot run on production: add the title, " +
+      "with a reason, to `production`. Runs there: add it to `production_runs`.",
   );
 });
