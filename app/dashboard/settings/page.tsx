@@ -1,5 +1,6 @@
 "use client";
 
+import { BookingRulesSetting } from "@/components/settings/BookingRulesSetting";
 import { useState, useEffect, useCallback } from "react";
 import {
   User,
@@ -375,6 +376,9 @@ export default function SettingsPage() {
 
       {/* RA-7432 — the onboarding business_profile step sends paid users here */}
       <BusinessDetailsSetting />
+
+      {/* Founder ruling 17/12/2026: authority form, booking and report-release rules */}
+      <BookingRulesSetting />
 
       {/* Workstream C — Connections hub entry */}
       <a

@@ -3,6 +3,7 @@ import { resolvePortalAccess } from "@/lib/portal/resolve-portal-inspection";
 import { prisma } from "@/lib/prisma";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { generateConsumerReportPdf } from "@/lib/portal/consumer-report";
+import { portalReportRelease } from "@/lib/portal/report-release";
 import {
   WORKSPACE_OWNER_SELECT,
   workspaceBusiness,
@@ -59,6 +60,8 @@ export async function GET(
       },
       report: {
         select: {
+          id: true,
+          workspaceId: true,
           title: true,
           status: true,
           user: {
@@ -80,6 +83,14 @@ export async function GET(
   }
 
   const report = inspection.report;
+  // The business's payment rule decides when the client gets the report.
+  const release = await portalReportRelease(report);
+  if (release.held) {
+    return NextResponse.json(
+      { error: release.message, payUrl: release.payUrl },
+      { status: 402, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   const pdfBytes = await generateConsumerReportPdf({
     title: report.title,
     inspectionNumber: inspection.inspectionNumber,

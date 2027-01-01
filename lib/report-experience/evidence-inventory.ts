@@ -156,6 +156,8 @@ export const REPORT_FIELDS: Readonly<Record<string, FieldUse>> = {
   includeRegulatoryCitations: "system",
   workspaceId: "system",
   businessProfileId: "system",
+  // Per-job "don't send the authority form automatically" switch.
+  skipAutoAuthorityForm: "system",
 };
 
 export const REPORT_LINKS: Readonly<Record<string, LinkUse>> = {
@@ -181,6 +183,10 @@ export const REPORT_LINKS: Readonly<Record<string, LinkUse>> = {
   equipmentDeployments: ["finding", "many"],
   mobileInspections: ["finding", "many"],
   shareAccess: ["system", "many"],
+  // The automatic authority form's send and signing status.
+  authorityAutoSend: ["document", "one"],
+  // Append-only chain of custody of the job's communications.
+  commsEvents: ["document", "many"],
 };
 
 export const INSPECTION_FIELDS: Readonly<Record<string, FieldUse>> = {

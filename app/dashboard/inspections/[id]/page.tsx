@@ -47,6 +47,7 @@ import InspectionEvidenceReadinessPanel, {
   type InspectionEvidenceTab,
 } from "@/components/inspection/InspectionEvidenceReadinessPanel";
 import HandoverPackagePanel from "@/components/inspection/HandoverPackagePanel";
+import ClientClaimPackPanel from "@/components/inspection/ClientClaimPackPanel";
 import { MakeSafeChecklist } from "@/components/inspection/MakeSafeChecklist";
 import { SwmsPanel } from "@/components/inspection/SwmsPanel";
 import { ClaimContextBanner } from "@/components/inspection/ClaimContextBanner";
@@ -1836,6 +1837,10 @@ export default function InspectionDetailPage({
           handoverPackageStorageKey={inspection.handoverPackageStorageKey}
           onHandedOver={() => fetchInspection()}
         />
+      )}
+
+      {!moneyWithheld && inspection.reportId && (
+        <ClientClaimPackPanel inspectionId={inspection.id} />
       )}
 
       <ReopenInspectionPrompt

@@ -7,6 +7,7 @@ export { reviewDeadLetterTasks } from "./dead-letter-review";
 export { cleanupOldData } from "./cleanup";
 export { sendTrialReminders } from "./trial-reminders";
 export { sendPricingSetupReminders } from "./pricing-setup-reminders";
+export { runAuthorityFormFollowUps } from "./authority-form-followups";
 export { runBrandAmbassador } from "./brand-ambassador";
 export { checkDesignSystemOnboarding } from "./design-system-onboarding";
 export { runScoutAgent } from "./scout-agent";

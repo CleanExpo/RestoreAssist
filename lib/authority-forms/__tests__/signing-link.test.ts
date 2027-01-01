@@ -169,7 +169,9 @@ const OWNER = "lib/authority-forms/signing-link.ts";
 /** Files that issue, accept, list or clear a signing token under the rule. */
 const RULED = [
   "app/api/authority-forms/sign/[token]/route.ts",
-  "app/api/authority-forms/[id]/send-signature-request/route.ts",
+  // Founder ruling 17/12/2026: issuing moved here from the send-signature-request
+  // route, so staff sends and the automatic send share one owner.
+  "lib/authority-forms/issue-signing-request.ts",
   "app/api/portal/[token]/authorities/route.ts",
 ];
 

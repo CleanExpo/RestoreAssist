@@ -37,6 +37,13 @@ interface AuthorityFormData {
    */
   provenance?: ProvenanceBlock | null;
 
+  /**
+   * The business's rates, only when the owner opted in to show them on the
+   * authority form (founder ruling 17/12/2026: not a legal requirement, the
+   * business's choice). Rendered before the signatures.
+   */
+  rates?: ReadonlyArray<{ label: string; amount: string }> | null;
+
   // Signatures
   signatures: Array<{
     signatoryName: string;
@@ -391,6 +398,36 @@ export async function generateAuthorityFormPDF(
   });
 
   yPosition = authorityBoxY - 30;
+
+  if (data.rates && data.rates.length > 0) {
+    page.drawText("Our rates", {
+      x: margin,
+      y: yPosition,
+      size: 12,
+      font: helveticaBold,
+      color: black,
+    });
+    yPosition -= 16;
+    for (const rate of data.rates) {
+      page.drawText(rate.label, {
+        x: margin,
+        y: yPosition,
+        size: 9,
+        font: helvetica,
+        color: black,
+      });
+      const width = helvetica.widthOfTextAtSize(rate.amount, 9);
+      page.drawText(rate.amount, {
+        x: margin + contentWidth - width,
+        y: yPosition,
+        size: 9,
+        font: helvetica,
+        color: black,
+      });
+      yPosition -= 12;
+    }
+    yPosition -= 14;
+  }
 
   // Regulatory basis — rendered BEFORE the signatures, so the person signing
   // sees the rule, its source and the date it was checked before they sign.

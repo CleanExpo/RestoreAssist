@@ -60,6 +60,7 @@ export const MONITORED_CRONS: readonly CronExpectation[] = [
   { path: "trial-reminders", jobName: "trial-reminders", label: "Trial reminders", maxStalenessMinutes: 28 * HOUR },
   { path: "founding-trial", jobName: "founding-trial", label: "Founding Trial notices and feedback", maxStalenessMinutes: 28 * HOUR },
   { path: "pricing-setup-reminders", jobName: "pricing-setup-reminders", label: "Pricing setup reminders", maxStalenessMinutes: 28 * HOUR },
+  { path: "authority-form-followups", jobName: "authority-form-followups", label: "Authority form follow-ups", maxStalenessMinutes: 3 * HOUR },
   { path: "media-cleanup", jobName: "media-cleanup", label: "PII media cleanup", maxStalenessMinutes: 140 * MIN },
   { path: "backfill-progress", jobName: "backfill-progress", label: "Progress backfill", maxStalenessMinutes: 28 * HOUR },
   { path: "winback", jobName: "winback", label: "Win-back campaign", maxStalenessMinutes: 28 * HOUR },

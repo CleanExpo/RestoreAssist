@@ -81,7 +81,9 @@ describe("free-text email extraction has one owner (RA-8960)", () => {
   });
 
   it.each([
-    "app/api/reports/[id]/authority-forms/route.ts",
+    // The authority-form route hands creation to this one owner (also used by
+    // the automatic send), which resolves the signatory email.
+    "lib/authority-forms/create-instance.ts",
     "app/api/reports/initial-entry/route.ts",
     "components/TechnicianInputForm.tsx",
   ])("%s takes the client email from lib/contact-email", (rel) => {
