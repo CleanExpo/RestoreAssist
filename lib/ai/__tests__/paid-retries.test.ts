@@ -94,11 +94,11 @@ describe.each([
 });
 
 describe("what a failed workspace call counts", () => {
-  const call = (model: "claude-sonnet-5-5" | "gpt-5.4" | "gemini-3.1-pro") =>
+  const call = (model: "claude-sonnet-5-5" | "gpt-5.4" | "gemini-3.1-pro-preview") =>
     workspaceByokDispatch({ workspaceId: "ws_1", model, systemPrompt: "s", userPrompt: "u" });
   const charged = () => (settle.mock.calls.at(-1)?.[1] as { estimatedCostUsd: number }).estimatedCostUsd;
 
-  it.each(["gpt-5.4", "gemini-3.1-pro"] as const)(
+  it.each(["gpt-5.4", "gemini-3.1-pro-preview"] as const)(
     "%s: keeps the hold for a 500 whose message happens to contain 429 and 401",
     async (model) => {
       fetchStub.mockImplementation(async () => reply(500, { error: "request 4290401 failed" }));
@@ -113,7 +113,7 @@ describe("what a failed workspace call counts", () => {
     expect(charged()).toBeGreaterThan(0);
   });
 
-  it.each(["claude-sonnet-5-5", "gpt-5.4", "gemini-3.1-pro"] as const)(
+  it.each(["claude-sonnet-5-5", "gpt-5.4", "gemini-3.1-pro-preview"] as const)(
     "%s: counts nothing for a refused key",
     async (model) => {
       fetchStub.mockImplementation(async () => refusal(401));

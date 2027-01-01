@@ -59,12 +59,12 @@ describe("answerOfficeQuestion", () => {
   });
 
   it("answers on the business's own key, from the gathered facts only", async () => {
-    resolveWorkspaceRouterConfig.mockResolvedValue({ byokModel: "gemini-3.1-flash", byokApiKey: "x" });
-    workspaceByokDispatch.mockResolvedValue({ text: "Two invoices are overdue.", model: "gemini-3.1-flash" });
+    resolveWorkspaceRouterConfig.mockResolvedValue({ byokModel: "gemini-3.8-flash", byokApiKey: "x" });
+    workspaceByokDispatch.mockResolvedValue({ text: "Two invoices are overdue.", model: "gemini-3.8-flash" });
     const r = await answerOfficeQuestion("owner", "What is overdue?", ctx);
     expect(resolveWorkspaceRouterConfig).toHaveBeenCalledWith("ws-A");
     const req = workspaceByokDispatch.mock.calls[0][0];
-    expect(req).toMatchObject({ workspaceId: "ws-A", model: "gemini-3.1-flash", taskType: "workflow_automation" });
+    expect(req).toMatchObject({ workspaceId: "ws-A", model: "gemini-3.8-flash", taskType: "workflow_automation" });
     expect(req).not.toHaveProperty("apiKey");
     expect(req.userPrompt).toContain('"amountDue":550');
     expect(req.userPrompt).toContain("do not guess these): get_week_revenue");

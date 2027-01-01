@@ -52,7 +52,7 @@ export function modelRates(provider: AiProvider, model: string, inputTokens = 0)
   if (provider === "ANTHROPIC" && model === "claude-haiku-5-5" && isLongHaikuPrompt(inputTokens)) {
     return HAIKU_5_5_LONG_PROMPT_PRICING;
   }
-  if (provider === "GOOGLE" && model === "gemini-3.1-pro" && inputTokens > 200_000) {
+  if (provider === "GOOGLE" && model === "gemini-3.1-pro-preview" && inputTokens > 200_000) {
     return GEMINI_3_1_PRO_LONG_PROMPT_PRICING;
   }
   if (provider === "OPENAI" && model === "gpt-5.4" && inputTokens > 272_000) {
@@ -132,11 +132,11 @@ const MODEL_PRICING: Partial<Record<AiProvider, Record<string, ModelPricing>>> =
     GOOGLE: {
       // ai.google.dev/gemini-api/docs/pricing (17/12/2026), Gemini 3.1 Pro
       // Preview, prompts up to 200K tokens; longer prompts use the long rate.
-      "gemini-3.1-pro": { inputPerMillion: 2.0, outputPerMillion: 12.0 },
-      // No plain "Gemini 3.1 Flash" text model is listed on the same page, so
-      // no price could be verified: charged at the highest Google rate here
-      // (Gemini 3.1 Pro, long prompt) so a budget check never under-counts.
-      "gemini-3.1-flash": { inputPerMillion: 4.0, outputPerMillion: 18.0 },
+      "gemini-3.1-pro-preview": { inputPerMillion: 2.0, outputPerMillion: 12.0 },
+      // Gemini 3.8 Flash's price has not been checked here yet, so it is charged
+      // at the highest Google rate (Gemini 3.1 Pro, long prompt): a budget check
+      // then never under-counts.
+      "gemini-3.8-flash": { inputPerMillion: 4.0, outputPerMillion: 18.0 },
       "gemini-1.5-pro": { inputPerMillion: 3.5, outputPerMillion: 10.5 },
       "gemini-1.5-flash": { inputPerMillion: 0.075, outputPerMillion: 0.3 },
       "gemini-2.0-flash": { inputPerMillion: 0.1, outputPerMillion: 0.4 },

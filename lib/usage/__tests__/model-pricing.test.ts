@@ -7,8 +7,8 @@ const M = 1_000_000;
 
 describe("one rate table for every offered model", () => {
   it("prices Gemini 3.1 Pro at Google's listed rates, with the long-prompt tier over 200K", () => {
-    expect(estimateCostUsd("GOOGLE", "gemini-3.1-pro", 200_000, M)).toBeCloseTo(0.4 + 12, 6);
-    expect(estimateCostUsd("GOOGLE", "gemini-3.1-pro", 200_001, M)).toBeCloseTo(0.800004 + 18, 6);
+    expect(estimateCostUsd("GOOGLE", "gemini-3.1-pro-preview", 200_000, M)).toBeCloseTo(0.4 + 12, 6);
+    expect(estimateCostUsd("GOOGLE", "gemini-3.1-pro-preview", 200_001, M)).toBeCloseTo(0.800004 + 18, 6);
   });
 
   it("prices GPT-5.4 and GPT-5.4 Mini at OpenAI's listed rates", () => {
@@ -22,7 +22,7 @@ describe("one rate table for every offered model", () => {
   });
 
   it("Gemini 3.1 Flash has a rate of its own (no list price found: Google's highest here)", () => {
-    expect(modelRates("GOOGLE", "gemini-3.1-flash")).toEqual({ inputPerMillion: 4, outputPerMillion: 18 });
+    expect(modelRates("GOOGLE", "gemini-3.8-flash")).toEqual({ inputPerMillion: 4, outputPerMillion: 18 });
   });
 
   it("an unknown model pays its provider's highest configured rates", () => {
@@ -67,7 +67,7 @@ describe("Gemini usage", () => {
       }),
     );
     return byokDispatch({
-      model: "gemini-3.1-pro",
+      model: "gemini-3.1-pro-preview",
       apiKey: "test-key",
       systemPrompt: "s",
       userPrompt: "u",

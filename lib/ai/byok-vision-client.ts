@@ -3,7 +3,7 @@
  *
  * Dispatches vision requests to whichever BYOK provider the user has connected:
  *   Claude (claude-opus-4-6, claude-sonnet-4-6)  — Anthropic vision API
- *   Gemini (gemini-3.1-pro, gemini-3.1-flash)    — Google multimodal API
+ *   Gemini (gemini-3.1-pro-preview, gemini-3.8-flash) — Google multimodal API
  *   GPT (gpt-5.4, gpt-5.4-mini)                  — OpenAI vision API
  *   Meta (muse-spark-1.3)                        — Meta Model API image understanding
  *
@@ -326,9 +326,9 @@ async function callGeminiVision(
   const genAI = new GoogleGenerativeAI(apiKey);
 
   const geminiModel =
-    modelOverride === "gemini-3.1-flash"
-      ? "gemini-3.1-flash"
-      : "gemini-3.1-pro";
+    modelOverride === "gemini-3.8-flash"
+      ? "gemini-3.8-flash"
+      : "gemini-3.1-pro-preview";
 
   const model = genAI.getGenerativeModel({
     model: geminiModel,

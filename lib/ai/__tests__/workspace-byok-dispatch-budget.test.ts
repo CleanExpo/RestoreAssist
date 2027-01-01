@@ -258,7 +258,7 @@ describe("estimatePreCallTokens", () => {
     }
     // Gemini 3 defaults to 1,120 per image, inside the shared default.
     expect(
-      estimatePreCallTokens({ visionInputs: images }, "gemini-3.1-pro", undefined)
+      estimatePreCallTokens({ visionInputs: images }, "gemini-3.1-pro-preview", undefined)
         .inputTokens,
     ).toBe(2 * 1600);
   });

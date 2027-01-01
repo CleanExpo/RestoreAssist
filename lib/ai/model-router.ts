@@ -322,8 +322,8 @@ export function estimateRoutingSavings(
     "claude-opus-5-5": 12.0,
     "claude-sonnet-5-5": 6.0,
     "claude-haiku-5-5": 0.3,
-    "gemini-3.1-pro": 3.0,
-    "gemini-3.1-flash": 0.5,
+    "gemini-3.1-pro-preview": 3.0,
+    "gemini-3.8-flash": 0.5,
     "gpt-5.4": 10.0,
     "gpt-5.4-mini": 1.0,
   };
