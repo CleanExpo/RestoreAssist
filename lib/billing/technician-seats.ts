@@ -191,6 +191,22 @@ async function stampTrialSeat(db: SeatDb, organizationId: string) {
   });
 }
 
+/**
+ * What a complimentary seat row becomes when it ends. With technicians still in
+ * place it is the trial-seat marker, so they lock until seats are bought and the
+ * first purchase covers them all. With none there is nothing to hold.
+ */
+export async function endedSeatPriceId(db: SeatDb, ownerId: string): Promise<string | null> {
+  const organization = { ownerId };
+  const [members, invites] = await Promise.all([
+    db.user.count({ where: { role: "USER", organization } }),
+    db.userInvite.count({
+      where: { role: "USER", usedAt: null, expiresAt: { gt: new Date() }, organization },
+    }),
+  ]);
+  return members + invites > 0 ? TRIAL_SEAT_PRICE_ID : null;
+}
+
 /** True from day 15 for a business still on the free seat, until it is paid for. */
 export async function isTrialSeatLocked(
   db: SeatDb,

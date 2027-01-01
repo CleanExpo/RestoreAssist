@@ -12,12 +12,13 @@ import { trialClosedEmail } from "@/lib/founding-trial/emails";
 import {
   FOUNDER_DECISIONS,
   applyFounderDecision,
+  type ClosedTrial,
   type FounderDecision,
 } from "@/lib/founding-trial/enrolment";
 import { recordTrialFeedback } from "@/lib/founding-trial/feedback";
 import { fileFeedbackById } from "@/lib/founding-trial/planning";
 import { emailContext } from "@/lib/founding-trial/programme";
-import { hasSubscribed, trialRecords, wasOverWhenClosed, type TrialRecord } from "@/lib/founding-trial/records";
+import { hasSubscribed, trialRecords, type TrialRecord } from "@/lib/founding-trial/records";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
 
@@ -102,7 +103,6 @@ export async function POST(request: NextRequest) {
       return apiError(request, { code: "VALIDATION", message: "Unknown action.", status: 400 });
     }
     const action = body!.action as FounderDecision;
-    const early = body?.early === true;
     const text = (value: unknown) => (typeof value === "string" ? value : null);
     const askedBy = ASKED_BY.find((a) => a.value === body?.askedBy)?.value ?? null;
     if (action === "emails_on" && !askedBy) {
@@ -112,10 +112,11 @@ export async function POST(request: NextRequest) {
       prisma,
       organizationId,
       action,
-      new Date(),
+      () => new Date(),
       {
-        early,
+        early: body?.early === true,
         ended: body?.ended === true,
+        seenEndsAt: text(body?.seenEndsAt),
         seenFeedbackAt: text(body?.seenFeedbackAt),
         seenUpdatedAt: text(body?.seenUpdatedAt) ?? "",
         seenOwnerEmail: text(body?.seenOwnerEmail),
@@ -125,7 +126,7 @@ export async function POST(request: NextRequest) {
     if (!result.ok) {
       return apiError(request, { code: "CONFLICT", message: result.reason, status: 409 });
     }
-    const email = action === "close" ? await emailClosed(organizationId, early) : undefined;
+    const email = result.closed ? await emailClosed(organizationId, result.closed) : undefined;
     return NextResponse.json({ data: { ok: true, email } });
   } catch (err) {
     return fromException(request, err, { stage: "admin.founding-trial.decision" });
@@ -133,39 +134,43 @@ export async function POST(request: NextRequest) {
 }
 
 /** Why a business is not to be told its trial closed, or null when it is. */
-function whyNotTold(record: TrialRecord | undefined, closedAt?: Date): ClosedEmail | null {
+function whyNotTold(record: TrialRecord | undefined, closed: ClosedTrial): ClosedEmail | null {
   // Reopened already, by someone else: telling them it is closed would be wrong.
   if (!record?.row.closedAt) return "reopened";
-  if (closedAt && record.row.closedAt.getTime() !== closedAt.getTime()) return "reopened";
+  const { closedAt, startedAt, organization } = record.row;
+  if (+closedAt !== +closed.closedAt || +startedAt !== +closed.startedAt) return "reopened";
+  // It is addressed to the person whose trial this was, and nobody after them.
+  const { owner } = organization;
+  if (owner.id !== closed.ownerId) return "changed";
   if (record.row.emailsStoppedAt) return "emails_off";
-  return hasSubscribed(record.row.organization.owner) ? "subscribed" : null;
+  if (hasSubscribed(owner)) return "subscribed";
+  // Another trial since, for any of their businesses: theirs is not over after all.
+  return owner.subscriptionStatus !== "EXPIRED" || +(owner.trialEndsAt ?? 0) !== +closed.trialEndsAt ? "changed" : null;
 }
 
 /** The trial is already closed; a failed email is reported, not undone. */
-async function emailClosed(organizationId: string, early: boolean, tries = 1): Promise<ClosedEmail> {
+async function emailClosed(organizationId: string, closed: ClosedTrial, tries = 1): Promise<ClosedEmail> {
   const read = async () => (await trialRecords(prisma, { openOnly: false, organizationId, take: 1 }))[0];
   let changed: ClosedEmail | null = null;
   let newAddress = false;
   try {
     const record = await read();
-    changed = whyNotTold(record);
+    changed = whyNotTold(record, closed);
     if (changed) return changed;
-    const closedAt = record.row.closedAt!;
     const to = record.row.organization.owner.email;
-    const ended = wasOverWhenClosed(record.row);
     await deliverTrialMail({
       enrolmentId: record.row.id,
-      key: `closed:${closedAt.toISOString()}`,
+      key: `closed:${closed.closedAt.toISOString()}`,
       secondAttempt: false,
       mail: {
-        ...trialClosedEmail(emailContext(record, new Date()), ended ? "ended" : early ? "early" : "silent"),
+        ...trialClosedEmail(emailContext(record, new Date()), closed.reason),
         to,
         organizationId,
       },
       // The last look before it leaves.
       send: async (mail) => {
         const current = await read();
-        changed = whyNotTold(current, closedAt);
+        changed = whyNotTold(current, closed);
         newAddress = !changed && current.row.organization.owner.email !== to;
         if (newAddress) throw new EmailDeliveryWithdrawn("their address has changed");
         if (changed) throw new EmailDeliveryWithdrawn(`the business is now ${changed}`);
@@ -175,7 +180,7 @@ async function emailClosed(organizationId: string, early: boolean, tries = 1): P
     return "sent";
   } catch (err) {
     if (err instanceof EmailDeliveryWithdrawn) {
-      if (newAddress && tries < 3) return emailClosed(organizationId, early, tries + 1);
+      if (newAddress && tries < 3) return emailClosed(organizationId, closed, tries + 1);
       if (changed) return changed;
     }
     reportError(err, { stage: "admin.founding-trial.closed-email", organizationId });

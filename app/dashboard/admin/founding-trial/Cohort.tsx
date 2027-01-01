@@ -67,6 +67,7 @@ const CLOSED: Record<ClosedEmail, string> = {
   unconfirmed: "Trial closed, but we cannot tell whether the email to the business arrived. Contact them yourself.",
   emails_off: "Trial closed. They turned our emails off, so tell them yourself.",
   subscribed: "Trial closed, but they have since chosen a plan, so no email was sent.",
+  changed: "Trial closed, but their account has changed since, so no email was sent. Check it below.",
   reopened: "Someone reopened this trial straight after you closed it. No email was sent.",
 };
 
@@ -155,6 +156,9 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
     was !== null &&
     (was.updatedAt !== row.updatedAt ||
       (was.state === "ended") !== (row.state === "ended") ||
+      was.endsAt !== row.endsAt ||
+      // They took a plan, say: there is no trial left to act on.
+      was.canClose !== row.canClose ||
       was.lastFeedbackAt !== row.lastFeedbackAt ||
       was.ownerEmail !== row.ownerEmail);
   const shutBoxes = () => {
@@ -354,6 +358,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
                 decide("close", {
                   early: seen.state !== "decide" && seen.state !== "ended",
                   ended: seen.state === "ended",
+                  seenEndsAt: seen.endsAt,
                   seenFeedbackAt: seen.lastFeedbackAt,
                   seenOwnerEmail: seen.ownerEmail,
                 }, seen)

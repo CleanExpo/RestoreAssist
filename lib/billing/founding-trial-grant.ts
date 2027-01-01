@@ -51,6 +51,7 @@ import { enrolWithGrant } from "@/lib/founding-trial/enrolment";
 import { getRecurringAddonBySubscriptionType } from "./addon-registry";
 import {
   COMPLIMENTARY_PRICE_ID,
+  FOUNDING_TRIAL_ADDONS_GRANTED_EVENT,
   FOUNDING_TRIAL_GRANTED_EVENT,
   isComplimentaryEntitlement,
 } from "./complimentary";
@@ -1054,6 +1055,14 @@ export async function runFoundingTrialGrant(deps: {
               workspaceId,
               trialEndsAt: basePlan.trialEndsAt?.toISOString() ?? null,
             },
+          },
+        });
+      } else if (result.granted.length > 0) {
+        await tx.subscriptionEvent.create({
+          data: {
+            userId: ownerId,
+            eventType: FOUNDING_TRIAL_ADDONS_GRANTED_EVENT,
+            payload: { organizationId, workspaceId },
           },
         });
       }

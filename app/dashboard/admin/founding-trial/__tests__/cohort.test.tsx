@@ -63,6 +63,7 @@ describe("Businesses on trial", () => {
       action: "close",
       early: true,
       ended: false,
+      seenEndsAt: "2027-03-29T15:00:00.000Z",
       seenFeedbackAt: "2027-01-20T02:00:00.000Z",
       seenOwnerEmail: "sam@example.test",
       seenUpdatedAt: "2027-01-01T00:00:00.000Z",
@@ -82,6 +83,21 @@ describe("Businesses on trial", () => {
     expect(dialog).not.toHaveTextContent(/not due to be closed|you can reopen/);
     const yes = within(dialog).getByRole("button", { name: "Close trial" });
     expect(await sentBy(() => fireEvent.click(yes))).toMatchObject({ action: "close", early: false, ended: true });
+  });
+
+  it.each([
+    ["they took a plan", { state: "subscribed", canClose: false }],
+    ["it can no longer be closed", { canClose: false }],
+    ["the trial was extended", { endsAt: "2027-04-29T15:00:00.000Z" }],
+  ] as const)("shuts an open close box when %s", async (_why, change) => {
+    serve([row({})]);
+    const { rerender } = render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close trial" }));
+    await screen.findByRole("alertdialog");
+    serve([row(change)]);
+    rerender(<Cohort refreshKey={1} />);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(screen.getByText(/This trial changed while the box was open/)).toBeInTheDocument();
   });
 
   it("offers no close for a business that cannot be closed", async () => {
