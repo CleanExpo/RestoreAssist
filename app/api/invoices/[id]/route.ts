@@ -31,7 +31,8 @@ import {
   readText,
 } from "@/lib/invoices/read-invoice";
 import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
-import { inBusinessDays } from "@/lib/invoices/billing-day";
+import { billingTimeZone, inBusinessDays } from "@/lib/invoices/billing-day";
+import { onBusinessDays } from "@/lib/invoices/written-day";
 import { sameDetail } from "@/lib/invoices/former-customer";
 import { mergeAdjustments } from "@/lib/invoices/merge-adjustments";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
@@ -245,9 +246,11 @@ export async function GET(
       ? { available: true as const }
       : { available: false as const, reason: online.reason };
 
-    const [dated] = await inBusinessDays(session.user.id, [invoice]);
+    // The screen shows its days, and counts what is late, in the business's own.
+    const timeZone = await billingTimeZone(session.user.id);
     return NextResponse.json({
-      invoice: { ...dated, onlinePayment },
+      invoice: { ...onBusinessDays(invoice, timeZone), onlinePayment },
+      timeZone,
     });
   } catch (error: any) {
     return fromException(request, error, { stage: "invoice-get" });
@@ -356,6 +359,8 @@ export async function PUT(
       });
     }
     const gstTreatment = getGstTreatmentForCurrency(existing.currency);
+    // A variation can take work off its original, so it can come to less than 0.
+    const isVariation = Boolean(existing.originalInvoiceId);
 
     const body: any = await request.json().catch(() => null);
     if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -433,7 +438,10 @@ export async function PUT(
     const read =
       lineItems === undefined
         ? null
-        : readLines(lineItems, gstTreatment, await savedRoundingLines(id));
+        : readLines(lineItems, gstTreatment, {
+            savedRounding: await savedRoundingLines(id),
+            isVariation,
+          });
 
     // D-021: a linked client is read back through this invoice.
     if (
@@ -465,15 +473,20 @@ export async function PUT(
 
     // Another email or client may be another customer. Whatever would stay on
     // the invoice from the last one has to be said to be theirs.
-    const stays = (sent: string | null | undefined, saved: string | null) =>
-      Boolean(saved?.trim()) && (sent === undefined ? !clientChanged : sameDetail(sent, saved));
+    const stays = (
+      field: "name" | "phone" | "address" | "abn",
+      sent: string | null | undefined,
+      saved: string | null,
+    ) =>
+      Boolean(saved?.trim()) &&
+      (sent === undefined ? !clientChanged : sameDetail(field, sent, saved));
     if (
       body.customerConfirmed !== true &&
       (clientChanged || differs(sentEmail, existing.customerEmail)) &&
-      (stays(customerName, existing.customerName) ||
-        stays(customerPhone, existing.customerPhone) ||
-        stays(customerAddress, existing.customerAddress) ||
-        stays(customerABN, existing.customerABN) ||
+      (stays("name", customerName, existing.customerName) ||
+        stays("phone", customerPhone, existing.customerPhone) ||
+        stays("address", customerAddress, existing.customerAddress) ||
+        stays("abn", customerABN, existing.customerABN) ||
         (!clientChanged && existing.clientId !== null))
     ) {
       throw new InvoiceInputError(
@@ -543,7 +556,7 @@ export async function PUT(
         gstTreatment.ratePercent,
       );
       // A Rounding line can take more off the taxed lines than they come to.
-      if (totals.totalIncGST < 0 || totals.gstAmount < 0) {
+      if (!isVariation && (totals.totalIncGST < 0 || totals.gstAmount < 0)) {
         throw new AdjustmentsRefusedError(
           apiError(request, {
             code: "VALIDATION",
@@ -552,7 +565,7 @@ export async function PUT(
           }),
         );
       }
-      if (totals.totalIncGST > MAX_CENTS) {
+      if (Math.abs(totals.totalIncGST) > MAX_CENTS) {
         throw new AdjustmentsRefusedError(totalTooLarge(request));
       }
       return {
@@ -708,7 +721,8 @@ export async function PUT(
         },
         request,
       });
-      return NextResponse.json({ invoice });
+      const [dated] = await inBusinessDays(session.user.id, [invoice]);
+      return NextResponse.json({ invoice: dated });
     } else {
       // An amount over the lines is refused below, once they are read.
       const adjustmentError = validateAdjustments(
@@ -791,7 +805,8 @@ export async function PUT(
         },
         request,
       });
-      return NextResponse.json({ invoice });
+      const [dated] = await inBusinessDays(session.user.id, [invoice]);
+      return NextResponse.json({ invoice: dated });
     }
   } catch (error: any) {
     if (error instanceof AdjustmentsRefusedError) return error.response;

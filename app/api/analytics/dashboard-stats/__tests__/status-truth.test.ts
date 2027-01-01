@@ -6,7 +6,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: vi.fn(async () => ({ role: "ADMIN", organizationId: null, email: "o@example.test" })) },
     inspection: { count: vi.fn(), findMany: vi.fn(async () => []) },
-    invoice: { aggregate: vi.fn() },
+    invoice: { aggregate: vi.fn(), count: vi.fn(async () => 0) },
   },
 }));
 

@@ -2,20 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { PaymentMethod } from "@prisma/client";
 import { apiError, fromException } from "@/lib/api-errors";
+import { placeOf, readPlace } from "@/lib/invoices/page-place";
 import { resolveInvoiceWriteReach } from "@/lib/auth/assert-tenancy";
 import { billingTimeZone } from "@/lib/invoices/billing-day";
 import { betweenDays, onBusinessDays } from "@/lib/invoices/written-day";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 const MAX_PAYMENTS = 200;
-
-/** Where a page ended: its last payment's date and id. */
-function readPlace(after: string): { paymentDate: Date; id: string } | null {
-  const [at, ...id] = after.split("_");
-  const paymentDate = new Date(at);
-  return Number.isNaN(paymentDate.getTime()) || id.length === 0 ? null : { paymentDate, id: id.join("_") };
-}
 
 export async function GET(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -56,20 +51,25 @@ export async function GET(request: NextRequest) {
     };
     const timeZone = await billingTimeZone(session.user.id);
     const range = betweenDays(from, to, timeZone);
-    const last = after ? readPlace(after) : undefined;
-    if (!range || last === null) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: range ? "after must come from the page before" : "from and to must be dates",
-        status: 400,
-      });
+    const last = after === null ? undefined : readPlace(after);
+    const wrong = !range
+      ? "from and to must be dates, in that order"
+      : last === null
+        ? "after must come from the page before"
+        : method && !(method in PaymentMethod)
+          ? "method must be a payment method"
+          : reconciled && reconciled !== "true" && reconciled !== "false"
+            ? "reconciled must be true or false"
+            : null;
+    if (wrong) {
+      return apiError(request, { code: "VALIDATION", message: wrong, status: 400 });
     }
     if (from || to) where.paymentDate = range;
     // The next page starts after the last one shown, whatever was added since.
     if (last) {
       where.OR = [
-        { paymentDate: { lt: last.paymentDate } },
-        { paymentDate: last.paymentDate, id: { lt: last.id } },
+        { paymentDate: { lt: last.at } },
+        { paymentDate: last.at, id: { lt: last.id } },
       ];
     }
     if (method) where.paymentMethod = method;
@@ -93,15 +93,16 @@ export async function GET(request: NextRequest) {
     });
     const page = payments.slice(0, MAX_PAYMENTS);
     const end = page.at(-1);
+    const more = end !== undefined && payments.length > MAX_PAYMENTS;
     return NextResponse.json({
       payments: page.map((payment) => ({
         ...onBusinessDays(payment, timeZone),
         invoice: payment.invoice && onBusinessDays(payment.invoice, timeZone),
       })),
-      next:
-        end && payments.length > MAX_PAYMENTS
-          ? `${end.paymentDate.toISOString()}_${end.id}`
-          : null,
+      next: more ? placeOf(end.paymentDate, end.id) : null,
+      // For a page opened before it could ask for the rest, to say so.
+      truncated: more,
+      timeZone,
     });
   } catch (error) {
     return fromException(request, error, { stage: "list-payments" });

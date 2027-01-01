@@ -44,7 +44,6 @@
  * name rather than rest-spreading the Prisma result.
  */
 import { Prisma } from "@prisma/client";
-import { INVOICE_SELLER_USER_SELECT } from "@/lib/invoices/invoice-seller";
 
 /** Whitelisted Prisma `select` shape for the public invoice viewer. */
 export const PUBLIC_INVOICE_SELECT = {
@@ -74,21 +73,7 @@ export const PUBLIC_INVOICE_SELECT = {
   // The public response never emits `publicToken` (see toPublicInvoiceDto).
   publicToken: true,
   publicTokenExpiresAt: true,
-  // Loads the workspace owner's Business details too: the public invoice is
-  // headed by the business, not the staff member who raised it.
-  // Its time zone says which day an older date, kept with a time, was.
-  user: {
-    select: {
-      ...INVOICE_SELLER_USER_SELECT,
-      organization: {
-        select: {
-          ...INVOICE_SELLER_USER_SELECT.organization.select,
-          country: true,
-          timezone: true,
-        },
-      },
-    },
-  },
+  // Who issued it, and the days it counts in, are read apart (invoiceIssuer).
   lineItems: {
     orderBy: { sortOrder: "asc" },
     select: {

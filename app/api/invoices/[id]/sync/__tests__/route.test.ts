@@ -227,3 +227,15 @@ it("the total may be a cent out for each line with tax, and must be there to agr
   expect(externalTotalProblem(untaxed, { total: 110 })).toBeNull();
   expect(externalTotalProblem(untaxed, { total: 110.01 })).toMatch(/here it is/);
 });
+
+it("sends the days the invoice says, not the ones an older one's time falls on elsewhere", async () => {
+  integrationFindMany.mockResolvedValue([{ ...xero, status: "CONNECTED", tenantId: "org", tokenExpiresAt: null }]);
+  // 1 April where the business is, and still 31 March in UTC.
+  invoiceFindUnique.mockResolvedValue(
+    saved({ invoiceDate: new Date("2027-03-31T15:00:00Z"), dueDate: new Date("2027-04-30T00:00:00Z") }),
+  );
+  expect((await POST(request(), params)).status).toBe(200);
+  const sent = JSON.stringify(syncInvoiceToXero.mock.calls[0]);
+  expect(sent).toContain('"invoiceDate":"2027-04-01T00:00:00.000Z"');
+  expect(sent).toContain('"dueDate":"2027-04-30T00:00:00.000Z"');
+});

@@ -316,15 +316,21 @@ it("dates the invoice by the business's own day until another is chosen", async 
 
 it("keeps a due date that was typed before the business's day was known", async () => {
   timezone = "Pacific/Auckland";
-  let known!: () => void;
-  zoneWait = new Promise((done) => (known = done));
-  const create = await open();
-  type("Customer Name *", "Jo Mock");
-  type("Email *", "jo@example.com");
-  type("Due Date *", "2099-02-03");
-  await act(async () => known());
-  await create();
-  expect(sent[0].body).toMatchObject({ dueDate: "2099-02-03" });
+  // The day here isn't the day there, so the form's own dates will move.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-31T11:30:00Z") });
+  try {
+    let known!: () => void;
+    zoneWait = new Promise((done) => (known = done));
+    const create = await open();
+    type("Customer Name *", "Jo Mock");
+    type("Email *", "jo@example.com");
+    type("Due Date *", "2099-02-03");
+    await act(async () => known());
+    await create();
+    expect(sent[0].body).toMatchObject({ invoiceDate: "2027-01-01", dueDate: "2099-02-03" });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("gives a tab that was duplicated the invoice the other one made", async () => {
@@ -435,4 +441,15 @@ it("makes nothing when it can't tell who is signed in", async () => {
   expect(await postInvoiceOnce("", { customerName: "Mock" })).toEqual({ kind: "refused", message: NOT_SIGNED_IN });
   expect(sent).toEqual([]);
   expect(localStorage).toHaveLength(0);
+});
+
+it("asks whose the details are when only the email of a link's customer changes", async () => {
+  address.query = "customerName=Mock+Client&customerEmail=a%40example.com";
+  const create = await open();
+  type("Email *", "b@example.com");
+  await create();
+  expect(sent).toHaveLength(0);
+  expect(toast.error).toHaveBeenLastCalledWith(ANSWER_FIRST);
+  fireEvent.click(screen.getByRole("button", { name: /^another customer/i }));
+  expect(field("Customer Name *").value).toBe("");
 });

@@ -166,7 +166,18 @@ describe("GET /api/analytics/dashboard-stats organisation reach (RA-8146)", () =
       avgDryingDays: 0,
       avgDryingTruncated: false,
       revenueMtdAud: 0,
+      revenueCurrency: "AUD",
+      revenueOtherCurrency: false,
       completionRatePct: 0,
     });
+  });
+});
+
+it("leaves an invoice in another currency out of the month's revenue, and says so", async () => {
+  seed({ user: USERS, inspection: [], invoice: [...INVOICES, { ...INVOICES[0], id: "nz", currency: "NZD" }] });
+  expect(await statsFor("admin-a")).toMatchObject({
+    revenueMtdAud: 1230,
+    revenueCurrency: "AUD",
+    revenueOtherCurrency: true,
   });
 });

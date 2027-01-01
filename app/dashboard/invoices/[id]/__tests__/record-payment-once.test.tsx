@@ -68,6 +68,9 @@ let shippingAmount: number;
 let dueWhenAsked: number | null;
 /** Whether the business's own day can be read. */
 let zoneKnown = true;
+/** The business's zone, as it comes with the invoice. */
+let timeZone: string | undefined;
+let variations: object[][];
 
 beforeEach(async () => {
   keys = [];
@@ -88,6 +91,8 @@ beforeEach(async () => {
   slow = null;
   shippingAmount = 0;
   dueWhenAsked = null;
+  timeZone = undefined;
+  variations = [[]];
   localStorage.clear();
   toast.error.mockClear();
   toast.success.mockClear();
@@ -143,7 +148,7 @@ beforeEach(async () => {
         deleted.push(url);
         return { ok: true, status: 200, json: async () => ({ success: true }) };
       }
-      const now = { ...invoice, status, amountDue, creditedCents, emails, shippingAmount };
+      const now = { ...invoice, sentDate: "2026-12-31T20:00:00.000Z", status, amountDue, creditedCents, emails, shippingAmount };
       if (url === "/api/invoices/inv_1" && slow) {
         const wait = slow;
         slow = null;
@@ -154,8 +159,13 @@ beforeEach(async () => {
         status: 200,
         json: async () =>
           url === "/api/invoices/inv_1"
-            ? { invoice: now }
-            : { variations: [], addons: [], owned: [] },
+            ? { invoice: now, timeZone }
+            : {
+                variations: variations[url.includes("after=") ? 1 : 0],
+                next: variations.length > 1 && !url.includes("after=") ? "a_b" : null,
+                addons: [],
+                owned: [],
+              },
       };
     }),
   );
@@ -618,4 +628,56 @@ it("sends the day the money came, not the day it is written down", async () => {
   fireEvent.change(screen.getByLabelText("Date Received *"), { target: { value: "2026-11-27" } });
   await pay("30");
   expect(JSON.parse(bodies[0])).toMatchObject({ paymentDate: "2026-11-27" });
+});
+
+const again = async () => {
+  cleanup();
+  await act(async () => {
+    render(<InvoiceDetailPage params={Promise.resolve({ id: "inv_1" })} />);
+  });
+};
+
+it("keeps the day of a payment begun before midnight", async () => {
+  const day = () => document.querySelector<HTMLInputElement>("#payment-day")!;
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T13:50:00Z") });
+  try {
+    timeZone = "Australia/Brisbane";
+    await again();
+    await open();
+    fireEvent.change(amountBox(), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    vi.setSystemTime(new Date("2026-12-10T14:10:00Z"));
+    await open();
+    expect(day().value).toBe("2026-12-10");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("takes the business's day from the invoice's own answer", async () => {
+  const day = () => document.querySelector<HTMLInputElement>("#payment-day")!;
+  zoneKnown = false;
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-31T20:00:00Z") });
+  try {
+    // Nobody knows the day, so none is refused.
+    await again();
+    await open();
+    expect([day().value, day().max]).toEqual(["", ""]);
+    timeZone = "Australia/Brisbane";
+    await again();
+    await open();
+    expect([day().value, day().max]).toEqual(["2027-01-01", "2027-01-01"]);
+    expect(screen.getByText(/^Sent\s+1 Jan 2027|^Sent\s+01\/01\/2027/)).toBeInTheDocument();
+  } finally {
+    zoneKnown = true;
+    vi.useRealTimers();
+  }
+});
+
+it("lists the variations of every page", async () => {
+  const one = (id: string) => ({ ...invoice, id, invoiceNumber: id, createdAt: invoice.invoiceDate });
+  variations = [[one("V-1")], [one("V-201")]];
+  await again();
+  expect(screen.getByText("V-1")).toBeInTheDocument();
+  expect(screen.getByText("V-201")).toBeInTheDocument();
 });

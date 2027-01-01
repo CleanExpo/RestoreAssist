@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, use } from "react";
+import { useState, useEffect, useRef, use } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Plus, X, ExternalLink } from "lucide-react";
@@ -17,13 +17,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getStatusConfig } from "@/lib/invoice-status";
+import { getEffectiveStatus, getStatusConfig } from "@/lib/invoice-status";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
-import { formatDate, formatMoney, formatWrittenDay, getCurrency } from "@/lib/locale/format";
+import { formatMoney, formatWrittenDay, getCurrency } from "@/lib/locale/format";
 import toast from "react-hot-toast";
 import { useAsyncAction } from "@/lib/client/use-async-action";
 import { useSession } from "next-auth/react";
-import { postVariationOnce } from "@/lib/invoices/post-invoice-once";
+import { dayIn } from "@/lib/locale/zoned-day";
+import { PageFailedError, readAllPages } from "@/lib/client/read-all-pages";
+import { openVariationForm, postVariationOnce } from "@/lib/invoices/post-invoice-once";
 import { strictNumber } from "@/lib/invoices/strict-number";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -37,6 +39,8 @@ interface InvoiceSummary {
   customerEmail: string;
   invoiceDate: string;
   dueDate: string;
+  amountDue: number;
+  updatedAt: string;
   currency?: string | null;
 }
 
@@ -45,6 +49,8 @@ interface VariationInvoice {
   invoiceNumber: string;
   status: string;
   totalIncGST: number;
+  dueDate: string;
+  amountDue: number;
   currency?: string | null;
   subtotalExGST: number;
   notes?: string;
@@ -58,6 +64,19 @@ interface VariationInvoice {
     total: number;
   }>;
 }
+
+interface VariationsPage {
+  original: InvoiceSummary;
+  variations: VariationInvoice[];
+  next?: string | null;
+  /** Where the business keeps its days. */
+  timeZone: string;
+}
+
+const isPage = (body: any): body is VariationsPage =>
+  typeof body?.original?.id === "string" &&
+  Array.isArray(body.variations) &&
+  typeof body.timeZone === "string";
 
 type AdjustmentType = "ADDITION" | "REDUCTION" | "SUBSTITUTION";
 
@@ -126,28 +145,48 @@ export default function InvoiceVariationsPage({
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<VariationForm>(EMPTY_FORM);
+  const typed = useRef(form);
+  typed.current = form;
+  const [timeZone, setTimeZone] = useState("");
+  /** Only the newest load is shown. */
+  const newestLoad = useRef(0);
+
+  const originalId = invoice?.id;
+  useEffect(() => {
+    if (!showForm || !userId || !originalId) return;
+    return openVariationForm(userId, originalId);
+  }, [showForm, userId, originalId]);
 
   // ─── Fetch ──────────────────────────────────────────────────────────────────
 
   const fetchData = async () => {
+    const load = ++newestLoad.current;
+    const isNewest = () => load === newestLoad.current;
     try {
-      // One answer holds the original invoice and all its variations, whichever
-      // of them this page was opened from.
-      const res = await fetch(`/api/invoices/${id}/variations`);
-      if (res.status === 404) {
+      // Each answer holds the original invoice and its variations, whichever of
+      // them this page was opened from.
+      const pages = await readAllPages<VariationsPage>(
+        `/api/invoices/${id}/variations`,
+        isPage,
+        "Failed to load invoice data",
+        isNewest,
+      );
+      if (!pages) return;
+      // The last one was read last, so it is the newest the original is known.
+      const { original, timeZone: zone } = pages[pages.length - 1];
+      setInvoice(original);
+      setTimeZone(zone);
+      setVariations(pages.flatMap((page) => page.variations));
+    } catch (error) {
+      if (!isNewest()) return;
+      if (error instanceof PageFailedError && error.status === 404) {
         toast.error("Invoice not found");
         router.push("/dashboard/invoices");
         return;
       }
-      const { original, variations: family } = res.ok ? await res.json() : {};
-      if (!original) throw new Error("not loaded");
-
-      setInvoice(original);
-      setVariations(family ?? []);
-    } catch {
-      toast.error("Failed to load invoice data");
+      toast.error(error instanceof PageFailedError ? error.message : "Failed to load invoice data");
     } finally {
-      setLoading(false);
+      if (isNewest()) setLoading(false);
     }
   };
 
@@ -159,6 +198,7 @@ export default function InvoiceVariationsPage({
   // ─── Form submit ────────────────────────────────────────────────────────────
 
   const { run: runSubmit, loading: submitting } = useAsyncAction(async () => {
+    const sent = form;
     const amount = strictNumber(form.amount);
 
     // Build a single line item representing this variation adjustment.
@@ -183,18 +223,26 @@ export default function InvoiceVariationsPage({
 
     const notes = form.notes.trim() || undefined;
 
-    // Sent to the original on screen, so the figures shown are the ones used:
-    // if it has since been deleted, the save is refused. Pressed again after an
-    // answer that never came, it doesn't make a second one.
-    const made = await postVariationOnce(userId ?? "", invoice?.id ?? "", { lineItems, notes });
+    // Sent to the original on screen, so who it is for and how it is taxed are
+    // what was shown: if it has since been changed or deleted, the save is
+    // refused. Pressed again after an answer that never came, it doesn't make a
+    // second one.
+    const made = await postVariationOnce(userId ?? "", invoice?.id ?? "", {
+      lineItems,
+      notes,
+      expectedUpdatedAt: invoice?.updatedAt,
+    });
     if (made.kind !== "made") {
       toast.error(made.message);
-      if (made.kind === "check-last") await fetchData();
+      if (made.kind === "check-last" || made.kind === "changed") await fetchData();
       return;
     }
     toast.success(made.already ? "This variation was already made, so it was not made again" : "Variation created");
-    setForm(EMPTY_FORM);
-    setShowForm(false);
+    // Anything typed since it was sent is for another one, and stays.
+    if (typed.current === sent) {
+      setForm(EMPTY_FORM);
+      setShowForm(false);
+    }
     await fetchData();
   });
 
@@ -220,7 +268,8 @@ export default function InvoiceVariationsPage({
 
   if (!invoice) return null;
 
-  const statusCfg = getStatusConfig(invoice.status);
+  const today = dayIn(new Date(), timeZone);
+  const statusCfg = getStatusConfig(getEffectiveStatus(invoice, today));
   const country = countryOf(invoice);
 
   return (
@@ -408,7 +457,7 @@ export default function InvoiceVariationsPage({
       ) : (
         <div className="space-y-3">
           {variations.map((v, index) => {
-            const vStatusCfg = getStatusConfig(v.status);
+            const vStatusCfg = getStatusConfig(getEffectiveStatus(v, today));
             const delta = getVariationAmountDisplay(
               v.totalIncGST,
               countryOf(v),
@@ -445,7 +494,11 @@ export default function InvoiceVariationsPage({
                       )}
 
                       <p className="text-xs text-muted-foreground">
-                        Created {formatDate(new Date(v.createdAt), country)}
+                        Created{" "}
+                        {formatWrittenDay(
+                          `${dayIn(new Date(v.createdAt), timeZone)}T00:00:00Z`,
+                          country,
+                        )}
                       </p>
                     </div>
 

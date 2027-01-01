@@ -151,7 +151,7 @@ const UNPAID_STATUSES = ["SENT", "VIEWED", "PARTIALLY_PAID", "OVERDUE"] as const
 export const getUnpaidInvoices: OwnerTool = async (ctx, reach) => {
   const now = nowOf(ctx);
   const unpaid = {
-    AND: [reach.money, { status: { in: [...UNPAID_STATUSES] } }],
+    AND: [reach.money, { status: { in: [...UNPAID_STATUSES] } }, { amountDue: { gt: 0 } }],
   };
   // Late once the day it was due has gone by where the business is.
   const timeZone = await billingTimeZone(ctx.userId);

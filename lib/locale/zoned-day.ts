@@ -35,5 +35,19 @@ export function monthAt(at: Date, timeZone: string): { gte: Date; lt: Date } {
  * are. A date kept as its day alone, at midnight UTC, falls after it too.
  */
 export function startOfDayIn(day: string, timeZone: string): Date {
-  return zonedWallClockToInstant(day, "00:00", timeZone) ?? new Date(`${day}T00:00:00Z`);
+  const near = zonedWallClockToInstant(day, "00:00", timeZone);
+  if (!near) return new Date(NaN);
+  // On the day the clocks change it can be out by what they change by, which is
+  // at most an hour, and half an hour on Lord Howe Island.
+  for (const minutes of [-60, -30, 0, 30]) {
+    const at = new Date(near.getTime() + minutes * 60_000);
+    if (dayIn(at, timeZone) === day) return at;
+  }
+  return new Date(near.getTime() + 60 * 60_000);
+}
+
+/** A day on the calendar, such as 2027-02-28. */
+export function isDay(text: string): boolean {
+  const at = /^\d{4}-\d{2}-\d{2}$/.test(text) ? new Date(`${text}T00:00:00Z`) : null;
+  return at !== null && !Number.isNaN(at.getTime()) && at.toISOString().startsWith(text);
 }

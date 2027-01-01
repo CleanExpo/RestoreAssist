@@ -35,6 +35,8 @@ import {
 import { useOrganizationGst } from "@/hooks/use-organization-gst";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
 import { formatDate } from "@/lib/formatters";
+import { dayIn } from "@/lib/locale/zoned-day";
+import { readAllPages } from "@/lib/client/read-all-pages";
 import { writtenDay } from "@/lib/invoices/written-day";
 import {
   parseApiError,
@@ -178,7 +180,14 @@ export default function InvoiceDetailPage({
   const [paymentMethod, setPaymentMethod] = useState("BANK_TRANSFER");
   const [paymentReference, setPaymentReference] = useState("");
   const [paymentDay, setPaymentDay] = useState("");
-  const { today, ready: dayKnown, failed: dayFailed } = useOrganizationGst();
+  const { today: usualToday, ready: gstReady, failed: gstFailed } = useOrganizationGst();
+  // It comes with the invoice, so it doesn't hang on another answer.
+  const [timeZone, setTimeZone] = useState<string>();
+  const dayKnown = timeZone !== undefined || (gstReady && !gstFailed);
+  const today = useCallback(
+    () => (timeZone ? dayIn(new Date(), timeZone) : usualToday()),
+    [timeZone, usualToday],
+  );
   // The day is the business's own, and the person's once they have set it.
   const dayTyped = useRef(false);
   const [paymentNotes, setPaymentNotes] = useState("");
@@ -224,10 +233,12 @@ export default function InvoiceDetailPage({
     setLoadingVariations(true);
     setVariationsFailed(false);
     try {
-      const response = await fetch(`/api/invoices/${invoiceId}/variations`);
-      if (!response.ok) throw new Error(`Variations answered ${response.status}`);
-      const data = await response.json();
-      setVariations(data.variations ?? []);
+      const pages = await readAllPages<{ variations: VariationInvoice[]; next?: string | null }>(
+        `/api/invoices/${invoiceId}/variations`,
+        (body): body is { variations: VariationInvoice[] } => Array.isArray(body?.variations),
+        "The variations could not be loaded",
+      );
+      setVariations(pages?.flatMap((page) => page.variations) ?? []);
     } catch (error) {
       console.error("Failed to fetch variations:", error);
       setVariationsFailed(true);
@@ -251,7 +262,10 @@ export default function InvoiceDetailPage({
       const response = await fetch(`/api/invoices/${invoiceId}`);
       if (response.ok) {
         const data = await response.json();
-        if (isNewest()) setInvoice(data.invoice);
+        if (isNewest()) {
+          setInvoice(data.invoice);
+          setTimeZone(data.timeZone);
+        }
       } else {
         const problem = await parseApiError(response);
         if (!isNewest()) return;
@@ -295,20 +309,21 @@ export default function InvoiceDetailPage({
   };
 
   /** Today where the business is. Blank when that isn't known: it has to be said. */
-  const usualDay = () => (dayKnown && !dayFailed ? today() : "");
+  const usualDay = () => (dayKnown ? today() : "");
 
   // A payment left on the form keeps its day. Without one, it is the day it is
   // now, not the day the page was opened.
   const openPaymentForm = () => {
-    if (!paymentAmount && !paymentReference && !paymentNotes) dayTyped.current = false;
-    if (!dayTyped.current) setPaymentDay(usualDay());
+    const nothingTyped = !paymentAmount && !paymentReference && !paymentNotes;
+    if (nothingTyped) dayTyped.current = false;
+    if (nothingTyped || (!dayTyped.current && !paymentDay)) setPaymentDay(usualDay());
     setShowRecordPayment(true);
   };
 
   useEffect(() => {
-    if (showRecordPayment && !dayTyped.current) setPaymentDay(usualDay());
+    if (showRecordPayment && !dayTyped.current && !paymentDay) setPaymentDay(usualDay());
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once the business's day is known
-  }, [dayKnown, dayFailed, today]);
+  }, [dayKnown]);
 
   /**
    * Tells the person about a payment whose answer never came and which was
@@ -844,7 +859,14 @@ export default function InvoiceDetailPage({
         {invoice.sentDate && (
           <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
             <Mail className="h-4 w-4" />
-            <span>Sent {formatDate(invoice.sentDate)}</span>
+            <span>
+              Sent{" "}
+              {formatDate(
+                timeZone
+                  ? writtenDay(`${dayIn(new Date(invoice.sentDate), timeZone)}T00:00:00Z`)
+                  : invoice.sentDate,
+              )}
+            </span>
           </div>
         )}
         {invoice.paidDate && (
@@ -1375,7 +1397,8 @@ export default function InvoiceDetailPage({
                   id="payment-day"
                   type="date"
                   value={paymentDay}
-                  max={today()}
+                  // A day that isn't known to be the last one must not stop any.
+                  max={dayKnown ? today() : undefined}
                   onChange={(e) => {
                     dayTyped.current = true;
                     setPaymentDay(e.target.value);

@@ -38,10 +38,14 @@ export type PostedInvoice =
   /** `already`: an earlier try had made it. */
   | { kind: "made"; id: string; already: boolean }
   /** Nothing was sent, or the answer does not settle it. */
-  | { kind: "check-last" | "unanswered" | "refused"; message: string };
+  | { kind: "check-last" | "unanswered" | "refused"; message: string }
+  /** What it is made from has changed since it was shown. */
+  | { kind: "changed"; message: string };
 
 /** The server keeps an answer for a day. After that the key protects nothing. */
 const KEPT_MS = 23 * 60 * 60 * 1000;
+
+const KINDS = ["new-invoice", "new-variation"] as const;
 
 /** What is made, and where its notes are kept: for one person, and one kind. */
 interface Made {
@@ -66,27 +70,57 @@ function save(notes: string, sent: UnansweredInvoice): boolean {
   }
 }
 
+/** For a browser that keeps nothing for a tab: each form, while it is open. */
+const openDrafts = new Map<string, string>();
+const openForms = new Set<string>();
+
 /** This tab's form, the same after a reload, until its invoice is made. */
 function thisDraft(notes: string): string {
   const name = `${notes}draft`;
+  const draft = openDrafts.get(name) ?? crypto.randomUUID();
   try {
-    const draft = sessionStorage.getItem(name) ?? crypto.randomUUID();
-    sessionStorage.setItem(name, draft);
-    return draft;
+    const kept = sessionStorage.getItem(name) ?? draft;
+    sessionStorage.setItem(name, kept);
+    return kept;
   } catch {
-    return "";
+    openDrafts.set(name, draft);
+    return draft;
   }
+}
+
+/** The next thing typed in this tab is another form. */
+function endDraft(notes: string) {
+  const name = `${notes}draft`;
+  openDrafts.delete(name);
+  try {
+    sessionStorage.removeItem(name);
+  } catch {
+    // It was never kept there.
+  }
+}
+
+/**
+ * Call when a form is opened, and what it gives back when it is closed. A tab
+ * duplicated while the form is open is then the same form, and not a second one
+ * someone meant to fill in, also when neither was sent before.
+ */
+function openForm(userId: string, { notes }: Made): () => void {
+  if (!userId) return () => {};
+  openForms.add(notes);
+  thisDraft(notes);
+  return () => {
+    openForms.delete(notes);
+    endDraft(notes);
+  };
 }
 
 /** It was made. This tab's next invoice is another form. */
 function settle(notes: string, key: string) {
   const sent = readUnanswered(notes).find((one) => one.key === key);
   if (!sent || !save(notes, { ...sent, made: true })) forget(notes, key);
-  try {
-    sessionStorage.removeItem(`${notes}draft`);
-  } catch {
-    // The next invoice is then taken for this one only if it is the same.
-  }
+  endDraft(notes);
+  // Still open, with what was typed since: that is the next one.
+  if (openForms.has(notes)) thisDraft(notes);
 }
 
 function forget(notes: string, key: string) {
@@ -125,9 +159,29 @@ async function fingerprint(body: string): Promise<string> {
 
 type ChosenKey = { key: string } | { refused: "check-last" | "not-kept" };
 
+/**
+ * A note of one that was made is of no use after its day. Those of an original
+ * nobody opens again would otherwise stay for good.
+ */
+function forgetMadeLongAgo() {
+  for (const kind of KINDS) {
+    for (const sent of readUnanswered(`${kind}:`)) {
+      if (!sent.made || Date.now() - sent.at <= KEPT_MS) continue;
+      try {
+        for (const name of Object.keys(localStorage)) {
+          if (name.startsWith(`${kind}:`) && name.endsWith(sent.key)) localStorage.removeItem(name);
+        }
+      } catch {
+        // Tried again the next time.
+      }
+    }
+  }
+}
+
 /** The key to send these details under, or why they should not be sent. */
 function chooseKey(notes: string, details: string): Promise<ChosenKey> {
   return oneTabAtATime(notes, (): ChosenKey => {
+    forgetMadeLongAgo();
     const draft = thisDraft(notes);
     // One already made is of use only to a form that sent it. For any other,
     // the same details are another invoice.
@@ -165,19 +219,24 @@ const newInvoice = (userId: string): Made => ({
 export const postInvoiceOnce = (userId: string, payload: object) =>
   postOnce(userId, newInvoice(userId), payload);
 
+/** Call when the new invoice form opens, and what it returns when it closes. */
+export const openInvoiceForm = (userId: string) => openForm(userId, newInvoice(userId));
+
+const newVariation = (userId: string, invoiceId: string): Made => ({
+  notes: `new-variation:${userId}:${invoiceId}:`,
+  url: `/api/invoices/${invoiceId}/variations`,
+  idOf: (answer) => answer?.variation?.id,
+  name: "a variation",
+  look: "this invoice's variations",
+});
+
 /** Makes a variation of an invoice, once. */
 export const postVariationOnce = (userId: string, invoiceId: string, payload: object) =>
-  postOnce(
-    userId,
-    {
-      notes: `new-variation:${userId}:${invoiceId}:`,
-      url: `/api/invoices/${invoiceId}/variations`,
-      idOf: (answer) => answer?.variation?.id,
-      name: "a variation",
-      look: "this invoice's variations",
-    },
-    payload,
-  );
+  postOnce(userId, newVariation(userId, invoiceId), payload);
+
+/** Call when the variation form opens, and what it returns when it closes. */
+export const openVariationForm = (userId: string, invoiceId: string) =>
+  openForm(userId, newVariation(userId, invoiceId));
 
 export const CHECK_LAST_INVOICE = checkLast(newInvoice(""));
 export const NOT_KEPT = notKept(newInvoice(""));
@@ -229,11 +288,11 @@ async function postOnce(
       already: response.headers.get("Idempotent-Replayed") === "true",
     };
   }
-  // Refused for what it says. Any other answer, such as being signed out, says
-  // nothing about an earlier try.
-  if (response.status === 400 || response.status === 404) forget(made.notes, key);
+  // Refused for what it says, or for what has changed since. Any other answer,
+  // such as being signed out, says nothing about an earlier try.
+  if ([400, 404, 412].includes(response.status)) forget(made.notes, key);
   return {
-    kind: "refused",
+    kind: response.status === 412 ? "changed" : "refused",
     message: apiErrorMessage(answer) ?? `Failed to make ${made.name} (${response.status})`,
   };
 }

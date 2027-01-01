@@ -2,19 +2,24 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import {
-  calculateInvoiceTotals,
-  dollarsToCents,
-  lineSubtotalCents,
-} from "@/lib/invoices/calc";
-import {
-  getGstTreatmentForCurrency,
-  resolveLineGstRatePercent,
-} from "@/lib/gst-rules";
+import { Prisma } from "@prisma/client";
+import { applyInvoiceAdjustments, dollarsToCents } from "@/lib/invoices/calc";
+import { mergeAdjustments, NO_ADJUSTMENTS } from "@/lib/invoices/merge-adjustments";
+import { InvoiceInputError, readDate, readLines, readText } from "@/lib/invoices/read-invoice";
+import { placeOf, readPlace } from "@/lib/invoices/page-place";
+import { onlyIfStillReadable } from "@/lib/invoices/replayed-invoice";
+import { onBusinessDays } from "@/lib/invoices/written-day";
+import { dayIn } from "@/lib/locale/zoned-day";
+import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
 import { inheritGstRate } from "@/lib/invoices/inherit-gst-rate";
 import { MAX_CENTS, totalTooLarge, validateAdjustments } from "@/lib/invoices/validate-adjustments";
 import { strictNumber } from "@/lib/invoices/strict-number";
-import { withIdempotency } from "@/lib/idempotency";
+import {
+  completeIdempotentSuccessInTransaction,
+  getIdempotencyKey,
+  MAX_BODY_CACHE_BYTES,
+  withIdempotency,
+} from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertFinancialWriter } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
@@ -22,8 +27,14 @@ import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   invoiceSequenceScope,
   issueInvoiceNumber,
+  resyncInvoiceSequence,
 } from "@/lib/invoices/invoice-number";
-import { billingToday, daysLater, inBusinessDays } from "@/lib/invoices/billing-day";
+import { billingTimeZone, billingToday, daysLater } from "@/lib/invoices/billing-day";
+
+const VARIATIONS_A_PAGE = 200;
+
+/** Rolls back: the original isn't what the person saw when they typed this. */
+class OriginalChangedError extends Error {}
 
 // GET /api/invoices/[id]/variations - Get invoice variations
 export async function GET(
@@ -114,58 +125,63 @@ export async function GET(
       },
     };
 
-    const variations = await prisma.invoice.findMany({
-      where: {
-        originalInvoiceId: id,
-        ...(await ownRecords(session.user.id)),
-      },
-      include: variationsInclude,
-      orderBy: {
-        createdAt: "asc",
-      },
-      take: 200,
-    });
-
-    // If this invoice is itself a variation, get the original and all siblings
-    let original = null;
-    let allVariations = variations;
-
-    if (invoice.originalInvoiceId) {
-      original = await prisma.invoice.findUnique({
-        where: {
-          id: invoice.originalInvoiceId,
-          ...(await ownRecords(session.user.id)),
-        },
-        include: variationsInclude,
-      });
-
-      // The same refusal POST gives: never show an original held elsewhere.
-      if (!original) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "Invoice not found",
-          status: 404,
-        });
-      }
-
-      // Get all variations of the original
-      allVariations = await prisma.invoice.findMany({
-        where: {
-          originalInvoiceId: invoice.originalInvoiceId,
-          ...(await ownRecords(session.user.id)),
-        },
-        include: variationsInclude,
-        orderBy: {
-          createdAt: "asc",
-        },
-        take: 200,
+    // If this invoice is itself a variation, answer for its original, with
+    // every variation of that one.
+    const records = await ownRecords(session.user.id);
+    const original = invoice.originalInvoiceId
+      ? await prisma.invoice.findUnique({
+          where: { id: invoice.originalInvoiceId, ...records },
+          include: variationsInclude,
+        })
+      : invoice;
+    // The same refusal POST gives: never show an original held elsewhere.
+    if (!original) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Invoice not found",
+        status: 404,
       });
     }
 
-    const [first] = await inBusinessDays(session.user.id, [original ?? invoice]);
+    // The next page starts after the last one given, whatever was made since.
+    const after = request.nextUrl.searchParams.get("after");
+    const last = after === null ? null : readPlace(after);
+    if (after !== null && !last) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "after must come from the page before",
+        status: 400,
+      });
+    }
+    const found = await prisma.invoice.findMany({
+      where: {
+        originalInvoiceId: original.id,
+        ...records,
+        ...(last && {
+          AND: [
+            {
+              OR: [
+                { createdAt: { gt: last.at } },
+                { createdAt: last.at, id: { gt: last.id } },
+              ],
+            },
+          ],
+        }),
+      },
+      include: variationsInclude,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: VARIATIONS_A_PAGE + 1,
+    });
+    const page = found.slice(0, VARIATIONS_A_PAGE);
+    const end = page.at(-1);
+
+    const timeZone = await billingTimeZone(session.user.id);
     return NextResponse.json({
-      original: first,
-      variations: await inBusinessDays(session.user.id, allVariations),
+      original: onBusinessDays(original, timeZone),
+      variations: page.map((variation) => onBusinessDays(variation, timeZone)),
+      next: end && found.length > VARIATIONS_A_PAGE ? placeOf(end.createdAt, end.id) : null,
+      today: dayIn(new Date(), timeZone),
+      timeZone,
     });
   } catch (error) {
     console.error("Error fetching invoice variations:", error);
@@ -211,7 +227,7 @@ export async function POST(
   // RA-1266: Idempotency-Key prevents duplicate variation orders — a
   // double-submit would create two variation invoices against the same
   // base, each issued to the customer.
-  return withIdempotency(request, userId, async (rawBody) => {
+  const response = await withIdempotency(request, userId, async (rawBody) => {
     try {
       let body: any;
       try {
@@ -230,73 +246,12 @@ export async function POST(
           status: 400,
         });
       }
-      const {
-        notes,
-        lineItems,
-        discountAmount,
-        discountPercentage,
-        shippingAmount,
-        terms,
-      } = body;
-
+      const { lineItems, discountAmount, discountPercentage, shippingAmount } = body;
       if (!Array.isArray(lineItems) || lineItems.length === 0) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "At least one line item is required",
-          status: 400,
-        });
+        throw new InvoiceInputError("At least one line item is required");
       }
-
-      for (let index = 0; index < lineItems.length; index++) {
-        const item = lineItems[index];
-        if (!item || typeof item !== "object" || Array.isArray(item)) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} must be a line`,
-            fields: { [`lineItems.${index}`]: "Must be a line" },
-            status: 400,
-          });
-        }
-        const quantity = strictNumber(item.quantity);
-        const unitPriceDollars = strictNumber(item.unitPrice);
-        if (!Number.isFinite(quantity) || quantity < 0) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} has an invalid quantity — must be a non-negative number`,
-            status: 400,
-          });
-        }
-        if (!Number.isFinite(unitPriceDollars)) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} has an invalid unit price`,
-            status: 400,
-          });
-        }
-        // Allow omitted gstRate (resolved via parent inherit below). Explicit
-        // 0 must remain valid — never coerce with `|| 10` (RA-7096).
-        if (
-          item.gstRate !== undefined &&
-          item.gstRate !== null &&
-          (!Number.isFinite(Number(item.gstRate)) || Number(item.gstRate) < 0)
-        ) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} has an invalid GST rate`,
-            status: 400,
-          });
-        }
-        if (
-          typeof item.description !== "string" ||
-          !item.description.trim()
-        ) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: `Line item ${index + 1} requires a description`,
-            status: 400,
-          });
-        }
-      }
+      const notes = readText(body.notes, "notes");
+      const terms = readText(body.terms, "terms");
 
       // RA-9280: a variation always belongs to the original invoice. Opened from
       // another variation, it is still priced, addressed and logged against the
@@ -347,64 +302,52 @@ export async function POST(
         originalInvoice.lineItems,
         gstTreatment.ratePercent,
       );
-      const lineGstRate = (item: { gstRate?: unknown }) =>
-        item.gstRate === undefined ||
-        item.gstRate === null ||
-        item.gstRate === ""
-          ? inheritedGstRate
-          : resolveLineGstRatePercent(item.gstRate, gstTreatment);
-
-      const lineItemsForCalc = lineItems.map((item: any) => ({
-        quantity: Number(item.quantity),
-        unitPrice: dollarsToCents(Number(item.unitPrice)),
-        gstRate: lineGstRate(item),
-      }));
-      const discountAmountCents = discountAmount
-        ? dollarsToCents(strictNumber(discountAmount))
-        : null;
-      const shippingAmountCents = shippingAmount
-        ? dollarsToCents(strictNumber(shippingAmount))
-        : null;
-      const discountPercentageNum = discountPercentage
-        ? strictNumber(discountPercentage)
-        : null;
-
-      // Pre-discount line subtotal for adjustment bounds (mirrors create route).
-      const preDiscountSubtotal = lineItemsForCalc.reduce(
-        (sum: number, item: { quantity: number; unitPrice: number }) =>
-          sum + lineSubtotalCents(Number(item.quantity), Number(item.unitPrice)),
-        0,
+      // Priced in dollars here, and read by the rules every invoice is read by.
+      const { lines, subtotalExGST, gstAmount } = readLines(
+        lineItems.map((item) =>
+          item && typeof item === "object" && !Array.isArray(item)
+            ? { ...item, id: null, estimateLineItemId: null, unitPrice: dollarsToCents(strictNumber(item.unitPrice)) }
+            : item,
+        ),
+        gstTreatment,
+        { isVariation: true, unnamedRate: inheritedGstRate },
       );
-      const adjustmentError = validateAdjustments(
-        request,
-        {
-          discountAmount: discountAmountCents,
-          discountPercentage: discountPercentageNum,
-          shippingAmount: shippingAmountCents,
-        },
-        preDiscountSubtotal,
-      );
+      const inCents = (dollars: unknown) =>
+        dollars === undefined || dollars === null || dollars === ""
+          ? null
+          : dollarsToCents(strictNumber(dollars));
+      const sentAdjustments = {
+        discountAmount: inCents(discountAmount),
+        discountPercentage,
+        shippingAmount: inCents(shippingAmount),
+      };
+      const adjustmentError = validateAdjustments(request, sentAdjustments, subtotalExGST);
       if (adjustmentError) return adjustmentError;
 
-      // RA-7096 — use the existing single source of truth (lib/invoices/calc.ts).
-      const totals = calculateInvoiceTotals({
-        lineItems: lineItemsForCalc,
-        discountAmount: discountAmountCents,
-        discountPercentage: discountPercentageNum,
-        shippingAmount: shippingAmountCents,
-        defaultGstRatePercent: gstTreatment.ratePercent,
-      });
-      const subtotal = totals.subtotalExGST;
-      const gst = totals.gstAmount;
-      const total = totals.totalIncGST;
-      if (
-        Math.abs(total) > MAX_CENTS ||
-        lineItemsForCalc.some(
-          ({ quantity, unitPrice }: { quantity: number; unitPrice: number }) =>
-            Math.abs(unitPrice) > MAX_CENTS || Math.abs(quantity * unitPrice) > MAX_CENTS,
-        )
-      ) {
-        return totalTooLarge(request);
+      // One discount, as numbers. What is stored is what the totals used.
+      const adjustments = mergeAdjustments(NO_ADJUSTMENTS, sentAdjustments);
+      const totals = applyInvoiceAdjustments(
+        { subtotalExGST, gstAmount },
+        adjustments,
+        gstTreatment.ratePercent,
+      );
+      if (Math.abs(totals.totalIncGST) > MAX_CENTS) return totalTooLarge(request);
+
+      // A page from before these rules could make the same variation twice, or
+      // make one of an invoice that has changed since.
+      const keyResult = getIdempotencyKey(request);
+      const key = keyResult.ok ? keyResult.key : null;
+      if (key === null || body.expectedUpdatedAt === undefined) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This page is out of date, so no variation was made. Look in this invoice's variations for it, then reload this page and try again if it is not there.",
+          status: 409,
+        });
+      }
+      const openedAt = readDate(body.expectedUpdatedAt, "expectedUpdatedAt");
+      if (originalInvoice.updatedAt.getTime() !== openedAt?.getTime()) {
+        throw new OriginalChangedError();
       }
 
       // RA-7097 — sequence + create + audit logs in one transaction so a
@@ -414,20 +357,23 @@ export async function POST(
       const year = invoiceDate.getUTCFullYear();
       const dueDate = daysLater(invoiceDate, 30);
 
-      const discountAmountPersisted = discountAmount
-        ? dollarsToCents(strictNumber(discountAmount))
-        : 0;
-      const discountPercentagePersisted = discountPercentage
-        ? strictNumber(discountPercentage)
-        : null;
-      const shippingAmountPersisted = shippingAmount
-        ? dollarsToCents(strictNumber(shippingAmount))
-        : 0;
-
       // One number sequence per business, not per staff member.
       const sequenceScope = await invoiceSequenceScope(userId);
 
-      const variation = await prisma.$transaction(async (tx) => {
+      const makeVariation = () => prisma.$transaction(async (tx) => {
+        // Who it is for and how it is taxed come from the original, so nobody
+        // may change that while this one is being made from it.
+        await tx.$queryRaw(
+          Prisma.sql`SELECT "id" FROM "Invoice" WHERE "id" = ${originalInvoice.id} FOR SHARE`,
+        );
+        const now = await tx.invoice.findUnique({
+          where: { id: originalInvoice.id },
+          select: { updatedAt: true },
+        });
+        if (now?.updatedAt.getTime() !== originalInvoice.updatedAt.getTime()) {
+          throw new OriginalChangedError();
+        }
+
         const issued = await issueInvoiceNumber(tx, sequenceScope, year);
         const invoiceNumber = `${issued.invoiceNumber}-V`;
 
@@ -442,15 +388,13 @@ export async function POST(
             customerPhone: originalInvoice.customerPhone,
             customerAddress: originalInvoice.customerAddress,
             customerABN: originalInvoice.customerABN,
-            subtotalExGST: subtotal,
-            gstAmount: gst,
-            totalIncGST: total,
-            amountDue: total,
+            ...totals,
+            amountDue: totals.totalIncGST,
             // RA-8070: without it an NZD invoice's variation is stored as AUD.
             currency,
-            discountAmount: discountAmountPersisted,
-            discountPercentage: discountPercentagePersisted,
-            shippingAmount: shippingAmountPersisted,
+            discountAmount: adjustments.discountAmount ?? 0,
+            discountPercentage: adjustments.discountPercentage,
+            shippingAmount: adjustments.shippingAmount ?? 0,
             notes:
               notes || `Variation of invoice ${originalInvoice.invoiceNumber}`,
             terms: terms || originalInvoice.terms,
@@ -462,33 +406,7 @@ export async function POST(
             templateId: originalInvoice.templateId,
             userId: userId,
             lineItems: {
-              create: lineItems.map((item: any, index: number) => {
-                // Derive each line from the SAME per-item maths calc.ts uses for
-                // the header: cents first, then multiply by quantity. Computing
-                // `qty * unitPrice * 100` here instead differs by a cent whenever
-                // quantity is fractional (InvoiceLineItem.quantity is Float —
-                // hours and m² are normal on a restoration invoice), which would
-                // make the header disagree with the sum of its own lines.
-                const unitPriceCents = dollarsToCents(Number(item.unitPrice));
-                const lineSubtotal = lineSubtotalCents(
-                  Number(item.quantity),
-                  unitPriceCents,
-                );
-                const gstRate = lineGstRate(item);
-                const lineGst = Math.round(lineSubtotal * (gstRate / 100));
-
-                return {
-                  description: item.description,
-                  category: item.category || null,
-                  quantity: Number(item.quantity),
-                  unitPrice: unitPriceCents,
-                  subtotal: lineSubtotal,
-                  gstRate,
-                  gstAmount: lineGst,
-                  total: lineSubtotal + lineGst,
-                  sortOrder: index,
-                };
-              }),
+              create: lines.map(({ fields }) => ({ ...fields, category: fields.category || null })),
             },
           },
           include: {
@@ -541,13 +459,64 @@ export async function POST(
           },
         });
 
+        // Kept with the variation, so a retry after a lost answer gets this one
+        // back, however long the first answer was in coming.
+        const answer = JSON.stringify({ variation: created });
+        const kept = await completeIdempotentSuccessInTransaction({
+          tx,
+          scope: userId,
+          key,
+          method: "POST",
+          path: request.nextUrl.pathname,
+          rawBody,
+          responseBody:
+            answer.length > MAX_BODY_CACHE_BYTES
+              ? JSON.stringify({ variation: { id: created.id, invoiceNumber } })
+              : answer,
+          responseStatus: 201,
+        });
+        if (!kept) throw new Error("Another request holds this variation's key");
+
         return created;
       });
 
-      return NextResponse.json({ variation }, { status: 201 });
+      let variation;
+      try {
+        variation = await makeVariation();
+      } catch (error) {
+        if ((error as { code?: string } | null)?.code !== "P2002") throw error;
+        // The sequence can be behind the numbers in use, as after an import.
+        await resyncInvoiceSequence(sequenceScope, year);
+        variation = await makeVariation();
+      }
+
+      return NextResponse.json(
+        { variation },
+        {
+          status: 201,
+          headers: { "X-RestoreAssist-Idempotency-Completed-In-Transaction": "true" },
+        },
+      );
     } catch (error) {
+      if (error instanceof InvoiceInputError) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: error.message,
+          status: 400,
+          fields: error.fields,
+        });
+      }
+      if (error instanceof OriginalChangedError) {
+        return apiError(request, {
+          code: "PRECONDITION_FAILED",
+          message:
+            "The original invoice was changed after you opened this page, so no variation was made. Check it, then save again.",
+          status: 412,
+        });
+      }
       console.error("Error creating invoice variation:", error);
       return fromException(request, error, { stage: "create-variation" });
     }
-  });
+  }, { successCompletedInHandler: "when-marked" });
+  return onlyIfStillReadable(request, response, userId, "variation");
 }

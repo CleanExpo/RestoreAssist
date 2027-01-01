@@ -1,4 +1,4 @@
-import { dayIn, startOfDayIn } from "@/lib/locale/zoned-day";
+import { dayIn, isDay, startOfDayIn } from "@/lib/locale/zoned-day";
 
 /**
  * The day an invoice date was written as, for showing or editing it. One written
@@ -54,11 +54,13 @@ export function onBusinessDays<T extends object>(row: T, timeZone: string): T {
   return given;
 }
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** A moment written out in full, with its time zone, such as 2027-01-31T09:30:00Z. */
+const MOMENT = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * From one day to another where the business is, both included, whether the
- * date was kept as a day or as a moment. Null when one of them isn't a date.
+ * date was kept as a day or as a moment. Null when one of them isn't on the
+ * calendar, or the last comes before the first.
  */
 export function betweenDays(
   from: string | null,
@@ -66,13 +68,20 @@ export function betweenDays(
   timeZone: string,
 ): { gte?: Date; lt?: Date; lte?: Date } | null {
   const range: { gte?: Date; lt?: Date; lte?: Date } = {};
-  if (from) range.gte = DAY.test(from) ? startOfDayIn(from, timeZone) : new Date(from);
-  if (to && DAY.test(to)) {
+  const isMoment = (text: string) => isDay(MOMENT.exec(text)?.[1] ?? "");
+  if (from) {
+    if (!isDay(from) && !isMoment(from)) return null;
+    range.gte = isDay(from) ? startOfDayIn(from, timeZone) : new Date(from);
+  }
+  if (to && isDay(to)) {
     const next = new Date(new Date(`${to}T00:00:00Z`).getTime() + 86_400_000);
-    if (Number.isNaN(next.getTime())) return null;
     range.lt = startOfDayIn(next.toISOString().slice(0, 10), timeZone);
   } else if (to) {
+    if (!isMoment(to)) return null;
     range.lte = new Date(to);
   }
-  return Object.values(range).some((at) => Number.isNaN(at.getTime())) ? null : range;
+  const { gte, lt, lte } = range;
+  if ([gte, lt, lte].some((at) => at && Number.isNaN(at.getTime()))) return null;
+  if (gte && ((lt && lt <= gte) || (lte && lte < gte))) return null;
+  return range;
 }

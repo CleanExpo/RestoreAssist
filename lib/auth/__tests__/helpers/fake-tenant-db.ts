@@ -18,6 +18,8 @@ export const failing = new Set<string>();
 export function seed(next: Record<string, Row[]>): void {
   for (const key of Object.keys(tables)) delete tables[key];
   Object.assign(tables, next);
+  // The columns an invoice has by default.
+  if (next.invoice) tables.invoice = next.invoice.map((row) => ({ currency: "AUD", ...row }));
   calls.length = 0;
   failing.clear();
   fakePrisma.$queryRaw.mockClear();
@@ -199,7 +201,7 @@ function modelApi(model: string) {
   };
 }
 
-export const fakePrisma = {
+export const fakePrisma: any = {
   user: modelApi("user"),
   inspection: modelApi("inspection"),
   moistureReading: modelApi("moistureReading"),
@@ -213,7 +215,10 @@ export const fakePrisma = {
   waterDamageClassification: modelApi("waterDamageClassification"),
   // Hand-written SQL cannot be evaluated here, and no figure may depend on it.
   $queryRaw: vi.fn(async () => []),
-  $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+  $transaction: vi.fn(
+    async (ops: Promise<unknown>[] | ((tx: unknown) => unknown), _options?: object): Promise<unknown> =>
+      typeof ops === "function" ? ops(fakePrisma) : Promise.all(ops),
+  ),
 };
 
 /** One business with an owner, a manager and a technician, and one other business. */

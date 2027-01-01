@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { withAppliedCredit } from "@/lib/invoices/credit-evidence";
 import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoicePDF } from "@/lib/invoices/pdf-generator";
+import { invoiceIssuer } from "@/lib/invoices/invoice-issuer";
 import { billingTimeZone } from "@/lib/invoices/billing-day";
 import { onBusinessDays } from "@/lib/invoices/written-day";
 import { dayIn } from "@/lib/locale/zoned-day";
@@ -89,14 +90,15 @@ export async function GET(
 
     // Prepare business info
     // The business is the seller, whoever on staff raised the invoice.
-    const businessInfo = invoiceSeller(invoice.user);
+    const issuer = await invoiceIssuer(invoice);
+    const businessInfo = issuer?.seller ?? invoiceSeller(invoice.user);
 
     // Generate PDF
     // `notes` is internal (Prisma: `// Internal notes`; dashboard editor:
     // "Internal notes (not visible to customer)") and MUST NOT be passed
     // to the customer-facing PDF generator. The generator's input
     // contract has no `notes` field by design.
-    const timeZone = await billingTimeZone(session.user.id);
+    const timeZone = issuer?.timeZone ?? (await billingTimeZone(session.user.id));
     const dated = onBusinessDays(invoice, timeZone);
     const pdfBytes = await generateInvoicePDF({
       today: dayIn(new Date(), timeZone),

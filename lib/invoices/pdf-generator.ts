@@ -1558,8 +1558,18 @@ const SPELLED_OUT =
 const printable = <T extends string | null | undefined>(text: T) =>
   (text ? sanitizeTextForPDF(text) : text) as T;
 
-/** An email or web address: what comes before its domain, and the domain. */
-const ADDRESS = /([^\s@<>(),;]+@|https?:\/\/|\bwww\.)([^\s@<>(),;:/?#"']+)/giu;
+/** An email address: what comes before its domain, and the domain. */
+const EMAIL = /([^\s@<>(),;]+@)([^\s@<>(),;:/?#"']+)/giu;
+
+/**
+ * A web address: how it starts, its domain, and the page on it. One that starts
+ * with its domain is told by an ending that domains have.
+ */
+const WEB =
+  /(?<![\p{L}\p{N}@.-])(https?:\/\/|www\.|(?=[\p{L}\p{N}-][\p{L}\p{N}\p{M}.-]*\.(?:com|net|org|edu|gov|info|biz|app|dev|shop|online|site|example|test|[a-z]{2})(?![\p{L}\p{N}@-])))([^\s@<>(),;:/?#"'\u2018-\u201D\u2026]+)([:/?#][^\s<>"'\u2018-\u201D\u2026]*)?/giu;
+
+/** Pictures, and the marks that change how one looks. */
+const PICTURES = /(?:(?![\u00A1-\u00FF])[\p{Extended_Pictographic}\p{Cf}\p{M}])+/gu;
 
 /** What the PDF's own fonts can print as it is. */
 const PRINTS = /^[\x20-\x7E\u00A1-\u00FF]*$/;
@@ -1580,6 +1590,15 @@ function plainAddress(whole: string, before: string, domain: string): string {
   }
 }
 
+/** A page on a site has one other spelling too, with each sign as its code. */
+function plainWebAddress(whole: string, start: string, domain: string, page = ""): string {
+  if (PRINTS.test(whole)) return whole;
+  return (
+    plainAddress(start + domain, start, domain) +
+    page.replace(/[^\x20-\x7E\u00A1-\u00FF]/gu, (sign) => encodeURIComponent(sign))
+  );
+}
+
 /**
  * Text the PDF's own fonts can print. What they lack is written another way
  * that means the same, or marked with a question mark. It is never left out or
@@ -1591,7 +1610,11 @@ function sanitizeTextForPDF(text: string): string {
     .replace(/[\t\r\n\v\f]+/g, " ") // What is left of tabs and line breaks
     .replace(/[\x00-\x1F\x7F]/g, "") // Control characters have no shape
     .replace(/[\u200B\u200C\u2063\u2028\u2029]/g, " ") // They keep two things apart
-    .replace(ADDRESS, plainAddress)
+    .replace(EMAIL, plainAddress)
+    .replace(WEB, plainWebAddress)
+    .replace(/\u{1F7F0}/gu, "=")
+    .replace(/\u27A1\uFE0F?/g, "->")
+    .replace(/\u2B05\uFE0F?/g, "<-")
     .replace(/[\u2795\uFE62\uFF0B]/g, "+")
     .replace(/[\u2715\u2716\u2A2F\u274C\u274E]/g, "x")
     .replace(/[\u2796\uFE63]/g, "-")
@@ -1617,7 +1640,18 @@ function sanitizeTextForPDF(text: string): string {
     .replace(/[\u2080-\u208E\u2090-\u209C]+/g, (below) => `_${plainSigns(below.normalize("NFKD"))}`);
   // They have Western European letters. Another letter keeps its plain form:
   // the macron goes, not the letter. One without a plain form is marked.
-  return plainSigns(composed).replace(/[^\x00-\x7F\u00A1-\u00FF\u20AC\u2022]/gu, (char) => {
+  return plainSigns(composed)
+    // A picture has no plain form and goes, unless what is on either side of it
+    // would then read as one: 4 and 5 are not 45.
+    .replace(PICTURES, (run, at: number, all: string) =>
+      /\p{Extended_Pictographic}/u.test(run)
+        ? /[\p{L}\p{N}%)]$/u.test(all.slice(Math.max(0, at - 2), at)) &&
+          /^(?:[\p{L}\p{N}$\u20AC(+-]|\.\d)/u.test(all.slice(at + run.length))
+          ? "?"
+          : ""
+        : run,
+    )
+    .replace(/[^\x00-\x7F\u00A1-\u00FF\u20AC\u2022]/gu, (char) => {
     const plain = SPELLED_OUT.test(char)
       ? plainSigns(char.normalize("NFKD"))
           // The 2 and 3 of a square or cubic unit.

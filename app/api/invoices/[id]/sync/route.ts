@@ -7,6 +7,7 @@ import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth
 import type { Integration, InvoiceStatus } from "@prisma/client";
 import { externalTotalProblem } from "@/lib/integrations/external-total";
 import { isDraft } from "@/lib/invoice-status";
+import { inBusinessDays } from "@/lib/invoices/billing-day";
 import { syncInvoiceToXero } from "@/lib/integrations/xero";
 import { syncInvoiceToQuickBooks } from "@/lib/integrations/quickbooks";
 import { syncInvoiceToMYOB } from "@/lib/integrations/myob";
@@ -246,8 +247,11 @@ export async function POST(
           !invoice.externalSyncProvider || invoice.externalSyncProvider.toUpperCase() === PROVIDER
             ? invoice.externalInvoiceId
             : await numberIn(PROVIDER, id);
+        // The days the invoice says, not the ones an older one's time falls on in
+        // the accounting system's own zone.
+        const [dated] = await inBusinessDays(userId, [invoice]);
         const toSend = {
-          ...invoice,
+          ...dated,
           externalInvoiceId: there,
           externalSyncProvider: PROVIDER,
           mayBeThere: !there && invoice.externalSyncStatus != null,

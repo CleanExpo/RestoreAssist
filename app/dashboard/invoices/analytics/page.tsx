@@ -12,6 +12,7 @@ import {
   DollarSign,
 } from "lucide-react";
 import Link from "next/link";
+import { inOneCurrency } from "@/lib/invoices/in-one-currency";
 import { useEffect, useState } from "react";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -36,6 +37,8 @@ interface AnalyticsData {
   statusCounts: Record<string, number>;
   ageing: AgingBucket[];
   topClients: TopClient[];
+  currency?: string;
+  otherCurrencies?: string[];
 }
 
 interface AgingBucket {
@@ -148,6 +151,10 @@ export default function InvoiceAnalyticsPage() {
           </div>
         </div>
       </div>
+
+      {!loading && !error && inOneCurrency(analytics) && (
+        <p className="text-sm text-slate-500 dark:text-slate-400">{inOneCurrency(analytics)}</p>
+      )}
 
       {/* Error state */}
       {error && (

@@ -19,8 +19,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { paymentAmountToDollars } from "@/lib/invoices/payment-amount";
 import { toCsv } from "@/lib/csv/csv-cell";
-import { apiErrorMessage } from "@/lib/api-error-message";
-import { useOrganizationGst } from "@/hooks/use-organization-gst";
+import { readAllPages } from "@/lib/client/read-all-pages";
+import { dayIn } from "@/lib/locale/zoned-day";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -37,6 +37,7 @@ interface Payment {
   paymentMethod: string;
   reference: string | null;
   amount: number; // dollars (API cents divided by 100)
+  currency: string;
   reconciled: boolean;
   reconciledAt: string | null;
   externalProvider: string | null;
@@ -46,8 +47,17 @@ interface Payment {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function formatCurrency(amount: number): string {
-  return `$${amount.toFixed(2)}`;
+/** With its currency in front when there is more than one to tell apart. */
+function formatCurrency(amount: number, currency = ""): string {
+  return `${currency && `${currency} `}${amount < 0 ? "-" : ""}$${Math.abs(amount).toFixed(2)}`;
+}
+
+interface PaymentsPage {
+  payments: any[];
+  next?: string | null;
+  truncated?: boolean;
+  /** Where the business keeps its days. */
+  timeZone: string;
 }
 
 function formatDate(dateStr: string): string {
@@ -96,9 +106,12 @@ const PAGE_SIZE = 25;
 
 export default function PaymentRegisterPage() {
   const [allPayments, setAllPayments] = useState<Payment[]>([]);
-  const { today } = useOrganizationGst();
+  const [timeZone, setTimeZone] = useState<string>();
+  /** Being ticked or unticked, and not yet confirmed. */
+  const [saving, setSaving] = useState<ReadonlySet<string>>(new Set());
   /** The load on its way. An older one that is slow must not replace it. */
   const loadId = useRef(0);
+  const loadsUnderWay = useRef(0);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
@@ -118,6 +131,7 @@ export default function PaymentRegisterPage() {
 
   const fetchPayments = useCallback(async () => {
     const load = ++loadId.current;
+    loadsUnderWay.current++;
     setLoading(true);
     setFetchError(null);
     try {
@@ -132,18 +146,15 @@ export default function PaymentRegisterPage() {
         );
 
       // Every page of them: the totals and the export are of them all.
-      const received: any[] = [];
-      for (let next: string | null = ""; next !== null; ) {
-        if (next) params.set("after", next);
-        const res = await fetch(`/api/invoices/payments?${params}`);
-        const body = await res.json().catch(() => null);
-        if (load !== loadId.current) return;
-        if (!res.ok || !Array.isArray(body?.payments)) {
-          throw new Error(apiErrorMessage(body) ?? "Failed to load payments");
-        }
-        received.push(...body.payments);
-        next = body.next ?? null;
-      }
+      const pages = await readAllPages<PaymentsPage>(
+        `/api/invoices/payments?${params}`,
+        (body): body is PaymentsPage =>
+          Array.isArray(body?.payments) && typeof body.timeZone === "string",
+        "Failed to load payments",
+        () => load === loadId.current,
+      );
+      if (!pages) return;
+      const received = pages.flatMap(({ payments }) => payments);
 
       // Normalise API shape → our Payment interface
       const normalised: Payment[] = received.map(
@@ -157,6 +168,7 @@ export default function PaymentRegisterPage() {
           paymentMethod: p.paymentMethod,
           reference: p.reference ?? null,
           amount: paymentAmountToDollars(p.amount),
+          currency: p.currency ?? "AUD",
           reconciled: p.reconciled,
           reconciledAt: p.reconciledAt
             ? p.reconciledAt.substring(0, 10)
@@ -166,6 +178,7 @@ export default function PaymentRegisterPage() {
       );
 
       setAllPayments(normalised);
+      setTimeZone(pages[0].timeZone);
     } catch (err) {
       if (load !== loadId.current) return;
       setAllPayments([]);
@@ -173,9 +186,12 @@ export default function PaymentRegisterPage() {
         err instanceof Error ? err.message : "Failed to load payments",
       );
     } finally {
+      loadsUnderWay.current--;
       if (load === loadId.current) setLoading(false);
     }
   }, [fromDate, toDate, methodFilter, reconciledFilter]);
+  const newestFetch = useRef(fetchPayments);
+  newestFetch.current = fetchPayments;
 
   useEffect(() => {
     fetchPayments();
@@ -190,7 +206,15 @@ export default function PaymentRegisterPage() {
   // Filtered + paginated data
   // ---------------------------------------------------------------------------
 
-  const filtered = allPayments.filter((p) => {
+  // One ticked under a filter it no longer fits leaves the list once saved.
+  const kept = allPayments.filter(
+    (p) =>
+      reconciledFilter === "ALL" ||
+      saving.has(p.id) ||
+      p.reconciled === (reconciledFilter === "RECONCILED"),
+  );
+
+  const filtered = kept.filter((p) => {
     if (search) {
       const q = search.toLowerCase();
       if (
@@ -204,22 +228,38 @@ export default function PaymentRegisterPage() {
   });
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
   const paginated = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   // ---------------------------------------------------------------------------
   // Stats (computed from unfiltered allPayments, scoped to current month)
   // ---------------------------------------------------------------------------
 
-  const thisMonth = today().slice(0, 7);
-  const mtdPayments = allPayments.filter((p) => p.paymentDate.startsWith(thisMonth));
+  // What was loaded last is not what the filters now ask for, and what could not
+  // be loaded is not nothing.
+  const known = !loading && !fetchError && timeZone !== undefined;
+  const today = timeZone ? dayIn(new Date(), timeZone) : "";
+  const thisMonth = today.slice(0, 7);
+  const mtdPayments = known ? kept.filter((p) => p.paymentDate.startsWith(thisMonth)) : [];
 
-  const totalReceivedMTD = mtdPayments.reduce((sum, p) => sum + p.amount, 0);
-  const unreconciledCount = allPayments.filter((p) => !p.reconciled).length;
+  const currencies = [...new Set(kept.map((p) => p.currency))].sort();
+  const shown = (amount: number, currency: string) =>
+    formatCurrency(amount, currencies.length > 1 ? currency : "");
+  // Each currency on its own: dollars of two countries don't add up.
+  const receivedMTD = (currencies.length ? currencies : ["AUD"]).map((currency) =>
+    shown(
+      mtdPayments.reduce((cents, p) => (p.currency === currency ? cents + Math.round(p.amount * 100) : cents), 0) / 100,
+      currency,
+    ),
+  );
+  const unreconciledCount = kept.filter((p) => !p.reconciled).length;
   const mtdCount = mtdPayments.length;
 
   // From the day on the invoice to the day the money came.
   const avgDaysToPay = (() => {
-    const withDates = allPayments.filter(
+    const withDates = kept.filter(
       (p) => p.paymentDate && p.invoiceDate,
     );
     if (withDates.length === 0) return 0;
@@ -237,6 +277,7 @@ export default function PaymentRegisterPage() {
 
   const handleReconcileToggle = async (paymentId: string, current: boolean) => {
     const newValue = !current;
+    setSaving((now) => new Set(now).add(paymentId));
 
     // Optimistic update
     setAllPayments((prev) =>
@@ -260,6 +301,12 @@ export default function PaymentRegisterPage() {
         body: JSON.stringify({ id: paymentId, reconciled: newValue }),
       });
       if (!res.ok) throw new Error("PATCH failed");
+      // A list asked for before this was saved can have come, or can still
+      // come, with how it was.
+      setAllPayments((prev) =>
+        prev.map((p) => (p.id === paymentId ? { ...p, reconciled: newValue } : p)),
+      );
+      if (loadsUnderWay.current > 0) void newestFetch.current();
     } catch {
       // Revert optimistic update
       setAllPayments((prev) =>
@@ -274,6 +321,12 @@ export default function PaymentRegisterPage() {
         ),
       );
       toast.error("Failed to update reconciliation status. Please try again.");
+    } finally {
+      setSaving((now) => {
+        const left = new Set(now);
+        left.delete(paymentId);
+        return left;
+      });
     }
   };
 
@@ -289,6 +342,7 @@ export default function PaymentRegisterPage() {
       "Method",
       "Reference",
       "Amount",
+      "Currency",
       "Reconciled",
       "Source",
     ];
@@ -299,6 +353,7 @@ export default function PaymentRegisterPage() {
       methodLabel(p.paymentMethod),
       p.reference ?? "",
       p.amount.toFixed(2),
+      p.currency,
       p.reconciled ? "Yes" : "No",
       p.externalProvider ?? "Manual",
     ]);
@@ -309,7 +364,7 @@ export default function PaymentRegisterPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `payment-register-${today()}.csv`;
+    link.download = `payment-register-${today}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -344,7 +399,7 @@ export default function PaymentRegisterPage() {
           onClick={handleExportCSV}
           variant="outline"
           className="gap-2"
-          disabled={loading || !!fetchError || filtered.length === 0}
+          disabled={!known || saving.size > 0 || filtered.length === 0}
         >
           <Download className="h-4 w-4" />
           Export CSV
@@ -377,7 +432,7 @@ export default function PaymentRegisterPage() {
           </CardHeader>
           <CardContent>
             <p className="text-2xl font-bold">
-              {formatCurrency(totalReceivedMTD)}
+              {known ? receivedMTD.map((line) => <span key={line} className="block">{line}</span>) : "—"}
             </p>
           </CardContent>
         </Card>
@@ -390,7 +445,7 @@ export default function PaymentRegisterPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-2xl font-bold">{unreconciledCount}</p>
+            <p className="text-2xl font-bold">{known ? unreconciledCount : "—"}</p>
           </CardContent>
         </Card>
 
@@ -402,7 +457,7 @@ export default function PaymentRegisterPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-2xl font-bold">{avgDaysToPay}</p>
+            <p className="text-2xl font-bold">{known ? avgDaysToPay : "—"}</p>
           </CardContent>
         </Card>
 
@@ -414,7 +469,7 @@ export default function PaymentRegisterPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-2xl font-bold">{mtdCount}</p>
+            <p className="text-2xl font-bold">{known ? mtdCount : "—"}</p>
           </CardContent>
         </Card>
       </div>
@@ -650,11 +705,12 @@ export default function PaymentRegisterPage() {
                       {payment.reference || "—"}
                     </td>
                     <td className="px-4 py-3 text-right font-semibold tabular-nums">
-                      {formatCurrency(payment.amount)}
+                      {shown(payment.amount, payment.currency)}
                     </td>
                     <td className="px-4 py-3 text-center">
                       <Checkbox
                         checked={payment.reconciled}
+                        disabled={saving.has(payment.id)}
                         onCheckedChange={() =>
                           handleReconcileToggle(payment.id, payment.reconciled)
                         }

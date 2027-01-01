@@ -63,6 +63,7 @@ export async function GET(request: NextRequest) {
           where: {
             ...(financial.data as Prisma.InvoiceWhereInput),
             status: { in: [...OUTSTANDING_STATUSES] },
+            amountDue: { gt: 0 },
           },
         }),
         prisma.client.count({

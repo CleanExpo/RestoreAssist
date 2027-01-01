@@ -9,7 +9,9 @@ vi.mock("next-auth", () => ({
   getServerSession: vi.fn().mockResolvedValue({ user: { id: "user_1" } }),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/idempotency", () => ({
+vi.mock("@/lib/idempotency", async (actual) => ({
+  ...(await actual<typeof import("@/lib/idempotency")>()),
+  completeIdempotentSuccessInTransaction: async () => true,
   withIdempotency: async (
     req: NextRequest,
     _userId: string,
@@ -31,7 +33,8 @@ vi.mock("@/lib/prisma", () => {
     invoiceSequence: {
       upsert: vi.fn().mockResolvedValue({ prefix: "RA", lastNumber: 2 }),
     },
-    invoice: { create: invoiceCreate },
+    $queryRaw: async () => [],
+    invoice: { create: invoiceCreate, findUnique: async () => ({ updatedAt: new Date("2026-12-01T00:00:00Z") }) },
     invoiceAuditLog: { create: auditCreate },
   };
   return {
@@ -57,6 +60,7 @@ const original = (currency: string, gstRates: number[]) => ({
   id: "inv_1",
   invoiceNumber: "RA-2026-0001",
   originalInvoiceId: null,
+  updatedAt: new Date("2026-12-01T00:00:00Z"),
   currency,
   customerName: "Client",
   customerEmail: "client@example.com",
@@ -83,11 +87,12 @@ async function create(id: string, invoice: object, line: object = {}) {
     new NextRequest(`http://localhost/api/invoices/${id}/variations`, {
       method: "POST",
       body: JSON.stringify({
+        expectedUpdatedAt: "2026-12-01T00:00:00.000Z",
         lineItems: [
           { description: "Extra room", quantity: 1, unitPrice: 100, ...line },
         ],
       }),
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "Idempotency-Key": "variation-1" },
     }),
     { params: Promise.resolve({ id }) },
   );
@@ -122,14 +127,18 @@ describe("POST /api/invoices/[id]/variations", () => {
     ]);
   });
 
-  // A page opened before this release still sends 10. Saving that draft again
-  // uses the document's rate, so the variation must start on it.
   it.each([
-    [10, 11_500],
+    [15, 11_500],
     [0, 10_000],
   ])("takes a named rate of %i as an edit would", async (gstRate, total) => {
     const { data } = await create("inv_1", original("NZD", [15]), { gstRate });
     expect(data).toMatchObject({ currency: "NZD", totalIncGST: total });
+  });
+
+  it.each([10, [], false, true, "15%"])("refuses a rate of %j, which an edit would too", async (gstRate) => {
+    const { status } = await create("inv_1", original("NZD", [15]), { gstRate });
+    expect(status).toBe(400);
+    expect(invoiceCreate).not.toHaveBeenCalled();
   });
 
   it.each(["", null])("reads a blank rate (%j) as none named", async (gstRate) => {

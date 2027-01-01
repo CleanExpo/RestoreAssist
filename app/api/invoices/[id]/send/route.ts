@@ -4,7 +4,9 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoiceSentEmail } from "@/lib/invoices/email-templates";
-import { inBusinessDays } from "@/lib/invoices/billing-day";
+import { invoiceIssuer } from "@/lib/invoices/invoice-issuer";
+import { billingTimeZone } from "@/lib/invoices/billing-day";
+import { onBusinessDays } from "@/lib/invoices/written-day";
 import { isDraft } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
@@ -177,7 +179,8 @@ export async function POST(
       }
 
       // The business sends the invoice, whoever on staff raised it.
-      const seller = invoiceSeller(invoice.user);
+      const issuer = await invoiceIssuer(invoice);
+      const seller = issuer?.seller ?? invoiceSeller(invoice.user);
       const displayName = seller.businessName;
       const replyTo = seller.businessEmail || undefined;
 
@@ -186,7 +189,7 @@ export async function POST(
       // unless that domain is verified on the Mailtrap account.
       const fromAddress = getFromEmail();
 
-      const [dated] = await inBusinessDays(userId, [invoice]);
+      const dated = onBusinessDays(invoice, issuer?.timeZone ?? (await billingTimeZone(userId)));
       const emailHtml = generateInvoiceSentEmail({
         invoiceNumber: invoice.invoiceNumber,
         invoiceDate: dated.invoiceDate,

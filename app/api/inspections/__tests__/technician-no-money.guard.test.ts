@@ -689,7 +689,10 @@ describe("RA-8494 static guard: every money handler is classified", () => {
 it("lets the tax treatment answer with nothing but the rate and the time zone", () => {
   const src = readFileSync(path.join(APP_ROOT, "api/gst-treatment/route.ts"), "utf8");
   const replies = [...src.matchAll(/NextResponse\.json\(([^;]*)\);/g)].map(([, reply]) => reply);
-  expect(replies).toEqual(["{ data: { ...treatment, timezone } }"]);
-  expect(src).toContain("const treatment = await resolveUserGstTreatment(session.user.id);");
+  // Each is named here, so one added to what the helper gives isn't sent.
+  expect(replies.map((reply) => reply.replace(/\s+/g, " ").trim())).toEqual([
+    "{ data: { country, rate, ratePercent, currency, percentLabel, xeroTaxType, myobTaxCode, qboTaxRateName, timezone }, }",
+  ]);
+  expect(src).toMatch(/\{ country, rate, ratePercent, currency, percentLabel, xeroTaxType, myobTaxCode, qboTaxRateName \} =\s+await resolveUserGstTreatment\(session\.user\.id\);/);
   expect(src).toContain("const timezone = await billingTimeZone(session.user.id);");
 });

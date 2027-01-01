@@ -16,9 +16,14 @@ export async function GET() {
         status: 401,
       });
     }
-    const treatment = await resolveUserGstTreatment(session.user.id);
+    // Each field is named: everyone who signs in gets this, and no amount may
+    // come with it.
+    const { country, rate, ratePercent, currency, percentLabel, xeroTaxType, myobTaxCode, qboTaxRateName } =
+      await resolveUserGstTreatment(session.user.id);
     const timezone = await billingTimeZone(session.user.id);
-    return NextResponse.json({ data: { ...treatment, timezone } });
+    return NextResponse.json({
+      data: { country, rate, ratePercent, currency, percentLabel, xeroTaxType, myobTaxCode, qboTaxRateName, timezone },
+    });
   } catch (error) {
     return fromException(undefined, error, { stage: "gst-treatment:get" });
   }

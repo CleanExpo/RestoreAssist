@@ -330,3 +330,16 @@ it("names only the details that are on the invoice", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent("Their name, phone and ABN are on this invoice.");
   expect(screen.getByRole("alert")).not.toHaveTextContent(/client record/);
 });
+
+it.each([
+  [{ originalInvoiceId: "inv_0" }, 1],
+  [{}, 0],
+])("lets a variation alone take money off: %j", async (changes, saves) => {
+  const { sent, save } = await open(changes);
+  const price = screen.getByDisplayValue("200");
+  fireEvent.change(price, { target: { value: "-60" } });
+  expect(price.hasAttribute("min")).toBe(saves === 0);
+  await save();
+  expect(sent).toHaveLength(saves);
+  if (saves) expect(sent[0]).toMatchObject({ lineItems: [{ unitPrice: -6000 }] });
+});

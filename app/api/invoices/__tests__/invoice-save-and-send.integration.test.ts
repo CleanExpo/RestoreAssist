@@ -614,6 +614,15 @@ describe.skipIf(!process.env.DATABASE_URL)("saving and sending an invoice", () =
     ).toBe(200);
     expect((await saved(invoice.id)).publicToken).toBeNull();
 
+    // So does a new email alone, even for what is said to be the same customer.
+    const again = await prisma.invoice.update({
+      where: { id: invoice.id },
+      data: { publicToken: `${S}-first-customer` },
+    });
+    const corrected = { expectedUpdatedAt: again.updatedAt, customerEmail: "right@example.test", customerConfirmed: true };
+    expect((await put(invoice.id, corrected)).status).toBe(200);
+    expect(await saved(invoice.id)).toMatchObject({ customerName: "Next Mock", publicToken: null });
+
     // And one still on a draft is replaced when it is sent.
     await prisma.invoice.update({
       where: { id: invoice.id },

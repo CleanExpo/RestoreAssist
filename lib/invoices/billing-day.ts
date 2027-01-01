@@ -15,6 +15,17 @@ export async function billingToday(userId: string, now = new Date()): Promise<Da
   return zonedDay(now, await businessOf(userId));
 }
 
+/** Where the business keeps its days, and the currency it bills in. */
+export async function billingPlace(
+  userId: string,
+): Promise<{ timeZone: string; currency: "AUD" | "NZD" }> {
+  const business = await businessOf(userId);
+  return {
+    timeZone: businessTimeZone(business),
+    currency: business?.country === "NZ" ? "NZD" : "AUD",
+  };
+}
+
 /** The time zone the business keeps its days in. */
 export async function billingTimeZone(userId: string): Promise<string> {
   return businessTimeZone(await businessOf(userId));

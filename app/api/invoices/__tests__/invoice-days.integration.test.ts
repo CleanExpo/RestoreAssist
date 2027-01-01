@@ -200,4 +200,56 @@ describe.skipIf(!process.env.DATABASE_URL)("an invoice's days and totals", () =>
     );
     expect(facts).toMatchObject({ overdue: [{ count: 1 }], oldestOverdue: [{ daysOverdue: 1 }] });
   });
+
+  it("answers a save with the days the page is given when it opens", async () => {
+    const one = await invoice({ status: "DRAFT", invoiceDate: new Date("2027-03-31T15:00:00Z") });
+    const params = Promise.resolve({ id: one.id });
+    const res = await PUT(
+      new NextRequest("http://localhost/api/invoices/x", {
+        method: "PUT",
+        body: JSON.stringify({ terms: "Seven days", expectedUpdatedAt: one.updatedAt }),
+      }),
+      { params },
+    );
+    const opened = await (await OPEN(get(`/${one.id}`), { params })).json();
+    expect((await res.json()).invoice.invoiceDate).toBe("2027-04-01T00:00:00.000Z");
+    expect(opened).toMatchObject({ timeZone: "Australia/Brisbane", invoice: { invoiceDate: "2027-04-01T00:00:00.000Z" } });
+  });
+
+  it("finds every late invoice under Overdue, and none that isn't", async () => {
+    const late = { dueDate: new Date("2027-04-09T00:00:00Z") };
+    const numbers = [];
+    for (const status of ["SENT", "VIEWED", "PARTIALLY_PAID", "OVERDUE"] as const) {
+      numbers.push((await invoice({ ...late, status })).invoiceNumber);
+    }
+    await invoice({ ...late, status: "PAID", amountDue: 0 });
+    await invoice({ ...late, status: "DRAFT" });
+    // A reduction still to be given asks nobody for money.
+    await invoice({ ...late, totalIncGST: -1100, amountDue: -1100 });
+    await invoice({ dueDate: new Date("2027-04-10T00:00:00Z") });
+    const { invoices, timeZone } = await (await LIST(get("?status=OVERDUE"))).json();
+    expect(invoices.map((one: { invoiceNumber: string }) => one.invoiceNumber).sort()).toEqual(numbers.sort());
+    expect(timeZone).toBe("Australia/Brisbane");
+    const { facts } = await getUnpaidInvoices(
+      { userId, organizationId: null, session: { user: { id: userId } }, now: NOW },
+      { jobs: { userId }, money: { userId } },
+    );
+    expect(facts).toMatchObject({ overdue: [{ count: 4 }] });
+  });
+
+  it.each(["after=2027-01-01_", "after=1_x", "after=2027-01-01_x", "reconciled=maybe", "method=EFT", "from=2027-02-30", "from=2027-02-02&to=2027-02-01"])(
+    "refuses a payment list asked for with %s",
+    async (query) => {
+      expect((await PAYMENTS(get(`/payments?${query}`))).status).toBe(400);
+    },
+  );
+
+  it("tells an older page of the register that it was given only a part", async () => {
+    const { id } = await invoice({});
+    const pay = { invoiceId: id, userId, amount: 1, paymentMethod: "CASH" as const, paymentDate: NOW };
+    await prisma.invoicePayment.create({ data: pay });
+    expect(await (await PAYMENTS(get("/payments"))).json()).toMatchObject({ next: null, truncated: false });
+    await prisma.invoicePayment.createMany({ data: Array.from({ length: 200 }, () => pay) });
+    expect((await (await PAYMENTS(get("/payments"))).json()).truncated).toBe(true);
+  });
 });
