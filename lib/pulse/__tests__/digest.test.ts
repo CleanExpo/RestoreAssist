@@ -7,7 +7,7 @@ const FIVE_DAYS_AGO = new Date("2026-06-30T00:00:00Z");
 describe("buildDailyDigest", () => {
   it("derives X of Y areas at drying goal from the curated timeline, never raw values", () => {
     const rawMoistureValues = [37.42, 68.91];
-    const digest = buildDailyDigest({
+    const digest = buildDailyDigest({ sharedRoomNames: [],
       areas: [
         { id: "a1", roomZoneId: "Master Bedroom" },
         { id: "a2", roomZoneId: "Lounge" },
@@ -54,7 +54,7 @@ describe("buildDailyDigest", () => {
   });
 
   it("returns null when no area has a moisture reading yet (nothing to report)", () => {
-    const digest = buildDailyDigest({
+    const digest = buildDailyDigest({ sharedRoomNames: [],
       areas: [{ id: "a1", roomZoneId: "Master Bedroom" }],
       readings: [],
       now: NOW,

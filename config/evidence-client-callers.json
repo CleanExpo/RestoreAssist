@@ -64,6 +64,9 @@
     "components/inspection/ClientEvidenceReviewPanel.tsx": { "handled": ["client-review"] },
     "components/inspection/ContentsItemPhoto.tsx": { "handled": ["contents-photo"] },
     "components/inspection/EvidenceQueueRecovery.tsx": { "handled": ["recovery-panel"] },
+    "components/inspection/JobConsumablesPanel.tsx": {
+      "unchanged": "Shows the server's message and keeps the receipt and its photo in the form."
+    },
     "components/inspection/InspectionPhotoUploadControl.tsx": { "handled": ["upload-control"] },
     "components/inspection/MeterPhotoCapture.tsx": { "handled": ["meter-photo"] },
     "components/inspection/MoistureReadingEntryForm.tsx": { "handled": ["moisture-form"] },

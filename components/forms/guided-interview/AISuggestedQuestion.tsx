@@ -37,6 +37,8 @@ export interface AISuggestedQuestionProps {
   onFollowUp: React.Dispatch<React.SetStateAction<FollowUp | null>>;
   /** False once the interview is over: only what is waiting is shown. */
   suggesting?: boolean;
+  /** The card beside it is being saved, and can be the last thing that is. */
+  busy?: boolean;
   sessionId: string;
   answeredQuestions: Array<{ questionText: string; answer: unknown }>;
   remainingQuestions: Array<{ questionText: string }>;
@@ -55,6 +57,7 @@ export function AISuggestedQuestion({
   followUp: suggestion,
   onFollowUp: setSuggestion,
   suggesting = true,
+  busy = false,
   sessionId,
   answeredQuestions,
   remainingQuestions,
@@ -219,7 +222,7 @@ export function AISuggestedQuestion({
                 id="ai-suggestion-answer"
                 value={text}
                 onChange={(e) => change({ text: e.target.value })}
-                readOnly={saving}
+                readOnly={saving || busy}
                 rows={2}
                 placeholder="Type your answer…"
                 className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
@@ -239,7 +242,7 @@ export function AISuggestedQuestion({
               size="sm"
               variant="default"
               onClick={() => void handleAccept()}
-              disabled={saving}
+              disabled={saving || busy}
               className="h-7 px-2.5 text-xs"
             >
               {open ? "Save answer" : "Answer this"}
@@ -249,7 +252,7 @@ export function AISuggestedQuestion({
               size="sm"
               variant="ghost"
               onClick={handleDismiss}
-              disabled={saving}
+              disabled={saving || busy}
               className="h-7 px-2 text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
             >
               <X className="mr-1 h-3 w-3" aria-hidden="true" />

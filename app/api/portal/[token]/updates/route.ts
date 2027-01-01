@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { lookupPortalAccount } from "@/lib/portal/lookup-portal-account";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { buildClientStatusFeed } from "@/lib/portal/client-status-feed";
+import { loadDryingEvidence } from "@/lib/drying-goal/evidence";
 import { buildDryingTimeline } from "@/lib/portal/drying-timeline";
 import { plainStatusSentence } from "@/lib/portal/consumer-plain-language";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -52,23 +53,6 @@ export async function GET(
         status: true,
         report: { select: { id: true, status: true } },
         affectedAreas: { select: { id: true, roomZoneId: true } },
-        // RA-8476: a voided reading stays on the job for audit, but the
-        // client must not see it.
-        moistureReadings: {
-          // RA-8476: a voided reading never reaches the portal.
-          // RA-8508: baselines set the drying goal.
-          where: { invalidatedAt: null },
-          select: {
-            location: true,
-            surfaceType: true,
-            depth: true,
-            moistureLevel: true,
-            recordedAt: true,
-            isBaseline: true,
-            unit: true,
-            invalidatedAt: true,
-          },
-        },
       },
     });
     if (!inspection) {
@@ -79,7 +63,7 @@ export async function GET(
       });
     }
 
-    const [workflow, pendingApprovals, dryingGoal] = await Promise.all([
+    const [workflow, pendingApprovals, dryingGoal, evidence] = await Promise.all([
       prisma.inspectionWorkflow.findUnique({
         where: { inspectionId: inspection.id },
         select: { submissionScore: true },
@@ -93,8 +77,16 @@ export async function GET(
         : Promise.resolve([]),
       prisma.dryingGoalRecord.findUnique({
         where: { inspectionId: inspection.id },
-        select: { targetCategory: true, targetClass: true },
+        select: {
+          targetCategory: true,
+          targetClass: true,
+          materialTargets: true,
+          finalReadingsSnapshot: true,
+        },
       }),
+      // RA-8476: withdrawn readings are left out by the timeline; the client only
+      // ever gets its curated states.
+      loadDryingEvidence(prisma, inspection.id),
     ]);
 
     const feed = buildClientStatusFeed({
@@ -106,7 +98,10 @@ export async function GET(
 
     const dryingTimeline = buildDryingTimeline({
       areas: inspection.affectedAreas,
-      readings: inspection.moistureReadings,
+      readings: evidence.rows,
+      sharedRoomNames: evidence.sharedRoomNames,
+      materialTargets: dryingGoal?.materialTargets,
+      finalReadingsSnapshot: dryingGoal?.finalReadingsSnapshot,
       targetCategory: dryingGoal?.targetCategory,
       targetClass: dryingGoal?.targetClass,
     });
