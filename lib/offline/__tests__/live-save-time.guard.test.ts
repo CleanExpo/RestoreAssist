@@ -12,6 +12,8 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { expect, it } from "vitest";
 
+/** Every kind of file the web app can be written in. */
+const CODE = /\.[cm]?[jt]sx?$/;
 const SAVES = /^`\/api\/inspections\/\$\{[^}]+\}\/(?:moisture|environmental)`$/;
 /** The end of that address inside any piece of text, whatever it is joined to or followed by. */
 const SAVES_PART = /\/(?:moisture|environmental)\/?\s*(?:[?#]|$)/;
@@ -79,7 +81,7 @@ function keepsTheTime(use: ts.Node): boolean {
  * request that sends the time. Any other use could send it too, so it is refused.
  */
 function readingSaves(file: string, code: string): boolean[] {
-  const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const kind = /\.[cm]?ts$/.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.TSX;
   const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, kind);
   // Code that can't be read in full could hide a save.
   const { parseDiagnostics } = source as unknown as { parseDiagnostics: ts.Diagnostic[] };
@@ -214,6 +216,10 @@ it("reads .ts and .tsx files each as their own language, and refuses one it can'
   expect(readingSaves("hooks/a.ts", `${generic} ${save}`)).toEqual([false]);
   expect(readingSaves("hooks/a.ts", `${generic} const again = () => ${save}`)).toEqual([false]);
   expect(readingSaves("a.tsx", `const el = <p>Saved</p>; ${save}`)).toEqual([false]);
+  for (const file of ["lib/a.js", "lib/a.jsx", "lib/a.mjs", "lib/a.cts"]) {
+    expect(CODE.test(file), file).toBe(true);
+    expect(readingSaves(file, save), file).toEqual([false]);
+  }
   expect(() => readingSaves("a.tsx", `${generic} ${save}`)).toThrow("can't be read");
 });
 
@@ -222,7 +228,7 @@ it("every web app screen that saves a reading sends when it was taken", () => {
     encoding: "utf8",
   })
     .split("\0")
-    .filter((file) => /\.tsx?$/.test(file) && !file.includes("__tests__") && !file.startsWith("app/api/"));
+    .filter((file) => CODE.test(file) && !file.includes("__tests__") && !file.startsWith("app/api/"));
   const savers = files
     .map((file) => ({ file, saves: readingSaves(file, readFileSync(file, "utf8")) }))
     .filter(({ saves }) => saves.length > 0);

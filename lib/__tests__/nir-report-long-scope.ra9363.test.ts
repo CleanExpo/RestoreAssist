@@ -19,7 +19,7 @@ vi.mock("jspdf", async (importOriginal) => {
 
 import { generateNIRPDF } from "../nir-report-generation";
 
-it("a scope line naming many rooms carries on over the page, condition first", async () => {
+it("a scope line too long for one page carries on over the next", async () => {
   const rooms = Array.from({ length: 90 }, (_, i) => `North Wing - Level 2 - Hotel Room ${i + 1} (12 m²)`);
   await generateNIRPDF({
     id: "i1", inspectionNumber: "NIR-1", status: "SUBMITTED", propertyAddress: "1 Test St", propertyPostcode: "4000",

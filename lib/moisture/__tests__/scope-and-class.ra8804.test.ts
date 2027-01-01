@@ -107,11 +107,13 @@ describe("RA-8804: work and class from more than one material or meter scale", (
       affectedAreas: [
         { roomZoneId: "Hall", affectedSquareFootage: 10, materials: material({ unconfirmed: true }) },
         { roomZoneId: "Study", affectedSquareFootage: 4, materials: material({}) },
+        { roomZoneId: "Den", affectedSquareFootage: 6, materials: material({ unconfirmed: true }) },
       ],
     }).filter((i) => i.itemType === "remove_carpet");
     expect(items.map((i) => [i.description, i.quantity])).toEqual([
       ["Remove Affected Carpet", 4],
-      ["Remove Affected Carpet only if a reference reading confirms it needs removing: Hall (10 m²)", 10],
+      ["Remove Affected Carpet only if a reference reading confirms it needs removing: Hall", 10],
+      ["Remove Affected Carpet only if a reference reading confirms it needs removing: Den", 6],
     ]);
     expect(items[1].description).not.toMatch(/IICRC|S500/);
   });
@@ -150,7 +152,7 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     const wme = (over: Partial<DryingReading>) => reading({ surfaceType: "Carpet", unit: "WME", ...over });
     const unsure = carpetRemoval([wme({ moistureLevel: 28 })]);
     expect(unsure?.quantity).toBe(10);
-    expect(unsure?.description).toContain("only if a reference reading confirms it needs removing: Hall (10 m²)");
+    expect(unsure?.description).toContain("only if a reference reading confirms it needs removing: Hall");
 
     const reference = wme({ location: "Study", moistureLevel: 30, isBaseline: true, isMonitoringPoint: false });
     expect(carpetRemoval([reference, wme({ moistureLevel: 28 })])).toBeUndefined();

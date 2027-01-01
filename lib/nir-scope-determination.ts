@@ -228,10 +228,11 @@ export function determineScopeItems(
       (area) => contaminated(area) || wetIn(area, kind, limit).length > 0,
     );
   /**
-   * The work in two items where it has to be: what is known to need removing, and
-   * what rests only on a figure the limit isn't meant for. Leaving the second out
-   * would hide what may well be wet. Its description says the work is conditional,
-   * because the description is all a client's copy shows, and says so before the rooms.
+   * What is known to need removing in one item, then an item for each room where it
+   * rests only on a figure the limit isn't meant for. Leaving those out would hide
+   * what may well be wet. The description says the work is conditional, because it is
+   * all a client's copy shows. A room each, because an edited description is cut at
+   * 2,000 characters, and so each can be settled as its reference is taken.
    */
   const addRemoval = (
     kind: MaterialKind,
@@ -247,19 +248,13 @@ export function determineScopeItems(
     if (sure.length > 0) {
       scopeItems.push({ ...item, isRequired: true, quantity: size(sure), unit: "m²" });
     }
-    if (unsure.length > 0) {
-      const rooms = unsure
-        .map((area) => {
-          const m2 = Number(area.affectedSquareFootage);
-          return m2 > 0 ? `${area.roomZoneId} (${Number(m2.toFixed(2))} m²)` : area.roomZoneId;
-        })
-        .join(", ");
+    for (const area of unsure) {
       scopeItems.push({
         ...item,
-        description: `${item.description} only if a reference reading confirms it needs removing: ${rooms}`,
+        description: `${item.description} only if a reference reading confirms it needs removing: ${area.roomZoneId}`,
         justification: `${item.justification} Confirm before removing it: the reading can't be compared yet. Take a reference reading of the same material on the same meter scale.`,
         isRequired: true,
-        quantity: size(unsure),
+        quantity: area.affectedSquareFootage,
         unit: "m²",
       });
     }
