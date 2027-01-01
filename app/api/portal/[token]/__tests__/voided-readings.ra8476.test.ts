@@ -43,7 +43,7 @@ vi.mock("@/lib/prisma", () => ({
     inspection: {
       findFirst: vi.fn(
         async (args: {
-          select: { moistureReadings: { where?: Record<string, unknown> } };
+          select: { moistureReadings?: { where?: Record<string, unknown> } };
         }) => ({
           id: "insp_1",
           status: "DRYING",
@@ -51,7 +51,7 @@ vi.mock("@/lib/prisma", () => ({
           affectedAreas: [{ id: "area_1", roomZoneId: "Kitchen" }],
           moistureReadings: rows()
             .filter((r) => r.inspectionId === "insp_1")
-            .filter((r) => matches(r, args.select.moistureReadings.where)),
+            .filter((r) => matches(r, args.select.moistureReadings?.where)),
         }),
       ),
       findUnique: vi.fn(async () => ({
@@ -70,6 +70,7 @@ vi.mock("@/lib/prisma", () => ({
     dryingGoalRecord: { findUnique: vi.fn(async () => null) },
     affectedArea: { count: vi.fn(async () => 0) },
     scopeItem: { count: vi.fn(async () => 0) },
+    sketchRoom: { findMany: vi.fn(async () => []) },
     moistureReading: {
       findMany: vi.fn(
         async ({ where }: { where: Record<string, unknown> }) =>
