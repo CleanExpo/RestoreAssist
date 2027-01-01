@@ -64,14 +64,15 @@ OUTPUT: Professional business document. Markdown formatting acceptable (bold hea
 export interface MoistureReadingInput {
   location: string;
   surfaceType: string;
-  moistureLevel: number;
-  target: number;
+  /** As printed, with its meter scale. */
+  reading: string;
   /**
-   * RA-8508: "reference" = the job's reading from unaffected like material;
-   * "guide" = a starting guide value that is not a published standard.
+   * What the reading is held to, or null when there is nothing to compare it
+   * with. RA-8508: "reference" = the job's reading from unaffected like
+   * material; "guide" = a starting guide value that is not a published standard.
    */
-  targetBasis?: "reference" | "guide";
-  status: "DRY" | "DRYING" | "WET";
+  goal: { text: string; basis: "reference" | "guide" } | null;
+  status: "AT GOAL" | "ABOVE GOAL" | "NOT COMPARED";
 }
 
 export interface EquipmentItemInput {
@@ -209,26 +210,24 @@ export function buildScopeUserMessage(input: ScopeNarrativeInput): string {
     lines.push(``);
     lines.push(`**Moisture Readings:**`);
     for (const r of moistureReadings) {
-      const statusEmoji =
-        r.status === "DRY" ? "✅" : r.status === "DRYING" ? "🟡" : "🔴";
       const basis =
-        r.targetBasis === "reference"
+        r.goal?.basis === "reference"
           ? "reference reading from unaffected like material"
           : "starting guide, not a standard";
       lines.push(
-        `- ${r.location} (${r.surfaceType}): ${r.moistureLevel}% [goal ≤${r.target}%, ${basis}] ${statusEmoji} ${r.status}`,
+        `- ${r.location} (${r.surfaceType}): ${r.reading} [${r.goal ? `goal ${r.goal.text}, ${basis}` : "needs a matching reference reading"}] ${r.status}`,
       );
     }
+    const count = (status: MoistureReadingInput["status"]) =>
+      moistureReadings.filter((r) => r.status === status).length;
     lines.push(
-      `- Moisture goals above come from the job's reference readings or from starting guide values. Do not attribute these moisture goal numbers to any standard or cite a standard section for them.`,
+      `- Summary (latest reading of each point): ${count("ABOVE GOAL")} ABOVE GOAL · ${count("AT GOAL")} AT GOAL · ${count("NOT COMPARED")} NOT COMPARED`,
     );
-    const wetCount = moistureReadings.filter((r) => r.status === "WET").length;
-    const dryingCount = moistureReadings.filter(
-      (r) => r.status === "DRYING",
-    ).length;
-    lines.push(
-      `- Summary: ${wetCount} WET · ${dryingCount} DRYING · ${moistureReadings.length - wetCount - dryingCount} DRY`,
-    );
+    if (count("NOT COMPARED") > 0) {
+      lines.push(
+        `- NOT COMPARED points can't be called wet or dry until a reference reading is taken on the same meter scale. Say so; do not treat them as dry.`,
+      );
+    }
   }
 
   if (notes?.trim()) {

@@ -94,6 +94,9 @@ const prismaMock = {
   }),
 };
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({
   getServerSession: vi.fn(async () => ({ user: { id: "user_a" } })),
 }));

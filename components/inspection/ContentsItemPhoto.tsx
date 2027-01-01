@@ -17,6 +17,10 @@ import {
   prepareInspectionPhoto,
   uploadInspectionPhoto,
 } from "@/lib/inspection-photo-upload";
+import { beginReplacement, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
+import { saveFileCopy } from "@/lib/save-file-copy";
 
 export type ContentsPhotoStage = "before" | "after";
 
@@ -52,10 +56,12 @@ export function ContentsItemPhoto({
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [retry, setRetry] = useState<{ file: File; key: string } | null>(null);
+  const [retry, setRetry] = useState<{ file: File; key: string; capturedBy: CaptureOwner } | null>(null);
+  /** Choosing a photo replaces the kept one, so only its author may. */
+  const someoneElses = useDraftIsSomeoneElses(() => retry?.capturedBy ?? null);
   const label = STAGE_LABEL[stage];
 
-  async function upload(file: File, key: string) {
+  async function upload(file: File, key: string, capturedBy: CaptureOwner) {
     setBusy(true);
     setError(null);
     let prepared = file;
@@ -66,7 +72,7 @@ export function ContentsItemPhoto({
         inspectionId,
         prepared,
         key,
-        fetch,
+        sendAs(capturedBy),
         {
           location: "Contents",
           caption: `Contents ${stage} photo: ${description}`,
@@ -76,11 +82,11 @@ export function ContentsItemPhoto({
       if (await onChange(saved.url)) {
         setRetry(null);
       } else {
-        setRetry({ file: prepared, key });
+        setRetry({ file: prepared, key, capturedBy });
         setError("The photo uploaded but could not be linked to this item.");
       }
     } catch (cause) {
-      setRetry({ file: prepared, key });
+      setRetry({ file: prepared, key, capturedBy });
       setError(cause instanceof Error ? cause.message : "Photo upload failed");
     } finally {
       setBusy(false);
@@ -89,8 +95,9 @@ export function ContentsItemPhoto({
 
   function choose(files: FileList | null) {
     const file = files?.[0];
-    if (!file) return;
-    void upload(file, `contents-photo-${crypto.randomUUID()}`);
+    const capturedBy = beginReplacement(retry?.capturedBy ?? null);
+    if (!file || !capturedBy) return;
+    void upload(file, `contents-photo-${crypto.randomUUID()}`, capturedBy);
   }
 
   async function remove() {
@@ -126,7 +133,7 @@ export function ContentsItemPhoto({
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          disabled={disabled || busy}
+          disabled={disabled || busy || someoneElses}
           className="rounded-lg border border-dashed border-neutral-300 dark:border-slate-600 px-3 py-1.5 text-xs font-medium text-neutral-700 dark:text-slate-200 disabled:opacity-50"
         >
           {busy ? "Uploading…" : `Add ${label.toLowerCase()}`}
@@ -147,15 +154,25 @@ export function ContentsItemPhoto({
       {error && (
         <div role="alert" className="text-xs text-destructive space-y-1">
           <p>{error}</p>
+          {someoneElses && <DraftAuthorNotice />}
           {retry && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void upload(retry.file, retry.key)}
-              className="rounded border px-2 py-0.5 disabled:opacity-50"
-            >
-              Retry {label.toLowerCase()}
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void upload(retry.file, retry.key, retry.capturedBy)}
+                className="rounded border px-2 py-0.5 disabled:opacity-50"
+              >
+                Retry {label.toLowerCase()}
+              </button>
+              <button
+                type="button"
+                onClick={() => saveFileCopy(retry.file, retry.file.name)}
+                className="rounded border px-2 py-0.5"
+              >
+                Save a copy
+              </button>
+            </div>
           )}
         </div>
       )}

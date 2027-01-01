@@ -107,7 +107,7 @@
     "app/dashboard/nav-config.ts": 2,
     "app/dashboard/notifications/page.tsx": 1,
     "app/dashboard/onboarding/OnboardingClient.tsx": 1,
-    "app/dashboard/page.tsx": 1,
+    "app/dashboard/DashboardHome.tsx": 1,
     "app/dashboard/pricing/page.tsx": 1,
     "app/dashboard/quote/page.tsx": 1,
     "app/dashboard/reports/[id]/completeness/page.tsx": 1,

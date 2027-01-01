@@ -21,6 +21,9 @@ import {
 } from "@/lib/forms/classification-preview";
 
 // Fire walkthrough gate: not under test here (see lib/voice/fire-smoke/__tests__/gate.test.ts).
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("@/lib/voice/fire-smoke/server", () => ({
   checkFireSubmitGate: async () => ({ blocked: false }),
   claimSubmitWithFireGate: (db: unknown, _inspection: unknown, claim: (tx: unknown) => unknown) =>

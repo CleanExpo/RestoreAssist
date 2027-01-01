@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { CheckCircle2, Download } from "lucide-react";
+import { answerText } from "@/lib/interview/answer-value";
 import type { InterviewQuestionAnswer } from "./GuidedInterviewPanel";
 
 interface InterviewQuestionAnswerSummaryProps {
@@ -23,14 +24,6 @@ interface InterviewQuestionAnswerSummaryProps {
   onGoToReport?: (reportId: string) => void;
   onExport?: () => void;
   reportId?: string | null;
-}
-
-function formatAnswer(value: unknown): string {
-  if (value === null || value === undefined) return "—";
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) return value.join(", ");
-  if (typeof value === "object") return JSON.stringify(value, null, 2);
-  return String(value);
 }
 
 export function InterviewQuestionAnswerSummary({
@@ -68,7 +61,7 @@ export function InterviewQuestionAnswerSummary({
                   {qa.questionText}
                 </p>
                 <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words">
-                  {formatAnswer(qa.answer)}
+                  {answerText(qa.questionId, qa.answer)}
                 </p>
               </div>
             ))}

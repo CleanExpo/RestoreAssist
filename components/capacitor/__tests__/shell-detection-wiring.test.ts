@@ -203,19 +203,21 @@ describe("iOS shell launch guard (older shells, Apple 3.1.1)", () => {
   const LEGACY_SHELL =
     "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Capacitor iOS";
 
-  function run(pathname: string, userAgent: string, platform?: string) {
+  function run(pathname: string, userAgent: string, platform?: string | (() => string)) {
     const replaced: string[] = [];
     const style: Record<string, string> = {};
     runInNewContext(IOS_SHELL_LAUNCH_GUARD, {
       location: { pathname, replace: (u: string) => replaced.push(u) },
       navigator: { userAgent },
-      window: platform ? { Capacitor: { getPlatform: () => platform } } : {},
+      window: platform
+        ? { Capacitor: { getPlatform: typeof platform === "function" ? platform : () => platform } }
+        : {},
       document: { documentElement: { style } },
     });
     return { replaced, hidden: style.visibility === "hidden" };
   }
 
-  it.each(["/", "/signup"])(
+  it.each(["/", "/signup", "/report-check"])(
     "sends a shell on %s to /login before anything paints",
     (path) => {
       expect(run(path, SAFARI, "ios")).toEqual({
@@ -225,6 +227,15 @@ describe("iOS shell launch guard (older shells, Apple 3.1.1)", () => {
       expect(run(path, LEGACY_SHELL).replaced).toEqual(["/login"]);
     },
   );
+
+  it("preserves the user-agent fallback when a platform read throws on the report check", () => {
+    const unavailable = () => { throw new Error("bridge unavailable"); };
+    expect(run("/report-check", LEGACY_SHELL, unavailable)).toEqual({
+      replaced: ["/login"],
+      hidden: true,
+    });
+    expect(run("/report-check", SAFARI, unavailable)).toEqual({ replaced: [], hidden: false });
+  });
 
   it("leaves browsers, Android and other pages alone", () => {
     expect(run("/", SAFARI).replaced).toEqual([]);

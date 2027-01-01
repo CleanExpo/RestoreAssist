@@ -29,6 +29,7 @@ const RELATIONS: Record<string, { table: string; fk: string }> = {
   inspection: { table: "inspection", fk: "inspectionId" },
   workspace: { table: "workspace", fk: "workspaceId" },
   client: { table: "client", fk: "clientId" },
+  invoice: { table: "invoice", fk: "invoiceId" },
 };
 
 /** A client's child relations, by the name `include` uses. */
@@ -204,6 +205,7 @@ export const fakePrisma = {
   moistureReading: modelApi("moistureReading"),
   scopeItem: modelApi("scopeItem"),
   invoice: modelApi("invoice"),
+  invoicePayment: modelApi("invoicePayment"),
   client: modelApi("client"),
   lead: modelApi("lead"),
   report: modelApi("report"),
