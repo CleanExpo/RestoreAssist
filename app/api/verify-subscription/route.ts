@@ -7,6 +7,7 @@ import { withIdempotency } from "@/lib/idempotency";
 import { fulfillLifetimeFromSession } from "@/lib/billing/fulfill-one-time";
 import { apiError, fromException } from "@/lib/api-errors";
 import { billingPeriod, planAsItWas } from "@/lib/billing/billing-period";
+import { recordChange } from "@/lib/billing/subscription-history";
 import { isLiveBaseSubscription, ownerAllows } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
@@ -276,9 +277,25 @@ export async function POST(request: NextRequest) {
         // Update user subscription in database, unless a webhook has changed it
         // since it was read: that is newer, and the answer is then what it says.
         if (userBefore) {
-          await prisma.user.updateMany({
-            where: { id: session.user.id, ...planAsItWas(userBefore) },
-            data: updateData,
+          const accountId = session.user.id;
+          const replaced = decision.held;
+          await prisma.$transaction(async (tx) => {
+            const { count } = await tx.user.updateMany({
+              where: { id: accountId, ...planAsItWas(userBefore) },
+              data: updateData,
+            });
+            if (count === 0) return;
+            const from = userBefore.subscriptionStatus;
+            const sameSubscription = !isNewSubscription;
+            if (from === "ACTIVE" && sameSubscription) return;
+            await recordChange(tx, {
+              userId: accountId,
+              from,
+              to: "ACTIVE",
+              subscription: stripeSubscription,
+              sameSubscription,
+              replaced,
+            });
           });
         }
         const updatedUser = await prisma.user.findUniqueOrThrow({

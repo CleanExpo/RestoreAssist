@@ -26,6 +26,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     // One client for all of it: what is rolled back isn't modelled here.
     $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work((await import("@/lib/prisma")).prisma)),
+    subscriptionEvent: { findUnique: vi.fn(async (): Promise<unknown> => null), findMany: vi.fn(async () => []) },
     user: {
       findUnique: vi.fn(),
       updateMany: vi.fn(),

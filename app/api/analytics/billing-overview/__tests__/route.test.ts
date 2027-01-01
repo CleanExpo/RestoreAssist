@@ -114,8 +114,8 @@ describe("what the panel counts", () => {
   const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000);
   const user = (over: Record<string, unknown>) => ({
     id: "u", subscriptionStatus: null, subscriptionPlan: null, subscriptionId: null,
-    trialEndsAt: null, subscriptionEndsAt: null, updatedAt: NOW, createdAt: daysAgo(400),
-    subscriptionEvents: [] as Array<{ eventType: string; createdAt: Date; payload?: Record<string, string> }>, ...over,
+    trialEndsAt: null, subscriptionEndsAt: null, updatedAt: NOW, createdAt: daysAgo(400), lifetimeAccess: false,
+    subscriptionEvents: [] as Array<{ eventType: string; createdAt: Date; payload?: Record<string, string | null> }>, ...over,
   });
   const event = (eventType: string) => (days: number) => ({ eventType, createdAt: daysAgo(days) });
   const started = event("SUBSCRIPTION_ACTIVATED");
@@ -124,6 +124,12 @@ describe("what the panel counts", () => {
   /** A change of status, as the webhook records it. */
   const changed = (previousStatus: string, stripeStatus: string) => (days: number) => ({
     eventType: "TIER_CHANGED", createdAt: daysAgo(days), payload: { previousStatus, stripeStatus },
+  });
+  /** The same, as it is kept now: both statuses, and when Stripe says it happened. */
+  const change = (previousStatus: string, status: string, more: Record<string, string> = {}) => (days: number) => ({
+    eventType: status === "CANCELED" ? "CANCELED" : previousStatus === status ? "TIER_CHANGED" : "SUBSCRIPTION_ACTIVATED",
+    createdAt: daysAgo(days),
+    payload: { previousStatus, status, at: daysAgo(days).toISOString(), ...more } as Record<string, string | null>,
   });
   const over = async (users: Array<ReturnType<typeof user>>) => {
     type Where = { where?: Record<string, unknown> };
@@ -135,10 +141,13 @@ describe("what the panel counts", () => {
       }));
     });
     // Only the events the query asks for come back with an account.
-    type Events = { select?: { subscriptionEvents?: Where } };
+    type Events = { select?: { subscriptionEvents?: Where & { select?: Record<string, boolean> } } };
     userFindMany.mockImplementation(async ({ where, select }: Where & Events = {}) =>
       users.filter((u) => matches(u, where)).map((u) => ({
-        ...u, subscriptionEvents: u.subscriptionEvents.filter((e) => matches(e, select?.subscriptionEvents?.where)),
+        ...u, subscriptionEvents: u.subscriptionEvents.filter((e) => matches(e, select?.subscriptionEvents?.where))
+          .map((e) => Object.fromEntries(Object.entries(e).filter(([key]) => select?.subscriptionEvents?.select?.[key])))
+          // In no order of their own: whoever reads them has to ask, or to sort.
+          .reverse(),
       })),
     );
     userAggregate.mockResolvedValue({ _sum: { totalCreditsUsed: 0, creditsRemaining: 0 } });
@@ -327,9 +336,115 @@ describe("what the panel counts", () => {
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(transaction.mock.calls[0][1]).toEqual({ isolationLevel: "RepeatableRead" });
     // Nothing is counted outside it.
+    // Nothing but the trend, which has no part in the other figures.
     expect(transaction.mock.calls[0][0]).toHaveLength(
-      [userCount, userGroupBy, userAggregate, userFindMany, addonPurchaseAggregate, addonPurchaseFindMany, queryRaw]
+      [userCount, userGroupBy, userAggregate, userFindMany, addonPurchaseAggregate, addonPurchaseFindMany]
         .reduce((calls, read) => calls + read.mock.calls.length, 0),
     );
+  });
+
+  it("gives every other figure when the trend can't be read", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await over([]);
+    queryRaw.mockImplementation(() => Promise.reject(new Error("timed out")));
+    vi.resetModules();
+    const { GET: fresh } = await import("../route");
+    const answer = await fresh(request());
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toMatchObject({ revenueTrend: null, mrr: { total: 0 } });
+  });
+
+  it("knows the monthly price by the name Stripe has for it", async () => {
+    expect((await over([on("Base")])).mrr.total).toBe(99);
+  });
+
+  it("counts lifetime access as active, but not as revenue to come or a subscriber who could leave", async () => {
+    const { mrr, committed, subscriptions, metrics } = await over([
+      // Given by hand, with the monthly plan's name and a year's dates.
+      user({
+        subscriptionStatus: "ACTIVE", subscriptionPlan: "Monthly Plan", lifetimeAccess: true,
+        trialEndsAt: daysAgo(-365), subscriptionEndsAt: daysAgo(-30),
+      }),
+      on("Monthly Plan"),
+    ]);
+    expect(mrr.total).toBe(99);
+    expect(committed.count).toBe(0);
+    expect(subscriptions).toMatchObject({ active: 2, byPlan: { monthly: 1, other: 1 } });
+    expect(metrics.undatedSubscribers).toBe(1);
+  });
+
+  it("goes by when Stripe starts charging, when that is on record", async () => {
+    const monthly = { subscriptionStatus: "ACTIVE", subscriptionPlan: "Monthly Plan" };
+    const from = (days: number) => ({ chargedFrom: daysAgo(days).toISOString() });
+    const { mrr, committed } = await over([
+      // Stripe gave no period. Their free days run a day past the trial.
+      user({ ...monthly, trialEndsAt: daysAgo(0.5), subscriptionEvents: [change("TRIAL", "ACTIVE", from(-0.5))(20)] }),
+      // Free days over: charged since.
+      user({ ...monthly, trialEndsAt: daysAgo(2), subscriptionEndsAt: daysAgo(-1), subscriptionEvents: [change("TRIAL", "ACTIVE", from(1))(20)] }),
+      // Nothing on record, and Stripe's two days past the trial.
+      user({ ...monthly, trialEndsAt: daysAgo(-1), subscriptionEndsAt: daysAgo(-2) }),
+    ]);
+    expect(mrr.total).toBe(99);
+    expect(committed.count).toBe(2);
+  });
+
+  it("dates a change by when Stripe says it happened, not when it was heard of", async () => {
+    const late = (change: ReturnType<ReturnType<typeof event>>) => ({ ...change, createdAt: daysAgo(1) });
+    const { metrics } = await over([
+      user({ subscriptionStatus: "ACTIVE", subscriptionEvents: [change("TRIAL", "ACTIVE")(200)] }),
+      // Ended before the thirty days, and heard of in them.
+      user({
+        subscriptionStatus: "CANCELED", subscriptionEndsAt: daysAgo(1),
+        subscriptionEvents: [change("TRIAL", "ACTIVE")(200), late(change("ACTIVE", "CANCELED")(50))],
+      }),
+    ]);
+    expect(metrics).toMatchObject({ canceledLast30Days: 0, churnRate: 0 });
+  });
+
+  it("follows one that stopped, came back behind on a payment, and was paid", async () => {
+    const { metrics } = await over([
+      user({
+        subscriptionStatus: "ACTIVE",
+        subscriptionEvents: [
+          change("TRIAL", "ACTIVE")(200), change("ACTIVE", "EXPIRED")(50),
+          change("EXPIRED", "PAST_DUE")(40), change("PAST_DUE", "ACTIVE")(20),
+        ],
+      }),
+    ]);
+    expect(metrics).toMatchObject({ canceledLast30Days: 0, churnRate: 0, undatedSubscribers: 0 });
+  });
+
+  it("counts an end that was only stamped, after they had come back", async () => {
+    const { metrics } = await over([
+      user({
+        subscriptionStatus: "CANCELED", subscriptionEndsAt: daysAgo(3),
+        subscriptionEvents: [started(200), ended(90), returned(60)],
+      }),
+    ]);
+    expect(metrics).toMatchObject({ canceledLast30Days: 1, churnRate: 100 });
+  });
+
+  it("says of those who left, too, that they have no start on record", async () => {
+    const { metrics } = await over([
+      user({ subscriptionStatus: "CANCELED", subscriptionEndsAt: daysAgo(3) }),
+      user({ subscriptionStatus: "CANCELED", subscriptionEndsAt: daysAgo(3), subscriptionEvents: [ended(3)] }),
+      user({ subscriptionStatus: "ACTIVE", subscriptionEvents: [change("PAST_DUE", "ACTIVE")(9)] }),
+    ]);
+    expect(metrics.undatedSubscribers).toBe(3);
+  });
+
+  it("tells who subscribed from who only tried to", async () => {
+    const trialEndsAt = daysAgo(90);
+    const { metrics } = await over([
+      // Refunded, with no subscription's id on the account.
+      user({ subscriptionStatus: "CANCELED", trialEndsAt, subscriptionEvents: [ended(40)] }),
+      // On record only as a change, from before both statuses were kept.
+      user({ subscriptionStatus: "EXPIRED", trialEndsAt, subscriptionEvents: [changed("TRIAL", "active")(80)] }),
+      // A checkout that was never paid, and then deleted.
+      user({ subscriptionStatus: "CANCELED", trialEndsAt, subscriptionId: "a", subscriptionEvents: [change("TRIAL", "CANCELED")(40)] }),
+      // What an unpaid checkout bought.
+      user({ subscriptionStatus: "EXPIRED", trialEndsAt, subscriptionEvents: [change("TRIAL", "TRIAL")(40)] }),
+    ]);
+    expect(metrics).toMatchObject({ conversionRate: 50, canceledLast30Days: 0 });
   });
 });

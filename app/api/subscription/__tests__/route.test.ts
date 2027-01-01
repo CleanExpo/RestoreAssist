@@ -24,7 +24,7 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 vi.mock("@/lib/prisma", () => {
   const prisma: Record<string, unknown> = {
     user: { findUnique: vi.fn(), updateMany: vi.fn() },
-    subscriptionEvent: { findUnique: vi.fn(), create: vi.fn() },
+    subscriptionEvent: { findUnique: vi.fn(), findMany: vi.fn(async () => []), create: vi.fn() },
   };
   prisma.$transaction = async (work: (tx: unknown) => unknown) => work(prisma);
   return { prisma };
@@ -181,18 +181,18 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
       }]);
     });
 
-    it("is a beginning, under the one key every way of hearing of it shares", async () => {
+    it("is a beginning, with what the account was and became", async () => {
       holds("TRIAL");
       stripeSays("active");
       await GET(makeRequest());
-      expect(kept()).toMatchObject([{ eventType: "SUBSCRIPTION_ACTIVATED", stripeEventId: "started:sub_1" }]);
+      expect(kept()).toMatchObject([{
+        eventType: "SUBSCRIPTION_ACTIVATED", stripeEventId: null,
+        payload: { subscriptionId: "sub_1", previousStatus: "TRIAL", status: "ACTIVE" },
+      }]);
     });
 
-    it("is nothing when nothing began or ended, or when a webhook was there first", async () => {
+    it("is nothing when nothing changed, or when a webhook was there first", async () => {
       stripeSays("active");
-      await GET(makeRequest());
-      holds("TRIAL");
-      stripeSays("unpaid");
       await GET(makeRequest());
       // The account has changed since it was read.
       holds("ACTIVE");

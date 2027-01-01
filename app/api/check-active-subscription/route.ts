@@ -7,6 +7,7 @@ import { LIFETIME_PRICING_EMAIL } from "@/lib/lifetime-pricing";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { billingPeriod, planAsItWas } from "@/lib/billing/billing-period";
+import { recordChange } from "@/lib/billing/subscription-history";
 import { isLiveBaseSubscription, ownerAllows } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 
@@ -172,9 +173,19 @@ export async function POST(request: NextRequest) {
 
         // Update user subscription in database, unless a webhook has changed it
         // since it was read: that is newer, and the answer is then what it says.
-        await prisma.user.updateMany({
-          where: { id: session.user.id, ...planAsItWas(user) },
-          data: updateData,
+        await prisma.$transaction(async (tx) => {
+          const { count } = await tx.user.updateMany({
+            where: { id: user.id, ...planAsItWas(user) },
+            data: updateData,
+          });
+          if (count === 0 || user.subscriptionStatus === "ACTIVE") return;
+          await recordChange(tx, {
+            userId: user.id,
+            from: user.subscriptionStatus,
+            to: "ACTIVE",
+            subscription: activeSubscription,
+            sameSubscription: user.subscriptionId === activeSubscription.id,
+          });
         });
         const updatedUser = await prisma.user.findUniqueOrThrow({
           where: { id: session.user.id },

@@ -19,6 +19,7 @@ const { recordSubscriptionEvent } = vi.hoisted(() => ({
 
 vi.mock("@/lib/prisma", () => {
   const client: Record<string, unknown> = {
+    subscriptionEvent: { findUnique: vi.fn(async (): Promise<unknown> => null), findMany: vi.fn(async () => []) },
     user: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     stripeWebhookEvent: {
       create: vi.fn().mockResolvedValue({}),
@@ -100,7 +101,7 @@ describe("RA-8431 ruling: unpaid, incomplete and paused expire the account", () 
         expect.objectContaining({
           userId: "u1",
           eventType: "TIER_CHANGED",
-          payload: { stripeStatus: status, previousStatus: "ACTIVE" },
+          payload: expect.objectContaining({ stripeStatus: status, previousStatus: "ACTIVE", status: "EXPIRED" }),
         }),
         expect.anything(),
       );

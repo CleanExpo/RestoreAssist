@@ -3,7 +3,8 @@ import { SubscriptionStatus } from "@prisma/client";
 import { isLiveBaseSubscription } from "./live-base-subscription";
 
 export type TakeDecision =
-  | { take: true }
+  /** `held` is the other subscription it takes the account from, as Stripe has it. */
+  | { take: true; held?: Stripe.Subscription }
   | {
       take: false;
       reason: "incoming-not-running" | "held-running-and-not-older";
@@ -80,5 +81,5 @@ export async function maySubscriptionTakeAccount(
     (heldNow.created ?? 0) >= (incoming.created ?? 0);
   return heldStays
     ? { take: false, reason: "held-running-and-not-older" }
-    : { take: true };
+    : { take: true, held: heldNow };
 }

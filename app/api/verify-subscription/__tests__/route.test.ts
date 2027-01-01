@@ -23,6 +23,12 @@ vi.mock("@/lib/stripe", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work((await import("@/lib/prisma")).prisma)),
+    subscriptionEvent: {
+      findUnique: vi.fn(async () => null),
+      findMany: vi.fn(async () => []),
+      create: vi.fn(async () => ({ id: "h1" })),
+    },
     user: {
       findUnique: vi.fn(),
       update: vi.fn(),

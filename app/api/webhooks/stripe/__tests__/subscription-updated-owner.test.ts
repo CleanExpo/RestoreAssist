@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/prisma", () => {
   const client: Record<string, unknown> = {
+    subscriptionEvent: { findUnique: vi.fn(async (): Promise<unknown> => null), findMany: vi.fn(async () => []) },
     user: { findFirst: vi.fn(), update: vi.fn() },
   };
   client.$transaction = (work: (tx: unknown) => unknown) => work(client);
@@ -77,7 +78,7 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
         id: "u1",
         AND: [
           { subscriptionId: "sub_x" },
-          { OR: [{ subscriptionStatus: "ACTIVE" }, { subscriptionStatus: "ACTIVE" }] },
+          { subscriptionStatus: "ACTIVE" },
           // Only while the end is the one read before Stripe was asked.
           {
             OR: [

@@ -48,6 +48,8 @@ export type HeldSubscription = {
   metadata?: Stripe.Metadata | null;
   items?: { data?: Array<{ price?: { id?: string } | null }> } | null;
   customer?: string | { id: string } | null;
+  status?: Stripe.Subscription.Status;
+  ended_at?: number | null;
 };
 
 /**

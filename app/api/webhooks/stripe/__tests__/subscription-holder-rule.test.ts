@@ -91,6 +91,13 @@ vi.mock("@/lib/prisma", () => {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     featureEntitlement: { findMany: vi.fn().mockResolvedValue([]) },
+    subscriptionEvent: {
+      findUnique: vi.fn(async () => {
+        store.beforeEventRecorded?.();
+        return store.alreadyRecorded ? { id: "se_0" } : null;
+      }),
+      findMany: vi.fn(async () => []),
+    },
     // RA-8705: the downgrade records the email it owes. What is recorded and
     // sent is tested in subscription-notices.test.ts.
     outboundEmailDelivery: { upsert: vi.fn().mockResolvedValue({ id: "ed_1" }) },
@@ -128,8 +135,7 @@ vi.mock("@/lib/billing/subscription-event", () => ({
       input: { userId: string; stripeEventId: string | null },
       db?: { inTransaction?: boolean },
     ) => {
-      store.beforeEventRecorded?.();
-      if (store.alreadyRecorded) return { kind: "deduped", existingId: "se_0" };
+      if (store.alreadyRecorded && input.stripeEventId) return { kind: "deduped", existingId: "se_0" };
       store.recordedInTransaction.push(db?.inTransaction === true);
       store.events.push({
         userId: input.userId,
@@ -326,7 +332,7 @@ describe("downgradeUserToCanceled", () => {
   it("cancels a user who holds the subscription the event is about", async () => {
     const row = seedUser({ subscriptionId: "sub_A" });
     const outcome = await downgradeUserToCanceled("user_1", { id: "sub_A" });
-    expect(outcome).toEqual({ applied: true });
+    expect(outcome).toEqual({ applied: true, from: "ACTIVE" });
     expect(row.subscriptionStatus).toBe("CANCELED");
     expect(row.subscriptionEndsAt).toBeInstanceOf(Date);
   });
@@ -370,17 +376,16 @@ describe("downgradeUserToCanceled", () => {
     expect(logged(warn)).toContain("sub_B");
   });
 
-  it("is still a refusal when the current id cannot be read for the log", async () => {
+  it("fails, to be decided again, when what the account holds now cannot be read", async () => {
     const row = seedUser({ subscriptionId: "sub_A" });
     store.beforeUserWrite = () => {
       row.subscriptionId = "sub_B";
-      vi.mocked(prisma.user.findFirst).mockRejectedValueOnce(new Error("down"));
     };
-    expect(await downgradeUserToCanceled("user_1", { id: "sub_A" })).toEqual({
-      applied: false,
-      reason: "changed-during-write",
-      currentSubscriptionId: null,
-    });
+    vi.mocked(prisma.user.findFirst)
+      .mockImplementationOnce(fake.find as never)
+      .mockRejectedValueOnce(new Error("down"));
+    await expect(downgradeUserToCanceled("user_1", { id: "sub_A" })).rejects.toThrow("retry the delivery");
+    expect(row.subscriptionStatus).toBe("ACTIVE");
   });
 
   it("a user with no id on file who gains one between the read and the write is left alone", async () => {
@@ -514,10 +519,8 @@ describe("customer.subscription.updated goes through the same conditional write"
     await handleSubscriptionUpdated(updatedEvent("sub_B", status));
     expect(row.subscriptionStatus).toBe(to);
     expect(row.subscriptionEndsAt).toEqual(new Date(PERIOD_END * 1000));
-    // One for the change, and one more when it is a subscription beginning.
-    const rows = to === "ACTIVE" ? 2 : 1;
-    expect(store.events).toHaveLength(rows);
-    expect(store.recordedInTransaction).toEqual(Array(rows).fill(true));
+    expect(store.events).toHaveLength(1);
+    expect(store.recordedInTransaction).toEqual([true]);
   });
 
   for (const when of ["beforeEventRecorded", "beforeUserWrite"] as const) {

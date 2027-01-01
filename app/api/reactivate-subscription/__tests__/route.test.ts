@@ -28,7 +28,15 @@ const stripeMock = vi.hoisted(() => ({
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
+  prisma: {
+    $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work((await import("@/lib/prisma")).prisma)),
+    subscriptionEvent: {
+      findUnique: vi.fn(async () => null),
+      findMany: vi.fn(async () => []),
+      create: vi.fn(async () => ({ id: "h1" })),
+    },
+    user: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
+  },
 }));
 
 import { POST } from "../route";
@@ -50,8 +58,8 @@ describe("POST /api/reactivate-subscription", () => {
     vi.mocked(prisma.user.findUnique).mockResolvedValue({
       stripeCustomerId: "cus_1",
       subscriptionId: "sub_1",
+      subscriptionStatus: "CANCELED",
     } as never);
-    vi.mocked(prisma.user.update).mockResolvedValue({} as never);
     stripeMock.subscriptions.update.mockResolvedValue({ id: "sub_1" });
     stripeMock.subscriptions.retrieve.mockImplementation(async (id: string) => ({ id, customer: "cus_1", metadata: {} }));
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -94,9 +102,9 @@ describe("POST /api/reactivate-subscription", () => {
     expect(stripeMock.subscriptions.update).toHaveBeenCalledWith("sub_1", {
       cancel_at_period_end: false,
     });
-    expect(prisma.user.update).toHaveBeenCalledWith(
+    expect(prisma.user.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "u1" },
+        where: { id: "u1", subscriptionStatus: "CANCELED" },
         data: expect.objectContaining({ subscriptionStatus: "ACTIVE" }),
       }),
     );
@@ -122,7 +130,7 @@ describe("POST /api/reactivate-subscription", () => {
     expect((await POST(makeRequest())).status).toBe(403);
 
     expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
-    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("never reactivates a STORED subscription that names another user or belongs to another customer", async () => {
@@ -131,7 +139,7 @@ describe("POST /api/reactivate-subscription", () => {
     stripeMock.subscriptions.retrieve.mockResolvedValue({ id: "sub_1", customer: "cus_other", metadata: {} });
     expect((await POST(makeRequest())).status).toBe(403);
     expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
-    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("uses the stored customer + subscription id and never the shared-email lookup (RA-6939)", async () => {

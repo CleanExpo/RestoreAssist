@@ -65,8 +65,9 @@ interface BillingData {
   addonRevenue: {
     thisMonth: number;
     previousMonth: number;
+    change: number | string;
     /** In words, such as "+12.5%", or "New" when there was none before. */
-    change: string;
+    changeText?: string;
     purchaseCount: number;
     formatted: string;
   };
@@ -81,12 +82,13 @@ interface BillingData {
     purchasedAt: string;
     userName: string;
   }>;
+  /** Null when it could not be read. */
   revenueTrend: Array<{
     month: string;
     addonRevenue: number;
     purchaseCount: number;
     estimatedMRR: number;
-  }>;
+  }> | null;
   totalUsers: number;
 }
 
@@ -190,7 +192,9 @@ export default function BillingOverview() {
   }
 
   if (!data) return null;
-  const addonsGrew = !data.addonRevenue.change.startsWith("-");
+  const change = Number.parseFloat(String(data.addonRevenue.change)) || 0;
+  const changeText = data.addonRevenue.changeText ?? `${change > 0 ? "+" : ""}${change}%`;
+  const addonsGrew = change >= 0;
 
   const subscriptionPieData = [
     {
@@ -321,7 +325,7 @@ export default function BillingOverview() {
             {data.addonRevenue.formatted}
           </p>
           <div className="flex items-center gap-1 mt-1">
-            {data.addonRevenue.change !== "0%" ? (
+            {changeText !== "0%" ? (
               <>
                 {addonsGrew ? (
                   <TrendingUp className="w-3 h-3 text-success" />
@@ -336,7 +340,7 @@ export default function BillingOverview() {
                       : "text-destructive",
                   )}
                 >
-                  {data.addonRevenue.change} vs prev
+                  {changeText} vs prev
                 </span>
               </>
             ) : (

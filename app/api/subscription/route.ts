@@ -9,7 +9,7 @@ import { resolveLocalSubscriptionPlanDisplay } from "@/lib/pricing";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
 import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 import { billingPeriod, planAsItWas } from "@/lib/billing/billing-period";
-import { recordStatusChange } from "@/lib/billing/subscription-history";
+import { recordChange } from "@/lib/billing/subscription-history";
 
 export async function GET(request: NextRequest) {
   try {
@@ -112,12 +112,15 @@ export async function GET(request: NextRequest) {
             data: updateData,
           });
           if (count === 0) return false;
-          await recordStatusChange(
-            tx,
-            { id: userId, subscriptionStatus: before.subscriptionStatus },
-            subscription,
-            mapped,
-          );
+          if (mapped && mapped !== before.subscriptionStatus) {
+            await recordChange(tx, {
+              userId,
+              from: before.subscriptionStatus,
+              to: mapped,
+              subscription,
+              sameSubscription: true,
+            });
+          }
           return true;
         });
         if (!written) {

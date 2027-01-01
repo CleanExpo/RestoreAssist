@@ -29,6 +29,7 @@ vi.mock("@/lib/prisma", () => {
     },
     subscriptionEvent: {
       findUnique: vi.fn().mockResolvedValue(null),
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({ id: "history_1" }),
     },
     user: {
@@ -131,7 +132,7 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
     ).stripeWebhookEvent.create.mockResolvedValue({});
     (
       prisma as unknown as { user: { findFirst: ReturnType<typeof vi.fn> } }
-    ).user.findFirst.mockResolvedValue({ id: "user_1", subscriptionId: "sub_1" });
+    ).user.findFirst.mockResolvedValue({ id: "user_1", subscriptionId: "sub_1", subscriptionStatus: "ACTIVE" });
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
   });
@@ -204,7 +205,7 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
     // RA-8707: the write is conditional on the subscription the user holds.
     expect(userUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "user_1", AND: [{ subscriptionId: "sub_1" }] },
+        where: { id: "user_1", AND: [{ subscriptionId: "sub_1" }, { subscriptionStatus: "ACTIVE" }] },
         data: expect.objectContaining({ subscriptionStatus: "CANCELED" }),
       }),
     );
@@ -217,6 +218,7 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
       prisma as unknown as { user: { findFirst: ReturnType<typeof vi.fn> } }
     ).user.findFirst.mockResolvedValue({
       id: "user_1",
+      subscriptionStatus: "ACTIVE",
       subscriptionId: "sub_new",
     });
 
@@ -242,6 +244,7 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
       prisma as unknown as { user: { findFirst: ReturnType<typeof vi.fn> } }
     ).user.findFirst.mockResolvedValue({
       id: "user_1",
+      subscriptionStatus: "ACTIVE",
       subscriptionId: "sub_current",
     });
 
@@ -260,7 +263,7 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
     expect(res.status).toBe(200);
     expect(userUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "user_1", AND: [{ subscriptionId: "sub_current" }] },
+        where: { id: "user_1", AND: [{ subscriptionId: "sub_current" }, { subscriptionStatus: "ACTIVE" }] },
         data: expect.objectContaining({ subscriptionStatus: "CANCELED" }),
       }),
     );

@@ -12,12 +12,17 @@ import {
   churn,
   convertedTrial,
   endedTrial,
-  everSubscribed,
+  movedSince,
   notYetCharged,
+  perhapsFree,
   recurringRevenue,
+  steadySince,
   SUBSCRIPTION_HISTORY,
+  undatedSince,
 } from "@/lib/analytics/billing-figures";
+import { HISTORY_ENTRIES } from "@/lib/billing/subscription-history";
 import { fromException } from "@/lib/api-errors";
+import { reportError } from "@/lib/observability";
 
 // RA-1320 — module-scope response cache. billing-overview fires 11
 // parallel queries, 3 of which groupBy/aggregate over the full User
@@ -65,9 +70,12 @@ export async function GET(request: NextRequest) {
     const [
       subscriptionCounts,
       activePlans,
+      lifetimeCount,
       subscribedInTrial,
       trialsExpiringSoon,
-      subscriptionHistories,
+      movedAccounts,
+      steadyCount,
+      steadyUndated,
       endedTrials,
       convertedTrials,
       addonRevenue,
@@ -75,7 +83,6 @@ export async function GET(request: NextRequest) {
       recentAddons,
       totalUsers,
       creditStats,
-      monthlyRevenueTrend,
     ] = await prisma.$transaction([
       // Subscription distribution
       prisma.user.groupBy({
@@ -90,13 +97,21 @@ export async function GET(request: NextRequest) {
         by: ["subscriptionPlan"],
         orderBy: { subscriptionPlan: "asc" },
         _count: { id: true },
-        where: { subscriptionStatus: "ACTIVE" },
+        where: { subscriptionStatus: "ACTIVE", lifetimeAccess: false },
       }),
+
+      // Lifetime access is bought once, whatever plan's name is on the account
+      prisma.user.count({ where: { subscriptionStatus: "ACTIVE", lifetimeAccess: true } }),
 
       // Those of them whose trial still has days to run, who may not have been charged
       prisma.user.findMany({
-        where: { subscriptionStatus: "ACTIVE", trialEndsAt: { gt: now } },
-        select: { subscriptionPlan: true, trialEndsAt: true, subscriptionEndsAt: true },
+        where: perhapsFree(now),
+        select: {
+          subscriptionPlan: true,
+          trialEndsAt: true,
+          subscriptionEndsAt: true,
+          subscriptionEvents: HISTORY_ENTRIES,
+        },
       }),
 
       // RA-1330 — previously fetched up to 1000 trial users just to
@@ -113,8 +128,11 @@ export async function GET(request: NextRequest) {
         },
       }),
 
-      // When each account's subscription began and ended
-      prisma.user.findMany({ where: everSubscribed, select: SUBSCRIPTION_HISTORY }),
+      // When subscriptions began and ended, for the accounts something happened
+      // to in the thirty days. The rest only need counting.
+      prisma.user.findMany({ where: movedSince(thirtyDaysAgo), select: SUBSCRIPTION_HISTORY }),
+      prisma.user.count({ where: steadySince(thirtyDaysAgo) }),
+      prisma.user.count({ where: undatedSince(thirtyDaysAgo) }),
 
       // Trial conversion: of the trials that are over, how many subscribed. One
       // group for both counts; a trial still running has not decided yet.
@@ -167,22 +185,26 @@ export async function GET(request: NextRequest) {
           subscriptionStatus: { in: ["ACTIVE", "TRIAL"] },
         },
       }),
-
-      // Monthly revenue trend (add-on purchases by month, last 6 months)
-      prisma.$queryRaw<
-        Array<{ month: string; addon_revenue: number; purchase_count: bigint }>
-      >`
-        SELECT
-          to_char("purchasedAt", 'YYYY-MM') as month,
-          SUM(amount) as addon_revenue,
-          COUNT(*) as purchase_count
-        FROM "AddonPurchase"
-        WHERE status = 'COMPLETED'
-          AND "purchasedAt" >= NOW() - INTERVAL '6 months'
-        GROUP BY to_char("purchasedAt", 'YYYY-MM')
-        ORDER BY month ASC
-      `,
     ], { isolationLevel: "RepeatableRead" });
+
+    // Add-on purchases by month, last 6 months. Read on its own: if it fails,
+    // the figures above still stand, and the answer says it is missing.
+    const monthlyRevenueTrend = await prisma.$queryRaw<
+      Array<{ month: string; addon_revenue: number; purchase_count: bigint }>
+    >`
+      SELECT
+        to_char("purchasedAt", 'YYYY-MM') as month,
+        SUM(amount) as addon_revenue,
+        COUNT(*) as purchase_count
+      FROM "AddonPurchase"
+      WHERE status = 'COMPLETED'
+        AND "purchasedAt" >= NOW() - INTERVAL '6 months'
+      GROUP BY to_char("purchasedAt", 'YYYY-MM')
+      ORDER BY month ASC
+    `.catch((error: unknown) => {
+      reportError(error instanceof Error ? error : new Error(String(error)), { stage: "billing-overview:trend" });
+      return null;
+    });
 
     // Somebody who has subscribed but pays nothing until their free days end
     // brings nothing in yet: what they have agreed to is given on its own.
@@ -191,6 +213,7 @@ export async function GET(request: NextRequest) {
     const recurring = recurringRevenue([
       ...activePlans.map((plan) => ({ name: plan.subscriptionPlan, count: plan._count.id })),
       ...waiting.map((account) => ({ name: account.subscriptionPlan, count: -1 })),
+      { name: null, count: lifetimeCount },
     ]);
     const totalMRR = recurring.monthly.revenue + recurring.yearly.revenue;
 
@@ -217,7 +240,8 @@ export async function GET(request: NextRequest) {
     // Cancellations in the last 30 days, and the share of those subscribed at
     // the start of them who left.
     const { count: canceledLast30, rate: churnRate, undated: undatedSubscribers } = churn(
-      subscriptionHistories,
+      movedAccounts,
+      { count: steadyCount, undated: steadyUndated },
       thirtyDaysAgo,
       now,
     );
@@ -231,7 +255,7 @@ export async function GET(request: NextRequest) {
     // count query above (RA-1330). Kept as a named local for readability.
 
     // Build monthly revenue trend with subscription MRR estimate
-    const revenueTrend = monthlyRevenueTrend.map((row) => ({
+    const revenueTrend = monthlyRevenueTrend && monthlyRevenueTrend.map((row) => ({
       month: row.month,
       addonRevenue: Number(row.addon_revenue) || 0,
       purchaseCount: Number(row.purchase_count) || 0,
@@ -284,7 +308,10 @@ export async function GET(request: NextRequest) {
       addonRevenue: {
         thisMonth: addonRevenueThisMonth,
         previousMonth: addonRevenuePrevMonth,
-        change: addonRevenueChange,
+        // A number for a page opened before the words were added, in a string
+        // for one opened just after.
+        change: String(addonRevenueChange.percent),
+        changeText: addonRevenueChange.text,
         purchaseCount: addonRevenue._count.id,
         formatted: `$${addonRevenueThisMonth.toLocaleString("en-AU", { minimumFractionDigits: 2 })}`,
       },

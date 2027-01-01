@@ -16,7 +16,8 @@
  * `PLATFORM_SUPPORT_USER_IDS` is the staff allowlist (RA-7592).
  *
  * Prices are read from user.subscriptionPlan (matches the Stripe plan
- * name set by the webhook). A simple plan → price lookup lives below.
+ * name set by the webhook), the same way the billing panel reads them
+ * (lib/analytics/billing-figures.ts). Someone still in free days pays nothing yet.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -24,26 +25,12 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
-import { PRICING_CONFIG } from "@/lib/pricing";
+import { notYetCharged, perhapsFree, recurringRevenue } from "@/lib/analytics/billing-figures";
+import { changesIn, firstPaidAt, HISTORY_ENTRIES } from "@/lib/billing/subscription-history";
 import {
   verifyAdminFromDb,
   verifyPlatformSupportOperator,
 } from "@/lib/admin-auth";
-
-// Plan-name → list price (AUD). If a plan name doesn't match, MRR for that
-// user is 0 — the API response surfaces the count of unmatched rows so the
-// dashboard can flag pricing-table drift.
-// RA-7419: monthly comes from the catalog. Yearly is the live Stripe price
-// ("Yearly Plan - 70 Reports/Month", $1,188 a year), read 21/09/2026; the
-// catalog has no yearly plan.
-const MONTHLY_PRICE_AUD = PRICING_CONFIG.pricing.monthly.amount;
-const YEARLY_PRICE_AUD = 1188;
-const PLAN_PRICE_AUD: Record<string, number> = {
-  "Monthly Plan": MONTHLY_PRICE_AUD,
-  "Monthly Plan - 50 Reports": MONTHLY_PRICE_AUD,
-  "Yearly Plan": YEARLY_PRICE_AUD, // /12 handled below
-  "Yearly Plan - 70 Reports/Month": YEARLY_PRICE_AUD,
-};
 
 export async function GET(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -64,26 +51,34 @@ export async function GET(request: NextRequest) {
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
-    // 1. MRR via groupBy — one aggregation query instead of a full table scan
-    const planGroups = await prisma.user.groupBy({
-      by: ["subscriptionPlan"],
-      where: { subscriptionStatus: "ACTIVE" },
-      _count: { id: true },
-    });
-    let mrr = 0;
-    let planUnmatched = 0;
-    let payingCustomers = 0;
-    for (const group of planGroups) {
-      const plan = group.subscriptionPlan ?? "";
-      const count = group._count.id;
-      payingCustomers += count;
-      const price = PLAN_PRICE_AUD[plan];
-      if (price === undefined) {
-        planUnmatched += count;
-        continue;
-      }
-      mrr += (plan.toLowerCase().includes("year") ? price / 12 : price) * count;
-    }
+    // 1. MRR. One aggregation instead of a full table scan, less those whose
+    // first charge is still to come. Lifetime access is bought once.
+    const [planGroups, perhapsWaiting] = await Promise.all([
+      prisma.user.groupBy({
+        by: ["subscriptionPlan"],
+        where: { subscriptionStatus: "ACTIVE", lifetimeAccess: false },
+        _count: { id: true },
+      }),
+      prisma.user.findMany({
+        where: perhapsFree(now),
+        select: {
+          subscriptionPlan: true,
+          trialEndsAt: true,
+          subscriptionEndsAt: true,
+          subscriptionEvents: HISTORY_ENTRIES,
+        },
+        take: 10_000,
+      }),
+    ]);
+    const waiting = perhapsWaiting.filter((account) => notYetCharged(account, now));
+    const recurring = recurringRevenue([
+      ...planGroups.map((group) => ({ name: group.subscriptionPlan, count: group._count.id })),
+      ...waiting.map((account) => ({ name: account.subscriptionPlan, count: -1 })),
+    ]);
+    const mrr = recurring.monthly.revenue + recurring.yearly.revenue;
+    // No monthly or yearly price to add: shown so a name the prices don't know is seen.
+    const planUnmatched = recurring.other;
+    const payingCustomers = recurring.monthly.count + recurring.yearly.count + recurring.other;
 
     // RA-6794. Blocked-customer summary — one extra groupBy on the same
     // subscriptionStatus column (no new heavy query). Surfaces how many
@@ -154,8 +149,9 @@ export async function GET(request: NextRequest) {
     //   trial started = an account created in the window that was given a
     //                   trial (invited team members get no trial);
     //   activated     = first report saved (the first_report_saved event);
-    //   paid          = a checkout that activated or reactivated a subscription.
-    const [trialsStarted, activatedUsers, paidUsers] = await Promise.all([
+    //   paid          = the first charge of a subscription: when it began, or
+    //                   when the free days it began in ended.
+    const [trialsStarted, activatedUsers, subscribers] = await Promise.all([
       prisma.user.count({
         where: { createdAt: { gte: thirtyDaysAgo }, trialEndsAt: { not: null } },
       }),
@@ -166,16 +162,22 @@ export async function GET(request: NextRequest) {
           createdAt: { gte: thirtyDaysAgo },
         },
       }),
-      prisma.subscriptionEvent.groupBy({
-        by: ["userId"],
+      // Free days run up to 90 days before a first charge.
+      prisma.user.findMany({
         where: {
-          eventType: { in: ["SUBSCRIPTION_ACTIVATED", "SUBSCRIPTION_REACTIVATED"] },
-          createdAt: { gte: thirtyDaysAgo },
+          subscriptionEvents: {
+            some: { ...HISTORY_ENTRIES.where, createdAt: { gte: new Date(thirtyDaysAgo.getTime() - 100 * 86_400_000) } },
+          },
         },
+        select: { subscriptionEvents: HISTORY_ENTRIES },
+        take: 10_000,
       }),
     ]);
 
     const activatedCount = activatedUsers.length;
+    const paid = subscribers.filter(({ subscriptionEvents }) =>
+      firstPaidAt(changesIn(subscriptionEvents)).some((at) => at >= thirtyDaysAgo && at <= now),
+    ).length;
     const firstWinRate30d =
       trialsStarted > 0
         ? Math.round((activatedCount / trialsStarted) * 1000) / 10
@@ -197,7 +199,7 @@ export async function GET(request: NextRequest) {
         since: thirtyDaysAgo.toISOString(),
         trialsStarted,
         activated: activatedCount,
-        paid: paidUsers.length,
+        paid,
         firstWinRate30d,
       },
     });

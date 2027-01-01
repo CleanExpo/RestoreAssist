@@ -30,6 +30,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     // One client for all of it: what is rolled back isn't modelled here.
     $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work((await import("@/lib/prisma")).prisma)),
+    subscriptionEvent: { findUnique: vi.fn(async (): Promise<unknown> => null), findMany: vi.fn(async () => []) },
     user: {
       findUnique: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -82,6 +83,7 @@ const userFindUnique = (
   prisma as unknown as { user: { findUnique: ReturnType<typeof vi.fn> } }
 ).user.findUnique;
 const recSpy = vi.mocked(recordSubscriptionEvent);
+const historyFindUnique = vi.mocked(prisma.subscriptionEvent.findUnique) as unknown as ReturnType<typeof vi.fn>;
 
 const P2002 = Object.assign(new Error("Unique constraint failed"), {
   code: "P2002",
@@ -132,6 +134,7 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
       subscriptionId: null,
       subscriptionStatus: "TRIAL",
     });
+    recSpy.mockResolvedValue({ kind: "recorded", id: "h1" });
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(
       makeEvent() as never,
     );
@@ -155,12 +158,11 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
     // Delivery 1: fresh outer row; inner SubscriptionEvent commits (recorded);
     // the activation updateMany throws -> outer catch marks FAILED -> 500.
     swe.create.mockResolvedValueOnce({});
-    // The start, then the checkout itself.
-    recSpy.mockResolvedValueOnce({ kind: "recorded" } as never).mockResolvedValueOnce({ kind: "recorded" } as never);
     userUpdateMany.mockRejectedValueOnce(new Error("db blip on activation"));
 
     const res1 = await POST(makeRequest());
     expect(res1.status).toBe(500);
+    userUpdateMany.mockClear();
     expect(swe.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { stripeEventId: "evt_checkout_1" },
@@ -178,8 +180,7 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
       status: "FAILED",
       createdAt: new Date(),
     });
-    // The start, then the checkout itself.
-    recSpy.mockResolvedValueOnce({ kind: "deduped" } as never).mockResolvedValueOnce({ kind: "deduped" } as never);
+    historyFindUnique.mockResolvedValueOnce({ id: "h1" });
     userUpdateMany.mockResolvedValue({ count: 1 });
 
     const res2 = await POST(makeRequest());
@@ -190,8 +191,8 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
         where: {
           id: "u1",
           AND: [
-            { OR: [{ subscriptionId: null }, { subscriptionId: "sub_1" }] },
-            { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
+            { subscriptionId: null },
+            { subscriptionStatus: "TRIAL" },
             { OR: [{ subscriptionEndsAt: undefined }, { subscriptionEndsAt: expect.any(Date) }] },
           ],
         },
@@ -237,8 +238,7 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
       status: "PENDING",
       createdAt: new Date(Date.now() - 6 * 60 * 1000),
     });
-    // The start, then the checkout itself.
-    recSpy.mockResolvedValueOnce({ kind: "deduped" } as never).mockResolvedValueOnce({ kind: "deduped" } as never);
+    historyFindUnique.mockResolvedValueOnce({ id: "h1" });
     userUpdateMany.mockResolvedValue({ count: 1 });
 
     const resStale = await POST(makeRequest());

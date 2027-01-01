@@ -8,6 +8,7 @@ import { applyRateLimit } from "@/lib/rate-limiter";
 import { prisma } from "@/lib/prisma";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { apiError, fromException } from "@/lib/api-errors";
+import { recordChange } from "@/lib/billing/subscription-history";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
 
 function notYours(request: NextRequest) {
@@ -48,7 +49,7 @@ export async function POST(request: NextRequest) {
     // own subscription rather than an arbitrary status:"all" first hit.
     const dbUser = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { stripeCustomerId: true, subscriptionId: true },
+      select: { stripeCustomerId: true, subscriptionId: true, subscriptionStatus: true },
     });
 
     let customerId = dbUser?.stripeCustomerId ?? null;
@@ -111,10 +112,19 @@ export async function POST(request: NextRequest) {
 
     // RA-6939: sync local DB so the app reflects the reactivation without
     // waiting for the webhook.
-    await prisma.user.update({
-      where: { id: session.user.id },
-      data: { subscriptionStatus: "ACTIVE" },
-    });
+    // A webhook that has already said so, or has said something newer, stands.
+    const userId = session.user.id;
+    const from = dbUser?.subscriptionStatus ?? null;
+    if (from !== "ACTIVE") {
+      await prisma.$transaction(async (tx) => {
+        const { count } = await tx.user.updateMany({
+          where: { id: userId, subscriptionStatus: from },
+          data: { subscriptionStatus: "ACTIVE" },
+        });
+        if (count === 0) return;
+        await recordChange(tx, { userId, from, to: "ACTIVE", subscription: resolved, sameSubscription: true });
+      });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

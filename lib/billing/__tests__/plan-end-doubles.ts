@@ -114,9 +114,15 @@ export function prismaDouble(): Row {
     subscriptionEvent: {
       findUnique: async ({ where }: Row) =>
         state.history.get(where.stripeEventId) ?? null,
+      findMany: async ({ where }: Row) =>
+        [...state.history.values()].filter((row) => row.userId === where.userId),
       create: async ({ data }: Row) => {
-        state.history.set(data.stripeEventId, { id: data.stripeEventId, ...data });
-        return { id: data.stripeEventId };
+        if (data.stripeEventId && state.history.has(data.stripeEventId))
+          throw Object.assign(new Error("unique"), { code: "P2002" });
+        // One with no event of Stripe's is a row of its own, so two are seen.
+        const id = data.stripeEventId ?? `own-${state.history.size}`;
+        state.history.set(id, { id, createdAt: new Date(), ...data });
+        return { id };
       },
     },
   };

@@ -7,7 +7,7 @@ const userGroupBy = vi.fn();
 const userCount = vi.fn();
 const stripeWebhookCount = vi.fn();
 const activationEventGroupBy = vi.fn();
-const subscriptionEventGroupBy = vi.fn();
+const userFindMany = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -19,15 +19,13 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: (...args: unknown[]) => userFindUnique(...args),
       groupBy: (...args: unknown[]) => userGroupBy(...args),
       count: (...args: unknown[]) => userCount(...args),
+      findMany: (...args: unknown[]) => userFindMany(...args),
     },
     stripeWebhookEvent: {
       count: (...args: unknown[]) => stripeWebhookCount(...args),
     },
     activationEvent: {
       groupBy: (...args: unknown[]) => activationEventGroupBy(...args),
-    },
-    subscriptionEvent: {
-      groupBy: (...args: unknown[]) => subscriptionEventGroupBy(...args),
     },
   },
 }));
@@ -45,7 +43,7 @@ beforeEach(() => {
   userCount.mockReset();
   stripeWebhookCount.mockReset();
   activationEventGroupBy.mockReset();
-  subscriptionEventGroupBy.mockReset();
+  userFindMany.mockReset();
   vi.unstubAllEnvs();
 });
 
@@ -71,7 +69,7 @@ function mockMetricsQueries() {
   userCount.mockResolvedValue(1);
   stripeWebhookCount.mockResolvedValue(0);
   activationEventGroupBy.mockResolvedValue([]);
-  subscriptionEventGroupBy.mockResolvedValue([]);
+  userFindMany.mockResolvedValue([]);
 }
 
 function signInOperator() {
@@ -158,7 +156,30 @@ describe("GET /api/admin/business-metrics", () => {
       { userId: "u2" },
       { userId: "u3" },
     ]);
-    subscriptionEventGroupBy.mockResolvedValue([{ userId: "u1" }]);
+    const DAY = 24 * 60 * 60 * 1000;
+    const daysAgo = (days: number) => new Date(Date.now() - days * DAY);
+    const change = (days: number, previousStatus: string, status: string, charged = days) => ({
+      eventType: "SUBSCRIPTION_ACTIVATED",
+      createdAt: daysAgo(days),
+      payload: { previousStatus, status, at: daysAgo(days).toISOString(), chargedFrom: daysAgo(charged).toISOString() },
+    });
+    userFindMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      "subscriptionEvents" in where
+        ? [
+            // Charged at once, in the window.
+            { subscriptionEvents: [change(5, "TRIAL", "ACTIVE")] },
+            // Subscribed before it, and their free days ended in it.
+            { subscriptionEvents: [change(60, "TRIAL", "ACTIVE", 10)] },
+            // Their first payment failed, and hasn't been made since.
+            { subscriptionEvents: [change(60, "TRIAL", "ACTIVE", 10), change(9.9, "ACTIVE", "PAST_DUE")] },
+            // Still in free days, and one who left in them.
+            { subscriptionEvents: [change(5, "TRIAL", "ACTIVE", -40)] },
+            { subscriptionEvents: [change(60, "TRIAL", "ACTIVE", 10), change(20, "ACTIVE", "CANCELED")] },
+            // Paid long ago, before both statuses were kept.
+            { subscriptionEvents: [{ eventType: "SUBSCRIPTION_ACTIVATED", createdAt: daysAgo(90), payload: null }] },
+          ]
+        : [],
+    );
 
     const res = await GET(makeRequest());
     const body = await res.json();
@@ -167,7 +188,7 @@ describe("GET /api/admin/business-metrics", () => {
     expect(body.last30Days).toMatchObject({
       trialsStarted: 7,
       activated: 3,
-      paid: 1,
+      paid: 2,
       firstWinRate30d: 42.9,
     });
 
@@ -181,12 +202,22 @@ describe("GET /api/admin/business-metrics", () => {
     expect(activation.by).toEqual(["userId"]);
     expect(activation.where.eventName).toBe("first_report_saved");
     expectAboutThirtyDaysAgo(activation.where.createdAt.gte);
+  });
 
-    const paid = subscriptionEventGroupBy.mock.calls[0][0];
-    expect(paid.by).toEqual(["userId"]);
-    expect(paid.where.eventType).toEqual({
-      in: ["SUBSCRIPTION_ACTIVATED", "SUBSCRIPTION_REACTIVATED"],
-    });
-    expectAboutThirtyDaysAgo(paid.where.createdAt.gte);
+  it("leaves out of revenue who pays nothing yet, and who bought access once", async () => {
+    signInOperator();
+    userFindMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      "trialEndsAt" in where
+        ? [{
+            subscriptionPlan: "Monthly Plan",
+            trialEndsAt: new Date(Date.now() + 9 * 86_400_000),
+            subscriptionEndsAt: new Date(Date.now() + 9 * 86_400_000),
+            subscriptionEvents: [],
+          }]
+        : [],
+    );
+    const body = await (await GET(makeRequest())).json();
+    expect(body).toMatchObject({ mrr: 99, payingCustomers: 1, planUnmatched: 0 });
+    expect(userGroupBy.mock.calls[0][0].where).toEqual({ subscriptionStatus: "ACTIVE", lifetimeAccess: false });
   });
 });

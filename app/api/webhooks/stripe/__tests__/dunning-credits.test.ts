@@ -20,6 +20,7 @@ vi.mock("@/lib/prisma", () => {
   const prisma: Record<string, unknown> = {
     subscriptionEvent: {
       findUnique: vi.fn().mockResolvedValue(null),
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({ id: "history_1" }),
     },
     stripeWebhookEvent: {
@@ -132,8 +133,8 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
         where: {
           stripeCustomerId: "cus_1",
           AND: [
-            { OR: [{ subscriptionId: null }, { subscriptionId: "sub_new" }] },
-            { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
+            { subscriptionId: null },
+            { subscriptionStatus: "TRIAL" },
             { OR: [{ subscriptionEndsAt: undefined }, { subscriptionEndsAt: expect.any(Date) }] },
           ],
         },
@@ -166,8 +167,8 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
           stripeCustomerId: "cus_1",
           id: "u2",
           AND: [
-            { OR: [{ subscriptionId: null }, { subscriptionId: "sub_new" }] },
-            { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
+            { subscriptionId: null },
+            { subscriptionStatus: "TRIAL" },
             { OR: [{ subscriptionEndsAt: undefined }, { subscriptionEndsAt: expect.any(Date) }] },
           ],
         },
@@ -329,8 +330,8 @@ describe("invoice.payment_failed — dunning PAST_DUE (RA-6968)", () => {
         where: {
           subscriptionId: "sub_1",
           AND: [
-            { OR: [{ subscriptionId: "sub_1" }, { subscriptionId: "sub_1" }] },
-            { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "PAST_DUE" }] },
+            { subscriptionId: "sub_1" },
+            { subscriptionStatus: "TRIAL" },
           ],
         },
         data: { subscriptionStatus: "PAST_DUE" },

@@ -16,6 +16,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     // One client for all of it: what is rolled back isn't modelled here.
     $transaction: vi.fn(async (work: (tx: unknown) => Promise<unknown>) => work((await import("@/lib/prisma")).prisma)),
+    subscriptionEvent: { findUnique: vi.fn(async (): Promise<unknown> => null), findMany: vi.fn(async () => []) },
     user: {
       findUnique: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -107,9 +108,7 @@ describe("checkout.session.completed — signup bonus (RA-6962)", () => {
   });
 
   it("does not grant when the event is a deduped replay", async () => {
-    vi.mocked(recordSubscriptionEvent).mockResolvedValue({
-      kind: "deduped",
-    } as never);
+    vi.mocked(prisma.subscriptionEvent.findUnique).mockResolvedValueOnce({ id: "h1" } as never);
 
     await handleCheckoutCompleted(subEvent() as never);
 
