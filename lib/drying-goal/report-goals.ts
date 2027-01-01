@@ -38,6 +38,8 @@ export interface ReportGoalRow {
   basis: DryingGoalBasis | null;
 }
 
+export type ReportMoisture = ReturnType<typeof reportMoisture>;
+
 const VERDICT = { dry: "WITHIN GOAL", drying: "MONITORING", wet: "ABOVE GOAL" } as const;
 
 /** Older reports saved figures as text, such as "11%" or ".5". */
@@ -64,6 +66,17 @@ function records(source: unknown): Record<string, unknown>[] {
 const unitOf = (raw: Record<string, unknown>, unit: string | null) =>
   unit ?? (raw.wme !== null && raw.wme !== undefined && raw.wme !== "" ? "WME" : null);
 
+/**
+ * The guide's own materials, as the forms spell them. The sign-off still asks
+ * for a reference for these names, which is stricter; a report must not hold
+ * them to the looser general value.
+ */
+const SPELT: Record<string, string> = { drywall: "plasterboard", "particle board": "particleboard" };
+const guideName = (typed: string) => {
+  const name = typed.trim().toLowerCase().replace(/\s+/g, " ");
+  return Object.hasOwn(SPELT, name) ? SPELT[name] : typed;
+};
+
 /** @param scaleNamedElsewhere True when a reading that isn't in `source`, such as a withdrawn one, names its scale. */
 export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
   const saved = records(source);
@@ -75,7 +88,7 @@ export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
     const surfaceType = typeof raw.surfaceType === "string" ? raw.surfaceType.trim() || null : null;
     const moistureLevel = figure(row.value);
     const goal: GoalReading = {
-      surfaceType: surfaceType ?? row.material ?? "",
+      surfaceType: guideName(surfaceType ?? row.material ?? ""),
       moistureLevel: moistureLevel ?? Number.NaN,
       unit: row.unit,
       isBaseline: row.isBaseline === true,
@@ -149,6 +162,6 @@ export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
     rows,
     goals: goals.size > 0 ? [...goals.values()] : guide,
     /** True even when the reference can't be used. */
-    referenceRecorded: judged.some(isReference),
+    referenceRecorded: read.some((r) => isReference(r.goal)),
   };
 }

@@ -108,7 +108,7 @@ type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
 /** Whether a material, as typed, is of one kind. Separators don't matter: "wall_gypsum", "gyp-board". */
 type MaterialKind = (name: string) => boolean;
 const DRYWALL: MaterialKind = (name) => {
-  const board = /dry ?wall|gyprock|gyp ?board|plaster|sheet ?rock|\bgib\b/.test(name);
+  const board = /dry ?wall|gyprock|gyp ?board|gypsum (?:wall|board(?! underlay))|wall gypsum|plaster|sheet ?rock|\bgib\b/.test(name);
   // Gypsum is also poured and laid under floors, where there is no wall to take down.
   return board || (/gypsum/.test(name) && !/floor|topping|screed|underlay|concrete/.test(name));
 };

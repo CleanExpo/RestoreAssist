@@ -189,10 +189,10 @@ describe("RA-8804: work and class from more than one material or meter scale", (
         category: "1", class: "2", waterSource: "Clean Water",
         affectedAreas: [{ roomZoneId: "Hall", affectedSquareFootage: 10, surfaceType: surfaceType as string, moistureLevel: 40 }],
       }).some((i) => i.itemType === "demolish_drywall");
-    for (const name of ["10mmGyprock", "wall_gypsum", "13mm gyp board", "Gyp_board", "Gypsum plasterboard over concrete", "GIB", "Plasterboard", "sheetrock"]) {
+    for (const name of ["10mmGyprock", "wall_gypsum", "13mm gyp board", "Gyp_board", "Gypsum plasterboard over concrete", "Gypsum wallboard at floor level", "Gypsum board over concrete", "Gypsum wall, concrete behind", "Wall - gypsum (floor level)", "GIB", "Plasterboard", "sheetrock"]) {
       expect(removed(name), name).toBe(true);
     }
-    for (const name of ["Gypcrete", "Gypsum floor topping", "Gypsum  floor topping", "Gypsum-based floor topping", "gypsum_screed", "Gypsum underlayment", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
+    for (const name of ["Gypcrete", "Gypsum floor topping", "Gypsum  floor topping", "Gypsum-based floor topping", "gypsum_screed", "Gypsum underlayment", "Gypsum board underlay", "Poured gypsum floor", "Gypsum concrete", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
   });
 
   it("a list of names with no readings doesn't hide the area's own wet material", () => {

@@ -54,7 +54,7 @@ import {
   reportStandard,
   resolveClaimProfile,
 } from "@/lib/claims/claim-profiles";
-import { reportMoisture } from "@/lib/drying-goal/report-goals";
+import { reportMoisture, type ReportMoisture } from "@/lib/drying-goal/report-goals";
 import {
   standardCite,
   standardDesignation,
@@ -106,6 +106,8 @@ export interface IICRCReportData {
   moistureReadings?: any;
   /** True when any reading on the job, shown here or not, names its meter scale. */
   moistureScaleNamed?: boolean;
+  /** A client copy's readings, already judged. Judging the rows it kept could miss what a left-out row said. */
+  moistureTable?: ReportMoisture;
   psychrometricReadings?: any;
   psychrometricAssessment?: any;
   /** Opaque: only stored-equipment-pricing.ts reads inside it. */
@@ -735,7 +737,7 @@ export async function generateIICRCReportPDF(
   // ── SECTION 4: Moisture Readings (S500:2021 §10) ──────────────────────────────
   // RA-8508: each row's goal and status come from their owner (the job's
   // reference reading first, then the guide), as do the goals Section 9 prints.
-  const moisture = reportMoisture(data.moistureReadings, data.moistureScaleNamed);
+  const moisture = data.moistureTable ?? reportMoisture(data.moistureReadings, data.moistureScaleNamed);
 
   // RA-8899: Sections 4 to 6 are S500 water sections; a non-water claim
   // profile does not print them, whatever is stored.

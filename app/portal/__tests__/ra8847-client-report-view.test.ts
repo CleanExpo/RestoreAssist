@@ -952,6 +952,38 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     }
   });
 
+  it.each([
+    ["withdrawn", { moistureLevel: 30, unit: "WME", invalidatedAt: "2026-12-02T00:00:00.000Z" }],
+    ["with no figure", { moistureLevel: "ask Dave first", unit: "WME" }],
+  ])("an older report's row left off the copy still says which scales were used: %s (RA-9363)", async (_, left) => {
+    const row = reportRow({
+      moistureReadings: JSON.stringify([
+        { location: "Hall", material: "timber", moistureLevel: 15 },
+        { location: "Study", material: "timber", ...left },
+      ]),
+    });
+    (row.inspection as Record<string, unknown>).moistureReadings = [];
+    h.report = row;
+    for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
+      expect(out).toContain("15%");
+      expect(out).not.toMatch(/Study|ask Dave|ABOVE GOAL|WITHIN GOAL|MONITORING/);
+    }
+  });
+
+  it("the default material on the office form is held to the plasterboard value on both copies (RA-9363)", async () => {
+    const row = reportRow({
+      moistureReadings: JSON.stringify([{ location: "Hall", surfaceType: "Drywall", moistureLevel: 10, depth: "Surface" }]),
+    });
+    (row.inspection as Record<string, unknown>).moistureReadings = [];
+    h.report = row;
+    for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
+      expect(out).toContain("ABOVE GOAL");
+      expect(out).not.toContain("WITHIN GOAL");
+    }
+    // Only the PDF has a column for the goal.
+    expect((await pdf(`?token=${token}`)).text).toContain("1.5%");
+  });
+
   it("a WME reading with no WME reference shows its scale and no verdict", async () => {
     withReading("WME");
     for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {

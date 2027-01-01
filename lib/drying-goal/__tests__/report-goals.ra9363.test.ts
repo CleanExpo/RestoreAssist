@@ -50,6 +50,24 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
     expect(first(row({ unit: "WME", moistureLevel: 28 }), reference)).toEqual({ goalText: "≤30% WME", status: "WITHIN GOAL" });
   });
 
+  it("holds the forms' own names for the guide's materials to the guide's value", () => {
+    for (const [surfaceType, guide] of [["Drywall", "plasterboard"], ["drywall ", "plasterboard"], ["Particle Board", "particleboard"]]) {
+      const { dryThreshold } = getDryStandard(guide);
+      const point = row({ surfaceType, unit: null, moistureLevel: dryThreshold + 2 });
+      expect(first(point).goalText, surfaceType).toBe(`≤${dryThreshold}%`);
+      expect(first(point).status, surfaceType).not.toBe("WITHIN GOAL");
+      // A reference saved under the guide's name is the same material.
+      const reference = row({ surfaceType: guide, unit: null, isBaseline: true, moistureLevel: 1 });
+      expect(first(point, reference).goalText, surfaceType).toBe("≤1%");
+    }
+  });
+
+  it("says a reference was recorded even when its figure can't be read", () => {
+    const reference = row({ isBaseline: true, moistureLevel: "bad" });
+    expect(reportMoisture([row({}), reference]).referenceRecorded).toBe(true);
+    expect(reportMoisture([row({})]).referenceRecorded).toBe(false);
+  });
+
   it("gives no verdict on a WME reading with no WME reference", () => {
     expect(first(row({ unit: "WME", moistureLevel: 5 }))).toEqual({ goalText: "—", status: "—" });
     expect(reportMoisture([row({ unit: "WME" })]).goals).toEqual([{ material: "timber", target: null, basis: null }]);

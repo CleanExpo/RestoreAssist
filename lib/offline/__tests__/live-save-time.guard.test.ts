@@ -68,7 +68,11 @@ function keepsTheTime(use: ts.Node): boolean {
  * request that sends the time. Any other use could send it too, so it is refused.
  */
 function readingSaves(file: string, code: string): boolean[] {
-  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, kind);
+  // Code that can't be read in full could hide a save.
+  const { parseDiagnostics } = source as unknown as { parseDiagnostics: ts.Diagnostic[] };
+  if (parseDiagnostics.length > 0) throw new Error(`${file} can't be read`);
   const all: ts.Node[] = [];
   const collect = (node: ts.Node) => {
     all.push(node);
@@ -175,6 +179,15 @@ it("refuses the save address written any other way", () => {
   }
   // Names of files, and addresses that save something else, are not saves.
   expect(readingSaves("a.tsx", 'import { a } from "@/lib/moisture"; import("@/lib/moisture"); fetch(`/api/inspections/${id}/moisture-map`); fetch(`/api/inspections/${id}/moisture/${readingId}`);')).toEqual([]);
+});
+
+it("reads .ts and .tsx files each as their own language, and refuses one it can't read", () => {
+  const save = "fetch(`/api/inspections/${id}/moisture`, { method: \"POST\", body });";
+  const generic = "const copy = <T>(x: T) => x; const n = <number>m;";
+  expect(readingSaves("hooks/a.ts", `${generic} ${save}`)).toEqual([false]);
+  expect(readingSaves("hooks/a.ts", `${generic} const again = () => ${save}`)).toEqual([false]);
+  expect(readingSaves("a.tsx", `const el = <p>Saved</p>; ${save}`)).toEqual([false]);
+  expect(() => readingSaves("a.tsx", `${generic} ${save}`)).toThrow("can't be read");
 });
 
 it("every screen that saves a reading sends when it was taken", () => {
