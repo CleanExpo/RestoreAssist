@@ -6,6 +6,8 @@
  *  DRYING_CERTIFIED → CLOSEOUT (initiate_closeout)
  *    - No open ScopeVariation in PENDING
  *    - No unresolved HIGH/CRITICAL WHSIncident
+ *    - Drying still met and signed off on the latest readings (RA-8804): one
+ *      added after "Certify drying" still holds the claim
  *
  *  CLOSEOUT → INVOICE_ISSUED (issue_invoice)
  *    - An issued Invoice exists for the Report (sent, or any state that can
@@ -29,6 +31,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { incidentCount, unresolvedBlockingIncidents } from "@/lib/whs/unresolved";
+import { certifyDryingGuard } from "./drying";
 import type { GuardFn } from "./types";
 import {
   invoiceLabel,
@@ -81,9 +84,12 @@ export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
     };
   }
 
+  const drying = await certifyDryingGuard(db, ctx);
+  if (!drying.passed) return drying;
+
   return {
     passed: true,
-    snapshot: { pendingVariations: 0, openWhs: 0 },
+    snapshot: { pendingVariations: 0, openWhs: 0, drying: drying.snapshot },
   };
 };
 

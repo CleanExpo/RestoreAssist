@@ -17,6 +17,7 @@
  * Falls back to <input capture="environment"> on web.
  */
 
+import { captureMoment, takenAtHeader } from "@/lib/offline/device-clock";
 import { useRef, useState } from "react";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
@@ -153,6 +154,11 @@ interface MeterPhotoCaptureProps {
   mode: ExtractionType;
   /** Called after a reading is successfully saved so parent can refresh data */
   onReadingAccepted?: () => void;
+  /**
+   * True from just before a moisture reading is sent until it is on the job,
+   * on this device, or refused. Its photo may still be uploading by then.
+   */
+  onReadingInFlight?: (inFlight: boolean) => void;
   className?: string;
 }
 
@@ -292,9 +298,11 @@ function MoistureConfirm({
   file,
   preparedFile,
   capturedBy,
+  onInFlight,
   onSaved,
   onCancel,
 }: {
+  onInFlight?: (inFlight: boolean) => void;
   extraction: Extract<OcrExtraction, { type: "moisture" }>;
   inspectionId: string;
   file: File | null;
@@ -383,6 +391,7 @@ function MoistureConfirm({
       return;
     }
 
+    const taken = captureMoment();
     setSaving(true);
     setError(null);
 
@@ -442,6 +451,7 @@ function MoistureConfirm({
         inspectionId,
         firstSentAt,
         capturedBy,
+        taken,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -456,6 +466,14 @@ function MoistureConfirm({
       onSaved({ queuedLocally: true });
     };
 
+    // The photo can fail or drag on after the reading is on the job, so this
+    // ends with the reading itself.
+    let inFlight = true;
+    const settled = () => {
+      if (inFlight) onInFlight?.(false);
+      inFlight = false;
+    };
+    onInFlight?.(true);
     try {
       if (!isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
         await queueForLater();
@@ -471,6 +489,7 @@ function MoistureConfirm({
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });
@@ -490,6 +509,7 @@ function MoistureConfirm({
       if (res.ok) {
         setReadingSaved(true);
         setReadingQueuedLocally(false);
+        settled();
         try {
           await attachPhoto();
         } catch (cause) {
@@ -513,6 +533,7 @@ function MoistureConfirm({
       setError(message);
       toast.error(message);
     } finally {
+      settled();
       setSaving(false);
     }
   };
@@ -738,6 +759,7 @@ function EnvironmentalConfirm({
       return;
     }
 
+    const taken = captureMoment();
     setSaving(true);
     setError(null);
 
@@ -789,6 +811,7 @@ function EnvironmentalConfirm({
         inspectionId,
         firstSentAt,
         capturedBy,
+        taken,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -818,6 +841,7 @@ function EnvironmentalConfirm({
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });
@@ -1072,6 +1096,7 @@ export function MeterPhotoCapture({
   inspectionId,
   mode,
   onReadingAccepted,
+  onReadingInFlight,
   className,
 }: MeterPhotoCaptureProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1413,6 +1438,7 @@ export function MeterPhotoCapture({
               file={file}
               preparedFile={preparedVisionFileRef.current}
               capturedBy={capturedBy}
+              onInFlight={onReadingInFlight}
               onSaved={handleSaved}
               onCancel={reset}
             />

@@ -2,9 +2,14 @@ import { describe, it, expect, vi } from "vitest";
 
 // deriveTeacherContext is pure, but the module also exports buildTeacherContext
 // which imports @/lib/prisma — stub it so the (DB-free) unit tests load.
-vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+const db = vi.hoisted(() => ({
+  inspection: { findUnique: vi.fn(), findFirst: vi.fn() },
+  moistureReading: { count: vi.fn() },
+}));
+vi.mock("@/lib/prisma", () => ({ prisma: db }));
 
 import {
+  buildTeacherContext,
   deriveTeacherContext,
   type InspectionSnapshot,
 } from "../build-teacher-context";
@@ -198,4 +203,29 @@ describe("deriveTeacherContext", () => {
     );
     expect(ctx.currentRoom).toBe("Ensuite");
   });
+});
+
+// RA-9362: a wet reading that waited for signal was taken before the newest 30,
+// but it is the latest to arrive.
+it("the teacher is told about a wet reading that arrived late", async () => {
+  const at = (h: number) => new Date(Date.UTC(2026, 10, 1, h));
+  const rows = [
+    ...Array.from({ length: 40 }, (_, i) => ({ location: "Hall", moistureLevel: 0.5, recordedAt: at(i + 2), createdAt: at(i + 2) })),
+    { location: "Bathroom", moistureLevel: 22, recordedAt: at(1), createdAt: at(60) },
+  ].map((r) => ({ ...r, surfaceType: "drywall", unit: "PERCENT_MC" }));
+  const find = async ({ select }: { select: { moistureReadings: { orderBy: Record<string, string>; take: number } } }) => {
+    const { orderBy, take } = select.moistureReadings;
+    const key = Object.keys(orderBy)[0] as "recordedAt" | "createdAt";
+    return {
+      ...snap(),
+      moistureReadings: [...rows].sort((a, b) => +b[key] - +a[key]).slice(0, take),
+      scopeItems: [],
+      photos: [],
+    };
+  };
+  db.inspection.findUnique.mockImplementation(find);
+  db.inspection.findFirst.mockImplementation(find);
+  db.moistureReading.count.mockResolvedValue(0);
+  const ctx = await buildTeacherContext("i", "u", "AU");
+  expect(ctx.wetReadings.join(" ")).toContain("Bathroom");
 });

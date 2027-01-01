@@ -1,7 +1,7 @@
 /**
  * Guided Interview Panel
  * Main component for premium guided interview flow
- * Orchestrates question progression, answer recording, and field auto-population
+ * Orchestrates question progression and answer recording
  */
 
 "use client";
@@ -20,11 +20,113 @@ import {
 import { Button } from "@/components/ui/button";
 import { AlertCircle, Loader2, CheckCircle2, Lock, Crown } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { QuestionCard } from "./QuestionCard";
-import { ProgressRing } from "./ProgressRing";
+import { QuestionCard, type AnswerDraft } from "./QuestionCard";
+import { ProgressRing, tierOf } from "./ProgressRing";
 import { BottomActionBar } from "./BottomActionBar";
-import { AISuggestedQuestion } from "./AISuggestedQuestion";
+import { AISuggestedQuestion, isUnsaved, type FollowUp } from "./AISuggestedQuestion";
 import type { Question } from "@/lib/interview";
+import { answerProblem, answerText, isAnswered } from "@/lib/interview/answer-value";
+import { isQuestionShown, sameAnswer, sameAnswerTo } from "@/lib/interview/conditions";
+import { apiErrorMessage } from "@/lib/api-error-message";
+
+/** What an accepted AI follow-up is saved under. */
+const FOLLOW_UP_PREFIX = "ai-suggestion-";
+
+/** The keys of attempts not yet answered, for when storage is switched off. */
+const startKeys = new Map<string, string>();
+
+/**
+ * The key for one attempt at starting an interview. It outlasts a reload, so
+ * trying again after a lost reply opens the same interview, not a second one.
+ * Without storage it lasts as long as the page, so trying again there does too.
+ */
+function startAttempt(body: string): { key: string; done: () => void } {
+  const name = `ra-interview-start:${body}`;
+  let key = startKeys.get(name);
+  try {
+    key = window.sessionStorage.getItem(name) ?? key;
+  } catch {
+    // Storage can be switched off.
+  }
+  key ??= crypto.randomUUID();
+  startKeys.set(name, key);
+  try {
+    window.sessionStorage.setItem(name, key);
+  } catch {
+    // The page keeps it.
+  }
+  return {
+    key,
+    done: () => {
+      startKeys.delete(name);
+      try {
+        window.sessionStorage.removeItem(name);
+      } catch {
+        // It was never stored.
+      }
+    },
+  };
+}
+
+/** Something entered on a card and not saved, and the saved answer it was entered over. */
+interface UnsavedAnswer extends AnswerDraft {
+  seen: string | null;
+}
+
+interface Unsaved {
+  answers: Map<string, UnsavedAnswer>;
+  followUp: FollowUp | null;
+}
+
+/**
+ * What was entered and not saved, kept for this person and this interview until
+ * it is saved or dismissed, so that leaving the page does not lose it.
+ */
+const unsavedStore = {
+  name: (interview: { id: string; userId: string }) =>
+    `ra-interview-unsaved:${interview.userId}:${interview.id}`,
+  read(name: string): Unsaved {
+    try {
+      const kept = JSON.parse(window.sessionStorage.getItem(name) ?? "null");
+      return {
+        answers: new Map(Array.isArray(kept?.answers) ? kept.answers : []),
+        followUp: typeof kept?.followUp?.text === "string" ? kept.followUp : null,
+      };
+    } catch {
+      return { answers: new Map(), followUp: null };
+    }
+  },
+  write(name: string, { answers, followUp }: Unsaved) {
+    try {
+      const typed = isUnsaved(followUp) ? { ...followUp, saving: false } : null;
+      if (answers.size === 0 && !typed) window.sessionStorage.removeItem(name);
+      else {
+        window.sessionStorage.setItem(
+          name,
+          JSON.stringify({ answers: [...answers], followUp: typed }),
+        );
+      }
+    } catch {
+      // Storage can be switched off. The page keeps it while it is open.
+    }
+  },
+};
+
+/** Whether there is nothing on a card to lose. */
+function isBlank(answer: unknown): boolean {
+  if (answer && typeof answer === "object" && !Array.isArray(answer)) {
+    return !isAnswered((answer as { value?: unknown }).value);
+  }
+  return !isAnswered(answer);
+}
+
+/** How long it took, in the words the summary uses. */
+function timeTaken(from: number, to: number): string {
+  const seconds = Math.max(0, Math.round((to - from) / 1000));
+  if (seconds < 60) return `${seconds} sec`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
 
 /**
  * Interview state management
@@ -41,7 +143,6 @@ interface InterviewState {
     tier4: Question[];
   };
   answers: Map<string, any>;
-  autoPopulatedFields: Map<string, { value: any; confidence: number }>;
   totalQuestions: number;
   answeredQuestions: number;
   progressPercentage: number;
@@ -49,7 +150,58 @@ interface InterviewState {
   standardsCovered: string[];
   isLoading: boolean;
   error: string | null;
+  /** COMPLETED is when there is nothing left to ask. */
   status: "STARTED" | "IN_PROGRESS" | "COMPLETED" | "ERROR";
+  /** Whether it is saved as finished. */
+  finished: boolean;
+}
+
+/** The progress the server counted, which is the one that is saved. */
+interface SavedProgress {
+  totalAnswered: number;
+  totalQuestions: number;
+  progressPercentage: number;
+  /** Which answer this now is. Sent back with a correction to it. */
+  revision: string;
+  /** The whole interview as it is now, whichever page changed it. */
+  session: SavedInterview;
+}
+
+/** An interview as it is saved, whoever saved it. */
+interface SavedInterview {
+  id: string;
+  userId: string;
+  formTemplateId: string;
+  reportId?: string | null;
+  status: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  responses?: SavedAnswer[];
+  ruledOut?: SavedAnswer[];
+}
+interface SavedAnswer extends InterviewQuestionAnswer {
+  revision: string;
+}
+
+/** The interview asked for is not there, so there is nothing to carry on with. */
+class InterviewMissingError extends Error {}
+
+const SAFE = "Your saved answers are safe.";
+
+async function readInterview(sessionId: string): Promise<SavedInterview> {
+  const response = await fetch(`/api/interviews/${sessionId}`);
+  if (response.status === 404) {
+    throw new InterviewMissingError(
+      "This interview could not be found. It may have been deleted, or belong to another account.",
+    );
+  }
+  const data = response.ok ? await response.json().catch(() => null) : null;
+  if (!data?.session) {
+    throw new Error(
+      `Your interview could not be opened. ${SAFE} Check your connection and try again.`,
+    );
+  }
+  return data.session;
 }
 
 /** One question and its answer for summary review */
@@ -66,9 +218,14 @@ interface GuidedInterviewPanelProps {
   experienceLevel?: "novice" | "experienced" | "expert";
   sessionId?: string;
   reportId?: string;
-  onComplete?: (questionsAndAnswers: InterviewQuestionAnswer[]) => void;
+  onComplete?: (
+    questionsAndAnswers: InterviewQuestionAnswer[],
+    sessionId: string,
+  ) => void;
   onCancel?: () => void;
   showAutoPopulatedFields?: boolean;
+  /** Told which interview is open, and the report it is saved with. */
+  onOpened?: (interview: { sessionId: string; reportId: string | null }) => void;
   /**
    * RA-1213: emitted whenever the answers map changes (on answer submit or
    * session restore). Parent uses this to drive the debounced autosave +
@@ -93,6 +250,7 @@ export function GuidedInterviewPanel({
   onComplete,
   onCancel,
   showAutoPopulatedFields: _showAutoPopulatedFields = true,
+  onOpened,
   onAnswersChange,
 }: GuidedInterviewPanelProps) {
   const router = useRouter();
@@ -101,6 +259,10 @@ export function GuidedInterviewPanel({
   // RA-1199: AI-suggested follow-up answers captured as addenda, not in the
   // rigid template flow. Appended to the final summary on complete.
   const [aiAddenda, setAiAddenda] = useState<InterviewQuestionAnswer[]>([]);
+  // The follow-up on the page. Kept here so finishing never throws it away.
+  const [followUp, setFollowUp] = useState<FollowUp | null>(null);
+  /** The interview somebody came back to is not there. */
+  const [missing, setMissing] = useState(false);
   const [interviewState, setInterviewState] = useState<InterviewState>({
     sessionId: "",
     currentTier: 1,
@@ -108,7 +270,6 @@ export function GuidedInterviewPanel({
     allQuestions: [],
     tieredQuestions: { tier1: [], tier2: [], tier3: [], tier4: [] },
     answers: new Map(),
-    autoPopulatedFields: new Map(),
     totalQuestions: 0,
     answeredQuestions: 0,
     progressPercentage: 0,
@@ -117,17 +278,40 @@ export function GuidedInterviewPanel({
     isLoading: true,
     error: null,
     status: "STARTED",
+    finished: false,
   });
 
   const startTimeRef = useRef<number | null>(null);
-  const isInitializingRef = useRef(false);
-  const hasInitializedRef = useRef(false);
+  const endTimeRef = useRef<number | null>(null);
+  /** What was entered on a card and not saved, by question. */
+  const draftsRef = useRef(new Map<string, UnsavedAnswer>());
+  /** Where those are kept for when this page is left. */
+  const keptInRef = useRef<string | null>(null);
+  /** An answer is on its way, so the card it came from stays. */
+  const savingRef = useRef(false);
+  /** The answers last passed on. A page that only opened has none to save. */
+  const passedOnRef = useRef("");
+  /** The newest saved answer this page knows of to each question. */
+  const revisionsRef = useRef(new Map<string, string>());
+  /** The saved answer each card was opened over, which can be an older one. */
+  const seenRef = useRef(new Map<string, string | null>());
+  const openingRef = useRef(false);
+
+  const keepUnsaved = useCallback((typed: FollowUp | null) => {
+    if (keptInRef.current) {
+      unsavedStore.write(keptInRef.current, { answers: draftsRef.current, followUp: typed });
+    }
+  }, []);
+  useEffect(() => keepUnsaved(followUp), [followUp, keepUnsaved]);
 
   // RA-1213: notify parent whenever answers change so it can autosave + show indicator.
   useEffect(() => {
     if (!onAnswersChange) return;
     if (!interviewState.sessionId) return;
     if (interviewState.answers.size === 0) return;
+    const now = JSON.stringify([...interviewState.answers]);
+    if (now === passedOnRef.current) return;
+    passedOnRef.current = now;
     const payload: InterviewQuestionAnswer[] = Array.from(
       interviewState.answers.entries(),
     ).map(([questionId, answer]) => {
@@ -143,649 +327,317 @@ export function GuidedInterviewPanel({
   ]);
 
   /**
-   * Initialize interview on mount - only once
+   * Take the answers as they are saved now, which another page can have
+   * changed. Gives how far through they are.
    */
-  useEffect(() => {
-    console.log("[INIT] useEffect triggered", {
-      hasInitialized: hasInitializedRef.current,
-      isInitializing: isInitializingRef.current,
-      resumeSessionId,
-    });
-
-    // Prevent multiple initializations - only check refs (not state, which is stale in closure)
-    if (hasInitializedRef.current) {
-      console.log("[INIT] Already initialized, skipping");
-      return;
-    }
-
-    if (isInitializingRef.current) {
-      console.log("[INIT] Already initializing, skipping");
-      return;
-    }
-
-    console.log("[INIT] Starting initialization...");
-
-    const init = async () => {
-      try {
-        console.log("[INIT] Init function called", { resumeSessionId });
-        if (resumeSessionId) {
-          console.log("[INIT] Restoring session:", resumeSessionId);
-          await restoreSession(resumeSessionId);
-        } else {
-          console.log("[INIT] Starting new interview");
-          await initializeInterview();
-        }
-      } catch (error) {
-        console.error("[INIT] Error initializing interview:", error);
-        console.error(
-          "[INIT] Error stack:",
-          error instanceof Error ? error.stack : "No stack trace",
-        );
-        // Reset refs on error so user can retry
-        hasInitializedRef.current = false;
-        isInitializingRef.current = false;
-        setInterviewState((prev) => ({
-          ...prev,
-          isLoading: false,
-          error:
-            error instanceof Error
-              ? error.message
-              : "Failed to initialize interview",
-          status: "ERROR",
-        }));
+  const takeSaved = useCallback((saved: SavedInterview, questions: Question[]) => {
+    const answers = new Map<string, any>();
+    const followUps: InterviewQuestionAnswer[] = [];
+    revisionsRef.current.clear();
+    for (const given of [...(saved.responses ?? []), ...(saved.ruledOut ?? [])]) {
+      const { questionId, answer, revision } = given;
+      revisionsRef.current.set(questionId, revision);
+      if (String(questionId).startsWith(FOLLOW_UP_PREFIX)) {
+        followUps.push({ questionId, questionText: given.questionText, answer });
+        continue;
       }
-    };
-
-    init();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // Only run once on mount - don't include state or callbacks to prevent re-runs
-
-  /**
-   * Start interview - fetch initial questions
-   */
-  const initializeInterview = useCallback(async () => {
-    console.log("[INIT_INTERVIEW] Called", {
-      isInitializing: isInitializingRef.current,
-      hasInitialized: hasInitializedRef.current,
-    });
-
-    // Prevent multiple calls - only check refs, not state (state causes re-renders)
-    if (isInitializingRef.current) {
-      console.log("[INIT_INTERVIEW] Already initializing, aborting");
-      return;
-    }
-
-    if (hasInitializedRef.current) {
-      console.log("[INIT_INTERVIEW] Already initialized, aborting");
-      return;
-    }
-
-    console.log("[INIT_INTERVIEW] Setting isInitializingRef to true");
-    isInitializingRef.current = true;
-
-    try {
-      console.log("[INIT_INTERVIEW] Setting loading state");
-      setInterviewState((prev) => {
-        console.log("[INIT_INTERVIEW] Previous state:", {
-          isLoading: prev.isLoading,
-          sessionId: prev.sessionId,
+      if (!isAnswered(answer)) continue;
+      const question = questions.find((q) => q.id === questionId);
+      const problem = question ? answerProblem(question, answer) : null;
+      if (!problem) {
+        answers.set(questionId, answer);
+      } else if (!draftsRef.current.has(questionId)) {
+        // No answer to this question, though it was once saved as one. It is
+        // asked again, showing what was there.
+        draftsRef.current.set(questionId, {
+          answer,
+          problem: `The answer saved here needs correcting: ${answerText(questionId, answer)}. ${problem}`,
+          seen: revision,
         });
-        return { ...prev, isLoading: true, error: null };
-      });
+      }
+    }
+    setAiAddenda(followUps);
 
-      console.log("[INIT_INTERVIEW] Starting interview with:", {
-        formTemplateId,
-        jobType,
-        postcode,
-        experienceLevel,
-      });
+    const time = (value?: string | null) => (value ? Date.parse(value) || null : null);
+    startTimeRef.current = time(saved.startedAt) ?? startTimeRef.current ?? Date.now();
+    endTimeRef.current = time(saved.completedAt);
 
-      // Add timeout to prevent hanging
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => {
-        console.error("Interview start request timed out after 30 seconds");
-        controller.abort();
-      }, 30000); // 30 second timeout
+    // The same questions as someone who never left would be asked.
+    const shown = questions.filter((q) =>
+      isQuestionShown(q, (field) => answers.get(field)),
+    );
+    const answeredQuestions = shown.filter((q) => answers.has(q.id)).length;
+    return {
+      answers,
+      answeredQuestions,
+      totalQuestions: shown.length,
+      progressPercentage:
+        shown.length > 0 ? Math.round((answeredQuestions / shown.length) * 100) : 0,
+      finished: saved.status === "COMPLETED",
+    };
+  }, []);
 
-      console.log(
-        "[INIT_INTERVIEW] Making API request to /api/forms/interview/start",
-      );
-      const response = await fetch("/api/forms/interview/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+  /** Whether a question is waiting: for an answer, or for one entered to be saved. */
+  const waitsFor = (q: Question, answers: Map<string, unknown>) =>
+    (!answers.has(q.id) || draftsRef.current.has(q.id)) &&
+    isQuestionShown(q, (field) => answers.get(field));
+
+  /** Start an interview, or open again the one with this id. */
+  const openInterview = async (id?: string) => {
+    if (openingRef.current) return;
+    openingRef.current = true;
+    setInterviewState((prev) => ({ ...prev, isLoading: true, error: null }));
+    // Long enough for a slow connection, and not for ever.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30_000);
+    try {
+      let body: string;
+      let attempt: ReturnType<typeof startAttempt> | null = null;
+      if (id) {
+        const { formTemplateId: startedFrom } = await readInterview(id);
+        body = JSON.stringify({
+          formTemplateId: startedFrom,
+          resumeSessionId: id,
+          jobType,
+          postcode,
+        });
+      } else {
+        body = JSON.stringify({
           formTemplateId,
           jobType,
           postcode,
           experienceLevel,
           reportId: reportId || undefined,
-        }),
+        });
+        attempt = startAttempt(body);
+      }
+      const response = await fetch("/api/forms/interview/start", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(attempt ? { "Idempotency-Key": attempt.key } : {}),
+        },
+        body,
         signal: controller.signal,
       });
-
-      clearTimeout(timeoutId);
-
-      console.log("[INIT_INTERVIEW] API response received:", {
-        status: response.status,
-        statusText: response.statusText,
-        ok: response.ok,
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        const errorMessage =
-          errorData.error || errorData.details || response.statusText;
-        console.error("[INIT_INTERVIEW] API error:", {
-          status: response.status,
-          error: errorMessage,
-          errorData,
-        });
-        throw new Error(`Failed to start interview: ${errorMessage}`);
-      }
-
-      console.log("[INIT_INTERVIEW] Parsing response JSON...");
-      const data = await response.json();
-
-      console.log("[INIT_INTERVIEW] Response data parsed:", {
-        hasSessionId: !!data.sessionId,
-        sessionId: data.sessionId,
-        questionsCount: data.questions?.length || 0,
-        totalQuestions: data.totalQuestions,
-        hasTieredQuestions: !!data.tieredQuestions,
-        tier1Count: data.tieredQuestions?.tier1?.length || 0,
-        tier2Count: data.tieredQuestions?.tier2?.length || 0,
-        tier3Count: data.tieredQuestions?.tier3?.length || 0,
-        tier4Count: data.tieredQuestions?.tier4?.length || 0,
-        fullData: data,
-      });
-
-      // Validate response data
-      if (!data || !data.sessionId) {
-        console.error(
-          "[INIT_INTERVIEW] Invalid response: missing sessionId",
-          data,
-        );
-        throw new Error("Invalid response from server: missing sessionId");
-      }
-
-      console.log("[INIT_INTERVIEW] Validating questions...", {
-        hasQuestions: !!data.questions,
-        isArray: Array.isArray(data.questions),
-        length: data.questions?.length || 0,
-      });
-
-      if (
-        !data.questions ||
-        !Array.isArray(data.questions) ||
-        data.questions.length === 0
-      ) {
-        console.error("[INIT_INTERVIEW] No questions in response:", {
-          questions: data.questions,
-          tieredQuestions: data.tieredQuestions,
-          allData: data,
-        });
+      const data = await response.json().catch(() => null);
+      // These say that it can't be started like this, so the next try is a new
+      // attempt. Anything else says nothing about an earlier try, whose answer
+      // can have been lost after it was started.
+      if ([400, 404, 422].includes(response.status)) attempt?.done();
+      const saved: SavedInterview | undefined = data?.session;
+      const everyQuestion: Question[] = data?.tieredQuestions
+        ? (Object.values(data.tieredQuestions).flat() as Question[])
+        : [];
+      if (!response.ok || !saved || everyQuestion.length === 0) {
+        if (id) {
+          throw new Error(
+            `The questions could not be opened. ${SAFE} Check your connection and try again.`,
+          );
+        }
         throw new Error(
-          "No questions returned from server. Please check your subscription tier.",
+          `Failed to start interview: ${apiErrorMessage(data) || "Check your connection and try again."}`,
         );
       }
-
-      // Push sessionId to URL for resume capability
-      if (typeof window !== "undefined" && data.sessionId) {
+      attempt?.done();
+      onOpened?.({ sessionId: saved.id, reportId: saved.reportId ?? null });
+      if (!id) {
+        // So that coming back to this page carries on with this interview.
         const url = new URL(window.location.href);
-        url.searchParams.set("sessionId", data.sessionId);
+        url.searchParams.set("sessionId", saved.id);
         window.history.replaceState({}, "", url.toString());
       }
 
-      // Flatten all questions from all tiers for allQuestions
-      const allQuestionsFlat = [
-        ...(data.tieredQuestions?.tier1 || []),
-        ...(data.tieredQuestions?.tier2 || []),
-        ...(data.tieredQuestions?.tier3 || []),
-        ...(data.tieredQuestions?.tier4 || []),
-      ];
-
-      // Use questions from response, or fallback to flattened questions
-      const questionsToUse =
-        data.questions && data.questions.length > 0
-          ? data.questions
-          : allQuestionsFlat;
-
-      const firstQuestion = questionsToUse[0] || allQuestionsFlat[0] || null;
-
-      if (!firstQuestion) {
-        throw new Error("No questions available to start the interview");
+      keptInRef.current = unsavedStore.name(saved);
+      const kept = unsavedStore.read(keptInRef.current);
+      for (const [questionId, draft] of kept.answers) {
+        if (!draftsRef.current.has(questionId)) draftsRef.current.set(questionId, draft);
       }
+      if (kept.followUp) setFollowUp((now) => now ?? kept.followUp);
 
-      console.log("[INIT_INTERVIEW] Preparing state update:", {
-        sessionId: data.sessionId,
-        firstQuestionId: firstQuestion.id,
-        firstQuestionText: firstQuestion.text?.substring(0, 50),
-        totalQuestions: data.totalQuestions || allQuestionsFlat.length,
-        questionsCount: questionsToUse.length,
-        allQuestionsFlatCount: allQuestionsFlat.length,
-      });
-
-      startTimeRef.current = Date.now();
-      console.log("[INIT_INTERVIEW] Calling setInterviewState...");
-      setInterviewState((prev) => {
-        const newState = {
-          ...prev,
-          sessionId: data.sessionId,
-          currentTier: data.currentTier || 1,
-          currentQuestion: firstQuestion,
-          allQuestions:
-            allQuestionsFlat.length > 0 ? allQuestionsFlat : questionsToUse,
-          tieredQuestions: data.tieredQuestions || {
-            tier1: [],
-            tier2: [],
-            tier3: [],
-            tier4: [],
-          },
-          totalQuestions:
-            data.totalQuestions ||
-            allQuestionsFlat.length ||
-            questionsToUse.length,
-          estimatedDurationMinutes: data.estimatedDuration || 10,
-          standardsCovered: data.standardsCovered || [],
-          isLoading: false,
-          status: "IN_PROGRESS" as const,
-        };
-        console.log("[INIT_INTERVIEW] New state:", {
-          sessionId: newState.sessionId,
-          isLoading: newState.isLoading,
-          status: newState.status,
-          hasCurrentQuestion: !!newState.currentQuestion,
-          totalQuestions: newState.totalQuestions,
-        });
-        return newState;
-      });
-
-      console.log("[INIT_INTERVIEW] Setting isInitializingRef to false");
-      isInitializingRef.current = false;
-      hasInitializedRef.current = true;
-      console.log("[INIT_INTERVIEW] Interview initialized successfully");
+      const read = takeSaved(saved, everyQuestion);
+      passedOnRef.current = JSON.stringify([...read.answers]);
+      const next = everyQuestion.find((q) => waitsFor(q, read.answers)) ?? null;
+      setMissing(false);
+      setInterviewState((prev) => ({
+        ...prev,
+        ...read,
+        sessionId: saved.id,
+        currentTier: tierOf(next),
+        currentQuestion: next ?? everyQuestion[everyQuestion.length - 1],
+        allQuestions: everyQuestion,
+        tieredQuestions: data.tieredQuestions,
+        estimatedDurationMinutes: data.estimatedDuration || 10,
+        standardsCovered: data.standardsCovered || [],
+        isLoading: false,
+        status: next ? "IN_PROGRESS" : "COMPLETED",
+      }));
     } catch (error) {
-      let errorMessage = "Failed to start interview";
-
-      if (error instanceof Error) {
-        if (error.name === "AbortError") {
-          errorMessage = "Request timed out. Please try again.";
-        } else {
-          errorMessage = error.message;
-        }
-      }
-
-      console.error("[INIT_INTERVIEW] Error starting interview:", error);
-      console.error(
-        "[INIT_INTERVIEW] Error stack:",
-        error instanceof Error ? error.stack : "No stack trace",
-      );
-      isInitializingRef.current = false;
-      hasInitializedRef.current = false; // Allow retry on error
-      setInterviewState((prev) => {
-        console.log("[INIT_INTERVIEW] Setting error state");
-        return {
-          ...prev,
-          isLoading: false,
-          error: errorMessage,
-          status: "ERROR",
-        };
-      });
+      console.error("[interview] could not be opened:", error);
+      setMissing(error instanceof InterviewMissingError);
+      setInterviewState((prev) => ({
+        ...prev,
+        isLoading: false,
+        status: "ERROR",
+        error:
+          error instanceof Error && error.name !== "AbortError"
+            ? error.message
+            : "Request timed out. Please try again.",
+      }));
+    } finally {
+      clearTimeout(timeout);
+      openingRef.current = false;
     }
-  }, [formTemplateId, jobType, postcode, experienceLevel, reportId]); // Removed interviewState dependencies to prevent re-creation
+  };
+
+  useEffect(() => {
+    void openInterview(resumeSessionId);
+    // Once: the page gives another interview a panel of its own.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const currentId = interviewState.currentQuestion?.id;
+  useEffect(() => {
+    // Something already entered on this card was entered over what was there then.
+    if (currentId && !draftsRef.current.has(currentId)) {
+      seenRef.current.set(currentId, revisionsRef.current.get(currentId) ?? null);
+    }
+  }, [currentId]);
 
   /**
-   * Restore session from saved answers
+   * Save one answer. When somebody has answered it differently since this card
+   * was opened, nothing is saved and both stay visible: sending again replaces
+   * the other one.
    */
-  const restoreSession = useCallback(
-    async (sessionId: string) => {
-      console.log("[RESTORE_SESSION] Called", {
-        sessionId,
-        isInitializing: isInitializingRef.current,
-        hasInitialized: hasInitializedRef.current,
+  const saveAnswer = useCallback(
+    async (
+      questionId: string,
+      answer: unknown,
+      replaces: string | null,
+      extra: { moreToSave: boolean; followUpQuestion?: string },
+    ): Promise<SavedProgress> => {
+      const response = await fetch("/api/forms/interview/answer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: interviewState.sessionId,
+          questionId,
+          answer,
+          replaces,
+          ...extra,
+        }),
       });
-
-      // Prevent multiple calls - only check refs
-      if (isInitializingRef.current) {
-        console.log("[RESTORE_SESSION] Already initializing, aborting");
-        return;
-      }
-
-      if (hasInitializedRef.current) {
-        console.log("[RESTORE_SESSION] Already initialized, aborting");
-        return;
-      }
-
-      isInitializingRef.current = true;
-
-      try {
-        console.log("[RESTORE_SESSION] Setting loading state");
-        setInterviewState((prev) => ({
-          ...prev,
-          isLoading: true,
-          error: null,
-        }));
-
-        // Fetch session data with stored answers
-        const sessionResponse = await fetch(`/api/interviews/${sessionId}`);
-        if (!sessionResponse.ok) {
-          // Session not found — start fresh
-          console.warn(
-            `Session ${sessionId} not found, starting fresh interview`,
-          );
-          isInitializingRef.current = false;
-          await initializeInterview();
-          return;
-        }
-
-        const responseData = await sessionResponse.json();
-        if (!responseData || !responseData.session) {
-          console.warn(
-            `Session ${sessionId} data invalid, starting fresh interview`,
-          );
-          isInitializingRef.current = false;
-          await initializeInterview();
-          return;
-        }
-
-        const { session: savedSession } = responseData;
-
-        // Re-initialize questions via start API
-        const startResponse = await fetch("/api/forms/interview/start", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            formTemplateId: savedSession.formTemplateId,
-            jobType,
-            postcode,
-          }),
-        });
-
-        if (!startResponse.ok) {
-          throw new Error("Failed to restore interview questions");
-        }
-        const startData = await startResponse.json();
-
-        // Rebuild answers map from stored responses
-        const restoredAnswers = new Map<string, any>();
-        if (savedSession.responses && Array.isArray(savedSession.responses)) {
-          for (const resp of savedSession.responses) {
-            try {
-              // Try to parse answerValue (JSON) or use answer directly
-              const answerData = resp.answerValue || resp.answer;
-              if (answerData) {
-                try {
-                  restoredAnswers.set(resp.questionId, JSON.parse(answerData));
-                } catch {
-                  restoredAnswers.set(resp.questionId, answerData);
-                }
-              }
-            } catch (err) {
-              console.warn("Error parsing response:", resp, err);
-            }
-          }
-        }
-
-        // Find the next unanswered question
-        let nextQuestion: Question | null = null;
-        for (const q of startData.questions) {
-          if (!restoredAnswers.has(q.id)) {
-            nextQuestion = q;
-            break;
-          }
-        }
-
-        // Calculate tier
-        let currentTier = 1;
-        if (nextQuestion?.sequenceNumber) {
-          if (nextQuestion.sequenceNumber <= 5) currentTier = 1;
-          else if (nextQuestion.sequenceNumber <= 8) currentTier = 2;
-          else if (nextQuestion.sequenceNumber <= 13) currentTier = 3;
-          else currentTier = 4;
-        }
-
-        const answeredCount = restoredAnswers.size;
-        const totalQ = startData.totalQuestions;
-        const isComplete = !nextQuestion || answeredCount >= totalQ;
-        startTimeRef.current = Date.now();
-
-        setInterviewState((prev) => ({
-          ...prev,
-          sessionId: savedSession.id,
-          currentTier,
-          currentQuestion:
-            nextQuestion || startData.questions[startData.questions.length - 1],
-          allQuestions: startData.questions,
-          tieredQuestions: startData.tieredQuestions,
-          answers: restoredAnswers,
-          totalQuestions: totalQ,
-          answeredQuestions: answeredCount,
-          progressPercentage:
-            totalQ > 0 ? Math.round((answeredCount / totalQ) * 100) : 0,
-          estimatedDurationMinutes: startData.estimatedDuration,
-          standardsCovered: startData.standardsCovered,
-          isLoading: false,
-          status: isComplete ? "COMPLETED" : "IN_PROGRESS",
-        }));
-
-        console.log("[RESTORE_SESSION] Setting isInitializingRef to false");
-        isInitializingRef.current = false;
-        hasInitializedRef.current = true;
-        console.log("[RESTORE_SESSION] Session restored successfully");
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : "Failed to restore session";
-        console.error("[RESTORE_SESSION] Error restoring session:", error);
-        console.error(
-          "[RESTORE_SESSION] Error stack:",
-          error instanceof Error ? error.stack : "No stack trace",
+      const data = await response.json().catch(() => null);
+      if (response.status === 409 && data?.current && data.session) {
+        // Whoever answered this can have answered others too. Each card still
+        // has to be told about its own.
+        const read = takeSaved(data.session, interviewState.allQuestions);
+        setInterviewState((prev) => ({ ...prev, ...read }));
+        seenRef.current.set(questionId, data.current.revision);
+        const draft = draftsRef.current.get(questionId);
+        if (draft) draft.seen = data.current.revision;
+        throw new Error(
+          `This question was already answered: ${answerText(questionId, data.current.answer)}. Yours is not saved. To replace that answer with yours, save it again.`,
         );
-        isInitializingRef.current = false;
-        hasInitializedRef.current = false; // Allow retry on error
-        setInterviewState((prev) => ({
-          ...prev,
-          isLoading: false,
-          error: errorMessage,
-          status: "ERROR",
-        }));
       }
+      // Only the server's own account of it says that it was saved.
+      if (
+        !response.ok ||
+        typeof data?.revision !== "string" ||
+        typeof data.totalAnswered !== "number" ||
+        typeof data.totalQuestions !== "number" ||
+        !data.session
+      ) {
+        throw new Error(
+          apiErrorMessage(data) ||
+            "Your answer was not saved. Check your connection and try again.",
+        );
+      }
+      return data;
     },
-    [jobType, postcode, initializeInterview],
+    [interviewState.sessionId, interviewState.allQuestions, takeSaved],
   );
+
+  /** What was saved, with the progress the server counted. */
+  const takeProgress = useCallback(
+    (progress: SavedProgress) => ({
+      ...takeSaved(progress.session, interviewState.allQuestions),
+      answeredQuestions: progress.totalAnswered,
+      totalQuestions: progress.totalQuestions,
+      progressPercentage: progress.progressPercentage,
+    }),
+    [interviewState.allQuestions, takeSaved],
+  );
+
+  /** Whether anything entered is still to be saved, besides this question. */
+  const moreToSave = (answers: Map<string, unknown>, except?: string) =>
+    interviewState.allQuestions.some(
+      (q) =>
+        q.id !== except &&
+        draftsRef.current.has(q.id) &&
+        isQuestionShown(q, (field) => answers.get(field)),
+    );
 
   /**
    * Record answer and get next question
    */
-  const handleAnswer = useCallback(
-    async (answer: any) => {
-      if (!interviewState.currentQuestion || !interviewState.sessionId) {
-        return;
-      }
+  const handleAnswer = async (answer: unknown) => {
+    const { currentQuestion, sessionId, allQuestions: questions } = interviewState;
+    if (!currentQuestion || !sessionId) return;
+    const questionId = currentQuestion.id;
+    const draft = draftsRef.current.get(questionId);
 
-      try {
-        setInterviewState((prev) => ({ ...prev, isLoading: true }));
+    savingRef.current = true;
+    setInterviewState((prev) => ({ ...prev, isLoading: true }));
+    try {
+      const withThis = new Map(interviewState.answers).set(questionId, answer);
+      const progress = await saveAnswer(
+        questionId,
+        answer,
+        (draft ? draft.seen : seenRef.current.get(questionId)) ?? null,
+        { moreToSave: isUnsaved(followUp) || moreToSave(withThis, questionId) },
+      );
+      draftsRef.current.delete(questionId);
+      const read = takeProgress(progress);
+      keepUnsaved(followUp);
 
-        const questionId = interviewState.currentQuestion.id;
-        const newAnswers = new Map(interviewState.answers);
-        newAnswers.set(questionId, answer);
+      const waits = (q: Question) => waitsFor(q, read.answers);
+      const place = questions.findIndex((q) => q.id === questionId);
+      const skip = currentQuestion.skipLogic?.find((rule) =>
+        sameAnswer(answer, rule.answerValue),
+      );
+      // The next one still to be answered, then back for any that a jump
+      // ahead, a changed answer or an unsaved one left open.
+      const next =
+        questions.find((q) => q.id === skip?.nextQuestionId && waits(q)) ??
+        questions.slice(place + 1).find(waits) ??
+        questions.find(waits) ??
+        null;
+      if (!next) endTimeRef.current ??= Date.now();
 
-        // Record answer in database
-        const response = await fetch("/api/forms/interview/answer", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sessionId: interviewState.sessionId,
-            questionId,
-            answer,
-            confidence: 100,
-          }),
-        });
-
-        if (!response.ok) {
-          throw new Error(`Failed to submit answer: ${response.statusText}`);
-        }
-
-        const _progressData = await response.json();
-
-        // Process field mappings from this question
-        const newAutoPopulated = new Map(interviewState.autoPopulatedFields);
-        interviewState.currentQuestion.fieldMappings?.forEach((mapping) => {
-          let value = mapping.value;
-          if (mapping.transformer) {
-            try {
-              // Pass current auto-populated fields as context for transformers
-              const context = Object.fromEntries(newAutoPopulated);
-              value = mapping.transformer(answer, context);
-            } catch (e) {
-              console.error("Transformer error:", e);
-              value = answer; // Fallback to direct answer
-            }
-          } else if (value === undefined) {
-            value = answer;
-          }
-
-          // Handle special field mappings for better report field population
-          if (mapping.formFieldId === "sourceOfWater") {
-            // Map clean_water, grey_water, black_water to readable descriptions
-            if (answer === "clean_water") {
-              value = "Clean water (supply line burst, roof leak)";
-            } else if (answer === "grey_water") {
-              value = "Grey water (washing machine, dishwasher, toilet)";
-            } else if (answer === "black_water") {
-              value = "Black water (sewage backup, highly contaminated)";
-            } else if (typeof answer === "string") {
-              // Keep original if already formatted
-              value = answer;
-            }
-          }
-
-          // Map waterCategory values properly
-          if (mapping.formFieldId === "waterCategory") {
-            // Ensure proper format: Category 1, Category 2, Category 3
-            if (typeof value === "string") {
-              if (
-                value.includes("Category 1") ||
-                value === "1" ||
-                value.toLowerCase().includes("category 1")
-              ) {
-                value = "Category 1";
-              } else if (
-                value.includes("Category 2") ||
-                value === "2" ||
-                value.toLowerCase().includes("category 2")
-              ) {
-                value = "Category 2";
-              } else if (
-                value.includes("Category 3") ||
-                value === "3" ||
-                value.toLowerCase().includes("category 3")
-              ) {
-                value = "Category 3";
-              }
-            }
-          }
-
-          // Map hazardType if needed
-          if (mapping.formFieldId === "hazardType" && !value) {
-            value = "WATER_DAMAGE"; // Default for water damage interviews
-          }
-
-          newAutoPopulated.set(mapping.formFieldId, {
-            value,
-            confidence: mapping.confidence,
-          });
-        });
-
-        // Find next question
-        let nextQuestion: Question | null = null;
-
-        // Check skip logic
-        if (interviewState.currentQuestion.skipLogic) {
-          for (const rule of interviewState.currentQuestion.skipLogic) {
-            if (answer === rule.answerValue) {
-              nextQuestion =
-                interviewState.allQuestions.find(
-                  (q) => q.id === rule.nextQuestionId,
-                ) || null;
-              break;
-            }
-          }
-        }
-
-        // If no skip, find next question respecting conditionals
-        if (!nextQuestion) {
-          const currentIndex = interviewState.allQuestions.findIndex(
-            (q) => q.id === interviewState.currentQuestion!.id,
-          );
-
-          for (
-            let i = currentIndex + 1;
-            i < interviewState.allQuestions.length;
-            i++
-          ) {
-            const q = interviewState.allQuestions[i];
-
-            // Check conditional shows
-            if (q.conditionalShows && q.conditionalShows.length > 0) {
-              const allConditionsMet = q.conditionalShows.every((cond) => {
-                const answer = newAnswers.get(cond.field);
-                return evaluateCondition(answer, cond);
-              });
-
-              if (allConditionsMet) {
-                nextQuestion = q;
-                break;
-              }
-            } else {
-              nextQuestion = q;
-              break;
-            }
-          }
-        }
-
-        // Update tier based on next question
-        let newTier = 1;
-        if (nextQuestion?.sequenceNumber) {
-          if (nextQuestion.sequenceNumber <= 5) newTier = 1;
-          else if (nextQuestion.sequenceNumber <= 8) newTier = 2;
-          else if (nextQuestion.sequenceNumber <= 13) newTier = 3;
-          else newTier = 4;
-        }
-
-        const newAnsweredCount = interviewState.answeredQuestions + 1;
-        const newProgressPercentage = Math.round(
-          (newAnsweredCount / interviewState.totalQuestions) * 100,
-        );
-
-        setInterviewState((prev) => ({
-          ...prev,
-          answers: newAnswers,
-          autoPopulatedFields: newAutoPopulated,
-          currentQuestion: nextQuestion,
-          currentTier: newTier,
-          answeredQuestions: newAnsweredCount,
-          progressPercentage: newProgressPercentage,
-          status: nextQuestion ? "IN_PROGRESS" : "COMPLETED",
-          isLoading: false,
-        }));
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : "Failed to submit answer";
-        setInterviewState((prev) => ({
-          ...prev,
-          isLoading: false,
-          error: errorMessage,
-        }));
-      }
-    },
-    [interviewState],
-  );
+      setInterviewState((prev) => ({
+        ...prev,
+        ...read,
+        currentQuestion: next,
+        currentTier: tierOf(next),
+        error: null,
+        status: next ? "IN_PROGRESS" : "COMPLETED",
+        isLoading: false,
+      }));
+    } catch (error) {
+      setInterviewState((prev) => ({ ...prev, isLoading: false }));
+      // The card keeps what was entered and says why it was not saved.
+      throw error;
+    } finally {
+      savingRef.current = false;
+    }
+  };
 
   /**
    * Navigate to previous question
    */
   const handlePrevious = useCallback(() => {
-    if (!interviewState.currentQuestion) return;
+    if (!interviewState.currentQuestion || savingRef.current) return;
 
     const currentIndex = interviewState.allQuestions.findIndex(
       (q) => q.id === interviewState.currentQuestion!.id,
@@ -797,41 +649,11 @@ export function GuidedInterviewPanel({
         const q = interviewState.allQuestions[i];
 
         // Check if this question should be shown
-        if (q.conditionalShows && q.conditionalShows.length > 0) {
-          const allConditionsMet = q.conditionalShows.every((cond) => {
-            const answer = interviewState.answers.get(cond.field);
-            return evaluateCondition(answer, cond);
-          });
-
-          if (allConditionsMet) {
-            let newTier = 1;
-            if (q.sequenceNumber) {
-              if (q.sequenceNumber <= 5) newTier = 1;
-              else if (q.sequenceNumber <= 8) newTier = 2;
-              else if (q.sequenceNumber <= 13) newTier = 3;
-              else newTier = 4;
-            }
-
-            setInterviewState((prev) => ({
-              ...prev,
-              currentQuestion: q,
-              currentTier: newTier,
-            }));
-            break;
-          }
-        } else {
-          let newTier = 1;
-          if (q.sequenceNumber) {
-            if (q.sequenceNumber <= 5) newTier = 1;
-            else if (q.sequenceNumber <= 8) newTier = 2;
-            else if (q.sequenceNumber <= 13) newTier = 3;
-            else newTier = 4;
-          }
-
+        if (isQuestionShown(q, (field) => interviewState.answers.get(field))) {
           setInterviewState((prev) => ({
             ...prev,
             currentQuestion: q,
-            currentTier: newTier,
+            currentTier: tierOf(q),
           }));
           break;
         }
@@ -844,6 +666,7 @@ export function GuidedInterviewPanel({
    */
   const handleJumpToQuestion = useCallback(
     (questionId: string) => {
+      if (savingRef.current) return;
       const question = interviewState.allQuestions.find(
         (q) => q.id === questionId,
       );
@@ -856,18 +679,10 @@ export function GuidedInterviewPanel({
 
       // Can only jump to questions we've passed or already answered
       if (question && questionIndex <= currentIndex) {
-        let newTier = 1;
-        if (question.sequenceNumber) {
-          if (question.sequenceNumber <= 5) newTier = 1;
-          else if (question.sequenceNumber <= 8) newTier = 2;
-          else if (question.sequenceNumber <= 13) newTier = 3;
-          else newTier = 4;
-        }
-
         setInterviewState((prev) => ({
           ...prev,
           currentQuestion: question,
-          currentTier: newTier,
+          currentTier: tierOf(question),
         }));
       }
     },
@@ -877,73 +692,79 @@ export function GuidedInterviewPanel({
   /**
    * Complete interview: pass questions and answers for summary review
    */
-  const handleComplete = useCallback(() => {
-    if (!onComplete) return;
-    const questionsAndAnswers: InterviewQuestionAnswer[] = Array.from(
-      interviewState.answers.entries(),
-    ).map(([questionId, answer]) => {
+  const answersThatApply = Array.from(interviewState.answers.entries()).flatMap(
+    ([questionId, answer]): InterviewQuestionAnswer[] => {
       const q = interviewState.allQuestions.find((qq) => qq.id === questionId);
+      return q && !isQuestionShown(q, (field) => interviewState.answers.get(field))
+        ? []
+        : [{ questionId, questionText: q?.text ?? "", answer }];
+    },
+  );
+  // Finishing waits for a follow-up being saved, or one typed and not saved.
+  const waiting = isUnsaved(followUp);
+  const handleComplete = () => {
+    if (waiting) return;
+    // What is left was entered for questions that no longer apply.
+    draftsRef.current.clear();
+    keepUnsaved(null);
+    // RA-1199: append AI-suggested follow-ups the technician accepted.
+    onComplete?.([...answersThatApply, ...aiAddenda], interviewState.sessionId);
+  };
+
+  /**
+   * RA-1199: accept an AI-suggested follow-up as a free-text addendum. The
+   * suggestion keeps its id, so saving it again never adds a second one.
+   */
+  const handleAcceptAISuggestion = async (s: {
+    id: string;
+    question: string;
+    answer: string;
+  }) => {
+    const questionId = `${FOLLOW_UP_PREFIX}${s.id}`;
+    const progress = await saveAnswer(
+      questionId,
+      s.answer,
+      seenRef.current.get(questionId) ?? revisionsRef.current.get(questionId) ?? null,
+      { moreToSave: moreToSave(interviewState.answers), followUpQuestion: s.question },
+    );
+    const read = takeProgress(progress);
+    setInterviewState((prev) => {
+      // Another page can have brought a question in, and it is asked for.
+      const next =
+        prev.status === "COMPLETED"
+          ? (prev.allQuestions.find((q) => waitsFor(q, read.answers)) ?? null)
+          : null;
       return {
-        questionId,
-        questionText: q?.text ?? "",
-        answer,
+        ...prev,
+        ...read,
+        ...(next
+          ? { status: "IN_PROGRESS" as const, currentQuestion: next, currentTier: tierOf(next) }
+          : {}),
       };
     });
-    // RA-1199: append AI-suggested follow-ups the technician accepted.
-    onComplete([...questionsAndAnswers, ...aiAddenda]);
-  }, [
-    interviewState.answers,
-    interviewState.allQuestions,
-    aiAddenda,
-    onComplete,
-  ]);
-
-  /**
-   * RA-1199: accept an AI-suggested follow-up as a free-text addendum.
-   */
-  const handleAcceptAISuggestion = useCallback(
-    (s: { question: string; reasoning: string; answer: string }) => {
-      setAiAddenda((prev) => [
-        ...prev,
-        {
-          questionId: `ai-suggestion-${Date.now()}`,
-          questionText: `AI follow-up: ${s.question}`,
-          answer: s.answer,
-        },
-      ]);
-    },
-    [],
-  );
-
-  /**
-   * Evaluate condition for conditional shows
-   */
-  const evaluateCondition = (answer: any, condition: any): boolean => {
-    if (answer === undefined || answer === null) return false;
-
-    switch (condition.operator) {
-      case "eq":
-        return answer === condition.value;
-      case "neq":
-        return answer !== condition.value;
-      case "gt":
-        return Number(answer) > Number(condition.value);
-      case "lt":
-        return Number(answer) < Number(condition.value);
-      case "gte":
-        return Number(answer) >= Number(condition.value);
-      case "lte":
-        return Number(answer) <= Number(condition.value);
-      case "includes":
-        return Array.isArray(answer) && answer.includes(condition.value);
-      case "excludes":
-        return Array.isArray(answer) && !answer.includes(condition.value);
-      case "contains":
-        return String(answer).includes(String(condition.value));
-      default:
-        return false;
-    }
   };
+
+  const keepDraft = (draft: AnswerDraft) => {
+    const question = interviewState.currentQuestion;
+    if (!question) return;
+    const saved = interviewState.answers.get(question.id);
+    const asSaved =
+      !draft.problem && saved !== undefined && sameAnswerTo(question.type, saved, draft.answer);
+    if (isBlank(draft.answer) || asSaved) {
+      draftsRef.current.delete(question.id);
+    } else {
+      const earlier = draftsRef.current.get(question.id);
+      draftsRef.current.set(question.id, {
+        ...draft,
+        seen: (earlier ? earlier.seen : seenRef.current.get(question.id)) ?? null,
+      });
+    }
+    keepUnsaved(followUp);
+  };
+
+  // The same interview, when it is one somebody came back to.
+  const tryAgain = () =>
+    void openInterview(missing ? undefined : interviewState.sessionId || resumeSessionId);
 
   // Render loading state
   if (interviewState.isLoading && !interviewState.currentQuestion) {
@@ -973,11 +794,7 @@ export function GuidedInterviewPanel({
                 </AlertDescription>
               </Alert>
               <Button
-                onClick={() => {
-                  isInitializingRef.current = false;
-                  hasInitializedRef.current = false;
-                  initializeInterview();
-                }}
+                onClick={tryAgain}
                 className="mt-4 w-full h-11 text-base font-semibold shadow-lg hover:shadow-xl transition-all duration-200"
               >
                 Retry
@@ -998,42 +815,18 @@ export function GuidedInterviewPanel({
             <AlertCircle className="h-4 w-4" />
             <AlertDescription>{interviewState.error}</AlertDescription>
           </Alert>
-          <Button onClick={initializeInterview} className="mt-4 w-full">
-            Retry
+          <Button onClick={tryAgain} className="mt-4 w-full">
+            {missing ? "Start a new interview" : "Retry"}
           </Button>
         </CardContent>
       </Card>
     );
   }
 
-  // Format answer for one-line preview
-  const formatAnswerPreview = (value: unknown): string => {
-    if (value === null || value === undefined) return "—";
-    if (typeof value === "string")
-      return value.length > 60 ? value.slice(0, 60) + "…" : value;
-    if (Array.isArray(value))
-      return (
-        value.join(", ").slice(0, 60) +
-        (value.join(", ").length > 60 ? "…" : "")
-      );
-    if (typeof value === "object")
-      return JSON.stringify(value).slice(0, 60) + "…";
-    return String(value);
-  };
-
   // Render completion state: detailed summary then "View full summary"
   if (interviewState.status === "COMPLETED") {
-    const completedQa = Array.from(interviewState.answers.entries()).map(
-      ([questionId, answer]) => {
-        const q = interviewState.allQuestions.find(
-          (qq) => qq.id === questionId,
-        );
-        return { questionText: q?.text ?? "", answer };
-      },
-    );
-    const start = startTimeRef.current ?? Date.now();
-    const timeSpentMin = Math.round((Date.now() - start) / 60000);
-    const timeSpentSec = Math.round((Date.now() - start) / 1000) % 60;
+    const end = endTimeRef.current ?? Date.now();
+    const timeSpent = timeTaken(startTimeRef.current ?? end, end);
 
     return (
       <Card className="w-full h-full flex flex-col border-2 border-green-200/60 dark:border-green-800/60 bg-gradient-to-b from-green-50/50 to-white dark:from-green-950/20 dark:to-slate-900">
@@ -1044,11 +837,12 @@ export function GuidedInterviewPanel({
             </div>
             <div>
               <CardTitle className="text-xl text-slate-900 dark:text-white">
-                Interview Complete
+                {interviewState.finished ? "Interview Complete" : "All questions answered"}
               </CardTitle>
               <CardDescription className="text-sm text-slate-600 dark:text-slate-400">
-                All questions answered. Review your answers below or open the
-                full summary.
+                {interviewState.finished
+                  ? "All questions answered. Review your answers below or open the full summary."
+                  : "Your answers are saved. Finish the interview when you are ready."}
               </CardDescription>
             </div>
           </div>
@@ -1072,9 +866,7 @@ export function GuidedInterviewPanel({
                 Time
               </p>
               <p className="text-2xl font-bold text-slate-900 dark:text-white">
-                {timeSpentMin > 0
-                  ? `${timeSpentMin} min`
-                  : `${timeSpentSec} sec`}
+                {timeSpent}
               </p>
               <p className="text-xs text-muted-foreground">total</p>
             </div>
@@ -1083,7 +875,7 @@ export function GuidedInterviewPanel({
                 Progress
               </p>
               <p className="text-2xl font-bold text-success">
-                100%
+                {interviewState.progressPercentage}%
               </p>
               <p className="text-xs text-muted-foreground">complete</p>
             </div>
@@ -1114,25 +906,47 @@ export function GuidedInterviewPanel({
               Your answers at a glance
             </p>
             <div className="max-h-64 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30 divide-y divide-slate-200 dark:divide-slate-700">
-              {completedQa.map((item, index) => (
+              {[...answersThatApply, ...aiAddenda].map((item) => (
                 <div
-                  key={index}
+                  key={item.questionId}
                   className="px-3 py-2.5 text-left hover:bg-slate-100/80 dark:hover:bg-slate-700/30 transition-colors"
                 >
                   <p className="text-sm font-medium text-slate-900 dark:text-white line-clamp-2">
                     {item.questionText}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1 line-clamp-1">
-                    {formatAnswerPreview(item.answer)}
+                    {answerText(item.questionId, item.answer)}
                   </p>
                 </div>
               ))}
             </div>
           </div>
 
+          {waiting && (
+            <div>
+              <p className="text-sm font-medium text-slate-900 dark:text-white">
+                Save your follow-up answer, or dismiss it, before you finish.
+              </p>
+              <AISuggestedQuestion
+                followUp={followUp}
+                onFollowUp={setFollowUp}
+                suggesting={false}
+                sessionId={interviewState.sessionId}
+                answeredQuestions={answersThatApply}
+                remainingQuestions={[]}
+                onAccept={handleAcceptAISuggestion}
+              />
+            </div>
+          )}
+
           <div className="flex gap-2 pt-2">
-            <Button onClick={handleComplete} className="flex-1" size="lg">
-              View full summary
+            <Button
+              onClick={handleComplete}
+              disabled={waiting}
+              className="flex-1"
+              size="lg"
+            >
+              {interviewState.finished ? "View full summary" : "Finish and view full summary"}
             </Button>
             <Button
               onClick={onCancel}
@@ -1147,6 +961,10 @@ export function GuidedInterviewPanel({
       </Card>
     );
   }
+
+  const shownQuestions = interviewState.allQuestions.filter((q) =>
+    isQuestionShown(q, (field) => interviewState.answers.get(field)),
+  );
 
   // Render active interview
   return (
@@ -1191,21 +1009,14 @@ export function GuidedInterviewPanel({
                     current={interviewState.answeredQuestions}
                     total={interviewState.totalQuestions}
                     tier={interviewState.currentTier}
-                    onQuestionSelect={handleJumpToQuestion}
+                    onQuestionSelect={
+                      interviewState.isLoading ? undefined : handleJumpToQuestion
+                    }
                     allQuestions={interviewState.allQuestions}
-                    userTierLevel={
-                      interviewState.currentTier <= 1
-                        ? "STANDARD"
-                        : interviewState.currentTier <= 2
-                          ? "PREMIUM"
-                          : "ENTERPRISE"
-                    }
-                    onUpgrade={
-                      (() => {
-                        setLockedTier(interviewState.currentTier);
-                        setShowUpgradePrompt(true);
-                      }) as () => void
-                    }
+                    onUpgrade={(tier) => {
+                      setLockedTier(tier);
+                      setShowUpgradePrompt(true);
+                    }}
                   />
                 </div>
               </CardHeader>
@@ -1215,29 +1026,32 @@ export function GuidedInterviewPanel({
             {interviewState.currentQuestion && (
               <div className="animate-in fade-in slide-in-from-right-4 duration-500">
                 <QuestionCard
+                  key={interviewState.currentQuestion.id}
                   question={interviewState.currentQuestion}
+                  initial={
+                    draftsRef.current.get(interviewState.currentQuestion.id) ?? {
+                      answer:
+                        interviewState.answers.get(
+                          interviewState.currentQuestion.id,
+                        ) ?? null,
+                      problem: null,
+                    }
+                  }
+                  onDraft={keepDraft}
                   onAnswer={handleAnswer}
-                  isLoading={interviewState.isLoading}
-                  answeredQuestions={interviewState.answeredQuestions}
-                  totalQuestions={interviewState.totalQuestions}
+                  questionNumber={shownQuestions.indexOf(interviewState.currentQuestion) + 1}
+                  totalQuestions={shownQuestions.length}
+                  progressPercentage={interviewState.progressPercentage}
                 />
                 {/* RA-1199: AI-suggested follow-up based on prior answers */}
                 {interviewState.sessionId &&
-                  interviewState.answeredQuestions >= 3 && (
+                  (waiting || interviewState.answeredQuestions >= 3) && (
                     <AISuggestedQuestion
+                      followUp={followUp}
+                      onFollowUp={setFollowUp}
                       sessionId={interviewState.sessionId}
-                      answeredQuestions={Array.from(
-                        interviewState.answers.entries(),
-                      ).map(([qid, answer]) => {
-                        const q = interviewState.allQuestions.find(
-                          (qq) => qq.id === qid,
-                        );
-                        return {
-                          questionText: q?.text ?? "",
-                          answer,
-                        };
-                      })}
-                      remainingQuestions={interviewState.allQuestions
+                      answeredQuestions={answersThatApply}
+                      remainingQuestions={shownQuestions
                         .filter((q) => !interviewState.answers.has(q.id))
                         .map((q) => ({ questionText: q.text }))}
                       onAccept={handleAcceptAISuggestion}
@@ -1321,19 +1135,12 @@ export function GuidedInterviewPanel({
       {/* Bottom navigation */}
       <BottomActionBar
         onPrevious={handlePrevious}
-        onNext={() => {}} // Handled by QuestionCard
-        onComplete={
-          (interviewState.status as string) === "COMPLETED"
-            ? handleComplete
-            : undefined
-        }
         canGoPrevious={
+          !interviewState.isLoading &&
           interviewState.allQuestions.findIndex(
             (q) => q.id === interviewState.currentQuestion?.id,
           ) > 0
         }
-        canGoNext={!!interviewState.currentQuestion}
-        isComplete={(interviewState.status as string) === "COMPLETED"}
         onCancel={onCancel}
       />
 

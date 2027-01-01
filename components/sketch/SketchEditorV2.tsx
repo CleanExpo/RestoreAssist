@@ -139,6 +139,12 @@ import {
   withSketchFieldComplete,
 } from "@/lib/sketch/sketch-field-status";
 import {
+  buildingContextFromSketchReportPrefillApi,
+  initialSketchCountryFromPostcode,
+  normalizePropertyYearBuilt,
+  type SketchReportPrefillApiBody,
+} from "@/lib/sketch/sketch-building-context";
+import {
   resizeRectRoomFromDims,
   roomLengthWidthM,
   parseRoomEdgeHostWallId,
@@ -167,6 +173,7 @@ import type { SketchFloor } from "./SketchFloorTabs";
 import { SketchSelectionPanel } from "./SketchSelectionPanel";
 import type { SelectedObject, MaterialOption } from "./SketchSelectionPanel";
 import { ANZ_MATERIAL_OPTIONS } from "@/lib/anz/material-options";
+import { isDemoInspectionId } from "@/lib/inspections/demo-inspection";
 import { jobHasAiRaisedAcm } from "@/lib/anz/photo-ai-whs";
 import { SketchMoistureLayer } from "./SketchMoistureLayer";
 import type { MoisturePin } from "./SketchMoistureLayer";
@@ -282,6 +289,11 @@ export interface SketchEditorV2Props {
   inspectionId?: string;
   propertyAddress?: string;
   propertyPostcode?: string;
+  /**
+   * Job build year — drives WHS asbestos gating in the selection panel
+   * (platform audit I-3 / Phil's whs-gate: unknown year stays conservative).
+   */
+  propertyYearBuilt?: number | null;
   readonly?: boolean;
   /**
    * Editor mode. `"guided"` (homeowner self-capture) restricts the toolbar to
@@ -379,6 +391,7 @@ export function SketchEditorV2({
   inspectionId,
   propertyAddress,
   propertyPostcode,
+  propertyYearBuilt,
   readonly = false,
   mode = "technician",
   captureToken,
@@ -601,7 +614,18 @@ export function SketchEditorV2({
   // with no connectivity (spec §4.1); the API replaces this when reachable.
   const [materials, setMaterials] =
     useState<MaterialOption[]>(ANZ_MATERIAL_OPTIONS);
-  const [country, setCountry] = useState<"AU" | "NZ">("AU");
+  const [country, setCountry] = useState<"AU" | "NZ">(() =>
+    initialSketchCountryFromPostcode(propertyPostcode),
+  );
+  const propertyYearFromProps = useMemo(
+    () => normalizePropertyYearBuilt(propertyYearBuilt),
+    [propertyYearBuilt],
+  );
+  const [prefilledPropertyYear, setPrefilledPropertyYear] = useState<
+    number | undefined
+  >();
+  const effectivePropertyYearBuilt =
+    propertyYearFromProps ?? prefilledPropertyYear;
   const [showScaleModal, setShowScaleModal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
@@ -634,6 +658,34 @@ export function SketchEditorV2({
   const [sketchesHydrated, setSketchesHydrated] = useState(
     () => (captureMode ? false : !inspectionId),
   );
+
+  useEffect(() => {
+    setPrefilledPropertyYear(undefined);
+  }, [inspectionId]);
+
+  useEffect(() => {
+    if (captureToken || !inspectionId || propertyYearFromProps != null) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/inspections/${encodeURIComponent(inspectionId)}/report-prefill`,
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as SketchReportPrefillApiBody;
+        const ctx = buildingContextFromSketchReportPrefillApi(data);
+        if (cancelled) return;
+        if (ctx.propertyYearBuilt != null) {
+          setPrefilledPropertyYear(ctx.propertyYearBuilt);
+        }
+      } catch {
+        // Prefill is best-effort; unknown year keeps the WHS gate conservative.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [captureToken, inspectionId, propertyYearFromProps]);
   const [loadedInspectionId, setLoadedInspectionId] = useState<string | null>(null);
   const [sketchLoadError, setSketchLoadError] = useState(false);
   const [sketchLoadAttempt, setSketchLoadAttempt] = useState(0);
@@ -3662,6 +3714,16 @@ export function SketchEditorV2({
       )}
     >
       <evidenceRemoveConfirm.Mount />
+      {inspectionId && isDemoInspectionId(inspectionId) && (
+        <div
+          role="status"
+          data-testid="demo-sketch-banner"
+          className="flex-shrink-0 border-b border-sky-400/25 bg-sky-500/10 px-4 py-2 text-xs text-sky-100"
+        >
+          Demo job — floor plans save for this server session only (not in your
+          job database).
+        </div>
+      )}
       {/* RA-8056 — a save refused because the floor changed elsewhere. */}
       {revisionConflictLabels.length > 0 && (
         <div
@@ -4377,6 +4439,7 @@ export function SketchEditorV2({
           materials={materials}
           country={country}
           inspectionId={inspectionId}
+          propertyYearBuilt={effectivePropertyYearBuilt}
           aiRaisedAcm={jobHasAiRaisedAcm(existingEvidencePhotos)}
           onCountryChange={(c) => {
             setCountry(c);

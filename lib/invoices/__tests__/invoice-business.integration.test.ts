@@ -95,7 +95,7 @@ async function sentInvoiceBy(userId: string) {
   const res = await createInvoice(
     new NextRequest("http://localhost/api/invoices", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "Idempotency-Key": crypto.randomUUID() },
       body: JSON.stringify({
         customerName: "Synthetic Customer",
         customerEmail: "synthetic@example.test",

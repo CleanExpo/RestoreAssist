@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RAIcon } from "@/components/brand/RAIcon";
+import { apiErrorMessage } from "@/lib/api-error-message";
 import toast from "react-hot-toast";
 import { useAsyncAction } from "@/lib/client/use-async-action";
 import {
@@ -171,6 +172,11 @@ export default function EditReportPage({
               inspectionData.inspectionDate ||
               (report?.inspectionDate ? "" : null),
             title: inspectionData.title || report?.reportNumber,
+            // Lets the save notice a customer given to it since this opened.
+            customerShown: {
+              clientId: report?.clientId ?? null,
+              clientName: report?.clientName ?? null,
+            },
             // RA-8758: no description is sent. This page has no description
             // field, and the route keeps the stored value when the key is
             // absent; a fixed string here overwrote it on every save.
@@ -183,7 +189,7 @@ export default function EditReportPage({
           toast.success("Inspection report updated!");
         } else {
           const error = await response.json();
-          toast.error(error.error || "Failed to update inspection report");
+          toast.error(apiErrorMessage(error) || "Failed to update inspection report");
         }
       } catch (error) {
         console.error("Error updating inspection:", error);
@@ -432,6 +438,7 @@ export default function EditReportPage({
                   </Label>
                   <Select
                     value={inspectionData.clientName}
+                    disabled={Boolean(report?.clientId)}
                     onValueChange={(value) =>
                       setInspectionData((prev) => ({
                         ...prev,
@@ -454,6 +461,11 @@ export default function EditReportPage({
                       ))}
                     </SelectContent>
                   </Select>
+                  {report?.clientId && (
+                    <p className="text-sm text-slate-600 dark:text-slate-300">
+                      This report belongs to a client record. To correct the name, edit the client.
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-3">

@@ -54,7 +54,7 @@ export async function GET(request: NextRequest) {
       now.getDate(),
     );
     const firstDayOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    const firstDayOfNextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
     const [
       totalRevenueResult,
@@ -85,17 +85,20 @@ export async function GET(request: NextRequest) {
         },
         _sum: { totalIncGST: true },
       }),
-      prisma.invoice.aggregate({
+      // Money received in the month, by the day it came: an invoice paid in two
+      // parts counts in two months. A credit note isn't money.
+      prisma.invoicePayment.aggregate({
         where: {
-          ...where,
-          status: "PAID",
-          paidDate: {
+          paymentDate: {
             gte: firstDayOfMonth,
-            lte: lastDayOfMonth,
+            lt: firstDayOfNextMonth,
+          },
+          invoice: {
+            ...where,
+            status: { notIn: [...EXCLUDED_FROM_REVENUE, "REFUNDED"] },
           },
         },
-        // Money received: a credit note can settle part or all of an invoice.
-        _sum: { amountPaid: true },
+        _sum: { amount: true },
       }),
       prisma.invoice.aggregate({
         where: {
@@ -116,7 +119,7 @@ export async function GET(request: NextRequest) {
     const totalRevenue = totalRevenueResult._sum.totalIncGST ?? 0;
     const outstanding = outstandingResult._sum.amountDue ?? 0;
     const draftTotal = draftTotalResult._sum.totalIncGST ?? 0;
-    const paidThisMonthTotal = paidThisMonthResult._sum.amountPaid ?? 0;
+    const paidThisMonthTotal = paidThisMonthResult._sum.amount ?? 0;
     const overdue = overdueResult._sum.amountDue ?? 0;
     const statusCounts = Object.fromEntries(
       statusCountRows.map((row) => [row.status, row._count._all]),

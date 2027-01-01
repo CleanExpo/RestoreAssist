@@ -150,12 +150,22 @@ export async function recordExternalInvoicePayment(
         select: { amountDue: true },
       });
 
+      // Paid in full on the day the last of the money came: this payment isn't
+      // always the latest of them.
+      const { _max } =
+        updated.amountDue <= 0
+          ? await tx.invoicePayment.aggregate({
+              where: { invoiceId: input.invoiceId },
+              _max: { paymentDate: true },
+            })
+          : { _max: null };
+
       // Clamp amountDue to 0 and set PAID if fully settled.
       await tx.invoice.update({
         where,
         data:
           updated.amountDue <= 0
-            ? { amountDue: 0, status: InvoiceStatus.PAID, paidDate: new Date() }
+            ? { amountDue: 0, status: InvoiceStatus.PAID, paidDate: _max?.paymentDate ?? payment.paymentDate }
             : { status: InvoiceStatus.PARTIALLY_PAID },
       });
 
