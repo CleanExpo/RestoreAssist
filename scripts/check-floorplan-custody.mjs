@@ -42,12 +42,35 @@ for (const required of [
   "evaluateUnderlayAttestation",
   "prepareUnderlayBytes",
   "contentSha256",
-  "sketchUnderlayReference.create",
+  "recordUnderlayReference",
   "removeStoredUnderlay",
   "FEATURE_UNAVAILABLE",
   "renderedPngUrl: null",
 ]) {
   requireText(underlayRoute, required, `missing custody control ${required}`);
+}
+
+// 17/12/2026: the custody write moved into one helper shared by the staff
+// upload and the homeowner-plan route, so both bind rights to the same bytes.
+const custodyWriter = "lib/sketch/record-underlay-reference.ts";
+for (const required of [
+  "sketchUnderlayReference.create",
+  "attestationStatement",
+  "contentSha256",
+  "auditLog.create",
+]) {
+  requireText(custodyWriter, required, `missing custody control ${required}`);
+}
+const clientPlanRoute = "app/api/inspections/[id]/client-plans/route.ts";
+for (const required of [
+  "assertInspectionAssignedWrite",
+  "evaluateUnderlayAttestation",
+  "prepareUnderlayBytes",
+  "recordUnderlayReference",
+  "removeStoredUnderlay",
+  "homeownerConsent",
+]) {
+  requireText(clientPlanRoute, required, `missing custody control ${required}`);
 }
 
 const legacySketchRoute =

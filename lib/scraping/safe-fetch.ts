@@ -10,8 +10,8 @@ export const ALLOWED_SCRAPE_HOSTS: ReadonlySet<string> = new Set([
   "onthehouse.com.au",
   "www.domain.com.au",
   "domain.com.au",
-  "www.realestate.com.au",
-  "realestate.com.au",
+  // realestate.com.au removed 17/12/2026: it publishes no API and its terms
+  // forbid scraping. Do not add it back.
 ]);
 
 export const SCRAPE_LIMITS = {
@@ -29,12 +29,11 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /** Label for cache / UI when a listing host is known. */
 export function scrapeHostLabel(
   url: string,
-): "onthehouse" | "domain" | "realestate" | "unknown" {
+): "onthehouse" | "domain" | "unknown" {
   try {
     const host = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
     if (host === "onthehouse.com.au") return "onthehouse";
     if (host === "domain.com.au") return "domain";
-    if (host === "realestate.com.au") return "realestate";
   } catch {
     /* ignore */
   }
@@ -172,7 +171,7 @@ export function clampPostcode(raw: unknown): string | undefined {
   return t.slice(0, SCRAPE_LIMITS.MAX_POSTCODE_LENGTH);
 }
 
-const ALLOWED_FALLBACK = new Set(["domain", "realestate", "onthehouse"]);
+const ALLOWED_FALLBACK = new Set(["domain", "onthehouse"]);
 
 export function sanitizeFallbackSources(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
