@@ -345,6 +345,7 @@ export async function POST(_req: NextRequest) {
               inspectionId: inspection.id,
               channel: "EMAIL",
               eventType: e.eventType,
+              recipientClientId: client.id,
               recipient: client.email ?? "sarah.thompson@example.com",
               status: "SENT",
               templateKey: e.templateKey,
