@@ -70,6 +70,8 @@ vi.mock("@/lib/prisma", () => ({
     dryingGoalRecord: { findUnique: vi.fn(async () => null) },
     affectedArea: { count: vi.fn(async () => 0) },
     scopeItem: { count: vi.fn(async () => 0) },
+    moisturePoint: { findMany: async () => [] },
+    siteVisit: { findFirst: async () => null },
     sketchRoom: { findMany: vi.fn(async () => []) },
     moistureReading: {
       findMany: vi.fn(

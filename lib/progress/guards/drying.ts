@@ -20,10 +20,11 @@ import {
   loadDryingEvidence,
   signOffCovers,
   signOffLapsedBecause,
+  type DryingEvidenceDb,
 } from "@/lib/drying-goal/evidence";
 import type { GuardFn } from "./types";
 
-type Db = Pick<PrismaClient, "dryingGoalRecord" | "moistureReading" | "sketchRoom">;
+type Db = Pick<PrismaClient, "dryingGoalRecord"> & DryingEvidenceDb;
 
 export const commenceDryingGuard: GuardFn = async (_db, _ctx) => {
   // No DB evidence requirement. The state-machine edge from SCOPE_APPROVED

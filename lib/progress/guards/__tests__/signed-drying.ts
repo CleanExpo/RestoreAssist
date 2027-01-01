@@ -38,5 +38,7 @@ export function signedDrying(rows = [
     },
     moistureReading: { findMany: async (): Promise<unknown[]> => rows },
     sketchRoom: { findMany: async () => [] },
+    moisturePoint: { findMany: async () => [] },
+    siteVisit: { findFirst: async () => null },
   };
 }

@@ -10,6 +10,12 @@
  * the person signing says which later reading measured that point again, and
  * that answer is kept with the sign-off. Without a pin, "the same point" is only
  * as exact as the words typed, so the wet readings it replaced are shown too.
+ *
+ * A permanent monitoring point (return-visit rounds) is the exact same place by
+ * definition, so nobody is asked. On a job with points:
+ *  - material that was cut out (a REMOVED point) has nothing left to dry;
+ *  - every other point needs a valid reading;
+ *  - no visit may be open, on any job: an open round can still change.
  */
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
@@ -37,6 +43,8 @@ export const DRYING_READING_SELECT = {
   invalidatedAt: true,
   recordedAt: true,
   createdAt: true,
+  pointId: true,
+  point: { select: { room: true, status: true } },
 } satisfies Prisma.MoistureReadingSelect;
 
 export type DryingReading = Prisma.MoistureReadingGetPayload<{
@@ -50,7 +58,26 @@ export interface DryingEvidence {
   rows: DryingReading[];
   /** Room names that more than one room on the plan has. */
   sharedRoomNames: string[];
+  /**
+   * The points that need a reading, and any visit not submitted yet. Filled by
+   * loadDryingEvidence, which every sign-off and every check of one goes
+   * through. A view that only describes readings may leave it out.
+   */
+  round?: { points: MonitoringPoint[]; openVisitNumber: number | null };
 }
+
+/** A permanent monitoring point that still counts. */
+export interface MonitoringPoint {
+  id: string;
+  room: string;
+  position: string | null;
+}
+
+/** "Hallway (north wall)": how a technician named the point. */
+const pointName = ({ room, position }: MonitoringPoint) => (position ? `${room} (${position})` : room);
+
+/** The material was cut out: its readings are history, not something to dry. */
+const isRemoved = (row: DryingReading) => row.point?.status === "REMOVED";
 
 export const REFERENCE_MISSING =
   "Add a moisture reference reading from an unaffected area.";
@@ -89,20 +116,40 @@ const bareWords = (text: string) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}
 export const isMoisture = (row: DryingReading) =>
   isMoistureContentUnit(row.unit) || meterScale(row.unit) !== null;
 
-type Db = Pick<PrismaClient, "moistureReading" | "sketchRoom">;
+/** What loadDryingEvidence reads. */
+export type DryingEvidenceDb = Pick<
+  PrismaClient,
+  "moistureReading" | "sketchRoom" | "moisturePoint" | "siteVisit"
+>;
 
-export async function loadDryingEvidence(db: Db, inspectionId: string): Promise<DryingEvidence> {
+export async function loadDryingEvidence(
+  db: DryingEvidenceDb,
+  inspectionId: string,
+): Promise<DryingEvidence> {
   const rows = await db.moistureReading.findMany({
     where: { inspectionId },
     select: DRYING_READING_SELECT,
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
-  return { rows, sharedRoomNames: await loadSharedRoomNames(db, inspectionId) };
+  const points = await db.moisturePoint.findMany({
+    where: { inspectionId, status: { in: ["ACTIVE", "STOPPED"] } },
+    select: { id: true, room: true, position: true },
+    orderBy: [{ room: "asc" }, { createdAt: "asc" }],
+  });
+  const openVisit = await db.siteVisit.findFirst({
+    where: { inspectionId, submittedAt: null },
+    select: { visitNumber: true },
+  });
+  return {
+    rows,
+    sharedRoomNames: await loadSharedRoomNames(db, inspectionId),
+    round: { points, openVisitNumber: openVisit?.visitNumber ?? null },
+  };
 }
 
 /** Room names that two rooms on this job's sketches share. */
 export async function loadSharedRoomNames(
-  db: Pick<Db, "sketchRoom">,
+  db: Pick<DryingEvidenceDb, "sketchRoom">,
   inspectionId: string,
 ): Promise<string[]> {
   const rooms = await db.sketchRoom.findMany({
@@ -189,6 +236,7 @@ export function judgeDrying(
   const referencedSurfaces = new Set<string>();
   const measured: DryingReading[] = [];
   for (const row of [...rows].sort(newestFirst)) {
+    if (isRemoved(row)) continue;
     if (!isReference(row)) measured.push(row);
     else if (surface(row)) {
       // Known to have a goal of its own, even when nobody recorded its scale.
@@ -228,9 +276,13 @@ export function judgeDrying(
   for (const row of measured) {
     const place = placeOf(row);
     const areasDiffer = (areasAt.get(place)?.size ?? 0) > 1;
-    const key = roomUnclear(row)
-      ? row.id
-      : JSON.stringify([place, areasDiffer && words(row.affectedArea)]);
+    // A permanent point is its own place, whatever the words on the reading. One
+    // depth or meter scale still never stands in for another.
+    const key = row.pointId
+      ? JSON.stringify(["point", row.pointId, words(row.depth), surfaceAndScale(row)])
+      : roomUnclear(row)
+        ? row.id
+        : JSON.stringify([place, areasDiffer && words(row.affectedArea)]);
     readingsAt.set(key, [...(readingsAt.get(key) ?? []), row]);
   }
 
@@ -250,7 +302,7 @@ export function judgeDrying(
     }
     const target = goal?.target ?? -Infinity;
     const atGoal = row.moistureLevel <= target;
-    const pinned = row.mapX !== null && row.mapY !== null;
+    const pinned = Boolean(row.pointId) || (row.mapX !== null && row.mapY !== null);
     return {
       row,
       goal,
@@ -294,6 +346,9 @@ export function judgeDrying(
   const above = points.filter((p) => p.status === "above-goal");
   const notCompared = points.filter((p) => p.status === "not-compared");
   const monitoringPointCount = measured.filter((row) => row.isMonitoringPoint).length;
+  const read = new Set(measured.map((row) => row.pointId));
+  const unreadPoints = (evidence.round?.points ?? []).filter((point) => !read.has(point.id));
+  const openVisitNumber = evidence.round?.openVisitNumber ?? null;
 
   const outstanding: string[] = [];
   if (points.length === 0) outstanding.push("No moisture readings recorded yet.");
@@ -308,6 +363,12 @@ export function judgeDrying(
   if (notCompared.some((p) => scaleUnclear(p.row))) outstanding.push(SCALE_NOT_RECORDED);
   if (notCompared.some((p) => !scaleUnclear(p.row))) outstanding.push(REFERENCE_NEEDED);
   if (monitoringPointCount === 0) outstanding.push(MONITORING_POINT_MISSING);
+  if (unreadPoints.length > 0) {
+    outstanding.push(`No valid reading yet: ${unreadPoints.map(pointName).join(", ")}.`);
+  }
+  if (openVisitNumber !== null) {
+    outstanding.push(`Visit ${openVisitNumber} has not been submitted. Submit it first.`);
+  }
 
   const used = new Set(points.map((p) => p.goal?.basis));
   return {
@@ -318,6 +379,7 @@ export function judgeDrying(
     above,
     bases: (["reference", "guide"] as const).filter((basis) => used.has(basis)),
     monitoringPointCount,
+    unreadPoints,
     /** Everything still to do, in plain words. Empty when the goal is met. */
     outstanding,
     met: outstanding.length === 0,
@@ -330,6 +392,8 @@ export type DryingJudgement = ReturnType<typeof judgeDrying>;
 function mayBeSamePoint(earlier: DryingReading, later: DryingReading): boolean {
   const bothLinked = Boolean(earlier.sketchRoomId && later.sketchRoomId);
   const [areaThen, areaNow] = [words(earlier.affectedArea), words(later.affectedArea)];
+  // Two permanent points are two places, whatever they are called.
+  if (earlier.pointId && later.pointId && earlier.pointId !== later.pointId) return false;
   return (
     (!areaThen || !areaNow || areaThen === areaNow) &&
     later.recordedAt.getTime() > earlier.recordedAt.getTime() &&
@@ -371,6 +435,9 @@ export function evidenceVersion({ evidence, materialTargets }: DryingJudgement):
         row.isMonitoringPoint,
         row.recordedAt,
         row.invalidatedAt,
+        // Only for a reading on a permanent point: every sign-off made before
+        // there were points keeps the version it was signed with.
+        ...(row.pointId ? [row.pointId, isRemoved(row)] : []),
       ]),
     )
     .sort();

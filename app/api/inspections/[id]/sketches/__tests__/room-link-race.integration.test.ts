@@ -124,6 +124,19 @@ const WRITERS: Record<
       }),
     read: (id) => prisma.contentsPackOutItem.findUnique({ where: { id } }),
   },
+  // Return-visit round: a monitoring point may record the drawn room.
+  moisturePoints: {
+    create: (db, i) =>
+      db.moisturePoint.create({
+        data: {
+          inspectionId: i.inspectionId,
+          sketchRoomId: i.roomId,
+          room: "Kitchen",
+          material: "plasterboard",
+        },
+      }),
+    read: (id) => prisma.moisturePoint.findUnique({ where: { id } }),
+  },
 };
 
 // The cases are keyed by the schema's own list of dependent relations.

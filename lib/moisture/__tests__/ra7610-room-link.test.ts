@@ -16,8 +16,12 @@ import {
   linkedReadingAreaMismatch,
   linkedReadingsAreaConflict,
   unlinkedReadingsAreaAmbiguity,
-  readingMatchesArea,
+  readingMatchesArea as matchesAmong,
 } from "../reading-room-join";
+
+type Reading = Parameters<typeof matchesAmong>[0];
+type Area = Parameters<typeof matchesAmong>[1];
+const readingMatchesArea = (reading: Reading, area: Area, areas = [area]) => matchesAmong(reading, area, areas);
 
 const livingRoom = { id: "sr-living", name: "Living room" };
 
@@ -302,5 +306,46 @@ describe("RA-7610 — reading ↔ room link", () => {
     expect(linkedReadingsAreaConflict([baseline], areas)).toBe(false);
     expect(unlinkedReadingsAreaAmbiguity([{ ...baseline, sketchRoomId: null }], areas))
       .toBe(false);
+  });
+
+  it("reads a return-visit reading's room, not its position text", () => {
+    const areas = [{ roomZoneId: "Kitchen" }, { roomZoneId: "Dining Room" }];
+    const location = "Kitchen · wall adjoining Dining Room";
+    // Typed into the form, that text is ambiguous and can be corrected there.
+    expect(unlinkedReadingsAreaAmbiguity([{ location }], areas)).toBe(true);
+    const onPoint = { location, point: { room: "Kitchen" } };
+    expect(unlinkedReadingsAreaAmbiguity([onPoint], areas)).toBe(false);
+    expect(areas.filter((a) => readingMatchesArea(onPoint, a))).toEqual([{ roomZoneId: "Kitchen" }]);
+    // A point whose own room is ambiguous is still flagged.
+    expect(unlinkedReadingsAreaAmbiguity([{ location, point: { room: "Kitchen 2" } }], areas)).toBe(true);
+  });
+
+  it("matches an area whose name the draft save has encoded, however many times", () => {
+    const location = "Kitchen & Dining · north wall";
+    const drawn = { location: "North Wall", sketchRoomId: "sr-1", sketchRoom: { name: "Kitchen & Dining" } };
+    for (const stored of ["Kitchen & Dining", "Kitchen &amp; Dining", "Kitchen &amp;amp; Dining"]) {
+      const areas = [{ roomZoneId: stored }, { roomZoneId: "Laundry" }];
+      for (const reading of [{ location, point: { room: "Kitchen & Dining" } }, { location: "Kitchen &amp; Dining" }, drawn]) {
+        expect(areas.filter((a) => readingMatchesArea(reading, a))).toEqual([areas[0]]);
+        expect(unlinkedReadingsAreaAmbiguity([reading], areas)).toBe(false);
+        expect(linkedReadingsAreaConflict([reading], areas)).toBe(false);
+      }
+    }
+  });
+
+  it("gives a point named exactly as one area to that area only", () => {
+    const areas = [{ roomZoneId: "Bedroom" }, { roomZoneId: "Master Bedroom" }];
+    const point = { location: "Master Bedroom · north wall", point: { room: "Master Bedroom" } };
+    expect(areas.filter((a) => readingMatchesArea(point, a, areas))).toEqual([areas[1]]);
+    expect(unlinkedReadingsAreaAmbiguity([point], areas)).toBe(false);
+    // Without its own area it is still matched, or flagged, as typed text is.
+    expect(readingMatchesArea(point, areas[0], [areas[0]])).toBe(true);
+    const input = { waterSource: "Clean Water", areaSqm: 12, timeSinceLoss: null };
+    const result = classifyInspection({
+      affectedAreas: areas.map((a) => ({ ...input, ...a })),
+      moistureReadings: [{ ...point, surfaceType: "carpet", moistureLevel: 28, depth: "Surface" }],
+      environmentalData: null,
+    });
+    expect(result.areas.map((a) => a.input.moistureReadings.length)).toEqual([0, 1]);
   });
 });

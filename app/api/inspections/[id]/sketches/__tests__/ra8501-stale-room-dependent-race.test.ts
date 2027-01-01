@@ -100,6 +100,7 @@ const kitchenRow = {
     jobMoistureReadings: 0,
     scopeItems: 0,
     contentsPackOutItems: 0,
+    moisturePoints: 0,
   } as Record<string, number>,
 };
 

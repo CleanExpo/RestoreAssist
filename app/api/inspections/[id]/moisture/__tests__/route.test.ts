@@ -40,7 +40,11 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 }));
 vi.mock("@/lib/prisma", () => {
   const prisma: Record<string, unknown> = {
-    inspection: { findFirst: (...a: unknown[]) => inspectionFindFirst(...a) },
+    inspection: {
+      findFirst: (...a: unknown[]) => inspectionFindFirst(...a),
+      // The job lock the create takes inside its transaction.
+      updateMany: async () => ({ count: 1 }),
+    },
     moistureReading: { create: (...a: unknown[]) => moistureCreate(...a) },
     auditLog: { create: (...a: unknown[]) => auditCreate(...a) },
   };

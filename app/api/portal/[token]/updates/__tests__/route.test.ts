@@ -12,6 +12,8 @@ vi.mock("@/lib/prisma", () => ({
     reportApproval: { findMany: vi.fn() },
     dryingGoalRecord: { findUnique: vi.fn() },
     moistureReading: { findMany: vi.fn() },
+    moisturePoint: { findMany: async () => [] },
+    siteVisit: { findFirst: async () => null },
     sketchRoom: { findMany: vi.fn() },
   },
 }));
@@ -102,6 +104,17 @@ describe("GET /api/portal/[token]/updates", () => {
     ]);
     const serialized = JSON.stringify(feed.dryingTimeline);
     expect(serialized).not.toContain("1.2"); // the raw moistureLevel reading
+  });
+
+  it("shows every area as not confirmed on a job with monitoring points", async () => {
+    const job = await p.inspection.findFirst();
+    p.inspection.findFirst.mockClear();
+    p.inspection.findFirst.mockResolvedValueOnce({ ...job, moisturePoints: [{ id: "p1" }] });
+    const feed = (await (await GET(req(), params)).json()).data;
+    expect(feed.dryingTimeline).toEqual([
+      { areaId: "area_1", areaLabel: "Master Bedroom", status: "not-confirmed", estimateLabel: "Estimate: drying not confirmed for this area yet." },
+    ]);
+    expect(p.inspection.findFirst.mock.calls[0][0].select.moisturePoints).toEqual({ select: { id: true }, take: 1 });
   });
 
   const isComplete = async () =>

@@ -25,6 +25,8 @@ export const SKETCH_ROOM_DEPENDENT_RELATIONS = [
   "roomObservations",
   // RA-8501: ContentsPackOutItem.sketchRoomId is SetNull too.
   "contentsPackOutItems",
+  // Return-visit round: MoisturePoint.sketchRoomId is SetNull too.
+  "moisturePoints",
 ] as const;
 
 /** `_count.select` argument covering every dependent relation. */

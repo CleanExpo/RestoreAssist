@@ -83,6 +83,7 @@ function notMetResponse(judged: DryingJudgement) {
     // they change.
     evidenceVersion: evidenceVersion(judged),
     goalBases: judged.bases,
+    unreadPoints: judged.unreadPoints.map(({ id, room, position }) => ({ id, room, position })),
   });
 }
 
@@ -201,7 +202,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       };
 
       // Read the highest initial moisture reading for this inspection (if any)
-      const readings = judged.evidence.rows.filter((r) => isMoisture(r) && isProgressReading(r));
+      const readings = judged.evidence.rows.filter((r) => isMoisture(r) && isProgressReading(r) && r.point?.status !== "REMOVED");
 
       if (readings.length > 0) {
         const maxMC = Math.max(

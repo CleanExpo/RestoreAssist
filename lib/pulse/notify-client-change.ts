@@ -202,6 +202,7 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     where: { id: inspectionId },
     select: {
       affectedAreas: { select: { id: true, roomZoneId: true } },
+      moisturePoints: { select: { id: true }, take: 1 },
     },
   });
   if (!job) {
@@ -228,6 +229,7 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     finalReadingsSnapshot: goal?.finalReadingsSnapshot,
     targetCategory: goal?.targetCategory,
     targetClass: goal?.targetClass,
+    points: job.moisturePoints,
     now,
   });
   if (areas.length === 0) {

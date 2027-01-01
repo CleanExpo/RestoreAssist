@@ -326,6 +326,8 @@ export interface InspectionClassificationInput {
     sketchRoomId?: string | null;
     /** Needed to match a linked reading to an area by the room's name. */
     sketchRoom?: { id?: string; name: string } | null;
+    /** A return-visit reading's permanent point: its room names the area. */
+    point?: { room: string } | null;
     /** A reference is dry by definition, so it never speaks for an area. */
     isBaseline?: boolean;
     /** Humidity and temperature are not moisture. */
@@ -374,7 +376,7 @@ export function classifyInspection(
       waterSource: area.waterSource,
       affectedSquareFootage: sqmToSqft(area.areaSqm),
       moistureReadings: input.moistureReadings
-        .filter((r) => isMoistureContentUnit(r.unit) && readingMatchesArea(r, area))
+        .filter((r) => isMoistureContentUnit(r.unit) && readingMatchesArea(r, area, input.affectedAreas))
         .map((r) => ({
           surfaceType: r.surfaceType,
           moistureLevel: r.moistureLevel,

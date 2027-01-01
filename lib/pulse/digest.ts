@@ -28,11 +28,14 @@ export interface DailyDigestData {
  * Returns null when there is nothing yet to report — no affected area has a
  * moisture reading yet (e.g. a job that has only just started). The cron
  * skips sending a digest for that job rather than emailing a meaningless
- * "0 of 0 areas".
+ * "0 of 0 areas". Null too for a job with monitoring points (see
+ * buildDryingTimeline).
  */
 export function buildDailyDigest(
   input: BuildDryingTimelineInput,
 ): DailyDigestData | null {
+  // With monitoring points no area is confirmed, so any count would be a guess.
+  if (input.points?.length) return null;
   const states = buildDryingTimeline(input);
   if (states.length === 0) return null;
 

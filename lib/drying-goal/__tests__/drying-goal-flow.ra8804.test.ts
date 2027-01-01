@@ -39,6 +39,8 @@ const db = {
     findFirst: async () => ({ id: "i1", moistureReadings: h.readings }),
     findUnique: async () => ({ user: { organization: { timezone: "Australia/Perth" } } }),
   },
+  moisturePoint: { findMany: async () => [] },
+  siteVisit: { findFirst: async () => null },
   sketchRoom: { findMany: async () => h.rooms.map((name) => ({ name })) },
   auditLog: { create: async ({ data }: { data: Row }) => void h.history.push(data) },
   moistureReading: {
@@ -105,6 +107,8 @@ const reading = (over: Row): Row => ({
   depth: "Surface",
   affectedArea: null,
   sketchRoomId: null,
+  moisturePoint: { findMany: async () => [] },
+  siteVisit: { findFirst: async () => null },
   sketchRoom: null,
   mapX: null,
   mapY: null,

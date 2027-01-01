@@ -35,6 +35,8 @@ vi.mock("@/lib/prisma", () => ({
     },
     // The readings are loaded on their own, for the job just read.
     moistureReading: { findMany: async () => h.lastJob?.moistureReadings ?? [] },
+    moisturePoint: { findMany: async () => [] },
+    siteVisit: { findFirst: async () => null },
     sketchRoom: { findMany: async () => h.rooms.map((name) => ({ name })) },
     reportApproval: { findMany: h.approvalFindMany },
     dryingGoalRecord: { findUnique: h.goalFindUnique },
@@ -492,6 +494,18 @@ describe("notifyClientDryingChange", () => {
     vi.setSystemTime(new Date(after));
     await notifyClientDryingChange("insp_1");
     expect(sends()).toBe(2);
+  });
+
+  it("tells the client nothing is confirmed on a job with monitoring points", async () => {
+    const dry = { ...job().moistureReadings[0], moistureLevel: 1 };
+    h.inspectionFindUnique.mockResolvedValue(job({ moisturePoints: [{ id: "p1" }], moistureReadings: [dry] }));
+
+    await notifyClientDryingChange("insp_1");
+
+    expect(sends()).toBe(1);
+    const email = JSON.stringify(h.send.mock.calls[0][0]);
+    expect(email).toContain("Not confirmed");
+    expect(email).not.toContain("drying complete");
   });
 
   it("sends nothing when no area has a reading", async () => {

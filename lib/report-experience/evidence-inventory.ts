@@ -314,6 +314,8 @@ export const INSPECTION_LINKS: Readonly<Record<string, LinkUse>> = {
   // RA-8498: site visit records (arrival, departure, who was on site, front
   // photo, equipment). The report does not show them yet (DRC S11, RA-8504).
   siteVisits: ["other", "many"],
+  // Return-visit round: the permanent points themselves. Their readings are moistureReadings.
+  moisturePoints: ["moisture-reading", "many"],
   // RA-8011: the sales lead this job was won from (summary and notes). Not
   // report evidence, so it is listed by name only when present.
   lead: ["other", "one"],

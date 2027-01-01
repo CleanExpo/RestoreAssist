@@ -43,6 +43,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: vi.fn(async () => ({ organizationId: "org1" })) },
     evidenceItem: { create: vi.fn() },
+    inspection: { updateMany: vi.fn(async () => ({ count: 1 })) },
     moistureReading: { create: vi.fn(async ({ data }: { data: unknown }) => data) },
     environmentalData: { create: vi.fn(async ({ data }: { data: unknown }) => data) },
     inspectionPhoto: { create: vi.fn(async ({ data }: { data: unknown }) => data) },

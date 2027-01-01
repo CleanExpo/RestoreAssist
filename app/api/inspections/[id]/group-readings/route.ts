@@ -25,7 +25,7 @@ import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { assertInspectionAssignedWrite, writeWithinInspectionScope } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
 import { holdDryingReadings } from "@/lib/drying-goal/evidence";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -299,10 +299,9 @@ export async function PATCH(
     }
 
     // updateMany with inspectionId guard prevents cross-inspection IDOR.
-    const result = await prisma.$transaction(async (tx) => {
-      // The same lock, in the same order, as the drying sign-off. Taken in the
-      // order the groups arrive, the two could each wait on the other.
-      await holdDryingReadings(tx, inspectionId);
+    // The job lock is claimed with the caller's scope, so reach lost since the
+    // check above writes nothing.
+    const result = await writeWithinInspectionScope(tenancy.data.inspectionManyWhere, { updatedAt: new Date() }, async (tx) => {
       // A reading deleted or withdrawn since the preview: apply none of it, or
       // clearUnlisted would wipe labels for a group that no longer stands.
       const standing = await tx.moistureReading.count({
@@ -315,7 +314,7 @@ export async function PATCH(
           }),
         },
       });
-      if (standing !== touchedIds.size) return null;
+      if (standing !== touchedIds.size) return "changed" as const;
       let updated = 0;
       for (const op of ops) {
         const r = await (tx.moistureReading.updateMany as any)({
@@ -346,8 +345,19 @@ export async function PATCH(
         cleared = r.count;
       }
       return { updated, cleared };
+    }, {
+      // The same lock, in the same order, as the drying sign-off. Taken in the
+      // order the groups arrive, the two could each wait on the other.
+      lockFirst: (tx) => holdDryingReadings(tx, inspectionId),
     });
     if (!result) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Inspection not found",
+        status: 404,
+      });
+    }
+    if (result === "changed") {
       return apiError(request, {
         code: "CONFLICT",
         message: "Some of these readings have been removed. Group the readings again.",

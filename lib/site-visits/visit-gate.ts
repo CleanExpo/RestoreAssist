@@ -75,7 +75,8 @@ export interface VisitForGate {
   equipmentNote: string | null;
 }
 
-export type MissingItem = { field: VisitField; label: string };
+/** A visit item, or (return-visit round) a monitoring point by id. */
+export type MissingItem = { field: VisitField | `point:${string}`; label: string };
 export type VisitGateResult = { ok: true } | { ok: false; missing: MissingItem[] };
 
 const item = (field: VisitField, label = VISIT_FIELD_LABEL[field]): MissingItem => ({ field, label });

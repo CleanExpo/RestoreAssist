@@ -19,6 +19,8 @@ export type MoistureReadingRow = {
   invalidatedAt: Date | string | null;
   recordedAt?: Date | string | null;
   createdAt?: Date | string | null;
+  /** Return-visit round: the permanent monitoring point, when there is one. */
+  pointId?: string | null;
 };
 
 function readingTimestamp(r: MoistureReadingRow): number {
@@ -29,6 +31,10 @@ function readingTimestamp(r: MoistureReadingRow): number {
 }
 
 function pointKey(r: MoistureReadingRow): string {
+  // A permanent point is its own identity: two points in one room on the same
+  // material never collapse into one reading. Older readings without a point
+  // keep grouping by location and material.
+  if (r.pointId) return `point:${r.pointId}`;
   return `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`;
 }
 

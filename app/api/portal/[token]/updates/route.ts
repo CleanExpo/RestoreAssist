@@ -53,6 +53,7 @@ export async function GET(
         status: true,
         report: { select: { id: true, status: true } },
         affectedAreas: { select: { id: true, roomZoneId: true } },
+        moisturePoints: { select: { id: true }, take: 1 },
       },
     });
     if (!inspection) {
@@ -104,6 +105,7 @@ export async function GET(
       finalReadingsSnapshot: dryingGoal?.finalReadingsSnapshot,
       targetCategory: dryingGoal?.targetCategory,
       targetClass: dryingGoal?.targetClass,
+      points: inspection.moisturePoints,
     });
 
     return NextResponse.json({

@@ -110,6 +110,8 @@ vi.mock("@/lib/prisma", () => {
   const prisma: Record<string, unknown> = {
     inspection: {
       findFirst: (...a: unknown[]) => mocks.inspectionFindFirst(...a),
+      // The moisture route claims the job row before it writes the reading.
+      updateMany: async () => ({ count: 1 }),
     },
     moistureReading: {
       create: (...a: unknown[]) => mocks.moistureCreate(...a),

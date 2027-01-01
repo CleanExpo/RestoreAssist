@@ -387,6 +387,27 @@ describe("buildDryingTimeline — per-material reference goals (RA-8508 + RA-853
   });
 });
 
+describe("buildDryingTimeline — a job with permanent monitoring points", () => {
+  const row = (location: string, moistureLevel: number) => ({
+    location, surfaceType: "plasterboard", moistureLevel, recordedAt: NOW, isBaseline: false, unit: "PERCENT_MC", invalidatedAt: null,
+  });
+  const areas = ["Kitchen", "Hallway", "Not measured"].map((roomZoneId, i) => ({ id: `a${i}`, roomZoneId }));
+  const readings = [row("Kitchen", 1), row("Hallway", 24)];
+
+  it("shows every area as not confirmed, whatever its readings say", () => {
+    const states = buildDryingTimeline({ areas, readings, sharedRoomNames: [], points: [{ id: "p1" }], now: NOW });
+    expect(states).toEqual(areas.map((a) => ({
+      areaId: a.id, areaLabel: a.roomZoneId, status: "not-confirmed", estimateLabel: "Estimate: drying not confirmed for this area yet.",
+    })));
+    expect(states.some(isAreaAtDryingGoal)).toBe(false);
+  });
+
+  it("without points, keeps the per-area view", () => {
+    const states = buildDryingTimeline({ areas, readings, sharedRoomNames: [], points: [], now: NOW });
+    expect(states.map((s) => [s.areaLabel, s.status, isAreaAtDryingGoal(s)])).toEqual([["Kitchen", "on-track", true], ["Hallway", "on-track", false]]);
+  });
+});
+
 describe("buildDryingTimeline - meter scales and depth labels (RA-9362)", () => {
   const row = (moistureLevel: number, recordedAt: Date, over: object = {}) => ({
     location: "Hall",

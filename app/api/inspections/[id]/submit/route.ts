@@ -779,7 +779,7 @@ async function processInspectionComplete(
         affectedSquareFootage: resolveAreaSqm(area),
         // Every wet material in the room, or the wettest one's work is all
         // that gets scoped.
-        materials: wettestPerSurface(points.filter(({ row }) => readingMatchesArea(row, area))),
+        materials: wettestPerSurface(points.filter(({ row }) => readingMatchesArea(row, area, inspection.affectedAreas))),
       };
     }),
     buildingCodeRequirements: buildingCodeRequirements || undefined,

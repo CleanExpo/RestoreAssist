@@ -1,3 +1,5 @@
+import { reopenPointAfterInvalidation } from "@/lib/site-visits/reopen-point";
+import { VisitRefusal, visitRefusalResponse } from "@/lib/site-visits/visit-writes";
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
@@ -7,6 +9,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import {
   assertInspectionAssignedWrite,
   resolveInspectionWrite,
+  writeWithinInspectionScope,
 } from "@/lib/auth/assert-tenancy";
 
 export async function DELETE(
@@ -34,41 +37,54 @@ export async function DELETE(
     const userId = session!.user!.id;
     const reason =
       "Removed via delete action (legacy API — reading retained for audit)";
-    const updated = await prisma.moistureReading.updateMany({
-      where: {
-        id: readingId,
-        inspectionId: id,
-        invalidatedAt: null,
-        ...(tenancy.data.childInspectionFilter && {
-          inspection: tenancy.data.childInspectionFilter,
-        }),
+    // Under the same job lock a visit submission takes, so the two never
+    // interleave (see the invalidate route).
+    const done = await writeWithinInspectionScope(
+      tenancy.data.inspectionManyWhere,
+      { updatedAt: now },
+      async (tx) => {
+        const updated = await tx.moistureReading.updateMany({
+          where: {
+            id: readingId,
+            inspectionId: id,
+            invalidatedAt: null,
+            ...(tenancy.data.childInspectionFilter && {
+              inspection: tenancy.data.childInspectionFilter,
+            }),
+          },
+          data: {
+            invalidatedAt: now,
+            invalidatedByUserId: userId,
+            invalidationReason: reason,
+          },
+        });
+        // Thrown, so the claim on the job row rolls back with it.
+        if (updated.count === 0) throw new VisitRefusal(404, "NOT_FOUND", "Reading not found");
+        await reopenPointAfterInvalidation(tx, id, readingId, userId, now);
+        await tx.auditLog.create({
+          data: {
+            inspectionId: id,
+            action: "Moisture reading invalidated",
+            entityType: "MoistureReading",
+            entityId: readingId,
+            userId,
+            changes: JSON.stringify({ reason, invalidatedAt: now.toISOString() }),
+          },
+        });
+        return true;
       },
-      data: {
-        invalidatedAt: now,
-        invalidatedByUserId: userId,
-        invalidationReason: reason,
-      },
-    });
-    if (updated.count === 0) {
+    );
+    if (!done) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Reading not found",
         status: 404,
       });
     }
-    await prisma.auditLog.create({
-      data: {
-        inspectionId: id,
-        action: "Moisture reading invalidated",
-        entityType: "MoistureReading",
-        entityId: readingId,
-        userId,
-        changes: JSON.stringify({ reason, invalidatedAt: now.toISOString() }),
-      },
-    });
     void notifyClientDryingChange(id);
     return NextResponse.json({ success: true, invalidated: true });
   } catch (error) {
+    if (error instanceof VisitRefusal) return visitRefusalResponse(request, error);
     return fromException(request, error, { stage: "delete-moisture-reading" });
   }
 }
@@ -172,6 +188,29 @@ export async function PATCH(
     }
 
     if (hasFlags) {
+      // A reading on a permanent monitoring point is that point's measurement:
+      // its role is fixed. Turning it into a reference (baseline) or taking it
+      // out of monitoring would change drying sign-off from outside the round,
+      // even on a submitted visit.
+      const onPoint = await prisma.moistureReading.findFirst({
+        where: { ...where, inspection: tenancy.data.childInspectionFilter },
+        select: { pointId: true },
+      });
+      if (!onPoint) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Reading not found",
+          status: 404,
+        });
+      }
+      if (onPoint.pointId) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This reading belongs to a monitoring point, so it can't be made a reference or taken out of monitoring. Invalidate it instead if it's wrong.",
+          status: 409,
+        });
+      }
       const data: { isBaseline?: boolean; isMonitoringPoint?: boolean } = {};
       if (raw.isBaseline !== undefined) {
         data.isBaseline = parseMoistureFlag(raw.isBaseline);
@@ -179,11 +218,21 @@ export async function PATCH(
       if (raw.isMonitoringPoint !== undefined) {
         data.isMonitoringPoint = parseMoistureFlag(raw.isMonitoringPoint);
       }
-      const updated = await prisma.moistureReading.updateMany({
-        where: { ...where, inspection: tenancy.data.childInspectionFilter },
-        data,
-      });
-      if (updated.count === 0) {
+      // pointId: null re-checks at write time: a reading tied to a point in
+      // between is left alone.
+      const updated = await writeWithinInspectionScope(
+        tenancy.data.inspectionManyWhere,
+        { updatedAt: new Date() },
+        async (tx) => {
+          const changed = await tx.moistureReading.updateMany({
+            where: { ...where, pointId: null, inspection: tenancy.data.childInspectionFilter },
+            data,
+          });
+          if (changed.count === 0) throw new VisitRefusal(404, "NOT_FOUND", "Reading not found");
+          return true;
+        },
+      );
+      if (!updated) {
         return apiError(request, {
           code: "NOT_FOUND",
           message: "Reading not found",
@@ -200,6 +249,7 @@ export async function PATCH(
       status: 400,
     });
   } catch (error) {
+    if (error instanceof VisitRefusal) return visitRefusalResponse(request, error);
     return fromException(request, error, { stage: "place-moisture-reading" });
   }
 }
