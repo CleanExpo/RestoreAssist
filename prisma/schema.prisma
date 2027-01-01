@@ -1170,10 +1170,44 @@ model Organization {
   // Mining pilot slice 6: the business's staff training register.
   staffTrainingRecords StaffTrainingRecord[]
 
+  // Founder, 17/12/2026: customer email sent from the business's own address.
+  businessEmailSender BusinessEmailSender?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([ownerId])
+}
+
+/// Founder, 17/12/2026: customer email (reports, invoices, portal links) goes
+/// out from the business's own address. One row per organisation.
+///
+/// mode "PLATFORM": sent by RestoreAssist's verified sender, shown as
+/// "<displayName> via RestoreAssist", reply-to the business address.
+/// mode "GOOGLE" | "MICROSOFT": sent through the business's own mailbox with
+/// the narrowest send-only scope (gmail.send / Mail.Send). Tokens are
+/// AES-256-GCM ciphertext; read and write them only through
+/// lib/email/business-sender.ts. status "NEEDS_RECONNECT" means a send found
+/// the connection revoked or expired; sending falls back to the platform sender
+/// and the settings page shows lastError.
+model BusinessEmailSender {
+  id                   String       @id @default(cuid())
+  organizationId       String       @unique
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  displayName          String?
+  businessEmail        String?
+  replyTo              String?
+  mode                 String       @default("PLATFORM")
+  status               String       @default("NOT_CONNECTED")
+  connectedEmail       String?
+  accessToken          String?      @db.Text
+  refreshToken         String?      @db.Text
+  tokenExpiresAt       DateTime?
+  lastError            String?
+  lastErrorAt          DateTime?
+  connectedByUserId    String?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
 }
 
 /// Mining pilot slice 6: one training record for one staff member, kept by
@@ -4054,6 +4088,16 @@ model EmailAudit {
   error        String?  @db.Text
   deliveryType String // "immediate" or "scheduled"
 
+  // Founder 17/12/2026: which mailbox sent it, and whether it bounced.
+  // channel "business_mailbox" | "platform". providerMessageId is the provider's
+  // receipt ("gmail:…", "graph:…" or the Mailtrap message id) and is how a
+  // bounce webhook finds this row. failedAt set = the email did not arrive.
+  channel           String?
+  fromAddress       String?
+  providerMessageId String?
+  failedAt          DateTime?
+  failureReason     String?
+
   // Relations
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
@@ -4061,6 +4105,7 @@ model EmailAudit {
   @@index([userId])
   @@index([reportId])
   @@index([sentAt])
+  @@index([providerMessageId])
 }
 
 // ============================================
@@ -5717,8 +5762,13 @@ model InvoiceEmail {
   openedAt    DateTime?
   clickedAt   DateTime?
   bouncedAt   DateTime?
+  // Founder 17/12/2026: why it bounced (provider response, trimmed), and
+  // which mailbox sent it ("business_mailbox" | "platform").
+  bounceReason String?
+  channel      String?
 
-  // Resend email ID
+  // Provider message id (historically Resend; now Mailtrap or the business
+  // mailbox receipt). A bounce webhook finds the row by it.
   resendEmailId String?
 
   // Parent invoice

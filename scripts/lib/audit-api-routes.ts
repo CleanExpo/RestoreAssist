@@ -43,6 +43,9 @@ const PUBLIC_TOKEN_ROUTE_PREFIXES = [
   "app/api/invites/",
   "app/api/oauth/google-drive/callback/",
   "app/api/oauth/microsoft-onedrive/callback/",
+  // Business mailbox connect: the one-shot OAuth state (validateOAuthState) carries
+  // the user; the provider redirect brings no session cookie guarantee.
+  "app/api/oauth/business-email/[provider]/callback/",
   "app/api/observability/client-error/",
   "app/api/properties/scrape/health/",
   "app/api/authority-forms/sign/",

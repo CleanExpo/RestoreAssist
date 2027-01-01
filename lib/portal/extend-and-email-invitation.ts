@@ -1,5 +1,5 @@
 import { getAppUrl } from "@/lib/app-url";
-import { sendTransactionalEmail } from "@/lib/email/send-transactional";
+import { sendCustomerEmail } from "@/lib/email/business-sender";
 import { escapeHtml } from "@/lib/email";
 import { reopenInvitation } from "@/lib/portal/invitation-transitions";
 import { fail, ok, type ServiceResult } from "@/lib/services/_shared/result";
@@ -89,8 +89,10 @@ export async function extendAndEmailPortalInvitation(
       ? `Reminder: ${input.contractorName} invited you to view the restoration project`
       : `${input.contractorName} invited you to view the restoration project`;
 
-  const result = await sendTransactionalEmail({
+  // Founder 17/12/2026: from the business's own mailbox when connected.
+  const result = await sendCustomerEmail({
     organizationId: input.organizationId,
+    fallbackDisplayName: input.contractorName,
     to: input.email,
     subject,
     html: buildPortalInvitationEmailHtml({

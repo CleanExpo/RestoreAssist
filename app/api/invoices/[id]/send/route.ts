@@ -10,12 +10,13 @@ import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { mintPublicToken } from "@/lib/invoices/public-token";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
-import { sendTransactionalEmail } from "@/lib/email/send-transactional";
 import {
-  EMAIL_SEND_TIMEOUT_MS,
-  getFromEmail,
-  withEmailTimeout,
-} from "@/lib/email";
+  hasConnectedMailbox,
+  MAILBOX_SEND_UNCONFIRMED_MESSAGE,
+  sendCustomerEmail,
+} from "@/lib/email/business-sender";
+import { MAILBOX_SEND_TIMEOUT_MS } from "@/lib/email/business-mailbox";
+import { EMAIL_SEND_TIMEOUT_MS, withEmailTimeout } from "@/lib/email";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { EMAIL_NOT_CONFIRMED } from "@/lib/invoices/email-not-confirmed";
 import {
@@ -40,8 +41,14 @@ class ChangedWhileSendingError extends Error {}
 /** Another request is sending it, and has not been answered yet. */
 class AlreadySendingError extends Error {}
 
-/** Longer than a send can take: the email's own limit, and the saves round it. */
-const SENDING_MS = EMAIL_SEND_TIMEOUT_MS + 10_000;
+/**
+ * The most one send can take: renewing the mailbox sign-in, the mailbox's own
+ * send, then the platform sender when the mailbox refused it.
+ */
+const SEND_LIMIT_MS = 2 * MAILBOX_SEND_TIMEOUT_MS + EMAIL_SEND_TIMEOUT_MS;
+
+/** Longer than a send can take, with the saves round it. */
+const SENDING_MS = SEND_LIMIT_MS + 10_000;
 
 /**
  * True only when the provider said no. A timeout, a dropped connection or a
@@ -145,7 +152,11 @@ export async function POST(
         });
       }
 
-      if (!isEmailServiceConfigured()) {
+      const organizationId = invoice.user.organizationId ?? null;
+      if (
+        !isEmailServiceConfigured() &&
+        !(await hasConnectedMailbox(organizationId))
+      ) {
         return apiError(request, {
           code: "UPSTREAM_FAILED",
           message:
@@ -181,10 +192,10 @@ export async function POST(
       const displayName = seller.businessName;
       const replyTo = seller.businessEmail || undefined;
 
-      // Always send from the verified Mailtrap sender. Using the
-      // technician's personal/business mailbox as `from` fails delivery
-      // unless that domain is verified on the Mailtrap account.
-      const fromAddress = getFromEmail();
+      // Founder 17/12/2026: sendCustomerEmail sends through the business's own
+      // connected mailbox (its Sent folder, its address). Without one it uses
+      // the verified platform sender in the business's name; a technician's
+      // address is never forged as `from` through the platform provider.
 
       const emailHtml = generateInvoiceSentEmail({
         invoiceNumber: invoice.invoiceNumber,
@@ -284,18 +295,20 @@ export async function POST(
       }
 
       const sent = await withEmailTimeout(
-        sendTransactionalEmail({
-          from: fromAddress,
+        sendCustomerEmail({
+          organizationId,
+          fallbackDisplayName: displayName,
+          fallbackReplyTo: replyTo ?? null,
           to: invoice.customerEmail,
           subject: `Invoice ${invoice.invoiceNumber} from ${displayName}`,
           html: emailHtml,
-          ...(replyTo ? { replyTo } : {}),
         }),
         // Longer than the send's own limit, which says what went wrong.
-        EMAIL_SEND_TIMEOUT_MS + 1_000,
+        SEND_LIMIT_MS + 1_000,
       ).catch((error: unknown) => ({
         data: null,
         error: { name: "send_failed", message: String(error) },
+        channel: null,
       }));
 
       if (sent.error && wasRefused(sent.error)) {
@@ -346,7 +359,14 @@ export async function POST(
         // invoice stays sent and the person is told to find out first. This
         // answer is kept under the key, so a retry does not send either.
         console.error("Invoice email not confirmed:", sent.error);
-        return NextResponse.json({ success: true, confirmed: false, message: EMAIL_NOT_CONFIRMED });
+        return NextResponse.json({
+          success: true,
+          confirmed: false,
+          message:
+            sent.error?.name === "mailbox_send_unconfirmed"
+              ? MAILBOX_SEND_UNCONFIRMED_MESSAGE
+              : EMAIL_NOT_CONFIRMED,
+        });
       }
 
       // Without this a bounce or a delivery cannot be matched to the invoice.
@@ -355,7 +375,7 @@ export async function POST(
         prisma.$transaction([
           prisma.invoiceEmail.update({
             where: { id: attempt.emailId },
-            data: { resendEmailId: emailId },
+            data: { resendEmailId: emailId, channel: sent.channel },
             select: { id: true },
           }),
           prisma.invoiceAuditLog.update({

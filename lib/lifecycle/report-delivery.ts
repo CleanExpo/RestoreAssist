@@ -21,6 +21,14 @@ export interface ReportSentInput {
   userId: string;
   recipient: string;
   providerMessageId: string | null;
+  /**
+   * Which mailbox sent it (founder 17/12/2026): the business's own connected
+   * mailbox, or the platform sender. Omitted by older callers, which only ever
+   * sent through the platform.
+   */
+  sentVia?: "business_mailbox" | "platform";
+  /** The address the customer saw in the From line. */
+  fromAddress?: string | null;
 }
 
 /**
@@ -47,6 +55,9 @@ export async function recordReportSent(
       recipient: input.recipient,
       success: true,
       deliveryType: "immediate",
+      channel: input.sentVia ?? "platform",
+      fromAddress: input.fromAddress ?? null,
+      providerMessageId: input.providerMessageId,
     },
     select: { id: true },
   });
@@ -64,6 +75,7 @@ export async function recordReportSent(
         deliveryStatus: "sent",
         emailAuditId: emailAudit.id,
         providerMessageId: input.providerMessageId,
+        sentVia: input.sentVia ?? "platform",
       }),
     },
     select: { id: true },
@@ -71,3 +83,6 @@ export async function recordReportSent(
 
   return { emailAuditId: emailAudit.id, auditLogId: auditLog.id };
 }
+
+/** A report email that did not arrive (bounce, rejection or spam block). */
+export const REPORT_EMAIL_FAILED_ACTION = "REPORT_EMAIL_FAILED" as const;

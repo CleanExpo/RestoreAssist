@@ -61,7 +61,11 @@ function assertDedicatedVaultKey(): void {
   }
 }
 
-function encryptTokenForStorage(value: string): string {
+/**
+ * Shared with lib/email/business-sender.ts: the same vault, the same dedicated
+ * key requirement, the same fail-closed read.
+ */
+export function encryptTokenForStorage(value: string): string {
   assertDedicatedVaultKey();
   if (value.length === 0) return credentialUnavailable();
 
@@ -79,7 +83,7 @@ function encryptTokenForStorage(value: string): string {
   return encrypt(value);
 }
 
-function decryptStoredToken(value: string): string {
+export function decryptStoredToken(value: string): string {
   assertDedicatedVaultKey();
   // Unlike the older Account transition helper, EmailConnection has no
   // plaintext fallback. Legacy rows must go through the owner-gated backfill.

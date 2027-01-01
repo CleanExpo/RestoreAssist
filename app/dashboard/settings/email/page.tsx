@@ -5,6 +5,7 @@ import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { BusinessEmailCard } from "@/components/settings/BusinessEmailCard";
 
 export default function EmailSettingsPage() {
   const { status } = useSession();
@@ -89,6 +90,8 @@ export default function EmailSettingsPage() {
           </a>
         </p>
       </div>
+
+      <BusinessEmailCard from="settings" />
 
       {loadError && (
         <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">

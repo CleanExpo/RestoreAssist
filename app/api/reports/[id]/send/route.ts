@@ -9,9 +9,13 @@ import { assertReportTenancy } from "@/lib/auth/assert-tenancy";
 import { generateInsurerToken } from "@/lib/portal-token";
 import { isDemoOrReservedRecipient } from "@/lib/email/reserved-recipient";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
-import { sendTransactionalEmail } from "@/lib/email/send-transactional";
+import {
+  hasConnectedMailbox,
+  MAILBOX_SEND_UNCONFIRMED_MESSAGE,
+  sendCustomerEmail,
+} from "@/lib/email/business-sender";
 import { sanitiseEmailField } from "@/lib/email/sanitise-header";
-import { escapeHtml, getFromEmail, withEmailTimeout } from "@/lib/email";
+import { escapeHtml, withEmailTimeout } from "@/lib/email";
 import { recordReportSent } from "@/lib/lifecycle/report-delivery";
 import { auditInspectionById } from "@/lib/evidence/field-evidence-audit";
 import {
@@ -88,6 +92,7 @@ export async function POST(
               email: true,
               businessName: true,
               businessEmail: true,
+              organizationId: true,
             },
           },
         },
@@ -150,7 +155,11 @@ export async function POST(
         });
       }
 
-      if (!isEmailServiceConfigured()) {
+      const organizationId = report.user.organizationId ?? null;
+      if (
+        !isEmailServiceConfigured() &&
+        !(await hasConnectedMailbox(organizationId))
+      ) {
         return apiError(request, {
           code: "UPSTREAM_FAILED",
           message: "Email is not set up yet, so the report was not sent.",
@@ -183,10 +192,16 @@ export async function POST(
         });
 
       let providerMessageId: string | null;
+      let sentVia: "business_mailbox" | "platform";
+      let fromAddress: string | null;
       try {
+        // Founder 17/12/2026: from the business's own mailbox when connected,
+        // else the platform sender in the business's name.
         const sent = await withEmailTimeout(
-          sendTransactionalEmail({
-            from: getFromEmail(),
+          sendCustomerEmail({
+            organizationId,
+            fallbackDisplayName: businessName,
+            fallbackReplyTo: replyTo ?? null,
             to: recipient,
             subject: sanitiseEmailField(
               `Your report ${reportLabel} from ${businessName}`,
@@ -205,11 +220,21 @@ export async function POST(
               reportLabel,
               reportUrl,
             }),
-            ...(replyTo ? { replyTo } : {}),
           }),
         );
+        if (sent.error?.name === "mailbox_send_unconfirmed") {
+          return apiError(request, {
+            code: "UPSTREAM_FAILED",
+            message: MAILBOX_SEND_UNCONFIRMED_MESSAGE,
+            status: 503,
+            err: sent.error,
+            stage: "send-email",
+          });
+        }
         if (sent.error) return sendFailed(sent.error);
         providerMessageId = sent.data?.id ?? null;
+        sentVia = sent.channel;
+        fromAddress = sent.fromAddress;
       } catch (err) {
         return sendFailed(err);
       }
@@ -223,6 +248,8 @@ export async function POST(
             userId,
             recipient,
             providerMessageId,
+            sentVia,
+            fromAddress,
           }),
         );
       } catch (err) {
@@ -241,6 +268,7 @@ export async function POST(
         message: `Report emailed to ${recipient}`,
         recipient,
         emailId: providerMessageId,
+        sentVia,
       });
     } catch (error: unknown) {
       return fromException(request, error, { stage: "send-report" });
