@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   hasDisposalAuthorityForInspection,
@@ -168,7 +169,7 @@ export async function DELETE(
     const { id, itemId } = await params;
 
     const inspection = await prisma.inspection.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
     });
     if (!inspection)
       return apiError(request, {
@@ -182,7 +183,7 @@ export async function DELETE(
       where: {
         id: itemId,
         inspectionId: id,
-        inspection: { userId: session.user.id },
+        inspection: { ...(await ownRecords(session.user.id)) },
       },
     });
     if (deleted.count === 0)

@@ -23,6 +23,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { isCancelled, isDraft, isIssued, isPaid } from "@/lib/invoice-status";
+import { CREDIT_APPLIED_ACTION, creditCoversTotal } from "@/lib/invoices/credit-evidence";
 
 /**
  * Most invoices read for one claim. A real claim has one invoice and a few
@@ -38,7 +39,7 @@ export const CLAIM_INVOICE_READ_CAP = 50;
  */
 const CREATOR = "only the person who created that invoice can";
 
-type Db = Pick<PrismaClient, "invoice" | "invoicePayment">;
+type Db = Pick<PrismaClient, "invoice" | "invoicePayment" | "invoiceAuditLog">;
 
 export interface ClaimInvoice {
   id: string;
@@ -229,4 +230,25 @@ export async function invoicesWithoutPayment(
   });
   const withPayment = new Set(rows.map((row) => row.invoiceId));
   return invoices.filter((invoice) => !withPayment.has(invoice.id));
+}
+
+/**
+ * The invoices, of those given, that no money settled: they are paid, and the
+ * accounting system's own record shows credit notes covering the whole total
+ * (lib/invoices/credit-evidence.ts). One read.
+ */
+export async function invoicesSettledByCredit(
+  db: unknown,
+  invoices: ClaimInvoice[],
+): Promise<ClaimInvoice[]> {
+  const paid = invoices.filter((invoice) => isPaid(invoice.status) && invoice.amountDue === 0);
+  if (paid.length === 0) return [];
+  const rows = await (db as Db).invoiceAuditLog.findMany({
+    where: { invoiceId: { in: paid.map((invoice) => invoice.id) }, action: CREDIT_APPLIED_ACTION },
+    select: { invoiceId: true, metadata: true },
+    take: 1000,
+  });
+  return paid.filter((invoice) =>
+    rows.some((row) => row.invoiceId === invoice.id && creditCoversTotal(row.metadata, invoice.totalIncGST)),
+  );
 }

@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { readOptionalBodyId } from "@/lib/auth/body-id";
 
 /** GET: Fetch one restoration document */
@@ -25,7 +26,7 @@ export async function GET(
     const { id } = await params;
 
     const doc = await prisma.restorationDocument.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       include: {
         user: { select: { organization: { select: { country: true } } } },
         report: { select: { inspection: { select: { propertyCountry: true } } } },
@@ -68,7 +69,7 @@ export async function PUT(
     const { documentNumber, title, reportId, data } = body;
 
     const existing = await prisma.restorationDocument.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
     });
 
     if (!existing) {
@@ -114,7 +115,7 @@ export async function PUT(
     if (data !== undefined) updateData.data = data as object;
 
     const doc = await prisma.restorationDocument.update({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       data: updateData,
     });
 
@@ -142,7 +143,7 @@ export async function DELETE(
     const { id } = await params;
 
     const existing = await prisma.restorationDocument.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
     });
 
     if (!existing) {
@@ -154,7 +155,7 @@ export async function DELETE(
     }
 
     await prisma.restorationDocument.delete({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
     });
     return NextResponse.json({ success: true });
   } catch (err) {

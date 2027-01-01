@@ -26,8 +26,20 @@ vi.mock("@/lib/prisma", () => ({
     inspection: { findFirst: vi.fn(), findUnique: vi.fn() },
   },
 }));
+const pausedDryingLoader = vi.hoisted(() => vi.fn().mockResolvedValue([
+  { room: "Kitchen", summary: "Kitchen: at the dry standard", days: [] },
+]));
+vi.mock("@/lib/portal/drying-progress", () => ({
+  loadPortalDryingProgress: pausedDryingLoader,
+}));
+vi.mock("@/components/portal/PortalDryingProgress", () => ({
+  PortalDryingProgress: () => <div>Kitchen: at the dry standard</div>,
+}));
 vi.mock("@/components/portal/ClientPortalLiveHub", () => ({
   ClientPortalLiveHub: () => null,
+}));
+vi.mock("@/components/portal/PortalPaySection", () => ({
+  PortalPaySection: () => null,
 }));
 vi.mock("@/components/portal/ClientPortalAuthorities", () => ({
   ClientPortalAuthorities: ({ businessPhone }: { businessPhone?: string | null }) => (
@@ -201,6 +213,26 @@ describe("ClientPortalPage — scope copy (audit)", () => {
     expect(
       screen.queryByText("Restoration work item included"),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("UNI-4249: the homeowner page pauses the new drying panel", () => {
+  it("does not load or render the indicator, and retains report, scope and contact", async () => {
+    const fixture = await p.inspection.findUnique();
+    p.inspection.findUnique.mockResolvedValueOnce({
+      ...fixture,
+      report: { status: "COMPLETED", id: "r_1" },
+    });
+
+    render(await ClientPortalPage({ params }));
+
+    expect(screen.queryByText(/at the dry standard/i)).not.toBeInTheDocument();
+    expect(pausedDryingLoader).not.toHaveBeenCalled();
+    expect(screen.getByText("Extract standing water")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View report (PDF)" }))
+      .toHaveAttribute("href", "/api/portal/tok/pdf");
+    expect(screen.getByRole("link", { name: "Contact Acme on 07 5555 1234" }))
+      .toHaveAttribute("href", "tel:0755551234");
   });
 });
 

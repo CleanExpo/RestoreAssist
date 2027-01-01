@@ -69,4 +69,17 @@ describe("GET /api/operations/appointments-calendar", () => {
       }),
     );
   });
+
+  it("asks for every visit on during the range, so one still going from the day before is kept", async () => {
+    const from = "2026-12-19T13:00:00.000Z";
+    const to = "2026-12-20T12:59:59.999Z";
+    await GET(
+      new NextRequest(
+        `http://localhost/api/operations/appointments-calendar?from=${from}&to=${to}`,
+      ),
+    );
+    const { where } = findMany.mock.calls[0][0];
+    expect(where.startsAt).toEqual({ lte: new Date(to) });
+    expect(where.endsAt).toEqual({ gt: new Date(from) });
+  });
 });

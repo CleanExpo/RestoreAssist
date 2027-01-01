@@ -29,3 +29,7 @@ This applies to every page a customer can see. It is enforced in CI by `check-vi
   jobs print "IICRC S500" with no year). Never print the standard's text, the IICRC logo, or a claim that IICRC endorses,
   certifies or approves the work or the app. Make no compliance claim. Leave out any section number that is not in
   `lib/nir-standards-mapping.ts`. Nobody here sits on an IICRC committee, so never imply it.
+
+## Release sign-off
+
+Before signing off a release, run /full-journey-audit from the skills library; standard LIVE AND PROVEN.

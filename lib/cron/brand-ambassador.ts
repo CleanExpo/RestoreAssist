@@ -28,6 +28,7 @@ import { getISOWeek } from "date-fns";
 import Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "@/lib/prisma";
 import type { CronJobResult } from "./runner";
+import { firstText } from "@/lib/ai/first-text-block";
 
 // ─── Project registry ─────────────────────────────────────────────────────────
 interface Project {
@@ -79,7 +80,7 @@ async function generateViaAnthropic(prompt: string): Promise<string> {
     messages: [{ role: "user", content: prompt }],
   });
   const text =
-    response.content[0].type === "text" ? response.content[0].text : "";
+    firstText(response);
   return text.trim();
 }
 

@@ -125,7 +125,7 @@ export async function requirePlatformSupportPage(): Promise<{
   organizationId: string | null;
 }> {
   const user = await requireAdminPage();
-  if (!isAllowlistedPlatformSupportOperator(user.id)) notFound();
+  if (!(await isAllowlistedPlatformSupportOperator(user.id))) notFound();
   return user;
 }
 
@@ -142,13 +142,13 @@ export async function requirePlatformSupportPage(): Promise<{
  * promote a listed USER. Call after `verifyAdminFromDb`. This is the HTTP
  * wrapper RA-7594 / RA-7595 can reuse.
  */
-export function verifyPlatformSupportOperator(
+export async function verifyPlatformSupportOperator(
   auth: AdminAuthResult,
-): AdminAuthResult {
+): Promise<AdminAuthResult> {
   if (
     !auth.user ||
     auth.user.role !== "ADMIN" ||
-    !isAllowlistedPlatformSupportOperator(auth.user.id)
+    !(await isAllowlistedPlatformSupportOperator(auth.user.id))
   ) {
     return {
       response: NextResponse.json({ error: "Forbidden" }, { status: 403 }),

@@ -10,15 +10,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+const closeLeftOpenCheckouts = vi.fn();
 const processXeroWebhookBatch = vi.fn();
 const getValidXeroAccessToken = vi.fn();
 const integrationFindMany = vi.fn();
 const invoiceFindMany = vi.fn();
 const invoiceUpdate = vi.fn();
+const invoicePaymentCreate = vi.fn();
+let invoiceTotal = 0;
 const cronJobRunFindFirst = vi.fn();
 const cronJobRunCreate = vi.fn();
 const cronJobRunUpdate = vi.fn();
 
+vi.mock("@/lib/invoices/left-open-checkouts", () => ({
+  closeLeftOpenCheckouts: () => closeLeftOpenCheckouts(),
+}));
 vi.mock("@/lib/integrations/xero/webhook-processor", () => ({
   processXeroWebhookBatch: (...a: unknown[]) => processXeroWebhookBatch(...a),
 }));
@@ -40,7 +46,16 @@ vi.mock("@/lib/prisma", () => ({
     invoice: {
       findMany: (...a: unknown[]) => invoiceFindMany(...a),
       update: (...a: unknown[]) => invoiceUpdate(...a),
+      // RA-8807: the settle owner re-reads the invoice under a row lock.
+      findFirst: async () => ({ status: "SENT", amountPaid: 0, totalIncGST: invoiceTotal, currency: "AUD", userId: "user-1" }),
     },
+    invoicePayment: {
+      create: (...a: unknown[]) => invoicePaymentCreate(...a),
+      findMany: async () => [],
+      aggregate: async () => ({ _sum: { amount: null } }),
+    },
+    invoiceAuditLog: { create: async () => ({}) },
+    $queryRaw: async () => [],
     cronJobRun: {
       findFirst: (...a: unknown[]) => cronJobRunFindFirst(...a),
       create: (...a: unknown[]) => cronJobRunCreate(...a),
@@ -71,7 +86,7 @@ function xeroReturns(invoice: Record<string, unknown>) {
     vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ Invoices: [invoice] }),
+      json: async () => ({ Invoices: [{ InvoiceID: "xero-inv-1", AmountCredited: 0, ...invoice }] }),
     }),
   );
 }
@@ -83,6 +98,7 @@ beforeEach(() => {
   cronJobRunFindFirst.mockResolvedValue(null);
   cronJobRunCreate.mockResolvedValue({ id: "run_1" });
   cronJobRunUpdate.mockResolvedValue({});
+  closeLeftOpenCheckouts.mockResolvedValue(0);
   processXeroWebhookBatch.mockResolvedValue({ processed: 0, failed: 0, skipped: 0 });
   getValidXeroAccessToken.mockResolvedValue({ ok: true, data: "xero-token" });
   integrationFindMany.mockResolvedValue([
@@ -90,6 +106,8 @@ beforeEach(() => {
   ]);
   invoiceFindMany.mockResolvedValue([{ id: "inv-1", externalInvoiceId: "xero-inv-1" }]);
   invoiceUpdate.mockResolvedValue({});
+  invoiceTotal = 100_000;
+  invoicePaymentCreate.mockResolvedValue({ id: "payment-row" });
 });
 
 afterEach(() => {
@@ -122,13 +140,17 @@ describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
   it("takes Xero's paid figure, not the invoice total, when a credit covered part of it", async () => {
     // $1,000 invoice: $250 credit note applied, $750 paid. AmountDue is 0 so
     // the poll settles it, but only $750 was paid.
-    xeroReturns({ Status: "PAID", Total: 1000, AmountPaid: 750, AmountCredited: 250, AmountDue: 0 });
+    xeroReturns({ Status: "PAID", Total: 1000, AmountPaid: 750, AmountCredited: 250, AmountDue: 0,
+      CreditNotes: [{ CreditNoteID: "cn-1", AppliedAmount: 250 }] });
 
     await GET(authorisedRequest());
 
     const data = invoiceUpdate.mock.calls[0]?.[0]?.data as Record<string, unknown>;
     expect(data.amountPaid).toBe(75000);
     expect(data.amountDue).toBe(0);
+    expect(invoicePaymentCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ amount: 75000 }) }),
+    );
   });
 
   it("does not touch an invoice Xero still shows as unpaid", async () => {
@@ -150,6 +172,33 @@ it("uses exact personal workspace scope and does not treat a malformed response 
   await GET(authorisedRequest());
   expect(invoiceFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ workspaceId: null, userId: "user-1", externalSyncProvider: { in: ["XERO", "xero"] } }) }));
   expect(invoiceUpdate).not.toHaveBeenCalled();
+});
+
+describe("payment pages left open by a stopped writer", () => {
+  it("are checked for every business, whether or not any uses Xero", async () => {
+    integrationFindMany.mockResolvedValue([]);
+    closeLeftOpenCheckouts.mockResolvedValue(3);
+    const body = await (await GET(authorisedRequest())).json();
+    expect(closeLeftOpenCheckouts).toHaveBeenCalledTimes(1);
+    expect(body.metadata.checkoutsChecked).toBe(3);
+  });
+
+  it("are checked before anything that can fail or run long", async () => {
+    integrationFindMany.mockRejectedValue(new Error("database unavailable"));
+    await expect(GET(authorisedRequest())).rejects.toThrow(/failed/);
+    expect(closeLeftOpenCheckouts.mock.invocationCallOrder[0]).toBeLessThan(
+      processXeroWebhookBatch.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("when they cannot be checked: payments still sync, and the run is recorded as failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    closeLeftOpenCheckouts.mockRejectedValue(new Error("audit log unavailable"));
+    xeroReturns({ Status: "PAID", AmountPaid: 10, AmountDue: 0 });
+    await expect(GET(authorisedRequest())).rejects.toThrow(/failed/);
+    expect(invoiceUpdate).toHaveBeenCalledTimes(1);
+    expect(cronJobRunUpdate.mock.calls.at(-1)?.[0]?.data.status).toBe("failed");
+  });
 });
 
 // RA-8446: the readiness owner (getOAuthReadiness), not status === CONNECTED, picks the rows.

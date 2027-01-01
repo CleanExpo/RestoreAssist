@@ -10,6 +10,11 @@ export const BYOK_ALLOWED_MODELS = [
   "claude-sonnet-4-6",
   "claude-sonnet-5",
   "claude-opus-4-8",
+  // Claude 5.5 family (IDs/prices verified against platform.claude.com docs, 16/12/2026)
+  "claude-fable-5-2",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5",
   "gemini-3.1-pro",
   "gemini-3.1-flash",
   "gpt-5.4",

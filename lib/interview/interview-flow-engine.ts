@@ -4,6 +4,8 @@
  * Orchestrates the flow through tiers based on user responses
  */
 
+import { isAnswered } from "./answer-value";
+import { isQuestionShown } from "./conditions";
 import { QuestionGenerationEngine } from "./question-generation-engine";
 import { Question, QuestionGenerationContext, InterviewState } from "./types";
 
@@ -563,7 +565,12 @@ export class InterviewFlowEngine {
         (new Date().getTime() - startedAt.getTime()) / 60000,
       ),
       totalQuestionsCount: questionResponse.totalQuestionsCount,
-      questionsAnsweredCount: Object.keys(savedAnswers).length,
+      // A blank is no answer, and one that is ruled out is not asked for.
+      questionsAnsweredCount: questionResponse.questions.filter(
+        (q) =>
+          isAnswered(savedAnswers[q.id]) &&
+          isQuestionShown(q, (field) => savedAnswers[field]),
+      ).length,
       progressPercentage: 0,
       standardsCovered: questionResponse.standardsCovered,
       autoPopulatedFields: new Map(),
@@ -572,15 +579,20 @@ export class InterviewFlowEngine {
     // Re-process field mappings for all answers
     Object.entries(savedAnswers).forEach(([questionId, answer]) => {
       const question = state.allQuestions.find((q) => q.id === questionId);
-      if (question) {
+      if (
+        question &&
+        isAnswered(answer) &&
+        isQuestionShown(question, (field) => savedAnswers[field])
+      ) {
         this.processFieldMappings(state, question, answer, 100);
       }
     });
 
     // Find current question (next unanswered)
-    const currentQuestion = questionResponse.questions.find(
-      (q) => !savedAnswers[q.id],
+    const shown = questionResponse.questions.filter((q) =>
+      isQuestionShown(q, (field) => savedAnswers[field]),
     );
+    const currentQuestion = shown.find((q) => !isAnswered(savedAnswers[q.id]));
     if (currentQuestion) {
       state.currentQuestionIndex = questionResponse.questions.findIndex(
         (q) => q.id === currentQuestion.id,
@@ -601,9 +613,10 @@ export class InterviewFlowEngine {
     isComplete: boolean;
     missingQuestions: Question[];
   } {
-    const answeredQuestionIds = new Set(state.answers.keys());
     const missingQuestions = state.allQuestions.filter(
-      (q) => !answeredQuestionIds.has(q.id),
+      (q) =>
+        !isAnswered(state.answers.get(q.id)) &&
+        isQuestionShown(q, (field) => state.answers.get(field)),
     );
 
     return {

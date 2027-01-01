@@ -27,7 +27,9 @@ import playwrightConfig from "../../../config/playwright.config";
  *   3. a red production smoke opens one issue, not one per run;
  *   4. a green run closes that issue, so the next outage opens a fresh one
  *      (RA-8054);
- *   5. the Playwright browser download retries before it fails (RA-8054).
+ *   5. the Playwright browser download retries before it fails (RA-8054);
+ *   6. the smoke job generates the Prisma client, as Quality Checks does, so a
+ *      spec that loads in the collection step also loads here (RA-9229).
  *
  * The workflow steps are executed, not just read: each `run:` block is handed
  * to `bash -e` (GitHub's default shell) with `npx` or `gh` replaced by a stub,
@@ -151,6 +153,32 @@ describe("Quality Checks proves the production smoke suite still collects", () =
       FAKE_OUT: "Listing tests:\nTotal: 0 tests in 0 files",
     });
     expect(r.status).not.toBe(0);
+  });
+});
+
+// PR 2943 gave a spec a top-level import of PrismaClient. The collection step
+// above passed, because `npm ci` there generates the client. The smoke job
+// installs with --ignore-scripts, which does not, so it loaded zero tests.
+describe("the smoke job has the generated Prisma client the collection step has (RA-9229)", () => {
+  const steps = workflow("smoke-prod.yml").jobs.smoke.steps;
+  const generate = steps.findIndex(
+    (s) => s.run?.trim() === "npx --no-install prisma generate",
+  );
+
+  it("generates it after the install that skips scripts and before the user flows", () => {
+    const install = steps.findIndex((s) => s.run?.trim() === "npm ci --ignore-scripts");
+    expect(install).toBeGreaterThanOrEqual(0);
+    expect(generate).toBeGreaterThan(install);
+    expect(generate).toBeLessThan(steps.findIndex((s) => s.id === "flows"));
+  });
+
+  // The whole step, so nothing can be added to it: no condition, no ignored
+  // failure, no other folder or shell, and no secret (generating needs none).
+  it("is exactly that command, with no condition and no secret", () => {
+    expect(steps[generate]).toEqual({
+      name: "Generate Prisma client",
+      run: "npx --no-install prisma generate",
+    });
   });
 });
 

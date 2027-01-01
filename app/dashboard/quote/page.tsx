@@ -1,7 +1,8 @@
 "use client";
 
 import { currentS500Citations } from "@/lib/nir-standards-mapping";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useSession } from "next-auth/react";
 import {
   Droplets,
   Flame,
@@ -20,6 +21,8 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { quoteToInvoiceLineItems } from "@/lib/quotes/quote-calc";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { addDaysLocalDateInputValue, toLocalDateInputValue } from "@/lib/invoices/calc";
+import { postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
 import {
   readBlockedPricing,
   type BlockedPricing,
@@ -168,6 +171,7 @@ export default function QuotePage() {
   const [blockedQuote, setBlockedQuote] = useState<BlockedPricing | null>(null);
   const [calculating, setCalculating] = useState(false);
   const [savingEstimate, setSavingEstimate] = useState(false);
+  const { data: session } = useSession();
   const [savingInvoice, setSavingInvoice] = useState(false);
   const [savedEstimateId, setSavedEstimateId] = useState<string | null>(null);
   const [savedInvoiceId, setSavedInvoiceId] = useState<string | null>(null);
@@ -275,8 +279,14 @@ export default function QuotePage() {
     }
   };
 
+  // The quote an invoice was made from, so pressing again makes no other.
+  const made = useRef<QuoteResponse | null>(null);
+  // The dates of the first try, kept for that quote: trying again after midnight
+  // must send the very same invoice.
+  const dates = useRef<{ of: QuoteResponse; invoiceDate: string; dueDate: string } | null>(null);
+
   const handleCreateInvoiceDraft = async () => {
-    if (!quoteResult || !gstKnown) return;
+    if (!quoteResult || !gstKnown || made.current === quoteResult) return;
     setInvoiceError(null);
     const fail = (message: string) => {
       setInvoiceError(message);
@@ -291,42 +301,45 @@ export default function QuotePage() {
     }
     setSavingInvoice(true);
     try {
-      const due = new Date();
-      due.setDate(due.getDate() + 14);
+      if (dates.current?.of !== quoteResult) {
+        const today = new Date();
+        dates.current = {
+          of: quoteResult,
+          invoiceDate: toLocalDateInputValue(today),
+          dueDate: addDaysLocalDateInputValue(today, 14),
+        };
+      }
+      const { invoiceDate, dueDate } = dates.current;
       const lineItems = quoteToInvoiceLineItems(
         quoteResult,
         gstTreatment.ratePercent,
       );
 
-      const res = await fetch("/api/invoices", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerName: quoteResult.client.name || "Quote client",
-          customerEmail: email,
-          customerPhone: quoteResult.client.phone || undefined,
-          customerAddress: quoteResult.client.address || undefined,
-          dueDate: due.toISOString(),
-          notes: `Created from Quote Generator ${quoteResult.quoteNumber}`,
-          source: "quote_generator",
-          lineItems,
-        }),
+      const posted = await postInvoiceOnce(session?.user?.id ?? "", {
+        customerName: quoteResult.client.name || "Quote client",
+        customerEmail: email,
+        customerPhone: quoteResult.client.phone || undefined,
+        customerAddress: quoteResult.client.address || undefined,
+        invoiceDate,
+        dueDate,
+        notes: `Created from Quote Generator ${quoteResult.quoteNumber}`,
+        source: "quote_generator",
+        lineItems,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        fail(apiErrorMessage(data) ?? `Failed to create invoice draft (${res.status})`);
+      if (posted.kind !== "made") {
+        fail(posted.message);
         return;
       }
-      const id = (data.invoice?.id || data.id) as string | undefined;
-      if (id) {
-        setSavedInvoiceId(id);
-        toast.success("AR Invoice draft created");
-        router.push(`/dashboard/invoices/${id}`);
-      } else {
-        toast.success("Invoice draft created");
-      }
+      made.current = quoteResult;
+      setSavedInvoiceId(posted.id);
+      toast.success(
+        posted.already
+          ? "That invoice draft was already made. Here it is."
+          : "AR Invoice draft created",
+      );
+      router.push(`/dashboard/invoices/${posted.id}`);
     } catch {
-      fail("Network error — could not create the invoice draft. Check your connection and try again.");
+      fail("Could not create the invoice draft. Please try again.");
     } finally {
       setSavingInvoice(false);
     }

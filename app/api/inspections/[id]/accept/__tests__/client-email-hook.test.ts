@@ -10,6 +10,9 @@ const h = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
 }));
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("next-auth", () => ({ getServerSession: h.session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/entitlements", () => ({

@@ -221,6 +221,7 @@ const TIER1_QUESTIONS: Question[] = [
     text: "What is the current temperature?",
     type: "numeric",
     helperText: "In degrees Celsius (typical range: 10-30°C)",
+    range: { min: -50, max: 100 },
 
     standardsReference: ["IICRC S500 s6-7 Psychrometric Assessment"],
     standardsJustification:
@@ -259,7 +260,8 @@ const TIER2_QUESTIONS: Question[] = [
     sequenceNumber: 6,
     text: "What is the current humidity level?",
     type: "numeric",
-    helperText: "As percentage RH (relative humidity). Range: 30-100%",
+    helperText: "As percentage RH (relative humidity), from 0 to 100%",
+    range: { min: 0, max: 100 },
 
     standardsReference: ["IICRC S500 s6-7 Psychrometric Assessment"],
     standardsJustification:

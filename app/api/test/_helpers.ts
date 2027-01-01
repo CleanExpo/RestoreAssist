@@ -93,5 +93,32 @@ export function testHelpersBlocked(): boolean {
   const enabled = process.env.ALLOW_TEST_HELPERS === "true";
   const isVercelProduction = process.env.VERCEL_ENV === "production";
   const prodEnvOptIn = process.env.ALLOW_TEST_HELPERS_IN_PROD_ENV === "true";
-  return !enabled || (isVercelProduction && !prodEnvOptIn);
+  return (
+    !enabled ||
+    (isVercelProduction && !prodEnvOptIn) ||
+    isCanonicalProductionApp()
+  );
+}
+
+/**
+ * The live app's own addresses. Production runs on DigitalOcean, where
+ * VERCEL_ENV is never set, so the Vercel key above cannot recognise it; its
+ * canonical address (NEXTAUTH_URL, set in .do/app.yaml) can. No flag opens
+ * the helpers there.
+ */
+const PRODUCTION_HOSTS = new Set([
+  "restoreassist.app",
+  "www.restoreassist.app",
+  "restoreassist.com.au",
+  "www.restoreassist.com.au",
+]);
+
+export function isCanonicalProductionApp(): boolean {
+  const url = process.env.NEXTAUTH_URL;
+  if (!url) return false;
+  try {
+    return PRODUCTION_HOSTS.has(new URL(url).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }

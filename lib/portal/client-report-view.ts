@@ -47,6 +47,8 @@ import {
 } from "@/lib/reports/workspace-business";
 
 const MAX_ROWS = 500;
+/** RA-9362: a late reading is filed early, so a short list would drop the newest. */
+const MAX_READINGS = 5000;
 const MAX_WORK_ITEMS = 200;
 /** Photos fetched on each page load, and the bytes of them drawn. */
 const MAX_PAGE_PHOTOS = 6;
@@ -154,7 +156,7 @@ export const CLIENT_REPORT_SELECT = {
       moistureReadings: {
         where: { invalidatedAt: null },
         orderBy: { recordedAt: "asc" },
-        take: MAX_ROWS,
+        take: MAX_READINGS,
         select: {
           location: true,
           surfaceType: true,

@@ -1,0 +1,6 @@
+# GitHub accounts whose nexus/release-receipt status counts, one login per line.
+# Read from main, never from a pull request, by the tier2-auto-merge workflow
+# (skills-library: skills/pr-release-gate/scripts/auto_merge.py).
+# CleanExpo is the account the release gate publishes as. github-actions[bot] is left out on
+# purpose: any workflow in this repository could post a status as that account.
+CleanExpo

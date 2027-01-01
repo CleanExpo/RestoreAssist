@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { generateForensicReportPDF } from "@/lib/generate-forensic-report-pdf";
 import { resolveStateInfo } from "@/lib/state-detection";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -114,7 +115,7 @@ export async function GET(
 
     // Get the report
     const report = await prisma.report.findUnique({
-      where: { id: reportId, userId: user.id },
+      where: { id: reportId, ...(await ownRecords(user.id)) },
       include: {
         inspection: { select: { propertyCountry: true, claimType: true } },
       },

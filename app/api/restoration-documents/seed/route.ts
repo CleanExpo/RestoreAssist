@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 /**
@@ -60,7 +61,7 @@ export async function GET(request: NextRequest) {
     let country = standardsWordingCountry(user?.organization?.country);
     if (reportId) {
       const r = await prisma.report.findFirst({
-        where: { id: reportId, userId: session.user.id },
+        where: { id: reportId, ...(await ownRecords(session.user.id)) },
         include: { client: true, inspection: { select: { propertyCountry: true } } },
       });
       if (r) {

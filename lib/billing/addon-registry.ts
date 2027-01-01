@@ -191,7 +191,9 @@ export const RECURRING_ADDONS: Readonly<
 export function getRecurringAddon(
   addonKey: string,
 ): RecurringAddonDescriptor | undefined {
-  return RECURRING_ADDONS[addonKey];
+  return Object.hasOwn(RECURRING_ADDONS, addonKey)
+    ? RECURRING_ADDONS[addonKey]
+    : undefined;
 }
 
 /**
