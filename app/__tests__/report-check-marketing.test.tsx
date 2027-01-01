@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReportCheckPage from "../report-check/page";
 import HomePage from "@/components/landing/HomePage";
 import ClaimFolioPage from "../landing/claim-folio/page";
-import SignupPage from "../signup/page";
+import SignupForm from "../signup/SignupForm";
 import { setMarketing, signupAttribution } from "@/lib/analytics/attribution";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
@@ -50,7 +50,7 @@ function readAtSignup() {
 async function visit(path: "/" | "/report-check" | "/signup", campaign: string) {
   cleanup();
   history.replaceState(null, "", path + "?utm_source=" + campaign);
-  const Page = path === "/" ? HomePage : path === "/report-check" ? ReportCheckPage : SignupPage;
+  const Page = path === "/" ? HomePage : path === "/report-check" ? ReportCheckPage : SignupForm;
   render(<Page />);
   const panel = within(await screen.findByRole("region", { name: "Marketing cookies" }));
   if (path === "/signup") expect(document.querySelector("form")).toBeTruthy();
