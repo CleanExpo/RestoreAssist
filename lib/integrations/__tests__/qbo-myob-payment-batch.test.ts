@@ -49,6 +49,7 @@ vi.mock("@/lib/prisma", () => ({
         invoicePayment: {
           create: txInvoicePaymentCreate,
           findFirst: txInvoicePaymentFindFirst,
+          aggregate: async () => ({ _max: { paymentDate: null } }),
         },
         invoice: { update: txInvoiceUpdate },
         invoiceAuditLog: { create: txInvoiceAuditLogCreate },

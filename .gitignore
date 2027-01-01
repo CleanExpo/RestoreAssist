@@ -193,3 +193,15 @@ docs/distribution/mobile/
 # Learning harness resume state (scripts/learning-harness-run.ts)
 .learning-harness/
 .env.harness
+
+# Local agent handoffs, PR drafts, and research (team planning specs stay tracked
+# under docs/internal/planning/).
+docs/internal/github/
+docs/internal/handoffs/
+docs/internal/linear-drafts/
+docs/internal/reports/
+docs/internal/research_notes/
+
+# Per-run verifier ledger shards from the Stop hook (see .claude/TESTING.md).
+# Untracked locals only; any lines already in git stay tracked.
+scripts/observability/verifier-ledger.d/*.jsonl

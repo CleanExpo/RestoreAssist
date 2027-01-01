@@ -17,6 +17,7 @@
  * Falls back to <input capture="environment"> on web.
  */
 
+import { captureMoment, takenAtHeader } from "@/lib/offline/device-clock";
 import { useRef, useState } from "react";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import {
@@ -37,7 +38,10 @@ import { useCapacitor } from "@/components/providers/CapacitorProvider";
 import { fireHaptic } from "@/lib/capacitor";
 import type { MeterReadingResult } from "@/lib/vision/meter-prompts";
 import { queueWrite } from "@/lib/nir-sync-queue";
-import { prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorLock, DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
+import { beginReplacement, CaptureAccountChangedError, isSameSignIn, sendAs, type CaptureOwner } from "@/lib/offline/account-boundary";
+import { PhotoUploadError, prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload, retryQueuedEvidence } from "@/lib/evidence-upload-queue";
 import {
   meterBrandToVendor,
@@ -150,6 +154,11 @@ interface MeterPhotoCaptureProps {
   mode: ExtractionType;
   /** Called after a reading is successfully saved so parent can refresh data */
   onReadingAccepted?: () => void;
+  /**
+   * True from just before a moisture reading is sent until it is on the job,
+   * on this device, or refused. Its photo may still be uploading by then.
+   */
+  onReadingInFlight?: (inFlight: boolean) => void;
   className?: string;
 }
 
@@ -246,15 +255,29 @@ async function uploadMeterPhoto(
   file: File,
   idempotencyKey: string,
   fields: Record<string, string>,
+  capturedBy: CaptureOwner,
 ) {
-  return uploadInspectionPhoto(inspectionId, file, idempotencyKey, fetch, fields);
+  return uploadInspectionPhoto(inspectionId, file, idempotencyKey, sendAs(capturedBy), fields);
 }
 
-async function queueMeterPhoto(inspectionId: string, file: File, key: string, fields: Record<string, string>) {
+/** False only when the server clearly refused the photo. */
+const photoMayHaveArrived = (cause: unknown) =>
+  !(cause instanceof PhotoUploadError) || cause.queueable;
+
+async function queueMeterPhoto(
+  inspectionId: string,
+  file: File,
+  key: string,
+  fields: Record<string, string>,
+  liveSentAt: string | undefined,
+  capturedBy: CaptureOwner,
+) {
   return queueEvidenceUpload({
     inspectionId, blob: file, filename: file.name, mimeType: file.type,
     location: fields.location, caption: fields.caption, directRetryKey: key,
     photoStage: fields.photoStage,
+    liveSentAt,
+    capturedBy,
   });
 }
 
@@ -274,13 +297,17 @@ function MoistureConfirm({
   inspectionId,
   file,
   preparedFile,
+  capturedBy,
+  onInFlight,
   onSaved,
   onCancel,
 }: {
+  onInFlight?: (inFlight: boolean) => void;
   extraction: Extract<OcrExtraction, { type: "moisture" }>;
   inspectionId: string;
   file: File | null;
   preparedFile?: File | null;
+  capturedBy: CaptureOwner;
   onSaved: (opts?: { queuedLocally?: boolean }) => void;
   onCancel: () => void;
 }) {
@@ -291,6 +318,7 @@ function MoistureConfirm({
   );
   const [surfaceType, setSurfaceType] = useState(extraction.materialType ?? "");
   const [location, setLocation] = useState("");
+  const someoneElses = useDraftIsSomeoneElses(() => capturedBy);
   // Finishing Engine meter-photo checks (PHO-*), re-run as the tech edits.
   const missingChecks = meterPhotoChecks({
     confidence: extraction.confidence,
@@ -309,6 +337,8 @@ function MoistureConfirm({
   const preparedPhotoRef = useRef<File | null>(preparedFile ?? null);
   const photoKeyRef = useRef<string | null>(null);
   const photoFieldsRef = useRef<Record<string, string> | null>(null);
+  /** When the first photo upload whose answer was lost started. */
+  const photoUncertainSinceRef = useRef<string | undefined>(undefined);
 
   const attachPhoto = async () => {
     if (!file) return;
@@ -319,9 +349,20 @@ function MoistureConfirm({
       caption: `Moisture meter OCR — ${parseFloat(moisture)}% (${surfaceType || "unknown"})`,
       photoStage: "DURING_WORK",
     };
-    await uploadMeterPhoto(
-      inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
-    );
+    const sentAt = new Date().toISOString();
+    try {
+      await uploadMeterPhoto(
+        inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current, capturedBy,
+      );
+    } catch (cause) {
+      // Someone else signed in since the photo was taken: not theirs to send.
+      if (cause instanceof CaptureAccountChangedError) {
+        await queuePhoto();
+        return;
+      }
+      if (photoMayHaveArrived(cause)) photoUncertainSinceRef.current ??= sentAt;
+      throw cause;
+    }
   };
 
   const queuePhoto = async () => {
@@ -333,7 +374,10 @@ function MoistureConfirm({
       caption: `Moisture meter OCR — ${parseFloat(moisture)}% (${surfaceType || "unknown"})`,
       photoStage: "DURING_WORK",
     };
-    return queueMeterPhoto(inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current);
+    return queueMeterPhoto(
+      inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
+      photoUncertainSinceRef.current, capturedBy,
+    );
   };
 
   const save = async () => {
@@ -347,12 +391,13 @@ function MoistureConfirm({
       return;
     }
 
+    const taken = captureMoment();
     setSaving(true);
     setError(null);
 
     if (readingSaved) {
       try {
-        if (readingQueuedLocally || (typeof navigator !== "undefined" && !navigator.onLine)) {
+        if (readingQueuedLocally || !isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
           const queuedId = await queuePhoto();
           if (navigator.onLine && queuedId) await retryQueuedEvidence(queuedId, inspectionId).catch(() => 0);
           toast.success("Reading and photo saved on this device. Check pending sync and the job photo list.");
@@ -394,6 +439,8 @@ function MoistureConfirm({
     // Idempotency-Key on both the live POST and the queued replay so a
     // lost response cannot double-insert (moisture route wraps
     // withIdempotency, RA-1266).
+    // RA-7968: the duplicate check on a replay is timed from the first send.
+    let firstSentAt: string | undefined;
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -402,6 +449,9 @@ function MoistureConfirm({
         method: "POST",
         payload,
         inspectionId,
+        firstSentAt,
+        capturedBy,
+        taken,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -416,29 +466,39 @@ function MoistureConfirm({
       onSaved({ queuedLocally: true });
     };
 
+    // The photo can fail or drag on after the reading is on the job, so this
+    // ends with the reading itself.
+    let inFlight = true;
+    const settled = () => {
+      if (inFlight) onInFlight?.(false);
+      inFlight = false;
+    };
+    onInFlight?.(true);
     try {
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
+      if (!isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
         await queueForLater();
         return;
       }
 
       let res: Response;
+      firstSentAt = new Date().toISOString();
       try {
-        res = await fetch(endpoint, {
+        res = await sendAs(capturedBy)(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });
       } catch (err) {
-        if (err instanceof TypeError) {
-          await queueForLater();
-          return;
-        }
-        throw err;
+        // Refused before it was sent: file it under the person who took it.
+        if (err instanceof CaptureAccountChangedError) firstSentAt = undefined;
+        else if (!(err instanceof TypeError)) throw err;
+        await queueForLater();
+        return;
       }
 
       if (res.status >= 500) {
@@ -449,6 +509,7 @@ function MoistureConfirm({
       if (res.ok) {
         setReadingSaved(true);
         setReadingQueuedLocally(false);
+        settled();
         try {
           await attachPhoto();
         } catch (cause) {
@@ -460,10 +521,8 @@ function MoistureConfirm({
         onSaved();
       } else {
         void fireHaptic("warning");
-        const data = (await res.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        const message = data.error ?? "Failed to save reading";
+        const data = await res.json().catch(() => ({}));
+        const message = apiErrorMessage(data) ?? "Failed to save reading";
         setError(message);
         toast.error(message);
       }
@@ -474,6 +533,7 @@ function MoistureConfirm({
       setError(message);
       toast.error(message);
     } finally {
+      settled();
       setSaving(false);
     }
   };
@@ -494,6 +554,7 @@ function MoistureConfirm({
         </code>
       </p>
 
+      <DraftAuthorLock locked={someoneElses} className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
         <Field
           label="Moisture %"
@@ -524,6 +585,7 @@ function MoistureConfirm({
           />
         </div>
       </div>
+      </DraftAuthorLock>
 
       {!readingSaved && missingChecks.length > 0 && (
         <div
@@ -558,7 +620,8 @@ function MoistureConfirm({
       <div className="flex gap-2 pt-1">
         <button
           onClick={onCancel}
-          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 transition-colors"
+          disabled={someoneElses}
+          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
         >
           <RotateCcw size={14} className="inline mr-1.5" />
           Retake
@@ -587,6 +650,7 @@ function EnvironmentalConfirm({
   inspectionId,
   file,
   preparedFile,
+  capturedBy,
   onSaved,
   onCancel,
 }: {
@@ -594,6 +658,7 @@ function EnvironmentalConfirm({
   inspectionId: string;
   file: File | null;
   preparedFile?: File | null;
+  capturedBy: CaptureOwner;
   onSaved: (opts?: { queuedLocally?: boolean }) => void;
   onCancel: () => void;
 }) {
@@ -607,6 +672,7 @@ function EnvironmentalConfirm({
       ? String(extraction.relativeHumidityPercent)
       : "",
   );
+  const someoneElses = useDraftIsSomeoneElses(() => capturedBy);
   const [dew, setDew] = useState(
     extraction.dewPointCelsius != null
       ? String(extraction.dewPointCelsius)
@@ -619,6 +685,8 @@ function EnvironmentalConfirm({
   const preparedPhotoRef = useRef<File | null>(preparedFile ?? null);
   const photoKeyRef = useRef<string | null>(null);
   const photoFieldsRef = useRef<Record<string, string> | null>(null);
+  /** When the first photo upload whose answer was lost started. */
+  const photoUncertainSinceRef = useRef<string | undefined>(undefined);
 
   const attachPhoto = async () => {
     if (!file) return;
@@ -631,9 +699,20 @@ function EnvironmentalConfirm({
         : `Thermo-hygrometer — ${temp}°C / ${rh}% RH`,
       photoStage: "DURING_WORK",
     };
-    await uploadMeterPhoto(
-      inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
-    );
+    const sentAt = new Date().toISOString();
+    try {
+      await uploadMeterPhoto(
+        inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current, capturedBy,
+      );
+    } catch (cause) {
+      // Someone else signed in since the photo was taken: not theirs to send.
+      if (cause instanceof CaptureAccountChangedError) {
+        await queuePhoto();
+        return;
+      }
+      if (photoMayHaveArrived(cause)) photoUncertainSinceRef.current ??= sentAt;
+      throw cause;
+    }
   };
 
   const queuePhoto = async () => {
@@ -647,7 +726,10 @@ function EnvironmentalConfirm({
         : `Thermo-hygrometer — ${temp}°C / ${rh}% RH`,
       photoStage: "DURING_WORK",
     };
-    return queueMeterPhoto(inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current);
+    return queueMeterPhoto(
+      inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current,
+      photoUncertainSinceRef.current, capturedBy,
+    );
   };
 
   const save = async () => {
@@ -677,12 +759,13 @@ function EnvironmentalConfirm({
       return;
     }
 
+    const taken = captureMoment();
     setSaving(true);
     setError(null);
 
     if (readingSaved) {
       try {
-        if (readingQueuedLocally || (typeof navigator !== "undefined" && !navigator.onLine)) {
+        if (readingQueuedLocally || !isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
           const queuedId = await queuePhoto();
           if (navigator.onLine && queuedId) await retryQueuedEvidence(queuedId, inspectionId).catch(() => 0);
           toast.success("Environmental data and photo saved on this device. Check pending sync and the job photo list.");
@@ -716,6 +799,8 @@ function EnvironmentalConfirm({
     // Idempotency-Key on both the live POST and the queued replay so a
     // lost response cannot double-insert (environmental route wraps
     // withIdempotency, RA-1266).
+    // RA-7968: the duplicate check on a replay is timed from the first send.
+    let firstSentAt: string | undefined;
     const queueForLater = async () => {
       await queueWrite({
         id: mutationId,
@@ -724,6 +809,9 @@ function EnvironmentalConfirm({
         method: "POST",
         payload,
         inspectionId,
+        firstSentAt,
+        capturedBy,
+        taken,
       });
       setReadingSaved(true);
       setReadingQueuedLocally(true);
@@ -739,28 +827,30 @@ function EnvironmentalConfirm({
     };
 
     try {
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
+      if (!isSameSignIn(capturedBy) || (typeof navigator !== "undefined" && !navigator.onLine)) {
         await queueForLater();
         return;
       }
 
       let res: Response;
+      firstSentAt = new Date().toISOString();
       try {
-        res = await fetch(endpoint, {
+        res = await sendAs(capturedBy)(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });
       } catch (err) {
-        if (err instanceof TypeError) {
-          await queueForLater();
-          return;
-        }
-        throw err;
+        // Refused before it was sent: file it under the person who took it.
+        if (err instanceof CaptureAccountChangedError) firstSentAt = undefined;
+        else if (!(err instanceof TypeError)) throw err;
+        await queueForLater();
+        return;
       }
 
       if (res.status >= 500) {
@@ -823,6 +913,7 @@ function EnvironmentalConfirm({
         </p>
       )}
 
+      <DraftAuthorLock locked={someoneElses} className="space-y-3">
       <div className="grid grid-cols-3 gap-3">
         <Field
           label="Temp (°C)"
@@ -853,6 +944,7 @@ function EnvironmentalConfirm({
           disabled={readingSaved}
         />
       </div>
+      </DraftAuthorLock>
 
       {error && (
         <p role="alert" className="text-xs text-destructive">
@@ -867,7 +959,8 @@ function EnvironmentalConfirm({
       <div className="flex gap-2 pt-1">
         <button
           onClick={onCancel}
-          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 transition-colors"
+          disabled={someoneElses}
+          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
         >
           <RotateCcw size={14} className="inline mr-1.5" />
           Retake
@@ -893,10 +986,12 @@ function EnvironmentalConfirm({
 
 function MeasurementConfirm({
   extraction,
+  someoneElses,
   onSaved,
   onCancel,
 }: {
   extraction: Extract<OcrExtraction, { type: "measurement" }>;
+  someoneElses: boolean;
   onSaved: () => void;
   onCancel: () => void;
 }) {
@@ -933,6 +1028,7 @@ function MeasurementConfirm({
         </code>
       </p>
 
+      <DraftAuthorLock locked={someoneElses} className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
         <Field
           label="Value"
@@ -958,6 +1054,7 @@ function MeasurementConfirm({
           </select>
         </div>
       </div>
+      </DraftAuthorLock>
 
       {extraction.secondaryValue !== null &&
         extraction.secondaryValue !== undefined && (
@@ -975,7 +1072,8 @@ function MeasurementConfirm({
       <div className="flex gap-2 pt-1">
         <button
           onClick={onCancel}
-          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 transition-colors"
+          disabled={someoneElses}
+          className="flex-1 min-h-[44px] py-3 rounded-lg border border-neutral-200 dark:border-slate-700 text-sm hover:bg-neutral-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
         >
           <RotateCcw size={14} className="inline mr-1.5" />
           Retake
@@ -998,12 +1096,16 @@ export function MeterPhotoCapture({
   inspectionId,
   mode,
   onReadingAccepted,
+  onReadingInFlight,
   className,
 }: MeterPhotoCaptureProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const preparedVisionFileRef = useRef<File | null>(null);
+  /** Who took the photo and its reading, fixed when it was chosen (RA-7968). */
+  const [capturedBy, setCapturedBy] = useState<CaptureOwner | null>(null);
+  const someoneElses = useDraftIsSomeoneElses(() => capturedBy);
   const [analysing, setAnalysing] = useState(false);
   const [extraction, setExtraction] = useState<OcrExtraction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1014,6 +1116,9 @@ export function MeterPhotoCapture({
 
   // Handle a selected/captured file
   const handleFileSelect = (f: File) => {
+    const chosenBy = beginReplacement(capturedBy);
+    if (!chosenBy) return;
+    setCapturedBy(chosenBy);
     setFile(f);
     preparedVisionFileRef.current = null;
     setExtraction(null);
@@ -1158,6 +1263,7 @@ export function MeterPhotoCapture({
   };
 
   const reset = () => {
+    setCapturedBy(null);
     setPreview(null);
     setFile(null);
     preparedVisionFileRef.current = null;
@@ -1197,7 +1303,8 @@ export function MeterPhotoCapture({
         {preview && !extraction && (
           <button
             onClick={reset}
-            className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-slate-800 transition-colors flex-shrink-0"
+            disabled={someoneElses}
+            className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors flex-shrink-0"
             aria-label="Clear photo"
           >
             <X size={15} className="text-neutral-600 dark:text-neutral-400" />
@@ -1254,6 +1361,7 @@ export function MeterPhotoCapture({
       {/* ── State: Photo captured, not yet analysed ── */}
       {preview && !extraction && (
         <div className="space-y-3">
+          {someoneElses && <DraftAuthorNotice />}
           {/* Preview */}
           <img
             src={preview}
@@ -1297,7 +1405,7 @@ export function MeterPhotoCapture({
           {/* Analyse button */}
           <button
             onClick={analyse}
-            disabled={analysing}
+            disabled={analysing || someoneElses}
             aria-label={
               analysing
                 ? "Reading meter with AI…"
@@ -1321,7 +1429,7 @@ export function MeterPhotoCapture({
       )}
 
       {/* ── State: Extraction complete — confirm modal ── */}
-      {extraction && (
+      {extraction && capturedBy && (
         <>
           {extraction.type === "moisture" && (
             <MoistureConfirm
@@ -1329,6 +1437,8 @@ export function MeterPhotoCapture({
               inspectionId={inspectionId}
               file={file}
               preparedFile={preparedVisionFileRef.current}
+              capturedBy={capturedBy}
+              onInFlight={onReadingInFlight}
               onSaved={handleSaved}
               onCancel={reset}
             />
@@ -1339,6 +1449,7 @@ export function MeterPhotoCapture({
               inspectionId={inspectionId}
               file={file}
               preparedFile={preparedVisionFileRef.current}
+              capturedBy={capturedBy}
               onSaved={handleSaved}
               onCancel={reset}
             />
@@ -1346,6 +1457,7 @@ export function MeterPhotoCapture({
           {extraction.type === "measurement" && (
             <MeasurementConfirm
               extraction={extraction}
+              someoneElses={someoneElses}
               onSaved={handleSaved}
               onCancel={reset}
             />

@@ -124,10 +124,19 @@ describe("GET /api/pilot/observations", () => {
     expect(pilotObservationFindMany).not.toHaveBeenCalled();
   });
 
-  it("returns the platform-wide list to platform-support staff", async () => {
+  it("reads figures only for staff, never notes, context, job or recorder (RA-9330)", async () => {
     const response = await GET(getRequest());
 
     expect(response.status).toBe(200);
-    expect(pilotObservationFindMany).toHaveBeenCalled();
+    expect(pilotObservationFindMany).toHaveBeenCalledTimes(1);
+    const { select } = pilotObservationFindMany.mock.calls[0][0];
+    expect(Object.keys(select).sort()).toEqual([
+      "claimId",
+      "createdAt",
+      "group",
+      "id",
+      "observationType",
+      "value",
+    ]);
   });
 });

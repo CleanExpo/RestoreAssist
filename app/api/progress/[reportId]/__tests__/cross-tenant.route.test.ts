@@ -348,14 +348,14 @@ describe.each(ROUTES)("RA-7628 cross-tenant: $name", (route) => {
     expect(route.reached()).toHaveBeenCalled();
   });
 
-  it("(c) admits an allowlisted platform-support operator", async () => {
+  it("(c) refuses allowlisted RestoreAssist staff (RA-9330)", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "u_other_operator, u_support");
     signInAs("u_support");
 
     const res = await route.call();
 
-    expect(res.status).toBe(route.admittedStatus);
-    expect(route.reached()).toHaveBeenCalled();
+    expect(res.status).toBe(404);
+    expect(route.reached()).not.toHaveBeenCalled();
   });
 
   it("(d) refuses that operator when PLATFORM_SUPPORT_USER_IDS is unset", async () => {

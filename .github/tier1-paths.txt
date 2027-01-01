@@ -77,6 +77,7 @@ app/portal/
 app/pricing/
 app/privacy/
 app/pulse/
+app/report-check/
 app/reports/
 app/resources/
 app/seat-required/
@@ -90,6 +91,7 @@ app/subscribe/
 app/support/
 app/terms/
 app/trial/
+app/trial-feedback/
 app/.well-known/
 
 # --- The signed-in dashboard: money, people, customer records, reports, settings, AI

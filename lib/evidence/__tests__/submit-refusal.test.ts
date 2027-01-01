@@ -25,6 +25,23 @@ describe("describeSubmitRefusal", () => {
     ]);
   });
 
+  it("sends a missing inspection date to the site visit screen, where the arrival is recorded", () => {
+    // RA-9304: the job details page has no date box, so the old link was a
+    // dead end. Submit takes the date from the visit's recorded arrival.
+    const refusal = describeSubmitRefusal(ID, {
+      error: "critical fields missing",
+      missingCritical: [{ field: "inspectionDate", label: "Inspection date" }],
+    });
+    expect(refusal.items).toEqual([
+      {
+        key: "inspectionDate",
+        label: "No arrival on site is recorded, so this job has no inspection date",
+        href: "/dashboard/inspections/insp-1/field#visit",
+        action: "Record the site visit",
+      },
+    ]);
+  });
+
   it("gives every 422 code the service can return a named item and a page", () => {
     // Typed against the service's own union: a new reason added there fails
     // to compile here until it is given somewhere to go.

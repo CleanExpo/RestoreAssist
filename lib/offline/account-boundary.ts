@@ -1,6 +1,7 @@
 "use client";
 
 import { OFFLINE_OWNER_HEADER, parseOfflineOwner, sameOfflineOwner, type OfflineOwner } from "./ownership";
+import { noteServerTime } from "./device-clock";
 import { forgetDeviceIdentity, loadDeviceIdentity, rememberDeviceIdentity } from "./device-identity";
 export type { OfflineOwner } from "./ownership";
 
@@ -18,6 +19,13 @@ let declaredUserId: string | null = null;
 // here (RA-7877). Cleared only by a verified owner or by endOfflineSession().
 let identityUncertain = false;
 let context: OfflineOwner | null = null;
+// Counts the times this tab stopped knowing that the same person is signed in
+// (sign-out, another account or workspace, another tab's change). See beginCapture().
+let identityEpoch = 0;
+// The account the server last named in this sign-in. Unlike `context` it survives
+// a refresh or a failed check, so a move to another workspace is still noticed
+// (RA-7968). Forgotten whenever the sign-in itself ends.
+let lastVerified: OfflineOwner | null = null;
 let generation = 0;
 let pending: Promise<OfflineOwner | null> | null = null;
 let controller = new AbortController();
@@ -47,6 +55,8 @@ export function clearOfflineContext(broadcast = true) {
  * refresh that fails offline must not strand a technician with no signal.
  */
 export function endOfflineSession() {
+  identityEpoch++;
+  lastVerified = null;
   declaredUserId = null;
   identityUncertain = false;
   clearOfflineContext();
@@ -54,6 +64,10 @@ export function endOfflineSession() {
 }
 
 export function setOfflineSession(userId: string | null) {
+  if (declaredUserId !== null && declaredUserId !== userId) {
+    identityEpoch++;
+    lastVerified = null;
+  }
   declaredUserId = userId;
   if (sessionUserId === userId) return;
   clearOfflineContext(sessionUserId !== null);
@@ -64,6 +78,8 @@ export function listenForOfflineInvalidation(): () => void {
   const onStorage = (event: StorageEvent) => {
     if (event.key !== INVALIDATE_KEY) return;
     identityUncertain = true;
+    identityEpoch++;
+    lastVerified = null;
     clearOfflineContext(false);
   };
   window.addEventListener("storage", onStorage);
@@ -102,6 +118,85 @@ export function requireOfflineOwner(): OfflineOwner {
   return { ...owner };
 }
 
+/** Whose work a capture is, fixed when it starts. */
+export interface CaptureOwner {
+  owner: OfflineOwner | null;
+  epoch: number;
+}
+
+/**
+ * RA-7968 - call when a capture STARTS (file picked, first edit: see
+ * useCaptureOwner), before any await, and pass the result to sendAs() and the queue. On a shared device the next person
+ * can sign in while a slow upload is still out; the queue must then file the
+ * work under the person who captured it, not whoever is signed in by then.
+ */
+export function beginCapture(): CaptureOwner {
+  const owner = getOfflineOwner();
+  return { owner: owner ? { ...owner } : null, epoch: identityEpoch };
+}
+
+/**
+ * RA-7968 - as beginCapture(), on a screen that holds one file at a time.
+ * Choosing another file throws the held one away, so only its author may: null
+ * means refused, and the held file stays.
+ */
+export function beginReplacement(held: CaptureOwner | null): CaptureOwner | null {
+  return held && !isSameSignIn(held) ? null : beginCapture();
+}
+
+/** Not sent: the account signed in now is not the one that made the capture. */
+export class CaptureAccountChangedError extends Error {
+  constructor() {
+    super("The account on this device changed before this was saved. It is still on this screen.");
+    this.name = "CaptureAccountChangedError";
+  }
+}
+
+/**
+ * The account to store a capture under. While the sign-in is unchanged the
+ * account must still be verified, as for any other offline save. Once it has
+ * changed, only a capture that began under a verified account can be stored,
+ * and only for that account.
+ */
+export function ownerForCapture(capture: CaptureOwner): OfflineOwner {
+  if (capture.epoch === identityEpoch) {
+    const current = requireOfflineOwner();
+    return capture.owner ? { ...capture.owner } : current;
+  }
+  if (capture.owner) return { ...capture.owner };
+  throw new CaptureAccountChangedError();
+}
+
+/** May this capture still be SENT from this page as the signed-in account? */
+export function isSameSignIn(capture: CaptureOwner): boolean {
+  return (
+    capture.epoch === identityEpoch ||
+    (capture.owner !== null && sameOfflineOwner(capture.owner, getOfflineOwner()))
+  );
+}
+
+/**
+ * RA-7968 - the one way a capture screen sends evidence live: a fetch that can
+ * only post as the account that made the capture. It checks this page's sign-in,
+ * then names that account so the server checks its own cookie on the same request.
+ * Either refusal is a CaptureAccountChangedError, and nothing was processed.
+ */
+export function sendAs(capture: CaptureOwner): typeof fetch {
+  return async (input, init) => {
+    if (!isSameSignIn(capture)) throw new CaptureAccountChangedError();
+    if (!capture.owner) return fetch(input, init);
+    const headers = new Headers(init?.headers);
+    headers.set(OFFLINE_OWNER_HEADER, encodeURIComponent(JSON.stringify(capture.owner)));
+    const response = await fetch(input, { ...init, headers });
+    // Preview mode and an ended trial seat send the paused header too, so ask for the code.
+    if (response.headers?.get("x-restoreassist-offline-paused") === "1") {
+      const body = await response.clone().json().catch(() => null);
+      if (body?.error?.code === "OFFLINE_CONTEXT_CHANGED") throw new CaptureAccountChangedError();
+    }
+    return response;
+  };
+}
+
 export function ownsOfflineEntry(entry: { owner?: OfflineOwner | null }): boolean {
   return sameOfflineOwner(parseOfflineOwner(entry.owner), getOfflineOwner());
 }
@@ -118,10 +213,17 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
   const userId = sessionUserId;
   const attempt = (async () => {
     try {
+      const askedAt = Date.now();
+      const asked = performance.now();
       const response = await fetch("/api/auth/offline-context", { credentials: "same-origin", cache: "no-store", signal: controller.signal });
       if (generation !== started) return null;
-      const owner = response.ok ? parseOfflineOwner((await response.json()).owner) : null;
+      const body = response.ok ? await response.json() : null;
+      // Once all of it is here: the clock can be changed while the rest arrives.
+      const answeredAt = Date.now();
+      const took = performance.now() - asked;
+      const owner = body ? parseOfflineOwner(body.owner) : null;
       if (generation !== started) return null;
+      noteServerTime(body?.serverTime, askedAt, answeredAt, took);
       if (!owner || owner.userId !== userId) {
         // Only a definite answer ends the device copy: the server says this is
         // not a signed-in session (401), or it names someone else. A 5xx or a
@@ -136,6 +238,8 @@ export async function refreshOfflineOwner(): Promise<OfflineOwner | null> {
         clearOfflineContext(false);
         sessionUserId = userId;
       }
+      if (lastVerified && !sameOfflineOwner(lastVerified, owner)) identityEpoch++;
+      lastVerified = owner;
       const identityChanged = !sameOfflineOwner(context, owner);
       context = Object.freeze(owner);
       identityUncertain = false;
@@ -168,11 +272,15 @@ export async function offlineReplayOptions(owner: OfflineOwner | undefined): Pro
  * created is never held back as "might have been created". Once fetch has been
  * invoked, a lost answer or a late account change is uncertain and keeps the
  * mark (RA-7877).
+ *
+ * `lateHeaders` runs before `beforeSend`, once the account check has measured
+ * this device's clock. If it throws, nothing is sent and the error is passed on.
  */
-export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: string, init: RequestInit, beforeSend?: () => Promise<void>, onNotSent?: () => Promise<void>): Promise<Response | null> {
+export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: string, init: RequestInit, beforeSend?: () => Promise<void>, onNotSent?: () => Promise<void>, lateHeaders?: () => Record<string, string>): Promise<Response | null> {
   if (!url.startsWith("/api/") || /[\\\u0000-\u0020]/.test(url) || url.includes("://")) return null;
   const options = await offlineReplayOptions(owner);
   if (!options) return null;
+  const late = lateHeaders?.() ?? {};
   let invoked = false;
   const notSent = () => onNotSent?.().catch(() => undefined);
   try {
@@ -182,7 +290,7 @@ export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: s
       return null;
     }
     const headers = new Headers(init.headers);
-    for (const [name, value] of Object.entries(options.headers)) headers.set(name, value);
+    for (const [name, value] of Object.entries({ ...late, ...options.headers })) headers.set(name, value);
     invoked = true;
     const response = await fetch(url, { ...init, credentials: "same-origin", headers, signal: options.signal });
     if (!ownsOfflineEntry({ owner })) return null;
@@ -209,9 +317,18 @@ export async function fetchOfflineReplay(owner: OfflineOwner | undefined, url: s
 }
 
 const flights = new Map<string, Promise<number>>();
-export function withOfflineDrainLock(name: string, drain: () => Promise<number>): Promise<number> {
+/**
+ * A caller normally joins the drain already running in this tab. `ownRun` waits
+ * for that drain and then runs its own: a Retry changes an entry the running
+ * drain has already read, so joining it would send nothing (RA-7968).
+ */
+export function withOfflineDrainLock(name: string, drain: () => Promise<number>, ownRun = false): Promise<number> {
   const existing = flights.get(name);
-  if (existing) return existing;
+  if (existing) {
+    return ownRun
+      ? existing.catch(() => 0).then(() => withOfflineDrainLock(name, drain, true))
+      : existing;
+  }
   // Without a cross-tab lock, simultaneous tabs can replay a paid transcription.
   // Keep the work pending on older browsers instead of guessing at exclusivity.
   if (!navigator.locks?.request) return Promise.resolve(0);
