@@ -1,5 +1,6 @@
 "use client";
 
+import { captureMoment, takenAtHeader } from "@/lib/offline/device-clock";
 import { useState } from "react";
 import {
   Bluetooth,
@@ -119,6 +120,7 @@ export function MoistureReadingEntryForm({
       return;
     }
 
+    const taken = captureMoment();
     setSubmitting(true);
 
     const payload = {
@@ -177,6 +179,7 @@ export function MoistureReadingEntryForm({
         inspectionId,
         firstSentAt,
         capturedBy,
+        taken,
       });
       setQueuedLocally(true);
       finishSuccess(localReading(mutationId));
@@ -197,6 +200,7 @@ export function MoistureReadingEntryForm({
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });

@@ -16,7 +16,7 @@ beforeEach(() => {
   uploadStatus = 200;
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string) => url === "/api/auth/offline-context"
-    ? new Response(JSON.stringify({ owner: serverOwner }), { status: serverOwner ? 200 : 401 })
+    ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: serverOwner ? 200 : 401 })
     : new Response(JSON.stringify({ transcript: "synthetic" }), { status: uploadStatus }));
   vi.stubGlobal("fetch", fetchMock);
   Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
@@ -191,14 +191,14 @@ describe("offline ownership containment", () => {
 
     let readable = false;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => url === "/api/auth/offline-context"
-      ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
+      ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 })
       : new Response(JSON.stringify(init?.method === "POST" ? { photo: { id: "persisted-photo" } } : { photos: readable ? [{ id: "persisted-photo" }] : [] }), { status: init?.method === "POST" || readable ? 200 : 500 }));
     // First replay gets an uncertain server result; the local bytes remain.
     expect(await queue.drainEvidenceQueue()).toBe(0);
     expect((await rows("ra-evidence-queue", "uploads"))[0]).toMatchObject({ id: key });
     readable = true;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => url === "/api/auth/offline-context"
-      ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
+      ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 })
       : new Response(JSON.stringify(init?.method === "POST" ? { photo: { id: "persisted-photo" } } : { photos: [{ id: "persisted-photo", url: "https://synthetic.invalid/signed-photo" }] }), { status: 200 }));
     expect(await queue.drainEvidenceQueue()).toBe(1);
     const post = replayCalls().find(([, init]) => init?.method === "POST")!;
@@ -218,7 +218,7 @@ describe("offline ownership containment", () => {
     await queue.queueEvidenceUpload({ inspectionId: "job-1", blob: photo, filename: photo.name, mimeType: photo.type,
       directRetryKey: "photo-fab-key", caption: "", directCocoaSha256: "abc123", capturedAtUtc: "2026-10-01T14:15:00Z", gps: { lat: -27, lng: 153 } });
     fetchMock.mockImplementation(async (url: string) => url === "/api/auth/offline-context"
-      ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
+      ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 })
       : new Response(JSON.stringify({ error: "synthetic rejection" }), { status: 400 }));
     expect(await queue.drainEvidenceQueue()).toBe(0);
     const posts = replayCalls().filter(([, init]) => init?.method === "POST");
@@ -237,7 +237,7 @@ describe("offline ownership containment", () => {
       filename: "room.webp", mimeType: "image/webp",
     });
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => url === "/api/auth/offline-context"
-      ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
+      ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 })
       : new Response(JSON.stringify(init?.method === "POST" ? { photo: { id: "persisted-photo" } } : { photos: [{ id: "persisted-photo" }] }), { status: 200 }));
     expect(await queue.drainEvidenceQueue()).toBe(0);
     expect(await rows("ra-evidence-queue", "uploads")).toEqual(expect.arrayContaining([
@@ -253,7 +253,7 @@ describe("offline ownership containment", () => {
       filename: "room.webp", mimeType: "image/webp",
     });
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => url === "/api/auth/offline-context"
-      ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
+      ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 })
       : init?.method === "POST"
         ? new Response(JSON.stringify({ photo: { id: "persisted-photo" } }), { status: 201 })
         : new Response(JSON.stringify({ error: "not found" }), { status: 404 }));
@@ -291,7 +291,7 @@ describe("offline ownership containment", () => {
     });
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
       url === "/api/auth/offline-context"
-        ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
+        ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 })
         : init?.method === "POST"
           ? new Response(JSON.stringify({ error: "must not replay POST" }), {
               status: 400,
@@ -336,7 +336,7 @@ describe("offline ownership containment", () => {
     });
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
       url === "/api/auth/offline-context"
-        ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
+        ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 })
         : init?.method === "POST"
           ? new Response(JSON.stringify({ error: "must not replay POST" }), {
               status: 400,
@@ -385,7 +385,7 @@ describe("offline ownership containment", () => {
       });
       fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
         url === "/api/auth/offline-context"
-          ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
+          ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 })
           : init?.method === "POST"
             ? (post?.() ?? new Response(JSON.stringify({ error: "must not POST" }), { status: 400 }))
             : listing(),
@@ -505,7 +505,7 @@ describe("offline ownership containment", () => {
     const first = await queue.queueEvidenceUpload({ inspectionId: "job-1", blob: file, filename: file.name, mimeType: file.type, directRetryKey: "photo-first-key" });
     const second = await queue.queueEvidenceUpload({ inspectionId: "job-1", blob: file, filename: file.name, mimeType: file.type, directRetryKey: "photo-second-key" });
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url === "/api/auth/offline-context") return new Response(JSON.stringify({ owner: serverOwner }), { status: 200 });
+      if (url === "/api/auth/offline-context") return new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 });
       if (init?.method === "POST") {
         const key = new Headers(init.headers).get("Idempotency-Key");
         return new Response(JSON.stringify(key === first ? {} : { photo: { id: "second-photo" } }), { status: 200 });
@@ -591,7 +591,7 @@ describe("offline ownership containment", () => {
   function moistureServer(exported: unknown[], postStatus = 201) {
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
       url === "/api/auth/offline-context"
-        ? new Response(JSON.stringify({ owner: serverOwner }), { status: 200 })
+        ? new Response(JSON.stringify({ owner: serverOwner, serverTime: Date.now() }), { status: 200 })
         : init?.method === "POST"
           ? new Response(JSON.stringify({ moistureReading: { id: "mr_1" } }), { status: postStatus })
           : url.includes("/export-data")
@@ -623,6 +623,15 @@ describe("offline ownership containment", () => {
     expect(posts()).toHaveLength(1);
     expect(new Headers(posts()[0][1]?.headers).get("Idempotency-Key")).toBe("moisture-b15");
     expect(await queued()).toBe(false);
+  });
+
+  it("asks about a row saved before the time was recorded, instead of sending it as new (RA-9362)", async () => {
+    await login();
+    const queue = await seedMoisture({ takenAt: undefined, clockOffsetMs: undefined });
+    moistureServer([]);
+    expect(await queue.drainQueue()).toBe(0);
+    expect(posts()).toHaveLength(0);
+    expect(await queue.getFailedEntries()).toMatchObject([{ id: "moisture-b15", checkTime: true }]);
   });
 
   it("clears a moisture row on a 2xx that names the committed reading (RA-7862 B15)", async () => {
@@ -707,17 +716,19 @@ describe("offline ownership containment", () => {
 
   it("refreshes a same-user scope locally while sign-out and revocation still broadcast", async () => {
     await login();
-    const broadcast = vi.spyOn(Storage.prototype, "setItem");
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    // The clock check stores its own figure; only this key signs other tabs out.
+    const broadcasts = () => setItem.mock.calls.filter(([key]) => key.includes("invalidated"));
     serverOwner = { ...A, organizationId: "new-org" };
     expect(await boundary.refreshOfflineOwner()).toEqual(serverOwner);
-    expect(broadcast).not.toHaveBeenCalled();
+    expect(broadcasts()).toHaveLength(0);
     expect(boundary.getOfflineOwner()).toEqual(serverOwner);
     serverOwner = null;
     expect(await boundary.refreshOfflineOwner()).toBeNull();
-    expect(broadcast).toHaveBeenCalledOnce();
-    broadcast.mockClear();
+    expect(broadcasts()).toHaveLength(1);
+    setItem.mockClear();
     boundary.clearOfflineContext();
-    expect(broadcast).toHaveBeenCalledOnce();
+    expect(broadcasts()).toHaveLength(1);
   });
 
   it("coalesces repeated voice drain attempts and uses the browser's cross-tab lock", async () => {

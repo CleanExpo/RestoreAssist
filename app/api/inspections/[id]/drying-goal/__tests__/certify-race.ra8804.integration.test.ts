@@ -162,6 +162,35 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8804 sign-off and new readings ta
     expect(await touched()).toEqual(before);
   });
 
+  it("the drying projection still counts a high first reading behind 200 newer ones (RA-9362)", async () => {
+    const job = await seedDryJob("long history");
+    await prisma.moistureReading.create({
+      data: reading(job.id, { location: "Kitchen", moistureLevel: 40, recordedAt: new Date("2026-01-01T00:00:00Z") }),
+    });
+    await prisma.moistureReading.createMany({
+      data: Array.from({ length: 201 }, () => reading(job.id, { moistureLevel: 8 })),
+    });
+    const res = await GET(new NextRequest(`http://localhost/api/inspections/${job.id}/drying-goal`), {
+      params: Promise.resolve({ id: job.id }),
+    });
+    expect((await res.json()).projectedCompletion.day).toBeGreaterThan(0);
+  });
+
+  it("the drying projection leaves out withdrawn readings and humidity (RA-9362)", async () => {
+    const job = await seedDryJob("withdrawn history");
+    const old = { location: "Kitchen", recordedAt: new Date("2026-01-01T00:00:00Z") };
+    await prisma.moistureReading.create({
+      data: { ...reading(job.id, { ...old, moistureLevel: 40 }), invalidatedAt: new Date() },
+    });
+    await prisma.moistureReading.create({
+      data: { ...reading(job.id, { ...old, moistureLevel: 70 }), unit: "RH" },
+    });
+    const res = await GET(new NextRequest(`http://localhost/api/inspections/${job.id}/drying-goal`), {
+      params: Promise.resolve({ id: job.id }),
+    });
+    expect((await res.json()).projectedCompletion.day).toBe(0);
+  });
+
   const step = (reportId: string, key: "certify_drying" | "initiate_closeout" = "certify_drying") =>
     transition({
       reportId,
