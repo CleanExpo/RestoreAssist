@@ -901,6 +901,23 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     h.report = row;
   }
 
+  it("a point being dried is judged on the client copy, even when it was also marked as a reference", async () => {
+    const row = reportRow();
+    const inspection = row.inspection as Record<string, unknown>;
+    const [first] = inspection.moistureReadings as Record<string, unknown>[];
+    inspection.moistureReadings = [
+      { ...first, moistureLevel: 40, unit: "PERCENT_MC", isBaseline: true, isMonitoringPoint: true },
+    ];
+    h.report = row;
+    for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {
+      expect(out).toContain("ABOVE GOAL");
+      expect(out).not.toContain("REFERENCE");
+    }
+    const { CLIENT_REPORT_SELECT } = await import("@/lib/portal/client-report-view");
+    const asked = CLIENT_REPORT_SELECT.inspection.select.moistureReadings.select;
+    expect(asked).toMatchObject({ isBaseline: true, isMonitoringPoint: true });
+  });
+
   it("a WME reading with no WME reference shows its scale and no verdict", async () => {
     withReading("WME");
     for (const out of [await insurerPage(), (await pdf(`?token=${token}`)).text]) {

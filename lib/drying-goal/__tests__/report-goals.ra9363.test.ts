@@ -69,10 +69,10 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
       expect(first(old), JSON.stringify(old)).toEqual({ goalText: `≤${GUIDE}%`, status: "ABOVE GOAL" });
     }
     const newest = [
-      { material: "timber", value: 30, isBaseline: true, readingDate: "2026-12-01" },
-      { material: "timber", value: 9, isBaseline: true, readingDate: "2026-12-03" },
+      { material: "timber", value: 9, isBaseline: true, readingDate: "2026-12-01" },
+      { material: "timber", value: 15, isBaseline: true, readingDate: "2026-12-03" },
     ];
-    expect(first({ material: "timber", value: 12 }, ...newest).goalText).toBe("≤9%");
+    expect(first({ material: "timber", value: 12 }, ...newest).goalText).toBe("≤15%");
   });
 
   it("keeps the general guide value for a material the guide doesn't name", () => {

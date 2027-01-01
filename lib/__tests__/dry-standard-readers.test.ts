@@ -182,6 +182,24 @@ describe("RA-8517 item 7: the PDF Section 4 footer matches the goal basis", () =
     return (await parser.getText()).text.replace(/\s+/g, " ");
   }
 
+  it("RA-9363: Section 9 prints the goal of each meter scale, as Section 4 does", async () => {
+    const base = { location: "Hall", surfaceType: "timber", material: "timber", date: "2026-12-01" };
+    const text = await pdfText([
+      { ...base, moistureLevel: 13, unit: "PERCENT_MC" },
+      { ...base, moistureLevel: 11, unit: "PERCENT_MC", isBaseline: true },
+      { ...base, moistureLevel: 22, unit: "WME" },
+      { ...base, moistureLevel: 17, unit: "WME", isBaseline: true },
+      { ...base, surfaceType: "carpet", material: "carpet", moistureLevel: 30, unit: "WME" },
+    ]);
+    const section9 = text.slice(text.indexOf("SECTION 9"));
+    expect(section9).toContain("Timber 11% MC Reference reading");
+    expect(section9).toContain("Timber 17% WME Reference reading");
+    expect(section9).toContain("Carpet Not set Needs a reference on the same meter scale");
+    const section4 = text.slice(0, text.indexOf("SECTION 9"));
+    expect(section4).toContain("22% WME 17% WME");
+    expect(section4).toContain("13% 11%");
+  });
+
   it("does not say every material reaches a reference reading when none was recorded", async () => {
     const text = await pdfText([
       { location: "Kitchen", material: "Timber", surfaceType: "Timber", moistureLevel: 22, unit: "%MC" },
