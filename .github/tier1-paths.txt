@@ -214,6 +214,7 @@ docs/**pricing**
 docs/**release**
 docs/**.sql
 docs/adr/
+docs/journeys/
 docs/competitive/
 docs/compliance/
 docs/contracts/
