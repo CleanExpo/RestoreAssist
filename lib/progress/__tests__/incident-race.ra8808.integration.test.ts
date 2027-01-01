@@ -22,6 +22,7 @@ import { POST as logIncident } from "@/app/api/whs/route";
 import { PATCH as changeIncident } from "@/app/api/whs/[id]/route";
 import { flagWhsHazard } from "@/lib/live-teacher/tools/flag-whs-hazard";
 import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
+import { judgeDrying, loadDryingEvidence, signOffRecord } from "@/lib/drying-goal/evidence";
 import { transition } from "../service";
 import type { TransitionKey } from "../state-machine";
 
@@ -55,6 +56,28 @@ async function seedClaim(tag: string, currentState: ClaimState) {
     data: { reportId: report.id, inspectionId: inspection.id, currentState },
   });
   return { report: report.id, inspection: inspection.id };
+}
+
+/** Closeout checks drying too, so without this the drying check would refuse first. */
+async function signDrying(inspectionId: string) {
+  const row = { inspectionId, location: "Hall", surfaceType: "timber", moistureLevel: 10, depth: "Surface" };
+  await prisma.moistureReading.createMany({
+    data: [{ ...row, location: "Study", isBaseline: true }, { ...row, isMonitoringPoint: true }],
+  });
+  const now = new Date();
+  await prisma.dryingGoalRecord.create({
+    data: {
+      inspectionId,
+      targetCategory: "Category 1",
+      targetClass: "Class 2",
+      materialTargets: {},
+      goalAchieved: true,
+      goalAchievedAt: now,
+      signedOffBy: ownerId,
+      signedOffAt: now,
+      finalReadingsSnapshot: signOffRecord(judgeDrying(await loadDryingEvidence(prisma, inspectionId), {})),
+    },
+  });
 }
 
 const incident = (inspectionId: string | null, status = "OPEN") =>
@@ -141,6 +164,7 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8808 incidents and claim steps ta
     "%s is refused when an incident is being saved at the same moment",
     async (key, from) => {
       const claim = await seedClaim(key, from);
+      await signDrying(claim.inspection);
       let taken: ReturnType<typeof step> | undefined;
       await prisma.$transaction(async (tx) => {
         await flagWhsHazard(
@@ -148,15 +172,21 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8808 incidents and claim steps ta
           { userId: ownerId, tx },
         );
         taken = step(claim.report, key);
-        await waitsOrFinishes(taken);
+        expect(await waitsOrFinishes(taken)).toBe("waiting");
       }, TX);
 
-      expect(await taken).toMatchObject({ ok: false, code: "GUARD_FAILED" });
+      const refused = await taken;
+      expect(refused).toMatchObject({ ok: false, code: "GUARD_FAILED" });
+      // The incident is the reason, and nothing else on the job is.
+      expect(JSON.stringify(refused)).toMatch(/incident/i);
       expect(await claimOf(claim.report)).toEqual({
         currentState: from,
         version: 0,
         transitions: [],
       });
+
+      await prisma.wHSIncident.updateMany({ where: { inspectionId: claim.inspection }, data: { status: "CLOSED" } });
+      expect(await step(claim.report, key)).toMatchObject({ ok: true });
     },
   );
 
