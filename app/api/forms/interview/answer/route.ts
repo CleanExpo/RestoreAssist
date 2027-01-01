@@ -34,17 +34,6 @@ import {
 
 type AnsweredQuestion = Pick<Question, "text" | "type" | "options" | "range">;
 
-/** The question being answered, or null when there is no such question. */
-async function findQuestion(id: string): Promise<AnsweredQuestion | null> {
-  const standard = INTERVIEW_QUESTION_LIBRARY.find((q) => q.id === id);
-  if (standard) return standard;
-  const own = await prisma.interviewQuestion.findFirst({
-    where: { id, isActive: true },
-    select: { text: true, type: true },
-  });
-  return own && { text: own.text, type: own.type.toLowerCase() as Question["type"] };
-}
-
 /** An AI follow-up somebody accepted. It brings its own question with it. */
 function followUp(id: string, text: unknown): AnsweredQuestion | null {
   return FOLLOW_UP_ID.test(id) &&
@@ -98,7 +87,7 @@ export async function POST(request: NextRequest) {
       // The answer this one corrects, as the page last saw it. None is a first answer.
       const replaces: unknown = body?.replaces ?? null;
       // Something else is typed on the page and not saved, so this is not the end.
-      const moreToSave = body?.moreToSave === true;
+      const moreToSave: unknown = body?.moreToSave ?? false;
 
       if (
         typeof sessionId !== "string" ||
@@ -114,17 +103,29 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
+      if (typeof moreToSave !== "boolean") {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "moreToSave must be true or false",
+          status: 400,
+        });
+      }
 
       const extra = followUp(questionId, body?.followUpQuestion);
-      const question = extra ?? (await findQuestion(questionId));
 
       const saved = await prisma.$transaction(async (tx) => {
         const interview = await lockInterview(tx, sessionId, user.id);
         if (!interview) return "missing" as const;
 
         const asked = askedQuestions(interview.standardsReferences);
+        // As it is now: one of the business's own can have been withdrawn while
+        // this waited its turn.
+        const question: AnsweredQuestion | undefined =
+          extra ??
+          INTERVIEW_QUESTION_LIBRARY.find((q) => q.id === questionId) ??
+          interview.ownQuestions.get(questionId);
         if (!question || (!extra && !asked?.has(questionId))) {
-          return "not asked" as const;
+          return { refused: "not asked", session: interviewForPage(interview) } as const;
         }
         const problem = answerProblem(question, answer);
         if (problem) return { problem } as const;
@@ -143,7 +144,7 @@ export async function POST(request: NextRequest) {
         // Another page can have ruled this question out, or ended the interview.
         if (!repeated && interview.status === "ABANDONED") return "abandoned" as const;
         if (!repeated && !extra && !stillApplies(questionId, before)) {
-          return "ruled out" as const;
+          return { refused: "ruled out", session: interviewForPage(interview) } as const;
         }
         // A slow request, or a page left open, must not undo a correction it
         // never saw. The same answer again is a retry, and changes nothing.
@@ -245,24 +246,30 @@ export async function POST(request: NextRequest) {
           status: 409,
         });
       }
-      if (
-        saved === "not asked" ||
-        saved === "ruled out" ||
-        saved === "another follow-up" ||
-        "problem" in saved
-      ) {
+      if (saved === "another follow-up" || "problem" in saved) {
         return apiError(request, {
           code: "VALIDATION",
           message:
-            saved === "not asked"
-              ? "That question is no longer part of the interview. Nothing was saved."
-              : saved === "ruled out"
-                ? "Another answer has changed, so that question no longer applies. Nothing was saved. Reload the page to carry on."
-                : saved === "another follow-up"
-                  ? "This was already saved as the answer to another follow-up. Nothing was saved."
-                  : `${saved.problem} Nothing was saved.`,
+            saved === "another follow-up"
+              ? "This was already saved as the answer to another follow-up. Nothing was saved."
+              : `${saved.problem} Nothing was saved.`,
           status: 422,
         });
+      }
+      if ("refused" in saved) {
+        // With the interview as it is now, so the page can move on from it.
+        const refusal = apiError(request, {
+          code: "VALIDATION",
+          message:
+            saved.refused === "not asked"
+              ? "That question is no longer part of the interview. Nothing was saved."
+              : "Another answer has changed, so that question no longer applies. Nothing was saved.",
+          status: 422,
+        });
+        return NextResponse.json(
+          { ...(await refusal.json()), session: saved.session },
+          { status: 422 },
+        );
       }
       if ("newer" in saved && saved.newer) {
         // The page shows both, and can send its own again to replace this one.

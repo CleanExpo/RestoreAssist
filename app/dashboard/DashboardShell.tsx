@@ -3,7 +3,7 @@
 import { AccountMenu } from "@/components/account/AccountMenu";
 import { Fragment } from "react";
 import type React from "react";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useServerIosShell } from "@/components/capacitor/ShellPlatformProvider";
@@ -172,7 +172,8 @@ export default function DashboardShell({
   const [savingMode, setSavingMode] = useState(false);
   const { data: session, status } = useSession();
   const accountId = session?.user?.id;
-  useEffect(() => {
+  // Before the page in it starts anything of this person's own.
+  useLayoutEffect(() => {
     if (accountId) keepOnlyInterviewCopiesOf(accountId);
   }, [accountId]);
   const organizationId = session?.user?.organizationId;

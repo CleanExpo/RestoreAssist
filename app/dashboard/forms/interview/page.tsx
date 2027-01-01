@@ -48,25 +48,32 @@ interface FinishedInterview {
 /** The interview is not there any more, so nothing of it is saved. */
 class InterviewGoneError extends Error {}
 
-/**
- * An interview as it is saved now: finished, or not. Rejects when it could not
- * be read, which says neither.
- */
-async function readFinished(
-  id: string,
-): Promise<(FinishedInterview & { userId: string }) | null> {
-  const res = await fetch(`/api/interviews/${id}`);
-  if (res.status === 404) throw new InterviewGoneError();
-  const { session } = res.ok ? await res.json() : { session: null };
-  if (!session?.responses) throw new Error("The interview could not be read.");
-  return session.status === "COMPLETED"
+/** An interview as it is saved, and whether it is finished. */
+interface SavedInterview extends FinishedInterview {
+  userId: string;
+  finished: boolean;
+}
+
+/** Null for anything that is not an interview with its answers. */
+function asSaved(session: any): SavedInterview | null {
+  return Array.isArray(session?.responses)
     ? {
         responses: session.responses,
         reportId: session.reportId ?? null,
         unanswered: session.unanswered,
         userId: session.userId,
+        finished: session.status === "COMPLETED",
       }
     : null;
+}
+
+/** Rejects when it could not be read, which says nothing of whether it is finished. */
+async function readSaved(id: string): Promise<SavedInterview> {
+  const res = await fetch(`/api/interviews/${id}`);
+  if (res.status === 404) throw new InterviewGoneError();
+  const saved = res.ok ? asSaved((await res.json()).session) : null;
+  if (!saved) throw new Error("The interview could not be read.");
+  return saved;
 }
 
 /** Saves these answers as a file on this device. */
@@ -191,7 +198,8 @@ export default function InterviewPage() {
   // Whether the interview just answered has been marked finished.
   const [finishing, setFinishing] = useState<
     | { state: "saving" | "saved" | "gone" }
-    | { state: "failed" | "unknown"; sessionId: string; why: string }
+    // Without the answers as they are saved now, none are shown as saved.
+    | { state: "failed" | "unknown"; sessionId: string; why: string; read: boolean }
   >({ state: "saved" });
 
   // One panel to an interview. The link can change to another one while this
@@ -246,7 +254,7 @@ export default function InterviewPage() {
         : new Set<string>();
     const copy = localSnapshotNow(id);
     let refused: string | null = null;
-    let saved: (FinishedInterview & { userId: string }) | null = null;
+    let saved: SavedInterview | null = null;
     try {
       const res = await fetch(`/api/interviews/${id}`, {
         method: "PATCH",
@@ -254,7 +262,8 @@ export default function InterviewPage() {
         body: JSON.stringify({ status: "COMPLETED" }),
       });
       const body = await res.json().catch(() => null);
-      if (res.ok && body?.session?.responses) saved = body.session;
+      const now = res.ok ? asSaved(body?.session) : null;
+      if (now?.finished) saved = now;
       else if (res.status === 404) {
         show({ state: "gone" });
         return;
@@ -266,25 +275,30 @@ export default function InterviewPage() {
     } catch {
       // The answer was lost, which does not say whether it was finished.
     }
-    if (!saved && refused === null) {
+    const tryLater = "Check your connection, then try again.";
+    if (!saved) {
       try {
-        saved = await readFinished(id);
-        refused = "Check your connection, then try again.";
+        // Refused or not, another page can have changed the answers since.
+        saved = await readSaved(id);
       } catch (error) {
         if (error instanceof InterviewGoneError) {
           show({ state: "gone" });
           return;
         }
         show({
-          state: "unknown",
+          state: refused === null ? "unknown" : "failed",
           sessionId: id,
-          why: "Check your connection, then try again.",
+          why: refused ?? tryLater,
+          read: false,
         });
         return;
       }
     }
-    if (!saved) {
-      show({ state: "failed", sessionId: id, why: refused ?? "" });
+    if (!saved.finished) {
+      show(
+        { state: "failed", sessionId: id, why: refused ?? tryLater, read: true },
+        saved,
+      );
       return;
     }
     // RA-1213: interview submitted, discard local autosave snapshot.
@@ -329,9 +343,9 @@ export default function InterviewPage() {
     const isCurrent = begin();
     try {
       // What is downloaded is what is saved now, not what this page last read.
-      const saved = await readFinished(shownInterview).catch(() => null);
+      const saved = await readSaved(shownInterview).catch(() => null);
       if (!isCurrent()) return;
-      if (!saved) {
+      if (!saved?.finished) {
         toast.error(
           "Nothing was downloaded. The interview could not be read, or it was opened again on another page. Reload this page to see it.",
         );
@@ -456,7 +470,8 @@ export default function InterviewPage() {
                 <AlertCircle className="h-4 w-4" />
                 <AlertDescription>
                   <strong>This interview can&apos;t be opened any more.</strong> It
-                  may have been deleted or moved, so it was not finished.{" "}
+                  may have been deleted or moved, so we can&apos;t tell whether it was
+                  finished.{" "}
                   <button type="button" className="underline" onClick={handleBackToReports}>
                     Back to reports
                   </button>
@@ -482,7 +497,8 @@ export default function InterviewPage() {
                 <AlertCircle className="h-4 w-4" />
                 <AlertDescription>
                   <strong>We could not tell whether this was finished.</strong>{" "}
-                  Your answers are saved, and trying again is safe. {finishing.why}{" "}
+                  Each answer was saved as you gave it, and trying again is safe.{" "}
+                  {finishing.why}{" "}
                   <button
                     type="button"
                     className="underline"
@@ -497,8 +513,11 @@ export default function InterviewPage() {
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />
                 <AlertDescription>
-                  <strong>This interview is not finished yet.</strong> Your
-                  answers are saved. {finishing.why}{" "}
+                  <strong>This interview is not finished yet.</strong>{" "}
+                  {finishing.read
+                    ? "The answers below are saved."
+                    : "The saved answers could not be read just now, so they are not shown."}{" "}
+                  {finishing.why}{" "}
                   <button
                     type="button"
                     className="underline"
@@ -518,7 +537,7 @@ export default function InterviewPage() {
                 questionsAndAnswers={questionsAndAnswers}
               />
             )}
-            {finishing.state !== "gone" && (
+            {finishing.state !== "gone" && !("read" in finishing && !finishing.read) && (
               <InterviewQuestionAnswerSummary
                 questionsAndAnswers={questionsAndAnswers}
                 onBackToReports={handleBackToReports}
@@ -595,7 +614,8 @@ export default function InterviewPage() {
 
 /**
  * RA-1213: autosave status badge rendered in the interview header.
- * Three states per ticket: "Saving…" / "All changes saved" / "Failed to save — retrying".
+ * "Saving…", "All changes saved", "Failed to save — retrying", and that it is no
+ * longer being tried. Each answer is saved by itself, so this is only the copy.
  */
 function AutosaveIndicator({
   unsaved,
@@ -658,7 +678,9 @@ function AutosaveIndicator({
       aria-live="polite"
     >
       <CloudOff className="h-3.5 w-3.5" aria-hidden="true" />
-      Failed to save — retrying
+      {status === "failed"
+        ? "The safety copy was not saved. It is tried again with your next answer."
+        : "Failed to save — retrying"}
     </p>
   );
 }

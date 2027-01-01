@@ -65,7 +65,7 @@ export class InterviewFlowEngine {
     const questionResponse =
       QuestionGenerationEngine.generateQuestions(context);
 
-    return {
+    const state: InterviewSessionState = {
       sessionId,
       userId,
       formTemplateId,
@@ -86,6 +86,9 @@ export class InterviewFlowEngine {
       standardsCovered,
       autoPopulatedFields: new Map(),
     };
+    // Questions nothing has brought in yet are not counted, here or later.
+    this.countQuestions(state);
+    return state;
   }
 
   /**
@@ -105,6 +108,10 @@ export class InterviewFlowEngine {
     }
 
     const questionId = state.currentQuestion.id;
+    const problem = answerProblem(state.currentQuestion, answer);
+    if (problem) {
+      return { success: false, nextQuestion: state.currentQuestion, error: problem };
+    }
 
     // Store the answer
     state.answers.set(questionId, answer);
@@ -115,11 +122,13 @@ export class InterviewFlowEngine {
     state.lastActivityAt = new Date();
     state.status = "IN_PROGRESS";
 
-    // Calculate field mappings for this answer
-    this.processFieldMappings(state, state.currentQuestion, answer, confidence);
+    this.mapFields(state);
 
-    // Get next question
-    const nextQuestion = this.getNextQuestion(state);
+    // The next one, then back for any a jump or a changed answer left open.
+    const nextQuestion =
+      this.getNextQuestion(state) ??
+      this.validateCompletion(state).missingQuestions[0] ??
+      null;
 
     if (nextQuestion) {
       state.currentQuestionIndex = state.allQuestions.findIndex(
@@ -274,6 +283,19 @@ export class InterviewFlowEngine {
     };
   }
 
+  /** The fields the answers give now: those of a question since ruled out go. */
+  private static mapFields(state: InterviewSessionState): void {
+    const given = (id: string) => validAnswer(state.allQuestions, id, state.answers.get(id));
+    state.autoPopulatedFields.clear();
+    for (const questionId of state.answers.keys()) {
+      const question = state.allQuestions.find((q) => q.id === questionId);
+      const answer = given(questionId);
+      if (question && answer !== undefined && isQuestionShown(question, given)) {
+        this.processFieldMappings(state, question, answer);
+      }
+    }
+  }
+
   /**
    * Process field mappings for an answer
    * Populates auto-populated fields based on question answer
@@ -282,7 +304,6 @@ export class InterviewFlowEngine {
     state: InterviewSessionState,
     question: Question,
     answer: any,
-    _confidence?: number,
   ): void {
     question.fieldMappings.forEach((mapping) => {
       let value = mapping.value;
@@ -594,12 +615,7 @@ export class InterviewFlowEngine {
     this.countQuestions(state);
 
     // Re-process field mappings for all answers
-    Object.entries(savedAnswers).forEach(([questionId, answer]) => {
-      const question = shown.find((q) => q.id === questionId);
-      if (question && given(questionId) !== undefined) {
-        this.processFieldMappings(state, question, answer, 100);
-      }
-    });
+    this.mapFields(state);
 
     // Find current question (next unanswered)
     const currentQuestion = shown.find((q) => given(q.id) === undefined);

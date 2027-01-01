@@ -101,6 +101,8 @@ it("says it is not finished until it is, and keeps this device's copy until then
     .mockResolvedValueOnce(
       Response.json({ error: { message: "One question still needs an answer." } }, { status: 409 }),
     )
+    // Another page corrected it, which is why it was refused.
+    .mockResolvedValueOnce(finished({ status: "IN_PROGRESS" }))
     // Lost again, and this time it is read: it was not finished.
     .mockResolvedValueOnce(new Response("", { status: 503 }))
     .mockResolvedValueOnce(finished({ status: "IN_PROGRESS" }))
@@ -116,13 +118,16 @@ it("says it is not finished until it is, and keeps this device's copy until then
   };
   expect(await screen.findByText(/could not tell whether this was finished/)).toBeInTheDocument();
   expect(screen.queryByText(/not finished yet/)).not.toBeInTheDocument();
-  expect(screen.getByText("More than 50% (extensive damage)")).toBeInTheDocument();
+  // What this page last had is not shown as what is saved.
+  expect(screen.queryByText("More than 50% (extensive damage)")).not.toBeInTheDocument();
   nothingYet();
   press("Try again");
   expect(await screen.findByText(/One question still needs an answer/)).toBeInTheDocument();
+  expect(screen.getByText(/answers below are saved/)).toBeInTheDocument();
+  expect(screen.queryByText("More than 50% (extensive damage)")).not.toBeInTheDocument();
   nothingYet();
   press("Try again");
-  await waitFor(() => expect(send).toHaveBeenCalledTimes(5));
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(6));
   expect(await screen.findByText(/not finished yet/)).toBeInTheDocument();
   nothingYet();
   press("Try again");
@@ -133,7 +138,39 @@ it("says it is not finished until it is, and keeps this device's copy until then
   expect(screen.getByText("saved-report")).toBeInTheDocument();
   expect(screen.getByText("Checked")).toBeInTheDocument();
   expect(window.localStorage.getItem("ra-interview-autosave:s1")).toBeNull();
-  expect(send.mock.calls.map(([url]) => url)).toEqual(Array(6).fill("/api/interviews/s1"));
+  expect(send.mock.calls.map(([url]) => url)).toEqual(Array(7).fill("/api/interviews/s1"));
+});
+
+it("shows no answers as saved when it is refused and they can't be read", async () => {
+  query = "formTemplateId=t1";
+  send
+    .mockResolvedValueOnce(Response.json({ error: { message: "One question is open." } }, { status: 409 }))
+    .mockResolvedValueOnce(new Response("", { status: 503 }));
+  render(<InterviewPage />);
+  press("Finish");
+  expect(await screen.findByText(/One question is open/)).toBeInTheDocument();
+  expect(screen.getByText(/could not be read just now/)).toBeInTheDocument();
+  expect(screen.queryByText("More than 50% (extensive damage)")).not.toBeInTheDocument();
+});
+
+it("is not finished on a reply that says it is still open", async () => {
+  query = "formTemplateId=t1";
+  send.mockImplementation(async () => finished({ status: "IN_PROGRESS", responses: [] }));
+  render(<InterviewPage />);
+  press("Finish");
+  expect(await screen.findByText(/not finished yet/)).toBeInTheDocument();
+  expect(screen.queryByText("Interview completed.")).not.toBeInTheDocument();
+  expect(window.localStorage.getItem("ra-interview-autosave:s1")).toBe("{}");
+});
+
+it("can't tell whether one that is gone was finished", async () => {
+  query = "formTemplateId=t1";
+  send
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValueOnce(new Response("", { status: 404 }));
+  render(<InterviewPage />);
+  press("Finish");
+  expect(await screen.findByText(/tell whether it was\s+finished/)).toBeInTheDocument();
 });
 
 it("takes a lost reply for finished when what is saved says so", async () => {

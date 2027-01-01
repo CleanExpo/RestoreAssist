@@ -6,6 +6,8 @@ export const UNSAVED_PREFIX = "ra-interview-unsaved:";
 export const AUTOSAVE_PREFIX = "ra-interview-autosave:";
 const START_PREFIX = "ra-interview-start:";
 const SIGNED_OUT = "ra-interview-signed-out";
+/** Whose the rest are: the copies and attempts do not say so themselves. */
+const WHOSE = "ra-interview-account";
 
 /** What storage would not take. It lasts as long as the page is not reloaded. */
 const onlyHere = new Map<string, string>();
@@ -86,4 +88,16 @@ export function keepOnlyInterviewCopiesOf(userId: string): void {
     key.startsWith(UNSAVED_PREFIX) && !key.startsWith(`${UNSAVED_PREFIX}${userId}:`);
   for (const key of [...onlyHere.keys()]) if (theirs(key)) onlyHere.delete(key);
   forget(() => window.sessionStorage, theirs);
+  for (const storage of [() => window.sessionStorage, () => window.localStorage]) {
+    try {
+      if (storage().getItem(WHOSE) === userId) continue;
+      forget(
+        storage,
+        (key) => key.startsWith(AUTOSAVE_PREFIX) || key.startsWith(START_PREFIX),
+      );
+      storage().setItem(WHOSE, userId);
+    } catch {
+      // Storage can be switched off.
+    }
+  }
 }

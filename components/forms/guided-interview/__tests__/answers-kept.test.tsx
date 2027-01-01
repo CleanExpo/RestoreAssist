@@ -523,11 +523,14 @@ describe("in an interview", () => {
     fireEvent.change(followUpBox(), { target: { value: "Damp" } });
     fireEvent.change(followUpBox(), { target: { value: "Musty" } });
     const whose = { id: "s1", userId: "u1" };
-    const { edit, id } = unsavedAnswers.read(whose).followUp!;
     await act(async () => replies[0](saved(sent[0].questionId)));
     expect(unsavedAnswers.read(whose).followUp?.text).toBe("Musty");
+    // Sent again and not changed since: now it goes.
+    fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(replies).toHaveLength(2));
     second.unmount();
-    unsavedAnswers.saved(whose, `ai-suggestion-${id}`, edit);
+    expect(unsavedAnswers.read(whose).followUp?.text).toBe("Musty");
+    await act(async () => replies[1](saved(sent[1].questionId)));
     expect(unsavedAnswers.read(whose).followUp).toBeNull();
   });
 
@@ -549,6 +552,65 @@ describe("in an interview", () => {
     fireEvent.click(screen.getByRole("button", { name: "keep the saved answer" }));
     expect(box()).toHaveValue("was three");
     expect(told).toHaveBeenLastCalledWith(false, false);
+  });
+
+  it("does not call the earlier answer saved after a correction went unanswered", async () => {
+    const told = vi.fn();
+    const view = await open();
+    view.rerender(<GuidedInterviewPanel formTemplateId="t1" sessionId="s1" onUnsavedChange={told} />);
+    back();
+    await screen.findByText("Ask three");
+    // Saved, and its reply is lost.
+    answer = ({ questionId }) => {
+      saved(questionId);
+      throw new TypeError("offline");
+    };
+    type("Replacement");
+    go();
+    expect(await screen.findByText(/could not tell whether your answer was saved/)).toBeInTheDocument();
+    type("");
+    expect(screen.queryByText(/still saved/)).not.toBeInTheDocument();
+    type("was three");
+    expect(told).toHaveBeenLastCalledWith(true, false);
+    // It has to be sent, and is told what is there.
+    answer = ({ replaces, questionId }) =>
+      replaces === "r-three"
+        ? saved(questionId)
+        : Response.json(
+            { error: {}, current: { answer: "Replacement", revision: "r-three" }, session: session() },
+            { status: 409 },
+          );
+    go();
+    expect(await screen.findByText(/already answered: Replacement/)).toBeInTheDocument();
+    go();
+    expect(await screen.findByText("Ask four")).toBeInTheDocument();
+    expect(given.find((a) => a.questionId === "three")?.answer).toBe("was three");
+  });
+
+  it("keeps what was typed when a reply has no interview in it", async () => {
+    await open();
+    answer = () =>
+      Response.json({ revision: "", totalAnswered: 1, totalQuestions: 4, progressPercentage: 25, session: {} });
+    type("Tap");
+    go();
+    expect(await screen.findByText(/could not tell whether your answer was saved/)).toBeInTheDocument();
+    expect(box()).toHaveValue("Tap");
+    expect(window.sessionStorage.getItem("ra-interview-unsaved:u1:s1")).toContain("Tap");
+  });
+
+  it("moves off a question that is refused because it is not asked any more", async () => {
+    await open();
+    given = given.filter((a) => a.questionId !== "two");
+    answer = () =>
+      Response.json(
+        { error: { message: "No longer part of it." }, session: { ...session(), asks: ["one", "two", "three"] } },
+        { status: 422 },
+      );
+    type("Tap");
+    go();
+    expect(await screen.findByText("Ask two")).toBeInTheDocument();
+    expect(screen.queryByText("Ask four")).not.toBeInTheDocument();
+    expect(screen.getByText(/Question 2 of 3/)).toBeInTheDocument();
   });
 
   it("still says which answer it replaces after an entry was cleared and typed again", async () => {
@@ -610,9 +672,20 @@ describe("in an interview", () => {
     const whose = { id: "s1", userId: "u1" };
     const typed = { answers: new Map([["four", { answer: "Tap", problem: null, seen: null, edit: "e" }]]), followUp: null };
     unsavedAnswers.write(whose, typed);
+    window.localStorage.setItem("ra-interview-autosave:s0", "{}");
+    window.sessionStorage.setItem("ra-interview-start:{}", "key");
     keepOnlyInterviewCopiesOf("u1");
+    // Nobody is known to have left these.
+    expect(window.localStorage.getItem("ra-interview-autosave:s0")).toBeNull();
+    window.localStorage.setItem("ra-interview-autosave:s1", "{}");
+    window.sessionStorage.setItem("ra-interview-start:{}", "key");
+    keepOnlyInterviewCopiesOf("u1");
+    expect(window.localStorage.getItem("ra-interview-autosave:s1")).toBe("{}");
+    expect(window.sessionStorage.getItem("ra-interview-start:{}")).toBe("key");
     expect(unsavedAnswers.read(whose).answers.size).toBe(1);
     keepOnlyInterviewCopiesOf("u2");
+    expect(window.localStorage.getItem("ra-interview-autosave:s1")).toBeNull();
+    expect(window.sessionStorage.getItem("ra-interview-start:{}")).toBeNull();
     expect(unsavedAnswers.read(whose).answers.size).toBe(0);
 
     unsavedAnswers.write(whose, typed);

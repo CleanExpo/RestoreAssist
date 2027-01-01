@@ -36,7 +36,7 @@ const outside = (value: unknown, range?: Range): string | null =>
 export function answerProblem(question: AnswerQuestion, answer: unknown): string | null {
   const offered = (value: unknown) =>
     typeof value === "string" &&
-    value !== "" &&
+    value.trim() !== "" &&
     (!question.options?.length || question.options.some((o) => o.value === value));
 
   switch (question.type) {

@@ -105,7 +105,8 @@ export function VoiceAssistant({
   const [whisperUnavailable, setWhisperUnavailable] = useState(false);
   const [ttsSupported, setTtsSupported] = useState(false);
   const [proposals, setProposals] = useState<LiveTeacherProposal[]>([]);
-  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  // Every hazard whose answer is still to come: more than one can be sent at once.
+  const [confirming, setConfirming] = useState<ReadonlySet<string>>(new Set());
 
   const sessionRef = useRef<string | null>(null);
   const idRef = useRef(0);
@@ -312,7 +313,7 @@ export function VoiceAssistant({
   }, [input, busy, ensureSession, patchTurn, speakReplies, speak]);
 
   const confirmHazard = useCallback(async (proposal: LiveTeacherProposal) => {
-    setConfirmingId(proposal.id);
+    setConfirming((prev) => new Set(prev).add(proposal.id));
     setError(null);
     try {
       // The server writes from its stored proposal — we send only the id.
@@ -348,7 +349,7 @@ export function VoiceAssistant({
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong.");
     } finally {
-      setConfirmingId(null);
+      setConfirming((prev) => new Set([...prev].filter((id) => id !== proposal.id)));
     }
   }, []);
 
@@ -540,16 +541,16 @@ export function VoiceAssistant({
                   type="button"
                   size="sm"
                   onClick={() => void confirmHazard(proposal)}
-                  disabled={confirmingId === proposal.id}
+                  disabled={confirming.has(proposal.id)}
                 >
-                  {confirmingId === proposal.id ? "Recording…" : "Confirm & record"}
+                  {confirming.has(proposal.id) ? "Recording…" : "Confirm & record"}
                 </Button>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   onClick={() => dismissProposal(proposal.id)}
-                  disabled={confirmingId === proposal.id}
+                  disabled={confirming.has(proposal.id)}
                 >
                   Dismiss
                 </Button>

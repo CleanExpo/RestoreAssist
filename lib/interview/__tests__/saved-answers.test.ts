@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { answerProblem } from "../answer-value";
 import { InterviewFlowEngine } from "../interview-flow-engine";
 import { currentAnswers, extractedFields, interviewProgress, madeOf } from "../saved-answers";
 
@@ -166,4 +167,45 @@ it("counts questions again as each answer brings them in or rules them out", () 
   InterviewFlowEngine.jumpToQuestion(state, "q3_affected_area");
   InterviewFlowEngine.recordAnswer(state, "0_10");
   expect(count()).toEqual([answered + 1, total]);
+});
+
+describe("the flow engine", () => {
+  const context = {
+    formTemplateId: "t", userId: "u", userTierLevel: "standard" as const, jobType: "WATER_DAMAGE",
+  };
+  const restore = (saved: Record<string, unknown>) =>
+    InterviewFlowEngine.restoreSession("s", "u", "t", context, saved, new Date());
+
+  it("counts the same questions when it starts as when it is opened again", () => {
+    const started = InterviewFlowEngine.initializeSession("s", "u", "t", context, 10, 99, []);
+    expect(started.totalQuestionsCount).toBe(restore({}).totalQuestionsCount);
+  });
+
+  it("takes no answer that is none, and is not finished by one", () => {
+    const state = restore({});
+    const first = state.currentQuestion;
+    expect(InterviewFlowEngine.recordAnswer(state, "")).toMatchObject({
+      success: false, nextQuestion: first, error: "Choose one of the options.",
+    });
+    expect(state).toMatchObject({ status: "IN_PROGRESS", currentQuestion: first, questionsAnsweredCount: 0 });
+  });
+
+  it("drops what an answer since ruled out had filled in", () => {
+    const given = {
+      q1_water_source: "clean_water", q2_time_since_loss: "lt_12h", q3_affected_area: "gt_50",
+      q4_materials: ["drywall"], q5_temperature: 20, q6_humidity: 50, q7_structural_damage: "yes",
+    };
+    const state = restore(given);
+    expect(state.autoPopulatedFields.has("structuralDamage")).toBe(true);
+    InterviewFlowEngine.jumpToQuestion(state, "q3_affected_area");
+    InterviewFlowEngine.recordAnswer(state, "0_10");
+    expect(Object.fromEntries(state.autoPopulatedFields)).toEqual(
+      Object.fromEntries(restore({ ...given, q3_affected_area: "0_10" }).autoPopulatedFields),
+    );
+    expect(state.autoPopulatedFields.has("structuralDamage")).toBe(false);
+  });
+});
+
+it("takes spaces for no choice at all", () => {
+  expect(answerProblem({ type: "multiple_choice" }, "   ")).toBe("Choose one of the options.");
 });

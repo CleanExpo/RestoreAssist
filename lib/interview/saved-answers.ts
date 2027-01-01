@@ -55,6 +55,13 @@ export interface InterviewMakeup {
 
 export type AskedQuestion = Pick<Question, "text" | "type" | "options" | "range">;
 
+/** Whether a question is still asked: a standard one, or the business's own in use. */
+export const inUse = (id: string, own?: { has(id: string): boolean }): boolean =>
+  LIBRARY.has(id) || (own?.has(id) ?? false);
+
+/** What is shown for a question whose words were never saved with its answer. */
+const NO_LONGER_ASKED = "A question that is no longer asked";
+
 /** The ids an interview asks that are not among the standard questions. */
 export function ownQuestionIds(stored: string | null): string[] {
   return [...(askedQuestions(stored) ?? [])].filter((id) => !LIBRARY.has(id));
@@ -222,7 +229,7 @@ export function interviewProgress(
   const own = interview.ownQuestions;
   const has = (id: string) => validAnswer(id, answers, own) !== undefined;
   const counted = [...madeOf(interview, answers).asked].filter(
-    (id) => (LIBRARY.has(id) || own?.has(id)) && stillApplies(id, answers),
+    (id) => inUse(id, own) && stillApplies(id, answers),
   );
   const open = counted.filter((id) => !has(id));
   const total = counted.length;
@@ -253,7 +260,11 @@ export function interviewForPage(interview: InterviewMakeup & {
   responses: SavedResponse[];
 }) {
   const answers = currentAnswers(interview.answers, interview.responses);
-  const all = [...answers.values()];
+  const own = interview.ownQuestions;
+  const all = [...answers.values()].map((a) => ({
+    ...a,
+    questionText: a.questionText || own?.get(a.questionId)?.text || NO_LONGER_ASKED,
+  }));
   const { id, userId, formTemplateId, reportId, status, startedAt, completedAt } = interview;
   return {
     id,
@@ -264,6 +275,8 @@ export function interviewForPage(interview: InterviewMakeup & {
     startedAt,
     completedAt,
     progress: interviewProgress(interview, answers),
+    // One withdrawn since the page was opened is not asked any more.
+    asks: [...madeOf(interview, answers).asked].filter((asked) => inUse(asked, own)),
     responses: all.filter((a) => stillApplies(a.questionId, answers)),
     // Answered, then ruled out by a later correction. Kept in case it is
     // corrected back, and never shown as part of the interview.

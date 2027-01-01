@@ -392,6 +392,34 @@ describe("VoiceAssistant", () => {
     expect(screen.queryAllByText("Confirm WHS hazard")).toHaveLength(said.source.startsWith("Recorded") ? 0 : 1);
   });
 
+  it("keeps each hazard until its own answer comes, when two are sent", async () => {
+    const replies: ((r: Response) => void)[] = [];
+    const propose = (id: string, hazardType: string) =>
+      `data: ${JSON.stringify({ type: "tool_proposal", id, toolName: "flag_whs_hazard", args: { hazardType, severity: "HIGH" } })}\n\n`;
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url === "/api/live-teacher/session") return Promise.resolve(sessionOk);
+      if (url === "/api/live-teacher/hazard/confirm") {
+        return new Promise<Response>((resolve) => { replies.push(resolve); });
+      }
+      return Promise.resolve(streamResponse([
+        propose("tc-1", "asbestos"),
+        propose("tc-2", "electrical"),
+        `data: ${JSON.stringify({ type: "done", utteranceId: "u1", clauseRefs: [], confidence: 0.6 })}\n\n`,
+      ]));
+    }));
+    render(<VoiceAssistant inspectionId="insp1" />);
+    ask("two things");
+    await waitFor(() => expect(screen.getAllByText("Confirm WHS hazard")).toHaveLength(2));
+    const buttons = (name: RegExp) => screen.getAllByRole("button", { name });
+    fireEvent.click(buttons(/Confirm & record/)[0]);
+    fireEvent.click(buttons(/Confirm & record/)[0]);
+    await waitFor(() => expect(replies).toHaveLength(2));
+    for (const dismiss of buttons(/Dismiss/)) expect(dismiss).toBeDisabled();
+    replies[1](Response.json({ error: {} }, { status: 503 }));
+    await waitFor(() => expect(buttons(/Dismiss/)[1]).toBeEnabled());
+    expect(buttons(/Dismiss/)[0]).toBeDisabled();
+  });
+
   it("dismisses a WHS proposal without recording anything", async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url === "/api/live-teacher/session") return Promise.resolve(sessionOk);

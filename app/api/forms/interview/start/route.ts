@@ -229,24 +229,30 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Use the tiered questions directly - they're already filtered by userTierLevel
-      const filteredTieredQuestions = { ...questionResponse.tieredQuestions };
+      // Use the tiered questions directly - they're already filtered by userTierLevel.
       // The business's own questions come last. They are waited for, so they
       // have to be asked.
-      const ownQuestions = [...(resumed?.ownQuestions ?? [])].map(([id, own], i) => ({
-        id,
-        ...own,
-        sequenceNumber: 1_000 + i,
-        standardsReference: [],
-        standardsJustification: "",
-        fieldMappings: [],
-      }));
-      if (ownQuestions.length > 0) {
-        filteredTieredQuestions.tier4 = [...filteredTieredQuestions.tier4, ...ownQuestions];
-      }
-      const allQuestions = Object.values(filteredTieredQuestions).flat();
+      const askedWith = (own: NonNullable<typeof resumed>["ownQuestions"] | undefined) => {
+        const tiered = { ...questionResponse.tieredQuestions };
+        const theirs = [...(own ?? [])].map(([id, question], i) => ({
+          id,
+          ...question,
+          sequenceNumber: 1_000 + i,
+          standardsReference: [],
+          standardsJustification: "",
+          fieldMappings: [],
+        }));
+        if (theirs.length > 0) tiered.tier4 = [...tiered.tier4, ...theirs];
+        const all = Object.values(tiered).flat();
+        return {
+          tiered,
+          all,
+          duration: QuestionGenerationEngine.estimateDuration(all.length),
+        };
+      };
+      const asks = askedWith(resumed?.ownQuestions);
+      const allQuestions = asks.all;
       const totalAvailable = allQuestions.length;
-      const estimatedDuration = QuestionGenerationEngine.estimateDuration(totalAvailable);
 
       if (totalAvailable === 0) {
         // Safer than 500 — the client renders "Please check your subscription tier"
@@ -277,28 +283,27 @@ export async function POST(request: NextRequest) {
         currentAnswers(null, []),
       );
 
-      // Ensure tier1 has questions, otherwise use first questions from all tiers
-      const tier1Questions =
-        filteredTieredQuestions.tier1.length > 0
-          ? filteredTieredQuestions.tier1
-          : allQuestions.slice(0, Math.min(5, allQuestions.length));
-
       // Return response with Tier 1 questions (always shown first)
       const reply = (
         interview: Parameters<typeof interviewForPage>[0],
         total: number,
-      ) => ({
-        success: true,
-        sessionId: interview.id,
-        session: interviewForPage(interview),
-        estimatedDuration,
-        totalQuestions: total,
-        currentTier: 1,
-        questions: tier1Questions,
-        tieredQuestions: filteredTieredQuestions,
-        standardsCovered: questionResponse.standardsCovered || [],
-        message: `Starting guided interview. Tier 1: ${tier1Questions.length} essential questions. Estimated time: ${estimatedDuration} minutes.`,
-      });
+        { tiered, all, duration }: typeof asks,
+      ) => {
+        // Ensure tier1 has questions, otherwise use first questions from all tiers
+        const tier1 = tiered.tier1.length > 0 ? tiered.tier1 : all.slice(0, 5);
+        return {
+          success: true,
+          sessionId: interview.id,
+          session: interviewForPage(interview),
+          estimatedDuration: duration,
+          totalQuestions: total,
+          currentTier: 1,
+          questions: tier1,
+          tieredQuestions: tiered,
+          standardsCovered: questionResponse.standardsCovered || [],
+          message: `Starting guided interview. Tier 1: ${tier1.length} essential questions. Estimated time: ${duration} minutes.`,
+        };
+      };
       if (resumed) {
         const opened = await prisma.$transaction(async (tx) => {
           const now = await lockInterview(tx, resumed.id, user.id);
@@ -321,7 +326,10 @@ export async function POST(request: NextRequest) {
           opened,
           currentAnswers(opened.answers, opened.responses),
         );
-        return neverReplayed(NextResponse.json(reply(opened, total)));
+        // The questions and the count come from the same reading of it.
+        return neverReplayed(
+          NextResponse.json(reply(opened, total, askedWith(opened.ownQuestions))),
+        );
       }
 
       // Create interview session in database (optionally linked to a report).
@@ -343,12 +351,12 @@ export async function POST(request: NextRequest) {
             status: "STARTED",
             userTierLevel,
             technicianExperience: experienceLevel || "experienced",
-            estimatedTimeMinutes: estimatedDuration,
+            estimatedTimeMinutes: asks.duration,
             totalQuestionsAsked: progress.total,
             standardsReferences,
           },
         });
-        const answer = reply({ ...created, responses: [] }, progress.total);
+        const answer = reply({ ...created, responses: [] }, progress.total, asks);
         if (
           key &&
           !(await completeIdempotentSuccessInTransaction({

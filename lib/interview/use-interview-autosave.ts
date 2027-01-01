@@ -8,7 +8,8 @@
  *     (so an offline / crashed browser can still recover)
  *   - 2s debounce, then PATCH /api/interviews/:id with the snapshot
  *     stashed in autoPopulatedFields JSON (no schema change)
- *   - exposes a 3-state indicator: "saving" | "saved" | "error"
+ *   - says how it went: "saving", "saved", "error" while it is tried again, and
+ *     "failed" once it is not
  */
 
 "use client";
@@ -17,7 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { InterviewQuestionAnswer } from "@/components/forms/guided-interview";
 import { AUTOSAVE_PREFIX } from "./device-copies";
 
-export type AutosaveStatus = "idle" | "saving" | "saved" | "error";
+export type AutosaveStatus = "idle" | "saving" | "saved" | "error" | "failed";
 
 const DEBOUNCE_MS = 2000;
 const MAX_RETRIES = 3;
@@ -125,7 +126,8 @@ export function useInterviewAutosave(): UseInterviewAutosaveResult {
       setStatus("saved");
       setLastSavedAt(new Date(snapshot.savedAt));
     } catch (err) {
-      if ((err as Error).name === "AbortError") return;
+      // The page was left, or something newer took its place.
+      if (controller.signal.aborted || (err as Error).name === "AbortError") return;
       // Something newer has its own turn, and this says nothing about it.
       if (pendingRef.current !== snapshot) return;
       if (attempt + 1 < MAX_RETRIES) {
@@ -137,7 +139,7 @@ export function useInterviewAutosave(): UseInterviewAutosaveResult {
           void flush(attempt + 1);
         }, backoff);
       } else {
-        setStatus("error");
+        setStatus("failed");
       }
     }
   }, []);
