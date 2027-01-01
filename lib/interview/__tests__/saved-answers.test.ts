@@ -91,6 +91,33 @@ it("does not count or carry over an answer that is blank or ruled out", () => {
   }
 });
 
+it("counts a restored interview the same way, and not a reading that can't be right", () => {
+  const restore = (answers: Record<string, unknown>) =>
+    InterviewFlowEngine.restoreSession(
+      "s", "u", "t",
+      { formTemplateId: "t", userId: "u", userTierLevel: "standard", jobType: "WATER_DAMAGE" },
+      answers, new Date(),
+    );
+  const answers: Record<string, unknown> = {};
+  for (const q of restore({}).allQuestions) {
+    answers[q.id] =
+      q.type === "yes_no" ? "no"
+      : q.type === "multiple_choice" ? q.options![0].value
+      : q.type === "multiselect" ? [q.options![0].value]
+      : q.type === "checkbox" ? true
+      : q.type === "measurement" ? { value: 20, unit: "percent" }
+      : q.type === "numeric" ? 20 : "x";
+  }
+  const all = restore(answers);
+  expect(all.totalQuestionsCount).toBeLessThan(all.allQuestions.length);
+  expect(all.progressPercentage).toBe(100);
+  expect(InterviewFlowEngine.validateCompletion(all).isComplete).toBe(true);
+  const wrong = restore({ ...answers, q5_temperature: 900 });
+  expect(wrong.progressPercentage).toBeLessThan(100);
+  expect(wrong.currentQuestion?.id).toBe("q5_temperature");
+  expect(InterviewFlowEngine.validateCompletion(wrong).missingQuestions.map((q) => q.id)).toEqual(["q5_temperature"]);
+});
+
 it("does not date a corrected answer by the one it replaced", () => {
   const answers = currentAnswers('{"q1_water_source":"grey_water","q2_time_since_loss":"lt_12h"}', [
     response("q1_water_source", "clean_water", { answerType: "MULTIPLE_CHOICE" }),
