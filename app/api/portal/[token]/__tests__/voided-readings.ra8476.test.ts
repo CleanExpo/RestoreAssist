@@ -71,6 +71,12 @@ vi.mock("@/lib/prisma", () => ({
     affectedArea: { count: vi.fn(async () => 0) },
     scopeItem: { count: vi.fn(async () => 0) },
     moistureReading: {
+      findMany: vi.fn(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          rows()
+            .filter((r) => matches(r, where))
+            .map((r) => ({ ...r, unit: null, isBaseline: false, sketchRoom: null })),
+      ),
       count: vi.fn(
         async ({ where }: { where: Record<string, unknown> }) =>
           rows().filter((r) => matches(r, where)).length,
@@ -148,5 +154,15 @@ describe("RA-8476 portal hides voided readings", () => {
     const { progressChecks } = await res.json();
     expect(progressChecks.completedCheckCount).toBe(1);
     expect(progressChecks.latestCheckDate).toBe(KEPT.toISOString());
+  });
+  it("does not expose the paused status even when there are retained readings", async () => {
+    const res = await portalGet(
+      new NextRequest("http://localhost/api/portal/tok"),
+      params,
+    );
+    const body = await res.json();
+    expect(body.progressChecks.completedCheckCount).toBe(1);
+    expect(body.dryingProgress).toBeNull();
+    expect(body.dryingProgressAvailable).toBe(false);
   });
 });

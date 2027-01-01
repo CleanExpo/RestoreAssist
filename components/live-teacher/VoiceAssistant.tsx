@@ -36,6 +36,7 @@ import {
   type LiveTeacherToolCall,
   type TranscriptTurn,
 } from "@/lib/live-teacher/turn-stream";
+import { apiErrorMessage } from "@/lib/api-error-message";
 
 type Jurisdiction = "AU" | "NZ";
 type Gate = "subscription" | "addon" | "byok" | "session";
@@ -313,11 +314,15 @@ export function VoiceAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ toolCallId: proposal.id }),
       });
+      const body = await res.json().catch(() => null);
       if (!res.ok) {
-        throw new Error("Could not record the hazard. Please try again.");
+        // Trying these again gives the same answer, so say what it is.
+        const why = [404, 409, 422].includes(res.status) ? apiErrorMessage(body) : null;
+        throw new Error(why ?? "Could not record the hazard. Please try again.");
       }
       setProposals((prev) => prev.filter((p) => p.id !== proposal.id));
-      const h = summariseHazardProposal(proposal.args);
+      // As it is saved, which can have been corrected since it was proposed.
+      const h = summariseHazardProposal(body?.data?.hazard ?? proposal.args);
       setTurns((prev) => [
         ...prev,
         {

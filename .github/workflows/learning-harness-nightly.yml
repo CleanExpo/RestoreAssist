@@ -1,0 +1,139 @@
+name: Learning harness (nightly, Jev)
+
+# Hyper Scale Factory Learning Harness — docs/architecture/learning-harness.md.
+#
+# Each night: 10,000 fictional jobs judged by Jev (TypeSafe System One, the
+# founder's own TypeSafe account), learned from, and scored on a fixed
+# held-out set. Ten nights = 100,000 jobs; or one dispatch with rounds=10 and
+# max_judge_calls=100000.
+#
+# ACTIVE ONLY ONCE MERGED TO main: GitHub runs scheduled workflows from the
+# default branch only.
+#
+# FAILS CLOSED: without the TYPESAFE_API_KEY secret in the `learning-harness`
+# environment it runs nothing, makes no call and posts a notice.
+# The key is passed only to the one step that needs it and is never printed.
+# COST: Jev is billed per token on the TypeSafe account (see the doc for the
+# per-night estimate). Each run stops at HARNESS_MAX_USD and the next resumes
+# from its checkpoint; the "Daily dollar check" step refuses a run once the
+# last 24 hours of runs could reach US$20. max_judge_calls also caps calls.
+
+on:
+  schedule:
+    # 23:41 Brisbane (UTC+10, no daylight saving) = 13:41 UTC.
+    - cron: "41 13 * * *"
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "Total rounds for the whole loop (10 × per_round = 100,000 by default)"
+        default: "10"
+      per_round:
+        description: "Jobs per round"
+        default: "10000"
+      max_judge_calls:
+        description: "Jev calls allowed in this run (10000 = one round a night)"
+        default: "10000"
+      fresh:
+        description: "Ignore the last checkpoint and start again (true/false)"
+        default: "false"
+
+permissions:
+  contents: read
+  actions: read # to fetch the previous run's checkpoint artifact and count recent runs
+
+env:
+  # Hard dollar limit per run (the CLI refuses more than 5). Not an input: the
+  # daily check multiplies it by the number of recent runs.
+  HARNESS_MAX_USD: "5"
+
+concurrency:
+  group: learning-harness
+  cancel-in-progress: false
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    environment: learning-harness
+    timeout-minutes: 330
+    steps:
+      - name: Check the Jev key is configured (fail closed)
+        id: gate
+        env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+        run: |
+          if [ -z "${TYPESAFE_API_KEY:-}" ]; then
+            echo "::notice title=Learning harness not run::TYPESAFE_API_KEY is not set in the learning-harness environment. Nothing was run and no Jev call was made."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        if: steps.gate.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4
+        if: steps.gate.outputs.ready == 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Daily dollar check (under US$20 across the last 24 hours of runs)
+        id: day_budget
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run list -R "$GITHUB_REPOSITORY" --workflow learning-harness-nightly.yml --limit 100 --json databaseId,createdAt > "$RUNNER_TEMP/runs.json"
+          node scripts/learning-harness-day-budget.mjs < "$RUNNER_TEMP/runs.json" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          PRISMA_SKIP_POSTINSTALL_GENERATE: 1
+        run: npm ci --ignore-scripts
+
+      - name: Restore the last checkpoint (resume where last night stopped)
+        if: steps.gate.outputs.ready == 'true' && github.event.inputs.fresh != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev=$(gh run list -R "$GITHUB_REPOSITORY" --workflow learning-harness-nightly.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$prev" ]; then
+            gh run download "$prev" -R "$GITHUB_REPOSITORY" -n learning-harness-checkpoint -D .learning-harness/jev || echo "No checkpoint in run $prev; starting fresh."
+          else
+            echo "No earlier run; starting fresh."
+          fi
+
+      - name: Run the harness with Jev
+        if: steps.gate.outputs.ready == 'true' && steps.day_budget.outputs.ok == 'true'
+        env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          ROUNDS: ${{ github.event.inputs.rounds || '10' }}
+          PER_ROUND: ${{ github.event.inputs.per_round || '10000' }}
+          MAX_CALLS: ${{ github.event.inputs.max_judge_calls || '10000' }}
+        run: |
+          npx tsx scripts/learning-harness-run.ts --judge jev --route typesafe \
+            --rounds "$ROUNDS" --per-round "$PER_ROUND" --max-judge-calls "$MAX_CALLS" \
+            --max-usd "$HARNESS_MAX_USD" \
+            --checkpoint .learning-harness/jev/checkpoint.json --out harness-out
+
+      - name: Upload metrics (JSON + CSV learning curve)
+        if: always() && steps.gate.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: learning-harness-metrics
+          path: harness-out/
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Upload checkpoint for the next night
+        if: always() && steps.gate.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: learning-harness-checkpoint
+          path: .learning-harness/jev/
+          if-no-files-found: ignore
+          retention-days: 30

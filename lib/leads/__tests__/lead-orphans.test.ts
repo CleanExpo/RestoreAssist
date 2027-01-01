@@ -168,11 +168,11 @@ describe("RA-8011 orphans: tenancy and payload", () => {
     for (const kind of LEAD_ORPHAN_KINDS) expect(kinds[kind].items).toEqual([]);
   });
 
-  it("is single-tenant: a platform operator gets its own organisation, and no operator line", async () => {
+  it("is single-tenant: RestoreAssist staff get their own business, and no operator line", async () => {
     await seedEveryKind();
-    const kinds = await report("operator");
+    const kinds = await report("staff");
     for (const kind of LEAD_ORPHAN_KINDS) expect(kinds[kind].items).toEqual([]);
-    expect(reachCalls).toEqual([{ kind: "read", userId: "operator", singleTenant: true }]);
+    expect(reachCalls).toEqual([{ kind: "read", userId: "staff" }]);
     expect(warn.mock.calls.filter(([tag]) => String(tag).startsWith("[tenancy.lead_operator"))).toEqual([]);
   });
 

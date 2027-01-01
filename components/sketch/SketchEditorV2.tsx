@@ -17,6 +17,8 @@
  * State persistence: auto-saves to /api/inspections/[id]/sketches on change.
  */
 
+import { useDraftIsSomeoneElses } from "@/lib/offline/use-capture-owner";
+import { DraftAuthorNotice } from "@/components/offline/DraftAuthorLock";
 import {
   useState,
   useRef,
@@ -41,11 +43,17 @@ import {
   X,
   CircleCheck,
 } from "lucide-react";
+import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  FINISHED_JOB_KEPT_ON_SCREEN,
+  isFinishedJobResponse,
+} from "@/lib/inspections/finished-job";
 import {
   enqueueSketchSave,
   discardSupersededSketchSaves,
   getPendingEntries,
   getFailedEntries,
+  isParkedByFinishedJob,
   retryFailedEntry,
   removeFailedEntry,
   type SyncQueueEntry,
@@ -60,6 +68,15 @@ import {
   isFloorRevisionConflict,
   readFloorRevision,
 } from "@/lib/sketch/floor-revision";
+import {
+  OFFLINE_CONTEXT_EVENT,
+  beginCapture,
+  isSameSignIn,
+  ownsOfflineEntry,
+  sendAs,
+  type CaptureOwner,
+} from "@/lib/offline/account-boundary";
+import { saveFileCopy } from "@/lib/save-file-copy";
 import toast from "react-hot-toast";
 import { importSketchUserMessage } from "@/lib/sketch/import-sketch-user-message";
 import {
@@ -122,6 +139,12 @@ import {
   withSketchFieldComplete,
 } from "@/lib/sketch/sketch-field-status";
 import {
+  buildingContextFromSketchReportPrefillApi,
+  initialSketchCountryFromPostcode,
+  normalizePropertyYearBuilt,
+  type SketchReportPrefillApiBody,
+} from "@/lib/sketch/sketch-building-context";
+import {
   resizeRectRoomFromDims,
   roomLengthWidthM,
   parseRoomEdgeHostWallId,
@@ -150,6 +173,7 @@ import type { SketchFloor } from "./SketchFloorTabs";
 import { SketchSelectionPanel } from "./SketchSelectionPanel";
 import type { SelectedObject, MaterialOption } from "./SketchSelectionPanel";
 import { ANZ_MATERIAL_OPTIONS } from "@/lib/anz/material-options";
+import { isDemoInspectionId } from "@/lib/inspections/demo-inspection";
 import { jobHasAiRaisedAcm } from "@/lib/anz/photo-ai-whs";
 import { SketchMoistureLayer } from "./SketchMoistureLayer";
 import type { MoisturePin } from "./SketchMoistureLayer";
@@ -222,6 +246,7 @@ import {
   writeEditorMode,
   type SketchEditorMode,
 } from "@/lib/sketch/editor-mode";
+import { roomListFromSeeds } from "@/lib/sketch/room-list-parser";
 import {
   derivePlanLifecyclePhase,
   shouldDefaultToQuickEdit,
@@ -281,6 +306,11 @@ export interface SketchEditorV2Props {
   inspectionId?: string;
   propertyAddress?: string;
   propertyPostcode?: string;
+  /**
+   * Job build year — drives WHS asbestos gating in the selection panel
+   * (platform audit I-3 / Phil's whs-gate: unknown year stays conservative).
+   */
+  propertyYearBuilt?: number | null;
   readonly?: boolean;
   /**
    * Editor mode. `"guided"` (homeowner self-capture) restricts the toolbar to
@@ -331,6 +361,11 @@ export interface SketchEditorV2Props {
    * quarantined work. Only used with captureToken + mode guided.
    */
   captureInitialFloors?: import("@/lib/sketch/capture-floor-hydration").CaptureHydrationFloor[];
+  /**
+   * Rooms already recorded on the job (affected areas). Pre-fills "Build from
+   * a room list" so a technician never types a room twice.
+   */
+  roomSeeds?: import("@/lib/sketch/room-list-parser").RoomSeed[];
 }
 
 // ─── Helpers ───────────────────────────────────────────────
@@ -358,6 +393,10 @@ export function nextSaveIndicator(input: {
 
 
 /** RA-8056 — one id per load of the plan in a mounted editor. */
+/** A queued floor plan that still sends by itself (not one held as failed). */
+const isWaitingSketch = (entry: SyncQueueEntry) =>
+  entry.type === "sketch-save" && entry.status === "pending";
+
 function newEditorSessionId(): string {
   return typeof crypto !== "undefined" &&
     typeof crypto.randomUUID === "function"
@@ -369,6 +408,7 @@ export function SketchEditorV2({
   inspectionId,
   propertyAddress,
   propertyPostcode,
+  propertyYearBuilt,
   readonly = false,
   mode = "technician",
   captureToken,
@@ -382,6 +422,7 @@ export function SketchEditorV2({
   mapMoistureForRoom = false,
   embedMode = "fullscreen",
   captureInitialFloors,
+  roomSeeds,
 }: SketchEditorV2Props) {
   const hubEmbed = embedMode === "hub";
   const guided = mode === "guided";
@@ -478,6 +519,8 @@ export function SketchEditorV2({
     floorId: string;
     floorClientKey: string;
     inspectionId: string;
+    /** Who placed it; Retry never sends it as anyone else (RA-7968). */
+    capturedBy: CaptureOwner;
     file: File;
     preparedFile?: File;
     key: string;
@@ -491,9 +534,13 @@ export function SketchEditorV2({
     floorId: string;
     floorClientKey: string;
     inspectionId: string;
+    capturedBy: CaptureOwner;
     photo: ExistingEvidencePhoto;
     error?: string;
   } | null>(null);
+  const pinIsSomeoneElses = useDraftIsSomeoneElses(
+    () => (pendingPinPhoto ?? pendingExistingPin)?.capturedBy ?? null,
+  );
   // Keep unresolved page-local pin requests with their original job during
   // an in-place inspection switch. The normal dashboard remounts per job;
   // this also protects callers that reuse this editor instance.
@@ -584,7 +631,18 @@ export function SketchEditorV2({
   // with no connectivity (spec §4.1); the API replaces this when reachable.
   const [materials, setMaterials] =
     useState<MaterialOption[]>(ANZ_MATERIAL_OPTIONS);
-  const [country, setCountry] = useState<"AU" | "NZ">("AU");
+  const [country, setCountry] = useState<"AU" | "NZ">(() =>
+    initialSketchCountryFromPostcode(propertyPostcode),
+  );
+  const propertyYearFromProps = useMemo(
+    () => normalizePropertyYearBuilt(propertyYearBuilt),
+    [propertyYearBuilt],
+  );
+  const [prefilledPropertyYear, setPrefilledPropertyYear] = useState<
+    number | undefined
+  >();
+  const effectivePropertyYearBuilt =
+    propertyYearFromProps ?? prefilledPropertyYear;
   const [showScaleModal, setShowScaleModal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
@@ -617,6 +675,34 @@ export function SketchEditorV2({
   const [sketchesHydrated, setSketchesHydrated] = useState(
     () => (captureMode ? false : !inspectionId),
   );
+
+  useEffect(() => {
+    setPrefilledPropertyYear(undefined);
+  }, [inspectionId]);
+
+  useEffect(() => {
+    if (captureToken || !inspectionId || propertyYearFromProps != null) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/inspections/${encodeURIComponent(inspectionId)}/report-prefill`,
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as SketchReportPrefillApiBody;
+        const ctx = buildingContextFromSketchReportPrefillApi(data);
+        if (cancelled) return;
+        if (ctx.propertyYearBuilt != null) {
+          setPrefilledPropertyYear(ctx.propertyYearBuilt);
+        }
+      } catch {
+        // Prefill is best-effort; unknown year keeps the WHS gate conservative.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [captureToken, inspectionId, propertyYearFromProps]);
   const [loadedInspectionId, setLoadedInspectionId] = useState<string | null>(null);
   const [sketchLoadError, setSketchLoadError] = useState(false);
   const [sketchLoadAttempt, setSketchLoadAttempt] = useState(0);
@@ -633,7 +719,12 @@ export function SketchEditorV2({
   const ownReplayRevisionsRef = useRef(new Map<string, Set<string>>());
   const ownReplayWaitersRef = useRef(new Set<() => void>());
   const performSaveRef = useRef<
-    ((renderImage?: boolean, sessionId?: string) => Promise<void>) | null
+    | ((
+        renderImage?: boolean,
+        sessionId?: string,
+        capturedBy?: CaptureOwner,
+      ) => Promise<void>)
+    | null
   >(null);
   // RA-8056: the revision of each floor (by clientKey) this editor loaded or
   // last saved. Sent with every save so the route refuses one based on an
@@ -661,6 +752,17 @@ export function SketchEditorV2({
   // False when a refused edit could not be stored on the device; the notice
   // then says it exists only on this screen.
   const [revisionConflictKept, setRevisionConflictKept] = useState(true);
+  // RA-7968: floors (by clientKey) refused because the job is finished. Their
+  // edits update one copy on this device instead of being sent.
+  // The value is the `clientUpdatedAt` of the copy kept last.
+  const finishedJobFloorsRef = useRef(new Map<string, number>());
+  // RA-7968: who made the latest edit, fixed when it was made. A save that ends
+  // after someone else signs in is filed under this person, never the next one.
+  const editedByRef = useRef<CaptureOwner | null>(null);
+  const [finishedJobNotice, setFinishedJobNotice] = useState<{
+    message: string;
+    kept: boolean;
+  } | null>(null);
   const confirmedFabricObjectIdsRef = useRef<Set<string>>(new Set());
   /**
    * RA-8233 — on-site measurements entered at Confirm for AI-suggested
@@ -692,6 +794,8 @@ export function SketchEditorV2({
     setRevisionConflictLabels([]);
     setRevisionConflictKeys([]);
     setRevisionConflictKept(true);
+    finishedJobFloorsRef.current = new Map();
+    setFinishedJobNotice(null);
     // RA-8197: an edit made just before this load scheduled a save that has
     // not fired. Run it now, under the session it was made in, so it can
     // never carry this canvas under the new session and be dropped as
@@ -1322,11 +1426,17 @@ export function SketchEditorV2({
   );
 
   const performSaveNow = useCallback(
-    async (renderImage = false, sessionId?: string) => {
+    async (
+      renderImage: boolean,
+      sessionId: string | undefined,
+      capturedBy: CaptureOwner,
+    ) => {
       setSaving(true);
       let queuedThisTick = 0;
       let succeededOnline = 0;
       let captureFailedThisTick = false;
+      let finishedJobMessage: string | null = null;
+      let finishedJobKept = true;
       const tickStartedAt = Date.now();
 
       const floorPromises = floorsDataRef.current.map(async (fd) => {
@@ -1451,12 +1561,49 @@ export function SketchEditorV2({
           ...(removalMark > 0 ? { userRemovedRooms: true as const } : {}),
         };
 
+        const keepUntilReopened = async () => {
+          finishedJobFloorsRef.current.set(fd.clientKey, clientUpdatedAt);
+          // A homeowner has no device queue: the drawing stays on the screen.
+          if (captureMode || !inspectionId) {
+            captureFailedThisTick = true;
+            return;
+          }
+          try {
+            await enqueueSketchSave(
+              inspectionId,
+              { ...body, clientUpdatedAt, baseRevision, editorSessionId },
+              { jobFinished: true, capturedBy },
+            );
+          } catch {
+            finishedJobKept = false;
+          }
+        };
+        if (finishedJobFloorsRef.current.has(fd.clientKey)) {
+          await keepUntilReopened();
+          return;
+        }
+        const queueForLater = (refusedAsConflict?: true) =>
+          enqueueSketchSave(
+            inspectionId!,
+            {
+              ...body,
+              clientUpdatedAt,
+              baseRevision,
+              editorSessionId,
+              ...(refusedAsConflict ? { refusedAsConflict } : {}),
+            },
+            { capturedBy },
+          );
+
         const saveUrl = captureToken
           ? `/api/capture/${captureToken}/sketch`
           : `/api/inspections/${inspectionId}/sketches`;
         try {
+          // A homeowner's link has no account. Everyone else sends only as the
+          // person who made the edit; a refusal is queued under them below.
+          const sendFloor = captureMode ? fetch : sendAs(capturedBy);
           const postFloor = (revisionToSend: string | undefined) =>
-            fetch(saveUrl, {
+            sendFloor(saveUrl, {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
@@ -1638,6 +1785,7 @@ export function SketchEditorV2({
                 inspectionId,
                 fd.floor.floorNumber,
                 editorSessionId,
+                clientUpdatedAt,
               ).catch(() => undefined);
             }
             if (savedSketch?.id && fd.floor.id.startsWith(uid)) {
@@ -1660,6 +1808,13 @@ export function SketchEditorV2({
               );
             }
             succeededOnline++;
+            return;
+          }
+          if (await isFinishedJobResponse(res)) {
+            finishedJobMessage =
+              apiErrorMessage(await res.json().catch(() => null)) ??
+              FINISHED_JOB_KEPT_ON_SCREEN;
+            await keepUntilReopened();
             return;
           }
           // 409 stale = server already has newer state. Do NOT queue — the
@@ -1686,13 +1841,7 @@ export function SketchEditorV2({
                   : [...prev, fd.floor.floorLabel],
               );
               try {
-                await enqueueSketchSave(inspectionId, {
-                  ...body,
-                  clientUpdatedAt,
-                  baseRevision,
-                  editorSessionId,
-                  refusedAsConflict: true,
-                });
+                await queueForLater(true);
                 queuedThisTick++;
               } catch {
                 // IDB unavailable: the edit stays on the open canvas only,
@@ -1713,12 +1862,7 @@ export function SketchEditorV2({
           }
           // Network failure or non-2xx — queue locally, drain later.
           try {
-            await enqueueSketchSave(inspectionId, {
-              ...body,
-              clientUpdatedAt,
-              baseRevision,
-              editorSessionId,
-            });
+            await queueForLater();
             queuedThisTick++;
           } catch {
             // Both online save AND IDB enqueue failed — nothing more
@@ -1731,14 +1875,25 @@ export function SketchEditorV2({
 
       await Promise.allSettled(floorPromises);
 
+      if (finishedJobMessage !== null) {
+        setFinishedJobNotice({
+          message: finishedJobMessage,
+          kept: finishedJobKept,
+        });
+      } else if (finishedJobFloorsRef.current.size > 0) {
+        setFinishedJobNotice((notice) =>
+          notice ? { ...notice, kept: finishedJobKept } : notice,
+        );
+      } else if (succeededOnline > 0) {
+        setFinishedJobNotice(null);
+      }
+
       // Refresh the offline-pending count from the queue so it reflects
       // ground truth (entries can also get added/removed by the SW
       // drain, by other tabs, or by deeper retries we don't see here).
       try {
         const entries = await getPendingEntries(inspectionId);
-        const pendingSketches = entries.filter(
-          (e) => e.type === "sketch-save",
-        ).length;
+        const pendingSketches = entries.filter(isWaitingSketch).length;
         setOfflinePending(pendingSketches);
       } catch {
         // IDB unavailable — fall back to the locally incremented count
@@ -1782,9 +1937,13 @@ export function SketchEditorV2({
   // second would be refused as a conflict with this editor's own save.
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const performSave = useCallback(
-    (renderImage = false, sessionId: string = editorSessionIdRef.current) => {
+    (
+      renderImage = false,
+      sessionId: string = editorSessionIdRef.current,
+      capturedBy: CaptureOwner = editedByRef.current ?? beginCapture(),
+    ) => {
       const run = saveChainRef.current.then(() =>
-        performSaveNow(renderImage, sessionId),
+        performSaveNow(renderImage, sessionId, capturedBy),
       );
       saveChainRef.current = run.catch(() => undefined);
       return run;
@@ -1828,6 +1987,17 @@ export function SketchEditorV2({
       if (current === (detail.baseRevision ?? null)) {
         revisions.set(floor.clientKey, detail.revision);
       }
+      // RA-7968: a kept copy was accepted, so the job is open again. Send the
+      // floor once more only if a newer copy was kept after that one.
+      const keptAt = finishedJobFloorsRef.current.get(floor.clientKey);
+      if (keptAt !== undefined) {
+        finishedJobFloorsRef.current.delete(floor.clientKey);
+        if (detail.clientUpdatedAt === null || keptAt > detail.clientUpdatedAt) {
+          void performSaveRef.current?.();
+        } else if (finishedJobFloorsRef.current.size === 0) {
+          setFinishedJobNotice(null);
+        }
+      }
     };
     const onReplayed = (event: Event) =>
       onReplayDetail((event as CustomEvent<SketchSaveReplayedDetail>).detail);
@@ -1859,6 +2029,8 @@ export function SketchEditorV2({
     if (readonly) return;
     if (!inspectionId && !captureToken) return;
     freshnessRef.current.markEdited();
+    const capturedBy = beginCapture();
+    editedByRef.current = capturedBy;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     // RA-8197: bind the save to the session the edit was made in.
     const sessionId = editorSessionIdRef.current;
@@ -1866,7 +2038,7 @@ export function SketchEditorV2({
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = null;
       pendingSaveSessionRef.current = null;
-      void performSave(false, sessionId);
+      void performSave(false, sessionId, capturedBy);
     }, 1500);
   }, [readonly, inspectionId, captureToken, performSave]);
 
@@ -1910,15 +2082,19 @@ export function SketchEditorV2({
   useEffect(() => {
     if (!inspectionId) return;
     let cancelled = false;
+    // Only the newest read may set the list: an older one can belong to the
+    // account that has just been signed out.
+    let latestRead = 0;
     const refresh = async () => {
+      const read = ++latestRead;
       try {
         const [pending, failed] = await Promise.all([
           getPendingEntries(inspectionId),
           getFailedEntries(inspectionId),
         ]);
-        if (cancelled) return;
+        if (cancelled || read !== latestRead) return;
         setOfflinePending(
-          pending.filter((e) => e.type === "sketch-save").length,
+          pending.filter(isWaitingSketch).length,
         );
         setFailedEntries(failed.filter((e) => e.type === "sketch-save"));
       } catch {
@@ -1928,11 +2104,28 @@ export function SketchEditorV2({
 
     void refresh();
     const onOnline = () => void refresh();
+    // The next account must not see, or export, the last one's floor plans.
+    const onAccountChange = () => {
+      // RA-7968: an edit still waiting for the save delay belongs to the person
+      // who made it. Save it as theirs now, before anyone else can draw.
+      const editedBy = editedByRef.current;
+      if (saveTimerRef.current && editedBy && !isSameSignIn(editedBy)) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        const sessionId = pendingSaveSessionRef.current ?? undefined;
+        pendingSaveSessionRef.current = null;
+        void performSaveRef.current?.(false, sessionId, editedBy);
+      }
+      setFailedEntries([]);
+      void refresh();
+    };
     window.addEventListener("online", onOnline);
+    window.addEventListener(OFFLINE_CONTEXT_EVENT, onAccountChange);
     const interval = window.setInterval(refresh, 5000);
 
     return () => {
       cancelled = true;
+      window.removeEventListener(OFFLINE_CONTEXT_EVENT, onAccountChange);
       window.removeEventListener("online", onOnline);
       clearInterval(interval);
     };
@@ -1944,7 +2137,7 @@ export function SketchEditorV2({
       const ok = await retryFailedEntry(id);
       if (ok) {
         setFailedEntries((prev) => prev.filter((e) => e.id !== id));
-        toast.success("Retrying — will sync if reachable");
+        toast("Retrying — will sync if reachable");
       } else {
         toast("Entry already removed");
       }
@@ -1956,19 +2149,19 @@ export function SketchEditorV2({
   }, []);
 
   const handleExportFailed = useCallback((entry: SyncQueueEntry) => {
+    if (!ownsOfflineEntry(entry)) {
+      setFailedEntries([]);
+      toast.error("Verify your account to export this save. It is still on this device.");
+      return;
+    }
     try {
-      const blob = new Blob([JSON.stringify(entry, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
       const payload = entry.payload as Partial<SketchSavePayload> | null;
       const floorLabel =
         payload?.floorLabel ?? `floor-${payload?.floorNumber ?? "?"}`;
-      a.href = url;
-      a.download = `sketch-recovery-${entry.inspectionId}-${floorLabel}-${entry.id}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      saveFileCopy(
+        new Blob([JSON.stringify(entry, null, 2)], { type: "application/json" }),
+        `sketch-recovery-${entry.inspectionId}-${floorLabel}-${entry.id}.json`,
+      );
       toast.success("Exported — keep this file as your backup");
     } catch (err) {
       toast.error(
@@ -2356,6 +2549,7 @@ export function SketchEditorV2({
       photo: ExistingEvidencePhoto,
       pinKey: string,
       details: {
+        capturedBy: CaptureOwner;
         captureSource: "camera" | "import";
         fileName?: string;
         fileSizeBytes?: number;
@@ -2375,7 +2569,7 @@ export function SketchEditorV2({
       if (!persistedId || persistedId.startsWith(uid)) throw new Error("Save this floor before attaching a photo pin");
       if (!stillCurrent()) throw new Error("Return to the original job and floor before pinning this photo");
 
-      const pinRes = await fetch(
+      const pinRes = await sendAs(details.capturedBy)(
         `/api/inspections/${inspectionId}/sketches/${persistedId}/evidence-pins`,
         {
           method: "POST",
@@ -2397,6 +2591,11 @@ export function SketchEditorV2({
           }),
         },
       );
+      if (await isFinishedJobResponse(pinRes)) {
+        throw new Error(
+          apiErrorMessage(await pinRes.json().catch(() => null)) ?? FINISHED_JOB_KEPT_ON_SCREEN,
+        );
+      }
       if (!pinRes.ok) throw new Error(`Photo attached to job, but floor pin failed (${pinRes.status})`);
       const pinJson = (await pinRes.json()) as { pin?: EvidencePinView };
       if (!pinJson.pin?.id) throw new Error("Photo attached to job, but floor pin was not verified");
@@ -2427,7 +2626,7 @@ export function SketchEditorV2({
       setPendingPinPhoto((current) => current?.key === pending.key ? { ...current, preparedFile } : current);
       let verifiedPhoto = pending.verifiedPhoto;
       if (!verifiedPhoto) {
-        const saved = await uploadInspectionPhoto(inspectionId, preparedFile, pending.key, fetch, { location: "Floor plan pin" });
+        const saved = await uploadInspectionPhoto(inspectionId, preparedFile, pending.key, sendAs(pending.capturedBy), { location: "Floor plan pin" });
         verifiedPhoto = {
           id: saved.id,
           url: saved.url,
@@ -2463,7 +2662,7 @@ export function SketchEditorV2({
         }
       }
       await persistEvidencePin(pending.coords, verifiedPhoto, `pin-${pending.key}`, {
-        captureSource: "camera", fileName: preparedFile.name, fileSizeBytes: preparedFile.size,
+        capturedBy: pending.capturedBy, captureSource: "camera", fileName: preparedFile.name, fileSizeBytes: preparedFile.size,
       });
       if (!targetIsCurrent()) throw new Error("Photo pin may have saved. Return to its floor and retry verification.");
       setExistingEvidencePhotos((prev) => prev.some((photo) => photo.id === verifiedPhoto.id) ? prev : [verifiedPhoto, ...prev]);
@@ -2486,6 +2685,7 @@ export function SketchEditorV2({
       floorId: floorsData[activeIdx].floor.id,
       floorClientKey: floorsData[activeIdx].clientKey,
       inspectionId,
+      capturedBy: beginCapture(),
       file: coords.file,
       key: `photo-${crypto.randomUUID()}`,
     };
@@ -2526,7 +2726,7 @@ export function SketchEditorV2({
         }
       }
       if (!targetIsCurrent()) throw new Error("Return to the original job and floor before pinning this photo");
-      await persistEvidencePin(pending.coords, pending.photo, pending.key, { captureSource: "import" });
+      await persistEvidencePin(pending.coords, pending.photo, pending.key, { capturedBy: pending.capturedBy, captureSource: "import" });
       if (!targetIsCurrent()) throw new Error("Pin may have saved. Return to its floor and retry verification.");
       setPendingExistingPin((current) => current?.key === pending.key ? null : current);
       toast.success("Existing photo pinned to this floor");
@@ -2550,6 +2750,7 @@ export function SketchEditorV2({
       floorId: floorsData[activeIdx].floor.id,
       floorClientKey: floorsData[activeIdx].clientKey,
       inspectionId,
+      capturedBy: beginCapture(),
       photo: coords.photo,
     };
     setPendingExistingPin(pending);
@@ -2567,13 +2768,13 @@ export function SketchEditorV2({
   };
 
   const discardPendingPinPhoto = () => {
-    if (!pendingPinPhoto || evidenceUploading) return;
+    if (!pendingPinPhoto || evidenceUploading || pinIsSomeoneElses) return;
     if (!window.confirm("The photo or pin may already be on this job. Save an original copy and check the job photo list before capturing it again. Clear this local pending selection?")) return;
     setPendingPinPhoto(null);
   };
 
   const discardPendingExistingPin = () => {
-    if (!pendingExistingPin || evidenceUploading) return;
+    if (!pendingExistingPin || evidenceUploading || pinIsSomeoneElses) return;
     if (!window.confirm("The pin may already be on this floor. Check the floor plan before placing this photo again. Clear this pending selection?")) return;
     setPendingExistingPin(null);
   };
@@ -3435,6 +3636,45 @@ export function SketchEditorV2({
     }
   }, []);
 
+  // ── Auto floor plan: place a laid-out room list on the active floor ─
+  const roomListSeed = useMemo(() => {
+    if (!roomSeeds?.length) return { text: "", count: 0 };
+    const text = roomListFromSeeds(roomSeeds);
+    return { text, count: text ? text.split("\n").length : 0 };
+  }, [roomSeeds]);
+
+  const handleBuildFromRoomList = useCallback(
+    async (layout: import("@/lib/sketch/auto-layout").AutoLayoutResult) => {
+      const handle = activeFloor?.canvasRef.current;
+      if (!handle?.placeAutoPlan) {
+        toast.error("The canvas is still loading. Try again in a moment.");
+        return;
+      }
+      const { autoPlanSpec } = await import("@/lib/sketch/auto-plan-canvas");
+      const placed = handle.placeAutoPlan(autoPlanSpec(layout));
+      if (placed.rooms === 0) {
+        toast.error("No rooms could be placed. Check the sizes and try again.");
+        return;
+      }
+      if (placed.viewport) setOverlayVpt(placed.viewport);
+      handle.saveState();
+      scheduleSave();
+      setStartOverlayDismissed(true);
+      setCreateCoachDismissed(true);
+      editorModeUserSetRef.current = true;
+      setEditorMode("advanced");
+      writeEditorMode("advanced");
+      setToolMode("select");
+      const assumed = layout.heightsAssumed;
+      toast.success(
+        `${placed.rooms} room${placed.rooms === 1 ? "" : "s"} and ${placed.openings} door${placed.openings === 1 ? "" : "s"} or openings placed. Drag rooms to match the house.` +
+          (assumed > 0 ? ` ${assumed} ceiling height${assumed === 1 ? " uses" : "s use"} the default.` : ""),
+        { duration: 6000 },
+      );
+    },
+    [activeFloor, scheduleSave],
+  );
+
   // ── RA-7091: Scan room (LiDAR) via native RoomPlan ───────
   const handleScanRoom = useCallback(async () => {
     if (!inspectionId) {
@@ -3630,6 +3870,16 @@ export function SketchEditorV2({
       )}
     >
       <evidenceRemoveConfirm.Mount />
+      {inspectionId && isDemoInspectionId(inspectionId) && (
+        <div
+          role="status"
+          data-testid="demo-sketch-banner"
+          className="flex-shrink-0 border-b border-sky-400/25 bg-sky-500/10 px-4 py-2 text-xs text-sky-100"
+        >
+          Demo job — floor plans save for this server session only (not in your
+          job database).
+        </div>
+      )}
       {/* RA-8056 — a save refused because the floor changed elsewhere. */}
       {revisionConflictLabels.length > 0 && (
         <div
@@ -3658,6 +3908,34 @@ export function SketchEditorV2({
             className="rounded border border-amber-300/40 px-3 py-1 text-amber-50 hover:bg-amber-500/20"
           >
             Reload floor plan
+          </button>
+        </div>
+      )}
+
+      {/* RA-7968 — a save refused because the job is finished. */}
+      {finishedJobNotice && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 border-b border-amber-400/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-100 flex-shrink-0"
+        >
+          <AlertTriangle size={14} className="shrink-0 text-amber-400" />
+          <p className="min-w-0 flex-1">
+            {finishedJobNotice.message}{" "}
+            {captureMode
+              ? "Your drawing is still on this screen."
+              : finishedJobNotice.kept
+                ? "Your latest floor plan is kept on this device under Sync failed."
+                : "Your latest floor plan is only on this screen. Keep this page open."}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              finishedJobFloorsRef.current.clear();
+              void flushSaveNow();
+            }}
+            className="rounded border border-amber-300/40 px-3 py-1 text-amber-50 hover:bg-amber-500/20"
+          >
+            Try saving again
           </button>
         </div>
       )}
@@ -3816,7 +4094,7 @@ export function SketchEditorV2({
                     </button>
                   </div>
                   <p className="text-[11px] text-white/50 mb-2 leading-snug">
-                    These saves hit the retry cap. Retry them, export the
+                    These saves are not on the job. Retry them, export the
                     payload to a file as backup, or discard if no longer needed.
                   </p>
                   <ul className="space-y-2 max-h-[260px] overflow-y-auto">
@@ -3850,6 +4128,11 @@ export function SketchEditorV2({
                               last try: {lastAttempt}
                             </span>
                           </div>
+                          {isParkedByFinishedJob(entry) && (
+                            <p className="mb-1 text-[11px] text-amber-300">
+                              This job is finished. Retry once it is reopened.
+                            </p>
+                          )}
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
@@ -3945,19 +4228,20 @@ export function SketchEditorV2({
         </div>
       </div>
 
+      {pinIsSomeoneElses && <DraftAuthorNotice />}
       {pendingPinPhoto && (
         <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-white/80">
           <span className="flex-1">{pendingPinPhoto.error ?? "Photo attachment and floor pin are not both verified."} Keep this page open or save an original copy.</span>
           <button type="button" disabled={evidenceUploading} onClick={() => void placePendingPinPhoto(pendingPinPhoto)} className="rounded border px-2 py-1 disabled:opacity-50">Retry photo pin</button>
           <button type="button" onClick={savePendingPinPhotoCopy} className="rounded border px-2 py-1">Save original copy</button>
-          <button type="button" disabled={evidenceUploading} onClick={discardPendingPinPhoto} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending selection</button>
+          <button type="button" disabled={evidenceUploading || pinIsSomeoneElses} onClick={discardPendingPinPhoto} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending selection</button>
         </div>
       )}
       {pendingExistingPin && (
         <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-white/80">
           <span className="flex-1">{pendingExistingPin.error ?? "Existing photo pin is not yet verified."} The photo remains on this job. Check this floor before placing it again.</span>
           <button type="button" disabled={evidenceUploading} onClick={() => void placePendingExistingPin(pendingExistingPin)} className="rounded border px-2 py-1 disabled:opacity-50">Retry existing photo pin</button>
-          <button type="button" disabled={evidenceUploading} onClick={discardPendingExistingPin} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending pin</button>
+          <button type="button" disabled={evidenceUploading || pinIsSomeoneElses} onClick={discardPendingExistingPin} className="rounded border border-red-500 px-2 py-1 disabled:opacity-50">Clear pending pin</button>
         </div>
       )}
 
@@ -4255,6 +4539,11 @@ export function SketchEditorV2({
             }}
             inspectionId={inspectionId}
             floorNumber={activeFloor?.floor.floorNumber ?? 0}
+            onBuildFromRoomList={
+              guided ? undefined : (layout) => handleBuildFromRoomList(layout)
+            }
+            roomListSeed={roomListSeed.text}
+            roomListSeedCount={roomListSeed.count}
             onImportUnderlay={() => {
               setStartOverlayDismissed(true);
               underlayPanelRef.current?.scrollIntoView({
@@ -4306,6 +4595,7 @@ export function SketchEditorV2({
           materials={materials}
           country={country}
           inspectionId={inspectionId}
+          propertyYearBuilt={effectivePropertyYearBuilt}
           aiRaisedAcm={jobHasAiRaisedAcm(existingEvidencePhotos)}
           onCountryChange={(c) => {
             setCountry(c);

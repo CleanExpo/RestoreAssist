@@ -19,7 +19,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { getStatusConfig } from "@/lib/invoice-status";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
-import { inheritGstRate } from "@/lib/invoices/inherit-gst-rate";
+import { formatDate, formatMoney, getCurrency } from "@/lib/locale/format";
 import toast from "react-hot-toast";
 import { useAsyncAction } from "@/lib/client/use-async-action";
 import { apiErrorMessage } from "@/lib/api-error-message";
@@ -35,7 +35,7 @@ interface InvoiceSummary {
   customerEmail: string;
   invoiceDate: string;
   dueDate: string;
-  lineItems?: Array<{ gstRate?: number | null }>;
+  currency?: string | null;
 }
 
 interface VariationInvoice {
@@ -43,6 +43,7 @@ interface VariationInvoice {
   invoiceNumber: string;
   status: string;
   totalIncGST: number;
+  currency?: string | null;
   subtotalExGST: number;
   notes?: string;
   createdAt: string;
@@ -74,20 +75,8 @@ const EMPTY_FORM: VariationForm = {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function formatAUD(cents: number): string {
-  return new Intl.NumberFormat("en-AU", {
-    style: "currency",
-    currency: "AUD",
-  }).format(cents / 100);
-}
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-AU", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
+const countryOf = (document: { currency?: string | null }) =>
+  document.currency === "NZD" ? "NZ" : "AU";
 
 // ─── Loading Skeleton ─────────────────────────────────────────────────────────
 
@@ -139,24 +128,19 @@ export default function InvoiceVariationsPage({
 
   const fetchData = async () => {
     try {
-      const [invoiceRes, variationsRes] = await Promise.all([
-        fetch(`/api/invoices/${id}`),
-        fetch(`/api/invoices/${id}/variations`),
-      ]);
-
-      if (!invoiceRes.ok) {
+      // One answer holds the original invoice and all its variations, whichever
+      // of them this page was opened from.
+      const res = await fetch(`/api/invoices/${id}/variations`);
+      if (res.status === 404) {
         toast.error("Invoice not found");
         router.push("/dashboard/invoices");
         return;
       }
+      const { original, variations: family } = res.ok ? await res.json() : {};
+      if (!original) throw new Error("not loaded");
 
-      const invoiceData = await invoiceRes.json();
-      const variationsData = variationsRes.ok
-        ? await variationsRes.json()
-        : { variations: [] };
-
-      setInvoice(invoiceData);
-      setVariations(variationsData.variations ?? []);
+      setInvoice(original);
+      setVariations(family ?? []);
     } catch {
       toast.error("Failed to load invoice data");
     } finally {
@@ -190,14 +174,16 @@ export default function InvoiceVariationsPage({
         description: `[${adjustmentLabel}] ${form.reason.trim()}`,
         quantity: 1,
         unitPrice,
-        gstRate: inheritGstRate(invoice?.lineItems),
+        // No gstRate: the server takes the original invoice's own rate.
       },
     ];
 
     const notes = form.notes.trim() || undefined;
 
     try {
-      const res = await fetch(`/api/invoices/${id}/variations`, {
+      // Sent to the original on screen, so the figures shown are the ones used:
+      // if it has since been deleted, the save is refused.
+      const res = await fetch(`/api/invoices/${invoice?.id}/variations`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -246,6 +232,7 @@ export default function InvoiceVariationsPage({
   if (!invoice) return null;
 
   const statusCfg = getStatusConfig(invoice.status);
+  const country = countryOf(invoice);
 
   return (
     <div className="max-w-9xl mx-auto p-6 space-y-6">
@@ -282,10 +269,10 @@ export default function InvoiceVariationsPage({
           <p>
             Total:{" "}
             <span className="font-semibold text-foreground">
-              {formatAUD(invoice.totalIncGST)}
+              {formatMoney(invoice.totalIncGST, country)}
             </span>
           </p>
-          <p>Due: {formatDate(invoice.dueDate)}</p>
+          <p>Due: {formatDate(new Date(invoice.dueDate), country)}</p>
         </CardContent>
       </Card>
 
@@ -370,7 +357,7 @@ export default function InvoiceVariationsPage({
                   {/* Amount */}
                   <div className="space-y-1.5">
                     <label className="text-sm font-medium">
-                      Amount (AUD, ex GST){" "}
+                      Amount ({getCurrency(country)}, ex GST){" "}
                       <span className="text-destructive">*</span>
                     </label>
                     <Input
@@ -433,7 +420,10 @@ export default function InvoiceVariationsPage({
         <div className="space-y-3">
           {variations.map((v, index) => {
             const vStatusCfg = getStatusConfig(v.status);
-            const delta = getVariationAmountDisplay(v.totalIncGST);
+            const delta = getVariationAmountDisplay(
+              v.totalIncGST,
+              countryOf(v),
+            );
             const firstLineItem = v.lineItems[0];
 
             return (
@@ -466,7 +456,7 @@ export default function InvoiceVariationsPage({
                       )}
 
                       <p className="text-xs text-muted-foreground">
-                        Created {formatDate(v.createdAt)}
+                        Created {formatDate(new Date(v.createdAt), country)}
                       </p>
                     </div>
 
