@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 
@@ -46,7 +47,7 @@ export async function DELETE(request: NextRequest) {
     const clients = await prisma.client.findMany({
       where: {
         id: { in: ids },
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
       take: ids.length,
     });
@@ -62,7 +63,7 @@ export async function DELETE(request: NextRequest) {
     await prisma.client.deleteMany({
       where: {
         id: { in: ids },
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 

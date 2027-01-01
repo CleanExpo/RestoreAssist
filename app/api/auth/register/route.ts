@@ -11,10 +11,7 @@ import { logSecurityEvent, extractRequestContext } from "@/lib/security-audit";
 import { rejectIfBreached } from "@/lib/auth/password-breach";
 import { verifyBotId } from "@/lib/auth/botid";
 import { track } from "@/lib/analytics/track";
-import {
-  FIRST_TOUCH_COOKIE,
-  parseFirstTouch,
-} from "@/lib/analytics/attribution";
+import { signupAttribution } from "@/lib/analytics/attribution";
 import { recordPublicFunnelEvent } from "@/lib/analytics/record-signup-funnel";
 import { apiError } from "@/lib/api-errors";
 import { PRICING_CONFIG } from "@/lib/pricing";
@@ -319,15 +316,11 @@ export async function POST(request: NextRequest) {
         track(updatedUser.id, "signup_completed", {
           hasOrganization: true,
           method: "credentials",
-          attribution: parseFirstTouch(
-            request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
-          ),
+          attribution: signupAttribution(request.headers),
         }).catch(() => {}),
         recordPublicFunnelEvent({
           eventName: "signup_succeeded",
-          attribution: parseFirstTouch(
-            request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
-          ),
+          attribution: signupAttribution(request.headers),
           userId: updatedUser.id,
         }).catch(() => {}),
       ]);

@@ -32,7 +32,9 @@
  * error is surfaced via Vercel runtime logs.
  */
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import type { AiProvider } from "@/lib/usage/log-usage";
 
 const DEFAULT_DAILY_BUDGET_USD = 50;
 
@@ -44,6 +46,8 @@ export interface CheckWorkspaceBudgetArgs {
   budgetOverrideUsd?: number;
 }
 
+export type BudgetRefusalReason = "over_budget" | "check_unavailable";
+
 export type BudgetCheckResult =
   | {
       ok: true;
@@ -53,6 +57,12 @@ export type BudgetCheckResult =
     }
   | {
       ok: false;
+      /**
+       * over_budget: today's spend plus this request passes the cap.
+       * check_unavailable: the datastore could not be read, so the request is
+       * blocked (fail closed) and the budget figures below are not real spend.
+       */
+      reason: BudgetRefusalReason;
       error: string;
       budgetUsd: number;
       spentTodayUsd: number;
@@ -89,9 +99,34 @@ export class BudgetExceededError extends Error {
   }
 }
 
+type BudgetDb = Pick<typeof prisma, "workspace" | "aiUsageLog">;
+
+/** Read-only budget check. Prefer reserveWorkspaceBudget before an AI call. */
 export async function checkWorkspaceBudget(
   args: CheckWorkspaceBudgetArgs,
 ): Promise<BudgetCheckResult> {
+  return evaluateWorkspaceBudget(prisma, args);
+}
+
+async function evaluateWorkspaceBudget(
+  db: BudgetDb,
+  args: CheckWorkspaceBudgetArgs,
+): Promise<BudgetCheckResult> {
+  // An estimate that is not a finite number is a caller fault: refuse it (fail
+  // closed) rather than pass it or write a non-numeric hold. A negative one is
+  // read as no cost here; reserveWorkspaceBudget refuses it before any hold.
+  if (typeof args.estimatedCostUsd !== "number" || !Number.isFinite(args.estimatedCostUsd)) {
+    console.error("[ai.budget-guard] invalid estimate refused", args.estimatedCostUsd);
+    const envBudget = parseEnvBudget();
+    return {
+      ok: false,
+      reason: "check_unavailable",
+      error: UNAVAILABLE,
+      budgetUsd: envBudget,
+      spentTodayUsd: envBudget,
+      remainingUsd: 0,
+    };
+  }
   // Read budget — caller override wins, then per-workspace, then env default.
   let budgetUsd: number;
   if (
@@ -102,7 +137,7 @@ export async function checkWorkspaceBudget(
   } else {
     let workspaceBudget: number | null = null;
     try {
-      const ws = await prisma.workspace.findUnique({
+      const ws = await db.workspace.findUnique({
         where: { id: args.workspaceId },
         select: { aiDailyBudgetUsd: true },
       });
@@ -114,6 +149,7 @@ export async function checkWorkspaceBudget(
       const envBudget = parseEnvBudget();
       return {
         ok: false,
+        reason: "check_unavailable",
         error:
           "AI budget check unavailable (datastore error); request blocked to prevent uncapped spend",
         budgetUsd: envBudget,
@@ -128,7 +164,7 @@ export async function checkWorkspaceBudget(
   const startOfDay = startOfTodayUTC();
   let spentTodayUsd = 0;
   try {
-    const aggregate = await prisma.aiUsageLog.aggregate({
+    const aggregate = await db.aiUsageLog.aggregate({
       _sum: { estimatedCostUsd: true },
       where: {
         workspaceId: args.workspaceId,
@@ -137,12 +173,14 @@ export async function checkWorkspaceBudget(
       },
     });
     spentTodayUsd = aggregate._sum.estimatedCostUsd ?? 0;
+    if (!isValidUsdAmount(spentTodayUsd)) throw new Error(`unusable spend total ${spentTodayUsd}`);
   } catch (err) {
     console.error("[ai.budget-guard] usage aggregate failed", err);
     // Fail closed: without today's spend total the guard can't prove the
     // request stays under budget. Block it and treat the workspace as at-cap.
     return {
       ok: false,
+      reason: "check_unavailable",
       error:
         "AI budget check unavailable (datastore error); request blocked to prevent uncapped spend",
       budgetUsd,
@@ -151,12 +189,16 @@ export async function checkWorkspaceBudget(
     };
   }
 
-  const projectedSpend = spentTodayUsd + Math.max(0, args.estimatedCostUsd);
-  const remainingUsd = Math.max(0, budgetUsd - spentTodayUsd);
+  // Compared in whole nano-dollars, never raw floats: 0.10 + 0.20 > 0.30 in
+  // floating point, which refused a request for exactly what was left.
+  const budgetUnits = toUsdUnits(budgetUsd);
+  const spentUnits = toUsdUnits(spentTodayUsd);
+  const remainingUsd = fromUsdUnits(Math.max(0, budgetUnits - spentUnits));
 
-  if (projectedSpend > budgetUsd) {
+  if (spentUnits + toUsdUnits(Math.max(0, args.estimatedCostUsd)) > budgetUnits) {
     return {
       ok: false,
+      reason: "over_budget",
       error: `Workspace AI budget exceeded: spent $${spentTodayUsd.toFixed(2)} today, this request adds $${args.estimatedCostUsd.toFixed(2)}, daily cap is $${budgetUsd.toFixed(2)}. Resets at 00:00 UTC.`,
       budgetUsd,
       spentTodayUsd,
@@ -170,6 +212,117 @@ export async function checkWorkspaceBudget(
     spentTodayUsd,
     remainingUsd,
   };
+}
+
+// ─── Reservations ────────────────────────────────────────────────────────────
+
+export interface ReserveWorkspaceBudgetArgs extends CheckWorkspaceBudgetArgs {
+  provider: AiProvider;
+  model: string;
+  taskType: string;
+  memberId?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export type ReserveWorkspaceBudgetResult =
+  | (Extract<BudgetCheckResult, { ok: true }> & { reservationId: string })
+  | Extract<BudgetCheckResult, { ok: false }>;
+
+const UNAVAILABLE =
+  "AI budget check unavailable (datastore error); request blocked to prevent uncapped spend";
+
+/**
+ * Check the daily budget AND reserve the estimated cost in one step.
+ *
+ * Runs under a per-workspace transaction lock, so two requests arriving
+ * together can't both pass the same check: the second waits, then sees the
+ * first one's reservation in today's total. The reservation is a usage row at
+ * the estimated cost; settleAiUsage() replaces it with the real figures after
+ * the call. If settling never happens (crash, failed write), the estimate
+ * stays counted: the cap errs on the side of overcounting, never
+ * undercounting.
+ */
+export async function reserveWorkspaceBudget(
+  args: ReserveWorkspaceBudgetArgs,
+): Promise<ReserveWorkspaceBudgetResult> {
+  // A hold is written as money: never a negative, NaN or infinite amount.
+  if (!isValidUsdAmount(args.estimatedCostUsd)) {
+    console.error("[ai.budget-guard] invalid hold refused", args.estimatedCostUsd);
+    const envBudget = parseEnvBudget();
+    return {
+      ok: false,
+      reason: "check_unavailable",
+      error: UNAVAILABLE,
+      budgetUsd: envBudget,
+      spentTodayUsd: envBudget,
+      remainingUsd: 0,
+    };
+  }
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${args.workspaceId}))`;
+      const result = await evaluateWorkspaceBudget(tx, args);
+      if (!result.ok) return result;
+      const row = await tx.aiUsageLog.create({
+        data: {
+          // Stamped now, after the lock: a default would use the
+          // transaction's start time, which can fall in the previous UTC day
+          // when the lock wait crosses midnight.
+          createdAt: new Date(),
+          workspaceId: args.workspaceId,
+          memberId: args.memberId ?? null,
+          provider: args.provider,
+          model: args.model,
+          taskType: args.taskType,
+          inputTokens: 0,
+          outputTokens: 0,
+          estimatedCostUsd: args.estimatedCostUsd,
+          latencyMs: 0,
+          success: true,
+          metadata: {
+            ...(args.metadata ?? {}),
+            reservation: "pending",
+            reservedUsd: args.estimatedCostUsd,
+          } as Prisma.InputJsonValue,
+        },
+        select: { id: true },
+      });
+      return { ...result, reservationId: row.id };
+    });
+  } catch (err) {
+    console.error("[ai.budget-guard] reservation failed", err);
+    const envBudget = parseEnvBudget();
+    return {
+      ok: false,
+      reason: "check_unavailable",
+      error: UNAVAILABLE,
+      budgetUsd: envBudget,
+      spentTodayUsd: envBudget,
+      remainingUsd: 0,
+    };
+  }
+}
+
+// ─── money ───────────────────────────────────────────────────────────────────
+
+/**
+ * Whole nano-dollars: fine enough for the cheapest configured rate ($0.01 per
+ * million tokens is 10 units a token) and exact as an integer up to $9M.
+ */
+const USD_UNITS = 1_000_000_000;
+
+/** A finite amount of money that is not negative. */
+export function isValidUsdAmount(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/** USD to whole units for comparison; invalid amounts count as nothing spent. */
+export function toUsdUnits(usd: number): number {
+  return isValidUsdAmount(usd) ? Math.round(usd * USD_UNITS) : 0;
+}
+
+function fromUsdUnits(units: number): number {
+  return units / USD_UNITS;
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────

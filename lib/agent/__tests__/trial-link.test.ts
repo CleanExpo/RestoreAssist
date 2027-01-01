@@ -47,7 +47,8 @@ describe("trial link", () => {
     );
     expect(started.status).toBe(307);
     expect(started.headers.get("location")).toBe("/signup?ref=a");
-    expect(started.headers.get("set-cookie") ?? "").toContain("ra_ft=");
+    // RA-9288: a campaign is remembered only after the visitor allows it.
+    expect(started.headers.get("set-cookie")).toBeNull();
 
     const alias = trialAlias(new NextRequest("https://restoreassist.app/trial"));
     expect(alias.status).toBe(307);

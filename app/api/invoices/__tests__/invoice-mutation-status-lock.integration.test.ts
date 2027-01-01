@@ -36,6 +36,7 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
 import { prisma } from "@/lib/prisma";
+import { deleteInvoiceUrl } from "@/lib/invoices/delete-invoice-url";
 import { POST } from "../route";
 import { DELETE, PUT } from "../[id]/route";
 
@@ -60,29 +61,37 @@ async function createDraft(quantity: number): Promise<string> {
         dueDate: new Date(Date.now() + 864e5).toISOString(),
         lineItems: [{ description: "Drying", quantity, unitPrice: 10000 }],
       }),
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "Idempotency-Key": crypto.randomUUID() },
     }),
   );
   expect(res.status).toBe(201);
   return (await res.json()).invoice.id as string;
 }
 
-function put(invoiceId: string, body: Record<string, unknown>) {
+async function put(invoiceId: string, body: Record<string, unknown>) {
   asOwner();
+  const { updatedAt } = await prisma.invoice.findUniqueOrThrow({
+    where: { id: invoiceId },
+    select: { updatedAt: true },
+  });
   return PUT(
     new NextRequest(`http://localhost/api/invoices/${invoiceId}`, {
       method: "PUT",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ expectedUpdatedAt: updatedAt, ...body }),
       headers: { "content-type": "application/json" },
     }),
     { params: Promise.resolve({ id: invoiceId }) },
   );
 }
 
-function del(invoiceId: string) {
+async function del(invoiceId: string) {
   asOwner();
+  const { updatedAt } = await prisma.invoice.findUniqueOrThrow({
+    where: { id: invoiceId },
+    select: { updatedAt: true },
+  });
   return DELETE(
-    new NextRequest(`http://localhost/api/invoices/${invoiceId}`, {
+    new NextRequest(`http://localhost${deleteInvoiceUrl({ id: invoiceId, updatedAt: updatedAt.toISOString() })}`, {
       method: "DELETE",
     }),
     { params: Promise.resolve({ id: invoiceId }) },

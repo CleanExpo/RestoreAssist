@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
 const SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
@@ -139,7 +141,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const incidents = await prisma.wHSIncident.findMany({
-      where: { userId: session.user.id },
+      where: await ownRecords(session.user.id),
       select: incidentSelect,
       orderBy: { incidentDate: "desc" },
       take: 200,
@@ -186,7 +188,7 @@ export async function POST(request: NextRequest) {
 
     if (data.inspectionId) {
       const inspection = await prisma.inspection.findFirst({
-        where: { id: data.inspectionId, userId: session.user.id },
+        where: { id: data.inspectionId, ...(await ownRecords(session.user.id)) },
         select: { id: true },
       });
       if (!inspection) {
@@ -198,20 +200,24 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const created = await prisma.wHSIncident.create({
-      data: {
-        userId: session.user.id,
-        incidentType: data.incidentType,
-        severity: data.severity,
-        status: data.status,
-        incidentDate,
-        location: data.location ?? null,
-        description: data.description ?? null,
-        injuredParty: data.injuredParty ?? null,
-        injuryDescription: data.injuryDescription ?? null,
-        inspectionId: data.inspectionId ?? null,
-      },
-      select: incidentSelect,
+    const userId = session.user.id;
+    const created = await prisma.$transaction(async (tx) => {
+      await lockInspectionIncidents(tx, data.inspectionId);
+      return tx.wHSIncident.create({
+        data: {
+          userId,
+          incidentType: data.incidentType,
+          severity: data.severity,
+          status: data.status,
+          incidentDate,
+          location: data.location ?? null,
+          description: data.description ?? null,
+          injuredParty: data.injuredParty ?? null,
+          injuryDescription: data.injuryDescription ?? null,
+          inspectionId: data.inspectionId ?? null,
+        },
+        select: incidentSelect,
+      });
     });
 
     return NextResponse.json(

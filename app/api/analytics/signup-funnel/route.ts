@@ -1,13 +1,14 @@
 /**
  * Records signup_submitted only. Views are written by the sign-up page.
  * Success and the first report are written by the account and report paths.
- * Attribution comes from the existing first-touch cookie, not the body.
+ * Attribution is the campaign the visitor let us remember, or else this
+ * request's own address, kept without a user id. Never the body.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import {
-  FIRST_TOUCH_COOKIE,
-  attributionForRequest,
+  firstTouchFromUrl,
+  signupAttribution,
   siteHostFromHeaders,
 } from "@/lib/analytics/attribution";
 import { recordPublicFunnelEventWithin } from "@/lib/analytics/record-signup-funnel";
@@ -50,8 +51,7 @@ export async function POST(request: NextRequest) {
 
   await recordPublicFunnelEventWithin({
     eventName: "signup_submitted",
-    attribution: attributionForRequest({
-      cookie: request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
+    attribution: signupAttribution(request.headers) ?? firstTouchFromUrl({
       searchParams: request.nextUrl.searchParams,
       referrer: request.headers.get("referer"),
       siteHost: siteHostFromHeaders(request.headers),

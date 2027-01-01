@@ -42,7 +42,9 @@ export async function GET(
         isBaseline: true,
       },
       orderBy: { recordedAt: "desc" },
-      take: 200,
+      // RA-9362: a late reading is filed under the time it was taken, so a wet
+      // spot can sit behind many newer rows. Far above any real job.
+      take: 5000,
     });
 
     const readiness = assessDryingReadiness(

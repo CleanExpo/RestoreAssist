@@ -79,6 +79,7 @@ export function PublicAssistantOrb() {
       className="fixed right-6 bottom-6 z-[100]"
       size={64}
       greetingText={MARGOT_WELCOME}
+      suppressAutoGreeting={pathname === "/report-check" || pathname === "/report-check/"}
     />
   );
 }

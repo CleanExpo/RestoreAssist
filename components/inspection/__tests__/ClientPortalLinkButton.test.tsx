@@ -87,4 +87,13 @@ describe("ClientPortalLinkButton", () => {
       screen.queryByLabelText("Client portal link"),
     ).not.toBeInTheDocument();
   });
+
+  it("tells a caller who cannot see prices who can send it, and offers no button", () => {
+    const f = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", f);
+    const { container } = render(<ClientPortalLinkButton inspectionId="i1" moneyWithheld />);
+    expect(container).toHaveTextContent(/only an owner or manager can send/i);
+    expect(container.querySelector("button")).toBeNull();
+    expect(f).not.toHaveBeenCalled();
+  });
 });

@@ -12,13 +12,31 @@ import {
   clientPortalPrimaryButton,
   clientPortalMuted,
 } from "@/lib/portal/client-portal-theme";
+import { CLIENT_LINK_MANAGERS_ONLY } from "@/lib/portal/client-link-permission";
 import { cn } from "@/lib/utils";
+
+interface ClientPortalLinkButtonProps {
+  inspectionId: string;
+  /** The job was sent without prices: this caller may not send the link. */
+  moneyWithheld?: boolean;
+}
 
 export function ClientPortalLinkButton({
   inspectionId,
-}: {
-  inspectionId: string;
-}) {
+  moneyWithheld = false,
+}: ClientPortalLinkButtonProps) {
+  if (moneyWithheld) {
+    return (
+      <section className={`${clientPortalPanelPadding} space-y-1`}>
+        <p className="text-sm font-semibold text-white/95">Client portal</p>
+        <p className={clientPortalMuted}>{CLIENT_LINK_MANAGERS_ONLY}</p>
+      </section>
+    );
+  }
+  return <SendClientPortalLink inspectionId={inspectionId} />;
+}
+
+function SendClientPortalLink({ inspectionId }: { inspectionId: string }) {
   const [busy, setBusy] = useState(false);
   const [url, setUrl] = useState<string | null>(null);
   const [message, setMessage] = useState("");

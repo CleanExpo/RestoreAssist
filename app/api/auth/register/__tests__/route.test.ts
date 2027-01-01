@@ -17,6 +17,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setMarketing } from "@/lib/analytics/attribution";
 import { NextRequest } from "next/server";
 
 const bcryptHash = vi.fn().mockResolvedValue("hashed-password");
@@ -68,6 +69,8 @@ vi.mock("@/lib/security-audit", () => ({
 vi.mock("@/lib/workspace/provision", () => ({
   ensureWorkspaceForUser: (...args: unknown[]) => ensureWorkspaceForUser(...args),
 }));
+const recordPublicFunnelEvent = vi.hoisted(() => vi.fn(async (_event: unknown) => {}));
+vi.mock("@/lib/analytics/record-signup-funnel", () => ({ recordPublicFunnelEvent }));
 vi.mock("@/lib/analytics/track", () => ({
   track: (...args: unknown[]) => track(...args),
 }));
@@ -88,11 +91,11 @@ vi.mock("@/lib/prisma", () => ({
 
 import { POST } from "../route";
 
-function makeRequest(body: Record<string, unknown>) {
+function makeRequest(body: Record<string, unknown>, cookie?: string) {
   return new NextRequest("http://localhost/api/auth/register", {
     method: "POST",
     body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(cookie ? { cookie } : {}) },
   });
 }
 
@@ -252,6 +255,59 @@ describe("POST /api/auth/register — active invitation identity", () => {
   });
 });
 
+describe("POST /api/auth/register — marketing permission", () => {
+  it.each(["duplicate-click-id", "allow-v1", "decline-v1", "invalid", "", "allow-last", "decline-last", "two-touches", "two-allows"])("tracks only the permitted campaign for %s", async (pref) => {
+    userFindUnique.mockResolvedValue(null);
+    txUserCreate.mockResolvedValue({ id: "user-1" });
+    txOrgCreate.mockResolvedValue({ id: "org-1" });
+    txUserUpdate.mockResolvedValue({
+      id: "user-1", email: VALID_BODY.email, name: VALID_BODY.name, organizationId: "org-1",
+    });
+    const touch = { source: "café", campaign: "10%25", landing: "/report-check" };
+    const mark = "ra_ft=v1." + encodeURIComponent(JSON.stringify(touch));
+    const allow = "ra_marketing=allow-v1";
+    const deny = "ra_marketing=decline-v1";
+    const variants: Record<string, string> = {
+      "allow-last": deny + "; " + allow,
+      "decline-last": allow + "; " + deny,
+      "two-touches": mark + "; " + allow,
+      "two-allows": allow + "; " + allow,
+    };
+    const permission = variants[pref] ?? (pref ? "ra_marketing=" + pref : "");
+    let cookie = [mark, permission].filter(Boolean).join("; ");
+    if (pref === "duplicate-click-id") {
+      const jar = new Map<string, string>();
+      const doc = {
+        referrer: "",
+        get cookie() { return [...jar.values()].join("; "); },
+        set cookie(value: string) {
+          const pair = value.split(";", 1)[0];
+          jar.set(pair.slice(0, pair.indexOf("=")), pair);
+        },
+      };
+      const page = new URL("https://example.com/report-check?gclid=one&gclid=syntheticID&utm_source=caf%C3%A9&utm_content=prefix-syntheticID");
+      expect(setMarketing(doc, page, "allow")).toBe("allow");
+      cookie = doc.cookie;
+      expect(decodeURIComponent(cookie)).not.toContain("syntheticID");
+    }
+    const request = makeRequest(VALID_BODY, cookie);
+    expect((await POST(request)).status).toBe(201);
+    expect(track).toHaveBeenCalledTimes(1);
+    expect(track).toHaveBeenCalledWith("user-1", "signup_completed", {
+      method: "credentials", hasOrganization: true,
+      attribution: pref === "duplicate-click-id"
+        ? { source: "café", landing: "/report-check", at: expect.any(String) }
+        : pref === "allow-v1" ? touch : null,
+    });
+    // The funnel row carries the same user, so it follows the same permission.
+    expect(recordPublicFunnelEvent.mock.calls).toEqual([[{
+      eventName: "signup_succeeded",
+      userId: "user-1",
+      attribution: (track.mock.calls[0][2] as { attribution: unknown }).attribution,
+    }]]);
+  });
+});
+
 describe("POST /api/auth/register — trial credit grant", () => {
   it("creates the user with TRIAL subscription state sourced from PRICING_CONFIG.free", async () => {
     userFindUnique.mockResolvedValue(null); // no existing account
@@ -279,7 +335,7 @@ describe("POST /api/auth/register — trial credit grant", () => {
     expect(createData).toMatchObject({
       role: "ADMIN",
       subscriptionStatus: "TRIAL",
-      creditsRemaining: 50,
+      creditsRemaining: 10, // founder ruling 17/12/2026
       totalCreditsUsed: 0,
       quickFillCreditsRemaining: 30,
       totalQuickFillUsed: 0,

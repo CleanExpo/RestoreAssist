@@ -76,6 +76,8 @@ function fakeDb(opts: {
       deleteMany: write("featureEntitlement.deleteMany"),
     },
     subscriptionEvent: {
+      findFirst: async ({ where }: { where: { userId: string; eventType: string } }) =>
+        events.find((e) => e.userId === where.userId && e.eventType === where.eventType) ?? null,
       // Honours the reader's payload filter, sort direction and limit the way
       // Postgres does, so a reader that drops the organisation filter, reads
       // newest first, or caps the list gets exactly what it asked for.

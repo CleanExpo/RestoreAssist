@@ -19,19 +19,20 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { averagesText, groupFigures, type ScaleAverage } from "@/lib/moisture/scale-averages";
+import { moistureText } from "@/lib/moisture/units";
 
 export type MoistureReadingLite = {
   id: string;
   location: string;
   moistureLevel: number;
+  unit?: string | null;
 };
 
 type PreviewGroup = {
   name: string;
   locations: string[];
   readingIds: string[];
-  averageMoisture: number;
-  elevatedCount: number;
   // Client-only edit state
   checked: Record<string, boolean>;
 };
@@ -40,7 +41,7 @@ type ApiGroup = {
   name: string;
   locations: string[];
   readingIds: string[];
-  averageMoisture: number;
+  averages: ScaleAverage[];
   elevatedCount: number;
 };
 
@@ -173,7 +174,7 @@ export function GroupReadingsPanel({
   const readingLabel = (id: string) => {
     const r = readings.find((x) => x.id === id);
     if (!r) return id.slice(0, 6);
-    return `${r.location} · ${r.moistureLevel}%`;
+    return `${r.location} · ${moistureText(r.moistureLevel, r.unit)}`;
   };
 
   return (
@@ -215,6 +216,10 @@ export function GroupReadingsPanel({
               const selectedCount = g.readingIds.filter(
                 (id) => g.checked[id],
               ).length;
+              // Of the readings still ticked, which are the ones to be grouped.
+              const { averages, elevatedCount } = groupFigures(
+                readings.filter((r) => g.checked[r.id]),
+              );
               return (
                 <div
                   key={idx}
@@ -235,15 +240,15 @@ export function GroupReadingsPanel({
                       className="h-8 text-sm font-medium"
                     />
                     <Badge variant="secondary" className="shrink-0">
-                      avg {g.averageMoisture}%
+                      avg {averagesText(averages)}
                     </Badge>
-                    {g.elevatedCount > 0 && (
+                    {elevatedCount > 0 && (
                       <Badge
                         variant="destructive"
                         className="shrink-0"
-                        title="Readings at or above 16%MC"
+                        title="Readings at or above 16%, a starting guide only"
                       >
-                        {g.elevatedCount} elevated
+                        {elevatedCount} elevated
                       </Badge>
                     )}
                   </div>

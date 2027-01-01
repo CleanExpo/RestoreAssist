@@ -34,7 +34,71 @@ vi.mock("@/lib/security-audit", () => ({
 }));
 vi.mock("@/lib/billing/constants", () => ({ TRIAL_DAYS: 15 }));
 
+const signup = vi.hoisted(() => ({ headers: vi.fn(), track: vi.fn() }));
+vi.mock("next/headers", () => ({ headers: signup.headers }));
+const recordPublicFunnelEventWithin = vi.hoisted(() => vi.fn(async (_event: unknown) => {}));
+vi.mock("@/lib/analytics/record-signup-funnel", () => ({ recordPublicFunnelEventWithin }));
+vi.mock("@/lib/analytics/track", () => ({ track: signup.track }));
+
+import { NextRequest } from "next/server";
+import { setMarketing } from "@/lib/analytics/attribution";
 import { authOptions } from "@/lib/auth";
+
+describe("OAuth signup marketing permission", () => {
+  it.each(["duplicate-click-id", "allow-v1", "decline-v1", "invalid", "", "unavailable", "allow-last", "decline-last", "two-touches", "two-allows"])(
+    "tracks only the permitted campaign for %s",
+    async (pref) => {
+      vi.clearAllMocks();
+      const touch = { source: "café", campaign: "10%25", landing: "/report-check" };
+      const mark = "ra_ft=v1." + encodeURIComponent(JSON.stringify(touch));
+      const allow = "ra_marketing=allow-v1";
+      const deny = "ra_marketing=decline-v1";
+      const variants: Record<string, string> = {
+        "allow-last": deny + "; " + allow,
+        "decline-last": allow + "; " + deny,
+        "two-touches": mark + "; " + allow,
+        "two-allows": allow + "; " + allow,
+      };
+      const permission = variants[pref] ?? (pref ? "ra_marketing=" + pref : "");
+      let cookie = [mark, permission].filter(Boolean).join("; ");
+      if (pref === "duplicate-click-id") {
+        const jar = new Map<string, string>();
+        const doc = {
+          referrer: "",
+          get cookie() { return [...jar.values()].join("; "); },
+          set cookie(value: string) {
+            const pair = value.split(";", 1)[0];
+            jar.set(pair.slice(0, pair.indexOf("=")), pair);
+          },
+        };
+        const page = new URL("https://example.com/report-check?gclid=one&gclid=syntheticID&utm_source=caf%C3%A9&utm_content=prefix-syntheticID");
+        expect(setMarketing(doc, page, "allow")).toBe("allow");
+        cookie = doc.cookie;
+        expect(decodeURIComponent(cookie)).not.toContain("syntheticID");
+      }
+      const request = new NextRequest("https://example.com/", { headers: { cookie } });
+      signup.headers.mockImplementation(async () => {
+        if (pref === "unavailable") throw new Error("no request");
+        return request.headers;
+      });
+
+      await authOptions.events!.createUser!({ user: { id: "oauth-1", email: "test@example.com" } });
+      expect(signup.track).toHaveBeenCalledTimes(1);
+      expect(signup.track).toHaveBeenCalledWith("oauth-1", "signup_completed", {
+        method: "oauth", hasOrganization: false,
+        attribution: pref === "duplicate-click-id"
+        ? { source: "café", landing: "/report-check", at: expect.any(String) }
+        : pref === "allow-v1" ? touch : null,
+      });
+      // The funnel row carries the same user, so it follows the same permission.
+      expect(recordPublicFunnelEventWithin.mock.calls).toEqual([[{
+        eventName: "signup_succeeded",
+        userId: "oauth-1",
+        attribution: signup.track.mock.calls[0][2].attribution,
+      }]]);
+    },
+  );
+});
 
 describe("NextAuth OAuth account identity boundary", () => {
   beforeEach(() => {

@@ -161,6 +161,8 @@ describe("RA-7549 Stripe-path CTA honesty (RA-7541 class)", () => {
     expect(signupNoJsFallbackText()).toContain(
       `${PRICING_CONFIG.free.trialDays} days`,
     );
+    expect(signupNoJsFallbackText()).toContain(PRICING_CONFIG.free.trialReportCredits + " report credits");
+    expect(signupNoJsFallbackText()).toContain("JavaScript is required to start");
     expect(signupNoJsFallbackText()).toContain("No credit card required");
     expect(signupNoJsFallbackText()).toContain(
       `$${PRICING_CONFIG.pricing.monthly.amount} AUD`,

@@ -80,6 +80,7 @@ describe("backupDueCrons away from a quarter-hour boundary", () => {
     expect(due("08:22")).toEqual([
       "cron-watchdog",
       "trial-reminders",
+      "founding-trial",
       "winback",
       "pricing-setup-reminders",
       "sync-xero-payments",

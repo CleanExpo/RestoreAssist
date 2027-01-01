@@ -1,8 +1,8 @@
-import { cookies, headers } from "next/headers";
+import { headers } from "next/headers";
 
 import {
-  FIRST_TOUCH_COOKIE,
-  attributionForRequest,
+  firstTouchFromUrl,
+  signupAttribution,
   siteHostFromHeaders,
 } from "@/lib/analytics/attribution";
 import { recordPublicFunnelEvent } from "@/lib/analytics/record-signup-funnel";
@@ -37,8 +37,7 @@ export default async function SignupPage({
     await Promise.race([
       recordPublicFunnelEvent({
         eventName: "signup_viewed",
-        attribution: attributionForRequest({
-          cookie: (await cookies()).get(FIRST_TOUCH_COOKIE)?.value,
+        attribution: signupAttribution(headerList) ?? firstTouchFromUrl({
           searchParams: params,
           referrer: headerList.get("referer"),
           siteHost: siteHostFromHeaders(headerList),
