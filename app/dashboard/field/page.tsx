@@ -41,6 +41,7 @@ import {
   getCachedJobs,
   type CachedJob,
 } from "@/lib/offline/job-cache";
+import { refreshJobPacks } from "@/lib/offline/job-pack";
 import {
   fetchOfflineReplay,
   getOfflineOwner,
@@ -247,6 +248,8 @@ export default function FieldDashboardPage() {
       setCacheAge(null);
       setIsOffline(false);
       await cacheJobs(enriched, requestOwner);
+      // Gap 2: keep these jobs openable with no signal (lib/offline/job-pack.ts).
+      void refreshJobPacks(requestOwner, enriched.map((j) => j.id));
       return { kind: "updated", message: "Jobs updated" };
     } catch (err) {
       if (!ownsOfflineEntry({ owner: requestOwner })) {
