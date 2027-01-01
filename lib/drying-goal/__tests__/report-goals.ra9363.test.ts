@@ -56,11 +56,11 @@ describe("RA-9363: one goal rule for the report and the sign-off", () => {
       const point = row({ surfaceType, unit: null, moistureLevel: dryThreshold + 2 });
       expect(first(point).goalText, surfaceType).toBe(`≤${dryThreshold}%`);
       expect(first(point).status, surfaceType).not.toBe("WITHIN GOAL");
-      // As in the sign-off, a reference saved under the guide's name doesn't set this one's goal, or the other way round.
-      for (const moistureLevel of [1, 28]) {
+      // As in the sign-off, a reference saved under one name doesn't set the other's goal. Nor does the guide stand in for it.
+      for (const moistureLevel of [1, 28, "bad"]) {
         const reference = (name: string) => row({ surfaceType: name, unit: null, isBaseline: true, moistureLevel });
         expect(first(point, reference(guide)), surfaceType).toEqual({ goalText: "—", status: "—" });
-        expect(first(row({ surfaceType: guide, unit: null }), reference(surfaceType)).goalText).toBe(`≤${dryThreshold}%`);
+        expect(first(row({ surfaceType: guide, unit: null }), reference(surfaceType))).toEqual({ goalText: "—", status: "—" });
       }
       const old = row({ surfaceType: guide, unit: null, isBaseline: true, moistureLevel: 1 });
       const newer = row({ surfaceType, unit: null, isBaseline: true, moistureLevel: 28, date: "2026-12-09T00:00:00.000Z" });

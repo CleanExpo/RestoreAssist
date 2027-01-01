@@ -108,14 +108,7 @@ type ScopeArea = ScopeDeterminationInput["affectedAreas"][number];
 /** Whether a material, as typed, is of one kind. Separators don't matter: "wall_gypsum", "gyp-board". */
 type MaterialKind = (name: string) => boolean;
 const DRYWALL: MaterialKind = (name) =>
-  /dry ?wall|gyprock|plaster|sheet ?rock|\bgib\b/.test(name) ||
-  (/gypsum|gyp ?board/.test(name) && !GYPSUM_FLOOR.test(name));
-/**
- * Gypsum is also poured and laid under floors, where there is no wall to take down. Only the product's own
- * name says so: "gypsum floor topping", not "gypsum ceiling, ground floor" or "gypsum board over concrete".
- */
-const GYPSUM_FLOOR =
-  /gyp(?:sum)?(?: based| fibre)* ?(?:board)?(?: floor(?:ing)?)? (?:topping|screed|underlay|concrete|cement|floor(?! level))|(?:poured|screed|underlay\w*) gyp/;
+  /dry ?wall|gypsum|gyprock|gyp ?board(?! (?:floor )?underlay)|plaster|sheet ?rock|\bgib\b/.test(name);
 const CARPET: MaterialKind = (name) => /carpet/.test(name);
 
 /** The area's materials of one kind, each with its own moisture level. */

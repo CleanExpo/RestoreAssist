@@ -68,8 +68,8 @@ const unitOf = (raw: Record<string, unknown>, unit: string | null) =>
 
 /**
  * The guide's own materials, as the office form spells them. A report must not
- * hold them to the looser general value. This only picks the guide's value: as in
- * the sign-off, a reference saved under one name never sets a goal for the other.
+ * hold them to the looser general value. As in the sign-off, a reference saved
+ * under one name never sets a goal for the other.
  */
 const SPELT: Record<string, string> = { drywall: "plasterboard", "particle board": "particleboard" };
 const guideName = (typed: string) => {
@@ -114,11 +114,9 @@ export function reportMoisture(source: unknown, scaleNamedElsewhere = false) {
   const goalIn = (reading: GoalReading) => {
     const { goal, why } = goalOf(reading);
     if (goal?.basis === "reference") return goal;
-    const name = guideName(reading.surfaceType);
-    // A reference that can't be used, or is saved under the guide's other name, still says the guide isn't the goal.
-    const passedOver = (r: GoalReading) =>
-      isReference(r) && (usable(r) ? name !== reading.surfaceType && materialOf(r) === name : materialOf(r) === materialOf(reading));
-    if (read.some((r) => passedOver(r.goal))) return null;
+    // The guide never stands in for a reference to the same material that can't be used, or is saved under its other name.
+    const name = guideName(materialOf(reading));
+    if (read.some((r) => isReference(r.goal) && guideName(materialOf(r.goal)) === name)) return null;
     return why === "not-in-guide" ? { target: getDryStandard(name).dryThreshold, basis: "guide" as const } : goal;
   };
 

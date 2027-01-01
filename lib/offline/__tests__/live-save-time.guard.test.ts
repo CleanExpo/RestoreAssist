@@ -89,7 +89,8 @@ function readingSaves(file: string, code: string): boolean[] {
   });
   for (const address of all.filter((node) => ts.isTemplateExpression(node) && SAVES.test(node.getText()))) {
     const named = address.parent;
-    if (!ts.isVariableDeclaration(named)) {
+    // Only a `const` keeps one address, in one block.
+    if (!ts.isVariableDeclaration(named) || !(named.parent.flags & ts.NodeFlags.Const)) {
       uses.add(address);
       continue;
     }
@@ -180,6 +181,14 @@ it("refuses the save address written any other way", () => {
   }
   // Names of files, and addresses that save something else, are not saves.
   expect(readingSaves("a.tsx", 'import { a } from "@/lib/moisture"; import("@/lib/moisture"); fetch(`/api/inspections/${id}/moisture-map`); fetch(`/api/inspections/${id}/moisture/${readingId}`);')).toEqual([]);
+});
+
+it("follows only an address that can't change or outlive its block", () => {
+  const first = "await fetch(url, { headers: { ...takenAtHeader(taken) } });";
+  const save = (kind: string) =>
+    readingSaves("a.ts", `async () => { try { ${kind} url = \`/api/inspections/\${id}/moisture\`; ${first} } catch { await fetch(url, {}); } }`);
+  expect(save("const")).toEqual([true]);
+  for (const kind of ["var", "let"]) expect(save(kind), kind).toEqual([false]);
 });
 
 it("reads .ts and .tsx files each as their own language, and refuses one it can't read", () => {

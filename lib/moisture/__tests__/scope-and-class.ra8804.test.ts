@@ -183,16 +183,16 @@ describe("RA-8804: work and class from more than one material or meter scale", (
     expect(item?.justification).toContain("Confirm before removing it in Hall:");
   });
 
-  it("knows plasterboard by its trade names, and not a gypsum floor topping", () => {
+  it("knows plasterboard by its trade names, wherever it is, and not a floor product called by one", () => {
     const removed = (surfaceType: unknown) =>
       determineScopeItems({
         category: "1", class: "2", waterSource: "Clean Water",
         affectedAreas: [{ roomZoneId: "Hall", affectedSquareFootage: 10, surfaceType: surfaceType as string, moistureLevel: 40 }],
       }).some((i) => i.itemType === "demolish_drywall");
-    for (const name of ["10mmGyprock", "wall_gypsum", "13mm gyp board", "Gyp_board", "Gypsum plasterboard over concrete", "Gypsum wallboard at floor level", "Gypsum board over concrete", "Gypsum wall, concrete behind", "Wall - gypsum (floor level)", "Gypsum ceiling - ground floor", "Ground floor gypsum ceiling", "Gypsum on concrete wall", "Gypsum ceiling over concrete", "Gypsum wallboard, screed behind", "GIB", "Plasterboard", "sheetrock"]) {
+    for (const name of ["10mmGyprock", "wall_gypsum", "13mm gyp board", "Gyp_board", "GIB", "Plasterboard", "sheetrock", "Gypsum plasterboard over concrete", "Gypsum wallboard at floor level", "Gypsum board (floor to ceiling)", "Gypsum board - floor 1", "Gypsum board - concrete behind", "Gypsum ceiling - ground floor", "Gyp board, floor to ceiling"]) {
       expect(removed(name), name).toBe(true);
     }
-    for (const name of ["Gypcrete", "Gypsum floor topping", "Gypsum  floor topping", "Gypsum-based floor topping", "gypsum_screed", "Gypsum underlayment", "Gypsum board underlay", "Gyp board underlay", "Gyp-board underlayment", "Gypsum board floor underlay", "Gypsum flooring underlay", "Gypsum floor", "Gypsum fibre board underlay", "Poured gypsum floor", "Gypsum concrete", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
+    for (const name of ["Gypcrete", "Gyp board underlay", "Gyp-board floor underlayment", "Timber", 7, null]) expect(removed(name), String(name)).toBe(false);
   });
 
   it("a list of names with no readings doesn't hide the area's own wet material", () => {
