@@ -5,7 +5,7 @@ import { CaptureAccountChangedError, sendAs } from "@/lib/offline/account-bounda
 import { useCaptureOwner } from "@/lib/offline/use-capture-owner";
 import { DraftAuthorLock } from "@/components/offline/DraftAuthorLock";
 import { useState, useEffect, useCallback } from "react";
-import { CheckCircle, Save, ArrowRight, Camera, X, Zap } from "lucide-react";
+import { CheckCircle, Save, ArrowRight, Camera, X } from "lucide-react";
 import toast from "react-hot-toast";
 
 interface Tier3QuestionsProps {
@@ -270,30 +270,6 @@ export default function Tier3Questions({
               prediction.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setResponses((prev) => ({
-                ...prev,
-                // Only fill Tier 3 advanced questions, not basic information or previous tier data
-                T3_Q1_timelineRequirements: "Within 7 days",
-                T3_Q1_timelineRequirementsOther: "",
-                T3_Q2_dryingPreferences:
-                  "Balanced (standard LGR dehumidifiers, normal airflow)",
-                T3_Q3_chemicalTreatment:
-                  "Standard antimicrobial treatment (preventative — all Category 1 losses)",
-                T3_Q4_totalAffectedArea:
-                  "Master Bedroom: 25 sqm, Ensuite: 8 sqm, Hallway: 12 sqm = 45 sqm total",
-                T3_Q5_class4DryingAssessment:
-                  "No — Class 2 (standard LGR/air mover deployment sufficient)",
-              }));
-              toast.success("Tier 3 advanced questions filled with test data");
-            }}
-            className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg transition-colors text-sm font-medium"
-          >
-            <Zap className="w-4 h-4" />
-            Quick Fill Tier 3
-          </button>
         </div>
       </div>
 
