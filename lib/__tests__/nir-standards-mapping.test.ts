@@ -113,7 +113,8 @@ describe("CLAIM_TYPE_PICKER_OPTIONS — the 4 options rendered by the picker", (
 
   it("each option labels its standard with edition+year per CLAUDE.md rule #14", () => {
     const expectedEditions: Record<string, RegExp> = {
-      WATER: /S500:2021/,
+      // Founder ruling R3 (21/12/2026, D-036): customers see the AS adoption.
+      WATER: /AS-IICRC S500:2025/,
       MOULD: /S520:2024/,
       BIOHAZARD: /S540:2023/,
       FIRE: /S700:2025/,

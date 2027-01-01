@@ -21,7 +21,7 @@ const FEATURES = [
     lane: "Desk",
     side: "left" as const,
     title: "Reports that hold up at audit",
-    body: "Produce S500:2021-aligned report drafts from what you captured on site. Every document stays under your review — professional judgement never leaves the operator.",
+    body: "Produce AS-IICRC S500:2025-aligned report drafts from what you captured on site. Every document stays under your review — professional judgement never leaves the operator.",
   },
   {
     lane: "Field",

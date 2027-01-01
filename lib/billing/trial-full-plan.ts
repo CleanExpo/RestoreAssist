@@ -2,17 +2,15 @@
  * Trial full plan — founder ruling, Phill McGurk, 30/11/2026: "Free full open
  * plan for all Business Trialing is required". Every business on a current free
  * trial, existing and new, has the full plan until its trial ends: every add-on,
- * unlimited technician seats, external integrations, and no refusal for running
- * out of report credits. Recorded as D-030 in
+ * unlimited technician seats and external integrations. Recorded as D-030 in
  * docs/architecture/RESTOREASSIST-DECISIONS.md; supersedes, for the length of
  * a trial, the rulings that kept packs off the trial and D-029 (one free
  * technician seat for 15 days).
  *
- * The client runs the system on its own AI keys. Report credits still count
- * down, and they still decide whether the platform-key fallback for a trial may
- * run (lib/ai/platform-trial-credential.ts, isFundedTrialAccount): at zero
- * credits that fallback stops, so lifting the credit refusal never moves AI
- * spend onto RestoreAssist's own key.
+ * REPORT CREDITS ARE NOT PART OF IT (founder ruling R6, Phill McGurk,
+ * 21/12/2026, D-037): the free trial is a hard limit of its report credits,
+ * whatever AI key is used. lib/report-limits.ts and lib/bulk-operations.ts no
+ * longer call this module; everything else above is unchanged.
  *
  * Read-time only. Nothing is written for the trial: when the trial ends (or the
  * owner pays and the status leaves TRIAL) every surface falls back to what the
@@ -22,8 +20,7 @@
  * (lib/entitlements/require-addon.ts), the add-on catalogue verdicts
  * (lib/billing/addon-access.ts via app/api/addons/catalog), technician seats
  * (lib/billing/technician-seats.ts), the integrations guard
- * (lib/integrations/subscription-guard.ts) and the report-credit refusals call
- * it. Do not re-derive "is this business on its trial?" anywhere else.
+ * (lib/integrations/subscription-guard.ts) call it. Do not re-derive "is this business on its trial?" anywhere else.
  *
  * The plan that counts is the BUSINESS OWNER's (the organisation owner's User
  * row), never the caller's: an invited technician has subscriptionStatus null

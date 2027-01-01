@@ -60,10 +60,9 @@ function badRequest(error: string, field: string) {
 
 export async function POST(req: NextRequest) {
   // ALLOW_TEST_HELPERS=true is required everywhere. The second key,
-  // ALLOW_TEST_HELPERS_IN_PROD_ENV=true, is only consulted when
-  // VERCEL_ENV=production (see testHelpersBlocked in ../_helpers). A host that
-  // does not set VERCEL_ENV, such as DigitalOcean, is therefore guarded by the
-  // single key ALLOW_TEST_HELPERS being absent.
+  // ALLOW_TEST_HELPERS_IN_PROD_ENV=true, is required on any production
+  // runtime (NODE_ENV or VERCEL_ENV), and the real production host is refused
+  // whatever the flags (see testHelpersBlocked in ../_helpers, D-03).
   if (testHelpersBlocked()) {
     return NextResponse.json(
       { error: "Test helpers are not enabled in this environment" },

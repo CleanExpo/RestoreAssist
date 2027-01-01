@@ -8,13 +8,14 @@
  * Stripe `price_data` at checkout, so NO pre-created Stripe product or price
  * is required.
  *
- * SCOPE: this SKU gates the manual bank-deposit payment-recording feature.
- * P1-MNY-01 built invoice card payments on Stripe Connect (Standard accounts,
- * direct charges to the firm's own Stripe account) and also requires this
- * SKU for them, but they stay OFF behind INVOICE_ONLINE_PAYMENT_ENABLED until
- * the founder enables them. While that flag is off, the customer-facing
- * description below (bank deposit only) is the true one; change it in the
- * same release that turns card payments on.
+ * SCOPE (founder ruling R2, Phill McGurk, 21/12/2026): this SKU gates ONLINE
+ * CARD payments only. Recording a manual payment (bank transfer, cash,
+ * cheque) and marking an invoice paid is part of every licence and is gated
+ * by requireActiveSubscription in app/api/invoices/[id]/payments, not by this
+ * SKU. P1-MNY-01 built invoice card payments on Stripe Connect (Standard
+ * accounts, direct charges to the firm's own Stripe account); they stay OFF
+ * behind INVOICE_ONLINE_PAYMENT_ENABLED until the founder enables them, and
+ * lib/addons/addon-guide.ts says so on the add-on card while the flag is off.
  *
  * Shared by:
  *   - app/api/addons/checkout/route.ts  (builds the subscription checkout)
@@ -41,7 +42,8 @@ export const PAYMENTS_ADDON_SUBSCRIPTION_TYPE = "payments_addon" as const;
 export const PAYMENTS_ADDON = {
   sku: PAYMENTS_SKU,
   name: "Payments Collection",
-  description: "Record client payments against invoices via bank deposit.",
+  description:
+    "Let clients pay invoices online by card, into your own Stripe account.",
   /** Dollars, AUD, GST-inclusive. */
   amount: 11.0,
   currency: "AUD",

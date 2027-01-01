@@ -1,10 +1,10 @@
 "use client";
-import { PRICING_CONFIG } from "@/lib/pricing";
 
 import { useEffect } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { RAIcon } from "@/components/brand/RAIcon";
+import { PRICING_CONFIG } from "@/lib/pricing";
 
 export default function SolutionsPage() {
   const darkMode = false;
@@ -42,10 +42,10 @@ export default function SolutionsPage() {
     {
       title: "For the restoration contractor",
       description:
-        "Capture the site while you're standing in it — photos, moisture readings, scope notes. Reports build on IICRC S500:2021 section structure from what you actually recorded, not what you reconstructed at 9pm. You review and own every decision before it leaves your business.",
+        "Capture the site while you're standing in it — photos, moisture readings, scope notes. Reports build on AS-IICRC S500:2025 section structure from what you actually recorded, not what you reconstructed at 9pm. You review and own every decision before it leaves your business.",
       benefits: [
         "Capture on site, offline when there's no signal",
-        "S500:2021 section structure",
+        "AS-IICRC S500:2025 section structure",
         "Nothing auto-submitted anywhere",
         "Your evidence stays on your job",
       ],

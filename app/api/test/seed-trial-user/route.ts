@@ -4,13 +4,14 @@
  * at specific points along the trial-expiry curve (3-day, 1-day, 0-day, etc.)
  * without waiting real-world time.
  *
- * HARD GUARD — returns 403 unless ALLOW_TEST_HELPERS === "true".
+ * HARD GUARD — returns 403 while testHelpersBlocked() (see ../_helpers).
  * Same convention as seed-inspection / sign-in-as siblings.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { apiError } from "@/lib/api-errors";
+import { vercelDeploymentTarget } from "@/lib/env";
 import { testHelpersBlocked } from "../_helpers";
 
 const Body = z.object({
@@ -27,7 +28,7 @@ export async function POST(request: NextRequest) {
   // Stricter than the shared guard: no production opt-in key exists here.
   // The shared guard adds the live app's own address (DigitalOcean never
   // sets VERCEL_ENV, so the Vercel check alone cannot see production).
-  if (testHelpersBlocked() || process.env.VERCEL_ENV === "production") {
+  if (testHelpersBlocked() || vercelDeploymentTarget() === "production") {
     return apiError(request, {
       code: "FORBIDDEN",
       message: "Test helpers disabled",

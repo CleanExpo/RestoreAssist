@@ -52,10 +52,25 @@ const RULES: { name: string; pattern: RegExp }[] = [
   { name: "internal host name", pattern: /\bHermes\b|\bMac mini\b|SOUL\.md/ },
 ];
 
+/**
+ * Exact lines a founder ruling requires, each with its reason. Founder ruling
+ * R5 (Phill McGurk, 21/12/2026, D-038): the Payments add-on is sold and
+ * labelled "Coming soon". The label has one owner; every surface imports it,
+ * so this one definition line is the only literal allowed. Any other
+ * "Coming soon" text is still refused.
+ */
+const RULING_LINES: { line: string; reason: string }[] = [
+  {
+    line: 'export const ADDON_COMING_SOON_LABEL = "Coming soon";',
+    reason: "founder ruling R5 (D-038): the Payments add-on label's one owner",
+  },
+];
+
 function findViolations(source: string): string[] {
   const code = stripComments(source);
   const hits: string[] = [];
   code.split("\n").forEach((line, i) => {
+    if (RULING_LINES.some((r) => r.line === line.trim())) return;
     for (const rule of RULES) {
       if (rule.pattern.test(line)) hits.push(`line ${i + 1}: ${rule.name}: ${line.trim()}`);
     }
@@ -85,6 +100,9 @@ describe("customer copy has no developer wording", () => {
     expect(findViolations("message: `unavailable (HTTP ${status})`")).toHaveLength(1);
     expect(findViolations('<p>HTTP 401 returned</p>')).toHaveLength(1);
     expect(findViolations('<p>Coming Soon</p>')).toHaveLength(1);
+    // R5: only the label's owner line is allowed, not the words elsewhere.
+    expect(findViolations('export const ADDON_COMING_SOON_LABEL = "Coming soon";')).toHaveLength(0);
+    expect(findViolations('const LABEL = "Coming soon";')).toHaveLength(1);
     expect(findViolations("<p>Hermes stack on the Mac mini</p>")).toHaveLength(1);
     expect(findViolations("<code>SOUL.md</code>")).toHaveLength(1);
     // Comments are exempt.

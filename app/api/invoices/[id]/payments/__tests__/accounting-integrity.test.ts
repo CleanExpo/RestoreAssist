@@ -28,6 +28,10 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/entitlements", () => ({
   requireAddon: (...args: unknown[]) => requireAddon(...args),
 }));
+// Founder ruling R2 (21/12/2026): the route is gated on a current licence.
+vi.mock("@/lib/billing/subscription-gate", () => ({
+  requireActiveSubscription: async () => null,
+}));
 // Whose business the invoice bills to is proven in entitlement-gate.test.ts.
 vi.mock("@/lib/organization-credits", () => ({ resourceBillsToCaller: async () => true }));
 vi.mock("@/lib/idempotency", () => ({

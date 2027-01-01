@@ -1,5 +1,6 @@
 /**
- * Trial full plan (founder ruling 30/11/2026, D-030) — bulk reservations.
+ * Trial bulk reservations. Founder ruling R6 (21/12/2026) overrules the trial
+ * full plan (D-030) here: the history below is kept for context.
  *
  * A business on a current trial is never refused for running short of report
  * credits, but the credits it does hold still count down. A bulk job that asks
@@ -112,71 +113,41 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
 });
 
-describe("a current trial asking for more credits than it holds", () => {
-  it("is charged the 2 credits it holds for a 3-report job, and succeeds", async () => {
+// Founder ruling R6 (21/12/2026) overrules the trial full plan's partial
+// charge: a current trial is held to all-or-nothing like every other plan.
+// The cases below assert the overruled partial charge is gone.
+describe("a current trial asking for more credits than it holds (R6: all or nothing)", () => {
+  it("is refused, and charged nothing, for a 3-report job on 2 credits", async () => {
     seed({}, 2);
     const r = await deductBulkCredits(OWNER, 3, "bulk-duplicate");
-    expect(r).toEqual({ success: true, creditsRemaining: 0, charged: 2 });
-    expect(store.get(OWNER)).toMatchObject({ creditsRemaining: 0, totalCreditsUsed: 2 });
+    expect(r).toEqual({ success: false, creditsRemaining: 2, charged: 0 });
+    expect(store.get(OWNER)).toMatchObject({ creditsRemaining: 2, totalCreditsUsed: 0 });
   });
 
-  it("is charged nothing at zero credits, and succeeds", async () => {
+  it("is refused at zero credits", async () => {
     seed({}, 0);
     const r = await deductBulkCredits(OWNER, 3, "bulk-duplicate");
-    expect(r).toEqual({ success: true, creditsRemaining: 0, charged: 0 });
+    expect(r).toEqual({ success: false, creditsRemaining: 0, charged: 0 });
     expect(store.get(OWNER)).toMatchObject({ creditsRemaining: 0, totalCreditsUsed: 0 });
   });
 
-  it("re-reads after a concurrent job spends credits, and never over-charges", async () => {
-    seed({}, 2);
-    let writes = 0;
-    hooks.beforeUpdateMany = (row) => {
-      // Write 1 is the all-or-nothing `gte` guard, which misses (2 < 3).
-      // Write 2 is the first compare-and-set: another job spends one credit
-      // after this job read the balance and before that write lands.
-      writes += 1;
-      if (writes === 2) {
-        row.creditsRemaining -= 1;
-        row.totalCreditsUsed += 1;
-      }
-    };
-    const r = await deductBulkCredits(OWNER, 3, "bulk-duplicate");
-    // Write 3: the stale compare-and-set missed and was tried again.
-    expect(writes).toBe(3);
-    expect(r).toEqual({ success: true, creditsRemaining: 0, charged: 1 });
-    expect(store.get(OWNER)).toMatchObject({ creditsRemaining: 0, totalCreditsUsed: 2 });
-  });
-
-  it("two concurrent short jobs together take exactly the credits held", async () => {
-    seed({}, 2);
+  it("two concurrent jobs that each fit: only the ones the balance covers succeed", async () => {
+    seed({}, 4);
     const [a, b] = await Promise.all([
       deductBulkCredits(OWNER, 3, "bulk-duplicate"),
       deductBulkCredits(OWNER, 3, "bulk-duplicate"),
     ]);
-    expect(a.success && b.success).toBe(true);
-    expect(a.charged + b.charged).toBe(2);
-    expect(store.get(OWNER)).toMatchObject({ creditsRemaining: 0, totalCreditsUsed: 2 });
+    expect([a.success, b.success].filter(Boolean)).toHaveLength(1);
+    expect(a.charged + b.charged).toBe(3);
+    expect(store.get(OWNER)).toMatchObject({ creditsRemaining: 1, totalCreditsUsed: 3 });
   });
 
-  it("fails closed, charging nothing, when the balance keeps moving under it", async () => {
-    seed({}, 2);
-    hooks.beforeUpdateMany = (row) => {
-      // Every write lands after another job has moved the balance again.
-      row.creditsRemaining = row.creditsRemaining === 2 ? 1 : 2;
-    };
-    const before = { ...store.get(OWNER)! };
+  it("a job the balance covers is charged in full and refunded in full", async () => {
+    seed({}, 3);
     const r = await deductBulkCredits(OWNER, 3, "bulk-duplicate");
-    hooks.beforeUpdateMany = null;
-    expect(r.success).toBe(false);
-    expect(r.charged).toBe(0);
-    expect(store.get(OWNER)!.totalCreditsUsed).toBe(before.totalCreditsUsed);
-  });
-
-  it("is refunded exactly what was charged", async () => {
-    seed({}, 2);
-    const r = await deductBulkCredits(OWNER, 3, "bulk-duplicate");
+    expect(r).toMatchObject({ success: true, charged: 3 });
     await refundBulkCredits(OWNER, r.charged);
-    expect(store.get(OWNER)).toMatchObject({ creditsRemaining: 2, totalCreditsUsed: 0 });
+    expect(store.get(OWNER)).toMatchObject({ creditsRemaining: 3, totalCreditsUsed: 0 });
   });
 });
 

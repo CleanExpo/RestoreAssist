@@ -387,7 +387,7 @@ export default function PrivacyPage() {
               stored together with its EXIF header (camera model, capture
               timestamp, exposure settings) and, where you have granted
               location permission, the GPS coordinates at the moment of
-              capture. This metadata is required by IICRC S500:2021 §10.5 for
+              capture. This metadata is required by AS-IICRC S500:2025 §10.5 for
               admissible chain-of-custody, and a SHA-256 hash of the captured
               photo is recorded as part of that manifest.
             </p>

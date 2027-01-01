@@ -763,7 +763,7 @@ function PhotoPanel({
         {editing && (
           <div className="space-y-4 p-4 pb-8">
             <p className="text-xs font-semibold uppercase tracking-wider text-brand-slate dark:text-neutral-400">
-              Edit Labels — S500:2021
+              Edit Labels — AS-IICRC S500:2025
             </p>
 
             {/* Damage Category */}

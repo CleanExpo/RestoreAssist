@@ -89,7 +89,11 @@ const CITE = /\bS(100|500|520|540|700)[-:](\d{4})\b/gi;
 // (lib/ai/byok-vision-client.ts:9) matches as though "as IICRC" were the
 // designation, and the gate demands 2025 for a correct ANSI citation. A real
 // designation is always uppercase "AS-IICRC" / "AS IICRC".
-const AS_CITE = /\bAS[-\s]?IICRC\s+S(100|500|520|540|700)[-:](\d{4})\b/g;
+// `(?<=\\n)` also accepts a designation that opens a paragraph inside a JSON
+// string ("...\n\nAS-IICRC S500:2025 §9.1..."): there the character before
+// "AS" is the "n" of the escape, so `\b` alone missed it and check 1 then
+// read the AS year as a stale ANSI year (found by D-06, 2026-12-21).
+const AS_CITE = /(?:\b|(?<=\\n))AS[-\s]?IICRC\s+S(100|500|520|540|700)[-:](\d{4})\b/g;
 // Capture the FULL dotted section number so subsection depth can be validated.
 const S500_SEC = /\bS500[-:]\d{4}\s*§\s*(\d+(?:\.\d+)*)/gi;
 const S700_SEC = /\bS700[-:]\d{4}\s*§\s*(\d+)(?:\.\d+)*/gi;

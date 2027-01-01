@@ -53,7 +53,7 @@ const FALLBACK_STEPS: OnboardingDisplayStep[] = [
     id: "first_report",
     title: "Generate your first report",
     description:
-      "Turn captured evidence into an IICRC S500:2021 draft for your review.",
+      "Turn captured evidence into an AS-IICRC S500:2025 draft for your review.",
     href: "/dashboard/reports/new",
     time: "10 min",
     completed: false,

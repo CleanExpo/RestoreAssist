@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { RECURRING_ADDONS } from "@/lib/billing/addon-registry";
-import { addonFeatureLive } from "@/lib/billing/addon-access";
+import { addonFeatureLive, addonComingSoon, ADDON_COMING_SOON_LABEL } from "@/lib/billing/addon-access";
 import { RAIcon } from "@/components/brand/RAIcon";
 import {
   fadeUp,
@@ -367,6 +367,12 @@ export function CostDisclosure({ className }: CostDisclosureProps) {
                         className="py-4 pr-4 font-medium text-brand-navy"
                       >
                         {addon.name}
+                        {/* Founder ruling R5: sold, labelled Coming soon. */}
+                        {addonComingSoon(addon.sku) ? (
+                          <span className="ml-2 inline-block rounded-full border border-brand-navy/20 px-2 py-0.5 text-xs font-medium text-brand-navy">
+                            {ADDON_COMING_SOON_LABEL}
+                          </span>
+                        ) : null}
                       </th>
                       <td className="py-4 pr-4 leading-relaxed text-slate-600">
                         {addon.description}

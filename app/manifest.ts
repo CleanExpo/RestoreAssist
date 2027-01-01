@@ -13,7 +13,7 @@ export default function manifest(): MetadataRoute.Manifest {
     // SoftwareApplication schema; a web app manifest is a public claim surface
     // too, and it is the text an installed PWA carries.
     description:
-      "AI-assisted restoration report software for Australian water damage and disaster recovery professionals. Reports structured on IICRC S500:2021 sections.",
+      "AI-assisted restoration report software for Australian water damage and disaster recovery professionals. Reports structured on AS-IICRC S500:2025 sections.",
     start_url: "/",
     display: "standalone",
     background_color: "#ffffff",

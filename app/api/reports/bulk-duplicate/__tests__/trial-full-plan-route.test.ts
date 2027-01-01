@@ -1,9 +1,9 @@
 /**
- * Trial full plan (D-030) — bulk duplicate refunds exactly what it charged.
- *
- * A current trial holding 2 credits duplicates 3 reports: the reservation
- * charges the 2 credits that remain. When the create transaction fails, the
- * route refunds exactly those 2, leaving the balance where it started.
+ * Bulk duplicate on a trial. Founder ruling R6 (21/12/2026) overrules the
+ * trial full plan (D-030) here: a current trial holding 2 credits that asks to
+ * duplicate 3 reports is refused before anything is charged or created. A job
+ * the balance covers is charged in full and, when the create transaction
+ * fails, refunded in full.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -96,21 +96,33 @@ beforeEach(() => {
   owner.totalCreditsUsed = 0;
   owner.trialEndsAt = TRIAL_ENDS;
   vi.mocked(prisma.user.update).mockClear();
+  vi.mocked(prisma.$transaction).mockClear();
 });
 
-describe("bulk duplicate on a current trial short of credits", () => {
-  it("charges the 2 credits held, then refunds exactly 2 when the create fails", async () => {
+describe("bulk duplicate on a current trial short of credits (R6)", () => {
+  it("is refused, charges nothing and creates nothing", async () => {
+    const res = await POST(request());
+    expect(res.status).toBe(403);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(owner).toMatchObject({ creditsRemaining: 2, totalCreditsUsed: 0 });
+  });
+});
+
+describe("bulk duplicate on a current trial the balance covers", () => {
+  it("charges 3, then refunds exactly 3 when the create fails", async () => {
+    owner.creditsRemaining = 3;
     const res = await POST(request());
     expect(res.status).toBe(500);
     expect(prisma.user.update).toHaveBeenCalledTimes(1);
     expect(prisma.user.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: {
-          creditsRemaining: { increment: 2 },
-          totalCreditsUsed: { decrement: 2 },
+          creditsRemaining: { increment: 3 },
+          totalCreditsUsed: { decrement: 3 },
         },
       }),
     );
-    expect(owner).toMatchObject({ creditsRemaining: 2, totalCreditsUsed: 0 });
+    expect(owner).toMatchObject({ creditsRemaining: 3, totalCreditsUsed: 0 });
   });
 });

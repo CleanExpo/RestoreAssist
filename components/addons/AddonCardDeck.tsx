@@ -28,6 +28,7 @@ import {
   addonControl,
   billingAudience,
   offerInContext,
+  ADDON_COMING_SOON_LABEL,
   type AddonAccess,
   type AddonLabel,
   type BillingAudience,
@@ -41,6 +42,8 @@ export interface CatalogAddon {
   currency: string;
   interval: "month" | "year";
   perSeat: boolean;
+  /** Founder ruling R5: sold, and labelled "Coming soon" (addonComingSoon). */
+  comingSoon?: boolean;
 }
 
 /** What the catalogue sends: TechnicianSeatUsage (lib/billing/technician-seats.ts). */
@@ -685,6 +688,14 @@ function AddonCardDeckContent({
                 <p className="text-xs font-medium text-muted-foreground">Add-on pack</p>
                 <h3 className="text-sm font-semibold text-brand-navy dark:text-slate-100">
                   {addon.name}
+                  {addon.comingSoon ? (
+                  <span
+                    data-testid={`addon-coming-soon-${addon.sku}`}
+                    className="ml-2 inline-block rounded-full border border-brand-navy/20 px-2 py-0.5 align-middle text-xs font-medium text-brand-navy dark:border-white/20 dark:text-slate-100"
+                  >
+                    {ADDON_COMING_SOON_LABEL}
+                  </span>
+                ) : null}
                 </h3>
                 <p className="text-sm text-muted-foreground">{addon.description}</p>
                 <p className="mt-1 text-xs text-muted-foreground">{cardState.reason}</p>
@@ -731,6 +742,14 @@ function AddonCardDeckContent({
               >
                 <h3 className="text-sm font-semibold text-brand-navy dark:text-slate-100">
                   {addon.name}
+                  {addon.comingSoon ? (
+                  <span
+                    data-testid={`addon-coming-soon-${addon.sku}`}
+                    className="ml-2 inline-block rounded-full border border-brand-navy/20 px-2 py-0.5 align-middle text-xs font-medium text-brand-navy dark:border-white/20 dark:text-slate-100"
+                  >
+                    {ADDON_COMING_SOON_LABEL}
+                  </span>
+                ) : null}
                 </h3>
                 <p className="mt-1 text-xs text-muted-foreground">{addon.description}</p>
                 {audience === "owner" ? (
@@ -831,6 +850,14 @@ function AddonCardDeckContent({
                   <h3 className="mt-4 text-base font-semibold leading-snug text-brand-navy dark:text-slate-100">
                     {addon.name}
                   </h3>
+                  {addon.comingSoon ? (
+                  <span
+                    data-testid={`addon-coming-soon-${addon.sku}`}
+                    className="mt-2 inline-block rounded-full border border-brand-navy/20 px-2 py-0.5 text-xs font-medium text-brand-navy dark:border-white/20 dark:text-slate-100"
+                  >
+                    {ADDON_COMING_SOON_LABEL}
+                  </span>
+                ) : null}
                   <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
                     {addon.description}
                   </p>

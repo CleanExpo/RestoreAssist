@@ -143,6 +143,9 @@ describe("POST /api/test/sign-in-as", () => {
   it("uses __Secure- cookie name + Secure flag when NODE_ENV=production", async () => {
     vi.stubEnv("ALLOW_TEST_HELPERS", "true");
     vi.stubEnv("NODE_ENV", "production");
+    // D-03: a production runtime needs the second opt-in, as CI's
+    // `next start` E2E job sets it.
+    vi.stubEnv("ALLOW_TEST_HELPERS_IN_PROD_ENV", "true");
     userFindUnique.mockResolvedValueOnce({
       id: "u_3",
       email: "test-user@test.local",

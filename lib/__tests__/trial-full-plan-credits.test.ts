@@ -1,9 +1,9 @@
 /**
- * Trial full plan (founder ruling 30/11/2026): a business on a current trial
- * is never refused for running out of report credits. The work runs on its own
- * AI key; credits still count down while there are any (they also decide the
- * platform-key fallback, lib/ai/platform-trial-credential.ts), and a report
- * that was not charged is never refunded a credit.
+ * Trial report credits. Founder ruling R6, Phill McGurk, 21/12/2026: the free
+ * trial is a hard limit of its report credits, whatever AI key is used. This
+ * overrules the 30/11/2026 trial full plan (D-030) for report credits only; the
+ * cases that asserted a trial at zero credits goes ahead now assert it is
+ * refused. A report that was not charged is still never refunded a credit.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -71,20 +71,20 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
 });
 
-describe("a trial with no report credits left", () => {
-  it("may still create a report", async () => {
+describe("a trial with no report credits left (R6: hard limit)", () => {
+  it("is refused a report", async () => {
     owner(onTrial, 0);
-    expect((await canCreateReport("owner")).allowed).toBe(true);
+    expect((await canCreateReport("owner")).allowed).toBe(false);
   });
 
-  it("may still create reports in bulk", async () => {
+  it("is refused reports in bulk", async () => {
     owner(onTrial, 0);
-    expect((await canCreateBulkReports("owner", 5)).allowed).toBe(true);
+    expect((await canCreateBulkReports("owner", 5)).allowed).toBe(false);
   });
 
-  it("is not refused at the charge, and is told nothing was charged", async () => {
+  it("is refused at the charge", async () => {
     owner(onTrial, 0);
-    await expect(deductCreditsAndTrackUsage("owner")).resolves.toEqual({ charged: false, counter: null });
+    await expect(deductCreditsAndTrackUsage("owner")).rejects.toThrow("INSUFFICIENT_CREDITS");
   });
 
   it("is never refunded a credit for a report that was not charged", async () => {
@@ -103,17 +103,17 @@ describe("a trial with no report credits left", () => {
     ).rejects.toThrow("INSUFFICIENT_CREDITS");
   });
 
-  it("goes ahead uncharged when the work runs on its own key", async () => {
+  it("is refused on its own key too", async () => {
     owner(onTrial, 0);
     await expect(
       deductCreditsAndTrackUsage("owner", undefined, { aiKeySource: "byok" }),
-    ).resolves.toEqual({ charged: false, counter: null });
+    ).rejects.toThrow("INSUFFICIENT_CREDITS");
   });
 
-  it("is not refused a bulk reservation, and none is charged", async () => {
+  it("is refused a bulk reservation, and none is charged", async () => {
     owner(onTrial, 0);
     const r = await deductBulkCredits("owner", 3, "test");
-    expect(r).toMatchObject({ success: true, charged: 0 });
+    expect(r).toMatchObject({ success: false, charged: 0 });
   });
 });
 
@@ -151,11 +151,10 @@ describe("a refund after the owner's plan changes between charge and refund", ()
   const returnedCredit = () =>
     refundCalls().some((c) => c.includes('"creditsRemaining":{"increment"'));
 
-  it("an uncharged trial report never takes back a paid monthly slot", async () => {
-    owner(onTrial, 0);
-    const charge = await deductCreditsAndTrackUsage("owner");
-    expect(charge).toEqual({ charged: false, counter: null });
-    // The owner pays before the create fails.
+  it("an uncharged charge (a paid plan's trial-only charge) never takes back a monthly slot", async () => {
+    // R6: a trial can no longer be let through uncharged; the only uncharged
+    // charge is chargeTrialReport on a plan that is not a trial.
+    const charge = { charged: false, counter: null } as const;
     owner({ subscriptionStatus: "ACTIVE", trialEndsAt: null }, 0);
     updateMany.mockClear();
     updateMany.mockResolvedValue({ count: 1 });

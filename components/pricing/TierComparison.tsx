@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import { CUSTOMER_WATER_STANDARD } from "@/lib/nir-standards-mapping";
 import { RECURRING_ADDONS } from "@/lib/billing/addon-registry";
 import { addonFeatureLive } from "@/lib/billing/addon-access";
 import { RAIcon } from "@/components/brand/RAIcon";
@@ -201,10 +202,10 @@ const GROUPS: readonly ComparisonGroup[] = [
         // ingestion is blocked pending legal clearance. Alignment is what the
         // build supports and what app/features/page.tsx now claims: the
         // section index ships, the licensed wording does not.
-        capability: "IICRC S500:2021 section structure",
+        capability: `${CUSTOMER_WATER_STANDARD} section structure`,
         free: { included: true },
         paid: { included: true },
-        note: "Reports are structured on, and cite, indexed S500:2021 section numbers. That is alignment with the standard, not certification against it — no one is certifying your job but you.",
+        note: `Reports are structured on, and cite, indexed ${CUSTOMER_WATER_STANDARD} section numbers. That is alignment with the standard, not certification against it — no one is certifying your job but you.`,
       },
       {
         // Same shape as the report-types row above. app/api/reports/parse-pdf

@@ -313,4 +313,49 @@ Append-only record of resolved product and architecture decisions. New decisions
 
 ---
 
+### D-034 — The free trial gives 10 report credits
+
+- **Status:** Amends RA-7714 (one shared allowance) for the trial only. The $99 plan keeps its 50 reports a month. D-030 is unchanged: a current trial is not refused at zero credits when the work runs on the business's own key.
+- **Decision:** Founder ruling, Phill McGurk, 21/12/2026, in chat: "The free trial gives 10 report credits (not 50)."
+- **Consequences:** `PRICING_CONFIG.free.trialReportCredits` (lib/pricing.ts) is 10 and is no longer the paid allowance constant. All four sign-up paths, the welcome email, /pricing, /signup, /solutions and the agent facts read it. New sign-ups only: balances already granted to existing trial users are not changed (no data migration).
+- **Evidence:** `lib/__tests__/trial-credits-founder-ruling.test.ts`, `lib/__tests__/pricing-integrity.test.ts`, `lib/__tests__/trial-report-cap.test.ts`. **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
+### D-035 — Every licence can record a payment and mark an invoice paid; the Payments add-on is online card payments only
+
+- **Status:** Supersedes the RA-6920 B4 add-on gate on manual payment recording.
+- **Decision:** Founder ruling, Phill McGurk, 21/12/2026, in chat: "Every licence (A$99/month) can record a payment / mark an invoice paid (e.g. bank transfer) without the A$11 Payments add-on. The Payments add-on keeps online card payments only."
+- **Consequences:** `POST /api/invoices/[id]/payments` is gated by `requireActiveSubscription` (a current ACTIVE plan or an in-window trial; lapsed plans get 402), not by `requireAddon(PAYMENTS)`. A job paid by bank transfer can close on the base licence. The PAYMENTS SKU still gates Stripe Connect card payments (`lib/invoices/online-payment-availability.ts`, `app/api/billing/connect/onboard`), and its description and guide now say so. Card payments are still off behind `INVOICE_ONLINE_PAYMENT_ENABLED`; while off, the add-on card says "not switched on yet".
+- **Evidence:** `app/api/invoices/[id]/payments/__tests__/manual-payment-every-licence.test.ts`, `app/api/invoices/[id]/payments/__tests__/entitlement-gate.test.ts`. **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
+### D-036 — Customer pages name the water standard as AS-IICRC S500:2025
+
+- **Status:** Resolves, for the water standard, the conflict between the founder ruling of 14/12/2026 (edition) and RA-8844 (03/12/2026, no IICRC name on customer surfaces).
+- **Decision:** Founder ruling, Phill McGurk, 21/12/2026, in chat: customer-facing pages may name the water standard as "AS-IICRC S500:2025", read from the standards owner, never hand-typed; never S500:2021 on customer surfaces.
+- **Consequences:** `CUSTOMER_WATER_STANDARD` and `customerStandardLabel()` in `lib/nir-standards-mapping.ts` (derived from `AS_IICRC_ADOPTIONS`) are the owners. Customer surfaces (app/ except app/api, components/, lib/pricing.ts, public/, data/content/help and resources) no longer show S500:2021. Still to rule on: report-engine text, PDFs, AI prompts and API strings under lib/ and app/api/, which keep their ANSI citations for now.
+- **Evidence:** `lib/__tests__/customer-water-standard.test.ts`; `npm run check:standards`. **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
+### D-037 — The free trial is a hard limit of 10 reports, whatever AI key is used
+
+- **Status:** Supersedes D-030 for report credits only (the line "running out of report credits no longer refuses its work", the uncharged own-key report and the partial bulk charge) and the D-034 note that D-030 is unchanged. D-030 still governs add-ons, technician seats and integrations on a trial. Paid plans are unchanged.
+- **Decision:** Founder ruling R6, Phill McGurk, 21/12/2026, in chat: "The free trial is a hard limit of 10 reports, whatever AI key is used." A trial account cannot create an 11th report, even on its own key.
+- **Consequences:** The limit is the owner's trial credit counter (10 for new sign-ups, D-034), charged by one owner, `lib/report-limits.ts`: `canCreateReport` and `canCreateBulkReports` refuse a trial at its limit with `trialReportLimitRefusal()` (code `TRIAL_REPORT_LIMIT`, the plans page as the upgrade path); `deductCreditsAndTrackUsage` throws `INSUFFICIENT_CREDITS` on any AI key; `deductBulkCredits` is all-or-nothing. The two create paths that never charged anything now charge a trial through `chargeTrialReport` (a no-op for paid plans): a new job's report from the inspection form (inside the create transaction) and a report imported from an integration job (refunded if the create fails; the import stops at the limit and says so). Every charge is a guarded `updateMany` (`creditsRemaining >= n`), never read-then-write, so concurrent creates cannot pass the limit. Not report creation, and unchanged: the AI client summary on an existing report and lifecycle AI drafts on an inspection (they spend a credit on RestoreAssist's key path, or fall back to a template); the onboarding sample report (`isSample`), admin demo seed and test seed.
+- **Evidence:** `lib/__tests__/trial-hard-limit.r6.test.ts` (including 25 concurrent creates on 10 credits: exactly 10 charged); `lib/__tests__/trial-full-plan-credits.test.ts`, `lib/__tests__/trial-full-plan-bulk.test.ts`, `app/api/reports/bulk-duplicate/__tests__/trial-full-plan-route.test.ts`, `lib/__tests__/trial-report-cap.test.ts`, `lib/__tests__/report-limits.lifetime-access.test.ts` (updated from the overruled behaviour). **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
+### D-038 — The Payments add-on stays on sale, labelled "Coming soon", while card payments are off
+
+- **Status:** Amends D-035 (the add-on card's "not switched on yet" wording).
+- **Decision:** Founder ruling R5, Phill McGurk, 21/12/2026, in chat: keep selling the A$11 Payments add-on while online card payments are switched off; it is labelled "Coming soon".
+- **Consequences:** `addonComingSoon(sku)` and `ADDON_COMING_SOON_LABEL` in `lib/billing/addon-access.ts` are the one owner: true for PAYMENTS while `INVOICE_ONLINE_PAYMENT_ENABLED` is not "true". `GET /api/addons/catalog` sends `comingSoon` on every pack; every add-on card drawing (in-context offer, compact strip, full deck), the /pricing add-on table and the add-on guide show the label. Price (A$11/month), checkout and the buy button are unchanged (`addonFeatureLive` stays true for PAYMENTS). Known limit: /pricing and the guide are client code and read the server-only flag as off, so when the founder switches card payments on, those two still say "Coming soon" until they read it from the server.
+- **Evidence:** `lib/billing/__tests__/payments-addon-coming-soon.r5.test.ts`. **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
 _Non-blocking owner inputs still open (do not block V1 start): authorised drying-goal methodology source; the full per-stage water-damage completeness rule list (baseline minimum is specified; engine scaffolds now); per-organisation completeness baseline content; the approved retention matrix (D-017 — legal/privacy review before any automated destruction); pilot-partner selection. Tracked here, not escalated._
