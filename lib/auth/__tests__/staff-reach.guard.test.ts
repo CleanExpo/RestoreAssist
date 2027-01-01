@@ -374,7 +374,7 @@ describe("who may ask whether a login is staff", () => {
         ],
         "app/api/notifications/email/route.ts": [
           "prisma.invoice.findFirst({ where: { id: invoiceId, ...(await ownRecords(userId)) }, select: { invoiceNumber: true, dueDate: true, totalIncGST: true, customerAddress: true, }, })",
-          "prisma.inspection.findFirst({ where: { id: inspectionId, ...(await ownRecords(userId)) }, select: { inspectionNumber: true, propertyAddress: true, technicianName: true, submittedAt: true, scopeItems: { select: { id: true } }, }, })",
+          "prisma.inspection.findFirst({ where: { id: inspectionId, ...(await ownRecords(userId)) }, select: { propertyCountry: true, user: { select: { organization: { select: { country: true } } } }, inspectionNumber: true, propertyAddress: true, technicianName: true, submittedAt: true, scopeItems: { select: { id: true } }, }, })",
         ],
         "app/api/pilot/observations/route.ts": [
           "prisma.inspection.findFirst({ where: { id: obs.inspectionId, userId: session.user.id, }, select: { id: true }, })",

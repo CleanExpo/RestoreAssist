@@ -8,7 +8,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { isAnswered } from "@/lib/interview/answer-value";
-import { completeInterview } from "@/lib/interview/complete-interview";
+import { completeInterview, finishing } from "@/lib/interview/complete-interview";
 import {
   FOLLOW_UP_ID,
   currentAnswers,
@@ -235,7 +235,9 @@ export class InterviewAnalyticsService {
     // RA-6983: only real columns are written, with no cast, so the compiler
     // enforces that. The figures are read as it is finished, so an answer
     // saved a moment before is in them.
-    const done = await prisma.$transaction((tx) => completeInterview(tx, sessionId, userId));
+    const done = await finishing(prisma, sessionId, userId, (tx) =>
+      completeInterview(tx, sessionId, userId),
+    );
     if (!done) return null;
     done.afterSave();
     const { interview: session, progress } = done;
