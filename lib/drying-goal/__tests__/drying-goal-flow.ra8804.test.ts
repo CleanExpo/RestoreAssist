@@ -735,8 +735,10 @@ describe("what a sign-off covers", () => {
 });
 
 it("a gateway's message about a lost reply still says to check first", async () => {
-  vi.stubGlobal("fetch", async () => Response.json({ message: "Upstream timed out" }, { status: 504 }));
-  await expect(sendSignOff("i1", "v1", {})).rejects.toBeInstanceOf(OutcomeUnknownError);
+  const sent = vi.fn(async () => Response.json({ message: "Upstream timed out" }, { status: 504 }));
+  vi.stubGlobal("fetch", sent);
+  await expect(sendSignOff("i1", "v1", {}, beginCapture())).rejects.toBeInstanceOf(OutcomeUnknownError);
+  expect(sent).toHaveBeenCalledTimes(1);
 });
 
 describe("readings with the same time", () => {
