@@ -33,6 +33,7 @@ import { QuickMoistureEntry } from "@/components/mobile/QuickMoistureEntry";
 import { MobileNav } from "@/components/mobile/MobileNav";
 import { Badge } from "@/components/ui/badge";
 import { SiteVisitPanel } from "@/components/inspection/SiteVisitPanel";
+import { JobConsumablesPanel } from "@/components/inspection/JobConsumablesPanel";
 import {
   moistureReadingsRequired,
   type IicrcClaimType,
@@ -408,7 +409,12 @@ export default function FieldModePage({ params }: PageProps) {
 
       {/* Tab content */}
       <div className="px-4 py-4">
-        {tab === "visit" && <SiteVisitPanel inspectionId={inspectionId} />}
+        {tab === "visit" && (
+          <>
+            <SiteVisitPanel inspectionId={inspectionId} />
+            <JobConsumablesPanel inspectionId={inspectionId} />
+          </>
+        )}
 
         {tab === "readings" && takesReadings && (
           <div className="space-y-6">

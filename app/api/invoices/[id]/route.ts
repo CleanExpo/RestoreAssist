@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
+import { reconcileJobItemSources } from "@/lib/consumables/job-consumables";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -85,6 +86,9 @@ export async function GET(
               sortOrder: true,
               invoiceId: true,
               estimateLineItemId: true,
+              jobItemSourceKind: true,
+              jobItemSourceId: true,
+              isPassThrough: true,
               createdAt: true,
             },
           },
@@ -217,7 +221,13 @@ export async function GET(
             select: { id: true, name: true, email: true, phone: true },
           },
           report: {
-            select: { id: true, title: true, clientName: true },
+            select: {
+              id: true,
+              title: true,
+              clientName: true,
+              // Gap 3: the job, so the page can offer its consumables and receipts.
+              inspection: { select: { id: true } },
+            },
           },
           estimate: {
             select: { id: true, totalIncGST: true },
@@ -588,14 +598,17 @@ export async function PUT(
         // A line already on the invoice is changed in place, so what the form
         // does not show stays with it: the estimate line it came from, its
         // account code, unit and tax type.
-        const savedLines = new Map(
-          (
-            await tx.invoiceLineItem.findMany({
-              where: { invoiceId: id },
-              select: { id: true, gstRate: true, estimateLineItemId: true },
-            })
-          ).map((line) => [line.id, line]),
-        );
+        const linesBefore = await tx.invoiceLineItem.findMany({
+          where: { invoiceId: id },
+          select: {
+            id: true,
+            gstRate: true,
+            estimateLineItemId: true,
+            jobItemSourceKind: true,
+            jobItemSourceId: true,
+          },
+        });
+        const savedLines = new Map(linesBefore.map((line) => [line.id, line]));
         await checkEstimateLines(
           tx,
           sentLines
@@ -636,6 +649,27 @@ export async function PUT(
                         : gstTreatment.xeroTaxType,
                   }),
             },
+          });
+        }
+
+        // Gap 3: a job consumable or receipt whose lines were all removed goes
+        // back to unbilled, so it can be billed again. What is left in
+        // savedLines is what this edit removes; a line that stays keeps its
+        // link, because it is changed in place.
+        const { release } = reconcileJobItemSources(
+          linesBefore,
+          linesBefore.filter((line) => !savedLines.has(line.id)),
+        );
+        if (release.consumableIds.length > 0) {
+          await tx.jobConsumableUsage.updateMany({
+            where: { id: { in: release.consumableIds }, billedInvoiceId: id },
+            data: { billedInvoiceId: null },
+          });
+        }
+        if (release.receiptIds.length > 0) {
+          await tx.jobExpenseReceipt.updateMany({
+            where: { id: { in: release.receiptIds }, billedInvoiceId: id },
+            data: { billedInvoiceId: null },
           });
         }
 
@@ -897,6 +931,17 @@ export async function DELETE(
         mutation: "delete",
       });
       await refuseIfChanged(tx, id, openedAt);
+      // Consumables and receipts billed on this invoice go back to unbilled,
+      // so they can be billed again. Only rows pointing at this invoice, which
+      // the lock above has confirmed is the caller's and still deletable.
+      await tx.jobConsumableUsage.updateMany({
+        where: { billedInvoiceId: id },
+        data: { billedInvoiceId: null },
+      });
+      await tx.jobExpenseReceipt.updateMany({
+        where: { billedInvoiceId: id },
+        data: { billedInvoiceId: null },
+      });
       await tx.invoice.delete({ where: { id, ...mine } });
     });
 

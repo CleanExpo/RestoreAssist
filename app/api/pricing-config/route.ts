@@ -191,7 +191,7 @@ export async function PUT(request: NextRequest) {
     let customFieldsJson = null;
     if (data.customFields) {
       // Validate custom fields structure
-      const validCategories = ["labour", "equipment", "chemical", "fees"];
+      const validCategories = ["labour", "equipment", "chemical", "fees", "consumables"];
       const customFieldsObj = data.customFields;
 
       for (const category of Object.keys(customFieldsObj)) {
