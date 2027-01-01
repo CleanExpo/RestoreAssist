@@ -197,7 +197,7 @@ jobs:
       # only. The fetch is here because nothing may be fetched after the removal.
       # The preflight and the review both refuse to run if a version is left.
       - name: Hide files the AI reviewer may not read
-        if: steps.cred.outputs.mode != 'none' && env.SKIP_REVIEW != '1'
+        if: steps.cred.outputs.mode != 'none'
         run: |
           git -C pr fetch --no-tags origin "$BASE_REF"
           node trusted/scripts/ci/nexus-receipt/sandbox.mjs hide --checkout pr --base "$BASE_REF"
