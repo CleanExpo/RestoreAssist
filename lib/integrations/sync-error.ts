@@ -22,10 +22,18 @@ export class SyncUnknownError extends Error {
   }
 }
 
+/** It is there, but which one it is could not be saved here. */
+export class SyncNotSavedError extends SyncUnknownError {
+  constructor(system: string, options?: ErrorOptions) {
+    super(system, options);
+    this.message = `The invoice is in ${system}, but that could not be saved here. Sync it again: it is found there and not made twice.`;
+  }
+}
+
 /** Its number is already on an invoice there that this one did not make. */
 export const numberTaken = (system: string, number: string) =>
   new SyncRefusedError(
-    `${system} already has another invoice numbered ${number}, so nothing was sent or changed. Check that one in ${system}. If it is this invoice, give it another number there, then sync again.`,
+    `${system} already has another invoice numbered ${number}, so nothing was sent or changed. Check that one in ${system}. If it is for this same work, it is there already and doesn't need sending.`,
   );
 
 /** One record this import will not bring in, with the reason to show for it. */

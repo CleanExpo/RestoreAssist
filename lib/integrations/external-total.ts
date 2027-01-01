@@ -3,6 +3,8 @@ export function externalCents(value: unknown): number | null {
   const plain = typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : value;
   if (typeof plain !== "number" || !Number.isFinite(plain) || plain < 0) return null;
   const cents = Math.round(plain * 100);
+  // Less than half a cent isn't nothing.
+  if (cents === 0 && plain !== 0) return null;
   return Number.isSafeInteger(cents) ? cents : null;
 }
 

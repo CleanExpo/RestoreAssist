@@ -12,9 +12,11 @@ import { syncInvoiceToQuickBooks } from "@/lib/integrations/quickbooks";
 import { syncInvoiceToMYOB } from "@/lib/integrations/myob";
 import { neverReplayed, withIdempotency } from "@/lib/idempotency";
 import { SENDING_MS } from "@/lib/invoices/sending";
+import { idThere, noteStoppedTry, triedSince } from "@/lib/invoices/sync-history";
 import {
   getSyncErrorMessage,
   INVOICE_SYNC_FAILURE_MESSAGE,
+  SyncNotSavedError,
   SyncRefusedError,
   SyncUnknownError,
 } from "@/lib/integrations/sync-error";
@@ -46,43 +48,15 @@ const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
  */
 function balanceWarning(
   system: string,
-  here: { amountDue: number; totalIncGST: number },
+  here: { amountDue: number },
   balance: unknown,
 ): string | null {
   const there = externalCents(balance);
   if (there === here.amountDue) return null;
   if (there === null) {
-    return here.amountDue === here.totalIncGST
-      ? null
-      : `The invoice is in ${system}, but what is owing there couldn't be read. Here it is ${dollars(here.amountDue)}. Payments aren't sent with an invoice, so check it there.`;
+    return `The invoice is in ${system}, but what is owing there couldn't be read. Here it is ${dollars(here.amountDue)}. Payments aren't sent with an invoice, so check it there.`;
   }
   return `The invoice is in ${system}, where ${dollars(there)} is still owing. Here it is ${dollars(here.amountDue)}. Payments aren't sent with an invoice. If you add one there that is already here, give it the same reference so that it isn't taken for another.`;
-}
-
-/** The invoice's number in a system it was synced to before another. */
-async function numberIn(provider: string, invoiceId: string): Promise<string | null> {
-  const syncs = await prisma.invoiceAuditLog.findMany({
-    where: {
-      invoiceId,
-      action: { in: ["sync_completed", "sync_failed"] },
-      // By system, so a long history of another one can't hide this one's.
-      OR: [provider, provider.toLowerCase()].map((name) => ({
-        metadata: { path: ["provider"], equals: name },
-      })),
-    },
-    select: { metadata: true },
-    orderBy: { createdAt: "desc" },
-    take: 100,
-  });
-  for (const { metadata } of syncs) {
-    const sync = metadata as { provider?: unknown; externalInvoiceId?: unknown } | null;
-    if (
-      String(sync?.provider).toUpperCase() === provider &&
-      typeof sync?.externalInvoiceId === "string" &&
-      sync.externalInvoiceId
-    ) return sync.externalInvoiceId;
-  }
-  return null;
 }
 
 /** History that must not turn a finished sync into a failed one. */
@@ -230,6 +204,16 @@ export async function POST(
         });
       }
 
+      // Before anything is claimed: another currency can't be sent at all.
+      if (invoice.currency !== "AUD" && invoice.currency !== "NZD") {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Only invoices in Australian or New Zealand dollars can be sent.",
+          status: 400,
+        });
+      }
+      const gstTreatment = getGstTreatmentForCurrency(invoice.currency);
+
       // D-030: decided on the selected row, the one the push below uses. A
       // business with paid history syncs as before; a business that never
       // paid is refused once its trial or Founding Trial access ends (a
@@ -251,6 +235,7 @@ export async function POST(
       // and one that was given up for dead can't write over the next.
       const mine = await ownRecords(userId);
       const attempt = (invoice.externalSyncRetryCount ?? 0) + 1;
+      const startedAt = new Date();
       const claimed = await prisma.invoice.updateMany({
         where: {
           id,
@@ -305,19 +290,17 @@ export async function POST(
       // Sync to accounting software based on provider
       let externalInvoiceId = "";
       let syncResult: any;
-      const gstTreatment = getGstTreatmentForCurrency(invoice.currency);
 
       try {
-        // A business that changed systems and came back has it in both.
-        const there =
-          !invoice.externalSyncProvider || invoice.externalSyncProvider.toUpperCase() === PROVIDER
-            ? invoice.externalInvoiceId
-            : await numberIn(PROVIDER, id);
+        if (invoice.externalSyncStatus === "PENDING") await noteStoppedTry(id, userId);
+        const there = await idThere(PROVIDER, company, invoice);
+        const since = there ? null : await triedSince(PROVIDER, company, id);
         const toSend = {
           ...invoice,
           externalInvoiceId: there,
           externalSyncProvider: PROVIDER,
-          mayBeThere: !there && invoice.externalSyncStatus != null,
+          triedSince: since,
+          mayBeThere: since !== null,
         };
         await prisma.invoiceAuditLog.create({
           data: {
@@ -360,35 +343,41 @@ export async function POST(
         if (!externalInvoiceId) {
           throw new Error("Provider did not return an invoice ID");
         }
-        const wrongTotal = externalTotalProblem(invoice, syncResult);
+        // Xero is asked for the currency, so an answer without one is not agreement.
+        const answered = PROVIDER === "XERO" ? { currency: undefined, ...syncResult } : syncResult;
+        const wrongTotal = externalTotalProblem(invoice, answered);
         if (wrongTotal) {
           // It is there, so keep which one it is: the next try corrects it
           // rather than making another. A good copy in another system stays
           // the one it is linked to, and the history keeps this one.
-          await prisma.invoiceAuditLog.create({
-            data: {
-              invoiceId: id,
-              userId,
-              action: "sync_failed",
-              description: `The total in ${system} is different`,
-              metadata: {
-                provider: normalizedProvider,
-                company,
-                externalInvoiceId,
-                invoiceNumber: syncResult.invoiceNumber ?? null,
-                total: syncResult.total,
+          await (async () => {
+            await prisma.invoiceAuditLog.create({
+              data: {
+                invoiceId: id,
+                userId,
+                action: "sync_failed",
+                description: `The total in ${system} is different`,
+                metadata: {
+                  provider: normalizedProvider,
+                  company,
+                  externalInvoiceId,
+                  invoiceNumber: syncResult.invoiceNumber ?? null,
+                  total: syncResult.total,
+                },
               },
-            },
-          });
-          await prisma.invoice.updateMany({
-            where: thisSync,
-            data: {
-              ...(elsewhere ? {} : { externalInvoiceId, externalSyncProvider: PROVIDER }),
-              externalSyncStatus: "FAILED",
-              externalSyncError: elsewhere
-                ? `${system}: ${wrongTotal} It is still in ${elsewhere}.`
-                : wrongTotal,
-            },
+            });
+            await prisma.invoice.updateMany({
+              where: thisSync,
+              data: {
+                ...(elsewhere ? {} : { externalInvoiceId, externalSyncProvider: PROVIDER }),
+                externalSyncStatus: "FAILED",
+                externalSyncError: elsewhere
+                  ? `${system}: ${wrongTotal} It is still in ${elsewhere}.`
+                  : wrongTotal,
+              },
+            });
+          })().catch((cause: unknown) => {
+            throw new SyncNotSavedError(system, { cause });
           });
           return apiError(request, {
             code: "UPSTREAM_FAILED",
@@ -427,6 +416,8 @@ export async function POST(
             },
           });
           return linked;
+        }).catch((cause: unknown) => {
+          throw new SyncNotSavedError(system, { cause });
         });
         if (saved.count === 0) {
           return neverReplayed(
@@ -439,9 +430,11 @@ export async function POST(
         }
 
         await note("the connection's last sync", () =>
-          prisma.integration.update({
-            where: { id: integration.id },
-            data: { lastSyncAt: new Date(), syncError: null },
+          // Not lastSyncAt: the hourly run sends what changed since then, and
+          // this was one invoice. Only while it is for the same company.
+          prisma.integration.updateMany({
+            where: { id: integration.id, tenantId: integration.tenantId, realmId: integration.realmId },
+            data: { syncError: null },
           }),
         );
         await note("the connection's history", () =>
@@ -458,11 +451,13 @@ export async function POST(
         );
 
         // As it is now: a payment can have been recorded while this ran.
-        const now = await prisma.invoice.findUnique({
-          where: { id, ...mine },
-          select: { amountDue: true, totalIncGST: true },
-        });
-        const warning = now && balanceWarning(system, now, syncResult.balance);
+        const now = await prisma.invoice
+          .findUnique({ where: { id, ...mine }, select: { amountDue: true } })
+          .catch(() => undefined);
+        const warning =
+          now === undefined
+            ? `The invoice is in ${system}, but what is owing there couldn't be compared with here. Check it there.`
+            : now && balanceWarning(system, now, syncResult.balance);
         // Sending it again corrects the same one, so no copy of this answer is
         // kept for someone who may no longer open the invoice.
         return neverReplayed(NextResponse.json({
@@ -489,11 +484,11 @@ export async function POST(
           },
         });
 
-        // One invoice refused says nothing about the connection.
-        if (!refused) {
+        // One invoice refused, or not saved here, says nothing about the connection.
+        if (!refused && !(syncError instanceof SyncNotSavedError)) {
           await note("the connection's error", () =>
-            prisma.integration.update({
-              where: { id: integration.id },
+            prisma.integration.updateMany({
+              where: { id: integration.id, tenantId: integration.tenantId, realmId: integration.realmId },
               data: { syncError: INVOICE_SYNC_FAILURE_MESSAGE },
             }),
           );
@@ -509,6 +504,7 @@ export async function POST(
                 provider: normalizedProvider,
                 company,
                 error: syncErrorMessage,
+                ...(unknown && { unknownSince: startedAt.toISOString() }),
               },
             },
           }),

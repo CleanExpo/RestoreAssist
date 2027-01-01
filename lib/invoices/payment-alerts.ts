@@ -106,39 +106,57 @@ export async function raiseCheckoutNotClosed(
   }
 }
 
+/** Something in an accounting system that a person has to compare with here. */
+export interface AccountingNotice {
+  system: string;
+  /** What it is about there. The same key is told once. */
+  key: string;
+  amountCents: number;
+  why: string;
+  /** A payment not added, a recorded one that changed, or the whole invoice. */
+  kind: "added" | "changed" | "differs";
+}
+
+const ACCOUNTING_NOTICES = {
+  added: { slug: "not-added", action: "payment_not_added" },
+  changed: { slug: "changed", action: "external_payment_changed" },
+  differs: { slug: "differs", action: "external_invoice_differs" },
+} as const;
+
 /**
- * An accounting system has a payment that was not added to the invoice, or no
- * longer has one that was. Once for each payment. Throws when the notice could
- * not be saved, so the event is tried again.
+ * An accounting system and the invoice here disagree, and nothing was changed.
+ * Told once. Throws when it could not be saved, so the event is tried again.
  */
-export async function raiseAccountingPayment(
+export async function raiseAccountingNotice(
   invoiceId: string,
-  payment: {
-    system: string;
-    /** The payment there, or the invoice when it names no payment. */
-    key: string;
-    amountCents: number;
-    /** Why it was not added. */
-    why: string;
-    /** What the entry is about. */
-    kind?: "added" | "changed";
-  },
+  notice: AccountingNotice,
 ): Promise<void> {
   const invoice = await prisma.invoice.findUnique({
     where: { id: invoiceId },
     select: { id: true, userId: true, invoiceNumber: true, workspace: { select: { ownerId: true } } },
   });
   if (!invoice) return;
-  const money = `$${(payment.amountCents / 100).toFixed(2)}`;
-  const { system, why } = payment;
-  const changed = payment.kind === "changed";
-  const message = changed
-    ? `A payment of ${money} recorded on invoice ${invoice.invoiceNumber} ${why} in ${system}. Nothing was changed here. Check both, and correct the one that is wrong.`
-    : `${system} has a payment of ${money} for invoice ${invoice.invoiceNumber}. It was not added here because ${why}. Check both. If it is missing here, record it on the invoice.`;
-  const key = `accounting-payment-${changed ? "changed" : "not-added"}:${system}:${payment.key}`;
+  const money = `$${(notice.amountCents / 100).toFixed(2)}`;
+  const { system, why, kind } = notice;
+  const { slug, action } = ACCOUNTING_NOTICES[kind];
+  const { title, message } = {
+    added: {
+      title: `A payment in ${system} needs a look`,
+      message: `${system} has a payment of ${money} for invoice ${invoice.invoiceNumber}. It was not added here because ${why}. Check both. If it is missing here, record it on the invoice with the same reference as in ${system}.`,
+    },
+    changed: {
+      title: `A payment changed in ${system}`,
+      message: `A payment of ${money} recorded on invoice ${invoice.invoiceNumber} ${why} in ${system}. Nothing was changed here. Check both, and correct the one that is wrong.`,
+    },
+    differs: {
+      title: `An invoice is different in ${system}`,
+      message: `Invoice ${invoice.invoiceNumber} is not the same in ${system}: ${why}. Nothing was changed here. Check both, and correct the one that is wrong.`,
+    },
+  }[kind];
+  const key = `accounting-payment-${slug}:${system}:${notice.key}`;
   // The history last: until the people are told, a repeat tells them.
   await notify(await peopleOf(invoice), key, {
-    title: changed ? `A payment changed in ${system}` : `A payment in ${system} needs a look`,
+    title,
     message,
     type: "WARNING",
     link: `/dashboard/invoices/${invoice.id}`,
@@ -146,9 +164,9 @@ export async function raiseAccountingPayment(
   await recordOnce(key, {
     invoiceId: invoice.id,
     userId: null,
-    action: changed ? "external_payment_changed" : "payment_not_added",
+    action,
     description: message,
-    metadata: { system, externalPaymentId: payment.key, amount: payment.amountCents },
+    metadata: { system, key: notice.key, amount: notice.amountCents },
   });
 }
 

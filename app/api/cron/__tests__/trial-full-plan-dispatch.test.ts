@@ -56,14 +56,15 @@ vi.mock("@/lib/prisma", () => ({
       update: (...a: unknown[]) => h.invoiceUpdate(...a),
       // RA-8807: the settle owner re-reads the invoice under a row lock and
       // writes the payment row with it.
-      findFirst: async () => ({ status: "SENT", amountPaid: 0, currency: "AUD", userId: "paid" }),
+      findFirst: async () => ({ status: "SENT", amountPaid: 0, amountDue: 1000, totalIncGST: 1000, lineItems: [], currency: "AUD", userId: "paid" }),
+      count: async () => 1,
     },
     invoicePayment: {
       create: async () => ({ id: "payment-row" }),
       findMany: async () => [],
       aggregate: async () => ({ _sum: { amount: null } }),
     },
-    invoiceAuditLog: { create: async () => ({}), findMany: async () => [] },
+    invoiceAuditLog: { create: async () => ({}), findMany: async () => [], findFirst: async () => null },
     $queryRaw: async () => [],
     cronJobRun: {
       findFirst: async () => null,
@@ -162,7 +163,7 @@ beforeEach(() => {
     vi.fn(async () => ({
       ok: true,
       status: 200,
-      json: async () => ({ Invoices: [{ InvoiceID: "x-1", Status: "PAID", AmountPaid: 10, AmountDue: 0, AmountCredited: 0 }] }),
+      json: async () => ({ Invoices: [{ InvoiceID: "x-1", Status: "PAID", Total: 10, AmountPaid: 10, AmountDue: 0, AmountCredited: 0, Payments: [{ PaymentID: "p-1", Amount: 10 }] }] }),
     })),
   );
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});

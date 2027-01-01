@@ -3,7 +3,7 @@
  * decimal dollars; Invoice amounts are integer cents.
  */
 
-import type { ExternalCredit } from "@/lib/invoices/external-payment";
+import type { ExternalBalance, ExternalCredit } from "@/lib/invoices/external-payment";
 
 /** Null when unreadable, or when an amount that is not zero would round to zero. */
 export function xeroDollarsToCents(value: unknown): number | null {
@@ -25,30 +25,22 @@ export function parseXeroDate(value: unknown): Date | null {
 
 type Raw = Record<string, unknown>;
 
-export interface XeroInvoiceRecord {
+export interface XeroInvoiceRecord extends ExternalBalance {
   /** Voided or deleted in Xero: it owes nothing there, but nobody settled it. */
   voided: boolean;
-  totalPaidCents: number;
-  amountDueCents: number;
-  currency: string | null;
-  /** The day Xero says the invoice was settled. */
-  settledAt: Date | null;
-  /** Every payment Xero lists on the invoice; null when it gave no list. */
-  paymentIds: string[] | null;
-  credit: ExternalCredit | null;
 }
 
 /**
- * What Xero credited to the invoice, or null when it does not say.
+ * What Xero credited to the invoice. Throws when it does not say.
  *
  * AmountCredited adds up credit notes, overpayments and prepayments
  * (developer.xero.com/documentation/api/accounting/invoices). The last two are
  * money, so only the notes listed on the invoice, each by its AppliedAmount,
  * count as credit notes. A note's own Total can be spread over other invoices.
  */
-function readCredit(raw: Raw): ExternalCredit | null {
+function readCredit(raw: Raw): ExternalCredit {
   const credited = xeroDollarsToCents(raw.AmountCredited);
-  if (credited === null) return null;
+  if (credited === null) throw new Error("Xero returned no credited amount");
   const listed = Array.isArray(raw.CreditNotes) ? (raw.CreditNotes as Raw[]) : [];
   const notes = listed.map((note) => {
     const cents = xeroDollarsToCents(note?.AppliedAmount);
@@ -71,6 +63,28 @@ function readCredit(raw: Raw): ExternalCredit | null {
   return { notes, otherCents };
 }
 
+/** Every payment Xero lists on the invoice. A list it left out is not "none". */
+function readPayments(raw: Raw, totalPaidCents: number): ExternalBalance["payments"] {
+  if (!Array.isArray(raw.Payments)) {
+    if (totalPaidCents === 0) return [];
+    throw new Error("Xero returned no list of the payments on the invoice");
+  }
+  return (raw.Payments as Raw[])
+    .filter((payment) => payment?.Status !== "DELETED")
+    .map((payment) => {
+      const cents = xeroDollarsToCents(payment?.Amount);
+      if (typeof payment?.PaymentID !== "string" || !payment.PaymentID.trim() || cents === null || cents < 0) {
+        throw new Error("Xero listed a payment without its id or amount");
+      }
+      return {
+        id: payment.PaymentID,
+        cents,
+        date: parseXeroDate(payment.Date),
+        reference: typeof payment.Reference === "string" ? payment.Reference : null,
+      };
+    });
+}
+
 /**
  * The one invoice asked for, from an Invoices/{id} answer. Throws when the
  * answer is not that invoice or lacks its amounts: a missing AmountDue must
@@ -83,20 +97,20 @@ export function readXeroInvoiceRecord(body: unknown, xeroInvoiceId: string): Xer
   if (!raw || String(raw.InvoiceID).toLowerCase() !== xeroInvoiceId.toLowerCase()) {
     throw new Error(`Xero did not return invoice ${xeroInvoiceId}`);
   }
+  const totalCents = xeroDollarsToCents(raw.Total);
   const totalPaidCents = xeroDollarsToCents(raw.AmountPaid);
   const amountDueCents = xeroDollarsToCents(raw.AmountDue);
-  if (totalPaidCents === null || amountDueCents === null) {
+  if (totalCents === null || totalPaidCents === null || amountDueCents === null) {
     throw new Error(`Xero returned no balance for invoice ${xeroInvoiceId}`);
   }
   return {
     voided: raw.Status === "VOIDED" || raw.Status === "DELETED",
+    totalCents,
     totalPaidCents,
     amountDueCents,
     currency: typeof raw.CurrencyCode === "string" ? raw.CurrencyCode : null,
     settledAt: parseXeroDate(raw.FullyPaidOnDate),
-    paymentIds: Array.isArray(raw.Payments)
-      ? (raw.Payments as Raw[]).flatMap((p) => (typeof p?.PaymentID === "string" ? [p.PaymentID] : []))
-      : null,
+    payments: readPayments(raw, totalPaidCents),
     credit: readCredit(raw),
   };
 }

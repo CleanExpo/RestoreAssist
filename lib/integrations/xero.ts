@@ -85,6 +85,9 @@ interface XeroInvoiceResponse {
   CurrencyCode?: string;
   DateString: string;
   DueDateString: string;
+  HasErrors?: boolean;
+  StatusAttributeString?: string;
+  ValidationErrors?: { Message: string }[];
 }
 
 /**
@@ -111,7 +114,7 @@ export async function syncInvoiceToXero(
     xeroTaxType(line, gst),
   );
 
-  const call = xeroCaller(accessToken, integration.tenantId!);
+  const call = xeroCaller(accessToken, integration);
   // The one it is linked to, as it is in Xero now. One that isn't in this
   // organisation belongs to another that was connected before.
   const linkedId =
@@ -121,6 +124,10 @@ export async function syncInvoiceToXero(
       ? String(invoice.externalInvoiceId)
       : null;
   let existing = linkedId ? await readXeroInvoice(call, linkedId) : null;
+  // A try before got no answer. If it made one, it can have another number now.
+  if (!existing && invoice.triedSince && invoice.id) {
+    existing = await findMadeSince(call, invoice, new Date(invoice.triedSince));
+  }
   if (existing) checkItIsOurs(existing, invoice);
 
   // Prepare Xero invoice payload
@@ -206,6 +213,7 @@ export async function syncInvoiceToXero(
     // Ours only when a try before made it and its answer was lost.
     existing = await findOurInvoice(call, invoice);
     if (!existing) throw numberTaken("Xero", invoice.invoiceNumber);
+    checkItIsOurs(existing, invoice);
     response = await call("POST", `Invoices/${existing.InvoiceID}`, {
       Invoices: [
         {
@@ -217,32 +225,8 @@ export async function syncInvoiceToXero(
     });
   }
 
-  // RA-920: Smart error code handling — recover from transient failures instead of
-  // dead-lettering jobs that could succeed on retry with a refreshed token.
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-
-    // 401 Unauthorized / 403 Forbidden: access token expired or revoked.
-    // Proactively refresh via token-manager so the next queue retry uses a live token.
-    if (response.status === 401 || response.status === 403) {
-      console.warn(
-        `[Xero] Token error (${response.status}) on integration ${integration.id} — refreshing token for next retry`,
-      );
-      const credResult = await getValidXeroAccessToken(integration.id, { forceRefresh: true, expectedTenantId: integration.tenantId ?? undefined, expectedUserId: integration.userId, expectedWorkspaceId: integration.workspaceId });
-      if (!credResult.ok) {
-        throw new Error(
-          `Xero token refresh failed (integration ${integration.id}): ${credResult.reason}${
-            credResult.detail ? ` — ${credResult.detail}` : ""
-          }`,
-          { cause: credResult.cause },
-        );
-      }
-      // The service stored the refreshed token in the DB; next _processJob
-      // run will load the fresh integration row.
-      throw new Error(
-        `Xero ${response.status} — token refreshed, will retry on next queue run`,
-      );
-    }
 
     // 400 Bad Request / 404 Not Found: payload or data problem — not recoverable by retry.
     // Queue will exhaust retries and set status FAILED; error message is the audit trail.
@@ -267,8 +251,15 @@ export async function syncInvoiceToXero(
 
   const data = await response.json().catch(() => null);
   const answer = data?.Invoices?.[0] as XeroInvoiceResponse | undefined;
+  // Xero can answer 200 and still have refused the invoice.
+  if (answer?.HasErrors === true || answer?.StatusAttributeString === "ERROR") {
+    const why = (answer.ValidationErrors ?? []).map(({ Message }) => Message).join("; ");
+    throw new Error(`Xero did not take the invoice: ${why || "no reason given"}`);
+  }
   // Accepted, without saying which invoice it is: the next try finds it.
-  if (!answer?.InvoiceID) throw new SyncUnknownError("Xero");
+  if (typeof answer?.InvoiceID !== "string" || !answer.InvoiceID.trim()) {
+    throw new SyncUnknownError("Xero");
+  }
   if (existing && !sameId(answer.InvoiceID, existing.InvoiceID)) {
     throw new Error(`Xero answered for invoice ${answer.InvoiceID}, not ${existing.InvoiceID}`);
   }
@@ -290,19 +281,26 @@ function mapXeroInvoiceResponse(answer: XeroInvoiceResponse) {
   };
 }
 
-type XeroCall = (method: "GET" | "PUT" | "POST", path: string, body?: unknown) => Promise<Response>;
+type XeroCall = (
+  method: "GET" | "PUT" | "POST",
+  path: string,
+  body?: unknown,
+  headers?: Record<string, string>,
+) => Promise<Response>;
 
 /** One organisation's Xero. A write that gets no answer may still have been made. */
-function xeroCaller(accessToken: string, tenantId: string): XeroCall {
-  return async (method, path, body) => {
+function xeroCaller(accessToken: string, integration: Integration): XeroCall {
+  return async (method, path, body, headers) => {
+    let response: Response;
     try {
-      return await fetch(`https://api.xero.com/api.xro/2.0/${path}`, {
+      response = await fetch(`https://api.xero.com/api.xro/2.0/${path}`, {
         method,
         headers: {
           Authorization: `Bearer ${accessToken}`,
-          "Xero-tenant-id": tenantId,
+          "Xero-tenant-id": integration.tenantId!,
           "Content-Type": "application/json",
           Accept: "application/json",
+          ...headers,
         },
         ...(body !== undefined && { body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(XERO_REQUEST_TIMEOUT_MS),
@@ -311,7 +309,31 @@ function xeroCaller(accessToken: string, tenantId: string): XeroCall {
       if (method === "GET") throw cause;
       throw new SyncUnknownError("Xero", { cause });
     }
+    if (response.status === 401 || response.status === 403) {
+      await refreshForNextTry(integration, response.status);
+    }
+    return response;
   };
+}
+
+/**
+ * RA-920: the access token expired or was revoked. Renewed and stored, so the
+ * next try has a live one. Always throws: nothing was done in Xero.
+ */
+async function refreshForNextTry(integration: Integration, status: number): Promise<never> {
+  console.warn(
+    `[Xero] Token error (${status}) on integration ${integration.id} — refreshing token for next retry`,
+  );
+  const credResult = await getValidXeroAccessToken(integration.id, { forceRefresh: true, expectedTenantId: integration.tenantId ?? undefined, expectedUserId: integration.userId, expectedWorkspaceId: integration.workspaceId });
+  if (!credResult.ok) {
+    throw new Error(
+      `Xero token refresh failed (integration ${integration.id}): ${credResult.reason}${
+        credResult.detail ? ` — ${credResult.detail}` : ""
+      }`,
+      { cause: credResult.cause },
+    );
+  }
+  throw new Error(`Xero ${status} — token refreshed, will retry on next queue run`);
 }
 
 interface XeroInvoiceThere {
@@ -320,6 +342,8 @@ interface XeroInvoiceThere {
   Type?: string;
   Status?: string;
   Url?: string;
+  Total?: number;
+  Contact?: { Name?: string };
 }
 
 const ourPath = (invoiceId: string) => `/dashboard/invoices/${invoiceId}`;
@@ -338,9 +362,20 @@ async function readXeroInvoice(call: XeroCall, id: string): Promise<XeroInvoiceT
   return found!;
 }
 
-/** Which of our invoices made it: an id, or null when it doesn't say. */
-const madeBy = (there: XeroInvoiceThere): string | null =>
-  /\/dashboard\/invoices\/([^/?#]+)$/.exec(there.Url ?? "")?.[1] ?? null;
+/** Is its link the address of our invoice? Null when it has no link. */
+function linksTo(there: XeroInvoiceThere, invoiceId: string | undefined): boolean | null {
+  if (!there.Url?.trim()) return null;
+  try {
+    const { origin, pathname } = new URL(there.Url);
+    return (
+      !!invoiceId &&
+      origin === new URL(getAppUrl()).origin &&
+      pathname.replace(/\/+$/, "") === ourPath(invoiceId)
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** Refuses a linked invoice that is now something else. Nothing is sent yet. */
 function checkItIsOurs(there: XeroInvoiceThere, invoice: { id?: string; invoiceNumber: string }) {
@@ -354,9 +389,8 @@ function checkItIsOurs(there: XeroInvoiceThere, invoice: { id?: string; invoiceN
       "This invoice is in Xero and paid there, so Xero no longer lets it be changed. Nothing was sent.",
     );
   }
-  const maker = madeBy(there);
   // One sent before its address went with it is known by its number.
-  const ours = maker ? maker === invoice.id : there.InvoiceNumber === invoice.invoiceNumber;
+  const ours = linksTo(there, invoice.id) ?? there.InvoiceNumber === invoice.invoiceNumber;
   if ((there.Type ?? "ACCREC") !== "ACCREC" || !ours) {
     throw new SyncRefusedError(
       `The invoice this was linked to in Xero is now number ${there.InvoiceNumber ?? "unknown"}, so nothing was sent or changed. Check that one in Xero.`,
@@ -368,37 +402,89 @@ async function saysNumberTaken(response: Response): Promise<boolean> {
   if (response.status === 409) return true;
   if (response.status !== 400) return false;
   const body = await response.clone().json().catch(() => null);
-  return /must be unique/i.test(JSON.stringify(body));
+  return /invoice\s*(#|number|no\b)[^"]*must be unique/i.test(JSON.stringify(body));
 }
 
 /**
  * The invoice a try of this one's own made, or null. Its address says so; a
- * number and a customer's name can be another job's.
+ * number and a customer's name can be another job's. Only the invoice itself
+ * gives its address, so each one with the number is read.
  */
 async function findOurInvoice(
   call: XeroCall,
   invoice: { id?: string; invoiceNumber: string },
 ): Promise<XeroInvoiceThere | null> {
   const number = invoice.invoiceNumber;
-  const response = await call("GET", `Invoices?InvoiceNumbers=${encodeURIComponent(number)}`);
-  if (!response.ok) {
-    throw new Error(`Xero could not be asked for invoice ${number} (${response.status})`);
+  const listed = await listXeroInvoices(call, `InvoiceNumbers=${encodeURIComponent(number)}`);
+  return firstOfOurs(call, listed, invoice.id);
+}
+
+const PAGE_SIZE = 100;
+const MAX_PAGES = 5;
+const MAX_READS = 25;
+
+/**
+ * The one a try before made, whatever its number is now: among those changed
+ * since that try began, for the same customer or the same amount. Refuses when
+ * there are too many to read, because a second invoice is worse than waiting.
+ */
+async function findMadeSince(
+  call: XeroCall,
+  invoice: { id?: string; invoiceNumber: string; customerName?: string; totalIncGST?: number },
+  since: Date,
+): Promise<XeroInvoiceThere | null> {
+  const from = new Date(since.getTime() - 5 * 60_000).toISOString().slice(0, 19);
+  const likely: XeroInvoiceThere[] = [];
+  for (let page = 1; ; page++) {
+    const listed = await listXeroInvoices(call, `page=${page}&pageSize=${PAGE_SIZE}`, { "If-Modified-Since": from });
+    likely.push(
+      ...listed.filter(
+        (one) =>
+          one.InvoiceNumber === invoice.invoiceNumber ||
+          one.Contact?.Name?.trim().toLowerCase() === invoice.customerName?.trim().toLowerCase() ||
+          Math.round(Number(one.Total) * 100) === invoice.totalIncGST,
+      ),
+    );
+    if (listed.length < PAGE_SIZE) break;
+    if (page === MAX_PAGES) throw tooManyToCheck();
   }
-  const { Invoices = [] } = (await response.json()) as { Invoices?: XeroInvoiceThere[] };
-  for (const { InvoiceID } of Invoices.filter((found) => found.Type === "ACCREC").slice(0, 10)) {
+  if (likely.length > MAX_READS) throw tooManyToCheck();
+  return firstOfOurs(call, likely, invoice.id);
+}
+
+const tooManyToCheck = () =>
+  new SyncRefusedError(
+    "A try before may have put this invoice in Xero, and too much has changed there since to find it. Look for it in Xero. Nothing was sent.",
+  );
+
+async function listXeroInvoices(
+  call: XeroCall,
+  query: string,
+  headers?: Record<string, string>,
+): Promise<XeroInvoiceThere[]> {
+  const response = await call("GET", `Invoices?${query}`, undefined, headers);
+  // Nothing has changed since.
+  if (response.status === 304) return [];
+  if (!response.ok) throw new Error(`Xero could not be asked for its invoices (${response.status})`);
+  const { Invoices } = (await response.json()) as { Invoices?: XeroInvoiceThere[] };
+  if (!Array.isArray(Invoices)) throw new Error("Xero gave no list of invoices");
+  return Invoices;
+}
+
+/** One that still stands, before one that was voided. */
+async function firstOfOurs(
+  call: XeroCall,
+  listed: XeroInvoiceThere[],
+  invoiceId: string | undefined,
+): Promise<XeroInvoiceThere | null> {
+  let gone: XeroInvoiceThere | null = null;
+  for (const { InvoiceID } of listed) {
     const there = await readXeroInvoice(call, InvoiceID);
-    if (
-      there &&
-      invoice.id &&
-      madeBy(there) === invoice.id &&
-      there.InvoiceNumber === number &&
-      there.Status !== "VOIDED" &&
-      there.Status !== "DELETED"
-    ) {
-      return there;
-    }
+    if (!there || (there.Type ?? "ACCREC") !== "ACCREC" || !linksTo(there, invoiceId)) continue;
+    if (there.Status !== "VOIDED" && there.Status !== "DELETED") return there;
+    gone ??= there;
   }
-  return null;
+  return gone;
 }
 
 /**
