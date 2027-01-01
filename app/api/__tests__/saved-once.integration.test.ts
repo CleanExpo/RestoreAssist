@@ -91,6 +91,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
           {
             customerName: "Mock",
             customerEmail: "mock@example.test",
+            invoiceDate: "2026-12-01",
             dueDate: "2026-12-31",
             lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10_000, gstRate: 10 }],
             ...over,
@@ -325,6 +326,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
           {
             customerName: `${S} atomic`,
             customerEmail: "mock@example.test",
+            invoiceDate: "2026-12-01",
             dueDate: "2026-12-31",
             lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10_000 }],
           },
@@ -361,6 +363,7 @@ describe.skipIf(!process.env.DATABASE_URL)("saved once and saved whole", () => {
           {
             customerName: "Mock",
             customerEmail: "mock@example.test",
+            invoiceDate: "2026-12-01",
             dueDate: "2026-12-31",
             lineItems: [{ description: "Drying", quantity: 1, unitPrice: 10_000 }],
           },

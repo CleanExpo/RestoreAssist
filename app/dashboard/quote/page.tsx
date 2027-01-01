@@ -20,7 +20,7 @@ import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { quoteToInvoiceLineItems } from "@/lib/quotes/quote-calc";
 import { apiErrorMessage } from "@/lib/api-error-message";
-import { addDaysLocalDateInputValue, toLocalDateInputValue } from "@/lib/invoices/calc";
+import { addDaysLocalDateInputValue } from "@/lib/invoices/calc";
 import { postInvoiceOnce } from "@/lib/invoices/post-invoice-once";
 import {
   readBlockedPricing,
@@ -158,6 +158,7 @@ export default function QuotePage() {
     treatment: gstTreatment,
     ready: gstReady,
     failed: gstFailed,
+    today,
   } = useOrganizationGst();
   // RA-7743: the quote's own GST comes from /api/calculate, but the invoice
   // draft is built with this client-side rate, which starts at the AU default.
@@ -301,11 +302,11 @@ export default function QuotePage() {
     setSavingInvoice(true);
     try {
       if (dates.current?.of !== quoteResult) {
-        const today = new Date();
+        const invoicedOn = today();
         dates.current = {
           of: quoteResult,
-          invoiceDate: toLocalDateInputValue(today),
-          dueDate: addDaysLocalDateInputValue(today, 14),
+          invoiceDate: invoicedOn,
+          dueDate: addDaysLocalDateInputValue(new Date(`${invoicedOn}T00:00:00`), 14),
         };
       }
       const { invoiceDate, dueDate } = dates.current;

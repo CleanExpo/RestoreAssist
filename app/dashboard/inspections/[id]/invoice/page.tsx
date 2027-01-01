@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { cn } from "@/lib/utils";
+import { writtenDay } from "@/lib/invoices/written-day";
 
 interface LineItem {
   id: string;
@@ -269,7 +270,7 @@ export default function InspectionInvoicePage({
                 </p>
                 <p className="text-sm text-brand-slate dark:text-slate-500 mt-0.5">
                   Due:{" "}
-                  {new Date(invoice.dueDate).toLocaleDateString("en-AU", {
+                  {writtenDay(invoice.dueDate).toLocaleDateString("en-AU", {
                     day: "2-digit",
                     month: "short",
                     year: "numeric",

@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from "react";
 import { paymentAmountToDollars } from "@/lib/invoices/payment-amount";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { writtenDay } from "@/lib/invoices/written-day";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -49,7 +50,7 @@ function formatCurrency(amount: number): string {
 
 function formatDate(dateStr: string): string {
   if (!dateStr) return "—";
-  const d = new Date(dateStr);
+  const d = writtenDay(dateStr);
   if (isNaN(d.getTime())) return dateStr;
   const dd = String(d.getDate()).padStart(2, "0");
   const mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -203,7 +204,7 @@ export default function PaymentRegisterPage() {
   const now = new Date();
   const mtdPayments = allPayments.filter((p) => {
     if (!p.paymentDate) return false;
-    const d = new Date(p.paymentDate);
+    const d = writtenDay(p.paymentDate);
     return (
       d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()
     );
