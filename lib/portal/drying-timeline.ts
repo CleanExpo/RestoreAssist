@@ -13,10 +13,13 @@
 
 import { computeTargetCurve } from "@/lib/drying/target-curve";
 import {
-  isProgressReading,
-  pickReferenceReadings,
-  resolveDryingGoal,
-} from "@/lib/iicrc-dry-standards";
+  isMoisture,
+  judgeAsSigned,
+  materialOf,
+  readingKind,
+  sameName,
+  type DryingReading,
+} from "@/lib/drying-goal/evidence";
 
 const DEFAULT_CATEGORY = "Category 2";
 const DEFAULT_CLASS = "Class 2";
@@ -66,18 +69,6 @@ export function isAreaAtDryingGoal(
   return state.estimateLabel === DRY_COMPLETE_ESTIMATE_LABEL;
 }
 
-export interface DryingTimelineReadingInput {
-  location: string;
-  surfaceType: string;
-  moistureLevel: number;
-  recordedAt: Date | string;
-  /** RA-8508: a reference reading from unaffected like material (sets the goal). */
-  // Required keys (RA-8508 review): null means not recorded / not invalidated.
-  isBaseline: boolean;
-  unit: string | null;
-  invalidatedAt: Date | string | null;
-}
-
 export interface DryingTimelineAreaInput {
   id: string;
   roomZoneId: string;
@@ -85,7 +76,13 @@ export interface DryingTimelineAreaInput {
 
 export interface BuildDryingTimelineInput {
   areas: DryingTimelineAreaInput[];
-  readings: DryingTimelineReadingInput[];
+  /** Every reading on the job, with DRYING_READING_SELECT: another area's reference sets this one's goal. */
+  readings: DryingReading[];
+  /** From loadSharedRoomNames(). */
+  sharedRoomNames: string[];
+  /** From DryingGoalRecord: the goals set for the job, and the answers given at sign-off. */
+  materialTargets?: unknown;
+  finalReadingsSnapshot?: unknown;
   /**
    * The job has permanent monitoring points (return-visit rounds). A point does
    * not yet record which area it is in, so nothing here can say an area is dry
@@ -122,28 +119,26 @@ export function buildDryingTimeline(
   const category = input.targetCategory ?? DEFAULT_CATEGORY;
   const waterClass = input.targetClass ?? DEFAULT_CLASS;
 
+  // RA-9362: what is dry is decided by the sign-off's own judge, so the client
+  // is never told an area is done that the technician couldn't sign.
+  const { points } = judgeAsSigned(
+    { rows: input.readings, sharedRoomNames: input.sharedRoomNames },
+    input.materialTargets,
+    input.finalReadingsSnapshot,
+  );
+
+  const kinds = firstAndNewest(input.readings);
   const states: AreaDryingState[] = [];
-  // Reference readings set the goal; they are not themselves drying progress.
-  const references = pickReferenceReadings(input.readings);
 
   for (const area of input.areas) {
-    const areaReadings = input.readings
-      .filter((r) => r.location === area.roomZoneId && isProgressReading(r))
-      .map((r) => ({ ...r, recordedAt: new Date(r.recordedAt) }))
-      .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
+    const here = points.filter(({ row }) => sameName(row.location, area.roomZoneId));
+    if (here.length === 0) continue;
 
-    if (areaReadings.length === 0) continue;
-
-    // RA-8536: an area can hold readings on several materials (timber floor,
-    // plasterboard wall). Each material is judged on its own latest reading
-    // against its own drying goal — never against another material's goal.
-    const materials = groupBySurfaceType(areaReadings).map((readings) =>
-      assessMaterial(readings, references, now, category, waterClass),
+    const wet = here.filter((p) => p.status !== "at-goal" && p.status !== "measured-again");
+    const allDry = wet.length === 0;
+    const wetMaterials = [...new Set(wet.map(({ row }) => readingKind(row)))].map((kind) =>
+      projectFrom(kinds.get(kind)!, now, category, waterClass),
     );
-
-    // Complete only when every monitored material is at its own goal.
-    const allDry = materials.every((m) => m.isDry);
-    const wetMaterials = materials.filter((m) => !m.isDry);
     const status: AreaDryingStatus = wetMaterials.some(
       (m) => m.gap > ON_TRACK_GAP_TOLERANCE,
     )
@@ -170,38 +165,46 @@ export function buildDryingTimeline(
   return states;
 }
 
-interface MaterialAssessment {
-  isDry: boolean;
+interface Projection {
   /** MC percentage points above the expected target curve today. */
   gap: number;
   daysRemaining: number;
 }
 
 /**
- * Assess one material's readings (sorted oldest first, all the same
- * surfaceType) against that material's own drying goal. RA-8508: the goal is
- * the property's reference reading for that material where one was recorded,
- * otherwise the guide value (resolveDryingGoal, the single goal owner).
+ * The first and newest reading of each kind: place, depth, material and scale. A
+ * wet point left behind by a later dry reading nearby keeps the area from being
+ * complete, but how the drying is going is told by the newest reading. Of two
+ * readings taken at one moment the wetter counts, as it does for the judge.
  */
-function assessMaterial(
-  readings: {
-    surfaceType: string;
-    moistureLevel: number;
-    recordedAt: Date;
-    unit: string | null;
-  }[],
-  references: Record<string, number>,
+function firstAndNewest(rows: DryingReading[]) {
+  const kinds = new Map<string, { first: DryingReading; newest: DryingReading }>();
+  for (const row of rows) {
+    if (row.invalidatedAt || !isMoisture(row) || (row.isBaseline && !row.isMonitoringPoint)) continue;
+    const kind = readingKind(row);
+    const kept = kinds.get(kind);
+    if (!kept) {
+      kinds.set(kind, { first: row, newest: row });
+      continue;
+    }
+    const sooner = row.recordedAt.getTime() - kept.first.recordedAt.getTime();
+    const later = row.recordedAt.getTime() - kept.newest.recordedAt.getTime();
+    if (sooner < 0 || (sooner === 0 && row.moistureLevel > kept.first.moistureLevel)) kept.first = row;
+    if (later > 0 || (later === 0 && row.moistureLevel > kept.newest.moistureLevel)) kept.newest = row;
+  }
+  return kinds;
+}
+
+/** When a wet point should be dry, and how far behind it is. Says nothing about whether it is dry. */
+function projectFrom(
+  { first, newest }: { first: DryingReading; newest: DryingReading },
   now: Date,
   category: string,
   waterClass: string,
-): MaterialAssessment {
-  const earliest = readings[0];
-  const latest = readings[readings.length - 1];
-  const materialType = earliest.surfaceType;
-
+): Projection {
   const curve = computeTargetCurve({
-    initialMC: earliest.moistureLevel,
-    materialType,
+    initialMC: first.moistureLevel,
+    materialType: materialOf(first),
     category,
     waterClass,
     roomVolumeM3: DEFAULT_ROOM_VOLUME_M3,
@@ -210,20 +213,13 @@ function assessMaterial(
 
   const daysElapsed = Math.max(
     0,
-    Math.floor((now.getTime() - earliest.recordedAt.getTime()) / MS_PER_DAY),
+    Math.floor((now.getTime() - first.recordedAt.getTime()) / MS_PER_DAY),
   );
   const dayIndex = Math.min(daysElapsed, curve.daily.length - 1);
   const expectedTargetMC = curve.daily[dayIndex].targetMC;
-  const dryThreshold = resolveDryingGoal(
-    materialType,
-    references,
-    undefined,
-    latest.unit,
-  ).target;
 
   return {
-    isDry: latest.moistureLevel <= dryThreshold,
-    gap: latest.moistureLevel - expectedTargetMC,
+    gap: newest.moistureLevel - expectedTargetMC,
     daysRemaining: Math.max(curve.projectedCompletionDay - daysElapsed, 0),
   };
 }
@@ -242,17 +238,4 @@ function buildProjectedEstimate(
   return status === "on-track"
     ? `Estimate: on track — expected dry by ${formattedDate}.`
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
-}
-
-/** Split readings by surfaceType, preserving each group's chronological order. */
-function groupBySurfaceType<T extends { surfaceType: string }>(
-  readings: T[],
-): T[][] {
-  const groups = new Map<string, T[]>();
-  for (const r of readings) {
-    const group = groups.get(r.surfaceType);
-    if (group) group.push(r);
-    else groups.set(r.surfaceType, [r]);
-  }
-  return [...groups.values()];
 }

@@ -31,6 +31,8 @@ import {
   formatDeleteFailureMessage,
 } from "@/lib/bulk-delete-message";
 import toast from "react-hot-toast";
+import { EMAIL_NOT_CONFIRMED, lastEmailUnconfirmed } from "@/lib/invoices/email-not-confirmed";
+import { deleteInvoiceUrl } from "@/lib/invoices/delete-invoice-url";
 import { EmptyState } from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DeleteConfirmationDialog } from "@/components/DeleteConfirmationDialog";
@@ -39,6 +41,7 @@ import { SimpleDashboardPageFrame } from "@/app/dashboard/components/SimpleDashb
 import { workspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
 
 interface Invoice {
+  updatedAt?: string;
   id: string;
   invoiceNumber: string;
   status: string;
@@ -53,6 +56,8 @@ interface Invoice {
   externalSyncStatus?: "PENDING" | "SYNCED" | "FAILED" | null;
   externalSyncProvider?: string | null;
   externalSyncError?: string | null;
+  viewedDate?: string | null;
+  emails?: { emailType: string; sentAt: string; resendEmailId: string | null }[];
   _count: {
     lineItems: number;
     payments: number;
@@ -101,14 +106,18 @@ export default function InvoicesPage() {
     : (statsApiData?.stats ?? null);
 
   // Bulk delete: selected invoice IDs (only DRAFT/CANCELLED can be deleted)
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // Each as it was when it was ticked: a newer version of it was not chosen.
+  const [selectedIds, setSelectedIds] = useState<Map<string, Invoice>>(new Map());
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const canDeleteInvoice = (invoice: Invoice) =>
     isDraft(invoice.status) || isCancelled(invoice.status);
   const deletableInvoices = invoices.filter(canDeleteInvoice);
-  const selectedCount = selectedIds.size;
+  // Those on the list, as they were when they were ticked. One that a search or
+  // a filter hides is neither counted nor deleted.
+  const chosen = invoices.flatMap(({ id }) => selectedIds.get(id) ?? []);
+  const selectedCount = chosen.length;
   const allDeletableSelected =
     deletableInvoices.length > 0 &&
     deletableInvoices.every((inv) => selectedIds.has(inv.id));
@@ -116,18 +125,20 @@ export default function InvoicesPage() {
   const toggleSelect = (id: string, invoice: Invoice) => {
     if (!canDeleteInvoice(invoice)) return;
     setSelectedIds((prev) => {
-      const next = new Set(prev);
+      const next = new Map(prev);
       if (next.has(id)) next.delete(id);
-      else next.add(id);
+      else next.set(id, invoice);
       return next;
     });
   };
 
   const toggleSelectAllDeletable = () => {
     if (allDeletableSelected) {
-      setSelectedIds(new Set());
+      setSelectedIds(new Map());
     } else {
-      setSelectedIds(new Set(deletableInvoices.map((inv) => inv.id)));
+      // One ticked earlier stays the version that was ticked.
+      setSelectedIds((prev) =>
+        new Map(deletableInvoices.map((inv) => [inv.id, prev.get(inv.id) ?? inv])));
     }
   };
 
@@ -140,19 +151,19 @@ export default function InvoicesPage() {
     if (selectedCount === 0) return;
     setDeleting(true);
     try {
-      const ids = Array.from(selectedIds);
       const results = await Promise.allSettled(
-        ids.map((id) => fetch(`/api/invoices/${id}`, { method: "DELETE" })),
+        chosen.map((invoice) => fetch(deleteInvoiceUrl(invoice), { method: "DELETE" })),
       );
       // RA — itemise WHICH invoices failed (by number) instead of a bare count.
       const failedLabels = collectFailedLabels(
-        ids,
+        chosen.map(({ id }) => id),
         results,
-        (id) => invoices.find((inv) => inv.id === id)?.invoiceNumber ?? id,
+        (id) => selectedIds.get(id)?.invoiceNumber ?? id,
       );
       const succeeded = results.length - failedLabels.length;
+      // One that has changed is ticked again by someone who has seen it.
+      setSelectedIds(new Map());
       if (succeeded > 0) {
-        setSelectedIds(new Set());
         setShowDeleteDialog(false);
         toast.success(
           succeeded === 1
@@ -164,6 +175,8 @@ export default function InvoicesPage() {
       }
       if (failedLabels.length > 0) {
         toast.error(formatDeleteFailureMessage(failedLabels));
+        // One changed since the list was loaded is shown as it is now.
+        if (succeeded === 0) refetchInvoices();
       }
     } catch (e) {
       console.error("Bulk delete error:", e);
@@ -195,6 +208,16 @@ export default function InvoicesPage() {
       </span>
     );
   };
+
+  const getEmailWarning = (invoice: Invoice) =>
+    lastEmailUnconfirmed(invoice) && (
+      <div
+        className="mt-1 inline-flex items-center rounded-full bg-warning-subtle px-2 py-0.5 text-xs font-medium text-warning-subtle-foreground"
+        title={EMAIL_NOT_CONFIRMED}
+      >
+        Email not confirmed
+      </div>
+    );
 
   return (
     <SimpleDashboardPageFrame className="space-y-6 pb-10 pt-2">
@@ -350,7 +373,7 @@ export default function InvoicesPage() {
             </span>
             <button
               type="button"
-              onClick={() => setSelectedIds(new Set())}
+              onClick={() => setSelectedIds(new Map())}
               className="px-3 py-1.5 text-sm border border-slate-300 dark:border-slate-600 rounded-lg text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
             >
               Clear
@@ -415,6 +438,7 @@ export default function InvoicesPage() {
                       {invoice.invoiceNumber}
                     </span>
                     {getStatusBadge({ status: invoice.status, dueDate: invoice.dueDate, amountDue: invoice.amountDue })}
+                    {getEmailWarning(invoice)}
                   </div>
                   <div className="text-sm text-slate-600 dark:text-slate-300 mt-0.5 truncate">
                     {invoice.customerName}
@@ -534,6 +558,7 @@ export default function InvoicesPage() {
                         dueDate: invoice.dueDate,
                         amountDue: invoice.amountDue,
                       })}
+                      {getEmailWarning(invoice)}
                       {invoice.externalSyncStatus === "FAILED" && (
                         <div
                           className="mt-1 inline-flex items-center gap-1 rounded-full bg-warning-subtle px-2 py-0.5 text-xs font-medium text-warning-subtle-foreground"

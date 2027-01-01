@@ -25,7 +25,7 @@ vi.mock("@/components/inspection/MoistureMappingCanvas", () => ({
     return null;
   },
 }));
-const shown = vi.hoisted(() => ({ suggestionAverage: undefined as number | undefined, preview: null as null | { avgMoisture: number } }));
+const shown = vi.hoisted(() => ({ suggestionAverage: undefined as number | undefined, preview: null as null | { averages: Array<{ average: number }> } }));
 vi.mock("@/components/inspection/ClassificationSuggestion", () => ({
   default: (props: { averageMoistureReading?: number }) => {
     shown.suggestionAverage = props.averageMoistureReading;
@@ -172,10 +172,10 @@ describe("NIRTechnicianInputForm draft save names the rows it loaded (B23)", () 
     const area = { id: "area-1", roomZoneId: "Bedroom 4", affectedAreaSqm: 12, affectedSquareFootage: 129.17, waterSource: "Clean Water", timeSinceLoss: null, description: "" };
     const wrong = { ...reading("wrong", "Bedroom 4 floor", 95), pointId: "point-1" };
     await renderLoaded(undefined, [wrong], [area]);
-    expect(shown.preview!.avgMoisture).toBeCloseTo((11.8 + 13.9 + 95) / 3);
+    expect(shown.preview!.averages[0].average).toBeCloseTo((11.8 + 13.9 + 95) / 3);
     cleanup();
     await renderLoaded(undefined, [{ ...wrong, invalidatedAt: "2026-12-01T00:00:00.000Z" }], [area]);
-    expect(shown.preview!.avgMoisture).toBeCloseTo((11.8 + 13.9) / 2);
+    expect(shown.preview!.averages[0].average).toBeCloseTo((11.8 + 13.9) / 2);
     expect(shown.suggestionAverage).toBeCloseTo((11.8 + 13.9) / 2);
   });
 

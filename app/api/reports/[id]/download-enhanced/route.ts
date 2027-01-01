@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownsRecord } from "@/lib/auth/own-records";
 import { generateEnhancedReportPDF } from "@/lib/generate-enhanced-report-pdf";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
@@ -43,6 +44,7 @@ export async function GET(
         detailedReport: true,
         equipmentUsed: true,
         userId: true,
+        createdAt: true,
       },
     });
 
@@ -55,7 +57,7 @@ export async function GET(
     }
 
     // Check ownership
-    if (report.userId !== session.user.id) {
+    if (!(await ownsRecord(session.user.id, report))) {
       return apiError(request, {
         code: "FORBIDDEN",
         message: "Unauthorized",

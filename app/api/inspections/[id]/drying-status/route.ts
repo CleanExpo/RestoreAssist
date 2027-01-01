@@ -44,7 +44,9 @@ export async function GET(
         where: { inspectionId: id, invalidatedAt: null, pointId: null },
         select,
         orderBy: { recordedAt: "desc" },
-        take: 200,
+        // RA-9362: a late reading is filed under the time it was taken, so a wet
+        // spot can sit behind many newer rows. Far above any real job.
+        take: 5000,
       }),
       // As certification judges a point: by its newest valid reading, and one
       // without a reading is not dry. Removed material has nothing to dry.

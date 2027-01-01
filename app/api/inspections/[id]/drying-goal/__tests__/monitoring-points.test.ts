@@ -25,7 +25,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    inspection: { findFirst: m.inspectionFindFirst },
+    inspection: { findFirst: m.inspectionFindFirst, findUnique: async () => null },
     dryingGoalRecord: { findUnique: m.recordFindUnique },
     moistureReading: {
       findMany: async ({ where }: { where: { invalidatedAt?: null } }) =>
@@ -35,6 +35,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     moisturePoint: { findMany: m.findPoints },
     siteVisit: { findFirst: async () => null },
+    sketchRoom: { findMany: async () => [] },
   },
 }));
 
@@ -55,6 +56,9 @@ const reading = (p: Record<string, unknown>) => ({
   point: null,
   ...p,
 });
+
+/** The unaffected-area reading every sign-off needs. */
+const reference = reading({ id: "r0", location: "Study", moistureLevel: 20, isBaseline: true, isMonitoringPoint: false });
 
 // Evaluate as the assigned technician: a met goal answers 403 ("the owner
 // certifies"), an unmet one 200 IN_PROGRESS. Nothing is written either way.
@@ -91,6 +95,7 @@ describe("drying goal with monitoring points", () => {
     m.inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       moistureReadings: [
+        reference,
         reading({ id: "r1", moistureLevel: 45, pointId: "p_cut", point: { status: "REMOVED" } }),
         reading({ id: "r2", location: "Bedroom", moistureLevel: 8, pointId: "p_ok", point: { status: "ACTIVE" } }),
       ],
@@ -103,6 +108,7 @@ describe("drying goal with monitoring points", () => {
     m.inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       moistureReadings: [
+        reference,
         reading({ id: "r1", moistureLevel: 45, pointId: "p_cut", point: { status: "ACTIVE" } }),
       ],
     });
@@ -119,6 +125,7 @@ describe("drying goal with monitoring points", () => {
     m.inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       moistureReadings: [
+        reference,
         reading({ id: "r1", location: "Bedroom", moistureLevel: 8, pointId: "p_ok", point: { status: "ACTIVE" } }),
         // Its only reading was invalidated: not a valid reading.
         reading({ id: "r2", moistureLevel: 8, pointId: "p_new", point: { status }, invalidatedAt: at }),

@@ -39,12 +39,17 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     if (!(await m.claim(scope, data))) return null;
     // As Prisma does: only a throw undoes the claim on the job row.
     const run = async () => work({
-      moisturePoint: { updateMany: m.reopen },
+      moisturePoint: { updateMany: m.reopen, findMany: async () => [] },
+      siteVisit: { findFirst: async () => null },
+      sketchRoom: { findMany: async () => [] },
       siteVisitPointOutcome: { updateMany: m.clearOutcome },
       moistureReading: {
-        // The newest-valid-reading query is the only one that sorts.
-        findFirst: async (q: { orderBy?: unknown }) => (q.orderBy ? m.newest : m.txFindReading(q)),
-        findMany: async () => [],
+        findFirst: async (q: unknown) => m.txFindReading(q),
+        // What is left on the point once the invalidated reading is out.
+        findMany: async () => {
+          const { pointId } = (await m.txFindReading({})) ?? {};
+          return m.newest ? [{ id: "left", pointId, recordedAt: new Date(), ...(m.newest as object) }] : [];
+        },
         updateMany: async (a: unknown) => {
           m.lockedWrites.push("moistureReading.updateMany");
           return m.txUpdateMany(a);

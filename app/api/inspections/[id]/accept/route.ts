@@ -25,6 +25,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
 
@@ -48,7 +49,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const acceptedAt = new Date();
     // Read first: the client email compares against where the job was.
     const before = await prisma.inspection.findFirst({
-      where: { id: inspectionId, userId },
+      where: { id: inspectionId, ...(await ownRecords(userId)) },
       select: { status: true },
     });
 
@@ -57,7 +58,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const result = await prisma.inspection.updateMany({
       where: {
         id: inspectionId,
-        userId,
+        ...(await ownRecords(userId)),
         ...({ acceptedAt: null } as any),
       },
       data: {
@@ -70,7 +71,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     if (result.count === 0) {
       const exists = await prisma.inspection.findFirst({
-        where: { id: inspectionId, userId },
+        where: { id: inspectionId, ...(await ownRecords(userId)) },
         select: { id: true },
       });
       if (!exists) {

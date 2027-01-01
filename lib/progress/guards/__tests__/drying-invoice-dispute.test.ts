@@ -7,6 +7,7 @@ import {
 } from "../invoice";
 import { closeClaimGuard } from "../dispute";
 import type { GuardContext } from "../types";
+import { dryingRow, signedDrying } from "./signed-drying";
 
 function ctx(overrides: Partial<GuardContext> = {}): GuardContext {
   return {
@@ -37,27 +38,18 @@ describe("certifyDryingGuard", () => {
       dryingGoalRecord: {
         findFirst: async () =>
           opts.goalRecord === undefined
-            ? {
-                id: "g_1",
-                goalAchieved: true,
-                signedOffBy: "u_senior",
-                signedOffAt: new Date(),
-              }
+            ? signedDrying().dryingGoalRecord.findFirst()
             : opts.goalRecord,
       },
       moistureReading: {
-        count: async (q: {
-          where: {
-            inspectionId: string;
-            isBaseline?: boolean;
-            isMonitoringPoint?: boolean;
-          };
-        }) => {
-          if (q.where.isBaseline) return opts.baselineCount ?? 1;
-          if (q.where.isMonitoringPoint) return opts.monitoringCount ?? 1;
-          return 0;
-        },
+        findMany: async () => [
+          ...Array.from({ length: opts.baselineCount ?? 1 }, () => dryingRow({ id: "b", isBaseline: true })),
+          dryingRow({ id: "m", isMonitoringPoint: (opts.monitoringCount ?? 1) > 0 }),
+        ],
       },
+      moisturePoint: { findMany: async () => [] },
+      siteVisit: { findFirst: async () => null },
+      sketchRoom: { findMany: async () => [] },
     };
   }
 
@@ -125,6 +117,7 @@ describe("initiateCloseoutGuard", () => {
     openWhs?: Array<{ id: string; severity: string }>;
   }) {
     return {
+      ...signedDrying(),
       scopeVariation: {
         findMany: async () => opts.pendingVariations ?? [],
       },
@@ -160,9 +153,23 @@ describe("initiateCloseoutGuard", () => {
     expect(res.reason).toContain("WHSIncident");
   });
 
+  it("fails when a wet reading was added after drying was signed off", async () => {
+    const wetLater = dryingRow({ id: "w", location: "Bath", moistureLevel: 30 });
+    const signed = signedDrying();
+    const rows = await signed.moistureReading.findMany();
+    signed.moistureReading.findMany = async () => [...rows, wetLater];
+    const res = await initiateCloseoutGuard(
+      { ...db({}), ...signed },
+      ctx({ key: "initiate_closeout" }),
+    );
+    expect(res.passed).toBe(false);
+    expect(res.reason).toMatch(/still above/);
+  });
+
   it("caps both findMany queries with an explicit take (rule 3)", async () => {
     const seen: Array<{ take?: number }> = [];
     const capturingDb = {
+      ...signedDrying(),
       scopeVariation: {
         findMany: async (q: { take?: number }) => {
           seen.push(q);
@@ -275,6 +282,7 @@ describe("recordPaymentGuard", () => {
           return row ? [row] : [];
         },
       },
+      invoiceAuditLog: { findMany: async () => [] },
       invoicePayment: {
         findMany: async () =>
           (opts.paymentCount ?? 1) > 0 ? [{ invoiceId: "inv_1" }] : [],

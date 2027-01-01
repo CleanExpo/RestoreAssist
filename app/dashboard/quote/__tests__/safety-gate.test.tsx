@@ -4,6 +4,9 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import QuotePage from "../page";
 
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({ data: { user: { id: "owner_1" } }, status: "authenticated" }),
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));

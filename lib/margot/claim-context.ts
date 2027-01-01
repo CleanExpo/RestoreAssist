@@ -21,6 +21,25 @@ export type ClaimContext = {
   completenessHint: string | null;
 };
 
+/** The readings a claim is judged on: not struck out, and at most 200 a job. */
+export const CLAIM_READINGS = {
+  where: { invalidatedAt: null },
+  take: 200,
+} as const;
+
+/**
+ * Whether a job has a baseline, and how many monitoring points. The one rule
+ * for both: one job read here, or many at once in the completeness inbox.
+ */
+export function moistureFacts(
+  readings: readonly { isBaseline: boolean; isMonitoringPoint: boolean }[],
+): Pick<ClaimContext, "baselineCaptured" | "monitoringPointCount"> {
+  return {
+    baselineCaptured: readings.some((r) => r.isBaseline),
+    monitoringPointCount: readings.filter((r) => r.isMonitoringPoint).length,
+  };
+}
+
 export async function loadClaimContext(
   prisma: Pick<
     PrismaClient,

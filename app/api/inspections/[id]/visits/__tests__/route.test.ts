@@ -73,6 +73,7 @@ vi.mock("@/lib/prisma", () => {
     auditLog: { create: m.auditCreate },
     moisturePoint: { findMany: m.pointFindMany },
     moistureReading: { findMany: m.readingFindMany },
+    sketchRoom: { findMany: async () => [] },
     siteVisitPointOutcome: { findMany: m.outcomeFindMany },
     dryingGoalRecord: { findUnique: async () => null },
   };
@@ -463,12 +464,12 @@ describe("POST /visits/[visitId]/submit — return-visit round", () => {
 
   it("asks for a point an earlier visit stopped only when it is now above its goal", async () => {
     const stopped = { id: "p4", room: "Study", position: null, status: "STOPPED", closedInVisitId: "v0" };
-    const newest = (moistureLevel: number) => [{ pointId: "p4", location: "Study", surfaceType: "plasterboard", moistureLevel, unit: "PERCENT_MC" }];
+    const newest = (moistureLevel: number) => [{ pointId: "p4", location: "Study", surfaceType: "plasterboard", moistureLevel, unit: "PERCENT_MC", recordedAt: new Date("2026-12-01") }];
     const submitWith = (moistureLevel: number) => {
       m.visitFindFirst.mockResolvedValue(openVisit());
-      m.pointFindMany.mockResolvedValueOnce([stopped]);
-      // In order: the job's references, the point's newest reading, this visit's readings.
-      m.readingFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce(newest(moistureLevel)).mockResolvedValueOnce([]);
+      m.pointFindMany.mockResolvedValueOnce([stopped]).mockResolvedValueOnce([stopped]);
+      // In order: every reading on the job, as the sign-off judges it, then this visit's.
+      m.readingFindMany.mockResolvedValueOnce(newest(moistureLevel)).mockResolvedValueOnce([]);
       return SUBMIT(req("POST"), vctx);
     };
     await expectRefused(await submitWith(24), 422, /cannot be submitted yet: Study: reading or reason\."/);
@@ -477,10 +478,10 @@ describe("POST /visits/[visitId]/submit — return-visit round", () => {
 
   it("refuses a point this visit marked dry once its goal moves below its reading", async () => {
     m.visitFindFirst.mockResolvedValue(openVisit());
-    m.pointFindMany.mockResolvedValueOnce([{ id: "p5", room: "Office", position: null, status: "STOPPED", closedInVisitId: "v1" }]);
+    const office = { id: "p5", room: "Office", position: null, status: "STOPPED", closedInVisitId: "v1" };
+    m.pointFindMany.mockResolvedValueOnce([office]).mockResolvedValueOnce([office]);
     m.readingFindMany
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ pointId: "p5", location: "Office", surfaceType: "plasterboard", moistureLevel: 24, unit: "PERCENT_MC" }])
+      .mockResolvedValueOnce([{ pointId: "p5", location: "Office", surfaceType: "plasterboard", moistureLevel: 24, unit: "PERCENT_MC", recordedAt: new Date("2026-12-01") }])
       .mockResolvedValueOnce([{ pointId: "p5" }]);
     m.outcomeFindMany.mockResolvedValueOnce([{ pointId: "p5" }]);
     const res = await SUBMIT(req("POST"), vctx);

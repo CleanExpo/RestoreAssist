@@ -16,6 +16,7 @@
 import { Integration } from "@prisma/client";
 import { getValidMYOBAccessToken } from "@/lib/services/myob/credentials";
 import { type Country, getGstTreatment } from "../gst-rules";
+import { invoiceAdjustmentLines } from "../invoices/adjustment-lines";
 import { isOAuthIntegration } from "./identity";
 
 async function withMYOBCredentials(integration: Integration): Promise<Integration> {
@@ -201,36 +202,29 @@ export async function syncInvoiceToMYOB(
     integration,
   );
 
-  // Calculate terms (days until due)
-  const invoiceDate = new Date(invoice.invoiceDate);
-  const dueDate = new Date(invoice.dueDate);
-  const daysDiff = Math.ceil(
-    (dueDate.getTime() - invoiceDate.getTime()) / (1000 * 60 * 60 * 24),
+  // Terms are the days from one date to the other, as both are sent. The time
+  // of day either was saved at doesn't add one.
+  const dayOf = (date: Date) => Date.parse(formatDateForMYOB(date).slice(0, 10));
+  const daysDiff = Math.round(
+    (dayOf(invoice.dueDate) - dayOf(invoice.invoiceDate)) / (1000 * 60 * 60 * 24),
   );
 
-  // Prepare line items
-  const lines: MYOBInvoice["Lines"] = invoice.lineItems.map((item: any) => ({
+  // Prepare line items, with the discount as lines of its own
+  const adjustments = invoiceAdjustmentLines(invoice, gst.ratePercent);
+  const lines: MYOBInvoice["Lines"] = [
+    ...invoice.lineItems,
+    ...adjustments.discount,
+  ].map((item: any) => ({
     Type: "Transaction",
     Description:
       item.description + (item.category ? ` (${item.category})` : ""),
-    Total: item.total / 100, // Convert cents to dollars (tax inclusive)
+    Total: item.total / 100, // Including GST, as IsTaxInclusive says
     Quantity: item.quantity,
-    UnitPrice: item.unitPrice / 100, // Unit price excluding GST
+    UnitPrice: unitPriceIncGst(item),
     ...(item.gstRate > 0 && {
       TaxCode: { UID: gst.myobTaxCode }, // Resolved by MYOB — AU: "GST", NZ: "GST15"
     }),
   }));
-
-  // Add discount as negative line item if present
-  if (invoice.discountAmount && invoice.discountAmount > 0) {
-    lines.push({
-      Type: "Transaction",
-      Description: "Discount",
-      Total: -(invoice.discountAmount / 100),
-      Quantity: 1,
-      UnitPrice: -(invoice.discountAmount / 100),
-    });
-  }
 
   // Prepare MYOB invoice payload
   const myobInvoice: MYOBInvoice = {
@@ -246,10 +240,9 @@ export async function syncInvoiceToMYOB(
     IsTaxInclusive: true, // Australian standard
     Lines: lines,
     Status: mapInvoiceStatusToMYOB(invoice.status),
-    ...(invoice.notes && { Comment: invoice.notes }),
-    ...(invoice.shippingAmount &&
-      invoice.shippingAmount > 0 && {
-        Freight: invoice.shippingAmount / 100,
+    ...(adjustments.shipping && {
+        // Tax inclusive, like every other amount on this invoice.
+        Freight: adjustments.shipping.total / 100,
         FreightTaxCode: { UID: gst.myobTaxCode },
       }),
   };
@@ -266,6 +259,18 @@ export async function syncInvoiceToMYOB(
   }
 
   const baseUrl = myobBaseUrl();
+  // The try before gave no answer, so it may have made this customer's invoice.
+  if (invoice.mayBeThere) {
+    const same = `Number eq '${invoice.invoiceNumber.replaceAll("'", "''")}' and Customer/UID eq guid'${customerUID}'`;
+    const found = await fetch(
+      `${baseUrl}/${companyFileId}/Sale/Invoice?$filter=${encodeURIComponent(same)}`,
+      { headers: myobHeaders(integration.accessToken) },
+    );
+    if (!found.ok) return throwClassifiedMYOBError(found, integration);
+    const uid = (await found.json()).Items?.[0]?.UID;
+    if (uid) return updateMYOBInvoice(uid, myobInvoice, integration);
+  }
+
   const response = await fetch(
     `${baseUrl}/${companyFileId}/Sale/Invoice`,
     {
@@ -292,6 +297,22 @@ export async function syncInvoiceToMYOB(
   const invoiceDetails = await getMYOBInvoice(uid!, integration);
 
   return mapMYOBInvoiceResponse(invoiceDetails);
+}
+
+/**
+ * One unit's share of the line total, GST included like every other amount on
+ * the invoice. MYOB keeps six decimals.
+ */
+function unitPriceIncGst(item: {
+  quantity: number;
+  unitPrice: number;
+  gstRate?: number | null;
+  total: number;
+}): number {
+  const dollars = item.quantity
+    ? item.total / item.quantity / 100
+    : (item.unitPrice * (1 + (item.gstRate ?? 0) / 100)) / 100;
+  return Number(dollars.toFixed(6));
 }
 
 /**

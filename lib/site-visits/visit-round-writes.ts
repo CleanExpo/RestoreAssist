@@ -260,12 +260,7 @@ export function saveReading(
     });
     if (point.status === "STOPPED" && point.closedInVisitId === visit.id) {
       const judge = await loadDryingJudge(tx, inspectionId);
-      const gap = judge({
-        location: reading.location,
-        surfaceType: reading.surfaceType,
-        unit: reading.unit,
-        moistureLevel,
-      });
+      const gap = judge(pointId);
       if (gap) {
         await tx.moisturePoint.update({
           where: { id: pointId },
@@ -341,7 +336,10 @@ async function assertPointIsDry(
   if (!last) {
     throw new VisitRefusal(409, "CONFLICT", `${label} has no reading yet. Take a reading before marking it dry.`);
   }
-  const gap = (await loadDryingJudge(tx, inspectionId))(last);
+  const gap = (await loadDryingJudge(tx, inspectionId))(pointId);
+  if (gap && gap.target === null) {
+    throw new VisitRefusal(409, "CONFLICT", `${label}: its last reading can't be compared with a goal. Take a reference reading of the same material in an unaffected area first.`);
+  }
   if (gap) {
     throw new VisitRefusal(
       409,

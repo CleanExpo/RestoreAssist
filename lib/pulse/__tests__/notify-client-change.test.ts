@@ -13,6 +13,8 @@ type Row = {
 
 const h = vi.hoisted(() => ({
   inspectionFindUnique: vi.fn(),
+  rooms: [] as string[],
+  lastJob: null as { moistureReadings?: unknown[] } | null,
   approvalFindMany: vi.fn(),
   goalFindUnique: vi.fn(),
   clientFindFirst: vi.fn(),
@@ -28,7 +30,14 @@ const rows = h.rows as Row[];
 // produced by key collision rather than scripted by the test.
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    inspection: { findUnique: h.inspectionFindUnique },
+    inspection: {
+      findUnique: async (args: unknown) => (h.lastJob = await h.inspectionFindUnique(args)),
+    },
+    // The readings are loaded on their own, for the job just read.
+    moistureReading: { findMany: async () => h.lastJob?.moistureReadings ?? [] },
+    moisturePoint: { findMany: async () => [] },
+    siteVisit: { findFirst: async () => null },
+    sketchRoom: { findMany: async () => h.rooms.map((name) => ({ name })) },
     reportApproval: { findMany: h.approvalFindMany },
     dryingGoalRecord: { findUnique: h.goalFindUnique },
     client: {
@@ -147,6 +156,7 @@ const reserved = () => rows.filter((r) => r.status !== "SUPPRESSED");
 beforeEach(() => {
   vi.clearAllMocks();
   rows.length = 0;
+  h.rooms = [];
   h.inspectionFindUnique.mockResolvedValue(job());
   h.approvalFindMany.mockResolvedValue([]);
   h.goalFindUnique.mockResolvedValue(null);
@@ -595,5 +605,33 @@ describe("notifyClientDryingChange", () => {
     await Promise.all([pending, queued]);
 
     expect(sends()).toBe(1);
+  });
+});
+
+describe("the drying email says an area is complete only when the sign-off would (RA-9362)", () => {
+  const COMPLETE = "drying complete for this area";
+  const reading = (id: string, moistureLevel: number, day: string) => ({
+    ...job().moistureReadings[0], id, surfaceType: "plasterboard", moistureLevel, recordedAt: new Date(day),
+  });
+  const emailed = async (...moistureReadings: unknown[]) => {
+    h.inspectionFindUnique.mockResolvedValue(job({ moistureReadings }));
+    await notifyClientDryingChange("insp_1");
+    expect(sends()).toBe(1);
+    return h.send.mock.calls[0][0].text as string;
+  };
+  const wetThenDry = [reading("w", 30, "2026-11-01T01:00:00Z"), reading("d", 0.5, "2026-11-02T01:00:00Z")];
+
+  it("a room read again and dry is complete", async () => {
+    expect(await emailed(...wetThenDry)).toContain(COMPLETE);
+  });
+
+  it("but not when two rooms share that name", async () => {
+    h.rooms = ["Kitchen", "kitchen"];
+    expect(await emailed(...wetThenDry)).not.toContain(COMPLETE);
+  });
+
+  it("uses the goal kept with the job", async () => {
+    h.goalFindUnique.mockResolvedValue({ materialTargets: { plasterboard: 5 } });
+    expect(await emailed(reading("a", 3, "2026-11-01T01:00:00Z"))).toContain(COMPLETE);
   });
 });

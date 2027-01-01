@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { findClientByEmail } from "@/lib/clients/keep-client-details";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveClientReach } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 
 /**
  * RA-8535: copy a client into a new record of the caller's own.
@@ -78,11 +80,25 @@ export async function POST(
         });
       }
 
-      const emailTaken = await prisma.client.findFirst({
-        where: { userId, email: { equals: email, mode: "insensitive" } },
-        select: { id: true },
-      });
-      if (emailTaken) {
+      const own = await ownRecords(userId);
+      const duplicatedClient = await prisma.$transaction(async (tx) =>
+        (await findClientByEmail(tx, own, email))
+          ? null
+          : tx.client.create({
+              data: {
+                name: `${originalClient.name} (Copy)`,
+                email,
+                phone: originalClient.phone,
+                address: originalClient.address,
+                company: originalClient.company,
+                contactPerson: originalClient.contactPerson,
+                notes: originalClient.notes,
+                status: originalClient.status,
+                userId,
+              },
+            }),
+      );
+      if (!duplicatedClient) {
         return apiError(request, {
           code: "CONFLICT",
           message: "Client with this email already exists",
@@ -90,20 +106,6 @@ export async function POST(
           fields: { email: "Client with this email already exists" },
         });
       }
-
-      const duplicatedClient = await prisma.client.create({
-        data: {
-          name: `${originalClient.name} (Copy)`,
-          email,
-          phone: originalClient.phone,
-          address: originalClient.address,
-          company: originalClient.company,
-          contactPerson: originalClient.contactPerson,
-          notes: originalClient.notes,
-          status: originalClient.status,
-          userId,
-        },
-      });
 
       return NextResponse.json(duplicatedClient, { status: 201 });
     } catch (error) {

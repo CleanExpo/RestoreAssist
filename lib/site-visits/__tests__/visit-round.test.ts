@@ -34,7 +34,7 @@ const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =
 let areaNames: string[] = [];
 let drawnRoom: { name: string } | null = null;
 const tx = {
-  sketchRoom: { findFirst: async () => drawnRoom },
+  sketchRoom: { findFirst: async () => drawnRoom, findMany: async () => [] },
   affectedArea: { findMany: async () => areaNames.map((roomZoneId) => ({ roomZoneId })) },
   inspection: { findUnique: async () => ({ status: "IN_PROGRESS" }) },
   siteVisit: { findFirst: async () => ({ ...db.visit }) },
@@ -45,6 +45,7 @@ const tx = {
       return p;
     },
     findFirst: async ({ where }: { where: Record<string, unknown> }) => db.points.find((p) => matches(p, where)) ?? null,
+    findMany: async ({ where }: { where: Record<string, unknown> }) => db.points.filter((p) => matches(p, where)),
     update: async ({ where, data }: { where: { id: string }; data: Partial<Point> }) =>
       Object.assign(db.points.find((p) => p.id === where.id)!, data),
     updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Partial<Point> }) => {
@@ -57,7 +58,16 @@ const tx = {
     // With an orderBy (newest first) the newest pushed row comes first.
     findFirst: async ({ where, orderBy }: { where: Record<string, unknown>; orderBy?: unknown }) =>
       (orderBy ? [...db.readings].reverse() : db.readings).find((r) => matches(r, where)) ?? null,
-    findMany: async ({ where }: { where: Record<string, unknown> }) => db.readings.filter((r) => matches(r, where)),
+    // Taken in the order pushed, each on its point, as the database would answer.
+    findMany: async ({ where }: { where: Record<string, unknown> }) =>
+      db.readings
+        .map((r, i) => ({
+          surfaceType: db.points.find((p) => p.id === r.pointId)?.material,
+          recordedAt: new Date(Date.UTC(2026, 11, 1 + i)),
+          point: db.points.find((p) => p.id === r.pointId) ?? null,
+          ...r,
+        }))
+        .filter((r) => matches(r, where)),
     count: async ({ where }: { where: Record<string, unknown> }) => db.readings.filter((r) => matches(r, where)).length,
     update: async ({ where, data }: { where: { id: string }; data: Partial<Reading> }) =>
       Object.assign(db.readings.find((r) => r.id === where.id)!, data),
@@ -276,12 +286,13 @@ describe("reasons", () => {
   it("uses the newest baseline for stopping and reopening even when returned first", async () => {
     const args = { ...base, pointId: "p1" };
     await saveReading(SCOPE, { ...args, moistureLevel: 0.8 });
-    const baseline = { ...db.readings[0], pointId: "other", isBaseline: true, unit: "PERCENT_MC", surfaceType: "plasterboard" };
+    const baseline = { ...db.readings[0], pointId: "other", isBaseline: true, isMonitoringPoint: false, surfaceType: "plasterboard" };
     const rows = [
       { ...baseline, id: "new", moistureLevel: 0.8, recordedAt: new Date("2026-12-02") },
       { ...baseline, id: "old", moistureLevel: 0.5, recordedAt: new Date("2026-12-01") },
     ];
-    const find = vi.spyOn(tx.moistureReading, "findMany").mockResolvedValue(rows);
+    const stored = tx.moistureReading.findMany;
+    const find = vi.spyOn(tx.moistureReading, "findMany").mockImplementation(async (q) => [...rows, ...(await stored(q))] as never);
     try {
       await setPointOutcome(SCOPE, { ...args, outcome: "DRY_STOPPED" });
       expect(db.points[0].status).toBe("STOPPED");

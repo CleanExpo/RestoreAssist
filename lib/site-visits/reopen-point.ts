@@ -10,25 +10,35 @@
  * Every write here runs inside a transaction holding the job lock.
  */
 import type { Prisma } from "@prisma/client";
-import { CURRENT_DRYING_READING_SELECT } from "@/lib/moisture/current-drying";
-import { evaluateDryingGoal, pickReferenceReadings, type MonitoredReading } from "@/lib/iicrc-dry-standards";
+import { judgeDrying, loadDryingEvidence, type DryingEvidenceDb } from "@/lib/drying-goal/evidence";
 
-/** Judges one reading as certification does: the job's reference readings, then the stored targets. */
+/** Why a point can't be called dry. */
+export interface PointGap {
+  /** What it is held to; null when it has no reading, or nothing to be compared with. */
+  target: number | null;
+}
+
+/**
+ * Judges a point as the drying sign-off does, on every reading it has now. Load
+ * it after the write it has to take into account.
+ */
 export async function loadDryingJudge(
-  db: Pick<Prisma.TransactionClient, "moistureReading" | "dryingGoalRecord">,
+  db: DryingEvidenceDb & Pick<Prisma.TransactionClient, "dryingGoalRecord">,
   inspectionId: string,
 ) {
-  const [baselines, record] = await Promise.all([
-    db.moistureReading.findMany({
-      where: { inspectionId, isBaseline: true, invalidatedAt: null },
-      select: CURRENT_DRYING_READING_SELECT,
-    }),
-    db.dryingGoalRecord.findUnique({ where: { inspectionId }, select: { materialTargets: true } }),
-  ]);
-  const targets = (record?.materialTargets as Record<string, number> | null) ?? {};
-  const references = pickReferenceReadings(baselines);
-  /** The gap above the goal, or undefined when the reading meets it. */
-  return (reading: MonitoredReading) => evaluateDryingGoal([reading], targets, references).failing[0];
+  const evidence = await loadDryingEvidence(db, inspectionId);
+  const record = await db.dryingGoalRecord.findUnique({
+    where: { inspectionId },
+    select: { materialTargets: true },
+  });
+  const { points } = judgeDrying(evidence, record?.materialTargets);
+  /** The gap above the goal, or undefined when the point meets it. */
+  return (pointId: string): PointGap | undefined => {
+    const own = points.filter(({ row }) => row.pointId === pointId);
+    if (own.length === 0) return { target: null };
+    const short = own.find(({ status }) => status !== "at-goal");
+    return short && { target: short.goal?.target ?? null };
+  };
 }
 
 /** The point's newest reading that still counts, whichever visit took it. */
@@ -56,8 +66,7 @@ export async function reopenPointAfterInvalidation(
   if (!pointId) return;
 
   // Invalidating an older reading changes nothing while the newest is dry.
-  const newest = await newestValidReading(tx, inspectionId, pointId);
-  if (newest && !(await loadDryingJudge(tx, inspectionId))(newest)) return;
+  if (!(await loadDryingJudge(tx, inspectionId))(pointId)) return;
 
   const reopened = await tx.moisturePoint.updateMany({
     where: { id: pointId, inspectionId, status: "STOPPED" },
@@ -87,22 +96,13 @@ export async function reopenPointAfterInvalidation(
  * is stored each time, so it holds however and whenever the goal moved.
  */
 export async function stoppedPointsAboveGoal(
-  db: Pick<Prisma.TransactionClient, "moistureReading" | "dryingGoalRecord">,
+  db: DryingEvidenceDb & Pick<Prisma.TransactionClient, "dryingGoalRecord">,
   inspectionId: string,
   stoppedPointIds: string[],
 ): Promise<Set<string>> {
   if (stoppedPointIds.length === 0) return new Set();
-  const [judge, newest] = await Promise.all([
-    loadDryingJudge(db, inspectionId),
-    db.moistureReading.findMany({
-      where: { inspectionId, pointId: { in: stoppedPointIds }, invalidatedAt: null },
-      distinct: ["pointId"],
-      orderBy: [{ pointId: "asc" }, { recordedAt: "desc" }, { id: "desc" }],
-      select: { pointId: true, location: true, surfaceType: true, moistureLevel: true, unit: true },
-    }),
-  ]);
-  const dry = new Set(newest.filter((r) => !judge(r)).map((r) => r.pointId));
-  return new Set(stoppedPointIds.filter((id) => !dry.has(id)));
+  const judge = await loadDryingJudge(db, inspectionId);
+  return new Set(stoppedPointIds.filter((id) => judge(id)));
 }
 
 /** Put a stopped point back into the round. The visit that stopped it keeps its recorded reason. */

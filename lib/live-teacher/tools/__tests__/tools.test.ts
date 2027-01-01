@@ -2,9 +2,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ─── Mock @/lib/prisma ────────────────────────────────────────────────────────
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    $transaction: (work: (client: typeof tx) => unknown) => work(tx),
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (work: (client: unknown) => unknown) =>
+      work({ ...prisma, ...tx, inspection: { ...prisma.inspection, ...tx.inspection } }),
+    $executeRaw: vi.fn(),
     inspectionPhoto: {
       create: vi.fn(),
     },
@@ -24,8 +26,9 @@ vi.mock("@/lib/prisma", () => ({
     fireSmokeDamageAssessment: {
       findFirst: vi.fn(async () => null),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
 // ─── Mock @/lib/cloudinary (durable photo hosting) ───────────────────────────
 

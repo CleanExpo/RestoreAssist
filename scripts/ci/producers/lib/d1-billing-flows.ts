@@ -93,6 +93,8 @@ export const D1_NOT_PURCHASE_INITIATING: Record<string, string> = {
   "app/api/user/profile/route.ts": "reads profile, including plan label",
   "app/api/invoices/[id]/checkout/route.ts":
     "a contractor's customer paying for restoration WORK, not digital content; guideline 3.1.1 does not reach physical services",
+  "app/api/invoices/public/[token]/checkout/route.ts":
+    "the homeowner paying an invoice for restoration WORK from their invoice link; physical services, outside guideline 3.1.1",
   "app/api/revenue/job-file-audit/intake/route.ts":
     "intake form; the paid step is the sibling checkout route, which is guarded",
   "app/api/admin/founding-trial/route.ts":

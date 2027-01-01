@@ -7,7 +7,7 @@ const FIVE_DAYS_AGO = new Date("2026-06-30T00:00:00Z");
 describe("buildDailyDigest", () => {
   it("derives X of Y areas at drying goal from the curated timeline, never raw values", () => {
     const rawMoistureValues = [37.42, 68.91];
-    const digest = buildDailyDigest({
+    const digest = buildDailyDigest({ sharedRoomNames: [],
       areas: [
         { id: "a1", roomZoneId: "Master Bedroom" },
         { id: "a2", roomZoneId: "Lounge" },
@@ -55,13 +55,13 @@ describe("buildDailyDigest", () => {
 
   it("returns null for a job with monitoring points: no area is confirmed, so no count is given", () => {
     const reading = { location: "Lounge", surfaceType: "plasterboard", moistureLevel: 1, recordedAt: NOW, isBaseline: false, unit: "PERCENT_MC", invalidatedAt: null };
-    const job = { areas: [{ id: "a1", roomZoneId: "Lounge" }], readings: [reading], now: NOW };
+    const job = { areas: [{ id: "a1", roomZoneId: "Lounge" }], readings: [reading], sharedRoomNames: [], now: NOW };
     expect(buildDailyDigest({ ...job, points: [] })).toMatchObject({ areasAtGoal: 1, totalAreas: 1 });
     expect(buildDailyDigest({ ...job, points: [{ id: "p1" }] })).toBeNull();
   });
 
   it("returns null when no area has a moisture reading yet (nothing to report)", () => {
-    const digest = buildDailyDigest({
+    const digest = buildDailyDigest({ sharedRoomNames: [],
       areas: [{ id: "a1", roomZoneId: "Master Bedroom" }],
       readings: [],
       now: NOW,

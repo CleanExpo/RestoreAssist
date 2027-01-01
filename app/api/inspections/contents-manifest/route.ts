@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   generateContentsManifest,
   estimateManifestCost,
@@ -11,7 +12,12 @@ import type {
   VisionInput,
   VisionMediaType,
 } from "@/lib/ai/byok-client";
-import { resolveWorkspaceRouterConfig } from "@/lib/ai/workspace-byok-dispatch";
+import {
+  resolveWorkspaceRouterConfig,
+  workspaceRouteAiRequest,
+} from "@/lib/ai/workspace-byok-dispatch";
+import { BudgetExceededError } from "@/lib/ai/budget-guard";
+import { budgetExceededResponse } from "@/lib/ai/budget-refusal-response";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { BYOK_ALLOWED_MODELS } from "@/lib/ai/byok-client";
 import { visionManifestToDraft } from "@/lib/ai/contents-manifest-draft-bridge";
@@ -105,7 +111,7 @@ export async function POST(request: NextRequest) {
     const inspection = await prisma.inspection.findFirst({
       where: {
         id: body.inspectionId,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
       select: {
         id: true,
@@ -187,18 +193,28 @@ export async function POST(request: NextRequest) {
       knownDamageType: body.context?.knownDamageType,
     };
 
+    const member = await prisma.workspaceMember.findFirst({
+      where: { workspaceId: workspace.id, userId: session.user.id, status: "ACTIVE" },
+      select: { id: true },
+    });
+
     const manifest = await generateContentsManifest(
       body.inspectionId,
       photos,
-      routerConfig,
       context,
+      // Through the workspace chokepoint: daily budget enforced, usage logged.
+      (req) =>
+        workspaceRouteAiRequest(workspace.id, req, {
+          memberId: member?.id,
+          preferredModel: body.model as AllowedModel,
+        }),
     );
 
     // Persist into the durable Contents Manifest draft so /contents and
     // reload don't lose AI-from-photos results (technician SSOT).
     const draft = visionManifestToDraft(manifest);
     await prisma.inspection.update({
-      where: { id: inspection.id, userId: session.user.id },
+      where: { id: inspection.id, ...(await ownRecords(session.user.id)) },
       data: { contentsManifestDraft: JSON.stringify(draft) },
     });
 
@@ -213,6 +229,9 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (err) {
+    if (err instanceof BudgetExceededError) {
+      return budgetExceededResponse(request, err);
+    }
     return apiError(request, {
       code: "INTERNAL",
       message: CONTENTS_MANIFEST_FAILURE_ERROR,
