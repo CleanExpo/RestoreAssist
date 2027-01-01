@@ -1,6 +1,6 @@
 import type { JobClientType, Prisma } from "@prisma/client";
 import type { ClientMatchScope } from "@/lib/auth/assert-tenancy";
-import { lockClientWrites } from "@/lib/clients/client-write-lock";
+import { lockMailbox, sameName } from "@/lib/clients/keep-client-details";
 import { isWholeEmail } from "@/lib/contact-email";
 import { decodeSanitizedEntities, encodeHtmlEntities } from "@/lib/sanitize";
 import { lowerPlainEmail, parseEmail } from "@/lib/validation/email";
@@ -59,7 +59,7 @@ interface Placed {
 }
 
 /** Not another workspace's client, nor one kept by a business they have left. */
-export function usableClient(client: Placed, scope: ClientMatchScope): boolean {
+function usableClient(client: Placed, scope: ClientMatchScope): boolean {
   if (client.workspaceId && client.workspaceId !== scope.workspaceId) return false;
   const left = scope.leftWindow;
   return !(left && client.createdAt >= left.from && client.createdAt < left.until);
@@ -86,34 +86,11 @@ async function clientsByEmail(
 }
 
 /**
- * Clients already holding this address: in any capitalisation, with spaces
- * around it, or encoded by an older save. Locked for the caller.
- */
-export async function clientsHoldingEmail(
-  tx: Pick<Prisma.TransactionClient, "$queryRaw">,
-  userId: string,
-  email: string,
-): Promise<Array<{ id: string; email: string; phone: string | null; asTyped: boolean } & Placed>> {
-  const spellings = storedSpellings(email.trim());
-  const rows = await tx.$queryRaw<Array<{ id: string; email: string; phone: string | null } & Placed>>`
-    SELECT "id", "email", "phone", "createdAt", "workspaceId" FROM "Client"
-    WHERE "userId" = ${userId}
-      AND "isSample" = false
-      AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
-    ORDER BY "createdAt" ASC
-    FOR UPDATE`;
-  return rows.map((row) => ({
-    ...row,
-    asTyped: lowerPlainEmail(row.email) === spellings[0],
-  }));
-}
-
-/**
  * Match an office-logged job by email alone. Phone matching is deliberately
  * left for a later change. Only new clients receive the supplied phone.
  *
- * The client write lock covers the screens that add or change a client email.
- * The Zoho import does not take it, so lock and re-check an existing row as well.
+ * The mailbox lock is the one every screen, import and report takes. It is per
+ * address, so an encoded spelling is not covered: lock and re-check the row too.
  */
 export async function matchClientForIntake(
   tx: Prisma.TransactionClient,
@@ -144,12 +121,12 @@ export async function matchClientForIntake(
     return none(`Job saved without a client: check the email address. ${NOTE_SUPPORT}`);
   }
 
-  await lockClientWrites(tx, userId);
+  await lockMailbox(tx, userId, email);
   const spellings = storedSpellings(email);
 
   async function linkExisting(id: string): Promise<IntakeClientLink> {
-    const [client] = await tx.$queryRaw<Array<{ id: string; email: string }>>`
-      SELECT "id", "email" FROM "Client"
+    const [client] = await tx.$queryRaw<Array<{ id: string; email: string; name: string }>>`
+      SELECT "id", "email", "name" FROM "Client"
       WHERE "id" = ${id} AND "userId" = ${userId}
         AND "isSample" = false
         AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
@@ -165,6 +142,11 @@ export async function matchClientForIntake(
       return none(
         "Job saved without a client: this customer's email is stored incorrectly in Clients. " + NOTE_SUPPORT,
       );
+    }
+    // Two people can share a mailbox, so the name must agree too, as it must
+    // for reports and imports.
+    if (!input.name?.trim() || !sameName(client.name, input.name)) {
+      return none(`A client with this email has a different name. ${PICK}`);
     }
     return { status: "linked", clientId: client.id, matchedBy: "email" };
   }

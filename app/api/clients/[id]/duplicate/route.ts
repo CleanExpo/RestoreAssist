@@ -2,12 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { lockClientWrites } from "@/lib/clients/client-write-lock";
-import { sanitizeForPostgresText } from "@/lib/sanitize";
-import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
+import { findClientByEmail } from "@/lib/clients/keep-client-details";
+import { emailWouldChange } from "@/lib/validation/email";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveClientReach } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 
 /**
  * RA-8535: copy a client into a new record of the caller's own.
@@ -61,8 +61,7 @@ export async function POST(
         });
       }
 
-      // Refused, not cut: a shortened address is somebody else's.
-      if (email.length > 320 || sanitizeForPostgresText(email) !== email) {
+      if (emailWouldChange(email)) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Enter a valid email address",
@@ -91,27 +90,24 @@ export async function POST(
         });
       }
 
-      const duplicatedClient = await prisma.$transaction(async (tx) => {
-        await lockClientWrites(tx, userId);
-        const emailTaken = await tx.client.findFirst({
-          where: { userId, email: { equals: email, mode: "insensitive" } },
-          select: { id: true },
-        });
-        if (emailTaken || (await clientsHoldingEmail(tx, userId, email)).length > 0) return null;
-        return tx.client.create({
-          data: {
-            name: `${originalClient.name} (Copy)`,
-            email,
-            phone: originalClient.phone,
-            address: originalClient.address,
-            company: originalClient.company,
-            contactPerson: originalClient.contactPerson,
-            notes: originalClient.notes,
-            status: originalClient.status,
-            userId,
-          },
-        });
-      });
+      const own = await ownRecords(userId);
+      const duplicatedClient = await prisma.$transaction(async (tx) =>
+        (await findClientByEmail(tx, own, email))
+          ? null
+          : tx.client.create({
+              data: {
+                name: `${originalClient.name} (Copy)`,
+                email,
+                phone: originalClient.phone,
+                address: originalClient.address,
+                company: originalClient.company,
+                contactPerson: originalClient.contactPerson,
+                notes: originalClient.notes,
+                status: originalClient.status,
+                userId,
+              },
+            }),
+      );
       if (!duplicatedClient) {
         return apiError(request, {
           code: "CONFLICT",

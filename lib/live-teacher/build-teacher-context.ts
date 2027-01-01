@@ -155,7 +155,8 @@ export async function buildTeacherContext(
             moistureLevel: true,
             unit: true,
           },
-          orderBy: { recordedAt: "desc" },
+          // RA-9362: the latest to arrive, so a wet reading that waited for signal is seen.
+          orderBy: { createdAt: "desc" },
           take: 30,
         },
         scopeItems: { select: { id: true }, take: 1 },

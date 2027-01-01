@@ -22,6 +22,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { isDemoInspectionId } from "@/lib/inspections/demo-inspection";
 import {
   getMembershipStart,
   getResourceTenantOwner,
@@ -46,7 +47,12 @@ export interface SessionLike {
  *   self      only records they own, or whose workspace they are an active
  *             member of
  *   org       the above, plus records owned by anyone in their organisation
- *   platform  every tenant — RestoreAssist support only
+ *
+ * There is no wider kind, RestoreAssist staff included (RA-9330). A customer's
+ * jobs, clients, invoices and reports belong to that customer, so the ordinary
+ * screens and routes answer staff exactly as they answer any other ADMIN: with
+ * their own organisation. Do not add an every-business kind here
+ * (staff-reach.guard.test.ts).
  */
 export type TenantScope =
   | { kind: "self"; leftWindow?: MembershipWindow }
@@ -55,8 +61,7 @@ export type TenantScope =
       organizationId: string;
       leftWindow?: MembershipWindow;
       removedMembers: RemovedMember[];
-    }
-  | { kind: "platform" };
+    };
 
 /**
  * The interval a person belonged to an organisation: from the invite they
@@ -77,8 +82,9 @@ export interface RemovedMember extends MembershipWindow {
 const MAX_REMOVED_MEMBERS = 50;
 
 /**
- * Cross-tenant support access, allowlisted by stable `User.id` in server
- * configuration.
+ * RestoreAssist staff, allowlisted by stable `User.id` in server
+ * configuration. It opens staff surfaces (support tickets, platform health);
+ * it never widens the tenancy checks in this file (RA-9330).
  *
  * `role: "ADMIN"` is granted to every firm that self-registers
  * (`app/api/auth/register/route.ts`), so it means "owner of this tenant" and
@@ -90,8 +96,12 @@ const MAX_REMOVED_MEMBERS = 50;
  * sufficient authority. Operators must be explicitly allowlisted by stable
  * User.id in server configuration. Missing or empty configuration deliberately
  * fails closed."
+ *
+ * Both forms return a promise, so the rule can come to depend on the database.
+ * Always `await` them: a promise is truthy and would let everyone in
+ * (support-gate-awaited.guard.test.ts).
  */
-export function isPlatformSupportOperator(userId: string): boolean {
+export async function isPlatformSupportOperator(userId: string): Promise<boolean> {
   const allowlist = platformSupportAllowlist();
   if (allowlist.includes(userId)) return true;
   // Local dev only: empty allowlist + explicit opt-in lets Margot/Mission Control
@@ -123,7 +133,9 @@ function platformSupportAllowlist(): string[] {
  * business owner on a reachable development deployment: the staff page gate
  * (`requirePlatformSupportPage`) and the dashboard nav flag.
  */
-export function isAllowlistedPlatformSupportOperator(userId: string): boolean {
+export async function isAllowlistedPlatformSupportOperator(
+  userId: string,
+): Promise<boolean> {
   return platformSupportAllowlist().includes(userId);
 }
 
@@ -153,12 +165,13 @@ export type ScopeIntent = "read" | "read-financial" | "write";
 async function resolveTenantScope(
   session: SessionLike | null | undefined,
   intent: ScopeIntent = "write",
-  { singleTenant = false }: { singleTenant?: boolean } = {},
+  /** The caller's own transaction: then everything is read again, as it is now. */
+  tx?: Prisma.TransactionClient,
 ): Promise<TenantScope> {
   const sessionUserId = session?.user?.id;
   if (!sessionUserId) return { kind: "self" };
 
-  const user = await prisma.user.findUnique({
+  const user = await (tx ?? prisma).user.findUnique({
     where: { id: sessionUserId },
     select: {
       role: true,
@@ -175,18 +188,7 @@ async function resolveTenantScope(
   // they belonged. An unproven window (no surviving invite) fails closed on
   // both sides: the ex-employee loses everything made before they left, and
   // the owner's side drops the same records, so nobody reaches them by guess.
-  const leftWindow = await ownLeftWindow(sessionUserId, user);
-
-  // Cross-tenant support is an ADMIN-only allowlist, for reads and writes
-  // alike. The allowlist widens an admin's scope; it is not a role of its own.
-  if (user.role === "ADMIN" && isPlatformSupportOperator(sessionUserId)) {
-    if (!singleTenant) return { kind: "platform" };
-    // Falls through as the ADMIN of their own organisation. With none, the
-    // check below leaves them `self`, never every tenant.
-    console.warn("[tenancy.totals_operator_own_tenant]", {
-      userId: sessionUserId,
-    });
-  }
+  const leftWindow = await ownLeftWindow(sessionUserId, user, tx);
 
   // Writing beyond your own records remains an ADMIN privilege. Reading a JOB
   // does not: a MANAGER or USER is a colleague, and the invite flow never
@@ -225,23 +227,28 @@ async function resolveTenantScope(
     kind: "org",
     organizationId,
     leftWindow,
-    removedMembers: await removedMembersOf(organizationId),
+    removedMembers: await (tx
+      ? loadRemovedMembers(organizationId, tx)
+      : removedMembersOf(organizationId)),
   };
 }
 
-async function ownLeftWindow(
+/** The window a removed member spent in the business they left, if any. */
+export async function ownLeftWindow(
   userId: string,
   user: {
     email: string;
     organizationLeftAt: Date | null;
     organizationLeftId: string | null;
   },
+  db?: Prisma.TransactionClient,
 ): Promise<MembershipWindow | undefined> {
   if (!user.organizationLeftAt || !user.organizationLeftId) return undefined;
   const from = await getMembershipStart(
     userId,
     user.email,
     user.organizationLeftId,
+    ...(db ? [db] : []),
   );
   // No provable start: treat the whole history before the leave as the
   // organisation's, never as theirs (same stance as getResourceTenant).
@@ -297,8 +304,11 @@ function removedMembersOf(organizationId: string): Promise<RemovedMember[]> {
   return value;
 }
 
-async function loadRemovedMembers(organizationId: string): Promise<RemovedMember[]> {
-  const left = await prisma.user.findMany({
+async function loadRemovedMembers(
+  organizationId: string,
+  db?: Prisma.TransactionClient,
+): Promise<RemovedMember[]> {
+  const left = await (db ?? prisma).user.findMany({
     where: { organizationLeftId: organizationId, organizationLeftAt: { not: null } },
     select: { id: true, email: true, organizationLeftAt: true },
     orderBy: { organizationLeftAt: "desc" },
@@ -309,7 +319,12 @@ async function loadRemovedMembers(organizationId: string): Promise<RemovedMember
   }
   const windows = await Promise.all(
     left.map(async (u) => {
-      const from = await getMembershipStart(u.id, u.email, organizationId);
+      const from = await getMembershipStart(
+        u.id,
+        u.email,
+        organizationId,
+        ...(db ? [db] : []),
+      );
       // Unproven start: leave the work unreachable by the organisation too.
       return from && u.organizationLeftAt && from < u.organizationLeftAt
         ? { userId: u.id, from, until: u.organizationLeftAt }
@@ -328,7 +343,7 @@ function ownershipClauses(
   scope: TenantScope,
 ): NonNullable<Prisma.InspectionWhereInput["OR"]> {
   const clauses: NonNullable<Prisma.InspectionWhereInput["OR"]> = [
-    scope.kind !== "platform" && scope.leftWindow
+    scope.leftWindow
       ? {
           userId,
           NOT: {
@@ -373,19 +388,16 @@ function ownershipClauses(
 /**
  * Who may create the job linked to someone else's report: an ADMIN or a
  * MANAGER of the report creator's organisation (founder decision 02/10/2026,
- * RA-7869), or an allowlisted platform support ADMIN. Only report-linked job
- * creation uses this. Every other report write keeps `assertReportTenancy`,
+ * RA-7869). Only report-linked job creation uses this. Every other report write keeps `assertReportTenancy`,
  * where reaching beyond your own records stays ADMIN-only.
  */
 const REPORT_LINK_ROLES: readonly string[] = ["ADMIN", "MANAGER"];
 
 function canLinkColleagueReport(
-  userId: string,
   role: string,
   organizationId: string | null,
   reportOrganizationId: string | null | undefined,
 ): boolean {
-  if (role === "ADMIN" && isPlatformSupportOperator(userId)) return true;
   if (!REPORT_LINK_ROLES.includes(role)) return false;
   // Compared against a non-null organisationId, so two org-less accounts
   // never match each other.
@@ -424,7 +436,6 @@ export async function assertReportLinkable(
     report.userId === userId ||
     (actor !== null &&
       canLinkColleagueReport(
-        userId,
         String(actor.role),
         actor.organizationId,
         report.user?.organizationId,
@@ -457,7 +468,7 @@ export async function reportLinkableInTx(
   if (actor.length !== 1 || !report) return false;
   if (report.userId === userId) return true;
   const { role, organizationId } = actor[0];
-  return canLinkColleagueReport(userId, role, organizationId, report.user?.organizationId);
+  return canLinkColleagueReport(role, organizationId, report.user?.organizationId);
 }
 
 export async function assertReportTenancy(
@@ -475,6 +486,7 @@ export async function assertReportTenancy(
     select: {
       id: true,
       userId: true,
+      createdAt: true,
       user: { select: { organizationId: true } },
     },
   });
@@ -482,13 +494,19 @@ export async function assertReportTenancy(
     return { ok: false, status: 404, reason: "Report not found" };
   }
 
+  const madeDuring = (w: MembershipWindow) =>
+    report.createdAt >= w.from && report.createdAt < w.until;
   const reachable =
-    scope.kind === "platform" ||
-    report.userId === userId ||
+    // WP-04: a report made for a business the caller has since left is not theirs.
+    (report.userId === userId &&
+      !(scope.leftWindow && madeDuring(scope.leftWindow))) ||
     (scope.kind === "org" &&
       // Compared against a non-null organisationId from the scope, so two
       // org-less accounts never match each other.
-      report.user?.organizationId === scope.organizationId);
+      (report.user?.organizationId === scope.organizationId ||
+        scope.removedMembers.some(
+          (m) => m.userId === report.userId && madeDuring(m),
+        )));
 
   if (!reachable) {
     return { ok: false, status: 404, reason: "Report not found" };
@@ -503,8 +521,7 @@ export async function assertReportTenancy(
  *
  * A tenant ADMIN does NOT bypass this: `role: "ADMIN"` is granted to every firm
  * that self-registers, so it widens reach only as far as the caller's own
- * organisation. Only an allowlisted platform-support operator
- * (`PLATFORM_SUPPORT_USER_IDS`) reads across tenants.
+ * organisation. RestoreAssist staff are held to theirs too (RA-9330).
  */
 export async function assertInspectionTenancy(
   session: SessionLike | null,
@@ -518,20 +535,7 @@ export async function assertInspectionTenancy(
   const userId = session.user.id;
   const scope = await resolveTenantScope(session);
 
-  // Platform support only: read by id, across tenants. Fails closed when the
-  // allowlist is unset, because resolveTenantScope never returns this kind.
-  if (scope.kind === "platform") {
-    const insp = await prisma.inspection.findUnique({
-      where: { id: inspectionId },
-      select: { id: true, userId: true, workspaceId: true },
-    });
-    if (!insp) {
-      return { ok: false, status: 404, reason: "Inspection not found" };
-    }
-    return { ok: true, data: insp };
-  }
-
-  // Everyone else, tenant ADMIN included: own it, be an active member of its
+  // Tenant ADMIN and staff included: own it, be an active member of its
   // workspace, or share an organisation with its owner.
   const insp = await prisma.inspection.findFirst({
     where: {
@@ -544,6 +548,26 @@ export async function assertInspectionTenancy(
     return { ok: false, status: 404, reason: "Inspection not found" };
   }
   return { ok: true, data: insp };
+}
+
+/**
+ * `assertInspectionTenancy` decided again INSIDE the caller's write
+ * transaction, once whatever it waited for is over. The caller's User and
+ * workspace rows are held until it commits, as in `reportLinkableInTx`.
+ */
+export async function inspectionReachableInTx(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  inspectionId: string,
+): Promise<boolean> {
+  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR SHARE`;
+  await tx.$queryRaw`SELECT "id" FROM "WorkspaceMember" WHERE "userId" = ${userId} ORDER BY "id" FOR SHARE`;
+  const scope = await resolveTenantScope({ user: { id: userId } }, "write", tx);
+  const inspection = await tx.inspection.findFirst({
+    where: { id: inspectionId, OR: ownershipClauses(userId, scope) },
+    select: { id: true },
+  });
+  return inspection !== null;
 }
 
 /**
@@ -567,6 +591,17 @@ export async function assertInspectionReadable(
 > {
   if (!session?.user?.id) {
     return { ok: false, status: 401, reason: "Unauthorized" };
+  }
+  // Static demo job — not in Prisma; any signed-in user may read nested routes.
+  if (isDemoInspectionId(inspectionId)) {
+    return {
+      ok: true,
+      data: {
+        id: inspectionId,
+        userId: session.user.id,
+        workspaceId: null,
+      },
+    };
   }
   const reach = await resolveReach(session, "read");
   if (!reach.ok) return reach;
@@ -609,9 +644,7 @@ export async function assertInspectionCapturable(
 /**
  * The inspection filter for everything the session user can reach, for a
  * lookup that does not start from a known id (a list, or a search by
- * inspection number). Same rules as `assertInspectionTenancy`. `{}` only for
- * an allowlisted platform support operator; callers that must stay inside one
- * tenant add their own organisation clause on top.
+ * inspection number). Same rules as `assertInspectionTenancy`. Never `{}`.
  */
 export async function resolveInspectionReach(
   session: SessionLike | null,
@@ -640,57 +673,30 @@ export async function resolveInspectionReach(
 async function resolveReach(
   session: SessionLike | null,
   intent: ScopeIntent,
-  options?: { singleTenant?: boolean },
 ): Promise<TenancyResult<object>> {
-  return (await resolveReachWithKind(session, intent, options)).result;
-}
-
-/**
- * `resolveReach` plus whether the scope was the platform one. A platform
- * operator's filter is `{}`, and a caller must never learn that by testing a
- * filter for emptiness (RA-8011): this is the one place that knows the kind.
- */
-async function resolveReachWithKind(
-  session: SessionLike | null,
-  intent: ScopeIntent,
-  options?: { singleTenant?: boolean },
-): Promise<{ result: TenancyResult<object>; platform: boolean }> {
   if (!session?.user?.id) {
-    return {
-      result: { ok: false, status: 401, reason: "Unauthorized" },
-      platform: false,
-    };
+    return { ok: false, status: 401, reason: "Unauthorized" };
   }
-  const scope = await resolveTenantScope(session, intent, options);
-  if (scope.kind === "platform") {
-    return { result: { ok: true, data: {} }, platform: true };
-  }
+  const scope = await resolveTenantScope(session, intent);
   // Returned pre-wrapped in `AND`. A caller who later writes
   // `where.OR = [...]` for a search box then cannot erase the tenancy filter,
   // because it does not live on `OR`. The merge rule stops being something a
   // reviewer has to remember.
   return {
-    result: {
-      ok: true,
-      data: { AND: [{ OR: ownershipClauses(session.user.id, scope) }] },
-    },
-    platform: false,
+    ok: true,
+    data: { AND: [{ OR: ownershipClauses(session.user.id, scope) }] },
   };
 }
 
 /**
- * Reach for a total on a dashboard: the same rules as `resolveReach`, except
- * that a total never spans tenants. A platform operator is the ADMIN of their
- * own organisation here, and `self` without one, so the unbounded `{}` cannot
- * reach a figure. Pass `read` for jobs and reports, `read-financial` for money.
+ * Reach for a total on a dashboard: the same rules as `resolveReach`. Pass
+ * `read` for jobs and reports, `read-financial` for money.
  */
 export async function resolveTotalsReach<T extends object>(
   session: SessionLike | null,
   intent: "read" | "read-financial",
 ): Promise<TenancyResult<T>> {
-  return resolveReach(session, intent, { singleTenant: true }) as Promise<
-    TenancyResult<T>
-  >;
+  return resolveReach(session, intent) as Promise<TenancyResult<T>>;
 }
 
 /**
@@ -720,8 +726,9 @@ export async function resolveClientReach(
 }
 
 /**
- * RA-8011: a lead reach. `platform` is true only for an allowlisted support
- * operator, whose filter spans every tenant; read it through `isPlatformReach`.
+ * RA-8011: a lead reach. `platform` says whether it spans every business. Since
+ * RA-9330 no reach does, so it is always false; the lead services still read it
+ * for their operator log line, and RA-9330's follow-up removes both.
  */
 export type LeadReach =
   | {
@@ -731,7 +738,7 @@ export type LeadReach =
     }
   | { ok: false; status: 401 | 403 | 404; reason: string };
 
-/** RA-8011 A3: whether a lead reach is the cross-tenant operator one. */
+/** RA-8011 A3: whether a lead reach is a cross-tenant one. */
 export function isPlatformReach(reach: LeadReach): boolean {
   return reach.ok && reach.platform;
 }
@@ -741,27 +748,11 @@ export function isPlatformReach(reach: LeadReach): boolean {
  * reached through its client, so this is the client reach passed through
  * unchanged under `client`. Same scope as clients: the organisation widening
  * stops at MANAGER, and a technician reads only their own clients' leads.
- *
- * `singleTenant` (RA-8011 Slice C, D3): for the board and the orphan report,
- * which list rather than open one lead. A platform operator is then the ADMIN
- * of their own organisation, as for dashboard totals, so `platform` is false
- * and no operator line is owed. Cross-tenant support stays on reads by id.
  */
 export async function resolveLeadReach(
   session: SessionLike | null,
-  options?: { singleTenant?: boolean },
 ): Promise<LeadReach> {
-  const { result, platform } = await resolveReachWithKind(
-    session,
-    "read-financial",
-    options,
-  );
-  if (!result.ok) return result;
-  return {
-    ok: true,
-    data: { client: result.data as Prisma.ClientWhereInput },
-    platform,
-  };
+  return leadReach(await resolveReach(session, "read-financial"));
 }
 
 /**
@@ -772,12 +763,15 @@ export async function resolveLeadReach(
 export async function resolveLeadWriteReach(
   session: SessionLike | null,
 ): Promise<LeadReach> {
-  const { result, platform } = await resolveReachWithKind(session, "write");
+  return leadReach(await resolveReach(session, "write"));
+}
+
+function leadReach(result: TenancyResult<object>): LeadReach {
   if (!result.ok) return result;
   return {
     ok: true,
     data: { client: result.data as Prisma.ClientWhereInput },
-    platform,
+    platform: false,
   };
 }
 
@@ -817,7 +811,7 @@ export async function resolveOwnReach(
   const userId = session?.user?.id;
   if (!userId) return { ok: false, status: 401, reason: "Unauthorized" };
   const scope = await resolveTenantScope(session, "read-financial");
-  const leftWindow = scope.kind === "platform" ? undefined : scope.leftWindow;
+  const { leftWindow } = scope;
   return {
     ok: true,
     data: {
@@ -1117,9 +1111,7 @@ export async function canLinkRecord(
  *                             conditions, e.g. a status CAS guard).
  *   - `childInspectionFilter` → relation filter for child-record writes, used
  *                             as `{ inspection: childInspectionFilter }`.
- *                             `undefined` ONLY for an allowlisted platform
- *                             support operator, which has no tenant scope. A
- *                             tenant ADMIN always receives a real filter.
+ *                             Always a real filter, for every caller.
  *
  * Returns 401/404 (never 403) on failure so callers map directly to a response
  * and tenants cannot enumerate inspection IDs.
@@ -1131,7 +1123,7 @@ export async function resolveInspectionWrite(
   TenancyResult<{
     inspectionWhere: Prisma.InspectionWhereUniqueInput;
     inspectionManyWhere: Prisma.InspectionWhereInput;
-    childInspectionFilter: Prisma.InspectionWhereInput | undefined;
+    childInspectionFilter: Prisma.InspectionWhereInput;
   }>
 > {
   if (!session?.user?.id) {
@@ -1140,26 +1132,7 @@ export async function resolveInspectionWrite(
   const userId = session.user.id;
   const scope = await resolveTenantScope(session);
 
-  // Platform support only: authorized across tenants; scope writes by id.
-  if (scope.kind === "platform") {
-    const insp = await prisma.inspection.findUnique({
-      where: { id: inspectionId },
-      select: { id: true },
-    });
-    if (!insp) {
-      return { ok: false, status: 404, reason: "Inspection not found" };
-    }
-    return {
-      ok: true,
-      data: {
-        inspectionWhere: { id: inspectionId },
-        inspectionManyWhere: { id: inspectionId },
-        childInspectionFilter: undefined,
-      },
-    };
-  }
-
-  // Everyone else, tenant ADMIN included. The same clauses are returned to the
+  // Tenant ADMIN and staff included. The same clauses are returned to the
   // caller as the write filter, so the mutation re-asserts ownership itself
   // rather than trusting this read.
   const ownerOr: Prisma.InspectionWhereInput["OR"] = ownershipClauses(
@@ -1211,11 +1184,26 @@ export async function assertInspectionAssignedWrite(
   TenancyResult<{
     inspectionWhere: Prisma.InspectionWhereUniqueInput;
     inspectionManyWhere: Prisma.InspectionWhereInput;
-    childInspectionFilter: Prisma.InspectionWhereInput | undefined;
+    childInspectionFilter: Prisma.InspectionWhereInput;
     /** True only for branch (b): the caller is the assigned technician, not the owner's reach. */
     viaAssignment: boolean;
   }>
 > {
+  if (!session?.user?.id) {
+    return { ok: false, status: 401, reason: "Unauthorized" };
+  }
+  if (isDemoInspectionId(inspectionId)) {
+    return {
+      ok: true,
+      data: {
+        inspectionWhere: { id: inspectionId },
+        inspectionManyWhere: { id: inspectionId },
+        // Never undefined: Prisma reads that as "no filter".
+        childInspectionFilter: { id: inspectionId },
+        viaAssignment: false,
+      },
+    };
+  }
   const base = await resolveInspectionWrite(session, inspectionId);
   if (base.ok) return { ok: true, data: { ...base.data, viaAssignment: false } };
   if (base.status !== 404) return base;
@@ -1281,16 +1269,23 @@ export async function writeWithinInspectionScope<T>(
   scopeWhere: Prisma.InspectionWhereInput,
   parentData: Prisma.InspectionUpdateManyMutationInput,
   work: (tx: Prisma.TransactionClient) => Promise<T>,
-  options?: { maxWait?: number; timeout?: number },
+  options: {
+    maxWait?: number;
+    timeout?: number;
+    /** Row locks to take before the parent row is touched. */
+    lockFirst?: (tx: Prisma.TransactionClient) => Promise<void>;
+  } = {},
 ): Promise<T | null> {
+  const { lockFirst, ...limits } = options;
   return prisma.$transaction(async (tx) => {
+    await lockFirst?.(tx);
     const claimed = await tx.inspection.updateMany({
       where: scopeWhere,
       data: parentData,
     });
     if (claimed.count === 0) return null;
     return work(tx);
-  }, options);
+  }, limits);
 }
 
 /**

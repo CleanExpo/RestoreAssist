@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
@@ -35,7 +36,7 @@ export async function PATCH(
     const existing = await prisma.invoicePayment.findFirst({
       where: {
         id,
-        invoice: { userId: session.user.id },
+        invoice: { ...(await ownRecords(session.user.id)) },
       },
     });
 
@@ -47,7 +48,7 @@ export async function PATCH(
       });
 
     const updated = await prisma.invoicePayment.update({
-      where: { id, invoice: { userId: session.user.id } },
+      where: { id, invoice: { ...(await ownRecords(session.user.id)) } },
       data: {
         reconciled,
         reconciledAt: reconciled ? new Date() : null,

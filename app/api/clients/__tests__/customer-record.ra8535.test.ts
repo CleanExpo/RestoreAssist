@@ -16,7 +16,6 @@ import { NextRequest } from "next/server";
 const session = vi.hoisted(() => ({ current: null as null | object }));
 const created = vi.hoisted(() => ({ rows: [] as Record<string, any>[] }));
 
-vi.mock("@/lib/clients/client-write-lock", () => ({ lockClientWrites: vi.fn() }));
 vi.mock("next-auth", () => ({
   getServerSession: vi.fn(async () => session.current),
 }));
@@ -32,6 +31,8 @@ vi.mock("@/lib/prisma", async () => {
   const { fakePrisma } = await import("@/lib/auth/__tests__/helpers/fake-tenant-db");
   const prisma = {
       ...fakePrisma,
+      $transaction: (work: (tx: unknown) => unknown) => work(prisma),
+      $executeRaw: vi.fn(async () => 1),
       client: {
         ...fakePrisma.client,
         // Enforces the real @@unique([userId, email]), which is case-sensitive.
@@ -54,7 +55,6 @@ vi.mock("@/lib/prisma", async () => {
         }),
       },
       clientCommsLog: { findMany: vi.fn(async () => []) },
-      $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
   };
   return { prisma };
 });

@@ -26,13 +26,8 @@ export default function HelpSearchModal() {
     return () => window.removeEventListener("open-help-search", onOpen);
   }, []);
 
-  // Open on Cmd-K / Ctrl-K
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setOpen((o) => !o);
-      }
       if (e.key === "Escape") setOpen(false);
     };
     window.addEventListener("keydown", handler);

@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { apiError } from "@/lib/api-errors";
+import { testHelpersBlocked } from "../_helpers";
 
 const Body = z.object({
   daysUntilExpiry: z.number().int(),
@@ -23,10 +24,10 @@ export async function POST(request: NextRequest) {
   // RA-6940 defence-in-depth (same hard-block as sign-in-as): even if
   // ALLOW_TEST_HELPERS were ever true in a production deploy, VERCEL_ENV
   // must prevent seeding users into the production database.
-  if (
-    process.env.ALLOW_TEST_HELPERS !== "true" ||
-    process.env.VERCEL_ENV === "production"
-  ) {
+  // Stricter than the shared guard: no production opt-in key exists here.
+  // The shared guard adds the live app's own address (DigitalOcean never
+  // sets VERCEL_ENV, so the Vercel check alone cannot see production).
+  if (testHelpersBlocked() || process.env.VERCEL_ENV === "production") {
     return apiError(request, {
       code: "FORBIDDEN",
       message: "Test helpers disabled",

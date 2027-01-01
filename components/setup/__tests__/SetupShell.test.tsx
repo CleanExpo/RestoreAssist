@@ -59,6 +59,17 @@ import { activationErrorMessage } from "@/lib/setup/activation-error";
 
 const initial = { id: "o1", hydrationJobs: [] } as never;
 
+async function reachAiKey() {
+  storeState.org = { legalName: "Drying Pty Ltd", abn: "51824753556", state: "QLD", timezone: "Australia/Brisbane" };
+  render(<SetupShell initial={initial} />);
+  await screen.findByText(/Step 1 of 8: Welcome/);
+  fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+  expect(screen.getByText(/Step 2 of 8: Business details/)).toBeInTheDocument();
+  for (let i = 2; i < 6; i++) {
+    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+  }
+}
+
 beforeEach(() => {
   storeState.org = null;
   storeState.hydrationRun = 0;
@@ -99,7 +110,7 @@ describe("SetupShell — resume where the business left off (J-05)", () => {
   it("reopens on the first unfinished optional step once business details are complete", async () => {
     const done = { ...base, legalName: "Synthetic Drying Pty Ltd", abn: "51824753556", state: "QLD", pricingConfig: { labour: 999 } };
     render(<SetupShell initial={done as never} />);
-    expect(await screen.findByText(/Step 4 of 8: Branding/)).toBeInTheDocument();
+    expect(await screen.findByText(/Step 3 of 8: Branding/)).toBeInTheDocument();
   });
 
   it("never reopens on the finish step before the AI-key requirement is known", async () => {
@@ -114,7 +125,7 @@ describe("SetupShell — resume where the business left off (J-05)", () => {
       pricingConfig: { labour: 999 },
     };
     render(<SetupShell initial={everything as never} />);
-    expect(await screen.findByText(/Step 6 of 8: Field Add-Ons/)).toBeInTheDocument();
+    expect(await screen.findByText(/Step 5 of 8: Field Add-Ons/)).toBeInTheDocument();
     // RA-8271: the step shows the pack cards.
     expect(screen.getByText("ADDON_DECK_BODY")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Generate your first report/ })).not.toBeInTheDocument();
@@ -123,7 +134,7 @@ describe("SetupShell — resume where the business left off (J-05)", () => {
   it("reopens on Business details when it was started but not finished", async () => {
     const partial = { ...base, legalName: "Synthetic Drying Pty Ltd" };
     render(<SetupShell initial={partial as never} />);
-    expect(await screen.findByText(/Step 3 of 8: Business details/)).toBeInTheDocument();
+    expect(await screen.findByText(/Step 2 of 8: Business details/)).toBeInTheDocument();
   });
 
   it("still starts a brand-new business at Welcome", async () => {
@@ -148,15 +159,15 @@ describe("SetupShell — Field Add-Ons step (RA-8271)", () => {
       pricingConfig: null,
     };
     render(<SetupShell initial={pricingNext as never} />);
-    expect(await screen.findByText(/Step 5 of 8: Pricing/)).toBeInTheDocument();
+    expect(await screen.findByText(/Step 4 of 8: Pricing/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /next/i }));
-    expect(screen.getByText(/Step 6 of 8: Field Add-Ons/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 5 of 8: Field Add-Ons/)).toBeInTheDocument();
     expect(screen.getByText("ADDON_DECK_BODY")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /next/i })).not.toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: /next/i }));
-    expect(screen.getByText(/Step 7 of 8: Integrations/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 6 of 8: Your own AI key/)).toBeInTheDocument();
   });
 });
 
@@ -178,7 +189,7 @@ describe("SetupShell — back from an add-on checkout (RA-8466)", () => {
 
   it("a cancelled checkout reopens the Field Add-Ons step and says nothing was bought", async () => {
     render(<SetupShell initial={started as never} checkoutReturn="cancelled" />);
-    expect(await screen.findByText(/Step 6 of 8: Field Add-Ons/)).toBeInTheDocument();
+    expect(await screen.findByText(/Step 5 of 8: Field Add-Ons/)).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(CHECKOUT_CANCELLED_NOTICE);
     // Setup carries on: the step never blocks.
     expect(screen.getByRole("button", { name: /^next/i })).not.toBeDisabled();
@@ -186,14 +197,14 @@ describe("SetupShell — back from an add-on checkout (RA-8466)", () => {
 
   it("a paid checkout also comes back to the step, with the done notice", async () => {
     render(<SetupShell initial={started as never} checkoutReturn="done" />);
-    expect(await screen.findByText(/Step 6 of 8: Field Add-Ons/)).toBeInTheDocument();
+    expect(await screen.findByText(/Step 5 of 8: Field Add-Ons/)).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(CHECKOUT_DONE_NOTICE);
   });
 
   it("a return never skips the required Business details step", async () => {
     const unfinished = { ...started, abn: null };
     render(<SetupShell initial={unfinished as never} checkoutReturn="cancelled" />);
-    expect(await screen.findByText(/Step 3 of 8: Business details/)).toBeInTheDocument();
+    expect(await screen.findByText(/Step 2 of 8: Business details/)).toBeInTheDocument();
   });
 
   it("the walkthrough leads the step and can be skipped without leaving it", async () => {
@@ -201,7 +212,7 @@ describe("SetupShell — back from an add-on checkout (RA-8466)", () => {
     expect(await screen.findByLabelText("Simple walkthrough")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Skip walkthrough" }));
     expect(screen.getByRole("button", { name: "Resume walkthrough" })).toBeInTheDocument();
-    expect(screen.getByText(/Step 6 of 8: Field Add-Ons/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 5 of 8: Field Add-Ons/)).toBeInTheDocument();
     expect(screen.getByText("ADDON_DECK_BODY")).toBeInTheDocument();
   });
 });
@@ -216,7 +227,7 @@ describe("SetupShell — one-step wizard wiring", () => {
     expect(screen.queryByText("BIZ_BODY")).not.toBeInTheDocument();
   });
 
-  it("advances from the optional Welcome step to the AI-key step", async () => {
+  it("locks the AI-key step when status says it is required", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -226,10 +237,8 @@ describe("SetupShell — one-step wizard wiring", () => {
         }),
       }),
     );
-    render(<SetupShell initial={initial} />);
-    await screen.findByText(/Step 1 of 8: Welcome/);
-    fireEvent.click(screen.getByRole("button", { name: /next/i }));
-    expect(screen.getByText(/Step 2 of 8: Add your AI key/)).toBeInTheDocument();
+    await reachAiKey();
+    expect(screen.getByText(/Step 6 of 8: Add your AI key/)).toBeInTheDocument();
     expect(screen.getByText("AIKEY_BODY")).toBeInTheDocument();
     // Paid / expired: server says required:true → Next locks. title stays required.
     await waitFor(() => {
@@ -241,11 +250,9 @@ describe("SetupShell — one-step wizard wiring", () => {
   });
 
   it("RA-7569: does not lock Next when status omits required (do not re-lock a trial)", async () => {
-    render(<SetupShell initial={initial} />);
-    await screen.findByText(/Step 1 of 8: Welcome/);
-    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    await reachAiKey();
     expect(
-      screen.getByText(/Step 2 of 8: Your own AI key \(optional\)/),
+      screen.getByText(/Step 6 of 8: Your own AI key \(optional, skip any time\)/),
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /next/i })).not.toBeDisabled();
@@ -253,6 +260,8 @@ describe("SetupShell — one-step wizard wiring", () => {
     expect(
       screen.queryByText(/complete this step to continue/i),
     ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    expect(screen.getByText(/Step 7 of 8: Integrations/)).toBeInTheDocument();
   });
 
   it("RA-7569: funded trial with no platform key proceeds and names the platform fail", async () => {
@@ -273,12 +282,10 @@ describe("SetupShell — one-step wizard wiring", () => {
         }),
       }),
     );
-    render(<SetupShell initial={initial} />);
-    await screen.findByText(/Step 1 of 8: Welcome/);
-    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    await reachAiKey();
     await waitFor(() => {
       expect(
-        screen.getByText(/Step 2 of 8: Trial report generation is not ready/),
+        screen.getByText(/Step 6 of 8: Trial report generation is not ready/),
       ).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: /next/i })).not.toBeDisabled();
@@ -299,12 +306,10 @@ describe("SetupShell — one-step wizard wiring", () => {
         }),
       }),
     );
-    render(<SetupShell initial={initial} />);
-    await screen.findByText(/Step 1 of 8: Welcome/);
-    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    await reachAiKey();
     await waitFor(() => {
       expect(
-        screen.getByText(/Step 2 of 8: Your own AI key \(optional\)/),
+        screen.getByText(/Step 6 of 8: Your own AI key \(optional, skip any time\)/),
       ).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: /next/i })).not.toBeDisabled();

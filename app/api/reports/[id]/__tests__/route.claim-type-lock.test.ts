@@ -5,6 +5,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("@/lib/auth/redact-money");
 import { NextRequest } from "next/server";
 
@@ -37,7 +40,13 @@ const params = { params: Promise.resolve({ id: "r1" }) };
 beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: "u1" } });
-  reportFindFirst.mockResolvedValue({ id: "r1", userId: "u1", hazardType: "Biohazard" });
+  reportFindFirst.mockResolvedValue({
+    id: "r1",
+    userId: "u1",
+    hazardType: "Biohazard",
+    clientId: null,
+    clientName: "Synthetic",
+  });
   reportUpdate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
     id: "r1",
     hazardType: "Biohazard",

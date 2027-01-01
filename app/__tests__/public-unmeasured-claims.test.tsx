@@ -23,7 +23,21 @@ const CHECKS: ReadonlyArray<{ file: string; banned: RegExp[] }> = [
       /Live today/i,
       /hours to minutes/i,
       /take shape in minutes/i,
+      /cut hours/i,
+      /insurance interests/i,
+      /make the claim cheaper/i,
+      /documentation faster/i,
+      /faster sign-off/i,
     ],
+  },
+  {
+    file: "components/landing/home/BentoFeatures.tsx",
+    banned: [/cut hours/i, /faster sign-off/i],
+  },
+  {
+    // Named insurers imply an endorsement no insurer has given.
+    file: "app/features/page.tsx",
+    banned: [/\b(IAG|Suncorp|QBE|Allianz|Zurich|AIG)\b/],
   },
   {
     file: "components/landing/home/FAQSection.tsx",

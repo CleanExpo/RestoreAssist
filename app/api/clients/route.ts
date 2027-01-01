@@ -3,16 +3,16 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
-import { lockClientWrites } from "@/lib/clients/client-write-lock";
-import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
+import { findClientByEmail } from "@/lib/clients/keep-client-details";
+import { emailWouldChange } from "@/lib/validation/email";
 import { withIdempotency } from "@/lib/idempotency";
-import { sanitizeForPostgresText } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   resolveClientReach,
   resolveInvoiceReach,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { EXCLUDED_FROM_REVENUE } from "@/lib/invoice-status";
 import { scheduleZohoCustomerPush } from "@/lib/integrations/zoho/queue";
 import { moneySafe } from "@/lib/auth/redact-money";
@@ -198,7 +198,7 @@ export async function POST(request: NextRequest) {
       }
       const {
         name,
-        email: typedEmail,
+        email,
         phone,
         address,
         company,
@@ -207,9 +207,7 @@ export async function POST(request: NextRequest) {
         status,
       } = body;
 
-      const email = typeof typedEmail === "string" ? typedEmail.trim() : typedEmail;
-
-      if (!name || !email) {
+      if (typeof name !== "string" || !name.trim() || typeof email !== "string" || !email.trim()) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Name and email are required",
@@ -217,7 +215,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      if (typeof email !== "string" || email.length > 320 || sanitizeForPostgresText(email) !== email) {
+      if (emailWouldChange(email.trim())) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Enter a valid email address",
@@ -236,38 +234,32 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // RA-8535: matched without case, as matchClientForReport and the Zoho
-      // mirror already do, so the same person cannot be added twice under a
-      // different capitalisation. The email is stored as typed.
-      const client = await prisma.$transaction(async (tx) => {
-        await lockClientWrites(tx, userId);
-        const existingClient = await tx.client.findFirst({
-          where: {
-            userId,
-            email: { equals: email, mode: "insensitive" },
-          },
-          select: { id: true },
-        });
-        if (existingClient || (await clientsHoldingEmail(tx, userId, email)).length > 0) return null;
-        return tx.client.create({
-          data: {
-            name,
-            email,
-            phone,
-            address,
-            company,
-            contactPerson,
-            notes: notesResult.value,
-            status: status || "ACTIVE",
-            userId,
-          },
-          include: {
-            _count: {
-              select: { reports: true },
-            },
-          },
-        });
-      });
+      // RA-8535: matched without case, and one at a time for each mailbox, as
+      // every import and sync does, so the same person cannot be added twice
+      // under a different capitalisation. The email is stored as typed.
+      const own = await ownRecords(userId);
+      const client = await prisma.$transaction(async (tx) =>
+        (await findClientByEmail(tx, own, email))
+          ? null
+          : tx.client.create({
+              data: {
+                name,
+                email: email.trim(),
+                phone,
+                address,
+                company,
+                contactPerson,
+                notes: notesResult.value,
+                status: status || "ACTIVE",
+                userId,
+              },
+              include: {
+                _count: {
+                  select: { reports: true },
+                },
+              },
+            }),
+      );
 
       if (!client) {
         return apiError(request, {

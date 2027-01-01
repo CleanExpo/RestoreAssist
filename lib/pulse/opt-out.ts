@@ -300,8 +300,8 @@ export async function recordPulseOptOut(input: {
   email?: string | null;
   addressTag?: string | null;
   optOutNamedClient?: boolean;
-  /** Join an existing transaction, so a refused client edit records nothing. */
-  db?: Db;
+  /** Join an existing transaction, so what it refuses records nothing. */
+  db?: Prisma.TransactionClient;
 }): Promise<{ records: number; organizationId: string | null }> {
   const db = input.db ?? prisma;
   const optOutNamedClient = input.optOutNamedClient !== false;
@@ -309,7 +309,7 @@ export async function recordPulseOptOut(input: {
   const addressTag = input.addressTag ?? (email ? tagFor(email) : null);
   const organizationId = await resolvePulseOrganisationId(input.ownerUserId, db);
   const memberIds = organizationId
-    ? await pulseOrganisationMemberIds(organizationId, db)
+    ? await pulseOrganisationMemberIds(organizationId)
     : [];
   const scopeUserIds =
     memberIds && memberIds.length > 0 ? memberIds : [input.ownerUserId];

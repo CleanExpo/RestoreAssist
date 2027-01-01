@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobClientType, Prisma } from "@prisma/client";
-import { clientsHoldingEmail, matchClientForIntake } from "../match-client-for-intake";
+import { matchClientForIntake } from "../match-client-for-intake";
 
 type Row = {
   id: string;
@@ -33,7 +33,7 @@ function fakeTx(beforeLock?: (row: Row) => void) {
         if (!row) return [];
         beforeLock?.(row);
         return row.userId === second && !row.isSample && matches(row, third)
-          ? [{ id: row.id, email: row.email }]
+          ? [{ id: row.id, email: row.email, name: row.name }]
           : [];
       }
       expect(sql).toContain('WHERE "userId" = ?');
@@ -84,9 +84,9 @@ beforeEach(() => {
 });
 
 describe("matchClientForIntake", () => {
-  it("links on case-insensitive email without needing a name", async () => {
+  it("links on a case-insensitive email when the name agrees", async () => {
     const tx = fakeTx();
-    expect(await match(tx, { email: "AROHA@example.com" })).toEqual({
+    expect(await match(tx, { name: " aroha  NGATA", email: "AROHA@example.com" })).toEqual({
       status: "linked",
       clientId: "a",
       matchedBy: "email",
@@ -97,8 +97,21 @@ describe("matchClientForIntake", () => {
 
   it("links an address stored with spaces around it", async () => {
     rows[0].email = " aroha@example.com\u00a0";
-    expect(await match(fakeTx(), { email: "aroha@example.com" })).toMatchObject({ status: "linked", clientId: "a" });
+    expect(await match(fakeTx(), { name: "Aroha Ngata", email: "aroha@example.com" })).toMatchObject({ status: "linked", clientId: "a" });
   });
+
+  it.each([["another name", "Pat Ngata"], ["no name", null]])(
+    "does not link a client when the job has %s, as two people can share a mailbox",
+    async (_what, name) => {
+      const tx = fakeTx();
+      expect(await match(tx, { name, email: "aroha@example.com" })).toMatchObject({
+        status: "none",
+        clientId: null,
+        warning: expect.stringContaining("different name"),
+      });
+      expect(tx.client.createMany).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not link a list of addresses to a client that holds the same list", async () => {
     rows[0].email = "aroha@example.com,pat@example.com";
@@ -107,7 +120,7 @@ describe("matchClientForIntake", () => {
 
   it("links an address with an apostrophe stored as typed", async () => {
     rows[0].email = "o'brien@example.com";
-    expect(await match(fakeTx(), { email: "o'brien@example.com" })).toMatchObject({ status: "linked", clientId: "a" });
+    expect(await match(fakeTx(), { name: "Aroha Ngata", email: "o'brien@example.com" })).toMatchObject({ status: "linked", clientId: "a" });
   });
 
   it.each([
@@ -191,7 +204,7 @@ describe("matchClientForIntake", () => {
 
   it("ignores a different phone even if it belongs to another client and leaves both records unchanged", async () => {
     rows[1].phone = "0400 111 222";
-    const res = await match(fakeTx(), { email: "ben@example.com", phone: rows[0].phone });
+    const res = await match(fakeTx(), { name: "Ben Lee", email: "ben@example.com", phone: rows[0].phone });
     expect(res).toEqual({ status: "linked", clientId: "b", matchedBy: "email" });
     expect(rows[1].phone).toBe("0400 111 222");
     expect(rows[0].phone).toBe("0412 345 678");
@@ -244,7 +257,7 @@ describe("matchClientForIntake", () => {
     const beforeLock = vi.fn();
     const tx = fakeTx(beforeLock);
     tx.client.createMany.mockImplementationOnce(async ({ data }) => {
-      rows.push({ id: "other", userId: "u1", name: "Mia", email: "MIA@example.com", phone: null, isSample: false });
+      rows.push({ id: "other", userId: "u1", name: "Mia Wong", email: "MIA@example.com", phone: null, isSample: false });
       rows.push({ ...data[0], id: "mine", isSample: false });
       return { count: 1 };
     });
@@ -329,23 +342,4 @@ describe("a client made for a business the person has left", () => {
     rows = [client("old", "Jo@example.test", "2026-03-01"), client("own", "jo@example.test", "2026-07-01")];
     expect(await intake()).toEqual({ status: "linked", clientId: "own", matchedBy: "email" });
   });
-});
-
-describe("clientsHoldingEmail", () => {
-  it.each(["o'brien@example.test", "o&#x27;brien@example.test", "o&amp;#x27;brien@example.test"])(
-    "looks for the plain and the encoded spellings when given %s",
-    async (email) => {
-      const $queryRaw = vi.fn().mockResolvedValue([]);
-      await clientsHoldingEmail({ $queryRaw } as never, "u1", email);
-      expect($queryRaw.mock.calls[0][2]).toEqual(
-        expect.arrayContaining([
-          "o'brien@example.test",
-          "o&#x27;brien@example.test",
-          "o&#39;brien@example.test",
-          "o&amp;#x27;brien@example.test",
-          "o&amp;amp;#x27;brien@example.test",
-        ]),
-      );
-    },
-  );
 });

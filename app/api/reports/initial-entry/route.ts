@@ -21,14 +21,14 @@ import {
 import { isRecentlyIssuedCreationKey } from "@/lib/creation-attempt-key";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
-import { resolveInspectionWrite, resolveClientMatchScope } from "@/lib/auth/assert-tenancy";
+import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import type { Prisma } from "@prisma/client";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import { getEffectiveSubscription } from "@/lib/organization-credits";
 import { resolveEffectivePricing } from "@/lib/pricing/effective-pricing";
 import { getEquipmentGroupById, getEquipmentPricingField } from "@/lib/equipment-matrix";
-import { onlyEmailInText } from "@/lib/contact-email";
-import { decodeAllSanitizedEntities } from "@/lib/sanitize";
+import { extractEmailFromText } from "@/lib/contact-email";
 
 class InspectionLinkConflictError extends Error {}
 
@@ -79,13 +79,13 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ state: "unconfirmed" });
     }
     const report = await prisma.report.findFirst({
-      where: { id: reportId, userId }, select: { id: true, hazardType: true },
+      where: { id: reportId, ...(await ownRecords(userId)) }, select: { id: true, hazardType: true },
     });
     if (!report) return NextResponse.json({ state: "unconfirmed" });
     const inspectionId = request.nextUrl.searchParams.get("inspectionId");
     if (inspectionId) {
       const link = await prisma.inspection.findFirst({
-        where: { id: inspectionId, userId, reportId: report.id },
+        where: { id: inspectionId, ...(await ownRecords(userId)), reportId: report.id },
         select: { id: true },
       });
       if (!link) return NextResponse.json({ state: "unconfirmed" });
@@ -303,12 +303,9 @@ export async function POST(request: NextRequest) {
         const contactDetails = data.clientContactDetails.trim();
         // RA-8960: the whole address, or none. A truncated one can link this
         // report to a different client and later receive their signing request.
-        clientEmail = onlyEmailInText(contactDetails) ?? "";
+        clientEmail = extractEmailFromText(contactDetails) ?? "";
         // Try to extract phone (look for phone patterns)
-        // Digits inside the email address or an encoded character are not a phone.
-        const phoneMatch = (decodeAllSanitizedEntities(contactDetails) ?? "")
-          .replace(/[^\s,;:<>()[\]"]+/g, (word) => (word.includes("@") ? " " : word))
-          .match(
+        const phoneMatch = contactDetails.match(
           /(\+?\d{1,3}[\s-]?)?\(?\d{2,4}\)?[\s-]?\d{1,4}[\s-]?\d{1,4}[\s-]?\d{1,9}/,
         );
         if (phoneMatch) {
@@ -591,16 +588,16 @@ export async function POST(request: NextRequest) {
       // in one transaction. A refusal or failed insert leaves none of them.
       let report;
       let successPayload;
-      const clientScope = await resolveClientMatchScope(user.id);
+      const own = await ownRecords(user.id);
       try {
         const result = await prisma.$transaction(async (tx) => {
           await deductCreditsAndTrackUsage(user.id, tx);
-          const match = await matchClientForReport(tx, user.id, {
+          const match = await matchClientForReport(tx, own, {
             name: data.clientName,
             email: clientEmail || null,
             phone: clientPhone || null,
             address: data.propertyAddress,
-          }, clientScope);
+          });
           const linkedClientId = match.clientId;
           if (match.warning) clientLinkWarning = match.warning;
           const created = await tx.report.create({
@@ -615,24 +612,6 @@ export async function POST(request: NextRequest) {
               data: { reportId: created.id },
             });
             if (linked.count !== 1) throw new InspectionLinkConflictError();
-            // Invoices follow the job's client. Never switch it from here: it
-            // may be the insurer or builder on purpose. Say so instead.
-            const job = await tx.inspection.findFirst({
-              where: { reportId: created.id },
-              select: { clientId: true, clientType: true },
-            });
-            // An email that matched nobody keeps its own warning, and
-            // resolveClientRecipient will not send it to the job's client.
-            if (!linkedClientId && job?.clientId && !data.clientContactDetails?.includes("@")) {
-              clientLinkWarning =
-                "This report has no client of its own, so it would be sent to the job's client. Check that is the right person before sending it.";
-            } else if (linkedClientId && job && !job.clientId && job.clientType && job.clientType !== "CLIENT") {
-              clientLinkWarning =
-                "This job has no client of its own, so an invoice would be made out to the person on this report. Check who should be billed before invoicing.";
-            } else if (job?.clientId && linkedClientId && job.clientId !== linkedClientId) {
-              clientLinkWarning =
-                "This job has a different client from this report. Invoices go to the job's client, so check it before invoicing.";
-            }
           }
           const payload = {
             initialEntry: true,

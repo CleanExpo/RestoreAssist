@@ -12,7 +12,7 @@
  * native Share → Add to Home Screen flow. No banner on iOS to avoid noise.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 
 // Minimal typing for the non-standard BeforeInstallPromptEvent.
@@ -33,21 +33,34 @@ function hidesInstallPromptForPath(pathname: string | null): boolean {
   );
 }
 
+function rememberDismissal() {
+  try {
+    sessionStorage.setItem(SESSION_DISMISS_KEY, "1");
+  } catch {
+    // The in-memory dismissal still applies when storage becomes unavailable.
+  }
+}
+
 export function PwaInstallPrompt() {
   const pathname = usePathname();
+  const dismissed = useRef(false);
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (sessionStorage.getItem(SESSION_DISMISS_KEY) === "1") return;
+    try {
+      if (sessionStorage.getItem(SESSION_DISMISS_KEY) === "1") return;
+    } catch {
+      return;
+    }
     if (window.matchMedia("(display-mode: standalone)").matches) return;
 
     const handler = (event: Event) => {
       // Chrome fires this before showing its built-in mini-infobar; calling
       // preventDefault() stashes the event so we can trigger prompt() on click.
       event.preventDefault();
-      setDeferredPrompt(event as BeforeInstallPromptEvent);
+      if (!dismissed.current) setDeferredPrompt(event as BeforeInstallPromptEvent);
     };
 
     window.addEventListener("beforeinstallprompt", handler);
@@ -59,15 +72,13 @@ export function PwaInstallPrompt() {
   const onInstall = async () => {
     await deferredPrompt.prompt();
     await deferredPrompt.userChoice;
-    // Whether the user accepted or dismissed, clear the stashed event —
-    // the browser will only fire beforeinstallprompt once per session.
-    setDeferredPrompt(null);
-    sessionStorage.setItem(SESSION_DISMISS_KEY, "1");
+    onDismiss();
   };
 
   const onDismiss = () => {
+    dismissed.current = true;
     setDeferredPrompt(null);
-    sessionStorage.setItem(SESSION_DISMISS_KEY, "1");
+    rememberDismissal();
   };
 
   const inDashboard = pathname?.startsWith("/dashboard") ?? false;

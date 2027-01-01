@@ -151,7 +151,7 @@ describe("QuestionGenerationEngine", () => {
         ],
       };
 
-      const previousAnswers = new Map([["test_q", "no"]]);
+      const previousAnswers = new Map([["q_test", "no"]]);
 
       const result = QuestionGenerationEngine.evaluateSkipLogic(
         questionWithSkipLogic,
@@ -181,7 +181,7 @@ describe("QuestionGenerationEngine", () => {
         ],
       };
 
-      const previousAnswers = new Map([["water_source_q", "CLEAN WATER"]]);
+      const previousAnswers = new Map([["q_test", "CLEAN WATER"]]);
 
       const result = QuestionGenerationEngine.evaluateSkipLogic(
         questionWithSkipLogic,
@@ -209,7 +209,7 @@ describe("QuestionGenerationEngine", () => {
         ],
       };
 
-      const previousAnswers = new Map([["materials_q", ["drywall", "wood"]]]);
+      const previousAnswers = new Map([["q_test", ["drywall", "wood"]]]);
 
       const result = QuestionGenerationEngine.evaluateSkipLogic(
         questionWithSkipLogic,
@@ -219,6 +219,25 @@ describe("QuestionGenerationEngine", () => {
 
       expect(result.shouldSkip).toBe(true);
     });
+  });
+
+  it("goes by the answer to the rule's own question, and no other", () => {
+    const question = {
+      ...INTERVIEW_QUESTION_LIBRARY[0],
+      skipLogic: [{ answerValue: "no", nextQuestionId: "later" }],
+    };
+    const skips = (id: string) =>
+      QuestionGenerationEngine.evaluateSkipLogic(question, new Map([[id, "no"]]), []).shouldSkip;
+    expect(skips("another")).toBe(false);
+    expect(skips(question.id)).toBe(true);
+  });
+
+  it("asks the same of a job whichever name for its kind is used", () => {
+    const ids = (jobType: string) =>
+      QuestionGenerationEngine.generateQuestions({ ...mockContext, jobType }).questions.map((q) => q.id);
+    expect(ids("MOULD_REMEDIATION")).toEqual(ids("MOLD"));
+    expect(ids("MOULD_REMEDIATION")).not.toContain("q1_water_source");
+    expect(ids("FIRE_DAMAGE")).toEqual(ids("FIRE"));
   });
 
   describe("evaluateConditionalShow", () => {

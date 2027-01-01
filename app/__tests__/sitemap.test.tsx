@@ -52,7 +52,7 @@ describe("sitemap", () => {
   it("lists the legal and support pages that declare index:true", async () => {
     // These set robots index:true explicitly yet were missing from the sitemap.
     const urls = (await runSitemap()).map((e) => e.url);
-    for (const path of ["/privacy", "/terms", "/support"]) {
+    for (const path of ["/privacy", "/terms", "/support", "/faq", "/mcp"]) {
       expect(urls).toContain(`${BASE}${path}`);
     }
   });
@@ -145,10 +145,11 @@ describe("sitemap", () => {
     }
   });
   it("lists no route that does not answer 200 for a crawler", async () => {
-    // /compliance is sent to /login by the proxy (307) and /faq is redirected
-    // to /help by next.config.mjs (308). A sitemap URL must be the final URL.
+    // /compliance is sent to /login by the proxy (307). /start and /trial
+    // redirect to /signup from their route handlers, so they are not listed.
+    // A sitemap URL must be the final URL.
     const urls = (await runSitemap()).map((e) => e.url);
-    for (const path of ["/compliance", "/faq", "/contractors"]) {
+    for (const path of ["/compliance", "/start", "/trial", "/contractors"]) {
       expect(urls).not.toContain(`${BASE}${path}`);
     }
     const { default: nextConfig } = await import("../../next.config.mjs");

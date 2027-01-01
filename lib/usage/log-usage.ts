@@ -21,8 +21,10 @@
 
 import { prisma } from "../prisma";
 
-/** AI provider enum — mirrors Prisma AiProvider */
-export type AiProvider = "ANTHROPIC" | "OPENAI" | "GOOGLE" | "GEMMA";
+import type { AiProvider } from "./model-pricing";
+
+export type { AiProvider, ModelPricing } from "./model-pricing";
+export { estimateCostUsd, estimateModelCostUsd, modelRates, providerForModel } from "./model-pricing";
 
 export interface AiUsageLogInput {
   workspaceId: string;
@@ -71,58 +73,60 @@ export function logAiUsage(input: AiUsageLogInput): void {
   });
 }
 
+/** Waits between settle attempts; a hold left pending blocks the cap all day. */
+const SETTLE_RETRY_DELAYS_MS = [100, 400];
+
 /**
- * Estimate USD cost for a given provider/model based on public pricing.
- * Used when the AI SDK does not return cost directly.
- * Prices as of 2026-04 (per million tokens).
+ * Replace a budget reservation (see reserveWorkspaceBudget) with the call's
+ * real usage, once: a settled row is never rewritten. Await it, so the write
+ * finishes inside the request. A failed write is retried (RA-9232: one blip
+ * left a known $0 call held at its estimate for the rest of the day). If every
+ * attempt fails, or the amount is not a valid sum of money, the reservation
+ * keeps its held estimate: the cap overcounts, never undercounts. Never throws.
+ * Resolves true when this call settled the row.
  */
-export function estimateCostUsd(
-  provider: AiProvider,
-  model: string,
-  inputTokens: number,
-  outputTokens: number,
-): number {
-  const pricing = MODEL_PRICING[provider]?.[model] ?? DEFAULT_PRICING[provider];
-  if (!pricing) return 0;
-  return (
-    (inputTokens / 1_000_000) * pricing.inputPerMillion +
-    (outputTokens / 1_000_000) * pricing.outputPerMillion
-  );
+export async function settleAiUsage(
+  reservationId: string,
+  input: AiUsageLogInput,
+): Promise<boolean> {
+  const amount = input.estimatedCostUsd;
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) {
+    console.error("[settleAiUsage] Invalid amount; the held estimate stays counted:", reservationId, amount);
+    return false;
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const { count } = await prisma.aiUsageLog.updateMany({
+        where: {
+          id: reservationId,
+          workspaceId: input.workspaceId,
+          metadata: { path: ["reservation"], equals: "pending" },
+        },
+        data: {
+          provider: input.provider,
+          model: input.model,
+          inputTokens: input.inputTokens,
+          outputTokens: input.outputTokens,
+          estimatedCostUsd: amount,
+          latencyMs: input.latencyMs,
+          success: input.success,
+          errorType: input.errorType ?? null,
+          metadata: {
+            ...(input.metadata ?? {}),
+            reservation: "settled",
+          } as any,
+        },
+      });
+      if (count === 0) {
+        console.error("[settleAiUsage] Reservation already settled or missing; left as it is:", reservationId);
+      }
+      return count > 0;
+    } catch (err: unknown) {
+      if (attempt >= SETTLE_RETRY_DELAYS_MS.length) {
+        console.error("[settleAiUsage] Failed to settle reservation; estimate stays counted:", err);
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_RETRY_DELAYS_MS[attempt]));
+    }
+  }
 }
-
-interface ModelPricing {
-  inputPerMillion: number;
-  outputPerMillion: number;
-}
-
-/** Provider-level fallback pricing when exact model is unknown */
-const DEFAULT_PRICING: Partial<Record<AiProvider, ModelPricing>> = {
-  ANTHROPIC: { inputPerMillion: 3.0, outputPerMillion: 15.0 }, // claude-3-haiku baseline
-  OPENAI: { inputPerMillion: 2.5, outputPerMillion: 10.0 }, // gpt-4o baseline
-  GOOGLE: { inputPerMillion: 1.25, outputPerMillion: 5.0 }, // gemini-1.5-flash baseline
-  GEMMA: { inputPerMillion: 0.01, outputPerMillion: 0.02 }, // self-hosted Gemma estimate
-};
-
-const MODEL_PRICING: Partial<Record<AiProvider, Record<string, ModelPricing>>> =
-  {
-    ANTHROPIC: {
-      "claude-opus-4-5": { inputPerMillion: 15.0, outputPerMillion: 75.0 },
-      "claude-sonnet-4-5": { inputPerMillion: 3.0, outputPerMillion: 15.0 },
-      "claude-sonnet-4-6": { inputPerMillion: 3.0, outputPerMillion: 15.0 },
-      "claude-haiku-4-5": { inputPerMillion: 0.8, outputPerMillion: 4.0 },
-      // Wave 2 tier doctrine (2026-07-05). Official prices per MTok:
-      "claude-sonnet-5": { inputPerMillion: 2.0, outputPerMillion: 10.0 }, // intro; $3/$15 from 2026-09-01
-      "claude-opus-4-7": { inputPerMillion: 5.0, outputPerMillion: 25.0 },
-      "claude-opus-4-8": { inputPerMillion: 5.0, outputPerMillion: 25.0 },
-      "claude-haiku-4-5-20251001": { inputPerMillion: 1.0, outputPerMillion: 5.0 },
-    },
-    OPENAI: {
-      "gpt-4o": { inputPerMillion: 2.5, outputPerMillion: 10.0 },
-      "gpt-4o-mini": { inputPerMillion: 0.15, outputPerMillion: 0.6 },
-    },
-    GOOGLE: {
-      "gemini-1.5-pro": { inputPerMillion: 3.5, outputPerMillion: 10.5 },
-      "gemini-1.5-flash": { inputPerMillion: 0.075, outputPerMillion: 0.3 },
-      "gemini-2.0-flash": { inputPerMillion: 0.1, outputPerMillion: 0.4 },
-    },
-  };

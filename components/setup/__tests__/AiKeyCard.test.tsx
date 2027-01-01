@@ -41,8 +41,9 @@ describe('AiKeyCard', () => {
 
   it('RA-8908: shows the funded-trial hint under the optional title', () => {
     render(<AiKeyCard hint={TRIAL_AI_KEY_BODY} />);
+    expect(screen.getByText('Optional. Basic reports need no key. You can add one later in Settings.')).toBeInTheDocument();
     expect(screen.getByText(TRIAL_AI_KEY_BODY)).toBeInTheDocument();
-    expect(screen.getByText(/your own AI key \(optional\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/your own AI key \(optional, skip any time\)/i)).toBeInTheDocument();
     expect(screen.queryByText(/Need a key/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/platform AI key/i)).not.toBeInTheDocument();
   });

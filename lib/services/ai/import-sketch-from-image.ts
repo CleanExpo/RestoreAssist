@@ -37,6 +37,9 @@ import {
   BACKUP_ELIGIBLE_REASONS,
   type SketchReaderFallback,
 } from "./sketch-reader-fallback";
+import { billedUsage, maxTextTokens, refusedWithoutBilling, type BilledUsage } from "@/lib/ai/call-cost";
+import { estimateImageTokens } from "@/lib/ai/workspace-byok-dispatch";
+import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
 import {
   validateSketchReaderOutput,
   type SketchReaderOutcome,
@@ -87,6 +90,20 @@ export interface SketchRoom {
 }
 
 const PRIMARY_VISION_MODEL = "claude-sonnet-4-6";
+const SKETCH_READ_MAX_OUTPUT_TOKENS = 2048;
+
+/**
+ * The most one primary read can cost: the largest image, the longer prompt and
+ * the output cap. SKETCH_READ_HOLD_USD (lib/sketch/sketch-read-hold.ts) must
+ * cover it.
+ */
+export function sketchReadWorstCaseUsd(): number {
+  return estimateModelCostUsd(
+    PRIMARY_VISION_MODEL,
+    estimateImageTokens(PRIMARY_VISION_MODEL, 1) + maxTextTokens(SYSTEM_PROMPT, REFERENCE_PLAN_NOTE),
+    SKETCH_READ_MAX_OUTPUT_TOKENS,
+  );
+}
 
 export interface ImportSketchResult {
   /**
@@ -98,11 +115,16 @@ export interface ImportSketchResult {
   rooms: SketchRoom[];
   /** RA-8235: validation outcome, incl. no_plan / invalid and the manual-drawing fallback flag. */
   outcome: SketchReaderOutcome;
-  usage: { inputTokens: number; outputTokens: number };
+  /** Null when the provider's counters cannot prove the cost (see billedUsage). */
+  usage: BilledUsage | null;
   /** Which reader produced these rooms (RA-8232). */
   reader: { vendor: "anthropic" | "abliteration"; model: string };
-  /** Set only when the backup reader was used: why the primary read failed. */
-  primaryFailure?: { reason: ImportSketchReason; detail?: string };
+  /**
+   * Set only when the backup reader was used: why the primary read failed.
+   * `unbilled` is set when the primary's HTTP status (not carried here) proved
+   * an unbilled refusal; read it with failedWithoutBilling (RA-9232).
+   */
+  primaryFailure?: { reason: ImportSketchReason; detail?: string; unbilled?: true };
 }
 
 /**
@@ -151,7 +173,12 @@ export async function importSketchFromImage(args: {
     return ok({
       ...backup.data,
       reader: { vendor: "abliteration", model: ABLITERATION_VISION_MODEL },
-      primaryFailure: { reason: primary.reason, detail: primary.detail },
+      primaryFailure: {
+        reason: primary.reason,
+        detail: primary.detail,
+        // The HTTP status is dropped with the cause, so carry what it proved.
+        ...(refusedWithoutBilling(primary.cause) ? { unbilled: true as const } : {}),
+      },
     });
   }
   return fail(primary.reason, {
@@ -178,10 +205,10 @@ async function readSketch(args: {
     ...(args.baseURL ? { baseURL: args.baseURL } : {}),
     ...(args.timeoutMs
       ? { requestOptions: { timeout: args.timeoutMs, maxRetries: 0 } }
-      : {}),
+      : { retryUnbilledOnly: true }),
     request: {
       model: args.model,
-      max_tokens: 2048,
+      max_tokens: SKETCH_READ_MAX_OUTPUT_TOKENS,
       messages: [
         {
           role: "user",
@@ -211,10 +238,7 @@ async function readSketch(args: {
     return gatewayResult;
   }
 
-  const usage = {
-    inputTokens: gatewayResult.data.usage?.input_tokens ?? 0,
-    outputTokens: gatewayResult.data.usage?.output_tokens ?? 0,
-  };
+  const usage = billedUsage(gatewayResult.data.usage);
 
   const raw = gatewayResult.data.content
     .filter((b) => b.type === "text")
