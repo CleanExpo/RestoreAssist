@@ -30,7 +30,6 @@ import { apiError } from "@/lib/api-errors";
 import {
   assertTechnicianSeatAvailable,
   TechnicianSeatLimitReached,
-  TECHNICIAN_SEAT_REQUIRED_MESSAGE,
 } from "@/lib/billing/technician-seats";
 import { rejectIfBreached } from "@/lib/auth/password-breach";
 import {
@@ -660,7 +659,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
       if (error instanceof TechnicianSeatLimitReached) {
         return apiError(req, {
           code: "PAYMENT_REQUIRED",
-          message: TECHNICIAN_SEAT_REQUIRED_MESSAGE,
+          message: error.message,
           status: 402,
         });
       }
@@ -828,7 +827,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
     if (error instanceof TechnicianSeatLimitReached) {
       return apiError(req, {
         code: "PAYMENT_REQUIRED",
-        message: TECHNICIAN_SEAT_REQUIRED_MESSAGE,
+        message: error.message,
         status: 402,
       });
     }

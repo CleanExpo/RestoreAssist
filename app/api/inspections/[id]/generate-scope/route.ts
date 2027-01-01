@@ -21,6 +21,7 @@
  * }
  */
 
+import { effectivePlan } from "@/lib/billing/effective-plan";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -99,7 +100,9 @@ export async function POST(
     }
 
     if (
-      !ALLOWED_SUBSCRIPTION_STATUSES.includes(user.subscriptionStatus ?? "")
+      !ALLOWED_SUBSCRIPTION_STATUSES.includes(
+        effectivePlan(user).subscriptionStatus ?? "",
+      )
     ) {
       return apiError(request, {
         code: "PAYMENT_REQUIRED",

@@ -79,6 +79,7 @@ export async function GET(
     const subscriptionCheck = await checkIntegrationAccess(
       session.user.id,
       (await params).provider,
+      "saved_records",
     );
     if (!subscriptionCheck.isAllowed) {
       return NextResponse.json(

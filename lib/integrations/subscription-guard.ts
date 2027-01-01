@@ -12,6 +12,33 @@ import { BOOKKEEPING_SKU, isBookkeepingProvider } from "@/lib/billing/bookkeepin
 import { getReadyWorkspaceOwnedBy } from "@/lib/entitlements/require-addon";
 import { hasTrialFullPlan, ownerHasPaidHistory } from "@/lib/billing/trial-full-plan";
 import { isIntegrationDevMode } from "./dev-mode";
+import { getLicenceStatus, isLicenceEnforcedNow } from "@/lib/licence/licence";
+
+/**
+ * Self-hosted copy (founder ruling 17/12/2026): base integration access is the
+ * signed licence, valid or in grace. Subscription fields, the trial and the
+ * Founding Trial grant are not read: on a client's own server they are editable
+ * by the client. Per-add-on gates (bookkeeping, Service CRM) stay separate and
+ * read the licence's add-ons themselves.
+ */
+function licenceIntegrationAccess(userId: string, access: IntegrationAccessKind): SubscriptionCheckResult {
+  const status = getLicenceStatus();
+  if (status.writable || access === "saved_records") {
+    return {
+      isAllowed: true,
+      userId,
+      subscriptionStatus: "LICENCE",
+      subscriptionPlan: status.licence?.plan ?? null,
+    };
+  }
+  return {
+    isAllowed: false,
+    userId,
+    subscriptionStatus: null,
+    subscriptionPlan: status.licence?.plan ?? null,
+    error: status.message,
+  };
+}
 
 /**
  * RA-7893: whose plan counts for this user's integrations. The business
@@ -32,8 +59,11 @@ export function businessOwnerIdOf(user: {
  * The business this user belongs to has paid (ownerHasPaidHistory, judged on
  * the owner businessOwnerIdOf names). A missing user or owner row is false. A
  * failed read throws, so a caller never mistakes it for "never paid".
+ * Always false on a client's own server: the licence is the plan there, and
+ * billing columns copied from the shared deployment pay for nothing.
  */
 export async function businessOwnerHasPaidHistory(userId: string): Promise<boolean> {
+  if (isLicenceEnforcedNow()) return false;
   const select = {
     id: true,
     role: true,
@@ -51,6 +81,13 @@ export async function businessOwnerHasPaidHistory(userId: string): Promise<boole
       : await prisma.user.findUnique({ where: { id: ownerId }, select });
   return ownerHasPaidHistory(owner);
 }
+
+/**
+ * What the check guards. The two differ only on a client's own server:
+ *   new_work       connect, sync, import or send: needs a licence in force
+ *   saved_records  list what a connection already brought in: always open
+ */
+export type IntegrationAccessKind = "new_work" | "saved_records";
 
 export interface SubscriptionCheckResult {
   isAllowed: boolean;
@@ -71,12 +108,31 @@ export interface SubscriptionCheckResult {
  * @param userId - The authenticated user ID to check
  * @param provider - Provider being accessed; omitted calls cannot use the
  *   Founding Trial exception.
+ * @param access - What the check guards; the stricter new_work unless said.
  * @returns SubscriptionCheckResult with access decision and details
  */
 export async function checkIntegrationAccess(
   userId: string,
   provider?: string,
+  access: IntegrationAccessKind = "new_work",
 ): Promise<SubscriptionCheckResult> {
+  if (isLicenceEnforcedNow()) {
+    const exists = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+    if (!exists) {
+      return {
+        isAllowed: false,
+        userId,
+        subscriptionStatus: null,
+        subscriptionPlan: null,
+        error: "User not found",
+      };
+    }
+    return licenceIntegrationAccess(userId, access);
+  }
+
   // Bypass subscription check in development mode
   if (isIntegrationDevMode()) {
     return {
@@ -239,6 +295,12 @@ export type IntegrationWorkDecision =
 export async function decideIntegrationWork(
   integration: DispatchableIntegration,
 ): Promise<IntegrationWorkDecision> {
+  // Self-hosted: the licence decides; paid history on the shared billing record
+  // does not apply to a client's own server.
+  if (isLicenceEnforcedNow()) {
+    const access = await checkIntegrationAccess(integration.userId, integration.provider);
+    return access.isAllowed ? { allowed: true } : { allowed: false, access };
+  }
   if (await businessOwnerHasPaidHistory(integration.userId)) {
     return { allowed: true };
   }

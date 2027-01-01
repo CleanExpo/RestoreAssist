@@ -217,7 +217,6 @@ const RECORD_READS: Record<string, string> = {
   "app/api/admin/stats/route.ts": "counts of reports, no row; and whether the database answers",
   "app/api/admin/vectorise/route.ts": "the caller's own imported jobs (tenantId is the caller); answers with counts",
   "app/api/analytics/billing-overview/route.ts": "money totals by month, never a job",
-  "app/api/health/route.ts": "whether the database answers",
   "app/api/notifications/email/route.ts": "the caller's own records only (ownRecords)",
   "app/api/pilot/observations/route.ts":
     "POST: the caller's own job. GET: our measurement figures, never a person or a job",
@@ -368,9 +367,6 @@ describe("who may ask whether a login is staff", () => {
         ],
         "app/api/analytics/billing-overview/route.ts": [
           "prisma.$queryRaw< Array<{ month: string; addon_revenue: number; purchase_count: bigint }> >\` SELECT to_char("purchasedAt", 'YYYY-MM') as month, SUM(amount) as addon_revenue, COUNT(*) as purchase_count FROM "AddonPurchase" WHERE status = 'COMPLETED' AND "purchasedAt" >= NOW() - INTERVAL '6 months' GROUP BY to_char("purchasedAt", 'YYYY-MM') ORDER BY month ASC \`",
-        ],
-        "app/api/health/route.ts": [
-          "prisma.$queryRaw(Prisma.sql\`SELECT 1\`)",
         ],
         "app/api/notifications/email/route.ts": [
           "prisma.invoice.findFirst({ where: { id: invoiceId, ...(await ownRecords(userId)) }, select: { invoiceNumber: true, dueDate: true, totalIncGST: true, customerAddress: true, }, })",

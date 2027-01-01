@@ -1,3 +1,4 @@
+import { effectivePlan } from "@/lib/billing/effective-plan";
 import { prisma } from "@/lib/prisma";
 import { sendPricingSetupReminderEmail } from "@/lib/email";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
@@ -106,8 +107,13 @@ export async function sendPricingSetupReminders(): Promise<CronJobResult> {
   let skippedIneligible = 0;
 
   for (const org of orgs) {
-    const owner = org.owner;
-    if (!owner) continue;
+    if (!org.owner) continue;
+    const plan = effectivePlan(org.owner);
+    const owner = {
+      ...org.owner,
+      subscriptionStatus: plan.subscriptionStatus,
+      trialEndsAt: plan.trialEndsAt,
+    };
 
     if (
       owner.pricingReminderSentAt !== null ||

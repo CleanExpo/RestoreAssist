@@ -29,7 +29,7 @@ export async function ascoraOwnerMayDispatch(
   dispatcher: string,
 ): Promise<boolean> {
   if (await businessOwnerHasPaidHistory(integration.userId)) return true;
-  if ((await requireAddon(integration.userId, SERVICE_CRM_SKU)).allowed) return true;
+  if ((await requireAddon(integration.userId, SERVICE_CRM_SKU, { access: "new_work" })).allowed) return true;
   console.warn(
     `[${dispatcher}] Skipped Ascora integration ${integration.id}: its owner has no Service CRM access`,
   );

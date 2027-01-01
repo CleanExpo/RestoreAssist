@@ -60,6 +60,7 @@ export default async function ClientLearnKioskPage({ params }: PageProps) {
     inspection.userId,
     inspection.createdAt,
     CLIENT_EDUCATION_SKU,
+    { access: "pack_content" },
   );
 
   const [articles, technician] = await Promise.all([

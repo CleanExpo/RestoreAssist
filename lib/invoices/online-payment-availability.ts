@@ -62,7 +62,7 @@ export async function getInvoiceOnlinePayment(
     const workspaceId = await invoicePaymentWorkspaceId(invoice);
     if (!workspaceId) return { available: false, reason: "NO_WORKSPACE" };
 
-    const addon = await requireAddonForWorkspace(workspaceId, PAYMENTS_SKU);
+    const addon = await requireAddonForWorkspace(workspaceId, PAYMENTS_SKU, { access: "new_work" });
     if (!addon.allowed) return { available: false, reason: "NO_ADDON" };
 
     const workspace = await prisma.workspace.findUnique({

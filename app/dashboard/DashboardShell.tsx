@@ -105,6 +105,8 @@ const ADMIN_NAV_ICONS: Record<
 export default function DashboardShell({
   children,
   accountBar,
+  licenceNotice,
+  isSelfHosted = false,
   isPlatformOperator = false,
 }: {
   children: React.ReactNode;
@@ -114,6 +116,10 @@ export default function DashboardShell({
    * covers page content and the mobile menus never cover it.
    */
   accountBar?: React.ReactNode;
+  /** The licence reminder, only ever drawn on a client's own server. */
+  licenceNotice?: React.ReactNode;
+  /** True on a client's own server: a licence, so no plan or credit to buy. */
+  isSelfHosted?: boolean;
   /**
    * Resolved on the server by the dashboard layout from the
    * PLATFORM_SUPPORT_USER_IDS allowlist. Only the boolean crosses to the
@@ -134,6 +140,9 @@ export default function DashboardShell({
   const hideBillingNav =
     serverIosShell === true ||
     (serverIosShell === null && shouldHideBillingUI());
+  // A client's own server runs on a licence (LicenceBanner): there is no plan,
+  // trial or credit to buy there, so nothing offers one.
+  const hidePlanBilling = hideBillingNav || isSelfHosted;
 
   // On mount, collapse sidebar by default for tablet-class viewports
   // (768px ≤ width < 1280px). Covers iPad portrait (1024px), iPad Pro 11"
@@ -407,7 +416,7 @@ export default function DashboardShell({
       href: "/dashboard/cost-libraries",
     },
     // Hide Subscription for team members and on iOS shell (Apple 3.1.1)
-    ...(isTeamMember || hideBillingNav
+    ...(isTeamMember || hidePlanBilling
       ? []
       : [
           {
@@ -520,7 +529,7 @@ export default function DashboardShell({
   // full-access user never sees a flash of the upgrade button before it loads.
   const showUpgradeNav =
     !isTeamMember &&
-    !hideBillingNav &&
+    !hidePlanBilling &&
     subscriptionStatus !== null &&
     subscriptionStatus !== "ACTIVE";
 
@@ -546,11 +555,13 @@ export default function DashboardShell({
                   // RA-1842: iOS billing happens on web; do not auto-redirect.
                   // RA-7462: expired trial goes to the subscribe page, not the
                   // generic credits / pricing wall.
-                  if (!hideBillingNav) {
+                  if (!hidePlanBilling) {
                     router.push(resolveReportCreationPayRoute(data));
                   } else {
                     toast.error(
-                      "Contact your workspace admin to manage your subscription.",
+                      isSelfHosted
+                        ? "Your RestoreAssist licence needs renewing before new reports can be made."
+                        : "Contact your workspace admin to manage your subscription.",
                     );
                   }
                   return;
@@ -935,6 +946,7 @@ export default function DashboardShell({
               </div>
             </div>
           </header>
+          {licenceNotice}
           {accountBar}
 
           {/* Trial / demo sit under the search bar so a cream banner cannot
@@ -985,7 +997,7 @@ export default function DashboardShell({
               </button>
             </div>
           ) : null}
-          {!hideBillingNav && <TrialCountdownBanner />}
+          {!hidePlanBilling && <TrialCountdownBanner />}
           {isDemoAccount && (
             <div
               role="status"
@@ -1007,10 +1019,10 @@ export default function DashboardShell({
           <AiProviderBanner />
 
           {/* PAST_DUE dunning banner — RA-1244; hidden in iOS shell (3.1.1) */}
-          {!hideBillingNav && <PastDueBanner status={subscriptionStatus} />}
+          {!hidePlanBilling && <PastDueBanner status={subscriptionStatus} />}
 
           {/* Cancellation countdown — RA-1256; hidden in iOS shell (3.1.1) */}
-          {!hideBillingNav && <CancellationCountdownBanner />}
+          {!hidePlanBilling && <CancellationCountdownBanner />}
 
           {/* Page Content */}
           <main
@@ -1065,7 +1077,7 @@ export default function DashboardShell({
       <ProductTour />
       {/* SP-3 T16 — credit-exhaustion modal. Listens for the
           `credit-exhausted` event; self-portals via fixed positioning. */}
-      {!hideBillingNav && <CreditExhaustModal />}
+      {!hidePlanBilling && <CreditExhaustModal />}
       {/* Opened from the Search help button. Ctrl/Cmd+K belongs to GlobalSearch. */}
       <HelpSearchModal />
     </>

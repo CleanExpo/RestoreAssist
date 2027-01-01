@@ -111,6 +111,18 @@ describe("middleware hard-paywall (RA-4984 / SP-3 T15)", () => {
     expect((res as any).status).not.toBe(307);
   });
 
+  // A client's own server: restored billing columns never lock the dashboard.
+  it.each(["CANCELED", "PAST_DUE"])("does NOT redirect %s on a client's own server", async (status) => {
+    vi.stubEnv("SELF_HOSTED", "true");
+    try {
+      mockGetToken.mockResolvedValue(baseToken({ subscriptionStatus: status }) as any);
+      const res = await proxy(mkReq("/dashboard"));
+      expect((res as any).status).not.toBe(307);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("does NOT redirect lifetimeAccess user regardless of status", async () => {
     mockGetToken.mockResolvedValue(
       baseToken({

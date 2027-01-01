@@ -89,7 +89,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const addonGate = await requireAddon(session.user.id, AI_COPILOT_SKU);
+  const addonGate = await requireAddon(session.user.id, AI_COPILOT_SKU, { access: "new_work" });
   if (!addonGate.allowed) return addonGate.response;
 
   let apiKey: string;

@@ -264,6 +264,21 @@ const REVIEWED_CAPABILITY_ROUTES = new Map([
       "data: { pulseOptOut: true }",
     ],
   ],
+  // A client's own copy has no account here, so its signed licence is its
+  // capability. It can only overwrite the last report for that licence.
+  [
+    "app/api/self-host/beacon/route.ts",
+    [
+      "LICENCE_PUBLIC_KEY_PEM || null",
+      "if (!licence) {",
+      "beaconReportSchema.safeParse(",
+      "readBoundedBody(request, BEACON_MAX_BYTES)",
+      'prefix: "self-host-beacon-ip"',
+      'prefix: "self-host-beacon-licence"',
+      "failClosedOnUpstashError: true",
+      "where: { licenceId }",
+    ],
+  ],
   // Opened from an email with no session, so the signed token is its
   // capability. It can only add feedback for the one business it names, or turn
   // the programme's emails off or on for that business's owner.

@@ -11,7 +11,6 @@ import { apiError, fromException } from "@/lib/api-errors";
 import {
   assertTechnicianSeatAvailable,
   TechnicianSeatLimitReached,
-  TECHNICIAN_SEAT_REQUIRED_MESSAGE,
 } from "@/lib/billing/technician-seats";
 import { canonicalEmail, lockEmailIdentity } from "@/lib/email-identity";
 import { ROLE_CHANGE_AUDIT_PROVIDER } from "@/lib/billing/invite-membership";
@@ -262,7 +261,7 @@ export async function POST(req: NextRequest) {
           await track(session.user.id, "seat_limit_hit", { organizationId: orgId });
           return apiError(req, {
             code: "PAYMENT_REQUIRED",
-            message: TECHNICIAN_SEAT_REQUIRED_MESSAGE,
+            message: error.message,
             status: 402,
           });
         }
@@ -489,7 +488,7 @@ export async function POST(req: NextRequest) {
       await track(session.user.id, "seat_limit_hit", {});
       return apiError(req, {
         code: "PAYMENT_REQUIRED",
-        message: TECHNICIAN_SEAT_REQUIRED_MESSAGE,
+        message: error.message,
         status: 402,
       });
     }

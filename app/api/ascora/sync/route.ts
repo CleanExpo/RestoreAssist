@@ -602,7 +602,7 @@ export async function POST(request: NextRequest) {
     // Existing users who connected before this gate shipped are grandfathered
     // (scripts/backfill-grandfather-service-crm-addon.ts).
     if (userId) {
-      const addonGate = await requireAddon(userId, SERVICE_CRM_SKU);
+      const addonGate = await requireAddon(userId, SERVICE_CRM_SKU, { access: "new_work" });
       if (!addonGate.allowed) return addonGate.response;
     }
 

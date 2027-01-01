@@ -72,7 +72,7 @@ describe("RA-6920 B1 — SERVICE_CRM add-on gate on /api/dr-nrpg/connect", () =>
     const res = await POST(makePost({ drNrpgApiKey: "k" }));
 
     expect(res.status).toBe(402);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM", { access: "new_work" });
     expect(mockUpsert).not.toHaveBeenCalled();
   });
 
@@ -98,7 +98,7 @@ describe("RA-6920 B1 — SERVICE_CRM add-on gate on /api/dr-nrpg/connect", () =>
     );
 
     expect(res.status).toBe(200);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM", { access: "new_work" });
     expect(mockUpsert).toHaveBeenCalled();
   });
 });

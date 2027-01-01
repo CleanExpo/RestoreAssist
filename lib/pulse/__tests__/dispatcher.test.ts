@@ -537,6 +537,7 @@ describe("dispatchPulseNotification — CLIENT_COMMS entitlement gate (RA-6954)"
       "user_1",
       JOB_CREATED_AT,
       "CLIENT_COMMS",
+      { access: "new_work" },
     );
   });
 

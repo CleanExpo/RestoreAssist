@@ -11,6 +11,7 @@
  *
  * Fire-and-forget friendly: never throws; on DB error returns a safe default.
  */
+import { effectivePlan } from "@/lib/billing/effective-plan";
 import { NextRequest, NextResponse } from "next/server";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
@@ -35,6 +36,17 @@ export async function GET(request: NextRequest) {
         lifetimeAccess: true,
       } as any,
     });
+
+    const plan = effectivePlan(user as any);
+    if (plan.onLicence) {
+      // A client's own server has a licence, never a trial.
+      return NextResponse.json({
+        subscriptionStatus: plan.subscriptionStatus,
+        trialEndsAt: null,
+        daysRemaining: null,
+        lifetimeAccess: false,
+      });
+    }
 
     const trialEndsAt = (user as any)?.trialEndsAt ?? null;
     let daysRemaining: number | null = null;

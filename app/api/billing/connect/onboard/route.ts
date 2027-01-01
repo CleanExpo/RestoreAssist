@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
   if (rateLimited) return rateLimited;
 
   // The account belongs to the workspace whose PAYMENTS add-on is active.
-  const gate = await requireAddon(userId, PAYMENTS_SKU);
+  const gate = await requireAddon(userId, PAYMENTS_SKU, { access: "new_work" });
   if (!gate.allowed) return gate.response;
   const workspaceId = gate.workspaceId;
 

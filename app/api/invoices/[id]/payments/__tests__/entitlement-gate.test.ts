@@ -97,7 +97,7 @@ describe("RA-6920 B4 — PAYMENTS add-on gate", () => {
     );
 
     expect(res.status).toBe(402);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "PAYMENTS");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "PAYMENTS", { access: "new_work" });
     // The invoice lookup must never be reached for a gated request.
     expect(mockFindUnique).not.toHaveBeenCalled();
   });
@@ -130,7 +130,7 @@ describe("RA-6920 B4 — PAYMENTS add-on gate", () => {
     );
 
     expect(res.status).toBe(404);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "PAYMENTS");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "PAYMENTS", { access: "new_work" });
   });
 });
 

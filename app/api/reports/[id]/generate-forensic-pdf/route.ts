@@ -12,7 +12,8 @@ import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
 } from "@/lib/ai/resolve-workspace-ai-key";
-import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
+import { mayExport } from "@/lib/billing/subscription-gate";
+import { getLicenceStatus } from "@/lib/licence/licence";
 
 /**
  * GET /api/reports/[id]/generate-forensic-pdf
@@ -103,7 +104,7 @@ export async function GET(
       });
     }
 
-    if (!(await hasActiveSubscription(session.user.id))) {
+    if (!(await mayExport(session.user.id))) {
       return apiError(request, {
         code: "FORBIDDEN",
         message: "Active subscription required",
@@ -163,10 +164,14 @@ export async function GET(
     // RA-6932 (P0) — resolve the workspace's own BYOK Anthropic key. Never
     // falls through to the platform ANTHROPIC_API_KEY. A keyless workspace
     // gets a hard 402 before any AI-backed standards retrieval runs.
-    let anthropicApiKey: string;
+    // Looking up standards uses AI, which is new work. An own server whose
+    // licence has ended still gets its PDF, from saved data alone.
+    let anthropicApiKey: string | null = null;
     try {
-      anthropicApiKey = (await resolveWorkspaceAiKey(user.id, "ANTHROPIC"))
-        .apiKey;
+      if (getLicenceStatus().writable) {
+        anthropicApiKey = (await resolveWorkspaceAiKey(user.id, "ANTHROPIC"))
+          .apiKey;
+      }
     } catch (error) {
       if (error instanceof NoWorkspaceKeyError) {
         return apiError(request, {
@@ -180,7 +185,7 @@ export async function GET(
 
     // Retrieve standards from Google Drive
     let standardsContext = "";
-    try {
+    if (anthropicApiKey) try {
       const { retrieveRelevantStandards, buildStandardsContextPrompt } =
         await import("@/lib/standards-retrieval");
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 // STORM T4 — report PDF download guards (Marcus). Pairs with the client fix
@@ -45,6 +45,8 @@ import { GET } from "../route";
 const req = () => new NextRequest("http://localhost/api/reports/r_1/download");
 const ctx = { params: Promise.resolve({ id: "r_1" }) };
 
+afterEach(() => vi.unstubAllEnvs());
+
 beforeEach(() => {
   getServerSession.mockReset();
   userFindUnique.mockReset();
@@ -72,6 +74,18 @@ describe("GET /api/reports/[id]/download", () => {
     userFindUnique.mockResolvedValue({ id: "u_1", subscriptionStatus: "EXPIRED" });
     const res = await GET(req(), ctx);
     expect(res.status).toBe(402);
+  });
+
+  // Founder ruling 17/12/2026: a self-hosted copy has a licence, not a plan on
+  // the shared deployment, and exporting works even when the licence is unpaid.
+  it("a self-hosted copy exports without a shared-hosting plan", async () => {
+    vi.stubEnv("SELF_HOSTED", "true");
+    getServerSession.mockResolvedValueOnce({ user: { id: "u_1" } });
+    userFindUnique.mockResolvedValue({ id: "u_1", role: "ADMIN", subscriptionStatus: "EXPIRED" });
+    reportFindFirst.mockResolvedValueOnce({ id: "r_1" });
+    const res = await GET(req(), ctx);
+    expect(res.status).toBe(307);
+    expect(res.headers.get("location")).toBe("/api/reports/r_1/pdf");
   });
 
   // RA-8973: behind the production proxy request.url carries the internal

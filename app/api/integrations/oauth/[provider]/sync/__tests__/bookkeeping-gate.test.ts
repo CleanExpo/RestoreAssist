@@ -90,7 +90,7 @@ describe("RA-6920 B3 — BOOKKEEPING add-on gate on sync", () => {
     const res = await POST(makeRequest(), ctx("xero"));
 
     expect(res.status).toBe(402);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "BOOKKEEPING");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "BOOKKEEPING", { access: "new_work" });
     // Gated before the integration lookup / sync ever runs.
     expect(mockFindFirst).not.toHaveBeenCalled();
     expect(xero.create).not.toHaveBeenCalled();
@@ -146,7 +146,7 @@ describe("RA-6920 B3 — BOOKKEEPING add-on gate on sync", () => {
       { syncClients: true, syncJobs: true },
       { expectedTenantId: "synthetic-tenant", expectedUserId: "u_test", expectedWorkspaceId: "ws_1" },
     );
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "BOOKKEEPING");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "BOOKKEEPING", { access: "new_work" });
   });
 
   it("does not gate a non-bookkeeping provider (ServiceM8) on the BOOKKEEPING sku", async () => {

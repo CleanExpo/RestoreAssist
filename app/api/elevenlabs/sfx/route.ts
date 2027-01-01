@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
     // separate from — and checked before — the BYOK key gate below: a
     // workspace needs BOTH an active VOICE entitlement AND its own
     // ElevenLabs key configured.
-    const addonGate = await requireAddon(session.user.id, VOICE_SKU);
+    const addonGate = await requireAddon(session.user.id, VOICE_SKU, { access: "new_work" });
     if (!addonGate.allowed) return addonGate.response;
 
     const rateLimited = await applyRateLimit(request, {
