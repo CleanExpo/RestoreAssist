@@ -734,7 +734,7 @@ async function addSketchPage(
   // ── Moisture map overlay (RA-120 acceptance §3) ──
   // The moisture pins are a client DOM overlay that never bakes into the
   // rasterised sketch PNG, so the structural sketch alone reached the PDF. Draw
-  // them here on the same image — colour + class per IICRC S500:2021 §8.1 — so
+  // them here on the same image — colour + class per IICRC S500:2025 §8.1 — so
   // the structural sketch AND the moisture map are both present on the page.
   if (pins.length > 0) {
     const placed = placeMoisturePins(
@@ -977,7 +977,7 @@ function addComplianceAnnexPage(
   const { helvetica, bold } = shared;
   let y = PAGE_H - MARGIN;
 
-  page.drawText("Compliance Annex — ANSI/IICRC S500:2021 / NCC", {
+  page.drawText("Compliance Annex — AS-IICRC S500:2025 / NCC", {
     x: MARGIN,
     y,
     size: 16,

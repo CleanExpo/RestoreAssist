@@ -40,7 +40,7 @@ export const ReportExportPDF = () => {
                   <div><strong>Client:</strong> Sarah Johnson</div>
                   <div><strong>Technician:</strong> Phill McGurk (Cert. #RE-2847)</div>
                   <div><strong>Claim #:</strong> IAG-2026-08472</div>
-                  <div><strong>Standard:</strong> IICRC S500-2021 12.3.1</div>
+                  <div><strong>Standard:</strong> IICRC S500-2025 12.3.1</div>
                   <div><strong>Category:</strong> Cat 3 — Grossly Contaminated</div>
                 </div>
                 <div style={{marginTop:8,padding:16,backgroundColor:'#f8fafc',borderRadius:8}}>

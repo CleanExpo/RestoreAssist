@@ -1,5 +1,5 @@
 /**
- * RestoreAssist — S500:2021 Demo Dataset Seed
+ * RestoreAssist — S500:2025 Demo Dataset Seed
  * [RA-389] Sprint F — Production smoke test + demo data
  *
  * Creates a complete fictional Category 2 water damage demo job:
@@ -8,9 +8,9 @@
  *   - 14 moisture readings over 3 days (showing drying progression)
  *   - 2 dehumidifiers + 3 air movers (EquipmentDeployment)
  *   - 3 days of environmental data (psychrometric readings in Report)
- *   - Full S500:2021 classification + scope items
+ *   - Full S500:2025 classification + scope items
  *   - DryingGoalRecord tracking the 3-day drying period
- *   - AI-generated S500:2021 report text
+ *   - AI-generated S500:2025 report text
  *
  * Run with: npx tsx prisma/seed-demo.ts
  * Idempotent: skips creation if demo@restoreassist.app already exists.
@@ -46,7 +46,7 @@ const day3 = new Date(now.getTime() - 1 * 24 * 60 * 60 * 1000);
 // ── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
-  console.log("🌊 RestoreAssist S500:2021 Demo Seed");
+  console.log("🌊 RestoreAssist S500:2025 Demo Seed");
   console.log("────────────────────────────────────");
 
   // ── 1. Demo User ────────────────────────────────────────────────────────
@@ -141,7 +141,7 @@ async function main() {
       equipmentUsed:
         "2× Dri-Eaz LGR 3500i Dehumidifier (80L/day rated), 3× Dri-Eaz Sahara Pro X3 Air Mover",
       dryingPlan:
-        "Structural drying per IICRC S500:2021 §5. Target: indoor RH ≤ outdoor ambient. 2× LGR dehumidifiers positioned centrally in living room and kitchen. 3× air movers directed at carpet/underlay in living room (2 units) and hallway (1 unit). Daily moisture monitoring with pin-type and non-invasive meters. Estimated 3–5 day drying period based on Class 2 evaporation load.",
+        "Structural drying per IICRC S500:2025 §5. Target: indoor RH ≤ outdoor ambient. 2× LGR dehumidifiers positioned centrally in living room and kitchen. 3× air movers directed at carpet/underlay in living room (2 units) and hallway (1 unit). Daily moisture monitoring with pin-type and non-invasive meters. Estimated 3–5 day drying period based on Class 2 evaporation load.",
       airmoversCount: 3,
       dehumidificationCapacity: 160,
       targetHumidity: 60,
@@ -209,7 +209,7 @@ async function main() {
           },
         ],
         totalDehumidificationCapacity: 160,
-        calculationBasis: "IICRC S500:2021 §5 — Class 2, 150 m² affected area",
+        calculationBasis: "IICRC S500:2025 §5 — Class 2, 150 m² affected area",
       }),
       detailedReport: generateS500ReportText(),
     },
@@ -792,10 +792,10 @@ async function main() {
   console.log("");
 }
 
-// ── S500:2021 Report Text Generator ──────────────────────────────────────────
+// ── S500:2025 Report Text Generator ──────────────────────────────────────────
 
 function generateS500ReportText(): string {
-  return `# IICRC S500:2021 Water Damage Restoration Report
+  return `# IICRC S500:2025 Water Damage Restoration Report
 
 ## 1. Report Summary
 
@@ -890,7 +890,7 @@ Drying trajectory is within expected parameters for Class 2. Hallway has achieve
 **Company:** Whitfield Restoration Services Pty Ltd
 **Date:** ${day3.toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" })}
 
-This report has been prepared in accordance with IICRC S500:2021 — Standard and Reference Guide for Professional Water Damage Restoration (7th Edition). All measurements, classifications, and scope items reference published S500 clauses.
+Reference standard: AS-IICRC S500:2025. All measurements, classifications, and scope items reference published S500 clauses.
 `;
 }
 

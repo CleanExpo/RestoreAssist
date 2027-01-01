@@ -81,7 +81,7 @@ export const PRICING_CONFIG = {
       // claim the build supports: the section INDEX ships
       // (lib/standards/s500-sections.ts), the licensed wording does not.
       // Wording matches app/features/page.tsx so the two surfaces agree.
-      "Reports structured on IICRC S500:2021 sections",
+      "Reports structured on IICRC S500:2025 sections",
       "PDF & Excel export",
       "Email support",
     ],
@@ -126,7 +126,7 @@ export const PRICING_CONFIG = {
         // straight from the registry.
         "Integrations available as separately-priced add-ons",
         // See the note on the free tier's equivalent bullet.
-        "Reports structured on IICRC S500:2021 sections",
+        "Reports structured on IICRC S500:2025 sections",
         // "Priority processing" was REMOVED because it does not exist. It is
         // not gated-but-unenforced like the report-type bullets — there is no
         // implementation of any kind. Searched app/, lib/ and components/ for

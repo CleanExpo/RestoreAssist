@@ -78,8 +78,8 @@ describe("extractSection", () => {
 
 describe("buildContentHash", () => {
   it("is deterministic for the same (standard, edition, content)", () => {
-    const h1 = buildContentHash("S500", "2021", "identical text");
-    const h2 = buildContentHash("S500", "2021", "identical text");
+    const h1 = buildContentHash("S500", "2025", "identical text");
+    const h2 = buildContentHash("S500", "2025", "identical text");
     expect(h1).toBe(h2);
   });
 
@@ -87,13 +87,13 @@ describe("buildContentHash", () => {
     // Two different standards sharing an identical cover-page/boilerplate
     // passage must NOT collide under the (globally unique) contentHash —
     // otherwise the second document's chunk is silently dropped.
-    const h1 = buildContentHash("S500", "2021", "IICRC copyright boilerplate");
+    const h1 = buildContentHash("S500", "2025", "IICRC copyright boilerplate");
     const h2 = buildContentHash("S520", "2024", "IICRC copyright boilerplate");
     expect(h1).not.toBe(h2);
   });
 
   it("differs across editions of the same standard", () => {
-    const h1 = buildContentHash("S500", "2021", "same text");
+    const h1 = buildContentHash("S500", "2025", "same text");
     const h2 = buildContentHash("S500", "2015", "same text");
     expect(h1).not.toBe(h2);
   });
@@ -170,7 +170,7 @@ describe("upsertChunk", () => {
     section: "§7.1",
     heading: "Category 2 Water",
     content: "Category 2 water originates from a source with contamination.",
-    contentHash: buildContentHash("S500", "2021", "content-for-upsert-test"),
+    contentHash: buildContentHash("S500", "2025", "content-for-upsert-test"),
     pageNumber: 3,
     embedding: FIXED_VECTOR,
     provenance: "AUTHORITATIVE_STANDARD" as const,

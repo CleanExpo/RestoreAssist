@@ -18,7 +18,7 @@
  *
  * Options: --provenance authoritative-standard|knowledge (default
  * authoritative-standard), --jurisdiction AU|NZ|INTL|US (default AU),
- * --only S500-2021 (repeatable substring filter on folder names),
+ * --only S500-2025 (repeatable substring filter on folder names),
  * --maxfiles 50 (per-POST file cap), --maxbytes 400000 (per-POST text bytes).
  */
 import * as fs from "fs";

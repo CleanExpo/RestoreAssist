@@ -258,7 +258,7 @@ export const JURISDICTIONAL_MATRIX: Record<string, JurisdictionConfig> = {
         triggerType: "structural",
         condition:
           "Arid climate (inland WA) — moisture readings require different baseline",
-        regulationRef: "IICRC S500:2021 §12.4 — ambient-adjusted drying targets",
+        regulationRef: "IICRC S500:2025 §12.4 — ambient-adjusted drying targets",
         requiredAction:
           "Adjust drying targets for very low ambient humidity (inland WA). Standard RH targets may be unachievable — document site conditions.",
         scopeImpact:
@@ -327,7 +327,7 @@ export const JURISDICTIONAL_MATRIX: Record<string, JurisdictionConfig> = {
       {
         triggerType: "structural",
         condition: "Timber construction in cool/wet climate",
-        regulationRef: "IICRC S500:2021 §12.4 + TBSA moisture requirements",
+        regulationRef: "IICRC S500:2025 §12.4 + TBSA moisture requirements",
         requiredAction:
           "Extended drying timeline required for timber structures. Standard 48–72 hrs insufficient in Tasmanian climate.",
         scopeImpact:
@@ -371,7 +371,7 @@ export const JURISDICTIONAL_MATRIX: Record<string, JurisdictionConfig> = {
         triggerType: "structural",
         condition:
           "Tropical climate — humidity baseline fundamentally changes drying calculations",
-        regulationRef: "IICRC S500:2021 §12.4 — ambient-adjusted drying targets",
+        regulationRef: "IICRC S500:2025 §12.4 — ambient-adjusted drying targets",
         requiredAction:
           'NT ambient RH is 70–90% in wet season. Drying target of "match ambient" means different thresholds than southern states.',
         scopeImpact:
@@ -658,7 +658,7 @@ export const NZ_JURISDICTIONAL_MATRIX: Record<string, JurisdictionConfig> = {
         condition:
           "Cool, damp coastal climate (Dunedin/Clutha coastal areas) - extended drying required",
         regulationRef:
-          "IICRC S500:2021 §12.4 - ambient-adjusted drying targets + NZBC E3 (Internal Moisture)",
+          "IICRC S500:2025 §12.4 - ambient-adjusted drying targets + NZBC E3 (Internal Moisture)",
         requiredAction:
           "Drying timeline must be extended beyond national baseline for Dunedin/coastal Otago conditions. Document ambient temperature and RH at each inspection.",
         scopeImpact:
@@ -669,7 +669,7 @@ export const NZ_JURISDICTIONAL_MATRIX: Record<string, JurisdictionConfig> = {
         condition:
           "Semi-arid Central Otago interior - low ambient humidity requires drying target adjustment",
         regulationRef:
-          "IICRC S500:2021 §12.4 - ambient-adjusted drying targets",
+          "IICRC S500:2025 §12.4 - ambient-adjusted drying targets",
         requiredAction:
           "Drying targets must reflect very low ambient RH in Central Otago. Document site conditions.",
         scopeImpact:
@@ -761,7 +761,7 @@ export const NZ_JURISDICTIONAL_MATRIX: Record<string, JurisdictionConfig> = {
         condition:
           "Cold, wet climate - extended drying timelines mandatory across all Southland property types",
         regulationRef:
-          "IICRC S500:2021 §12.4 + NZBC E3 (Internal Moisture) - ambient-adjusted drying targets",
+          "IICRC S500:2025 §12.4 + NZBC E3 (Internal Moisture) - ambient-adjusted drying targets",
         requiredAction:
           "Drying timelines must be extended for Southland conditions. Minimum 20% additional equipment duration over national baseline in winter months. Ambient temperature and RH documented at every inspection.",
         scopeImpact:
@@ -1030,7 +1030,7 @@ export const NZ_JURISDICTIONAL_MATRIX: Record<string, JurisdictionConfig> = {
         condition:
           "Persistent extreme humidity - elevated baseline moisture in all structural elements",
         regulationRef:
-          "IICRC S500:2021 §12.4 + NZBC E3 (Internal Moisture) - ambient-adjusted drying targets",
+          "IICRC S500:2025 §12.4 + NZBC E3 (Internal Moisture) - ambient-adjusted drying targets",
         requiredAction:
           "Drying targets must reference local ambient, not national defaults. Persistent 85-95% RH ambient is normal on the West Coast - document site conditions at every inspection. Dehumidification scope items mandatory.",
         scopeImpact:

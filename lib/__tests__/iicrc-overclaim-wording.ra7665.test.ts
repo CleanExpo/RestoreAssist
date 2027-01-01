@@ -9,7 +9,7 @@
  * components/, lib/, mobile/app, mobile/lib, mobile/components, public/ and
  * the store listing) and fails on any compliance claim tied to an IICRC
  * standard, for example "IICRC S500 Compliant", "Compliant with IICRC
- * S500:2021", "S500 compliant questions" or "IICRC-compliant report".
+ * S500:2025", "S500 compliant questions" or "IICRC-compliant report".
  *
  * House form of words: cite the standard nominatively ("aligned to ANSI/IICRC
  * S500", "references ANSI/IICRC S520"), with the edition taken from
@@ -65,10 +65,10 @@ const LIST_ITEM = /^(?:[-*•]|\d+\.)\s/;
  * joined with the next line (whitespace collapsed).
  */
 export const OVERCLAIM_PATTERNS: readonly RegExp[] = [
-  // "IICRC S500 Compliant", "S500:2021-compliant", "IICRC S500 §11.4 compliant",
+  // "IICRC S500 Compliant", "S500:2025-compliant", "IICRC S500 §11.4 compliant",
   // "IICRC-compliant", "IICRC S500 compliance report"
   new RegExp(`${STD}${GAP}[\\s-]compli(?:ant|ance)\\b`, "i"),
-  // "Compliant with IICRC S500:2021", "complies with the S500"
+  // "Compliant with IICRC S500:2025", "complies with the S500"
   new RegExp(
     String.raw`\bcompli(?:ant|ance|es)\s+(?:with|to)\s+(?:the\s+)?(?:ANSI\/|AS-)?${STD}`,
     "i",
@@ -126,19 +126,19 @@ function walk(dir: string, out: string[]): void {
 describe("findOverclaims (falsification: the old wording must fail)", () => {
   const OLD_WORDING = [
     "IICRC S500 Compliant",
-    "Compliant with IICRC S500:2021 | Australian Water Damage Restoration Standard",
+    "Compliant with IICRC S500:2025 | Australian Water Damage Restoration Standard",
     "S500 compliant reports",
     "S500 compliant questions",
     "IICRC S500 Compliant Drying",
-    'title="Download IICRC S500:2021 compliant PDF"',
-    "Download the complete IICRC S500:2021 compliant report for your",
-    "IICRC S500:2021 compliant inspection photos.",
-    "IICRC S500:2021 Compliant Inspection Report",
+    'title="Download IICRC S500:2025 compliant PDF"',
+    "Download the complete IICRC S500:2025 compliant report for your",
+    "IICRC S500:2025 compliant inspection photos.",
+    "IICRC S500:2025 Compliant Inspection Report",
     "Drying Goal: ACHIEVED — IICRC S500 §11.4 compliant",
     "Start one to generate your first IICRC-compliant report.",
-    "Log S500:2021-compliant moisture data across affected areas",
+    "Log S500:2025-compliant moisture data across affected areas",
     "All plans include IICRC S500 compliance and professional",
-    "AI-Enhanced Report • ANSI/IICRC S500:2021 Compliant • Queensland NCC",
+    "AI-Enhanced Report • AS-IICRC S500:2025 Compliant • Queensland NCC",
     "complies with the ANSI/IICRC S500",
     "certified to IICRC S520",
     // split across JSX lines
@@ -152,8 +152,8 @@ describe("findOverclaims (falsification: the old wording must fail)", () => {
 
   const HOUSE_WORDING = [
     "Aligned to ANSI/IICRC S500",
-    "References ANSI/IICRC S500-2021 | Australian water damage restoration",
-    "Download the PDF report (references S500:2021)",
+    "References AS-IICRC S500:2025 | Australian water damage restoration",
+    "Download the PDF report (references S500:2025)",
     "IICRC Certified Technician",
     "Review prompt: consider whether the IICRC S500 drying goal was recorded",
     "nrpgCompliant: true",
