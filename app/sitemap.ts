@@ -63,6 +63,7 @@ const STATIC_ROUTES: {
   { path: "/pricing", changeFrequency: "monthly", priority: 0.9 },
   { path: "/solutions", changeFrequency: "monthly", priority: 0.9 },
   { path: "/how-it-works", changeFrequency: "monthly", priority: 0.8 },
+  { path: "/report-check", changeFrequency: "monthly", priority: 0.8 },
   { path: "/about", changeFrequency: "monthly", priority: 0.7 },
   { path: "/faq", changeFrequency: "monthly", priority: 0.7 },
   { path: "/mcp", changeFrequency: "monthly", priority: 0.6 },

@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   Loader2,
 } from "lucide-react";
+import { CLIENT_LINK_MANAGERS_ONLY } from "@/lib/portal/client-link-permission";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { notifyError, notifySuccess } from "@/lib/notify";
 
@@ -57,6 +58,9 @@ export default function ReportSharePage() {
   // Portal invitation state
   const [invitation, setInvitation] = useState<Invitation | null>(null);
   const [invitationsLoading, setInvitationsLoading] = useState(false);
+  // False until the server says this caller may hold a client link.
+  const [canInvite, setCanInvite] = useState(false);
+  const [invitationsFailed, setInvitationsFailed] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [shareGrants, setShareGrants] = useState<ShareGrant[]>([]);
   const [grantsLoading, setGrantsLoading] = useState(true);
@@ -110,17 +114,19 @@ export default function ReportSharePage() {
             const invRes = await fetch(
               `/api/portal/invitations?clientId=${data.clientId}`,
             );
+            setInvitationsFailed(!invRes.ok);
             if (invRes.ok) {
               const invData = await invRes.json();
+              setCanInvite(invData.canInvite === true);
               const active = (invData.invitations as Invitation[]).find(
                 (inv) =>
                   inv.status === "PENDING" &&
                   new Date(inv.expiresAt) > new Date(),
               );
-              if (active) setInvitation(active);
+              if (active?.token) setInvitation(active);
             }
           } catch {
-            // Silently ignore — invitation load is non-critical
+            setInvitationsFailed(true);
           } finally {
             setInvitationsLoading(false);
           }
@@ -344,6 +350,12 @@ export default function ReportSharePage() {
                     </p>
                   </div>
                 </div>
+              ) : !canInvite ? (
+                <p className="text-sm text-slate-500">
+                  {invitationsFailed
+                    ? "Could not check for a share link. Refresh the page to try again."
+                    : CLIENT_LINK_MANAGERS_ONLY}
+                </p>
               ) : (
                 <button
                   onClick={handleGenerateLink}

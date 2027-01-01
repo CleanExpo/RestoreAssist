@@ -9,8 +9,9 @@ import { Integration } from "@prisma/client";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { type Country, getGstTreatment } from "../gst-rules";
 import { getGSTTreatment } from "../gst-treatment-rules";
-import { ROUNDING_LINE_CATEGORY } from "../invoices/rounding-line";
+import { invoiceAdjustmentLines } from "../invoices/adjustment-lines";
 import { isOAuthIntegration } from "./identity";
+import { isValidXeroAccountCode } from "./xero/account-code-resolver";
 
 async function getInvoiceAccessToken(integration: Integration): Promise<string> {
   if (!isOAuthIntegration(integration, "XERO")) {
@@ -28,7 +29,22 @@ async function getInvoiceAccessToken(integration: Integration): Promise<string> 
   return result.data;
 }
 
+/**
+ * The Xero tax type of a line, from the GST it was billed with. The category
+ * only says why a line without GST has none; it never outvotes the saved rate.
+ */
+function xeroTaxType(
+  line: { gstRate?: number | null; category?: string | null },
+  gst: { xeroTaxType: string; country?: Country },
+): string {
+  if (line.gstRate !== 0) return gst.xeroTaxType;
+  return gst.country === "AU" && getGSTTreatment(line.category).taxType === "EXEMPT"
+    ? "EXEMPTOUTPUT"
+    : "NONE";
+}
+
 interface XeroInvoice {
+  InvoiceID?: string;
   Type: "ACCREC"; // Accounts Receivable (customer invoice)
   Contact: {
     Name: string;
@@ -49,6 +65,7 @@ interface XeroInvoice {
     UnitAmount: number; // Excluding tax
     AccountCode?: string;
     TaxType: string;
+    TaxAmount?: number;
     LineAmount: number; // Excluding tax
     TrackingCategories?: Array<{ Name: string; Option: string }>;
   }>;
@@ -86,8 +103,22 @@ export async function syncInvoiceToXero(
   // Map invoice status to Xero status
   const xeroStatus = mapInvoiceStatusToXero(invoice.status);
 
+  const adjustments = invoiceAdjustmentLines(invoice, gst.ratePercent, (line) =>
+    xeroTaxType(line, gst),
+  );
+
+  // Named by its id once it is there. By number alone, Xero would change
+  // whichever invoice has that number.
+  const existingId =
+    invoice.externalInvoiceId &&
+    (!invoice.externalSyncProvider ||
+      String(invoice.externalSyncProvider).toUpperCase() === "XERO")
+      ? String(invoice.externalInvoiceId)
+      : undefined;
+
   // Prepare Xero invoice payload
   const xeroInvoice: XeroInvoice = {
+    ...(existingId && { InvoiceID: existingId }),
     Type: "ACCREC",
     Contact: {
       Name: invoice.customerName,
@@ -110,17 +141,6 @@ export async function syncInvoiceToXero(
     InvoiceNumber: invoice.invoiceNumber,
     Status: xeroStatus,
     LineItems: invoice.lineItems.map((item: any) => {
-      // RA-875: Category-based GST treatment per ATO GSTR 2000/10.
-      // OUTPUT classes use country-specific Xero tax type; EXEMPT/INPUT/NONE use ATO rule.
-      const treatment = getGSTTreatment(item.category);
-      // RA-7650: a Rounding line follows the job, so a GST-free one says so on
-      // the line itself; its category cannot.
-      const taxType =
-        item.category === ROUNDING_LINE_CATEGORY && item.gstRate === 0
-          ? "NONE"
-          : treatment.taxType === "OUTPUT"
-            ? gst.xeroTaxType
-            : treatment.taxType;
       // RA-855: Tracking categories let Xero reports slice by Damage Type + State
       const tracking: Array<{ Name: string; Option: string }> = [];
       if (invoice.damageType)
@@ -131,7 +151,12 @@ export async function syncInvoiceToXero(
           item.description + (item.category ? ` (${item.category})` : ""),
         Quantity: item.quantity,
         UnitAmount: (item.unitPrice / 100).toFixed(2),
-        TaxType: taxType,
+        // The account chosen for this line. Without one, Xero uses its own.
+        ...(item.xeroAccountCode &&
+          isValidXeroAccountCode(item.xeroAccountCode) && {
+            AccountCode: item.xeroAccountCode,
+          }),
+        TaxType: xeroTaxType(item, gst),
         LineAmount: (item.subtotal / 100).toFixed(2),
         TrackingCategories: tracking,
       };
@@ -139,27 +164,20 @@ export async function syncInvoiceToXero(
     CurrencyCode: invoice.currency || gst.currency,
   };
 
-  // Add discount as negative line item if present
-  if (invoice.discountAmount && invoice.discountAmount > 0) {
+  // Discount and shipping as lines. RA-870: a discount reduces the taxable
+  // supply, so it carries the tax type of the lines it comes off. TaxAmount is
+  // given, so rounding in Xero cannot move the total away from the invoice.
+  for (const line of [
+    ...adjustments.discount,
+    ...(adjustments.shipping ? [adjustments.shipping] : []),
+  ]) {
     xeroInvoice.LineItems.push({
-      Description: "Discount",
+      Description: line.description,
       Quantity: 1,
-      UnitAmount: -(invoice.discountAmount / 100).toFixed(2),
-      // RA-870: Discounts reduce taxable income — must use OUTPUT/OUTPUT2, not NONE.
-      // NONE would overstate net GST payable in Xero P&L reports.
-      TaxType: gst.xeroTaxType,
-      LineAmount: -(invoice.discountAmount / 100).toFixed(2),
-    });
-  }
-
-  // Add shipping as line item if present
-  if (invoice.shippingAmount && invoice.shippingAmount > 0) {
-    xeroInvoice.LineItems.push({
-      Description: "Shipping & Delivery",
-      Quantity: 1,
-      UnitAmount: parseFloat((invoice.shippingAmount / 100).toFixed(2)),
-      TaxType: gst.xeroTaxType,
-      LineAmount: parseFloat((invoice.shippingAmount / 100).toFixed(2)),
+      UnitAmount: line.unitPrice / 100,
+      TaxType: line.taxType ?? xeroTaxType(line, gst),
+      TaxAmount: line.gstAmount / 100,
+      LineAmount: line.subtotal / 100,
     });
   }
 
@@ -289,6 +307,9 @@ export async function syncInvoiceToXero(
   }
 
   const xeroInvoiceResponse = data.Invoices[0] as XeroInvoiceResponse;
+  if (existingId && xeroInvoiceResponse.InvoiceID?.toLowerCase() !== existingId.toLowerCase()) {
+    throw new Error(`Xero answered for invoice ${xeroInvoiceResponse.InvoiceID}, not ${existingId}`);
+  }
 
   return {
     invoiceId: xeroInvoiceResponse.InvoiceID,

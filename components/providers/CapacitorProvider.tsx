@@ -71,18 +71,19 @@ export function CapacitorProvider({ children }: { children: ReactNode }) {
 
     // window.Capacitor is injected by the native shell.
     // In a web browser it is undefined.
-    const cap = (
-      window as unknown as {
-        Capacitor?: {
-          isNativePlatform: () => boolean;
-          getPlatform: () => string;
-        };
-      }
-    ).Capacitor;
-
-    if (!cap?.isNativePlatform()) return;
-
-    const platform = cap.getPlatform() as "ios" | "android";
+    let platform: "ios" | "android";
+    try {
+      const cap = (window as Window & {
+        Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
+      }).Capacitor;
+      if (!cap?.isNativePlatform?.()) return;
+      const name = cap.getPlatform?.();
+      if (name !== "ios" && name !== "android") return;
+      platform = name;
+    } catch {
+      // A partially initialised bridge cannot safely start native plugins.
+      return;
+    }
 
     // Darken status bar on iOS to match the OLED #050505 theme
     import("@capacitor/status-bar")

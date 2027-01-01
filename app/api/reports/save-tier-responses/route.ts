@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { withCurrentEquipment } from "@/lib/reports/report-equipment-response";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
@@ -60,7 +61,7 @@ export async function POST(request: NextRequest) {
 
     // Verify report belongs to user
     const report = await prisma.report.findUnique({
-      where: { id: reportId, userId: user.id },
+      where: { id: reportId, ...(await ownRecords(user.id)) },
     });
 
     if (!report) {

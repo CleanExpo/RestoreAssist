@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords, ownsRecord } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
   formTextEditRefusal,
@@ -40,6 +41,7 @@ export async function GET(
           select: {
             id: true,
             userId: true,
+            createdAt: true,
             assignedManagerId: true,
             assignedAdminId: true,
           },
@@ -57,7 +59,7 @@ export async function GET(
 
     // Check permissions
     if (
-      form.report.userId !== session.user.id &&
+      !(await ownsRecord(session.user.id, form.report)) &&
       form.report.assignedManagerId !== session.user.id &&
       form.report.assignedAdminId !== session.user.id
     ) {
@@ -103,6 +105,7 @@ export async function PUT(
         report: {
           select: {
             userId: true,
+            createdAt: true,
             assignedManagerId: true,
             assignedAdminId: true,
           },
@@ -121,7 +124,7 @@ export async function PUT(
 
     // Check permissions
     if (
-      existingForm.report.userId !== session.user.id &&
+      !(await ownsRecord(session.user.id, existingForm.report)) &&
       existingForm.report.assignedManagerId !== session.user.id &&
       existingForm.report.assignedAdminId !== session.user.id
     ) {
@@ -180,7 +183,7 @@ export async function PUT(
         ...noSignedSignatureWhere(),
         report: {
           OR: [
-            { userId: session.user.id },
+            { ...(await ownRecords(session.user.id)) },
             { assignedManagerId: session.user.id },
             { assignedAdminId: session.user.id },
           ],
@@ -239,6 +242,7 @@ export async function DELETE(
         report: {
           select: {
             userId: true,
+            createdAt: true,
             assignedManagerId: true,
             assignedAdminId: true,
           },
@@ -257,7 +261,7 @@ export async function DELETE(
 
     // Check permissions
     if (
-      existingForm.report.userId !== session.user.id &&
+      !(await ownsRecord(session.user.id, existingForm.report)) &&
       existingForm.report.assignedManagerId !== session.user.id &&
       existingForm.report.assignedAdminId !== session.user.id
     ) {
@@ -287,7 +291,7 @@ export async function DELETE(
         ...noSignedSignatureWhere(),
         report: {
           OR: [
-            { userId: session.user.id },
+            { ...(await ownRecords(session.user.id)) },
             { assignedManagerId: session.user.id },
             { assignedAdminId: session.user.id },
           ],

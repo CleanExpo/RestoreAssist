@@ -6,6 +6,7 @@ import Stripe from "stripe";
 import { Prisma, SubscriptionStatus } from "@prisma/client";
 import { sendSubscriptionActivatedEmail } from "@/lib/email";
 import { warnIfZeroRows } from "@/lib/prisma-assert";
+import { raiseUnrecordedPayment } from "@/lib/invoices/payment-alerts";
 import { reconcileInvoicePaymentIntent } from "@/lib/invoices/reconcile-stripe-payment-intent";
 import { isInvoiceOnlinePaymentEnabled } from "@/lib/invoices/online-payment";
 import {
@@ -33,6 +34,7 @@ import {
   type HeldSubscription,
   ownerAllows,
 } from "@/lib/billing/live-base-subscription";
+import { linkAcceptedInvites } from "@/lib/account/accepted-invites";
 import { reportError } from "@/lib/observability";
 import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
 import {
@@ -421,7 +423,7 @@ export async function POST(request: NextRequest) {
         // paid on the firm's own connected account and reconciled by the
         // Connect webhook. An invoice PaymentIntent arriving HERE is money in
         // RestoreAssist's own account: never mark the invoice paid from it.
-        // Recorded SKIPPED and logged for a person to resolve; 200 so Stripe
+        // Recorded SKIPPED, logged and raised with the business; 200 so Stripe
         // does not retry a payment that retrying cannot fix.
         if (
           isInvoiceOnlinePaymentEnabled() &&
@@ -436,6 +438,7 @@ export async function POST(request: NextRequest) {
               invoiceId: paymentIntent.metadata?.invoiceId ?? null,
             },
           );
+          await raiseUnrecordedPayment(paymentIntent, undefined);
           await prisma.stripeWebhookEvent.updateMany({
             where: { stripeEventId: event.id },
             data: {
@@ -531,9 +534,11 @@ export async function POST(request: NextRequest) {
         // out-of-sync email can break billing notifications.
         const updatedCustomer = event.data.object as Stripe.Customer;
         if (updatedCustomer.email && updatedCustomer.id) {
-          await prisma.user.updateMany({
-            where: { stripeCustomerId: updatedCustomer.id },
-            data: { email: updatedCustomer.email },
+          const where = { stripeCustomerId: updatedCustomer.id };
+          const data = { email: updatedCustomer.email };
+          await prisma.$transaction(async (tx) => {
+            await linkAcceptedInvites(tx, where);
+            await tx.user.updateMany({ where, data });
           });
         }
         break;
