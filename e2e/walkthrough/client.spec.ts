@@ -905,7 +905,7 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
       customerEmail: F.clientEmail || walkthroughEmail("walkthrough-client"),
       dueDate: due,
       lineItems: [{ description: "Water damage drying: equipment hire", quantity: 1, unitPrice: 55000, gstRate: 10 }],
-    });
+    }, { "Idempotency-Key": `walkthrough-invoice-${F.reportId}-${Date.now()}` });
     const invoiceId = invc.json?.invoice?.id;
     const rot = invoiceId ? await hit(owner.ctx.request, "POST", `/api/invoices/${invoiceId}/rotate-public-token`, {}) : null;
     notes.push(`invoice ${brief(invc)}; ${rot ? brief(rot) : "rotate skipped"}`);

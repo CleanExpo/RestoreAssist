@@ -1030,4 +1030,12 @@ describe("RA-8847 the signed-in client portal list", () => {
     expect(body).toContain("1 Example St");
     expect(body).not.toMatch(LEAK);
   });
+
+  it("reads every reading on a long job, so a late one can't push out the newest (RA-9362)", async () => {
+    const { CLIENT_REPORT_SELECT } = await import("@/lib/portal/client-report-view");
+    expect(CLIENT_REPORT_SELECT.inspection.select.moistureReadings).toMatchObject({
+      where: { invalidatedAt: null },
+      take: 5000,
+    });
+  });
 });

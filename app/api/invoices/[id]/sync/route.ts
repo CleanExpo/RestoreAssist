@@ -4,7 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
-import type { Integration } from "@prisma/client";
+import type { Integration, InvoiceStatus } from "@prisma/client";
+import { externalTotalProblem } from "@/lib/integrations/external-total";
 import { isDraft } from "@/lib/invoice-status";
 import { syncInvoiceToXero } from "@/lib/integrations/xero";
 import { syncInvoiceToQuickBooks } from "@/lib/integrations/quickbooks";
@@ -21,6 +22,31 @@ import {
   createSubscriptionRequiredResponse,
   decideIntegrationWork,
 } from "@/lib/integrations/subscription-guard";
+
+/** Settled without the customer paying it: there is nothing left to collect. */
+const NO_LONGER_OWED: InvoiceStatus[] = ["CANCELLED", "WRITTEN_OFF", "REFUNDED"];
+
+/** Longer than a sync takes: until then a claim may still be at work. */
+const SYNCING_MS = 5 * 60_000;
+
+/** The invoice's number in a system it was synced to before another. */
+async function numberIn(provider: string, invoiceId: string): Promise<string | null> {
+  const syncs = await prisma.invoiceAuditLog.findMany({
+    where: { invoiceId, action: { in: ["sync_completed", "sync_failed"] } },
+    select: { metadata: true },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
+  for (const { metadata } of syncs) {
+    const sync = metadata as { provider?: unknown; externalInvoiceId?: unknown } | null;
+    if (
+      String(sync?.provider).toUpperCase() === provider &&
+      typeof sync?.externalInvoiceId === "string" &&
+      sync.externalInvoiceId
+    ) return sync.externalInvoiceId;
+  }
+  return null;
+}
 
 export async function POST(
   request: NextRequest,
@@ -61,9 +87,10 @@ export async function POST(
           status: 400,
         });
       }
-      const { provider } = body;
+      const provider = body?.provider;
       const normalizedProvider =
         typeof provider === "string" ? provider.toLowerCase() : "";
+      const PROVIDER = normalizedProvider.toUpperCase();
 
       if (!normalizedProvider) {
         return apiError(request, {
@@ -104,13 +131,7 @@ export async function POST(
               sortOrder: true,
             },
           },
-          company: {
-            select: {
-              id: true,
-              name: true,
-            },
-          },
-        } as any,
+        },
       });
 
       if (!invoice) {
@@ -130,9 +151,18 @@ export async function POST(
         });
       }
 
+      // One that no longer stands would be owed there in full.
+      if (NO_LONGER_OWED.includes(invoice.status)) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: `This invoice is ${invoice.status.replace(/_/g, " ").toLowerCase()}, so it was not sent. If it is already in ${provider}, change it there.`,
+          status: 400,
+        });
+      }
+
       // Check if integration is connected
       const selection = await selectOAuthIntegration({
-        prisma, userId, provider: provider.toUpperCase(),
+        prisma, userId, provider: PROVIDER as never,
         workspaceId: invoice.workspaceId ?? null, requireReady: true,
       });
       // RA-8446: readiness is selectOAuthIntegration({ requireReady })'s answer.
@@ -165,15 +195,32 @@ export async function POST(
         });
       }
 
-      // Update invoice sync status to PENDING
-      await prisma.invoice.update({
-        where: { id, ...(await ownRecords(userId)) },
-        data: {
-          externalSyncStatus: "PENDING",
-          externalSyncProvider: provider.toUpperCase(),
-          externalSyncError: null,
+      // One sync of an invoice at a time, to whichever system: two at once
+      // would each make an invoice there. The system it was last in stays on
+      // it, with its number there, until this one has it too.
+      const mine = await ownRecords(userId);
+      const claimed = await prisma.invoice.updateMany({
+        where: {
+          id,
+          ...mine,
+          status: { notIn: ["DRAFT", ...NO_LONGER_OWED] },
+          OR: [
+            { externalSyncStatus: null },
+            { externalSyncStatus: { not: "PENDING" } },
+            { updatedAt: { lt: new Date(Date.now() - SYNCING_MS) } },
+          ],
         },
+        data: { externalSyncStatus: "PENDING", externalSyncError: null },
       });
+      if (claimed.count === 0) {
+        const response = apiError(request, {
+          code: "CONFLICT",
+          message: "This invoice is being synced right now, so nothing was sent. Check it in a few minutes.",
+          status: 409,
+        });
+        response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+        return response;
+      }
 
       // Create audit log
       await prisma.invoiceAuditLog.create({
@@ -194,10 +241,21 @@ export async function POST(
       const gstTreatment = getGstTreatmentForCurrency(invoice.currency);
 
       try {
-        switch (provider.toLowerCase()) {
+        // A business that changed systems and came back has it in both.
+        const there =
+          !invoice.externalSyncProvider || invoice.externalSyncProvider.toUpperCase() === PROVIDER
+            ? invoice.externalInvoiceId
+            : await numberIn(PROVIDER, id);
+        const toSend = {
+          ...invoice,
+          externalInvoiceId: there,
+          externalSyncProvider: PROVIDER,
+          mayBeThere: !there && invoice.externalSyncStatus != null,
+        };
+        switch (normalizedProvider) {
           case "xero":
             syncResult = await syncInvoiceToXero(
-              invoice,
+              toSend,
               integration as Integration,
               gstTreatment.country,
             );
@@ -206,7 +264,7 @@ export async function POST(
 
           case "quickbooks":
             syncResult = await syncInvoiceToQuickBooks(
-              invoice,
+              toSend,
               integration as Integration,
               gstTreatment.country,
             );
@@ -215,7 +273,7 @@ export async function POST(
 
           case "myob":
             syncResult = await syncInvoiceToMYOB(
-              invoice,
+              toSend,
               integration as Integration,
               gstTreatment.country,
             );
@@ -226,12 +284,42 @@ export async function POST(
         if (!externalInvoiceId) {
           throw new Error("Provider did not return an invoice ID");
         }
+        const wrongTotal = externalTotalProblem(invoice, syncResult);
+        if (wrongTotal) {
+          // It is there, so keep which one it is: the next try corrects it
+          // rather than making another.
+          await prisma.invoice.update({
+            where: { id, ...mine },
+            data: {
+              externalInvoiceId,
+              externalSyncProvider: PROVIDER,
+              externalSyncStatus: "FAILED",
+              externalSyncError: wrongTotal,
+            },
+          });
+          await prisma.invoiceAuditLog.create({
+            data: {
+              invoiceId: id,
+              userId,
+              action: "sync_failed",
+              description: `The total in ${provider} is different`,
+              metadata: { provider, externalInvoiceId, total: syncResult.total },
+            },
+          });
+          return apiError(request, {
+            code: "UPSTREAM_FAILED",
+            message: wrongTotal,
+            status: 502,
+            stage: "sync-total",
+          });
+        }
 
         // Update invoice with external reference and success status
         await prisma.invoice.update({
-          where: { id, ...(await ownRecords(userId)) },
+          where: { id, ...mine },
           data: {
             externalInvoiceId,
+            externalSyncProvider: PROVIDER,
             externalSyncStatus: "SYNCED",
             externalSyncedAt: new Date(),
             externalSyncError: null,
@@ -274,9 +362,14 @@ export async function POST(
           },
         });
 
+        // Only the invoice goes across, so there it is still owed in full.
+        const settled = invoice.totalIncGST - invoice.amountDue;
         return NextResponse.json({
           success: true,
           message: `Invoice synced successfully to ${provider}`,
+          ...(settled > 0 && {
+            warning: `The invoice is in ${provider}, but the $${(settled / 100).toFixed(2)} already paid or credited here is not. Record it there too, or it will show as still owing.`,
+          }),
           externalInvoiceId,
           syncResult,
         });
@@ -286,7 +379,7 @@ export async function POST(
 
         // Update invoice with error status
         await prisma.invoice.update({
-          where: { id, ...(await ownRecords(userId)) },
+          where: { id, ...mine },
           data: {
             externalSyncStatus: "FAILED",
             externalSyncError: INVOICE_SYNC_FAILURE_MESSAGE,

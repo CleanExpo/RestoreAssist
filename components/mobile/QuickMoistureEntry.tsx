@@ -6,6 +6,7 @@
  * Uses a custom number pad — no tiny keyboard popups in the field.
  */
 
+import { captureMoment, takenAtHeader } from "@/lib/offline/device-clock";
 import { useState, useCallback, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { CheckCircle2, AlertTriangle, XCircle, Delete } from "lucide-react";
@@ -53,6 +54,13 @@ const MATERIALS = [
   { value: "fibre_cement", label: "FC Sheet" },
 ];
 
+// The same wall reads differently on each scale, so a reading says which one it
+// was taken on. Left unpicked, it is saved as not recorded (RA-8804).
+const METER_SCALES = [
+  { value: "PERCENT_MC", label: "% MC scale" },
+  { value: "WME", label: "WME scale" },
+] as const;
+
 // Unselected chip: dark ink on a faint navy wash in the light theme, light ink
 // on a faint white wash in the dark theme (RA-8964).
 const CHIP_IDLE =
@@ -88,13 +96,17 @@ export function QuickMoistureEntry({
   const [isBaseline, setIsBaseline] = useState(false);
   const [isMonitoringPoint, setIsMonitoringPoint] = useState(false);
 
+  const [scale, setScale] = useState<(typeof METER_SCALES)[number]["value"] | null>(null);
+
   const { captureOwner, someoneElses, onEdit, release } = useCaptureOwner(value !== "");
 
   const numericValue = parseFloat(value);
   const isValid =
     !isNaN(numericValue) && numericValue >= 0 && numericValue <= 100;
   const std = getDryStandard(material);
-  const status = isValid ? getMoistureStatus(numericValue, material) : null;
+  // The guide is a moisture content, so it says nothing about a WME reading.
+  const guided = scale !== "WME";
+  const status = isValid && guided ? getMoistureStatus(numericValue, material) : null;
 
   const handlePad = useCallback(
     (key: string) => {
@@ -124,6 +136,7 @@ export function QuickMoistureEntry({
 
   const handleSave = async () => {
     if (!isValid) return;
+    const taken = captureMoment();
     clearTimeout(savedTimer.current);
     setSaved(false);
     setLastSaved(null);
@@ -143,6 +156,7 @@ export function QuickMoistureEntry({
       meterType: "pin",
       isBaseline,
       isMonitoringPoint,
+      ...(scale ? { unit: scale } : {}),
     };
     const endpoint = `/api/inspections/${inspectionId}/moisture`;
     const mutationId =
@@ -177,6 +191,7 @@ export function QuickMoistureEntry({
         inspectionId,
         firstSentAt,
         capturedBy,
+        taken,
       });
       setQueuedLocally(true);
       flashSuccess(true);
@@ -197,6 +212,7 @@ export function QuickMoistureEntry({
             "Content-Type": "application/json",
             "Idempotency-Key": mutationId,
             "X-RestoreAssist-Mutation-Id": mutationId,
+            ...takenAtHeader(taken),
           },
           body: JSON.stringify(payload),
         });
@@ -327,7 +343,11 @@ export function QuickMoistureEntry({
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() => setIsBaseline((v) => !v)}
+          // A point being dried can't be its own reference.
+          onClick={() => {
+            setIsBaseline(!isBaseline);
+            setIsMonitoringPoint(false);
+          }}
           className={cn(
             "px-3 py-2 rounded-xl text-sm font-medium transition-colors",
             isBaseline
@@ -339,7 +359,10 @@ export function QuickMoistureEntry({
         </button>
         <button
           type="button"
-          onClick={() => setIsMonitoringPoint((v) => !v)}
+          onClick={() => {
+            setIsMonitoringPoint(!isMonitoringPoint);
+            setIsBaseline(false);
+          }}
           className={cn(
             "px-3 py-2 rounded-xl text-sm font-medium transition-colors",
             isMonitoringPoint
@@ -349,6 +372,28 @@ export function QuickMoistureEntry({
         >
           Monitoring point
         </button>
+      </div>
+
+      <div>
+        <p className="text-xs text-brand-slate dark:text-white/60 mb-2">
+          Meter scale, as shown on the meter
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {METER_SCALES.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={scale === option.value}
+              onClick={() => setScale((now) => (now === option.value ? null : option.value))}
+              className={cn(
+                "px-3 py-2 rounded-xl text-sm font-medium transition-colors",
+                scale === option.value ? "bg-brand-harbour-600 text-white" : CHIP_IDLE,
+              )}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Number pad */}
@@ -402,7 +447,7 @@ export function QuickMoistureEntry({
       )}
 
       {/* Target range hint */}
-      {std && (
+      {std && guided && (
         <p className="text-center text-xs text-brand-slate dark:text-white/50">
           Guide for {MATERIALS.find((m) => m.value === material)?.label}: ≤
           {std.dryThreshold}%{" · "}{MOISTURE_GUIDE_LABEL}. Use a reference

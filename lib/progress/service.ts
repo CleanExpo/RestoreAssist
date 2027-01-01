@@ -40,6 +40,7 @@ import {
 import type { GuardContext, GuardResult } from "./guards/types";
 import { classifyGaps } from "./gate-policy";
 import { lockInspectionIncidents } from "@/lib/whs/incident-lock";
+import { holdDryingReadings } from "@/lib/drying-goal/evidence";
 import {
   assertInspectionTenancy,
   assertReportTenancy,
@@ -351,6 +352,13 @@ export async function transition(
         guardSnapshot = await runGuard(tx, guardContext);
         if (!guardSnapshot.passed) throw new GuardRefusedError(guardSnapshot.reason);
       }
+      // RA-8804: the same for drying. A wet reading saved since the first
+      // check still holds the claim.
+      if (cp.inspectionId && DRYING_CHECKED_STEPS.has(args.key)) {
+        await holdDryingReadings(tx, cp.inspectionId);
+        guardSnapshot = await runGuard(tx, guardContext);
+        if (!guardSnapshot.passed) throw new GuardRefusedError(guardSnapshot.reason);
+      }
 
       const updated = await tx.claimProgress.updateMany({
         where: { id: cp.id, version: expectedVersion },
@@ -580,6 +588,12 @@ function computeIntegrityHash(args: {
  * Guards implement the Stage × Required Evidence matrix from Board
  * minutes §5.2 — see lib/progress/guards/ for the 20 per-key handlers.
  */
+/** Steps that need drying to be met and signed off on the latest readings. */
+const DRYING_CHECKED_STEPS: ReadonlySet<TransitionKey> = new Set<TransitionKey>([
+  "certify_drying",
+  "initiate_closeout",
+]);
+
 /** The steps whose guards read WHS incidents. */
 export const INCIDENT_CHECKED_STEPS: ReadonlySet<TransitionKey> = new Set<TransitionKey>([
   "attest_stabilisation",

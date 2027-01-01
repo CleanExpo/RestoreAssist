@@ -97,6 +97,8 @@ test.describe("V1 reference claim @v1-exit", () => {
       headers: { "Idempotency-Key": `v1-pay-${inspectionId}` },
       data: {
         amount: invoiceJson.totalIncGST ?? 110000,
+        // Nothing has been paid yet, so the whole of it is owing.
+        expectedAmountDue: invoiceJson.totalIncGST ?? 110000,
         // Australian EFT is a direct bank transfer; "EFT" is not a PaymentMethod.
         paymentMethod: "BANK_TRANSFER",
         reference: "V1-REF-EFT-001",

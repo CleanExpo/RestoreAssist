@@ -95,6 +95,7 @@ export async function flagWhsHazard(
         id: true,
         incidentType: true,
         severity: true,
+        location: true,
         createdAt: true,
       },
     });
@@ -107,6 +108,7 @@ export async function flagWhsHazard(
     id: incident.id,
     incidentType: incident.incidentType,
     severity: incident.severity,
+    location: incident.location,
     createdAt: incident.createdAt,
   };
 }

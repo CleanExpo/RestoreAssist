@@ -22,6 +22,25 @@ const room = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+describe("SketchSelectionPanel — building context (I-3)", () => {
+  it("shows build year and jurisdiction for field trust", () => {
+    render(
+      <SketchSelectionPanel
+        selected={room()}
+        materials={MATERIALS}
+        propertyYearBuilt={1987}
+        country="AU"
+      />,
+    );
+    expect(screen.getByTestId("sketch-building-context")).toHaveTextContent(
+      /Built 1987/,
+    );
+    expect(screen.getByTestId("sketch-building-context")).toHaveTextContent(
+      /AU building-era/,
+    );
+  });
+});
+
 describe("SketchSelectionPanel — ANZ material picker", () => {
   it("renders ANZ material options for a room and reports a change", () => {
     const onMaterialChange = vi.fn();
@@ -110,6 +129,30 @@ describe("SketchSelectionPanel — WHS asbestos gate", () => {
       />,
     );
     expect(screen.queryByText(/asbestos/i)).not.toBeInTheDocument();
+  });
+
+  it("does not block strip-out on suspected ACM when the build year is post-ban (AU)", () => {
+    render(
+      <SketchSelectionPanel
+        selected={room({ materialSlug: "fibro" })}
+        materials={MATERIALS}
+        propertyYearBuilt={2015}
+        country="AU"
+      />,
+    );
+    expect(screen.queryByText(/asbestos/i)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/WHS pathway/i)).not.toBeInTheDocument();
+  });
+
+  it("stays conservative when the build year is unknown", () => {
+    render(
+      <SketchSelectionPanel
+        selected={room({ materialSlug: "fibro" })}
+        materials={MATERIALS}
+      />,
+    );
+    expect(screen.getByText(/asbestos/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/WHS pathway/i)).toBeInTheDocument();
   });
 });
 

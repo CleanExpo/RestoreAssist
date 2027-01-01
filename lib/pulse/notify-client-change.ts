@@ -208,6 +208,7 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
         select: {
           location: true,
           surfaceType: true,
+          depth: true,
           moistureLevel: true,
           recordedAt: true,
           isBaseline: true,

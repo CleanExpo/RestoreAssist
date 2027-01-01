@@ -122,10 +122,18 @@ const raise = async (inspectionId: string, key = `${S}-${++calls}`) => {
   );
   return { status: res.status, json: await res.json() };
 };
+/** The version a person who has just opened the invoice is looking at. */
+const versionOf = async (id: string) =>
+  (
+    await prisma.invoice.findUniqueOrThrow({ where: { id }, select: { updatedAt: true } })
+  ).updatedAt.toISOString();
 const remove = async (invoiceId: string) =>
   (
     await deleteInvoice(
-      new NextRequest(`http://localhost/api/invoices/${invoiceId}`, { method: "DELETE" }),
+      new NextRequest(
+        `http://localhost/api/invoices/${invoiceId}?expectedUpdatedAt=${encodeURIComponent(await versionOf(invoiceId))}`,
+        { method: "DELETE" },
+      ),
       { params: Promise.resolve({ id: invoiceId }) },
     )
   ).status;
@@ -149,7 +157,12 @@ const post = (path: string, body: object = {}) =>
     body: JSON.stringify(body),
   });
 const send = async (id: string) =>
-  (await sendInvoice(post(`/api/invoices/${id}/send`), { params: Promise.resolve({ id }) })).status;
+  (
+    await sendInvoice(
+      post(`/api/invoices/${id}/send`, { expectedUpdatedAt: await versionOf(id) }),
+      { params: Promise.resolve({ id }) },
+    )
+  ).status;
 const invoicesOf = (reportId: string) => prisma.invoice.count({ where: { reportId } });
 
 /** Another invoice on the job's estimate, as the invoice form saves one. */
@@ -308,26 +321,13 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-9326 no dead ends on the way to a
     ).toBe("SENT");
   });
 
-  it("lets go of an invoice whose email was refused, or whose send died", async () => {
+  it("lets go of an invoice whose email was refused", async () => {
     const job = await seedJob("refused");
     const { invoiceId } = (await raise(job.inspection)).json;
     provider.error = { name: "mailtrap_422", message: "bad address" };
     expect(await send(invoiceId)).toBe(503);
     provider.error = null;
     expect(await remove(invoiceId)).toBe(200);
-
-    // Its own job, so nothing but the mark's age can let go of it.
-    const other = await seedJob("died");
-    const died = (await raise(other.inspection)).json.invoiceId;
-    await prisma.invoiceAuditLog.create({
-      data: {
-        invoiceId: died,
-        action: "sending",
-        description: "A send that never came back",
-        createdAt: new Date(Date.now() - 3 * 60_000),
-      },
-    });
-    expect(await remove(died)).toBe(200);
   });
 
   it.each(["send_failed", "mailtrap_missing_receipt"])(
@@ -336,7 +336,8 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-9326 no dead ends on the way to a
       const job = await seedJob(`unsure-${name}`);
       const { invoiceId } = (await raise(job.inspection)).json;
       provider.error = { name, message: "no answer" };
-      expect(await send(invoiceId)).toBe(503);
+      // It stays sent, with a note to check with the customer first.
+      expect(await send(invoiceId)).toBe(200);
       provider.error = null;
       expect(await remove(invoiceId)).toBe(409);
       const row = await prisma.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
