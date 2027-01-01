@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   GEMINI_LIVE_BASE,
+  MIN_REFRESH_MS,
+  RENEWAL_TIMEOUT_MS,
   TOKEN_REFRESH_LEAD_MS,
   handleLiveEvent,
   refreshDelayMs,
@@ -146,7 +148,111 @@ describe("Margot live voice — phone side", () => {
     const stop = new AbortController();
     stop.abort();
     expect((await startLiveVoice({ ...opts, signal: stop.signal }, deps)).ok).toBe(false);
+    expect(deps.fetch).not.toHaveBeenCalled();
     expect(deps.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  function held<T>() {
+    let release!: (value: T) => void;
+    const promise = new Promise<T>((r) => { release = r; });
+    return { promise, release };
+  }
+
+  it("never asks for the mic when stopped while the pass is on its way", async () => {
+    const { deps, fetchMock, pc } = fakeDeps();
+    const stop = new AbortController();
+    const pass = held<Response>();
+    const ask = vi.fn(() => pass.promise);
+    const started = startLiveVoice({ ...opts, signal: stop.signal }, { ...deps, fetch: ask as unknown as typeof fetch });
+    await tick();
+    expect(ask).toHaveBeenCalledWith("/api/live-teacher/live-token", expect.objectContaining({ signal: stop.signal }));
+    stop.abort();
+    pass.release(await fetchMock("/api/live-teacher/live-token"));
+    expect((await started).ok).toBe(false);
+    expect(deps.getUserMedia).not.toHaveBeenCalled();
+    expect(pc.createOffer).not.toHaveBeenCalled();
+  });
+
+  it("turns the mic off before a slow answer is applied, and never goes live after", async () => {
+    const { deps, pc, track, timers } = fakeDeps();
+    const stop = new AbortController();
+    const applied = held<undefined>();
+    pc.setRemoteDescription.mockImplementation(() => applied.promise);
+    const onStatus = vi.fn();
+    const started = startLiveVoice({ ...opts, onStatus, signal: stop.signal }, deps);
+    await tick();
+    expect(pc.setRemoteDescription).toHaveBeenCalled();
+    stop.abort();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(pc.close).toHaveBeenCalledTimes(1);
+    applied.release(undefined);
+    expect((await started).ok).toBe(false);
+    expect(onStatus.mock.calls.flat()).toEqual(["connecting", "ended"]);
+    expect(timers).toHaveLength(0);
+  });
+
+  it("opens no connection when stopped by what 'connecting' sets off", async () => {
+    const stop = new AbortController();
+    const createPeerConnection = vi.fn();
+    const { deps, track } = fakeDeps({ createPeerConnection });
+    const onStatus = (status: string) => { if (status === "connecting") stop.abort(); };
+    expect((await startLiveVoice({ ...opts, onStatus, signal: stop.signal }, deps)).ok).toBe(false);
+    expect(createPeerConnection).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("plays nothing that arrives after the call has ended", async () => {
+    const { deps, pc } = fakeDeps();
+    const onRemoteStream = vi.fn();
+    const started = await startLiveVoice({ ...opts, onRemoteStream }, deps);
+    const ontrack = pc.ontrack as unknown as (e: unknown) => void;
+    ontrack({ streams: [{}] });
+    expect(onRemoteStream).toHaveBeenCalledTimes(1);
+    if (started.ok) started.session.end();
+    ontrack({ streams: [{}] });
+    expect(onRemoteStream).toHaveBeenCalledTimes(1);
+  });
+
+  const renewed = (over: object) =>
+    json(200, { data: { interactionId: "int_1", token: "t2", expiresAt: "2026-12-17T11:00:00Z", ...over } });
+  it.each([
+    ["is refused, without waiting for the reason", () => ({ ok: false, status: 402, json: () => new Promise(() => undefined) })],
+    ["has no usable expiry", () => renewed({ expiresAt: "soon" })],
+    ["is for another call", () => renewed({ interactionId: "int_2" })],
+  ])("turns the mic off when a renewal %s", async (_, answer) => {
+    const { deps, timers, track } = fakeDeps();
+    await startLiveVoice(opts, deps);
+    deps.fetch = (async () => answer()) as unknown as typeof fetch;
+    timers[0].fn();
+    await tick();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns the mic off when a renewal is never answered, and carries on when it is", async () => {
+    const { deps, timers, track } = fakeDeps();
+    await startLiveVoice(opts, deps);
+    deps.fetch = (async () => renewed({})) as unknown as typeof fetch;
+    timers[0].fn();
+    await tick();
+    expect(deps.clearTimeout).toHaveBeenCalledWith(2);
+    expect(timers.map((t) => t.ms)).toEqual([25 * 60_000, RENEWAL_TIMEOUT_MS, 55 * 60_000]);
+    expect(track.stop).not.toHaveBeenCalled();
+    deps.fetch = (() => new Promise(() => undefined)) as unknown as typeof fetch;
+    timers[2].fn();
+    timers[3].fn();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't ask over and over when a pass has already run out", async () => {
+    const { deps, timers } = fakeDeps({ now: () => Date.parse("2026-12-17T12:00:00Z") });
+    await startLiveVoice(opts, deps);
+    expect(timers[0].ms).toBe(MIN_REFRESH_MS);
+  });
+
+  it("copes with a refusal that says nothing", async () => {
+    const { deps } = fakeDeps({ fetch: (async () => json(402, null)) as unknown as typeof fetch });
+    expect(await startLiveVoice(opts, deps)).toEqual({ ok: false, fallback: "not_entitled" });
   });
 
   it("turns the mic off when the connection can't be made, or drops", async () => {

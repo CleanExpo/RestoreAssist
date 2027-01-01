@@ -28,6 +28,7 @@ const FALLBACK_COPY: Record<LiveFallbackReason, string> = {
   mic_denied: "Allow the microphone to talk to Margot. Tap-to-talk still works.",
   connect_failed: "Could not connect live voice. Try again, or use tap-to-talk.",
 };
+const ENDED_COPY = "The live call ended and your microphone is off. Talk to Margot again, or use tap-to-talk.";
 
 export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
   const [status, setStatus] = useState<LiveVoiceStatus | "idle">("idle");
@@ -43,6 +44,8 @@ export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
     controllerRef.current = null;
     sessionRef.current = null;
     controller?.abort();
+    if (audioRef.current) audioRef.current.srcObject = null;
+    setNotice(null);
     setMuted(false);
     setStatus("idle");
   }, []);
@@ -60,7 +63,7 @@ export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
       {
         inspectionId,
         onRemoteStream: (stream) => {
-          if (audioRef.current) {
+          if (current() && audioRef.current) {
             audioRef.current.srcObject = stream;
             void audioRef.current.play().catch(() => undefined);
           }
@@ -68,7 +71,11 @@ export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
         // A call that ends by itself starts afresh next time, and never looks muted.
         onStatus: (next) => {
           if (!current()) return;
-          if (next === "ended") setMuted(false);
+          if (next === "ended") {
+            // Nobody pressed End, so say the call is over and the microphone is off.
+            setNotice(ENDED_COPY);
+            setMuted(false);
+          }
           setStatus(next === "ended" ? "idle" : next);
         },
         signal: controller.signal,
@@ -120,7 +127,9 @@ export function LiveVoiceButton({ inspectionId }: { inspectionId: string }) {
       </div>
       {live && (
         <p role="status" className="text-xs text-neutral-500 dark:text-slate-400">
-          Live. Margot is listening through your microphone.
+          {muted
+            ? "Live. You are muted, so Margot can't hear you."
+            : "Live. Margot is listening through your microphone."}
         </p>
       )}
       {notice && (

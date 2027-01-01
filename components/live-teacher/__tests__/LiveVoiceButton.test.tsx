@@ -68,3 +68,47 @@ it("never shows a new call as muted because the last one was", async () => {
   await goLive();
   expect(button(/^Mute/).getAttribute("aria-pressed")).toBe("false");
 });
+
+it("says the microphone is off when a live call ends by itself, and nothing when it is ended", async () => {
+  render(<LiveVoiceButton inspectionId="insp-1" />);
+  fireEvent.click(button(/Talk to Margot/));
+  await goLive();
+  act(() => calls[0].options.onStatus?.("ended"));
+  expect(screen.getByRole("alert").textContent).toContain("microphone is off");
+  fireEvent.click(button(/Talk to Margot/));
+  await goLive();
+  fireEvent.click(button(/End live voice/));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("says the technician is muted", async () => {
+  render(<LiveVoiceButton inspectionId="insp-1" />);
+  fireEvent.click(button(/Talk to Margot/));
+  await goLive();
+  expect(screen.getByRole("status").textContent).toContain("is listening");
+  fireEvent.click(button(/^Mute/));
+  expect(screen.getByRole("status").textContent).toContain("can't hear you");
+});
+
+it("keeps one job's call, sound and message out of another's", async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  const { rerender, container } = render(<LiveVoiceButton inspectionId="insp-1" />);
+  const audio = container.querySelector("audio")!;
+  fireEvent.click(button(/Talk to Margot/));
+  await goLive();
+  const [first, second] = [{}, {}] as MediaStream[];
+  act(() => calls[0].options.onRemoteStream(first));
+  expect(audio.srcObject).toBe(first);
+  rerender(<LiveVoiceButton inspectionId="insp-2" />);
+  expect(calls[0].options.signal?.aborted).toBe(true);
+  expect(audio.srcObject).toBeNull();
+  fireEvent.click(button(/Talk to Margot/));
+  act(() => calls[1].options.onRemoteStream(second));
+  act(() => calls[0].options.onRemoteStream(first));
+  expect(audio.srcObject).toBe(second);
+  await act(async () => calls[1].answer({ ok: false, fallback: "mic_denied" }));
+  expect(screen.getByRole("alert")).toBeTruthy();
+  rerender(<LiveVoiceButton inspectionId="insp-3" />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  play.mockRestore();
+});
