@@ -17,6 +17,7 @@
 import { callAnthropic } from "./anthropic-gateway";
 import type { AnthropicReason } from "./anthropic-gateway";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 const HAIKU_MODEL = "claude-haiku-4-5-20251001";
 const MAX_TOKENS = 60;
@@ -75,7 +76,7 @@ export async function generateReportSynopsis(args: {
     return gatewayResult;
   }
 
-  const first = gatewayResult.data.content[0];
+  const first = firstTextBlock(gatewayResult.data);
   if (!first || first.type !== "text") {
     return fail("EMPTY_OUTPUT", {
       detail: "Model returned no text content",

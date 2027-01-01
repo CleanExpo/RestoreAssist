@@ -30,3 +30,7 @@ This applies to every page a customer can see. It is enforced in CI by `check-vi
   names the water damage standard, it shows "Reference standard: AS-IICRC S500:2025" and never claims the job or
   report complies ("in accordance with", "compliant with", "meets"). This applies to every jurisdiction,
   New Zealand included. RA-8844 still stands for new surfaces: do not add the standard where none is shown.
+
+## Release sign-off
+
+Before signing off a release, run /full-journey-audit from the skills library; standard LIVE AND PROVEN.

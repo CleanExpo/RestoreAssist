@@ -50,7 +50,7 @@ export interface WhsGateInput {
   /** Explicit ACM override; takes precedence over the material default. */
   isPotentialAcm?: boolean;
   /** Year the property was built. Unknown is treated conservatively as at-risk. */
-  propertyYearBuilt?: number;
+  propertyYearBuilt?: number | null;
   /**
    * Country whose presumption year applies. Defaults to Australia.
    *
@@ -119,8 +119,15 @@ export function evaluateWhsGate(input: WhsGateInput): WhsGateResult {
     false;
 
   // Unknown build year => treat as at-risk; post-ban construction => no ACM risk.
+  // "Unknown" is every form the year can arrive in unrecorded: undefined, the
+  // database's null, and NaN from Number(undefined). Checking only undefined
+  // let a null year fall through to presumeAsbestosFromEra(null) === false,
+  // which cleared strip-out on suspected ACM.
+  const yearKnown =
+    typeof input.propertyYearBuilt === "number" &&
+    Number.isFinite(input.propertyYearBuilt);
   const preBan =
-    input.propertyYearBuilt === undefined ||
+    !yearKnown ||
     presumeAsbestosFromEra(
       input.propertyYearBuilt,
       input.jurisdiction ?? "AU",

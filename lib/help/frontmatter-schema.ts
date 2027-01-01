@@ -4,6 +4,7 @@ import { HELP_CATEGORIES, type HelpFrontmatter } from "./types";
 const Schema = z.object({
   title: z.string().min(1),
   slug: z.string().min(1).regex(/^[a-z0-9-]+$/, "slug must be kebab-case"),
+  metaDescription: z.string().min(20).max(160),
   category: z.enum(HELP_CATEGORIES),
   order: z.number().int().nonnegative(),
   audience: z.array(z.enum(["tradie", "admin", "client"])).min(1),

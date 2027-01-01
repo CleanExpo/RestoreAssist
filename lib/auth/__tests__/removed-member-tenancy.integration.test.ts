@@ -18,8 +18,10 @@ import { prisma } from "@/lib/prisma";
 import {
   assertInspectionReadable,
   assertInspectionTenancy,
+  assertReportTenancy,
   resolveInspectionReach,
 } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `wp04-${Date.now().toString(36)}`;
@@ -203,6 +205,44 @@ describe.skipIf(!HAS_DB)("removed team member tenancy (WP-04)", () => {
       take: 50,
     });
     expect(rows.map((r) => r.id)).not.toContain(ids.inspInside);
+  });
+
+  it("a creator-only query no longer deletes or finds the business's job", async () => {
+    const own = await ownRecords(ids.tech);
+    const rows = await prisma.inspection.findMany({
+      where: { ...own, inspectionNumber: { startsWith: S } },
+      select: { id: true },
+      take: 50,
+    });
+    const found = rows.map((r) => r.id);
+    expect(found).not.toContain(ids.inspInside);
+    expect(found).toEqual(
+      expect.arrayContaining([ids.inspBeforeJoin, ids.inspAfterLeave]),
+    );
+    const gone = await prisma.inspection.deleteMany({
+      where: { id: ids.inspInside, ...own },
+    });
+    expect(gone.count).toBe(0);
+  });
+
+  it("a report made for the business stays with the business", async () => {
+    const report = await prisma.report.create({
+      data: {
+        title: `${S}-report`,
+        clientName: "Client",
+        propertyAddress: "1 St",
+        hazardType: "WATER",
+        insuranceType: "Building",
+        userId: ids.tech,
+        createdAt: day(15),
+      },
+    });
+    try {
+      expect((await assertReportTenancy(session(ids.tech), report.id)).ok).toBe(false);
+      expect((await assertReportTenancy(session(ids.owner), report.id)).ok).toBe(true);
+    } finally {
+      await prisma.report.delete({ where: { id: report.id } });
+    }
   });
 
   it("the removed member keeps their own work from before joining and after leaving", async () => {

@@ -23,3 +23,18 @@ export function isPaidReportDepth(level: string | null | undefined): boolean {
     normalised === "optimized"
   );
 }
+
+/**
+ * The plan status a screen uses to decide what is locked. A current Founding
+ * Trial is stored as TRIAL but holds the paid base plan, so it reads as ACTIVE
+ * here. `basePlanIncluded` comes from /api/user/profile (hasPaidBasePlan).
+ */
+export function planStatusForLocks(
+  profile:
+    | { subscriptionStatus?: string | null; basePlanIncluded?: boolean }
+    | null
+    | undefined,
+): string | null {
+  if (profile?.basePlanIncluded) return "ACTIVE";
+  return profile?.subscriptionStatus || null;
+}

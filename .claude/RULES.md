@@ -31,7 +31,7 @@ Any dependency change:
 
 ### Security
 7. Never expose `error.message` in 500 responses — return `{ error: "Internal server error" }` and log internally.
-8. Subscription gate before every AI call: allowlist `["TRIAL","ACTIVE","LIFETIME"]` — block `CANCELED`/`PAST_DUE` at 402.
+8. Subscription gate before every AI call: allowlist `["TRIAL","ACTIVE"]` (`ALLOWED_SUBSCRIPTION_STATUSES` in `lib/billing/subscription-gate.ts`; `LIFETIME` is not a `SubscriptionStatus` value, lifetime access maps to `ACTIVE`) — block `CANCELED`/`PAST_DUE`/`EXPIRED` at 402.
 9. Atomic credit deduction: `updateMany({ where: { creditsRemaining: { gte: 1 } } })`, check `result.count === 0` — never read-then-write.
 10. Rate-limit keys use `session.user.id` — IP-based keys are bypassable in serverless cold starts.
 11. File uploads must validate magic bytes, not `Content-Type` — canonical: `app/api/upload/route.ts`.

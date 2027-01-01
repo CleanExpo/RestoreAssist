@@ -95,7 +95,7 @@ export async function GET(request: NextRequest) {
     const auth = await verifyAdminFromDb(session);
     if (auth.response) return auth.response;
     // RA-7647: every self-signup is ADMIN; this is RestoreAssist staff work.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     const { searchParams } = new URL(request.url);

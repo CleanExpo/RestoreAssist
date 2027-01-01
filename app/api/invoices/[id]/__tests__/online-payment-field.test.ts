@@ -2,6 +2,9 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 // RA-8494: the caller here may see money; the money rule is proven in
 // technician-no-money.test.ts (see lib/auth/__mocks__/redact-money.ts).
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("@/lib/auth/redact-money");
 import { NextRequest } from "next/server";
 
@@ -17,13 +20,21 @@ vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+const tenantOwner = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/organization-credits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/organization-credits")>()),
+  getResourceTenantOwner: tenantOwner,
+}));
+
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (read: (tx: unknown) => unknown) => read(prisma),
     invoice: { findUnique: vi.fn() },
     workspace: { findUnique: vi.fn() },
     featureEntitlement: { findUnique: vi.fn() },
-  },
-}));
+  };
+  return { prisma };
+});
 
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
@@ -53,6 +64,9 @@ beforeEach(() => {
     userId: "u_1",
     workspaceId: "ws_A",
     status: "SENT",
+    totalIncGST: 11000,
+    amountPaid: 0,
+    amountDue: 11000,
   });
   p.featureEntitlement.findUnique.mockResolvedValue({ id: "fe", active: true });
   p.workspace.findUnique.mockResolvedValue({
@@ -99,12 +113,16 @@ describe("GET /api/invoices/[id] onlinePayment", () => {
     });
   });
 
-  it("reports unavailable for an invoice with no workspace", async () => {
+  it("reports unavailable for an invoice whose business cannot be proven", async () => {
+    tenantOwner.mockResolvedValue(null);
     p.invoice.findUnique.mockResolvedValue({
       id: "inv_1",
       userId: "u_1",
       workspaceId: null,
       status: "SENT",
+      totalIncGST: 11000,
+      amountPaid: 0,
+      amountDue: 11000,
     });
     expect((await get()).onlinePayment).toEqual({
       available: false,

@@ -30,6 +30,8 @@ import {
 import { readSwmsRequestBody } from "@/lib/swms/request-body";
 import { buildSwmsView } from "@/lib/swms/swms-view";
 import { saveJobSwms } from "@/lib/swms/swms-writes";
+import { isDemoInspectionId } from "@/lib/inspections/demo-inspection";
+import { buildDemoSwmsView } from "@/lib/inspections/demo-swms-view";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -63,6 +65,10 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     const readable = await assertInspectionReadable(session, inspectionId);
     if (!readable.ok) return notFound(request);
 
+    if (isDemoInspectionId(inspectionId)) {
+      return NextResponse.json({ data: await buildDemoSwmsView(session) });
+    }
+
     return NextResponse.json({
       data: await buildSwmsView(session, inspectionId),
     });
@@ -93,6 +99,14 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     const { id: inspectionId } = await params;
     const tenancy = await assertInspectionAssignedWrite(session, inspectionId);
     if (!tenancy.ok) return notFound(request);
+
+    if (isDemoInspectionId(inspectionId)) {
+      return apiError(request, {
+        code: "FORBIDDEN",
+        message: "Demo job — SWMS is preview only and is not saved.",
+        status: 403,
+      });
+    }
 
     const body = await readSwmsRequestBody(request);
     if (!body) {

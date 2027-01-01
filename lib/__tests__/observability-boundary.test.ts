@@ -11,10 +11,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   buildClientErrorPayload,
-  installProcessErrorHandlers,
   redactRoutePath,
   reportError,
 } from "../observability";
+import { installProcessErrorHandlers } from "../observability-process";
 import { onRequestError } from "../../instrumentation";
 
 afterEach(() => vi.restoreAllMocks());

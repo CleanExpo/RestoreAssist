@@ -75,3 +75,20 @@ describe("GET /api/inspections/[id]/drying-status", () => {
     expect(body.data.blockers).toEqual([]);
   });
 });
+
+it("a wet spot is still counted when 200 newer readings are dry (RA-9362)", async () => {
+  mockSession.mockResolvedValue({ user: { id: "u1" } } as any);
+  mockAssertTenancy.mockResolvedValue({ ok: true });
+  const row = (location: string, moistureLevel: number, isBaseline = false) => ({
+    location, surfaceType: "timber", moistureLevel, unit: "PERCENT_MC", isBaseline,
+  });
+  const newestFirst = [
+    row("Ref", 10, true),
+    ...Array.from({ length: 200 }, (_, i) => row(`Spot ${i}`, 9)),
+    row("Bathroom", 40),
+  ];
+  mockMoistureFindMany.mockImplementation(async (args: { take?: number }) => newestFirst.slice(0, args.take));
+  const { GET } = await import("../drying-status/route");
+  const { data } = await (await GET(req(), ctx)).json();
+  expect(data).toMatchObject({ ready: false, wetCount: 1 });
+});
