@@ -267,6 +267,7 @@ describe("RA-7968 sync badge", () => {
         "Sync status: Sync needs attention",
       ),
     );
-    expect(screen.getByRole("status")).toHaveTextContent(/^Sync needs attention$/);
+    // The short label for small screens, then the full one. No pending count.
+    expect(screen.getByRole("status")).toHaveTextContent(/^Sync issueSync needs attention$/);
   });
 });
